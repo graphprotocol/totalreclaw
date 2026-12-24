@@ -20,10 +20,13 @@ import logging
 import math
 import os
 import re
+import sys as _sys
 import time as _time
 from dataclasses import dataclass, replace as _dc_replace
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -411,7 +414,10 @@ def describe_extraction_model(
     resolves (extraction is disabled). Never includes the API key.
     """
     if chat_config is None:
-        return {"model": None, "source": "unavailable", "chat_model": None, "candidates": [], "base_url": None}
+        return {
+            "model": None, "source": "unavailable", "chat_model": None, "candidates": [],
+            "base_url": None, "reason": llm_unavailable_reason(),
+        }
     provider = (provider_hint or _infer_provider_from_base_url(chat_config.base_url)).lower()
     plan = extraction_model_plan(provider, chat_config.model, chat_config.base_url)
     model, source = resolve_extraction_model(chat_config, provider_hint=provider_hint)
@@ -420,7 +426,7 @@ def describe_extraction_model(
         "source": source,
         "chat_model": chat_config.model,
         "candidates": list(plan.candidates),
-        "base_url": chat_config.base_url,
+        "base_url": _shown_url(chat_config.base_url),
     }
 
 
@@ -550,7 +556,7 @@ PROVIDERS = [
 # Kept aligned with ``PROVIDERS`` above — if you add a provider there,
 # add it here too.
 _HERMES_PROVIDER_KEY_MAP = {
-    "zai": (["ZAI_API_KEY", "GLM_API_KEY", "Z_AI_API_KEY"], ZAI_CODING_BASE_URL),
+    "zai": (["GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"], ZAI_CODING_BASE_URL),
     "openai": (["OPENAI_API_KEY"], "https://api.openai.com/v1"),
     "anthropic": (["ANTHROPIC_API_KEY"], "https://api.anthropic.com/v1"),
     "openrouter": (["OPENROUTER_API_KEY"], "https://openrouter.ai/api/v1"),
@@ -560,7 +566,22 @@ _HERMES_PROVIDER_KEY_MAP = {
     "gemini": (["GEMINI_API_KEY", "GOOGLE_API_KEY"], "https://generativelanguage.googleapis.com/v1beta/openai"),
     "xai": (["XAI_API_KEY"], "https://api.x.ai/v1"),
     "together": (["TOGETHER_API_KEY"], "https://api.together.xyz/v1"),
+    "lmstudio": (["LM_API_KEY"], "http://127.0.0.1:1234/v1"),
 }
+
+#: Other names Hermes accepts for a provider in ``model.provider``.
+_HERMES_PROVIDER_ALIASES = {
+    "glm": "zai", "z-ai": "zai", "z.ai": "zai", "zhipu": "zai",
+    "claude": "anthropic",
+    "openai-api": "openai",
+    "google": "gemini", "google-gemini": "gemini", "google-ai-studio": "gemini",
+    "x-ai": "xai", "x.ai": "xai", "grok": "xai",
+    "ollama": "custom", "local": "custom", "vllm": "custom",
+    "llamacpp": "custom", "llama.cpp": "custom", "llama-cpp": "custom",
+}
+
+#: What a local server without authentication gets (Hermes sends the same).
+_NO_KEY = "no-key-required"
 
 
 def is_zai_balance_error(message: str) -> bool:
@@ -588,51 +609,97 @@ def zai_fallback_base_url(current_base_url: str) -> Optional[str]:
     return None
 
 
-def _candidate_hermes_config_paths() -> list[Path]:
-    """Return the ordered candidate paths for the Hermes config file.
+def _hermes_home() -> Path:
+    """The Hermes home of this process or, outside Hermes, of the active profile.
 
-    ``$HERMES_CONFIG`` (full file path) wins, then the XDG location,
-    then the legacy ``~/.hermes/`` dir. We return all that exist and
-    let the caller try each in order — the first parseable one with a
-    model + provider wins.
+    Order: the override Hermes binds per turn (multi-profile gateway),
+    ``HERMES_HOME``, the profile named in ``~/.hermes/active_profile``,
+    ``~/.hermes``.
     """
-    paths: list[Path] = []
-    env_override = os.environ.get("HERMES_CONFIG")
-    if env_override:
-        paths.append(Path(env_override).expanduser())
+    constants = _sys.modules.get("hermes_constants")
+    override = getattr(constants, "get_hermes_home_override", lambda: None)()
+    explicit = str(override or os.environ.get("HERMES_HOME", "")).strip()
+    if explicit:
+        return Path(os.path.expandvars(explicit)).expanduser()
+    root = Path.home() / ".hermes"
+    try:
+        name = (root / "active_profile").read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError):
+        name = ""
+    if re.fullmatch(r"[A-Za-z0-9_-]+", name) and (root / "profiles" / name).is_dir():
+        return root / "profiles" / name
+    return root
 
-    xdg_home = os.environ.get("XDG_CONFIG_HOME")
-    if xdg_home:
-        paths.append(Path(xdg_home).expanduser() / "hermes" / "config.yaml")
-    paths.append(Path.home() / ".config" / "hermes" / "config.yaml")
-    paths.append(Path.home() / ".hermes" / "config.yaml")
-    return paths
+
+def _hermes_install() -> Optional[tuple[Path, Optional[Path]]]:
+    """``(home, config.yaml or None)`` when there is a Hermes config, else None.
+
+    ``$HERMES_CONFIG`` (full file path) wins, then the Hermes home, then the
+    XDG locations.
+    """
+    override = os.environ.get("HERMES_CONFIG")
+    if override and Path(override).expanduser().exists():
+        path = Path(override).expanduser()
+        return path.parent, path
+    home = _hermes_home()
+    if (home / "config.yaml").exists():
+        return home, home / "config.yaml"
+    # A bare ``.env`` or ``auth.json`` counts only inside Hermes or for a named home.
+    inside = "hermes_constants" in _sys.modules or os.environ.get("HERMES_HOME", "").strip()
+    if inside and any((home / name).exists() for name in ("auth.json", ".env")):
+        return home, None
+    if os.environ.get("HERMES_HOME", "").strip():
+        return None
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    for base in ([Path(xdg).expanduser()] if xdg else []) + [Path.home() / ".config"]:
+        path = base / "hermes" / "config.yaml"
+        if path.exists():
+            return path.parent, path
+    return None
+
+
+def _env_value(raw: str) -> str:
+    """A ``.env`` value as Hermes reads it: inline comment off, quotes undone."""
+    value = raw.strip()
+    quote = value[:1]
+    if quote in ("'", '"'):
+        i = 1
+        while i < len(value):
+            if quote == '"' and value[i] == "\\":
+                i += 2
+                continue
+            if value[i] == quote:
+                if value[i + 1 :].lstrip().startswith("#"):
+                    value = value[: i + 1]
+                break
+            i += 1
+    else:
+        value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return re.sub(r'\\(["\\])', r"\1", value[1:-1])
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1]
+    return value
 
 
 def _read_hermes_env_file(env_path: Path) -> dict[str, str]:
-    """Parse a ``~/.hermes/.env`` style file into a dict.
-
-    Minimal KEY=VALUE parser — does not handle quoting or multi-line
-    values. Good enough for the Hermes-shaped ``.env`` file.
-    """
+    """Parse a Hermes ``.env`` the way Hermes does (BOM, ``export``, comments)."""
     env_vars: dict[str, str] = {}
-    if not env_path.exists():
+    try:
+        raw = env_path.read_bytes().removeprefix(b"\xef\xbb\xbf")
+    except OSError:
         return env_vars
     try:
-        for line in env_path.read_text().splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            # Strip surrounding quotes if present.
-            v = v.strip()
-            if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
-                v = v[1:-1]
-            env_vars[k.strip()] = v
-    except OSError:
-        return {}
+        content = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        content = raw.decode("latin-1")
+    for line in content.splitlines():
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        key, sep, value = line.partition("=")
+        if sep and key.strip() and not line.startswith("#"):
+            env_vars[key.strip()] = _env_value(value)
     return env_vars
 
 
@@ -653,41 +720,74 @@ def _read_hermes_auth_json(auth_path: Path) -> Optional[dict]:
         return None
 
 
-def _pick_credential_from_pool(
-    auth: dict,
-) -> tuple[str, str, str]:
-    """Pick the first usable (provider, api_key, base_url) triple from
-    ``auth.json::credential_pool``.
+def _auth_stores(home: Path) -> list[dict]:
+    """``auth.json`` of the home and, for a profile, the shared one (Hermes
+    reads it for what the profile has no entry for)."""
+    paths = [home / "auth.json"]
+    if home.parent.name == "profiles":
+        paths.append(home.parent.parent / "auth.json")
+    return [a for a in map(_read_hermes_auth_json, paths) if isinstance(a, dict)]
 
-    Hermes 0.10.0 shape::
 
-        {
-          "credential_pool": {
-            "zai": [{"access_token": "...", "base_url": "...", ...}, ...],
-            ...
-          }
-        }
+class _PoolEntry(NamedTuple):
+    token: str  #: ``""`` when several differ and the file does not rank them
+    url: str
+    from_env: bool  #: Hermes' copy of an environment key
 
-    We walk providers in the order they appear in the dict (Python 3.7+
-    preserves insertion order → matches the order Hermes registered them).
-    Within each provider, the first credential with an ``access_token``
-    wins. Returns ``("", "", "")`` when nothing usable is found.
-    """
-    pool = auth.get("credential_pool")
-    if not isinstance(pool, dict):
-        return "", "", ""
-    for provider, creds in pool.items():
-        if not isinstance(creds, list):
-            continue
-        for cred in creds:
-            if not isinstance(cred, dict):
+
+def _used_up(entry: dict) -> bool:
+    """Hermes marked this key as exhausted and its pause is not over."""
+    if entry.get("last_status") != "exhausted":
+        return False
+    for key, pause in (("last_error_reset_at", 0), ("last_status_at", 3600)):
+        value = entry.get(key)
+        if isinstance(value, str):
+            try:
+                value = datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                value = None
+        if isinstance(value, (int, float)) and value:
+            return _time.time() < value + pause
+    return True
+
+
+def _pool_credentials(home: Path) -> dict[str, _PoolEntry]:
+    """Per provider the ``credential_pool`` entry Hermes takes first: the
+    lowest ``priority`` among those not used up."""
+    found: dict[str, _PoolEntry] = {}
+    for auth in _auth_stores(home):
+        pool = auth.get("credential_pool")
+        for name, creds in (pool.items() if isinstance(pool, dict) else []):
+            entries = [
+                c for c in (creds if isinstance(creds, list) else [])
+                if isinstance(c, dict) and isinstance(c.get("access_token"), str)
+                and c["access_token"] and not _used_up(c)
+            ]
+            if not entries:
                 continue
-            token = cred.get("access_token")
-            if not isinstance(token, str) or not token:
-                continue
-            base_url = cred.get("base_url") if isinstance(cred.get("base_url"), str) else ""
-            return str(provider), token, base_url
-    return "", "", ""
+            provider = str(name).lower()
+            provider = _HERMES_PROVIDER_ALIASES.get(provider, provider)
+            if len({c["access_token"] for c in entries}) > 1:
+                if not all(isinstance(c.get("priority"), int) for c in entries):
+                    found.setdefault(provider, _PoolEntry("", "", False))
+                    continue
+                entries = sorted(entries, key=lambda c: c["priority"])
+            url = entries[0].get("base_url")
+            found.setdefault(provider, _PoolEntry(
+                entries[0]["access_token"],
+                url if isinstance(url, str) else "",
+                str(entries[0].get("source") or "").startswith("env:"),
+            ))
+    return found
+
+
+def _active_provider(home: Path) -> str:
+    for auth in _auth_stores(home):
+        name = auth.get("active_provider")
+        if isinstance(name, str) and name.strip():
+            name = name.strip().lower()
+            return _HERMES_PROVIDER_ALIASES.get(name, name)
+    return ""
 
 
 def _resolve_hermes_model_from_runtime_env(
@@ -719,71 +819,6 @@ def _resolve_hermes_model_from_runtime_env(
     return ""
 
 
-def _read_hermes_llm_config_from_auth_json(
-    hermes_dir: Path,
-) -> Optional[LLMConfig]:
-    """Build an :class:`LLMConfig` from ``hermes_dir/auth.json`` + ``.env``.
-
-    This is the Hermes 0.10.0 resolution path. ``auth.json`` supplies
-    provider + API key + base_url via ``credential_pool``; the active
-    model is read from the runtime-env vars Hermes writes to ``.env``
-    (``HERMES_MODEL`` / ``{PROVIDER}_MODEL``). Returns ``None`` on any
-    missing piece — callers fall through to the next resolver.
-    """
-    auth = _read_hermes_auth_json(hermes_dir / "auth.json")
-    if auth is None:
-        return None
-    provider, api_key, auth_base_url = _pick_credential_from_pool(auth)
-    if not provider or not api_key:
-        logger.debug(
-            "_read_hermes_llm_config_from_auth_json: no usable credential in %s",
-            hermes_dir / "auth.json",
-        )
-        return None
-
-    provider_lower = provider.lower()
-    env_vars = _read_hermes_env_file(hermes_dir / ".env")
-    model = _resolve_hermes_model_from_runtime_env(provider_lower, env_vars)
-    if not model:
-        logger.debug(
-            "_read_hermes_llm_config_from_auth_json: no model env var set "
-            "for provider %r (tried %s)",
-            provider,
-            ", ".join(
-                _PROVIDER_MODEL_ENV_VARS.get(
-                    provider_lower, ["HERMES_MODEL", "LLM_MODEL"]
-                )
-            ),
-        )
-        return None
-
-    # base_url precedence for zai: see :func:`resolve_zai_base_url`
-    # (ZAI_BASE_URL, then the auth.json credential's endpoint, then
-    # GLM_BASE_URL, then the Coding default).
-    endpoint_pinned = False
-    if provider_lower == "zai":
-        base_url, endpoint_pinned = resolve_zai_base_url(env_vars, auth_base_url)
-    else:
-        _, default_base_url = _HERMES_PROVIDER_KEY_MAP.get(provider_lower, ([], ""))
-        base_url = (
-            (auth_base_url.rstrip("/") if auth_base_url else "")
-            or env_vars.get("OPENAI_BASE_URL")
-            or os.environ.get("OPENAI_BASE_URL")
-            or default_base_url
-        )
-
-    api_format = "anthropic" if provider_lower == "anthropic" else "openai"
-    logger.info(
-        "TotalReclaw LLM config resolved from Hermes auth.json + .env "
-        "(provider=%s, model=%s, base_url=%s)",
-        provider, model, base_url,
-    )
-    return LLMConfig(
-        api_key=api_key, base_url=base_url, model=model, api_format=api_format,
-        endpoint_pinned=endpoint_pinned,
-    )
-
-
 def _extract_base_url(cfg: dict) -> str:
     """The endpoint Hermes' ``config.yaml`` names for the active model:
     ``model.base_url`` (Hermes' shape) or a top-level ``base_url``."""
@@ -794,191 +829,337 @@ def _extract_base_url(cfg: dict) -> str:
     return ""
 
 
-def _extract_provider_and_model(cfg: dict) -> tuple[str, str]:
-    """Accept BOTH top-level and nested shapes.
+def _config_provider_and_model(cfg: dict) -> tuple[str, str]:
+    """Provider and model of ``config.yaml``; ``""`` for what it does not name.
 
-    Hermes writes ``provider: zai`` + ``model: glm-5-turbo`` as top-level
-    keys in ``~/.hermes/config.yaml``. Prior to 2.2.2 this helper only
-    read the nested ``model: { provider, model }`` shape, so every Hermes
-    user had to keep an ``OPENAI_MODEL`` env var around — see the QA
-    report at ``docs/notes/QA-hermes-RC-2.2.1-20260420.md`` Finding #4.
-    Accepting both shapes lets users configure it once in ``config.yaml``.
+    Accepts top-level ``provider:`` / ``model:`` and Hermes' nested
+    ``model: {provider, default}`` (``model.model`` wins over ``default``,
+    internal#395).
     """
-    # Try top-level first (the actual Hermes shape).
-    provider = cfg.get("provider") if isinstance(cfg.get("provider"), str) else ""
-    model = cfg.get("model") if isinstance(cfg.get("model"), str) else ""
-    if provider and model:
-        return provider, model
+    nested = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
 
-    # Fall back to nested ``model: { provider, model }`` (defensive —
-    # future-proofs against Hermes reorganizing its schema).
-    #
-    # Hermes 0.10.0+ writes the active model name under ``model.default``
-    # (``model: { default: glm-5-turbo, provider: zai }``) rather than
-    # ``model.model`` — see internal#395. Read ``model`` first for
-    # back-compat, then fall back to ``default``.
-    model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
-    provider_nested = model_cfg.get("provider", "") if isinstance(model_cfg.get("provider"), str) else ""
-    model_nested = model_cfg.get("model", "") if isinstance(model_cfg.get("model"), str) else ""
-    if not model_nested:
-        model_nested = model_cfg.get("default", "") if isinstance(model_cfg.get("default"), str) else ""
-    if provider_nested and model_nested:
-        return provider_nested, model_nested
+    def text(*values: object) -> str:
+        return next((v.strip() for v in values if isinstance(v, str) and v.strip()), "")
 
-    return "", ""
+    return (
+        text(nested.get("provider"), cfg.get("provider")),
+        text(cfg.get("model"), nested.get("model"), nested.get("default")),
+    )
 
 
-def read_hermes_llm_config() -> Optional[LLMConfig]:
-    """Read the LLM provider config from Hermes's own config files.
+def _expand(value: object, env: dict[str, str]) -> str:
+    """A ``config.yaml`` string with Hermes' ``${VAR}`` references filled in."""
+    if not isinstance(value, str):
+        return ""
+    return re.sub(
+        r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}",
+        lambda m: env.get(m.group(1)) or os.environ.get(m.group(1), ""),
+        value.strip(),
+    )
 
-    Hermes stores its config in ``~/.hermes/config.yaml`` (provider +
-    model) and ``~/.hermes/.env`` (API keys). This reads both to build an
-    LLM config that matches what Hermes itself uses — no separate env
-    vars needed.
 
-    Resolution order:
-      1. ``$HERMES_CONFIG`` (full file path)
-      2. ``$XDG_CONFIG_HOME/hermes/config.yaml``
-      3. ``~/.config/hermes/config.yaml``
-      4. ``~/.hermes/config.yaml`` (legacy)
+def _unset_variables(value: object, env: dict[str, str]) -> list[str]:
+    """The ``${VAR}`` names in ``value`` that have no value."""
+    names = re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", value if isinstance(value, str) else "")
+    return [n for n in names if not (env.get(n) or os.environ.get(n))]
 
-    Accepts the YAML shape BOTH as top-level
-    ``{provider: zai, model: glm-5-turbo}`` AND nested
-    ``{model: {provider: zai, model: glm-5-turbo}}``.
 
-    Hermes 0.10.0 (2026-04-16) moved the active provider + API key out
-    of ``config.yaml`` into ``~/.hermes/auth.json::credential_pool`` and
-    the active model into runtime-set env vars (``HERMES_MODEL`` plus
-    provider-specific ``{PROVIDER}_MODEL``). After the legacy YAML path
-    fails, we fall through to an ``auth.json``-based resolver so 0.10.0
-    installs work without a TR-side config change. Fix for internal#97.
-
-    Returns ``None`` if no config is found, if it can't be parsed, or
-    if the required provider/model fields are missing. Logs a WARNING
-    at the resolution point so operators can tell WHERE the model came
-    from (or why it failed).
-    """
-    try:
-        import yaml
-    except ImportError:
-        # PyYAML is a dep via setuptools; if it's not installed we simply
-        # cannot read YAML. Don't blow up — just skip Hermes detection.
-        logger.debug("read_hermes_llm_config: PyYAML not installed; skipping")
-        return None
-
-    for config_path in _candidate_hermes_config_paths():
-        if not config_path.exists():
+def _named_endpoint(cfg: dict, name: str, address: str = "") -> Optional[dict]:
+    """The user's own entry under ``providers:`` or ``custom_providers:`` that
+    is called ``name`` or, for ``address``, is at that address."""
+    wanted = name.removeprefix("custom:").strip().lower().replace(" ", "-")
+    providers = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
+    listed = cfg.get("custom_providers") if isinstance(cfg.get("custom_providers"), list) else []
+    for key, entry in [*providers.items(), *(("", e) for e in listed)]:
+        if not isinstance(entry, dict) or entry.get("enabled") is False:
             continue
-
-        try:
-            with open(config_path) as f:
-                cfg = yaml.safe_load(f) or {}
-        except (yaml.YAMLError, OSError) as e:
-            logger.debug(
-                "read_hermes_llm_config: %s unparseable (%s); trying next candidate",
-                config_path, e,
-            )
-            continue
-
-        if not isinstance(cfg, dict):
-            continue
-
-        provider, model = _extract_provider_and_model(cfg)
-        if not provider or not model:
-            # Legacy YAML shape empty — try the Hermes 0.10.0 auth.json
-            # path in the same directory before moving to the next YAML
-            # candidate. The YAML file still serves as the "this is a
-            # Hermes install" marker so we don't read auth.json from an
-            # unrelated directory.
-            hermes_010 = _read_hermes_llm_config_from_auth_json(config_path.parent)
-            if hermes_010 is not None:
-                return hermes_010
-            logger.debug(
-                "read_hermes_llm_config: %s missing provider/model keys "
-                "(and auth.json fallback unavailable)",
-                config_path,
-            )
-            continue
-
-        provider_lower = provider.lower()
-        key_names, default_base_url = _HERMES_PROVIDER_KEY_MAP.get(provider_lower, ([], ""))
-        if not key_names:
-            logger.debug(
-                "read_hermes_llm_config: unknown provider %r in %s",
-                provider, config_path,
-            )
-            continue
-
-        # Read adjacent .env for API keys. Candidate .env paths live in
-        # the same directory as the config (so ~/.hermes/.env pairs
-        # with ~/.hermes/config.yaml, etc.).
-        env_vars = _read_hermes_env_file(config_path.parent / ".env")
-
-        api_key: Optional[str] = None
-        for kn in key_names:
-            api_key = env_vars.get(kn) or os.environ.get(kn)
-            if api_key:
-                break
-
-        if not api_key:
-            logger.debug(
-                "read_hermes_llm_config: no API key found for provider %r "
-                "in %s or env (tried %s)",
-                provider, config_path.parent / ".env", ", ".join(key_names),
-            )
-            continue
-
-        # For zai, honour the endpoint the user configured (ZAI_BASE_URL,
-        # config.yaml ``model.base_url``, GLM_BASE_URL; see
-        # :func:`resolve_zai_base_url`). Before 2.5.3rc4 only ZAI_BASE_URL
-        # was read here, so a Standard endpoint set in config.yaml or
-        # GLM_BASE_URL was silently replaced by the Coding default.
-        endpoint_pinned = False
-        if provider_lower == "zai":
-            base_url, endpoint_pinned = resolve_zai_base_url(env_vars, _extract_base_url(cfg))
-        else:
-            base_url = (
-                env_vars.get("GLM_BASE_URL")
-                or env_vars.get("OPENAI_BASE_URL")
-                or os.environ.get("OPENAI_BASE_URL")
-                or default_base_url
-            )
-        api_format = "anthropic" if provider_lower == "anthropic" else "openai"
-
-        logger.info(
-            "TotalReclaw LLM config resolved from Hermes config: %s (provider=%s, model=%s, base_url=%s)",
-            config_path, provider, model, base_url,
-        )
-        return LLMConfig(
-            api_key=api_key, base_url=base_url, model=model, api_format=api_format,
-            endpoint_pinned=endpoint_pinned,
-        )
-
+        names = {str(n).strip().lower().replace(" ", "-") for n in (key, entry.get("name")) if n}
+        url = entry.get("base_url") or entry.get("url") or entry.get("api")
+        if url and (wanted in names or str(url).rstrip("/") == address.rstrip("/")):
+            return {**entry, "base_url": url}
     return None
 
 
+def _speaks_anthropic(url: str) -> bool:
+    """Hermes takes a configured address for ``anthropic`` only if it is one."""
+    parts = urlparse(url)
+    host = (parts.hostname or "").lower()
+    return host.endswith((".anthropic.com", ".claude.com", ".azure.com")) or (
+        parts.path.rstrip("/").endswith("/anthropic")
+    )
+
+
+def _is_other_providers_address(url: str, provider: str) -> bool:
+    """``url`` is at the host of another provider in our table."""
+    def host(u: str) -> str:
+        return urlparse(u).hostname or ""
+
+    others = {host(u) for p, (_, u) in _HERMES_PROVIDER_KEY_MAP.items() if p != "lmstudio"}
+    return host(url) != host(_HERMES_PROVIDER_KEY_MAP[provider][1]) and host(url) in others
+
+
+def _on_this_machine(url: str) -> bool:
+    host = urlparse(url).hostname or ""
+    return host in ("localhost", "::1", "0.0.0.0") or re.fullmatch(r"127(\.\d{1,3}){3}", host) is not None
+
+
+def _shown_url(url: str) -> str:
+    """``url`` without the parts that can hold a key: user, query, fragment."""
+    try:
+        parts = urlparse(url)
+        return parts._replace(netloc=parts.netloc.rpartition("@")[2], query="", fragment="").geturl()
+    except ValueError:
+        return "(unreadable address)"
+
+
+#: Keys that Hermes itself takes as a choice of chat provider. It uses others
+#: (Groq, Mistral) for speech, so they decide nothing here.
+_HERMES_PICKS_BY_KEY = ("openai", "gemini", "zai", "anthropic", "deepseek", "xai")
+
+#: Keys of providers Hermes can pick that we have no table entry for.
+_OTHER_PROVIDER_KEYS = (
+    "KIMI_API_KEY", "MINIMAX_API_KEY", "MINIMAX_CN_API_KEY", "NOUS_API_KEY",
+    "NVIDIA_API_KEY", "DASHSCOPE_API_KEY", "XIAOMI_API_KEY",
+)
+
+
+def _unnamed_provider(env: dict[str, str], home: Path) -> str:
+    """The provider when ``config.yaml`` names none, following Hermes: an
+    OpenRouter key, the one provider key, ``auth.json``'s ``active_provider``.
+    ``""``: no guess."""
+    def is_set(key: str) -> bool:
+        return bool(env.get(key) or os.environ.get(key))
+
+    def has_key(provider: str) -> bool:
+        return any(is_set(k) for k in _HERMES_PROVIDER_KEY_MAP[provider][0])
+
+    if has_key("openrouter"):
+        return "openrouter"
+    keyed = [p for p in _HERMES_PICKS_BY_KEY if has_key(p)]
+    other = any(is_set(k) for k in _OTHER_PROVIDER_KEYS)
+    if len(keyed) == 1 and not other:
+        return keyed[0]
+    if active := _active_provider(home):
+        return active
+    if keyed or other:
+        return ""
+    pool = _pool_credentials(home)
+    return next(iter(pool)) if len(pool) == 1 else ""
+
+
+def _request_shape(provider: str, url: str, api_mode: object) -> tuple[str, str]:
+    """``(base_url, api_format)`` our client can post to, from an address as
+    Hermes writes it (its Anthropic and Gemini addresses lack our last part)."""
+    url = url.rstrip("/")
+    if provider == "anthropic" or api_mode == "anthropic_messages" or url.endswith("/anthropic"):
+        return (url if url.endswith("/v1") else f"{url}/v1"), "anthropic"
+    if url.endswith("/v1beta") and urlparse(url).hostname == "generativelanguage.googleapis.com":
+        url += "/openai"
+    return url, "openai"
+
+
+def _resolve_from_hermes(
+    home: Path, config_path: Optional[Path]
+) -> tuple[Optional[LLMConfig], str]:
+    """``(config, "")`` for the provider Hermes is set to, else ``(None, why)``.
+
+    The rule: the provider, key and address Hermes itself would use for this
+    config, or no call. Address: ``model.base_url``, that provider's variable,
+    its default; when the first two differ, no call. A key never goes to
+    another provider's address. The reason never holds a key or an address.
+    """
+    cfg: object = {}
+    if config_path is not None:
+        try:
+            import yaml
+
+            with open(config_path) as f:
+                cfg = yaml.safe_load(f) or {}
+        except Exception as e:  # unreadable: never guess a provider
+            logger.debug("Hermes config.yaml unreadable (%s)", type(e).__name__)
+            cfg = None
+    if not isinstance(cfg, dict):
+        return None, "config.yaml cannot be read"
+    env = _read_hermes_env_file(home / ".env")
+    model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+    name, model = _config_provider_and_model(cfg)
+    config_url = _expand(_extract_base_url(cfg), env)
+
+    def var(key: str) -> str:
+        return (env.get(key) or os.environ.get(key) or "").strip()
+
+    name = name.lower()
+    if not name:  # Hermes: config first, then this variable
+        name = var("HERMES_INFERENCE_PROVIDER").lower()
+    if name in ("", "auto"):
+        if config_url:
+            name = "custom"
+        else:
+            name = _unnamed_provider(env, home)
+            if not name:
+                return None, "it names no model provider: set model.provider in config.yaml"
+    named = _named_endpoint(cfg, name)
+    unset = _unset_variables(_extract_base_url(cfg), env) + _unset_variables(
+        (named or {}).get("base_url"), env
+    )
+    if unset:
+        return None, f"the provider's address uses {unset[0]}, which is not set"
+    builtin = _HERMES_PROVIDER_ALIASES.get(name, name)
+    shown = re.sub(r"[^A-Za-z0-9_.:-]", "?", name)[:64]
+    if name.startswith("custom:") and not named:
+        return None, f"no entry for provider {shown} under providers or custom_providers"
+    provider = "custom" if named else builtin
+    pinned = False
+    api_mode = model_cfg.get("api_mode")
+
+    if provider == "custom" or provider.startswith("custom:"):
+        provider = "custom"
+        url = _expand((named or {}).get("base_url"), env)
+        if not url:
+            other = var("CUSTOM_BASE_URL").rstrip("/")
+            if config_url and other and other != config_url.rstrip("/"):
+                return None, f"provider {shown} has two addresses: model.base_url and CUSTOM_BASE_URL differ"
+            url = config_url or other
+        if not url and name == "ollama":
+            url = "http://127.0.0.1:11434/v1"
+        pinned = True  # the user's address: never swapped
+        if not url:
+            return None, f"provider {shown} has no address: set model.base_url in config.yaml"
+        entry = named or _named_endpoint(cfg, name, url) or {}
+        api_mode = entry.get("api_mode") or entry.get("transport") or api_mode
+
+        def key_of(source: dict) -> str:
+            return _expand(source.get("api_key"), env) or var(
+                str(source.get("key_env") or source.get("api_key_env") or "")
+            )
+
+        # The key of the user's entry, of model.* (unless the entry was picked
+        # by name), of the custom provider's variable, or of the pool.
+        pooled = _pool_credentials(home).get(name if name.startswith("custom:") else f"custom:{name}")
+        api_key = (
+            key_of(entry)
+            or ("" if named else key_of(model_cfg) or var("CUSTOM_API_KEY"))
+            or (pooled[0] if pooled else "")
+        )
+        model = model or str(entry.get("default_model") or entry.get("model") or "")
+    elif provider in _HERMES_PROVIDER_KEY_MAP:
+        key_names, default_url = _HERMES_PROVIDER_KEY_MAP[provider]
+        env_key = next((var(k) for k in key_names if var(k)), "")
+        pooled = _pool_credentials(home).get(provider)
+        api_key, pool_url = env_key, ""
+        # A stored sign-in comes before the environment, except for the name ``openai``.
+        # A stored copy of an environment key gives way to the variable itself.
+        stored = bool(pooled and not (env_key and (pooled.from_env or name == "openai")))
+        if stored and pooled.token:
+            api_key, pool_url = pooled.token, pooled.url.rstrip("/")
+        elif stored and not env_key:
+            return None, (
+                f"several sign-ins for provider {shown} and none is marked active: "
+                f"set {key_names[0]} in the Hermes .env"
+            )
+        else:
+            stored = False
+        if not api_key and provider == "lmstudio":
+            api_key = _NO_KEY
+        if not api_key:
+            return None, (
+                f"no API key for provider {shown}: set {' or '.join(key_names)} "
+                "in the Hermes .env"
+            )
+        if provider == "anthropic" and config_url and not _speaks_anthropic(config_url):
+            config_url = ""  # a leftover of another provider: Hermes ignores it
+        url_var = {"lmstudio": "LM_BASE_URL", "zai": "GLM_BASE_URL"}.get(
+            provider, f"{provider.upper()}_BASE_URL"
+        )
+        env_url = var(url_var).rstrip("/")
+        if stored and provider != "openrouter":
+            env_url = ""  # Hermes reads no address variable for a stored key
+        if name == "openai":
+            # Hermes reads no model.base_url for this name.
+            if config_url and config_url.rstrip("/") != (env_url or default_url):
+                return None, (
+                    "Hermes does not use model.base_url for provider openai: set "
+                    "model.provider to custom or openai-api"
+                )
+            config_url = ""
+        elif config_url and env_url and env_url != config_url.rstrip("/"):
+            return None, (
+                f"provider {shown} has two addresses: model.base_url and {url_var} differ"
+            )
+        own = var("ZAI_BASE_URL").rstrip("/") if provider == "zai" else ""
+        if own not in (ZAI_CODING_BASE_URL, ZAI_STANDARD_BASE_URL):
+            own = ""  # our variable: only z.ai's two addresses
+        # A stored key goes to its own address first (Hermes); OpenRouter's does not.
+        hermes_default = ZAI_STANDARD_BASE_URL if provider == "zai" else default_url
+        ranked = pool_url if pool_url != hermes_default else ""
+        first, second = (config_url, ranked) if provider == "openrouter" else (ranked, config_url)
+        url = own or first or second or pool_url or env_url
+        pinned = bool(url) and (provider == "zai" or url != default_url)
+        url = url or default_url
+        if _is_other_providers_address(url, provider):
+            return None, (
+                f"the address of provider {shown} belongs to another provider: "
+                "check model.base_url"
+            )
+    else:
+        return None, (
+            f"TotalReclaw cannot use provider {shown} for extraction. It can use: "
+            f"{', '.join(sorted([*_HERMES_PROVIDER_KEY_MAP, 'custom']))}"
+        )
+
+    try:
+        urlparse(url).hostname
+    except ValueError:
+        return None, f"the address of provider {shown} cannot be read"
+    if provider == "custom" and not api_key:
+        if not _on_this_machine(url):
+            return None, (
+                f"no key for provider {shown} at an address that is not on this machine: set "
+                + (f"providers.{shown}.api_key or key_env" if named else "model.api_key or CUSTOM_API_KEY")
+            )
+        api_key = _NO_KEY
+
+    model = model or _resolve_hermes_model_from_runtime_env(provider, env)
+    if not model:
+        return None, (
+            f"no model for provider {shown}: set model.default in config.yaml "
+            "(or a model env var, e.g. HERMES_MODEL)"
+        )
+    url, api_format = _request_shape(provider, url, api_mode)
+    logger.info(
+        "TotalReclaw LLM config resolved from Hermes (provider=%s, model=%s)", shown, model
+    )
+    return LLMConfig(
+        api_key=api_key, base_url=url, model=model, api_format=api_format,
+        endpoint_pinned=pinned,
+    ), ""
+
+
+def read_hermes_llm_config() -> Optional[LLMConfig]:
+    """The LLM config of the provider Hermes is set to, or ``None`` (no Hermes
+    config, or it cannot be resolved; see :func:`llm_unavailable_reason`)."""
+    install = _hermes_install()
+    return _resolve_from_hermes(*install)[0] if install else None
+
+
 def detect_llm_config(configured_model: Optional[str] = None) -> Optional[LLMConfig]:
-    """Auto-detect LLM provider and model from environment variables
-    and (for Hermes users) from ``~/.hermes/config.yaml`` + ``.env``.
+    """The one place that decides provider, key and address, for every caller.
 
-    Uses the agent's configured model by default. No hardcoded model lists
-    to maintain — just uses whatever the user set up.
-
-    Resolution order (first hit wins):
-      1. ``configured_model`` + env-var API key (e.g. plugin-passed model).
-      2. ``OPENAI_MODEL`` / ``ANTHROPIC_MODEL`` / ``LLM_MODEL`` env vars
-         paired with any matching provider API key.
-      3. ``~/.hermes/config.yaml`` + ``~/.hermes/.env`` (Bug #4 fix —
-         Hermes users don't need to duplicate the model as an env var).
+    With a Hermes config: only the provider it is set to
+    (:func:`_resolve_from_hermes`). The environment is searched only when
+    there is no Hermes config at all (the library used by itself).
 
     This is the CHAT config. The extraction model is derived from it by
     :func:`extraction_model_plan` (which honours
     ``TOTALRECLAW_EXTRACTION_MODEL`` and the user's setting).
-
-    Base URL priority:
-      1. OPENAI_BASE_URL (for OpenAI-compatible custom providers)
-      2. Provider default
     """
+    install = _hermes_install()
+    if install:
+        config = _resolve_from_hermes(*install)[0]
+        if config is not None and configured_model:
+            config = _dc_replace(config, model=configured_model)
+        return config
+
     openai_base_url = os.environ.get("OPENAI_BASE_URL")
     # Generic model-env vars, used as the last-resort fallback below when
     # no provider-specific ``{PROVIDER}_MODEL`` / ``HERMES_MODEL`` is set.
@@ -1028,7 +1209,7 @@ def detect_llm_config(configured_model: Optional[str] = None) -> Optional[LLMCon
                 logger.info(
                     "TotalReclaw LLM config resolved from env vars "
                     "(provider=%s, model=%s, base_url=%s)",
-                    _provider, model, resolved_base_url,
+                    _provider, model, _shown_url(resolved_base_url),
                 )
                 return LLMConfig(
                     api_key=api_key,
@@ -1038,96 +1219,36 @@ def detect_llm_config(configured_model: Optional[str] = None) -> Optional[LLMCon
                     endpoint_pinned=endpoint_pinned,
                 )
 
-    # Last resort: try the Hermes config.yaml + .env pair. This is the
-    # path that was broken until 2.2.2 — Hermes users with a valid
-    # config.yaml but no OPENAI_MODEL env var ended up here with None
-    # and saw silent extraction failures (QA Finding #4, 2026-04-20).
-    hermes_config = read_hermes_llm_config()
-    if hermes_config is not None:
-        return hermes_config
-
-    logger.debug("detect_llm_config: no LLM config resolved from env or Hermes")
+    logger.debug("detect_llm_config: no LLM config resolved from env")
     return None
+
+
+def llm_unavailable_reason() -> str:
+    """Why :func:`detect_llm_config` returns ``None``, and what to set. Never
+    holds a key, an address or chat text."""
+    install = _hermes_install()
+    if install:
+        return _resolve_from_hermes(*install)[1]
+    return (
+        "no Hermes config found, and no provider API key with a model in the "
+        "environment (e.g. OPENAI_API_KEY and OPENAI_MODEL)"
+    )
 
 
 def validate_llm_config_at_load(
     context: str = "plugin-load",
 ) -> tuple[Optional[LLMConfig], Optional[str]]:
-    """Resolve LLM config once at plugin load and loudly WARN if missing.
-
-    Prior to internal#97 (rc.15), TR's auto-extraction silently logged
-    one DEBUG line per turn when :func:`detect_llm_config` returned
-    ``None`` — users saw 27+ identical log lines for a 27-turn session
-    with zero memories written, and no hint as to why. Per Pedro's
-    directive ("fail loud"), this validator runs once at plugin
-    registration so operators see a single, actionable WARNING at
-    startup instead of a per-turn stream.
-
-    Returns ``(config, None)`` on success, ``(None, reason)`` on
-    failure. The reason string is a short diagnostic intended for
-    inclusion in the WARNING body and for surfacing via the
-    quota-warning channel on first turn.
-    """
+    """Resolve the LLM config once at plugin load and WARN if there is none
+    (internal#97). Returns ``(config, None)`` or ``(None, reason)``."""
     config = detect_llm_config()
     if config is not None:
-        logger.info(
-            "TotalReclaw [%s]: LLM config OK (provider_base=%s, model=%s).",
-            context, config.base_url, config.model,
-        )
+        logger.info("TotalReclaw [%s]: LLM config OK (model=%s).", context, config.model)
         return config, None
-
-    # Build an actionable reason by re-probing the two resolution paths.
-    hermes_dir = Path.home() / ".hermes"
-    auth_exists = (hermes_dir / "auth.json").exists()
-    env_exists = (hermes_dir / ".env").exists()
-    yaml_exists = (hermes_dir / "config.yaml").exists()
-    has_any_api_key = any(
-        os.environ.get(v) for v in (
-            "ZAI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
-            "GROQ_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY",
-            "MISTRAL_API_KEY", "XAI_API_KEY", "TOGETHER_API_KEY",
-            "GEMINI_API_KEY", "GOOGLE_API_KEY", "GLM_API_KEY", "Z_AI_API_KEY",
-        )
-    )
-    has_any_model = any(
-        os.environ.get(v) for v in (
-            "HERMES_MODEL", "OPENAI_MODEL", "ANTHROPIC_MODEL", "LLM_MODEL",
-            "ZAI_MODEL", "GLM_MODEL", "OPENROUTER_MODEL", "GROQ_MODEL",
-            "DEEPSEEK_MODEL", "MISTRAL_MODEL", "XAI_MODEL", "TOGETHER_MODEL",
-            "GEMINI_MODEL", "GOOGLE_MODEL",
-        )
-    )
-    if not (yaml_exists or auth_exists):
-        reason = (
-            "no Hermes install detected at ~/.hermes (and no "
-            "{PROVIDER}_API_KEY + {PROVIDER}_MODEL in env)"
-        )
-    elif auth_exists and not has_any_model:
-        reason = (
-            "Hermes auth.json found but no model env var set — Hermes "
-            "0.10.0 writes HERMES_MODEL / {PROVIDER}_MODEL to "
-            "~/.hermes/.env at session start. Is the session running?"
-        )
-    elif not has_any_api_key and not auth_exists:
-        reason = (
-            "no provider API key found — set {PROVIDER}_API_KEY in env "
-            "or ~/.hermes/.env (e.g. ZAI_API_KEY, OPENAI_API_KEY)"
-        )
-    else:
-        reason = (
-            "config files exist but resolution failed — enable DEBUG "
-            "logging on 'totalreclaw.agent.llm_client' for details"
-        )
-
+    reason = llm_unavailable_reason()
     logger.warning(
-        "TotalReclaw [%s]: automatic memory extraction is DISABLED — %s. "
-        "Extraction will be skipped until this is fixed; explicit "
-        "totalreclaw_remember / totalreclaw_recall still work. Files checked: "
-        "~/.hermes/config.yaml=%s, ~/.hermes/auth.json=%s, ~/.hermes/.env=%s.",
+        "TotalReclaw [%s]: automatic memory extraction is DISABLED: %s. "
+        "Explicit totalreclaw_remember / totalreclaw_recall still work.",
         context, reason,
-        "present" if yaml_exists else "missing",
-        "present" if auth_exists else "missing",
-        "present" if env_exists else "missing",
     )
     return None, reason
 
@@ -1593,7 +1714,7 @@ def classify_model_unusable(status: int, body: str) -> Optional[str]:
 def _log_extraction_fallback(model: str, next_model: str, base_url: str, reason: str) -> None:
     logger.info(
         "TotalReclaw extraction model %s unusable on %s (%s); falling back to %s",
-        model, base_url, reason, next_model,
+        model, _shown_url(base_url), reason, next_model,
     )
 
 
@@ -1670,7 +1791,7 @@ async def complete_with_extraction_fallback(
                     "extraction_model=%s (source=%s, base_url=%s)",
                     provider or "unknown", chat_config.model, model,
                     plan.source if model == plan.candidates[0] else "fallback",
-                    base_url,
+                    _shown_url(base_url),
                 )
             return response, config
         if next_model is None:
@@ -1967,7 +2088,7 @@ async def _call_openai(
                     "reasoning_chars=%d) — recovering from reasoning_content. "
                     "If this recurs on z.ai, ensure the request is not "
                     "overriding thinking back to enabled.",
-                    config.base_url,
+                    _shown_url(config.base_url),
                     config.model,
                     len(reasoning),
                 )
@@ -1989,7 +2110,7 @@ async def _call_openai(
                 "usage=%s, json_response_format=%s, message_keys=%s, "
                 "reasoning_content_present=%s, reasoning_content_chars=%d, "
                 "rl_headers=%s)",
-                config.base_url,
+                _shown_url(config.base_url),
                 config.model,
                 resp.status_code,
                 len(system_prompt or ""),
