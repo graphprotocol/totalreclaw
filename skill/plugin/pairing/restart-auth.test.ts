@@ -253,6 +253,9 @@ function makeDeps(overrides: Partial<RestartAuthDeps> = {}): RestartAuthDeps {
   const chan = resolveRestartAuth(
     { senderId: '33333', channel: 'telegram', config: { channels: { telegram: { allowFrom: ['12345'] } } } }, paired);
   assert(chan.allow === false && chan.reason === 'explicit-deny-channel', 'channel list set: paired channel does not allow another sender');
+  const cmd = resolveRestartAuth(
+    { senderId: '33333', channel: 'telegram', config: { commands: { allowFrom: { telegram: ['12345'] } } } }, paired);
+  assert(cmd.allow === false && cmd.reason === 'explicit-deny-owner', 'commands list set: paired channel does not allow another sender');
 }
 
 // ---------------------------------------------------------------------------

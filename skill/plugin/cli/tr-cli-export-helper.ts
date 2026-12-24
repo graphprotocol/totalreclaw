@@ -45,7 +45,6 @@ export interface ExportedFact {
  * memories and not one can be read, that is an error, not an empty export.
  *
  * Uses /v1/subgraph relay endpoint with cursor-based pagination (id_gt).
- * Mirrors the totalreclaw_export native tool path (index.ts:4352-4415).
  */
 export async function exportAllFacts(
   walletAddress: string,
@@ -77,8 +76,11 @@ export async function exportAllFacts(
       } else {
         why = `HTTP ${resp.status}`;
       }
-    } catch {
-      why = 'the request failed';
+    } catch (err) {
+      // The name of the network fault only (ENOTFOUND, TimeoutError): no server text.
+      const e = err as { name?: unknown; cause?: { code?: unknown } } | undefined;
+      const code = String(e?.cause?.code ?? e?.name ?? '');
+      why = /^[A-Za-z0-9_]{1,40}$/.test(code) ? `the request failed: ${code}` : 'the request failed';
     }
     // A page that was not read is not the last page.
     throw new Error(`export could not read the vault (${why}); nothing was exported. Try again.`);

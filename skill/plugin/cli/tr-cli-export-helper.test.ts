@@ -27,6 +27,11 @@ await failsWith(() => new Response('SENTINEL', { status: 500 }), 'HTTP error');
 await failsWith(() => new Response(JSON.stringify({ errors: [{ message: 'x' }] })), 'query error');
 await failsWith(() => new Response(JSON.stringify({ data: {} })), 'no facts field');
 await failsWith(() => { throw new Error('offline'); }, 'network error');
+globalThis.fetch = (async () => {
+  throw new TypeError('fetch failed SENTINEL', { cause: { code: 'ENOTFOUND' } });
+}) as typeof fetch;
+await assert.rejects(exportAllFacts(owner, 'k', key), (e: Error) =>
+  e.message.includes('the request failed: ENOTFOUND') && !e.message.includes('SENTINEL'));
 
 // A first page that fails is not "no memories".
 globalThis.fetch = (async () => new Response('', { status: 503 })) as typeof fetch;
