@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import logging
 import os
 import re
@@ -2907,8 +2908,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                     raise
                 except Exception as e:  # one bad entry must not hold the others
                     entry["pin_tried_at"] = time.time()
-                    # The vault gave no answer: not the summary's fault, no try counted.
-                    (no_time if getattr(e, "vault", False) else unanswered).append(entry)
+                    (no_time if getattr(e, "no_try", False) else unanswered).append(entry)
                     continue
                 if dropped:
                     _push_notice(state, PIN_DROPPED_NOTICE)
@@ -3262,8 +3262,9 @@ PIN_GIVEN_UP_NOTICE = (
 class PinUnchecked(Exception):
     """A session Crystal could not be checked against the pinned facts."""
 
-    #: The vault gave no answer, so not even the pins are known.
-    vault = False
+    #: Not the summary's fault (the vault gave no answer, or vectors are still
+    #: being made): the queue counts no try.
+    no_try = False
 
 
 def _drop_pin_conflicts(
@@ -3299,7 +3300,16 @@ def _drop_pin_conflicts(
 
 
 def _words(text: str) -> set[str]:
-    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 3}
+    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 3} - {"user", "users"}
+
+
+#: Vectors made here for pins that have none, so that a later try goes on where
+#: this one stopped. Keyed by a hash of the pin's text.
+_PIN_VECTORS: dict[str, list[float]] = {}
+
+
+def _pin_key(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
 def _check_against_pins(crystal, client, llm_config, until: float, dropped: Optional[list]):
@@ -3328,7 +3338,7 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
             raise
         logger.info("Session Crystal: pinned facts not read (%s)", type(e).__name__)
         no_answer = PinUnchecked()
-        no_answer.vault = True
+        no_answer.no_try = True
         raise no_answer from e
     pins = [r for r in found or [] if getattr(r, "pinned", False) is True and r.text]
     if not pins:
@@ -3337,10 +3347,28 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
     said = _words(" ".join(texts))
 
     def _closeness(pin) -> float:
-        scores = [c for c in (_cosine_or_none(v, getattr(pin, "embedding", None)) for v in vectors) if c is not None]
-        if scores:
-            return max(scores)
-        # No vector: asked when it shares a word, after every pin that has one.
+        if embedding is None:  # no model here: the pins that share the largest part of their words
+            words = _words(pin.text)
+            return CRYSTAL_PIN_MIN_COSINE + len(words & said) / max(1, len(words))
+
+        def best(vector) -> Optional[float]:
+            return max((c for c in (_cosine_or_none(v, vector) for v in vectors) if c is not None), default=None)
+
+        score = best(getattr(pin, "embedding", None))
+        if score is None:  # pinned where no vector was made: it is made here
+            key = _pin_key(pin.text)
+            vector = _PIN_VECTORS.get(key)
+            if vector is None:
+                if time.monotonic() >= until:
+                    out_of_time = PinUnchecked()
+                    out_of_time.no_try = True  # the next try has the vectors made so far
+                    raise out_of_time
+                vector = _vector(pin.text)
+                if vector is not None:
+                    _PIN_VECTORS[key] = vector
+            score = best(vector)
+        if score is not None:
+            return score
         return CRYSTAL_PIN_MIN_COSINE if _words(pin.text) & said else 0.0
 
     ranked = sorted(((_closeness(p), p) for p in pins), key=lambda x: -x[0])

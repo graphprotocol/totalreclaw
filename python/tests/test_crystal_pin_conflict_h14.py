@@ -132,13 +132,59 @@ def test_the_vault_is_not_read_without_time(run):
     assert not recall.called
 
 
-@pytest.mark.parametrize("text, asked_about", [
-    ("Analytics moves to ClickHouse.", 1), ("Vegetarian dinners only.", 0),
-])
-def test_a_pin_without_a_vector_is_chosen_by_shared_words(run, text, asked_about):
-    pin = SimpleNamespace(id="p3", text=text, pinned=True, embedding=None)
-    _, asked = run(_crystal("User will keep analytics in Postgres."), [set()], found=(pin,))
-    assert len(asked) == asked_about
+def _blind(i, text):
+    return SimpleNamespace(id=f"b{i}", text=text, pinned=True, embedding=None)
+
+
+def _check(monkeypatch, pins, vector, seconds=60):
+    """The pins asked about, with ``vector(text)`` as the embedding model."""
+    asked = []
+
+    async def ask(config, pinned, parts, timeout):
+        asked.append(pinned)
+        return set()
+
+    lifecycle._PIN_VECTORS.clear()
+    monkeypatch.setattr(lifecycle, "llm_parts_against_pin", ask)
+    monkeypatch.setattr("totalreclaw.embedding.get_embedding", vector)
+    client = SimpleNamespace(recall=AsyncMock(return_value=list(pins)))
+    lifecycle._drop_pin_conflicts(_crystal(), client, object(), time.monotonic() + seconds)
+    return asked
+
+
+def test_a_pin_without_a_vector_gets_one_here(monkeypatch):
+    pins = [_blind(1, "Vegetarian dinners only."), _blind(2, "Analytics moves to ClickHouse.")]
+    asked = _check(monkeypatch, pins, lambda t: [0.0, 1.0] if t.startswith("Vegetarian") else [1.0, 0.0])
+    assert asked == [pins[1].text]
+
+
+def test_without_a_model_the_pins_that_share_most_words_are_asked(monkeypatch):
+    def broken(text):
+        raise OSError("no model")
+
+    others = [_blind(i, f"User likes analytics report number {i} on Fridays.") for i in range(6)]
+    close = _blind(9, "Analytics stays in Postgres.")
+    assert close.text in _check(monkeypatch, [*others, close], broken)
+
+
+def test_vectors_made_before_the_time_ran_out_are_kept(monkeypatch):
+    pins = [_blind(i, f"Pinned decision {i}.") for i in range(20)]
+    made = []
+
+    def slow(text):
+        made.append(text)
+        time.sleep(0.1)
+        return [1.0, 0.0]
+
+    with pytest.raises(lifecycle.PinUnchecked):
+        _check(monkeypatch, pins, slow, seconds=1.5)
+    first = [t for t in made if t.startswith("Pinned")]
+    assert 0 < len(first) < len(pins)
+
+    made.clear()
+    client = SimpleNamespace(recall=AsyncMock(return_value=pins))
+    assert lifecycle._drop_pin_conflicts(_crystal(), client, object(), time.monotonic() + 30) is not None
+    assert not set(first) & set(made)
 
 
 def test_no_question_after_the_time_limit(run):
@@ -395,7 +441,8 @@ def test_the_finalize_budget_reaches_the_check(monkeypatch):
     assert 0 < seen[0] - time.monotonic() <= 5
 
 
-def test_pins_without_a_vector_do_not_push_out_a_close_pin(run):
+def test_pins_without_a_vector_do_not_push_out_a_close_pin(run, monkeypatch):
+    lifecycle._PIN_VECTORS.update({lifecycle._pin_key("User keeps Postgres analytics notes."): [0.0, 1.0]})
     blind = [
         SimpleNamespace(id=f"b{i}", text="User keeps Postgres analytics notes.", pinned=True, embedding=None)
         for i in range(lifecycle.CRYSTAL_PIN_MAX_FACTS)
