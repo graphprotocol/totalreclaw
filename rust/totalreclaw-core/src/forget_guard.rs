@@ -366,6 +366,12 @@ pub struct ForgottenEntry {
     /// Decrypted embedding of the forgotten fact, if known.
     #[serde(default, deserialize_with = "crate::reranker::vector_or_none")]
     pub embedding: Option<Vec<f64>>,
+    /// Set by the client for a fact that was forgotten or asked about in this
+    /// conversation: every mention of it then counts, in any form of its words
+    /// ("allergic", "allergy"). Read by [`check_forgotten_write`], the summary
+    /// cleaning and the row check of [`crate::forget_sweep`].
+    #[serde(default)]
+    pub strict: bool,
 }
 
 /// Ids only: the text and the embedding are memory content.
@@ -1076,11 +1082,14 @@ pub(crate) struct Needles<'a> {
     /// [`normalize_fact_text`] of each sentence unit, with a content word, of
     /// each forgotten text.
     sentences: BTreeSet<String>,
+    /// The content words of the entries marked [`ForgottenEntry::strict`].
+    strict: Vec<Needle<'a>>,
 }
 
 pub(crate) fn needles(entries: &[ForgottenEntry]) -> Needles<'_> {
     Needles {
         list: entries.iter().map(needle).collect(),
+        strict: strict_needles(entries),
         sentences: entries
             .iter()
             .flat_map(|e| split_units(&e.text))
@@ -1092,7 +1101,7 @@ pub(crate) fn needles(entries: &[ForgottenEntry]) -> Needles<'_> {
 
 impl Needles<'_> {
     pub(crate) fn hit(&self, hay: &Haystack<'_>) -> bool {
-        self.list.iter().any(|n| hay.hits(n))
+        self.list.iter().any(|n| hay.hits(n)) || self.strict.iter().any(|n| mentions_strictly(n, hay))
     }
 
     /// Words that would hit, kept from it only by a relation word: "User and
@@ -1349,6 +1358,12 @@ fn mentions_by_stem(needle: &Needle<'_>, hay: &Haystack<'_>) -> bool {
     let same = |a: &str, b: &str| {
         a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count() >= STEM_CHARS
     };
+    shares_enough(needle, hay, same)
+}
+
+/// All words of the fact, or at least 2 that are half of them, are in the text,
+/// as themselves or as `same` takes them.
+fn shares_enough(needle: &Needle<'_>, hay: &Haystack<'_>, same: impl Fn(&str, &str) -> bool) -> bool {
     let total = needle.tokens.len();
     let shared = needle
         .tokens
@@ -1356,6 +1371,38 @@ fn mentions_by_stem(needle: &Needle<'_>, hay: &Haystack<'_>) -> bool {
         .filter(|w| hay.has(w) || hay.tokens.iter().any(|h| same(w, h)))
         .count();
     total > 0 && (shared == total || (shared >= 2 && shared * 2 >= total))
+}
+
+fn strict_needles(entries: &[ForgottenEntry]) -> Vec<Needle<'_>> {
+    entries
+        .iter()
+        .filter(|e| e.strict)
+        .map(|e| content_needle(needle(e)))
+        .collect()
+}
+
+/// Every mention counts: the word for the person is left out, and a word also
+/// meets another form of it ("blind", "blindness").
+fn mentions_strictly(needle: &Needle<'_>, hay: &Haystack<'_>) -> bool {
+    let same = |a: &str, b: &str| {
+        let common = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+        let shorter = a.chars().count().min(b.chars().count());
+        common >= STEM_CHARS || (common == shorter && shorter >= STEM_CHARS - 1)
+    };
+    hay.mentions(needle) || shares_enough(needle, hay, same)
+}
+
+/// Id of the first entry marked strict that a sentence mentions.
+fn strictly_mentioned(units: &[&str], entries: &[ForgottenEntry]) -> Option<String> {
+    let needles = strict_needles(entries);
+    if needles.is_empty() {
+        return None;
+    }
+    let units: Vec<Haystack<'_>> = units.iter().map(|u| Haystack::new(u)).collect();
+    needles
+        .iter()
+        .find(|n| units.iter().any(|u| mentions_strictly(n, u)))
+        .map(|n| n.id.to_string())
 }
 
 /// Why a new write would bring forgotten content back.
@@ -1419,7 +1466,9 @@ pub fn check_forgotten_write(
         })
         // Last, so that it only refuses what was stored before.
         .or_else(|| {
-            declined_entry(&units, entries).map(|id| ForgottenWrite {
+            declined_entry(&units, entries)
+                .or_else(|| strictly_mentioned(&units, entries))
+                .map(|id| ForgottenWrite {
                 decision: ForgottenWriteKind::Note,
                 id: Some(id),
             })
@@ -1480,6 +1529,7 @@ mod tests {
 
     fn entry(id: &str, text: &str, emb: Option<Vec<f64>>) -> ForgottenEntry {
         ForgottenEntry {
+            strict: false,
             id: id.into(),
             text: text.into(),
             embedding: emb,

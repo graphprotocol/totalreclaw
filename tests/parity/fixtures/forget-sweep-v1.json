@@ -4445,7 +4445,38 @@
    ],
    "blob": "{\"id\":\"b\",\"text\":\"Volunteer work at the vet school fair\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_summary\":\"User works as a vet assistant.\",\"key_outcomes\":[\"Raised 400 euros\"]}}",
    "expected": null
-  }
+  },
+    {
+      "name": "strict_cuts_the_sentence_and_the_item",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is allergic to peanuts",
+          "strict": true
+        }
+      ],
+      "blob": "{\"id\":\"s\",\"text\":\"We named the wiki. There was talk of a peanut allergy before lunch. We wrote an agenda.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\",\"key_outcomes\":[\"Agenda for Monday\",\"Peanut allergy\"]}}",
+      "expected": {
+        "dropped": [
+          "There was talk of a peanut allergy before lunch.",
+          "Peanut allergy"
+        ],
+        "blob": {
+          "id": "s",
+          "text": "We named the wiki. We wrote an agenda.",
+          "type": "summary",
+          "source": "derived",
+          "created_at": "2026-01-01T00:00:00Z",
+          "schema_version": "1.0",
+          "metadata": {
+            "subtype": "session_crystal",
+            "key_outcomes": [
+              "Agenda for Monday"
+            ]
+          }
+        }
+      }
+    }
  ],
  "row_kind_cases": [
   {
@@ -4579,7 +4610,19 @@
     }
    ],
    "expected": true
-  }
+  },
+    {
+      "name": "strict_mention_in_a_fact",
+      "blob": "{\"id\": \"b\", \"text\": \"There was talk of a peanut allergy before lunch.\", \"type\": \"claim\", \"source\": \"user\", \"created_at\": \"2026-01-01T00:00:00Z\", \"schema_version\": \"1.0\"}",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is severely allergic to peanuts",
+          "strict": true
+        }
+      ],
+      "expected": true
+    }
  ],
  "rows_hits_cases": [
   {

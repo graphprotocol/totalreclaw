@@ -3162,6 +3162,76 @@
       "text": "Der Nutzer speichert seine Fotos nicht in der Cloud, das ist ihm wichtig",
       "embedding": null,
       "expected": null
+    },
+    {
+      "name": "strict_any_mention",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is allergic to peanuts",
+          "strict": true
+        }
+      ],
+      "text": "There was talk of a peanut allergy before lunch.",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "same_text_without_strict_is_stored",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is allergic to peanuts"
+        }
+      ],
+      "text": "There was talk of a peanut allergy before lunch.",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "strict_longer_word_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is colour blind",
+          "strict": true
+        }
+      ],
+      "text": "The user stored then revoked a colour-blindness fact",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "strict_ignores_the_word_for_the_person_de",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "Der Nutzer züchtet Orchideen",
+          "strict": true
+        }
+      ],
+      "text": "Der Nutzer fragte nach einer Agenda für Montag",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "strict_needs_the_content",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is allergic to peanuts",
+          "strict": true
+        }
+      ],
+      "text": "User asked for wiki name ideas",
+      "embedding": null,
+      "expected": null
     }
   ]
 }
