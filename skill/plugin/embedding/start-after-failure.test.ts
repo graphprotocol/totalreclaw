@@ -24,8 +24,10 @@ const files: Record<string, string> = {
     name: '@huggingface/transformers', type: 'module', exports: { '.': './index.mjs' },
   }),
   'node_modules/@huggingface/transformers/index.mjs': `
-export class AutoTokenizer { static async from_pretrained() { return async () => ({}); } }
-export class AutoModel { static async from_pretrained() {
+export const env = { cacheDir: null };
+export class AutoTokenizer { static async from_pretrained(id, o) { (globalThis.revisions ??= []).push(o?.revision); return async () => ({}); } }
+export class AutoModel { static async from_pretrained(id, o) {
+  (globalThis.revisions ??= []).push(o?.revision);
   globalThis.loads = (globalThis.loads ?? 0) + 1;
   if (globalThis.modelFails) throw new Error('model download failed');
   return async () => ({ sentence_embedding: { data: new Float32Array(640).fill(1) } });
@@ -78,6 +80,9 @@ ahead += 31_000;
 const both = await Promise.all([generateEmbedding('tea'), generateEmbedding('coffee')]);
 assert(both.every((v) => v.length === 640), 'then it works, without a restart');
 assert(g.loads === 1, `two callers share one load (${g.loads})`);
+
+const asked = (globalThis as { revisions?: string[] }).revisions ?? [];
+assert(asked.length > 0 && asked.every((r) => /^[0-9a-f]{40}$/.test(r)), 'the model is asked for by commit');
 
 fs.rmSync(root, { recursive: true, force: true });
 console.log(`# ${passed} passed, ${failed} failed`);

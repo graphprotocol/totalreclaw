@@ -19,6 +19,8 @@ import { AutoTokenizer, AutoModel } from '@huggingface/transformers';
 
 /** Harrier-OSS-v1-270M ONNX model (q4 quantized). */
 const MODEL_ID = 'onnx-community/harrier-oss-v1-270m-ONNX';
+/** The one commit of the model repo that is loaded; the same in every client (tests/parity). */
+const MODEL_REVISION = 'd59c919d0159aea2c19ed7d04288fcdd048d0f9c';
 
 /** Fixed output dimensionality. */
 const EMBEDDING_DIM = 640;
@@ -43,8 +45,8 @@ export async function generateEmbedding(
 ): Promise<number[]> {
   if (!model) {
     console.error('[TotalReclaw] Downloading embedding model (~344MB, first run only)...');
-    tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID);
-    model = await AutoModel.from_pretrained(MODEL_ID, { dtype: 'q4' });
+    tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID, { revision: MODEL_REVISION });
+    model = await AutoModel.from_pretrained(MODEL_ID, { revision: MODEL_REVISION, dtype: 'q4' });
     console.error('[TotalReclaw] Embedding model ready.');
   }
 

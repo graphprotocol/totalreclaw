@@ -22,6 +22,8 @@ const EMBEDDING_DIM = 640;
 
 /** Model ID on HuggingFace Hub */
 const MODEL_ID = 'onnx-community/harrier-oss-v1-270m-ONNX';
+/** The one commit of the model repo that is loaded; the same in every client (tests/parity). */
+const MODEL_REVISION = 'd59c919d0159aea2c19ed7d04288fcdd048d0f9c';
 
 /**
  * Embedding model using @huggingface/transformers + ONNX Runtime
@@ -43,8 +45,8 @@ export class EmbeddingModel {
   async load(_modelPath?: string): Promise<void> {
     try {
       console.error('[TotalReclaw] Downloading embedding model (~344MB, first run only)...');
-      this.tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID);
-      this.model = await AutoModel.from_pretrained(MODEL_ID, { dtype: 'q4' });
+      this.tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID, { revision: MODEL_REVISION });
+      this.model = await AutoModel.from_pretrained(MODEL_ID, { revision: MODEL_REVISION, dtype: 'q4' });
       console.error('[TotalReclaw] Embedding model ready.');
       this.isLoaded = true;
     } catch (error) {

@@ -31,6 +31,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { loadEmbedder } from './embedder-loader.js';
+import { moveOldModelFiles } from './model-cache-move.js';
 import { resolveCacheLayout, quickCacheProbe } from './embedder-cache.js';
 
 interface ModelConfig {
@@ -38,6 +39,7 @@ interface ModelConfig {
   semanticId: string;
   /** Hugging Face / ONNX repo id used by the bundled `transformers` lib. */
   hfId: string;
+  revision: string;
   dims: number;
   /** 'sentence_embedding' for models with pre-pooled output, 'mean' / 'last_token' for pipeline models. */
   pooling: string;
@@ -49,6 +51,8 @@ interface ModelConfig {
 const HARRIER_MODEL: ModelConfig = {
   semanticId: 'harrier-oss-270m-q4',
   hfId: 'onnx-community/harrier-oss-v1-270m-ONNX',
+  /** The one commit of the model repo that is loaded; the same in every client (tests/parity). */
+  revision: 'd59c919d0159aea2c19ed7d04288fcdd048d0f9c',
   dims: 640,
   pooling: 'sentence_embedding',
   size: '~344MB',
@@ -294,13 +298,18 @@ export async function generateEmbedding(
       );
     }
 
+    const { env } = transformers as { env?: { cacheDir?: string | null } };
+    if (env?.cacheDir) await moveOldModelFiles(env.cacheDir, model.hfId, model.revision);
+
     if (model.pooling === 'sentence_embedding') {
-      autoTokenizer = await AutoTokenizer.from_pretrained(model.hfId);
+      autoTokenizer = await AutoTokenizer.from_pretrained(model.hfId, { revision: model.revision });
       autoModel = await AutoModel.from_pretrained(model.hfId, {
+        revision: model.revision,
         dtype: model.dtype as any,
       });
     } else {
       pipelineExtractor = await pipeline('feature-extraction', model.hfId, {
+        revision: model.revision,
         dtype: model.dtype as any,
       });
     }

@@ -355,13 +355,12 @@ export async function runSetup(
 
     // ── Step 6: Pre-download Embedding Model ────────────────────────────
 
-    console.log('\nDownloading embedding model (one-time, ~164MB)...');
+    console.log('\nDownloading embedding model (one-time, ~230MB)...');
     console.log('This enables local, private semantic search — no API calls needed.\n');
     try {
-      const { pipeline } = await import('@huggingface/transformers');
-      await pipeline('feature-extraction', 'onnx-community/harrier-oss-v1-270m-ONNX', {
-        dtype: 'q8',
-      });
+      // The server's own loader, so that setup gets the files the server reads.
+      const { generateEmbedding } = await import('../subgraph/embedding.js');
+      await generateEmbedding('warm-up');
       console.log('Embedding model downloaded and cached.');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
