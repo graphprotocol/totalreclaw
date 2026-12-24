@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SharedForgottenList } from './forget-ledger.js';
+import { SharedForgottenList } from '../forget/ledger.js';
 import { guardedStore, hiddenRows, rankAllowed, writeGuard } from './forget-write-guard.js';
 import { guardCuration } from './forget-op.js';
 import { runCurationOp } from './curation-op.js';
@@ -21,9 +21,10 @@ const SCUBA = 'User wants to get a scuba diving certification';
 const PIZZA = "User's favourite pizza topping is mushroom";
 const OWNER = `0x${'ab'.repeat(20)}`;
 const KEY = Buffer.alloc(32, 1);
+const core = () => createRequire(import.meta.url)('@totalreclaw/core');
 const newDir = () => mkdtempSync(join(tmpdir(), 'follow-'));
 const list = (...texts: string[]) => {
-  const l = new SharedForgottenList(newDir(), OWNER, KEY);
+  const l = new SharedForgottenList(newDir(), OWNER, KEY, core);
   texts.forEach((text, i) => l.add({ id: `f${i}`, text }));
   return l;
 };
@@ -31,7 +32,7 @@ const doc = (text: string) => JSON.stringify({ id: 'r', text, type: 'claim', sou
 const unreadableList = () => {
   const dir = newDir();
   writeFileSync(join(dir, `forget-ledger-${OWNER}.sealed`), 'broken');
-  return new SharedForgottenList(dir, OWNER, KEY);
+  return new SharedForgottenList(dir, OWNER, KEY, core);
 };
 
 const tests: Array<[string, () => Promise<void> | void]> = [
@@ -124,7 +125,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['the list warns again after it could be read', () => {
     const dir = newDir();
     const path = join(dir, `forget-ledger-${OWNER}.sealed`);
-    const l = new SharedForgottenList(dir, OWNER, KEY);
+    const l = new SharedForgottenList(dir, OWNER, KEY, core);
     const lines: string[] = [];
     const real = console.warn;
     console.warn = (line: string) => { lines.push(line); };
