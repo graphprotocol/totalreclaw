@@ -93,7 +93,7 @@ const save_ = async (params: Record<string, unknown>) => {
   return JSON.parse(out.content[0].text) as Record<string, any>;
 };
 const importTexts = async (texts: string[]) => handlePluginImportFrom(
-  { source: 'mem0', content: JSON.stringify(texts.map((memory, i) => ({ id: String(i), memory }))) },
+  { source: 'mem0', content: JSON.stringify(texts.map((memory, i) => ({ id: String(i), memory }))), disclosure_confirmed: true },
   logger,
 ) as Promise<Record<string, any>>;
 const noValueIn = (lines: string, texts: string[]) => {

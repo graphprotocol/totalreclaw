@@ -476,18 +476,6 @@ def test_a_summary_that_waited_for_something_else_is_checked(queued, monkeypatch
     assert _drain(queued) == 0 and queued.stored == [] and queued.queue.count() == 0
 
 
-def test_the_worker_hands_the_pin_notices_to_the_live_state():
-    from totalreclaw.hermes import drain_worker
-
-    said: list[str] = []
-    live = SimpleNamespace(push_quota_notice=said.append)
-    batch = SimpleNamespace(_quota_warning=f"{lifecycle.PIN_DROPPED_NOTICE}\n\nTotalReclaw: queued.")
-
-    drain_worker._push_pin_notices(batch, live)
-
-    assert said == [lifecycle.PIN_DROPPED_NOTICE]
-
-
 def test_the_finalize_budget_reaches_the_check(monkeypatch):
     from totalreclaw.hermes import hooks
 
@@ -513,3 +501,34 @@ def test_pins_without_a_vector_do_not_push_out_a_close_pin(run, monkeypatch):
     close = SimpleNamespace(id="p9", text="Analytics moves to ClickHouse.", pinned=True, embedding=[1.0, 0.9])
     _, asked = run(_crystal(), [set()] * 4, found=(*blind, close))
     assert close.text in [pinned for pinned, _ in asked]
+
+
+def test_the_word_user_is_not_a_shared_word(monkeypatch):
+    def broken(text):
+        raise OSError("no model")
+
+    others = [_blind(i, f"User likes jazz{i}.") for i in range(4)]
+    close = _blind(9, "Analytics stays in Postgres until the whole finance group signs.")
+    assert _check(monkeypatch, [*others, close], broken) == [close.text]
+
+
+def test_pins_whose_vector_cannot_be_made_are_ranked_by_shared_words(monkeypatch):
+    def only_the_summary(text):
+        if text.startswith("Pinned") or text.startswith("Analytics stays"):
+            raise OSError("no vector for this text")
+        return [1.0, 0.0]
+
+    others = [_blind(i, f"Pinned: decided about something else entirely, number {i}.") for i in range(4)]
+    close = _blind(9, "Analytics stays in Postgres.")
+    assert _check(monkeypatch, [*others, close], only_the_summary)[0] == close.text
+
+
+def test_a_pin_with_a_vector_comes_before_pins_found_by_words(monkeypatch):
+    def only_some(text):
+        if text.startswith("Analytics postgres"):
+            raise OSError("no vector for this text")
+        return [0.6, 0.8] if text.startswith("Warehouse") else [1.0, 0.0]
+
+    blind = [_blind(i, f"Analytics postgres {i}.") for i in range(4)]
+    near = _blind(9, "Warehouse goes columnar.")  # cosine 0.6, no shared word
+    assert _check(monkeypatch, [*blind, near], only_some)[0] == near.text

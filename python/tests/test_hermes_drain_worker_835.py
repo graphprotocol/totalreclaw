@@ -568,3 +568,173 @@ def test_worker_logs_queue_state(env, monkeypatch, caplog):
     assert lines[0].startswith("pending-extract: drained 1, 1 left, oldest ")
     assert lines[1].startswith("pending-extract: drained 1, 0 left, oldest ")
     assert lines[0].endswith("m")
+
+
+# ------------------------------------------------ what the worker says and keeps
+
+
+class Says(Extract):
+    """A drained batch whose run has something to tell the user."""
+
+    def __init__(self, say):
+        super().__init__()
+        self.say = say
+
+    def __call__(self, state, *a, **kw):
+        self.say(state)
+        return super().__call__(state, *a, **kw)
+
+
+def test_every_notice_of_a_drained_batch_reaches_the_live_session(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+
+    def say(st):
+        st.announce_write_quota("QUOTA USED UP")
+        st.push_quota_notice("DROPPED AFTER 5 TRIES")
+
+    monkeypatch.setattr(hooks, "_auto_extract", Says(say))
+    live = _state()
+    _worker().run_until_idle(live)
+
+    told = live.get_quota_warning()
+    assert "QUOTA USED UP" in told and "DROPPED AFTER 5 TRIES" in told
+    assert live.write_quota_announced is True  # not said again by the live session
+
+
+def test_writes_that_work_again_in_the_worker_are_told_and_reset_the_mark(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+
+    def say(st):
+        assert st.write_quota_announced is True
+        st.push_quota_notice("SAVING WORKS AGAIN")
+        st.reset_write_quota_announcement()
+
+    monkeypatch.setattr(hooks, "_auto_extract", Says(say))
+    live = _state()
+    live.mark_write_quota_announced()
+    _worker().run_until_idle(live)
+
+    assert "SAVING WORKS AGAIN" in live.get_quota_warning()
+    assert live.write_quota_announced is False
+
+
+def test_a_drained_batch_with_a_late_dropped_fact_is_read_again(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+
+    class Late(Extract):
+        def __call__(self, state, *a, **kw):
+            if not self.calls:  # the first run dropped a fact and marked nothing
+                self.calls.append({})
+                state._extraction_late_dropped = True
+                return []
+            return super().__call__(state, *a, **kw)
+
+    extract = Late()
+    monkeypatch.setattr(hooks, "_auto_extract", extract)
+    _worker().run_until_idle(_state())
+
+    assert len(extract.calls) == 2 and extract.calls[1]["texts"][0] == "turn-0"
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 0
+
+
+class AlwaysLate(Extract):
+    """Every run drops a fact at the last check, for the batches in *which*."""
+
+    def __init__(self, times: int, which: str = ""):
+        super().__init__()
+        self.times, self.which = times, which
+
+    def __call__(self, state, *a, **kw):
+        texts = [m["content"] for m in state.get_unprocessed_messages()]
+        if self.which in texts[0] and self.times > 0:
+            self.times -= 1
+            self.calls.append({"texts": texts})
+            state._extraction_late_dropped = True
+            return []
+        return super().__call__(state, *a, **kw)
+
+
+def test_a_batch_read_again_gets_one_session_summary(env, monkeypatch):
+    """The first process ends before the re-read, the next one finishes it."""
+    pending_drain.enqueue_messages(
+        OWNER, [{"role": "user", "content": "turn-0"}], session_id="s-c", crystal=True, vault=QUEUE_VAULT)
+    summaries: list = []
+    monkeypatch.setattr(hooks, "_session_debrief", lambda *a, **k: summaries.append(k))
+    monkeypatch.setattr(hooks, "_auto_extract", AlwaysLate(times=1))
+
+    for _ in range(2):
+        hooks._deferred_crystals_done.clear()  # a new process has none
+        _worker(max_requeue_retries=0).run_until_idle(_state())
+
+    assert len(summaries) == 1
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 0
+
+
+def test_a_batch_is_read_again_three_times_at_most_with_a_wait(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+    extract = AlwaysLate(times=100)
+    monkeypatch.setattr(hooks, "_auto_extract", extract)
+    live = _state()
+    w = _worker(requeue_sleep_s=0.037)
+    waits: list = []
+    monkeypatch.setattr(w._stop, "wait", lambda s: waits.append(s) or False)
+
+    w.run_until_idle(live)
+
+    assert len(extract.calls) == 4 and waits.count(0.037) == 3
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 0
+    assert pending_drain.REREAD_NOTICE in live.get_quota_warning()
+
+
+def test_a_batch_read_again_goes_behind_the_later_ones(env, monkeypatch):
+    _journal_backlog(monkeypatch, 2)
+    extract = AlwaysLate(times=1, which="turn-0")
+    monkeypatch.setattr(hooks, "_auto_extract", extract)
+    _worker().run_until_idle(_state())
+
+    assert [c["texts"][0] for c in extract.calls] == ["turn-0", "turn-1", "turn-0"]
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 0
+
+
+def test_a_notice_the_live_session_already_holds_is_not_said_twice(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+
+    def say(st):
+        st.push_quota_notice("PIN NOTICE")
+        st.push_quota_notice("SENSITIVE NOTICE")
+
+    monkeypatch.setattr(hooks, "_auto_extract", Says(say))
+    live = _state()
+    live.push_quota_notice("PIN NOTICE")
+    _worker().run_until_idle(live)
+
+    told = live.get_quota_warning()
+    assert told.count("PIN NOTICE") == 1 and "SENSITIVE NOTICE" in told
+
+
+def test_a_used_up_quota_told_while_the_batch_ran_is_not_told_again(env, monkeypatch):
+    from totalreclaw.agent.write_quota import WRITE_REFUSED_PREFIX
+
+    _journal_backlog(monkeypatch, 1)
+    live = _state()
+
+    def say(st):
+        live.mark_write_quota_announced()  # a tool of the live chat told it
+        st.announce_write_quota(f"{WRITE_REFUSED_PREFIX} more")
+        st.push_quota_notice("OTHER")
+
+    monkeypatch.setattr(hooks, "_auto_extract", Says(say))
+    _worker().run_until_idle(live)
+
+    told = live.get_quota_warning()
+    assert "OTHER" in told and WRITE_REFUSED_PREFIX not in told
+    assert live.write_quota_announced is True
+
+
+def test_an_update_notice_does_not_replace_a_waiting_notice(env, monkeypatch):
+    monkeypatch.setattr("totalreclaw.update_notice.maybe_build_update_notice", lambda *a: "NEW VERSION")
+    monkeypatch.setattr("totalreclaw.update_notice.mark_notified", lambda: None)
+    st = _state()
+    st.push_quota_notice("WAITING")
+    hooks._maybe_queue_update_notice(st, {"features": {"latest_stable_python": "99.0.0"}})
+    assert "WAITING" in st.get_quota_warning() and "NEW VERSION" in st.get_quota_warning()

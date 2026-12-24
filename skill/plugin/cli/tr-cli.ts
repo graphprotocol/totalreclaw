@@ -287,7 +287,7 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
   // call. Cheap eth_call to the SimpleAccountFactory; CREATE2 deterministic.
   let walletAddress: string;
   try {
-    walletAddress = await deriveSmartAccountAddress(mnemonic, CONFIG.chainId);
+    walletAddress = await deriveSmartAccountAddress(mnemonic);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     die(`Failed to derive Smart Account address: ${msg}`);
@@ -934,7 +934,7 @@ export async function main(): Promise<void> {
         '        To dump memories outside the agent, use the export command.\n\n' +
         'Import + Upgrade: NOT on the standalone CLI. They run inside the gateway\n' +
         '        process via the `openclaw totalreclaw` subcommand chain:\n' +
-        '          openclaw totalreclaw import from <source> [--file <path>] [--dry-run] [--json]\n' +
+        '          openclaw totalreclaw import from <source> [--file <path>] [--dry-run] [--json] [--yes]\n' +
         '          openclaw totalreclaw import status [--id <importId>] [--json]\n' +
         '          openclaw totalreclaw import abort <importId> [--json]\n' +
         '          openclaw totalreclaw upgrade [--json]\n' +

@@ -37,7 +37,8 @@ const RELAY_EDGE = '0x' + '1234567890'.repeat(4);
 const CACHED_EDGE = '0x' + '9999999999'.repeat(4);
 const ENV_EDGE = '0x' + 'abcdefabcd'.repeat(4);
 const BUILT_IN = core.getDataEdgeAddress().toLowerCase().slice(2);
-const SMART_ACCOUNT = '0x' + 'a1'.repeat(20);
+/** The Smart Account of the test phrase's key. */
+const SMART_ACCOUNT = '0xa3abdc7f6334cd3ee466a115f30522377787c024';
 const FACT_ID = '0b9f2c1e-1111-4222-8333-444455556666';
 
 let failures = 0;
@@ -107,8 +108,6 @@ async function run(argv: string[], billing: Billing, opts: { refuse?: string } =
     }
     const req = JSON.parse(String(init?.body ?? '{}'));
     const reply = (result: unknown) => json({ jsonrpc: '2.0', id: req.id ?? 1, result });
-    // Smart Account derivation: a read against the public chain RPC.
-    if (req.params?.[0]?.data?.startsWith('0x8cb84e18')) return reply('0x' + '0'.repeat(24) + SMART_ACCOUNT.slice(2));
     r.bundler.push(req.method);
     if (req.method === 'pimlico_getUserOperationGasPrice') return reply({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
     if (req.method === 'eth_getCode') return reply('0x1234');

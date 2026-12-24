@@ -1241,6 +1241,7 @@ def auto_extract(
         # re-stamps facts with the original session. ``relay._session_id`` here
         # reflects any active override, so a re-deferred drain preserves it.
         owner = _owner_address(state)
+        draining = getattr(state, "_extraction_drain", False) is True
         if session_id_override is not None:
             source_session_id = session_id_override or None
         else:
@@ -1263,7 +1264,8 @@ def auto_extract(
                 "process exits.", len(messages),
             )
             try:
-                state.set_quota_warning(_INTERPRETER_SHUTDOWN_LOST_NOTE.format(n=len(messages)))
+                if not draining:  # a drain keeps its record: nothing to tell
+                    state.set_quota_warning(_INTERPRETER_SHUTDOWN_LOST_NOTE.format(n=len(messages)))
             except Exception:
                 pass
         elif where == "disk":
@@ -1276,9 +1278,10 @@ def auto_extract(
                 len(messages),
             )
             try:
-                state.set_quota_warning(
-                    _INTERPRETER_SHUTDOWN_QUOTA_NOTE.format(n=len(messages))
-                )
+                if not draining:
+                    state.set_quota_warning(
+                        _INTERPRETER_SHUTDOWN_QUOTA_NOTE.format(n=len(messages))
+                    )
             except Exception:
                 pass
         else:
@@ -1777,6 +1780,8 @@ def _auto_extract_inner(
     # No loop: the next run knows the entry from its start.
     if not late_dropped:
         state.mark_messages_processed()
+    else:
+        state._extraction_late_dropped = True  # a drain keeps its batch
     logger.info(
         "auto-extract: %d proposals, %d pii-dropped, %d noop, %d gate-skipped, "
         "%d forget-skipped, %d stored, %d other %s",
@@ -3349,7 +3354,7 @@ def _drop_pin_conflicts(
 
 
 def _words(text: str) -> set[str]:
-    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 3}
+    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 3} - {"user", "users"}
 
 
 #: Vectors made here for pins that have none, once per process. Keyed by a hash
@@ -3395,11 +3400,14 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
     vectors = [embedding] + ([_vector(x) for x in texts] if embedding is not None else [])
     said = _words(" ".join(texts))
 
-    def _closeness(pin) -> float:
-        if embedding is None:  # no model here: the pins that share the largest part of their words
+    def _closeness(pin) -> tuple[bool, float]:  # (ranked by its vector, how close)
+        def by_words() -> float:  # no vector: the pins that share the largest part of their words
             words = _words(pin.text)
             share = len(words & said) / max(1, len(words))
             return CRYSTAL_PIN_MIN_COSINE + share if share else 0.0
+
+        if embedding is None:
+            return False, by_words()
 
         def best(vector) -> Optional[float]:
             return max((c for c in (_cosine_or_none(v, vector) for v in vectors) if c is not None), default=None)
@@ -3415,11 +3423,12 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
                     _PIN_VECTORS[key] = vector
             score = best(vector)
         if score is not None:
-            return score
-        return CRYSTAL_PIN_MIN_COSINE if _words(pin.text) & said else 0.0
+            return True, score
+        return False, by_words()
 
-    ranked = sorted(((_closeness(p), p) for p in pins), key=lambda x: -x[0])
-    close = [p for c, p in ranked if c >= CRYSTAL_PIN_MIN_COSINE][:CRYSTAL_PIN_MAX_FACTS]
+    # A pin ranked by its vector comes before one found by shared words only.
+    ranked = sorted(((_closeness(p), p) for p in pins), key=lambda x: (not x[0][0], -x[0][1]))
+    close = [p for (_, c), p in ranked if c >= CRYSTAL_PIN_MIN_COSINE][:CRYSTAL_PIN_MAX_FACTS]
 
     async def _ask() -> list:
         async def one(pin):

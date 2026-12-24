@@ -30,17 +30,17 @@ Ask the agent: *"Do you have access to TotalReclaw memory tools?"* It should con
 
 ### Step 4: Free tier
 
-After setup, the agent is on the free tier: permanent storage on Gnosis mainnet, E2E encrypted, no credit card required, with a monthly memory cap that `totalreclaw_status` reports. The skill warns automatically when quota usage exceeds 80%. To raise the cap and enable LLM-guided dedup, the user can upgrade via the `totalreclaw_upgrade` tool or visit https://totalreclaw.xyz/pricing.
+After setup, the agent is on the free tier: permanent storage on Gnosis mainnet, E2E encrypted, no credit card required, with a monthly memory cap that `totalreclaw_status` reports. The skill warns automatically when quota usage exceeds 80%. To raise the cap, the user can upgrade via the `totalreclaw_upgrade` tool or visit https://totalreclaw.xyz/pricing.
 
 ---
 
 ## How It Works
 
-All encryption happens inside the MCP server process -- the TotalReclaw server only sees ciphertext and hashed tokens:
+All encryption happens inside the MCP server process -- the TotalReclaw server receives memory text only as ciphertext, next to hashed search tags:
 
 - Facts encrypted with XChaCha20-Poly1305 before leaving the container
-- Search uses blind indices (SHA-256 hashes), not plaintext
-- Recovery phrase derives all keys via BIP-39 seed + HKDF (managed service) or Argon2id + HKDF (self-hosted)
+- Search uses hashed tags (SHA-256). They are not keyed yet, so the server can recover keywords from them
+- Recovery phrase derives the keys: BIP-39 + HKDF on the managed service; self-hosted uses Argon2id + HKDF for login and encryption
 - With the managed service, encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
 ---
@@ -108,7 +108,7 @@ Check subscription status and usage quota.
 
 ### totalreclaw_upgrade
 
-Upgrade to TotalReclaw Pro for a higher monthly memory cap on Gnosis mainnet. See `totalreclaw_status` for current pricing.
+Upgrade to TotalReclaw Pro for a higher monthly memory cap on Gnosis mainnet, import (in Hermes and OpenClaw) and a custom extraction interval. See `totalreclaw_status` for current pricing.
 
 **Parameters:** None (uses the current wallet address automatically)
 
@@ -182,7 +182,7 @@ NanoClaw integrates TotalReclaw through three lifecycle hooks in the agent-runne
 
 ## Billing and Quota
 
-TotalReclaw has a free tier (a monthly memory cap, E2E encrypted on Gnosis mainnet, no credit card required). Pro raises the cap and adds LLM-guided dedup; `totalreclaw_status` reports the current cap and pricing. The skill monitors quota usage automatically:
+TotalReclaw has a free tier (a monthly memory cap, E2E encrypted on Gnosis mainnet, no credit card required). Pro raises the cap; `totalreclaw_status` reports the current cap and pricing. The skill monitors quota usage automatically:
 
 - At conversation start (`before-agent-start`), billing status is fetched from the relay and cached for 2 hours
 - If usage exceeds 80%, a warning is injected into the agent context
@@ -335,7 +335,7 @@ for the canonical list.
 
 ## Privacy and Security
 
-- **End-to-End Encrypted**: All encryption happens in the MCP server process. The relay never sees plaintext data.
+- **End-to-End Encrypted**: All encryption happens in the MCP server process. The relay cannot decrypt memories. It can recover keywords from the search tags.
 - **Recovery Phrase**: Never sent to the server. Used only for key derivation.
 - **Export Portability**: Full plaintext export available anytime via `totalreclaw_export`.
 - **Tombstone Recovery**: Deleted memories can be recovered within 30 days.

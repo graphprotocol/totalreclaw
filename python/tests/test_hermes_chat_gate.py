@@ -2203,3 +2203,21 @@ def test_a2a_is_known_by_the_sender_and_not_by_the_conversation(host, tmp_path, 
     host.chat({"platform": "local", "chat_type": "dm", "chat_id": "local-1", "source": "a2a"})
     _from_gateway(monkeypatch, {"id": "alice", "name": "alice", "is_bot": True})  # sent on to another profile
     assert chat_gate.decide().group_id == "a2a:alice"
+
+
+def test_an_account_notice_waits_for_the_direct_chat(host, state, tmp_path, work):
+    allow(tmp_path, GID)
+    state._provider_active = True
+
+    def turn(chat) -> str:
+        host.chat(chat)
+        return (hooks.pre_llm_call(state, user_message="hi", platform="telegram") or {}).get("context", "")
+
+    turn(DIRECT)
+    state.push_quota_notice("WRITES USED UP")
+    assert "WRITES USED UP" not in turn(GROUP)
+    assert "WRITES USED UP" in turn(DIRECT)
+
+    state.push_quota_notice("IMPORT NOTICE")
+    state._direct_turn_at -= 2 * 86400  # no direct chat for more than a day
+    assert "IMPORT NOTICE" in turn(GROUP)

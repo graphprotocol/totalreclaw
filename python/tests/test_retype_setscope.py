@@ -758,7 +758,7 @@ class TestClientRetypeApi:
     async def test_client_retype_delegates_to_module(self):
         from totalreclaw.client import TotalReclaw
 
-        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC, wallet_address=OWNER)
+        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC)
         client._registered = True
 
         with patch(
@@ -780,14 +780,14 @@ class TestClientRetypeApi:
             kwargs = mock_retype.await_args.kwargs
             assert kwargs["fact_id"] == "old-id"
             assert kwargs["new_type"] == "preference"
-            assert kwargs["owner"] == OWNER.lower()
+            assert kwargs["owner"] == client.wallet_address
         await client.close()
 
     @pytest.mark.asyncio
     async def test_client_set_scope_delegates_to_module(self):
         from totalreclaw.client import TotalReclaw
 
-        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC, wallet_address=OWNER)
+        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC)
         client._registered = True
 
         with patch(

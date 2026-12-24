@@ -66,7 +66,10 @@ const TEST_MNEMONIC = 'test test test test test test test test test test test ju
 const eoa = wasm.deriveEoa(TEST_MNEMONIC) as { private_key: string; address: string };
 const EOA_ADDRESS = eoa.address.toLowerCase();
 // A counterfactual SA address: valid-looking, 20 bytes, but NOT deployed.
-const COUNTERFACTUAL_SA = '0x8cd80814f1328571c22b27fad90f558b6d28685d';
+// The Smart Account of the test key: the sender and the records' owner.
+const COUNTERFACTUAL_SA = wasm.smartAccountAddress(eoa.address) as string;
+/** A record as the real ones: the owner (field 3), then the given bytes. */
+const record = (body: Buffer, owner = COUNTERFACTUAL_SA) => Buffer.concat([Buffer.from([0x1a, owner.length]), Buffer.from(owner), body]);
 
 const ENTRY_POINT = wasm.getEntryPointAddress();
 const CHAIN_ID = 100; // Gnosis mainnet (matches the ship-stopper repro).
@@ -187,16 +190,14 @@ const config: SubgraphStoreConfig = {
   // Pin the rpcUrl so the test never consults plugin CONFIG / env defaults —
   // the mock fetch is URL-agnostic anyway.
   rpcUrl: 'https://rpc.example',
-  // Pin the sender so the submit path does NOT call deriveSmartAccountAddress
-  // (which would make an extra eth_call). We want the test focused on the
-  // initCode + sign path.
+  // Names the account in the relay header; the sender is computed from the key.
   walletAddress: COUNTERFACTUAL_SA,
 };
 
 try {
   (globalThis as { fetch: typeof fetch }).fetch = mockFetch as typeof fetch;
 
-  const protobuf = Buffer.from('deadbeef', 'hex');
+  const protobuf = record(Buffer.from('deadbeef', 'hex'));
   const result = await submitFactOnChain(protobuf, config);
 
   // Sanity: the submission succeeded through the mocked happy path.
@@ -340,7 +341,7 @@ try {
 
   (globalThis as { fetch: typeof fetch }).fetch = clobberingFetch as typeof fetch;
   try {
-    const result = await submitFactOnChain(Buffer.from('cafe', 'hex'), clobberConfig);
+    const result = await submitFactOnChain(record(Buffer.from('cafe', 'hex')), clobberConfig);
     check(result.success === true, 'clobber-scenario: submission succeeded with guard active');
 
     const guarded = capturedSendUserOp;

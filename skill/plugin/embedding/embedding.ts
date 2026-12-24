@@ -19,7 +19,7 @@
  *   are downloaded lazily when the user actually invokes a memory tool,
  *   and per-turn OOM is recoverable in a way install-time OOM is not.
  *
- * Locked to Harrier-OSS-v1-270M (640d, q4, ~344MB, pre-pooled). Changing
+ * Locked to Harrier-OSS-v1-270M (640d, q4, about 230MB, pre-pooled). Changing
  * the embedding model breaks search across an existing vault, so the
  * `TOTALRECLAW_EMBEDDING_MODEL` user-facing env var was removed in v1.
  *
@@ -31,6 +31,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
 import { loadEmbedder } from './embedder-loader.js';
 import { listLayouts, pruneLayouts, quickCacheProbe } from './embedder-cache.js';
 import { retryingOnce } from './retry-once.js';
@@ -41,6 +42,7 @@ interface ModelConfig {
   semanticId: string;
   /** Hugging Face / ONNX repo id used by the bundled `transformers` lib. */
   hfId: string;
+  revision: string;
   dims: number;
   /** 'sentence_embedding' for models with pre-pooled output, 'mean' / 'last_token' for pipeline models. */
   pooling: string;
@@ -52,9 +54,11 @@ interface ModelConfig {
 const HARRIER_MODEL: ModelConfig = {
   semanticId: 'harrier-oss-270m-q4',
   hfId: 'onnx-community/harrier-oss-v1-270m-ONNX',
+  /** The one commit of the model repo that is loaded; the same in every client (tests/parity). */
+  revision: 'd59c919d0159aea2c19ed7d04288fcdd048d0f9c',
   dims: 640,
   pooling: 'sentence_embedding',
-  size: '~344MB',
+  size: '~230MB',
   dtype: 'q4',
 };
 
@@ -115,20 +119,23 @@ let updating: Promise<unknown> | null = null;
  * Returns:
  *   - `'cache_hit'` if the bundle was already extracted + verified.
  *   - `'fetched'` if the bundle was downloaded this call.
+ *   - `'outdated'` if this release's bundle could not be fetched and an older one serves.
  *   - throws on transport / extraction failure.
  *
  * Pre-flight is the caller's job (disk-space, network reachability) — this
  * function focuses on the cache-resolve + fetch-on-miss path so it can also
  * be reused as a fast cache-validation probe.
  */
-export async function prefetchEmbedderBundle(opts?: { log?: (msg: string) => void }): Promise<'cache_hit' | 'fetched'> {
-  const loaded = await fetchBundle();
+export async function prefetchEmbedderBundle(opts?: { log?: (msg: string) => void }): Promise<'cache_hit' | 'fetched' | 'outdated'> {
+  const loaded = await fetchBundle.background();
   if (!loaded.outdated) return loaded.wasFetched ? 'fetched' : 'cache_hit';
   // An older bundle serves this run; this release's one is fetched beside it.
   const cfg = activeRuntimeConfig();
   updating ??= loadEmbedder({ cacheRoot: cfg.cacheRoot, rcTag: cfg.rcTag, update: true, log: opts?.log })
     .finally(() => { updating = null; });
-  return (await (updating as ReturnType<typeof loadEmbedder>)).wasFetched ? 'fetched' : 'cache_hit';
+  const updated = await (updating as ReturnType<typeof loadEmbedder>);
+  if (updated.outdated) return 'outdated';
+  return updated.wasFetched ? 'fetched' : 'cache_hit';
 }
 
 /** Lazily initialized state. */
@@ -184,6 +191,41 @@ export function shouldDeferColdEmbedderLoad(options?: { isQuery?: boolean }): bo
   return Boolean(options?.isQuery) && !isEmbedderReady();
 }
 
+/**
+ * On a first load the model file is downloaded alone. transformers 4.3.2 awaits
+ * the data file before the model file: when the model file fails in that time,
+ * the rejection is unhandled and Node ends.
+ */
+async function downloadModelFileFirst(AutoModel: any, env: any, hfId: string): Promise<void> {
+  if (!env?.cacheDir) return;
+  const modelFile = path.join(env.cacheDir, hfId, 'onnx', 'model_q4.onnx');
+  if (existsSync(modelFile)) return;
+  try {
+    // Without the data file: downloads the model file only.
+    const session = await AutoModel.from_pretrained(hfId, { dtype: 'q4', use_external_data_format: false });
+    await session.dispose?.();
+  } catch (error) {
+    // With the file there, only the missing data file was the problem.
+    if (!existsSync(modelFile)) throw error;
+  }
+}
+
+/**
+ * Downloads of this model come from the pinned commit. Only the address is
+ * changed: a `revision` option would move the cache, and transformers 4.x asks
+ * for `tokenizer_config.json` without it, which fails offline.
+ */
+export function pinModelDownloads(env: any, model: ModelConfig): void {
+  const download = env?.fetch;
+  if (typeof download !== 'function' || download.pinned) return; // once
+  const pinned = (url: unknown, init?: unknown) => {
+    const asked = String(url);
+    const ours = asked.startsWith(String(env.remoteHost).replace(/\/*$/, '/')) && asked.includes(`/${model.hfId}/resolve/main/`);
+    return download(ours ? asked.replace('/resolve/main/', `/resolve/${model.revision}/`) : url, init);
+  };
+  env.fetch = Object.assign(pinned, { pinned: true });
+}
+
 const loadOnce = retryingOnce(async (load: () => Promise<void>) => load());
 
 /**
@@ -206,7 +248,7 @@ export async function generateEmbedding(
     // the background prefetch keeps filling the cache for later turns.
     if (shouldDeferColdEmbedderLoad(options)) {
       // Also starts the download again after a failed one.
-      void fetchBundle().catch(() => {});
+      void fetchBundle.background().catch(() => {});
       throw new EmbedderNotReadyError();
     }
     await loadOnce(async () => {
@@ -275,8 +317,11 @@ export async function generateEmbedding(
       );
     }
 
+    pinModelDownloads((transformers as { env?: unknown }).env, model);
+
     if (model.pooling === 'sentence_embedding') {
       autoTokenizer = await AutoTokenizer.from_pretrained(model.hfId);
+      await downloadModelFileFirst(AutoModel, (transformers as { env?: unknown }).env, model.hfId);
       autoModel = await AutoModel.from_pretrained(model.hfId, {
         dtype: model.dtype as any,
       });

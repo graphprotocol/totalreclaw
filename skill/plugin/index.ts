@@ -191,6 +191,7 @@ import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
 import {
+  setBillingCacheAccount,
   readBillingCache,
   setBillingCacheReadOnly,
   invalidateBillingCache,
@@ -211,7 +212,6 @@ import {
   writeCredentialsJson,
   isOtherCredentialsFile,
   isMarkerOf,
-  savedScopeAddress,
   saveScopeAddress,
   type CredentialsFile,
   isRunningInDocker,
@@ -265,9 +265,9 @@ import {
   handleImportAbort,
   configureImportRuntime,
   isImportInProgress,
-  setImportInProgress,
   getSmartImportWasm,
 } from './import/import-runtime.js';
+import { askImportConsent } from './import/import-consent.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
@@ -353,12 +353,8 @@ let initFailure: { at: number; error: unknown } | null = null;
 let credentialsFileLeft = false;
 
 // The managed service saves and searches under the Smart Account address only.
-const OWNER_RETRY_MS = 30_000;
-const OWNER_WAIT_MS = 5_000;
 const UNREACHABLE = 'The memory service cannot be reached now';
 const UNREACHABLE_WRITE = `${UNREACHABLE}, so nothing was saved or changed`;
-let ownerLookup: Promise<void> | null = null;
-let ownerLookupAt = 0;
 /** The gateway found an interrupted import while there was no address. */
 let importWaits = false;
 
@@ -366,6 +362,8 @@ let importWaits = false;
 function memoryUnreachable(): boolean {
   return !needsSetup && isSubgraphMode() && !subgraphOwner;
 }
+
+setBillingCacheAccount(() => (isSubgraphMode() ? subgraphOwner : userId));
 
 /** The owner of records and queries. Never the relay's user id in managed mode. */
 function accountOwner(): string {
@@ -383,43 +381,24 @@ function eoaOf(phrase: string): string {
   }
 }
 
-/** Looks the address up again: one call at a time, not more often than every 30 s. */
+/** Computes the address from the key; after a failure `ensureInitialized` tries again. */
 async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> {
-  if (!ownerLookup) {
-    if (Date.now() - ownerLookupAt < OWNER_RETRY_MS) return;
-    ownerLookupAt = Date.now();
-    const config = getSubgraphConfig();
-    // The time limit is in the shared lookup, so that it always ends.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const limit = new Promise<never>((_, fail) => {
-      timer = setTimeout(() => fail(new Error('no answer in time')), OWNER_WAIT_MS);
-    });
-    const lookup: Promise<void> = Promise.race([deriveSmartAccountAddress(config.mnemonic, config.chainId), limit])
-      .then(
-        (address) => {
-          if (ownerLookup !== lookup) return; // reset meanwhile
-          subgraphOwner = address;
-          if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), address);
-          logger.info(`Subgraph owner (Smart Account): ${address}`);
-          if (importWaits) {
-            importWaits = false;
-            void resumeInterruptedImport(logger).catch((err: unknown) => {
-              logger.warn(`Import auto-resume failed: ${failureLabel(err)}`);
-            });
-          }
-        },
-        (err) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          logger.error(`Smart Account derivation failed: ${msg}.`);
-        },
-      )
-      .finally(() => {
-        clearTimeout(timer);
-        if (ownerLookup === lookup) ownerLookup = null;
-      });
-    ownerLookup = lookup;
+  const config = getSubgraphConfig();
+  try {
+    subgraphOwner = await deriveSmartAccountAddress(config.mnemonic);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.error(`Smart Account derivation failed: ${msg}.`);
+    return;
   }
-  await ownerLookup;
+  if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), subgraphOwner);
+  logger.info(`Subgraph owner (Smart Account): ${subgraphOwner}`);
+  if (importWaits) {
+    importWaits = false;
+    void resumeInterruptedImport(logger).catch((err: unknown) => {
+      logger.warn(`Import auto-resume failed: ${failureLabel(err)}`);
+    });
+  }
 }
 
 // LSH hasher — lazily initialized on first use (needs credentials + embedding dims)
@@ -487,6 +466,7 @@ async function skipHistory(ctx: unknown, messages?: unknown[]): Promise<void> {
   const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
   const history = messages ? [...messages] : undefined;
   sessionMarks.held(session, true);
+  sessionMarks.dropLost(session);
   // An extraction that is still running would move the mark back afterwards.
   await extractionGate.idle(session);
   extractionGate.forget(session);
@@ -503,6 +483,8 @@ async function extractUnread(
   memoryOn: () => Promise<boolean>,
   /** The group rule: empties what was said where memory was off. */
   readable: (messages: unknown[]) => unknown[],
+  /** The same for the kept turns, also when the event brought no messages. */
+  readableKept: (messages: unknown[]) => unknown[],
 ): Promise<string[]> {
   // The host hands over its live array and does not wait: what arrives while
   // this runs must not count as read.
@@ -516,6 +498,14 @@ async function extractUnread(
   const texts: string[] = [];
   let parts = 0;
   let at = 0;
+  /** How many of `unread` are kept turns that the history no longer holds. */
+  let older = 0;
+  /** Memory was found off during the run: nothing of it is kept for later. */
+  let off = false;
+  /** Returns what the background read did not reach. */
+  let giveBack: ((unread: unknown[]) => void) | undefined;
+  /** Up to here `unread` is being stored: a store that outlives the limit is not given back. */
+  let storing = 0;
   /** Reads parts until `limit` in all. True: stopped there, with messages left. */
   const readParts = async (limit: number, mark: boolean, lease?: RunLease): Promise<boolean> => {
     while (at < unread.length) {
@@ -540,23 +530,35 @@ async function extractUnread(
             logger.info(`${hook}: the answer came after the run limit; nothing stored`);
             return false;
           }
-          if (!on) return false;
+          if (!on) {
+            off = true;
+            return false;
+          }
           if (facts.length > 0) {
             const write = () => storeExtractedFacts(facts, logger);
             const end = at + read;
-            if (lease) await lease.store(write, mark ? () => sessionMarks.done(session, history, history.length - unread.length + end) : undefined);
+            const part = unread.slice(at, Math.min(end, older));
+            // For a store that outlives the run limit: the next run marks it.
+            const landed = () => {
+              sessionMarks.lostRead(session, part);
+              if (mark && end > older) sessionMarks.done(session, history, history.length - unread.length + end);
+            };
+            storing = end;
+            if (lease) await lease.store(write, landed);
             else await write();
           }
           texts.push(...facts.map((f) => f.text));
         }
       } catch (err) {
+        storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
         return false;
       }
       if (lease?.expired()) return false;
       lease?.progress();
+      sessionMarks.lostRead(session, unread.slice(at, Math.min(at + read, older)));
       at += read;
-      if (mark) sessionMarks.done(session, history, history.length - unread.length + at);
+      if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
     }
     return false;
   };
@@ -564,8 +566,14 @@ async function extractUnread(
   // `agent_end` that arrives meanwhile runs after it.
   let more = false;
   await extractionGate.exclusive(session, async (lease) => {
-    unread = readable(sessionMarks.pending(session, history));
+    // `pending` first: it may find that kept turns are gone from this history.
+    const rest = readable(sessionMarks.pending(session, history));
+    const kept = sessionMarks.lost(session, readableKept);
+    older = kept.length;
+    unread = [...kept, ...rest];
     more = await readParts(MAX_HOOK_PARTS, true, lease);
+    // A later run must not read them while the background does.
+    if (more && hook === 'before_reset') giveBack = sessionMarks.lend(session, unread.slice(at, older));
   });
   if (!more) return texts;
   if (hook === 'before_compaction') {
@@ -575,17 +583,23 @@ async function extractUnread(
   // A reset has no later run: go on without holding the hook, one reset after
   // the other. No mark is set, it would replace the new conversation's one.
   const hookTexts = [...texts];
+  // The kept turns take nothing from the parts that the history gets.
+  let olderParts = 0;
+  for (let i = 0; i < older; olderParts++) i += readBatch(unread.slice(i, older), messageToText).read;
   resetReads = resetReads.then(async () => {
     try {
       // The same limit as a run of the session: a hung read holds up no later reset.
       await withLimit(async (lease) => {
-        if (await readParts(MAX_RESET_PARTS, false, lease)) {
-          logger.info(`${hook}: read ${MAX_RESET_PARTS} parts; ${unread.length - at} messages not read`);
+        const limit = MAX_RESET_PARTS + olderParts;
+        if (await readParts(limit, false, lease)) {
+          logger.info(`${hook}: read ${limit} parts; ${unread.length - at} messages not read`);
         }
       });
     } catch (err) {
       logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
     }
+    // Also what only the old history holds: no later run sees it.
+    giveBack?.(off ? [] : unread.slice(Math.max(at, storing)));
   });
   return hookTexts;
 }
@@ -979,6 +993,13 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   masterPasswordCache = masterPassword;
   saltCache = keys.salt;
 
+  // The Smart Account address: the on-chain owner of every record. Computed
+  // before the registration, so that a silent relay does not hold it. Without
+  // it nothing is saved or searched; `ensureInitialized` tries again later.
+  if (isSubgraphMode()) {
+    await resolveOwner(logger);
+  }
+
   if (existingUserId) {
     userId = existingUserId;
     logger.info(`Authenticated as user ${userId}`);
@@ -1026,6 +1047,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       ...creds,
       userId,
       salt: keys.salt.toString('base64'),
+      // Written above to a file that was there; `creds` is from before that.
+      ...(subgraphOwner ? { scope_address: subgraphOwner, scope_address_eoa: eoaOf(masterPassword) } : {}),
     };
     // Only persist mnemonic if we have one (avoid writing empty string).
     if (masterPassword) {
@@ -1036,18 +1059,6 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     if (!credentialsFileLeft) writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
 
     logger.info(`Registered new user: ${userId}`);
-  }
-
-  // The Smart Account address: the on-chain owner of every record. Without it
-  // nothing is saved or searched; `ensureInitialized` tries again later.
-  if (isSubgraphMode()) {
-    await resolveOwner(logger);
-    // The chain is asked at every start, so that a wrongly saved address is
-    // repaired. The saved one, of this phrase, stands in when it cannot be asked.
-    if (!subgraphOwner && !credentialsFileLeft) {
-      subgraphOwner = savedScopeAddress(CREDENTIALS_PATH, eoaOf(masterPassword));
-      if (subgraphOwner) logger.info('Using the saved Smart Account address');
-    }
   }
 
   // One-time billing check for returning users (imported recovery phrase).
@@ -3033,6 +3044,10 @@ const plugin = {
       if (!CONFIG.embedderPrefetchDisabled) {
         prefetchEmbedderBundle({ log: (msg) => api.logger.info(msg) })
           .then((result) => {
+            if (result === 'outdated') {
+              api.logger.warn('TotalReclaw: embedder prefetch failed; the bundle of an older release stays in use');
+              return;
+            }
             api.logger.info(`TotalReclaw: embedder prefetch ${result === 'fetched' ? 'completed (downloaded bundle)' : 'cache hit'}`);
           })
           .catch((err: unknown) => {
@@ -3356,7 +3371,7 @@ const plugin = {
             // identical on Base Sepolia / Gnosis).
             deriveScopeAddress: async (mnemonic: string) => {
               try {
-                return await deriveSmartAccountAddress(mnemonic, CONFIG.chainId);
+                return await deriveSmartAccountAddress(mnemonic);
               } catch (err) {
                 api.logger.warn(
                   `onboarding --json: scope-address derivation failed: ${
@@ -3390,7 +3405,7 @@ const plugin = {
                 pluginVersion: pluginVersion ?? '3.3.4-rc.1',
                 deriveScopeAddress: async (mnemonic: string) => {
                   try {
-                    return await deriveSmartAccountAddress(mnemonic, CONFIG.chainId);
+                    return await deriveSmartAccountAddress(mnemonic);
                   } catch (err) {
                     api.logger.warn(
                       `relay pair-cli: scope-address derivation failed (will retry lazily): ${
@@ -3473,6 +3488,7 @@ const plugin = {
             .option('--dry-run', 'Parse + report without storing')
             .option('--resume <importId>', 'Resume a previously-started import by id')
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
+            .option('--yes', 'Start without asking. In a script or agent shell, only after the user agreed.')
             .action(async (source: string, opts: {
               file?: string;
               content?: string;
@@ -3482,12 +3498,13 @@ const plugin = {
               dryRun?: boolean;
               resume?: string;
               json?: boolean;
+              yes?: boolean;
             }) => {
               try {
                 // This process may point at another relay than the gateway (#642).
                 setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
-                const importResult = await handlePluginImportFrom({
+                const request = {
                   source,
                   file_path: opts.file,
                   content: opts.content,
@@ -3496,8 +3513,16 @@ const plugin = {
                   api_url: opts.apiUrl,
                   dry_run: opts.dryRun,
                   resume_id: opts.resume,
-                  disclosure_confirmed: true,
-                }, api.logger);
+                };
+                // Without --yes the importer asks, after it has read the source.
+                const importResult = await handlePluginImportFrom(
+                  { ...request, disclosure_confirmed: opts.yes === true },
+                  api.logger,
+                  askImportConsent,
+                );
+                if (['consent_required', 'declined', 'unknown_provider'].includes(String(importResult.reason))) {
+                  process.exitCode = 1;
+                }
 
                 if (opts.json) {
                   process.stdout.write(JSON.stringify(importResult) + '\n');
@@ -3762,18 +3787,17 @@ const plugin = {
           // 3.3.1 (internal#130) — derive + persist the Smart Account
           // address right here so the user can see their scope address
           // immediately after pair, without waiting for a first chain
-          // write. SA derivation runs locally (WASM deriveEoa + factory
-          // getAddress eth_call); the mnemonic NEVER crosses any new
-          // boundary — it's already on disk in credentials.json and is
-          // consumed by the same `deriveSmartAccountAddress` call the
+          // write. The address is computed from the key (core); the mnemonic
+          // NEVER crosses any new boundary — it's already on disk in
+          // credentials.json and is consumed by the same
+          // `deriveSmartAccountAddress` call the
           // store/search paths use. Only the derived public address is
           // persisted to credentials.json (`scope_address`).
           let scopeAddress: string | undefined;
           try {
-            scopeAddress = await deriveSmartAccountAddress(mnemonic, CONFIG.chainId);
+            scopeAddress = await deriveSmartAccountAddress(mnemonic);
           } catch (err) {
-            // Best-effort. If chain RPC is unreachable at pair time, the
-            // status tool re-tries derivation lazily on next call —
+            // Best-effort. If it fails, it is computed again later —
             // fall through and write credentials.json without it.
             api.logger.warn(
               `pair: scope_address derivation failed (will retry lazily): ${err instanceof Error ? err.message : String(err)}`,
@@ -4755,14 +4779,6 @@ const plugin = {
           // our extraction fails below.
           ensureMemoryHeader(api.logger);
 
-          // BUG-2 fix: skip extraction if an import was in progress this turn.
-          // Import failures were retriggering agent_end → extraction → import loops.
-          if (isImportInProgress()) {
-            setImportInProgress(false); // auto-reset for next turn
-            api.logger.info('agent_end: skipping extraction (import was in progress)');
-            return { memoryHandled: true };
-          }
-
           let evt = event as { messages?: unknown[]; success?: boolean } | undefined;
           // Nothing of a turn without memory is read, now or later. A turn that
           // is off by itself (a job) leaves the older unread turns for the next one.
@@ -4779,6 +4795,12 @@ const plugin = {
             } catch {
               api.logger.warn('agent_end: the group notice could not be marked as given');
             }
+          }
+          // BUG-2 fix: no extraction while an import runs (failed imports retriggered
+          // it in a loop). The import clears the mark itself when it ends.
+          if (isImportInProgress()) {
+            api.logger.info('agent_end: skipping extraction (import in progress)');
+            return { memoryHandled: true };
           }
           if (!evt?.messages || evt.messages.length < 2) {
             api.logger.info('agent_end: skipping extraction (no messages)');
@@ -4830,6 +4852,7 @@ const plugin = {
                 if (state.groupOff) {
                   extractionFailures.clear(session);
                   sessionMarks.held(session, true);
+                  sessionMarks.dropLost(session);
                   sessionMarks.done(session, evt!.messages!);
                   chatGate.close(session);
                 }
@@ -4863,7 +4886,8 @@ const plugin = {
               const history = evt.messages!;
               const unread = readable(sessionMarks.pending(session, history));
               const { batch, read, chars } = readBatch(unread, messageToText, (line) => api.logger.info(`agent_end: ${line}`));
-              const upTo = history.length - unread.length + read;
+              const start = history.length - unread.length;
+              const upTo = start + read;
               try {
               const existingMemories = isLlmDedupEnabled()
                 ? await fetchExistingMemoriesForExtraction(api.logger, 20, readable(evt!.messages!))
@@ -4906,7 +4930,7 @@ const plugin = {
               if (facts.length > 0) {
                 await lease.store(
                   () => storeExtractedFacts(facts, api.logger),
-                  () => sessionMarks.done(session, history, upTo),
+                  () => sessionMarks.done(session, history, upTo, start),
                 );
                 if (lease.expired()) return;
                 api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
@@ -4918,7 +4942,7 @@ const plugin = {
               }
                 if (lease.expired()) return;
                 extractionFailures.clear(session);
-                sessionMarks.done(session, history, upTo);
+                sessionMarks.done(session, history, upTo, start);
               } catch (err) {
                 if (lease.expired()) {
                   api.logger.info(`agent_end: ${failureLabel(err)} after the run limit; the turns are read again`);
@@ -4934,7 +4958,7 @@ const plugin = {
                     `agent_end: giving up on ${batch.length} messages (${chars} characters) after ${tries} tries, reason=${reason}`,
                   );
                   extractionFailures.clear(session);
-                  sessionMarks.done(session, history, upTo);
+                  sessionMarks.done(session, history, upTo, start);
                 }
                 throw err;
               }
@@ -4980,8 +5004,8 @@ const plugin = {
           markLogger = api.logger;
           const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
-          const kept = sessionMarks.held(session);
-          // Kept turns were filtered when they were kept.
+          const kept = sessionMarks.held(session, false, readableFor(ctx));
+          // `held` applies the group rule itself.
           const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
           const messages = evt?.messages?.length ? evt.messages : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
@@ -5005,6 +5029,7 @@ const plugin = {
             api.logger,
             async () => (await chatGate.chat(ctx)).on,
             readable,
+            readableFor(ctx),
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on compaction.
 
@@ -5063,9 +5088,11 @@ const plugin = {
           }
           markLogger = api.logger;
           const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
+          // Before the kept turns go: `pending` saves those this history no longer holds.
+          if (evt?.messages?.length) sessionMarks.pending(session, evt.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
-          const kept = sessionMarks.held(session, true);
-          // Kept turns were filtered when they were kept.
+          const kept = sessionMarks.held(session, true, readableFor(ctx));
+          // `held` applies the group rule itself.
           const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
           const messages = evt?.messages?.length ? evt.messages : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
@@ -5089,6 +5116,7 @@ const plugin = {
             api.logger,
             async () => (await chatGate.chat(ctx)).on,
             readable,
+            readableFor(ctx),
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
 
@@ -5229,8 +5257,6 @@ export function __resetForTesting(): void {
   dedupKey = null;
   userId = null;
   subgraphOwner = null;
-  ownerLookup = null;
-  ownerLookupAt = 0;
   importWaits = false;
   credentialsFileLeft = false;
   apiClient = null;

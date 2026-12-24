@@ -37,9 +37,6 @@ const salts: string[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   const body = init?.body ? JSON.parse(String(init.body)) : {};
-  if (body.params?.[0]?.data?.startsWith('0x8cb84e18')) {
-    return json({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(24) + 'a1'.repeat(20) });
-  }
   relay.push(`${url} ${init?.body ?? ''}`);
   if (url.includes('/v1/register')) salts.push(String(body.salt));
   if (url.includes('/v1/billing/status')) return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100 });

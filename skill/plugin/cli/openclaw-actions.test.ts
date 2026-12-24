@@ -31,13 +31,15 @@ interface Scenario {
 }
 
 const ANSWER = { tier: 'pro', chain_id: 100, data_edge_address: ANSWERED_EDGE };
-const REAL_IMPORT: Scenario = { action: 'import from', args: ['mem0', { content: TEA, json: true }] };
+const REAL_IMPORT: Scenario = { action: 'import from', args: ['mem0', { content: TEA, json: true, yes: true }] };
 const SCENARIOS: Record<string, Scenario> = {
   'import from': { action: 'import from', args: ['mem0', { content: TEA, dryRun: true, json: true }] },
   'import status': { action: 'import status', args: [{ json: true }] },
   'import abort': { action: 'import abort', args: ['no-such-import', { json: true }] },
   upgrade: { action: 'upgrade', args: [{ json: true }] },
   'real import': REAL_IMPORT,
+  // No terminal and no --yes: nothing is sent.
+  'import without yes': { action: 'import from', args: ['mem0', { content: TEA, json: true }] },
   'real import, cache of another relay': { ...REAL_IMPORT, cacheTier: 'free' },
   'real import, no contract in the answer': { ...REAL_IMPORT, billing: { tier: 'pro', chain_id: 100 } },
   'real import, billing down, cached pro': { ...REAL_IMPORT, billing: 'down', cacheTier: 'pro', env: { TOTALRECLAW_DATA_EDGE_ADDRESS: ANSWERED_EDGE } },
@@ -78,7 +80,6 @@ async function child(name: string): Promise<void> {
     if (!url.startsWith('http://relay.test') && init?.method !== 'POST') throw new Error('no network');
     const req = JSON.parse(String(init?.body ?? '{}'));
     const reply = (result: unknown) => json({ jsonrpc: '2.0', id: req.id ?? 1, result });
-    if (req.params?.[0]?.data?.startsWith('0x8cb84e18')) return reply('0x' + '0'.repeat(24) + 'a1'.repeat(20));
     if (req.method === 'pimlico_getUserOperationGasPrice') return reply({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
     if (req.method === 'eth_getCode') return reply('0x1234');
     if (req.method === 'eth_call') return reply('0x0');
@@ -172,6 +173,9 @@ function parent(): void {
     if (name === 'real import' || name === 'real import, cache of another relay') {
       const data = report.sponsored.join();
       assert(data.includes(ANSWERED_EDGE.slice(2)) && !data.includes(CACHED_EDGE.slice(2)), `${name}: writes to the answered contract (${got})`);
+    }
+    if (name === 'import without yes') {
+      assert(report.stdout.includes('consent_required') && report.sponsored.length === 0, `${name}: stops, nothing written (${got})`);
     }
     if (name === 'real import, no contract in the answer') {
       assert(report.stdout.includes('routing_unknown') && report.sponsored.length === 0, `${name}: routing_unknown, nothing written (${got})`);

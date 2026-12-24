@@ -295,65 +295,18 @@ def _maybe_migrate_inner() -> bool:
         lock.release()
 
 
-def _resolve_smart_account(mnemonic: str, creds: dict) -> Optional[str]:
-    """Smart Account address for the bundle's ``account.smart_account``.
-
-    Prefers a cached value already on disk (``scope_address`` — the field
-    ``hermes/cli.py::_try_eager_resolve_scope_address`` writes — falling
-    back to the legacy ``wallet_address`` key) to avoid a network round
-    trip on every boot. Falls back to the same RPC derivation that
-    function uses, with the same ``asyncio.run`` / nested-loop fallback
-    (this function runs from a synchronous call site — plugin ``register()``).
+def _resolve_smart_account(mnemonic: str) -> Optional[str]:
+    """Smart Account address for the bundle's ``account.smart_account``,
+    computed from the phrase's key. A saved address is never used.
     """
-    from totalreclaw.agent.loop_runner import run_sync
-    from totalreclaw.client import _derive_smart_account_address, is_eoa_address
+    from totalreclaw.client import _get_eoa_address, smart_account_of_owner
 
-    cached = creds.get("scope_address") or creds.get("wallet_address")
-    if isinstance(cached, str) and cached.strip():
-        if not is_eoa_address(mnemonic, cached):
-            return cached.strip()
-        # internal#679: installs that ran setup during an RPC outage under the
-        # old fallback can hold the EOA here. Never trust it; re-resolve (and
-        # fail closed if the lookup fails). The cache is only replaced by the
-        # bundle written after a confirmed Smart Account.
-        logger.warning(
-            "auto_migrate: cached scope_address equals the EOA (stale fallback "
-            "value); re-resolving the Smart Account"
-        )
-
-    # Use the process-wide background loop rather than asyncio.run here.
-    # This call site is sync but is NOT guaranteed to be outside a running
-    # event loop: `register()` is a plain `def`, but the host that calls it
-    # may well be driving an asyncio gateway, and this function's original
-    # comment anticipated exactly that. The previous hand-rolled fallback
-    # did not survive it:
-    #
-    #   asyncio.run(coro)                 -> RuntimeError inside a running
-    #                                        loop, AND leaves `coro` never
-    #                                        awaited (RuntimeWarning)
-    #   except RuntimeError:
-    #       new_event_loop().run_until_complete(coro2)
-    #                                     -> "Cannot run the event loop
-    #                                        while another loop is running"
-    #
-    # That second RuntimeError is raised from inside an `except` clause, so
-    # the `except Exception` below never sees it. It propagated to
-    # `maybe_migrate`'s blanket handler, which logs at DEBUG and returns
-    # False — i.e. on such a host the migration silently never happened and
-    # nothing above debug level said so. `run_sync` schedules onto a
-    # persistent loop on a SEPARATE thread via run_coroutine_threadsafe, so
-    # it is correct from both a bare sync context and inside a running loop.
-    #
-    # Only reached when the address is not already cached on disk, which is
-    # precisely the oldest install shape: a plaintext {"mnemonic": ...}
-    # credentials.json with no scope_address.
     try:
-        return run_sync(_derive_smart_account_address(mnemonic))
-    except Exception:  # noqa: BLE001 — fail closed: no address, no migration (internal#679)
+        return smart_account_of_owner(_get_eoa_address(mnemonic))
+    except Exception as err:  # noqa: BLE001 — no address, no migration (internal#679)
         logger.warning(
-            "auto_migrate: Smart Account RPC lookup failed; not migrating "
-            "(the EOA is never used in its place), will retry on the next boot",
-            exc_info=True,
+            "auto_migrate: could not compute the Smart Account (%s); not migrating",
+            type(err).__name__,
         )
         return None
 
@@ -646,7 +599,7 @@ def _do_migrate(creds_path: Path) -> bool:
         return False
 
     # Step 4: derive the bundle.
-    smart_account = _resolve_smart_account(mnemonic, creds)
+    smart_account = _resolve_smart_account(mnemonic)
     if not smart_account:
         logger.warning(
             "auto_migrate: could not resolve the Smart Account address "

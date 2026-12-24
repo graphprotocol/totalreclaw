@@ -73,12 +73,8 @@ PAIR_SCHEMA: Dict[str, Any] = {
         "compatibility — function-wise this is the account-setup tool.) "
         "NEVER shell out to `totalreclaw setup` or `hermes setup` — those "
         "commands are for users running them in their own terminal "
-        "OUTSIDE an agent shell. NOTE: this account-setup step needs a "
-        "long-lived Hermes process — a one-shot `hermes chat -q \"...\"` "
-        "invocation will exit before the user finishes the browser "
-        "handshake. If you detect short-lived process invocation, "
-        "surface the daemon-mode caveat to the user before calling this "
-        "tool."
+        "OUTSIDE an agent shell. The link keeps working after your turn "
+        "ends, also in a one-shot `hermes chat -q`."
     ),
     "parameters": {
         "type": "object",
@@ -101,7 +97,9 @@ PAIR_SCHEMA: Dict[str, Any] = {
                 "description": (
                     "Only for an install that is already set up, and only "
                     "when the user has asked to replace their current "
-                    "account with a different one. It does not authorise "
+                    "account with a different one, or has pasted a recovery "
+                    "phrase into the chat (it is compromised: use "
+                    "mode=generate). It does not authorise "
                     "anything: it opens a pairing page that warns the user "
                     "and asks THEM to confirm the replacement there. You "
                     "cannot confirm it for them. Without it, the tool "
