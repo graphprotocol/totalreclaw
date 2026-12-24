@@ -406,7 +406,7 @@ Everybody in an allowed group who can talk to the agent can read, change and add
 
 **Merged sessions:** If you merge groups and direct chats into one session, allow the group or keep the sessions apart. A group message can join an answer that is already running. What the model already got at the start of that answer cannot be taken back. After a group message, the session has no memory until it is reset (`/new`) or the group is allowed. In a merged session, what you send to and get from `/totalreclaw-groups` stays in the shared transcript.
 
-**An agent with a shell:** An agent that can run commands or read files on your computer is not limited by this rule. It can also change `~/.totalreclaw/groups.json`. This setting covers TotalReclaw's own tools and automatic memory. An agent that has a shell or file tool in a group can still run `tr export` or read `~/.totalreclaw`. Take those tools away in groups with OpenClaw's tool rules per group or a sandbox (`sandbox.mode: "non-main"`), and keep `tools.sessions.visibility` at `"self"` or `"tree"` so that a group session cannot read your direct chats.
+**An agent with a shell:** An agent that can run commands or read files on your computer is not limited by this rule. It can also change `~/.totalreclaw/groups.json`. This setting covers TotalReclaw's own tools and automatic memory. Take shell and file tools away in groups with OpenClaw's tool rules per group or a sandbox (`sandbox.mode: "non-main"`), and keep `tools.sessions.visibility` at `"self"` or `"tree"` so that a group session cannot read your direct chats.
 
 **Also good to know:**
 
