@@ -42,6 +42,8 @@ export class RecentWrites {
   private readonly now: () => number;
   private entries = new Map<string, Stamped<SubgraphSearchFact>>();
   private tombstones = new Map<string, Stamped<true>>();
+  /** Rows a removal was queued or sent for. It may still be on its way, or have failed. */
+  private removals = new Map<string, Stamped<true>>();
   /** Rows being sent, or sent with an unknown outcome: they may be stored. */
   private pending = new Map<string, Stamped<SubgraphSearchFact>>();
   /** Pending rows that wait or are being sent: never dropped. */
@@ -68,7 +70,7 @@ export class RecentWrites {
       if (v.at >= cutoff) break; // insertion order == age order
       if (!this.underWay.has(k)) this.pending.delete(k);
     }
-    for (const m of [this.entries, this.tombstones] as Array<Map<string, Stamped<unknown>>>) {
+    for (const m of [this.entries, this.tombstones, this.removals] as Array<Map<string, Stamped<unknown>>>) {
       for (const [k, v] of m) {
         if (v.at < cutoff) m.delete(k);
         else break; // insertion order == age order
@@ -93,6 +95,7 @@ export class RecentWrites {
     this.prune();
     const k = this.key(owner, input.id);
     this.tombstones.delete(k);
+    this.removals.delete(k);
     this.pending.delete(k);
     this.sent.delete(k);
     this.underWay.delete(k);
@@ -177,6 +180,23 @@ export class RecentWrites {
     return this.removing.has(this.key(owner, factId));
   }
 
+  noteRemoval(owner: string, factId: string): void {
+    this.prune();
+    const k = this.key(owner, factId);
+    this.removals.delete(k);
+    this.removals.set(k, { at: this.now(), value: true });
+  }
+
+  /**
+   * True for a row this process removed or is removing. The index may still
+   * list it, so it is not proof that a memory is stored.
+   */
+  mayBeRemoved(owner: string, factId: string): boolean {
+    this.prune();
+    const k = this.key(owner, factId);
+    return this.removals.has(k) || this.tombstones.has(k);
+  }
+
   recordTombstone(owner: string, factId: string): void {
     this.prune();
     const k = this.key(owner, factId);
@@ -236,6 +256,7 @@ export class RecentWrites {
   clear(): void {
     this.entries.clear();
     this.tombstones.clear();
+    this.removals.clear();
     this.pending.clear();
     this.removing.clear();
     this.sent.clear();
@@ -344,6 +365,7 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
     check();
     out++;
     left = true;
+    for (const p of records) if (p.encryptedBlob === TOMBSTONE_BLOB_HEX) cache.noteRemoval(owner, p.id);
     cache.markSent(owner, fresh.map((p) => p.id));
   };
   beforeSend.refused = () => {

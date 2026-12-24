@@ -108,7 +108,7 @@ import {
 } from './subgraph/recent-writes.js';
 import { createRewriteLookup, createForgetLookup } from './subgraph/fact-lookup.js';
 import { confirmIndexed } from './subgraph/confirm-indexed.js';
-import { ownPayloadIdOrRefusal } from './subgraph/fact-ids.js';
+import { ownPayloadIdOrRefusal, toPayloadId } from './subgraph/fact-ids.js';
 import { submitWithDataEdgeRefresh } from './subgraph/dataedge-refresh.js';
 import {
   decodeEmbeddingUniversal,
@@ -361,6 +361,14 @@ function forgottenOf(state: SubgraphState): { list: AccountForgottenList; gate: 
     forgottenByState.set(state, own);
   }
   return own;
+}
+/**
+ * For a save that was stored before (by another client, say): a confirmed yes
+ * holds all the same, so its entries leave the forgotten list.
+ */
+function releaseStored(state: SubgraphState, item: { text: string; reasoning?: string }, releaseIds: string[] = []): void {
+  for (const id of releaseIds) forgottenOf(state).list.remove(id);
+  forgottenOf(state).gate.stored(item.text, item.reasoning);
 }
 /** One forget at a time: a second one must see what the first changed. */
 const oneForgetAtATime = createSerial();
@@ -964,6 +972,11 @@ function decryptEmbedding(encryptedEmbedding: string, encryptionKey: Buffer): nu
   return decodeEmbeddingUniversal(decryptedPayload);
 }
 
+/** A row this process removed is no proof that a memory is stored. */
+function mayBeRemoved(state: SubgraphState, id: string): boolean {
+  return recentWrites.mayBeRemoved(state.smartAccountAddress, toPayloadId(state.smartAccountAddress, id));
+}
+
 /**
  * Decrypt the subgraph hits for a new fact into dedup candidates (text,
  * embedding, pin state). Undecryptable and digest blobs are skipped.
@@ -981,6 +994,7 @@ async function loadDedupCandidates(
   );
   const decryptedCandidates: DecryptedCandidate[] = [];
   for (const c of candidates) {
+    if (mayBeRemoved(state, c.id)) continue; // the index is late
     try {
       const blobHex = c.encryptedBlob.startsWith('0x') ? c.encryptedBlob.slice(2) : c.encryptedBlob;
       const blobBase64 = Buffer.from(blobHex, 'hex').toString('base64');
@@ -1362,7 +1376,10 @@ async function rememberSubgraph(
           : { kind: 'proceed' };
         if (outcome.kind === 'stop') {
           results.push(outcome.result as unknown as typeof results[number]);
-          if (outcome.result.action === 'already_stored') dedupSkipped++;
+          if (outcome.result.action === 'already_stored') {
+            releaseStored(state, item, forgetState.get(item)?.releaseIds);
+            dedupSkipped++;
+          }
           else if (outcome.result.action === 'possible_duplicate') possibleDuplicates++;
           continue;
         }
@@ -1466,7 +1483,7 @@ async function rememberSubgraph(
           deps: {
             searchSubgraph: (owner, trapdoors, maxCandidates, authKey) =>
               searchSubgraph(owner, trapdoors, maxCandidates, state.serverUrl, authKey).then((rows) =>
-                rows.map((r) => ({
+                rows.filter((r) => !mayBeRemoved(state, r.id)).map((r) => ({
                   id: r.id,
                   encryptedBlob: r.encryptedBlob,
                   encryptedEmbedding: r.encryptedEmbedding ?? null,
