@@ -336,11 +336,13 @@ export function readAllModelsJsonKeys(options: { root: string }): AuthProfileKey
  */
 export function readAllProfileKeys(options: { root: string }): AuthProfileKey[] {
   const primary = readAllAuthProfileKeys(options);
-  const primaryProviders = new Set(primary.map((e) => e.provider));
+  // Per agent: one agent's profiles must not hide another agent's models.json.
+  const of = (e: AuthProfileKey) => `${path.dirname(e.sourcePath)}\n${e.provider}`;
+  const covered = new Set(primary.map(of));
   const legacy = readAllModelsJsonKeys(options);
   const merged = [...primary];
   for (const entry of legacy) {
-    if (!primaryProviders.has(entry.provider)) {
+    if (!covered.has(of(entry))) {
       merged.push(entry);
     }
   }

@@ -336,7 +336,7 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
       primaryModel: 'openai/gpt-5',
       openclawProviders: undefined,
       authProfileKeys: [
-        { provider: 'openai', apiKey: 'sk-authfile-openai', sourcePath: '/tmp/fake.json' },
+        { provider: 'openai', apiKey: 'sk-authfile-openai' },
         { provider: 'anthropic', apiKey: 'sk-authfile-anthropic' },
       ],
       logger: cap.logger,
@@ -773,6 +773,46 @@ type Host = NonNullable<Parameters<typeof initLLMClient>[0]['hostComplete']>;
   assert(agentMemoryOff(undefined) === null, 'agents: and is read when none is off');
   read({ list: [{ id: 'main', default: true }, { id: 'b', model: other }] }, []);
   assert((agentMemoryOff('b') ?? '').includes('no main model'), 'agents: the note says that no default model is named');
+}
+
+// Model names without a provider: only the agent whose model makes the call is read.
+{
+  const agents = { defaults: { models: { 'ollama/llama3': {}, 'openai/gpt-5': {} } }, list: [{ id: 'main', default: true, model: 'gpt-5' }, { id: 'private', model: 'llama3' }] };
+  initLLMClient({ agents, hostComplete: async () => ({}) });
+  assert(agentMemoryOff('main') === null && agentMemoryOff('private') !== null, 'agents: two names without a provider are no match');
+}
+
+// OpenClaw takes no agent: no second call, no further call, and the status says what to set.
+{
+  let calls = 0;
+  const hostComplete: Host = async () => {
+    calls++;
+    throw Object.assign(new Error('SECRET'), { name: 'AgentSelectionRequiredError', code: 'AGENT_SELECTION_REQUIRED' });
+  };
+  const agents = { list: [{ id: 'a' }, { id: 'b' }] };
+  initLLMClient({ agents, hostComplete, current: () => ({ agents, hostComplete }) });
+  const error = await chatCompletion(resolveLLMConfig()!, [{ role: 'user', content: 'U' }]).then(() => '', (e: Error) => e.message);
+  assert(calls === 1 && error.includes('AGENT_SELECTION_REQUIRED'), 'host: asked once when no agent is chosen');
+  assert(resolveLLMConfig() === null && (noModelReason() ?? '').includes('systemAgent.agentId'), 'host: then no call, and the status says what to set');
+  const set = { ...agents, defaults: { systemAgent: { agentId: 'a' } } };
+  initLLMClient({ agents: set, hostComplete });
+  assert(!!resolveLLMConfig()?.host, 'host: called again once the settings change');
+}
+
+// Another agent's key is never used.
+{
+  const key = (agent: string, apiKey: string, provider = 'openai', profileId = `${provider}:default`) => ({ provider, apiKey, profileId, sourcePath: `/h/.openclaw/agents/${agent}/agent/auth-profiles.json` });
+  const agents = { list: [{ id: 'main', default: true }, { id: 'zeta' }] };
+  const used = (model: string, keys: ReturnType<typeof key>[]) => {
+    initLLMClient({ agents, primaryModel: model, authProfileKeys: keys });
+    return resolveLLMConfig()?.apiKey ?? null;
+  };
+  CONFIG.llmApiKeys.openai = 'env';
+  assertEq(used('openai/gpt-5', [key('zeta', 'theirs')]), 'env', "keys: the environment before another agent's profile");
+  CONFIG.llmApiKeys.openai = '';
+  assertEq(used('openai/gpt-5', [key('zeta', 'theirs')]), null, "keys: without a key of our own, no call");
+  assert((noModelReason() ?? '').includes("default agent's auth profiles"), 'keys: and the status says where a key was looked for');
+  assertEq(used('google/gemini-2.5-pro', [key('main', 'mine', 'gemini'), key('zeta', 'theirs', 'gemini', 'google:default')]), 'mine', 'keys: the default agent under the other name of the provider');
 }
 
 // Of several keys for one provider the default agent's is used, and its profile is named.

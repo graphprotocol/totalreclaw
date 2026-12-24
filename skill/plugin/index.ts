@@ -4991,7 +4991,7 @@ const plugin = {
                 }
                 cycleDone();
                 // A used-up allowance is no failure of this part: it is read later.
-                if (quotaUsedUp()) throw err;
+                if (quotaUsedUp() || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
                 const tries = extractionFailures.failed(session);
                 const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
                 if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {

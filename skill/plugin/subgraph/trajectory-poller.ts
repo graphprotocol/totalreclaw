@@ -581,7 +581,8 @@ export function startTrajectoryPoller(
             // Keep the offset: the same messages are read again later (#929).
             const message = err instanceof Error ? err.message : String(err);
             // A used-up allowance is no failure of this part.
-            if (deps.isQuotaUsedUp?.()) {
+            // Nor is a call that OpenClaw did not make for want of an agent.
+            if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner')) {
               deps.logger.warn(`extractd: ${failureLabel(err)}`);
               break;
             }

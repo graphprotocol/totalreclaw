@@ -99,11 +99,11 @@ describe('which provider gets the chat text', () => {
     expect(noModelReason()).toContain('COMPANY_PROXY');
   });
 
-  it("takes the default agent's profile, else the last by name", () => {
+  it("takes the default agent's profile, never another agent's", () => {
     const key = (agent: string, apiKey: string) => ({ provider: 'openai', apiKey, sourcePath: `/h/.openclaw/agents/${agent}/agent/auth-profiles.json` });
     const keys = [key('main', 'mine'), key('zeta', 'theirs')];
     expect(chosen(main('openai/gpt-5'), keys)?.[2]).toBe('mine');
-    expect(chosen(main('openai/gpt-5'), [key('a', 'first'), key('zeta', 'last')])?.[2]).toBe('last');
+    expect(chosen(main('openai/gpt-5'), [key('zeta', 'theirs')])).toBeNull();
   });
 
   it.each([

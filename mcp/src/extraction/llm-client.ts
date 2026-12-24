@@ -454,7 +454,8 @@ export function agentMemoryOff(agentId: string | undefined): string | null {
   }
   const provider = providerOf(effectiveModelRef(_agents, id));
   const main = providerOf(mainModelRef(_agents));
-  if (provider === main) return null;
+  // A name without a provider matches nothing: OpenClaw may resolve two such names to two providers.
+  if (id === ownerAgentId(_agents) || (provider && provider === main)) return null;
   if (!main) return off('no main model with a provider is named');
   return off(provider ? 'its model is of another provider than the main model' : 'its model names no provider');
 }
@@ -580,13 +581,12 @@ export function initLLMClient(options: {
   // The entry with exactly this name first, then one with another name for it.
   const entries = unnamedLocal ? [] : Object.entries(openclawProviders ?? {});
   const entry = (entries.find(([name]) => name === shown) ?? entries.find(([name]) => canonicalProvider(name) === provider))?.[1];
-  // The default agent's keys first; of the others the last one by name.
-  const owner = ownerAgentId(options.agents) ?? 'main';
+  // Only the default agent's profiles: another agent's key is another account.
+  const owner = ownerAgentId(options.agents);
   const agentOfKey = (k: AuthProfileKeyInput) => k.sourcePath?.split(/[\\/]/).at(-3);
-  const profiles = (authProfileKeys ?? [])
-    .filter((k) => canonicalProvider(k.provider) === provider)
-    .reverse()
-    .sort((a, b) => Number(agentOfKey(b) === owner) - Number(agentOfKey(a) === owner));
+  const profiles = (authProfileKeys ?? []).filter(
+    (k) => canonicalProvider(k.provider) === provider && (!k.sourcePath || agentOfKey(k) === owner),
+  );
   const profile = profiles.find((k) => k.profileId?.split(':')[0] === shown) ?? profiles[0];
   // A key stored with an address of its own goes to that address only.
   const profileUrl = !setUrl && !text(entry?.apiKey) ? text(profile?.baseUrl) : undefined;
@@ -636,7 +636,7 @@ export function initLLMClient(options: {
     if (!stored) {
       none('extraction.llm.baseUrl is set without a provider, so no stored key is sent there.', 'Set extraction.llm.provider or extraction.llm.apiKey.');
     } else {
-      none(`No API key was found for "${shown}" in the OpenClaw provider config, the auth profiles or the environment.`);
+      none(`No API key was found for "${shown}" in the OpenClaw provider config, the default agent's auth profiles or the environment.`);
     }
     return;
   }

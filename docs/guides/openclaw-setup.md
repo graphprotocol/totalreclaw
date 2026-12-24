@@ -307,7 +307,8 @@ To use another model, set `extraction.llm` with its provider and key. For exampl
 ```
 
 - An agent gets automatic memory only when its model (its own, else `agents.defaults.model`) is of the same provider as the main model. `extraction.llm` with a `provider` or a `baseUrl` is used for all agents.
-- With several keys for one provider, the plugin uses the default agent's key. The gateway log names the profile.
+- When the plugin makes the call itself, it reads the auth profiles of the default agent only, never another agent's. The gateway log names the profile.
+- A model named without its provider (`gpt-5` instead of `openai/gpt-5`) counts as unknown, except for the agent whose model makes the call.
 - A model that you pick with `/model` in one session is not followed.
 - On OpenClaw older than 2026.5.12, the plugin calls the provider of your main model itself, with that provider's key.
 - When automatic memory is off, `/totalreclaw status` says why.

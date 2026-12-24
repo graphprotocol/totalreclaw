@@ -545,7 +545,8 @@ export function agentMemoryOff(agentId: string | undefined): string | null {
   }
   const provider = providerOf(effectiveModelRef(_agents, id));
   const main = providerOf(mainModelRef(_agents));
-  if (provider === main) return null;
+  // A name without a provider matches nothing: OpenClaw may resolve two such names to two providers.
+  if (id === ownerAgentId(_agents) || (provider && provider === main)) return null;
   if (!main) return off('no main model with a provider is named');
   return off(provider ? 'its model is of another provider than the main model' : 'its model names no provider');
 }
@@ -571,6 +572,9 @@ function isLocalServer(url: string): boolean {
 }
 
 let _noModel: string | null = null;
+/** The `agents` settings with which OpenClaw refused to choose an agent. */
+let _hostRefused: string | null = null;
+const NO_OWNER = `OpenClaw has several agents and no system agent, so it can not choose a model. Set agents.defaults.systemAgent.agentId, or set `;
 
 /** Why there is no model for extraction, and what to set. Null when there is one. */
 export function noModelReason(): string | null {
@@ -688,8 +692,8 @@ function chooseModel(options: LLMClientOptions): void {
   const ownCall = !!(setProvider || setUrl || setKey || wanted);
   if (hostComplete && !ownCall) {
     // OpenClaw chooses the agent itself; without one it refuses the call.
-    if (!ownerAgentId(options.agents)) {
-      _noModel = `OpenClaw has several agents and no system agent, so it can not choose a model. Set agents.defaults.systemAgent.agentId, or set ${SET_EXTRACTION_LLM}.`;
+    if (!ownerAgentId(options.agents) || _hostRefused === JSON.stringify(options.agents ?? null)) {
+      _noModel = `${NO_OWNER}${SET_EXTRACTION_LLM}.`;
       _logger?.warn(`TotalReclaw extraction LLM: ${_noModel}`);
       return;
     }
@@ -715,13 +719,12 @@ function chooseModel(options: LLMClientOptions): void {
   // The entry with exactly this name first, then one with another name for it.
   const entries = unnamedLocal ? [] : Object.entries(openclawProviders ?? {});
   const entry = (entries.find(([name]) => name === shown) ?? entries.find(([name]) => canonicalProvider(name) === provider))?.[1];
-  // The default agent's keys first; of the others the last one by name.
-  const owner = ownerAgentId(options.agents) ?? 'main';
+  // Only the default agent's profiles: another agent's key is another account.
+  const owner = ownerAgentId(options.agents);
   const agentOfKey = (k: AuthProfileKeyInput) => k.sourcePath?.split(/[\\/]/).at(-3);
-  const profiles = (authProfileKeys ?? [])
-    .filter((k) => canonicalProvider(k.provider) === provider)
-    .reverse()
-    .sort((a, b) => Number(agentOfKey(b) === owner) - Number(agentOfKey(a) === owner));
+  const profiles = (authProfileKeys ?? []).filter(
+    (k) => canonicalProvider(k.provider) === provider && (!k.sourcePath || agentOfKey(k) === owner),
+  );
   const profile = profiles.find((k) => k.profileId?.split(':')[0] === shown) ?? profiles[0];
   // A key stored with an address of its own goes to that address only.
   const profileUrl = !setUrl && !text(entry?.apiKey) ? text(profile?.baseUrl) : undefined;
@@ -764,7 +767,7 @@ function chooseModel(options: LLMClientOptions): void {
     if (!stored) {
       none('extraction.llm.baseUrl is set without a provider, so no stored key is sent there.', 'Set extraction.llm.provider or extraction.llm.apiKey.');
     } else {
-      none(`No API key was found for "${shown}" in the OpenClaw provider config, the auth profiles or the environment.`);
+      none(`No API key was found for "${shown}" in the OpenClaw provider config, the default agent's auth profiles or the environment.`);
     }
     return;
   }
@@ -1339,6 +1342,12 @@ async function chatCompletionHost(
       if (signal.aborted) throw new Error('the model call through OpenClaw reached our time limit (timeout)');
       const code = (err as { code?: unknown } | undefined)?.code;
       const type = err instanceof Error ? err.name : 'Error';
+      if (code === 'AGENT_SELECTION_REQUIRED') {
+        // No call until the settings change, and no try is counted for it.
+        _hostRefused = JSON.stringify(_agents ?? null);
+        _cachedConfig = null;
+        _noModel = `${NO_OWNER}${SET_EXTRACTION_LLM}.`;
+      }
       throw new Error(`the model call through OpenClaw failed (${type}${typeof code === 'string' && /^[A-Z_]{1,60}$/.test(code) ? ` ${code}` : ''})`);
     }
     if (signal.aborted) throw new Error('the model call through OpenClaw reached our time limit (timeout)');
@@ -1358,7 +1367,7 @@ async function chatCompletionHost(
     // The high floor: a model that thinks counts that toward the limit.
     return await ask(Math.max(own, ANTHROPIC_MIN_MAX_TOKENS));
   } catch (err) {
-    if (err instanceof LLMTruncatedError || (err instanceof Error && err.message.includes('(timeout)'))) throw err;
+    if (err instanceof LLMTruncatedError || (err instanceof Error && /\(timeout\)|AGENT_SELECTION_REQUIRED/.test(err.message))) throw err;
     // Once more with the caller's own limit: some models refuse the higher
     // one. After a wait, in case the provider is busy.
     if (options?.retry?.attempts !== 1) {

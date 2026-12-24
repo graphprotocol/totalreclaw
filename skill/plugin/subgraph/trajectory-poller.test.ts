@@ -385,6 +385,21 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // OpenClaw chose no agent: no try is counted, so the messages are never given up.
+  {
+    const home = path.join(TMP, 'home-no-owner');
+    writeTrajectoryFile(home, 'sess-no-owner', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let tries = 0;
+    let works = false;
+    let read = 0;
+    await withPoller(home, { runExtraction: async (messages) => { if (!works) { tries++; throw new Error('extraction failed (reason=no_owner)'); } read = messages.length; return []; } }, async (h) => {
+      for (let i = 0; i < 12; i++) await h.pollOnce();
+      works = true;
+      await h.pollOnce();
+      assert(tries === 12 && read === 4, `no agent chosen: tried each poll, never given up (${tries}, ${read})`);
+    });
+  }
+
   // Nothing is skipped while waiting, and a long backlog is read in parts (#929).
   {
     const home = path.join(TMP, 'home-wait');
