@@ -33,7 +33,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 import { loadEmbedder } from './embedder-loader.js';
-import { listLayouts, pruneLayouts, quickCacheProbe } from './embedder-cache.js';
+import { listLayouts, modelCacheDir, pruneLayouts, quickCacheProbe } from './embedder-cache.js';
 import { retryingOnce } from './retry-once.js';
 import { readPluginVersion } from '../fs-helpers.js';
 
@@ -332,7 +332,8 @@ export async function generateEmbedding(
       AutoTokenizer?: unknown;
       AutoModel?: unknown;
       pipeline?: unknown;
-      default?: { AutoTokenizer?: unknown; AutoModel?: unknown; pipeline?: unknown };
+      env?: unknown;
+      default?: { AutoTokenizer?: unknown; AutoModel?: unknown; pipeline?: unknown; env?: unknown };
     };
     let AutoTokenizer = transformers.AutoTokenizer;
     let AutoModel = transformers.AutoModel;
@@ -353,11 +354,14 @@ export async function generateEmbedding(
       );
     }
 
-    pinModelDownloads((transformers as { env?: unknown }).env, model);
+    const env = (transformers.env ?? transformers.default?.env) as { cacheDir?: string } | undefined;
+    // OpenClaw 2026.12.19 runs the bundle from a temporary copy of it.
+    if (env) env.cacheDir = modelCacheDir(loaded.layout);
+    pinModelDownloads(env, model);
 
     if (model.pooling === 'sentence_embedding') {
       autoTokenizer = await AutoTokenizer.from_pretrained(model.hfId);
-      await downloadModelFileFirst(AutoModel, (transformers as { env?: unknown }).env, model.hfId);
+      await downloadModelFileFirst(AutoModel, env, model.hfId);
       autoModel = await AutoModel.from_pretrained(model.hfId, {
         dtype: model.dtype as any,
       });

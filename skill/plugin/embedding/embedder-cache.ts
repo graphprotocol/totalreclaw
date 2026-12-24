@@ -352,6 +352,14 @@ export function freeBytes(dir: string): number | null {
 /** The library keeps the downloaded model inside its own package folder. */
 const MODEL_CACHE = path.join('node_modules', '@huggingface', 'transformers', '.cache');
 
+/**
+ * Where the model files of one bundle folder are. The library's own default is
+ * next to the code that runs, which a host may have copied elsewhere.
+ */
+export function modelCacheDir(layout: CacheLayout): string {
+  return path.join(layout.versionRoot, MODEL_CACHE);
+}
+
 /** Hard-links the model files of one bundle folder into another; nothing is moved. */
 export function linkModelCache(from: CacheLayout, to: CacheLayout): void {
   const link = (source: string, target: string): void => {
@@ -366,7 +374,7 @@ export function linkModelCache(from: CacheLayout, to: CacheLayout): void {
     }
   };
   try {
-    link(path.join(from.versionRoot, MODEL_CACHE), path.join(to.versionRoot, MODEL_CACHE));
+    link(modelCacheDir(from), modelCacheDir(to));
   } catch {
     /* no model there yet, or no hard links: it is downloaded when needed */
   }
