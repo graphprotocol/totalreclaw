@@ -29,3 +29,11 @@ pub(crate) fn py_derive_eoa_address(mnemonic: &Bound<'_, PyString>) -> PyResult<
     crate::wallet::derive_eoa_address(phrase_str(mnemonic)?).map_err(to_pyerr)
 }
 
+
+/// The Smart Account address of ``owner`` (``SimpleAccountFactory`` v0.7, salt
+/// 0), computed without a network call. Returns ``"0x..."`` (lowercase hex).
+#[pyfunction]
+#[pyo3(name = "smart_account_address")]
+pub(crate) fn py_smart_account_address(owner: &str) -> PyResult<String> {
+    crate::account_address::smart_account_address(owner).map_err(to_pyerr)
+}
