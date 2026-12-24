@@ -184,7 +184,7 @@ import { buildNativeForget } from './memory/forget-runtime.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
-import { pinConfirmations } from './memory/pin-confirm.js';
+import { noteRun, pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
@@ -3991,12 +3991,13 @@ const plugin = {
       'message_received',
       async (event: unknown, ctx: unknown) => {
         const evt = event as { from?: string } | undefined;
-        const c = ctx as { channelId?: string } | undefined;
+        const c = ctx as { channelId?: string; sessionKey?: string } | undefined;
+        const sessionKey = c?.sessionKey ?? (event as { sessionKey?: string } | undefined)?.sessionKey;
         const sender = String(evt?.from ?? '').trim();
         const channel = String(c?.channelId ?? '').trim();
         // Only a message from a chat with memory counts as the user's next one.
         // Before any check: web chat may have no sender.
-        if (chatGate.message(event, ctx)) pinConfirmations.noteUserTurn(`${channel}\n${sender}`);
+        if (chatGate.message(event, ctx)) pinConfirmations.noteUserTurn(`${channel}\n${sender}`, sessionKey);
         try {
           if (!sender || !channel) return undefined;
           const trackerPath = resolveTrackerPath(CREDENTIALS_PATH);
@@ -4574,6 +4575,8 @@ const plugin = {
     api.on(
       'before_prompt_build',
       async (event: unknown, ctx: unknown) => {
+        // Before the run's tool calls: the chat they ask in.
+        noteRun(ctx);
         const decision = await chatGate.beginTurn(event, ctx);
         if (!decision.on) {
           ensureMemoryHeader(api.logger);

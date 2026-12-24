@@ -658,7 +658,7 @@ function assertEq<T>(actual: T, expected: T, name: string): void {
 
 // Helper: build a digest-claim blob as raw decrypted text, so the fake
 // decryptFromHex can return it without real crypto.
-function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
+function fakeDigestBlob(digestVersion: number, compiledAt: string, promptText = 'You know three things.'): string {
   // Build the digest JSON with the required fields the reader cares about.
   const digest = {
     version: digestVersion,
@@ -671,7 +671,7 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
     recent_decisions: [],
     active_projects: [],
     active_contradictions: 0,
-    prompt_text: 'You know three things.',
+    prompt_text: promptText,
   };
   const digestJson = JSON.stringify(digest);
   // Wrap in a canonical Claim via the helper.
@@ -1117,6 +1117,50 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
     searchSubgraphBroadened: async (_o: string, n: number) => rows.slice(0, n),
   });
   assert(probe.excluding('digest').countNewerThan(1) >= 10, '#954 digest: 10 new facts are counted beside the digest row');
+}
+
+// A stored digest is checked when it is read, and a refused compile ends it at its normal age (#1095).
+{
+  const { maybeInjectDigest, recompileDigest, __resetDigestSyncState } = await import('./digest-sync.js');
+  __resetDigestSyncState();
+  const card = 'My card is 4111 1111 1111 1111';
+  const read = async (text: string | undefined, ageHours: number) => {
+    const compiledAt = new Date(Date.now() - ageHours * 3600_000).toISOString();
+    return (await maybeInjectDigest({
+      owner: '0xabc',
+      authKeyHex: 'ff',
+      encryptionKey: Buffer.alloc(32),
+      mode: 'on',
+      nowMs: Date.now(),
+      loadDeps: {
+        searchSubgraph: async () => [{ id: 'd', encryptedBlob: 'dummy', createdAt: String(Math.floor(Date.now() / 1000)) }],
+        decryptFromHex: () => fakeDigestBlob(1776000000, compiledAt, text),
+      },
+      probeDeps: { searchSubgraphBroadened: async () => [] },
+      recompileFn: () => {},
+      logger: { info: () => {}, warn: () => {} },
+    })).promptText;
+  };
+  assert((await read(card, 1)) === null, '#1095 digest: a stored digest with a card number is not shown');
+  assert((await read(undefined, 25)) === 'You know three things.', '#1095 digest: before a refused compile an old digest is shown');
+
+  let stored = 0;
+  await recompileDigest({
+    mode: 'on',
+    previousClaimId: 'd',
+    nowUnixSeconds: Math.floor(Date.now() / 1000),
+    deps: {
+      fetchAllActiveClaimsFn: async () => JSON.stringify([{ t: card, c: 'fact', cf: 1, i: 8, sa: 'x', ea: '2026-01-01T00:00:00Z' }]),
+      llmFn: null,
+      storeDigestClaim: async () => { stored++; },
+      tombstoneDigest: async () => {},
+    } as never,
+    logger: { info: () => {}, warn: () => {} },
+  });
+  assert(stored === 0, '#1095 digest: the refused compile is not stored');
+  assert((await read(undefined, 25)) === null, '#1095 digest: after it, the old digest ends at its normal age');
+  assert((await read(undefined, 1)) === 'You know three things.', '#1095 digest: a young one is still shown');
+  __resetDigestSyncState();
 }
 
 console.log(`\n# ${passed}/${passed + failed} passed`);

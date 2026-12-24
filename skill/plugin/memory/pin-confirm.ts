@@ -13,6 +13,7 @@
  * weaker guard than a turn counter, as in MCP).
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 export const CONFIRM_TOKEN_TTL_MS = 30 * 60 * 1000;
@@ -22,10 +23,42 @@ export const CONFIRM_TOKEN_MAX_LIVE = 32;
 export const PIN_REPLACE_MESSAGE = 'This memory is pinned. Replace it anyway?';
 const CATEGORY = 'pinned_replace';
 
+/**
+ * The chat a tool call runs in: the session key that its messages carry. The
+ * key in the tool's context can differ (OpenClaw 2026.6.11, direct chats), so
+ * the run's hooks are asked first, by session id.
+ */
+const chats = new AsyncLocalStorage<string | undefined>();
+const runKeys = new Map<string, string>();
+const RUN_KEYS_MAX = 256;
+
+type RunContext = { sessionId?: unknown; sessionKey?: unknown } | undefined;
+
+/** `before_prompt_build`: which session key a run belongs to. */
+export function noteRun(ctx: unknown): void {
+  const { sessionId, sessionKey } = (ctx as RunContext) ?? {};
+  if (typeof sessionId !== 'string' || typeof sessionKey !== 'string' || !sessionId || !sessionKey) return;
+  runKeys.delete(sessionId);
+  runKeys.set(sessionId, sessionKey);
+  if (runKeys.size > RUN_KEYS_MAX) runKeys.delete(runKeys.keys().next().value as string);
+}
+
+/** Run a tool call in the chat that its context names. */
+export function inChat<T>(ctx: unknown, run: () => T): T {
+  const { sessionId, sessionKey } = (ctx as RunContext) ?? {};
+  const chat = (typeof sessionId === 'string' ? runKeys.get(sessionId) : undefined)
+    ?? (typeof sessionKey === 'string' ? sessionKey : undefined);
+  return chats.run(chat, run);
+}
+
 export class ConfirmationStore {
   private tokens = new Map<string, {
-    category: string; issuedAt: number; turn: number; speaker: string | null; valueHash: Buffer;
+    category: string; issuedAt: number; turn: number; speaker: string | null; chat: string | undefined; valueHash: Buffer;
   }>();
+  /** Per chat that ever had a message: its newest sender, and each sender's newest turn. */
+  private heard = new Map<string, { speaker: string; turns: Map<string, number> }>();
+  /** Each sender's newest turn among the messages without a session key. */
+  private unplaced = new Map<string, number>();
   /** Values the user confirmed that are not stored yet, with their end of life. */
   private answered = new Map<string, number>();
   private turns = 0;
@@ -64,10 +97,16 @@ export class ConfirmationStore {
     return until > this.clock() ? this.putBack(subject, until) : undefined;
   }
 
-  issue(category: string, subject: string, speaker: string | null = this.speaker): string {
+  /** The chat of this call, if messages are known by its key; else it is nobody's in particular. */
+  private get askingChat(): string | undefined {
+    const chat = chats.getStore();
+    return chat !== undefined && this.heard.has(chat) ? chat : undefined;
+  }
+
+  issue(category: string, subject: string, speaker: string | null = this.currentSpeaker): string {
     const token = randomBytes(8).toString('hex');
     this.tokens.set(token, {
-      category, issuedAt: this.clock(), turn: this.turns, speaker, valueHash: this.hash(subject),
+      category, issuedAt: this.clock(), turn: this.turns, speaker, chat: this.askingChat, valueHash: this.hash(subject),
     });
     while (this.tokens.size > CONFIRM_TOKEN_MAX_LIVE) {
       const oldest = this.tokens.keys().next().value as string;
@@ -77,26 +116,41 @@ export class ConfirmationStore {
   }
 
   /** A confirmation counts only after a new message from the user (`message_received`). */
-  noteUserTurn(speaker = ''): void {
+  noteUserTurn(speaker = '', chat?: string): void {
     this.turns++;
     this.speaker = speaker;
     this.lastTurn.set(speaker, this.turns);
+    if (!chat) {
+      this.unplaced.set(speaker, this.turns);
+      return;
+    }
+    const of = this.heard.get(chat) ?? { speaker, turns: new Map<string, number>() };
+    of.speaker = speaker;
+    of.turns.set(speaker, this.turns);
+    this.heard.set(chat, of);
   }
 
   /**
-   * True when the speaker of the turn that asked has sent nothing since
-   * `token` was issued: another person's message is not their answer.
+   * True when the speaker of the turn that asked has sent nothing in that chat
+   * since `token` was issued: another person's message, or one in another chat,
+   * is not their answer.
    */
   sameTurn(token: unknown): boolean {
     const entry = typeof token === 'string' ? this.tokens.get(token) : undefined;
     if (!entry) return false;
-    const last = entry.speaker === null ? this.turns : this.lastTurn.get(entry.speaker) ?? 0;
+    let last = this.turns;
+    if (entry.speaker !== null) {
+      last = entry.chat === undefined
+        ? this.lastTurn.get(entry.speaker) ?? 0
+        : Math.max(this.heard.get(entry.chat)?.turns.get(entry.speaker) ?? 0, this.unplaced.get(entry.speaker) ?? 0);
+    }
     return last <= entry.turn;
   }
 
-  /** The sender of the newest user turn: who a call made now comes from. */
+  /** The sender of the newest user turn of this call's chat: who it comes from. */
   get currentSpeaker(): string | null {
-    return this.speaker;
+    const chat = this.askingChat;
+    return chat === undefined ? this.speaker : this.heard.get(chat)!.speaker;
   }
 
   /** Give an issued `token` to the one who asked. */

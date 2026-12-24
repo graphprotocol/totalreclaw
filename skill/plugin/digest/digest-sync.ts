@@ -154,11 +154,14 @@ export function endRecompile(): void {
  * `maxCreatedAt`) shows up.
  */
 let _lastRecompileSignature: number | null = null;
+/** The filter refused the newest compile: the stored digest ends at its normal age (#1095). */
+let _compileRefused = false;
 
 /** Test-only helper to reset module state between cases. */
 export function __resetDigestSyncState(): void {
   _recompileInProgress = false;
   _lastRecompileSignature = null;
+  _compileRefused = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -510,12 +513,14 @@ export async function recompileDigest(input: RecompileDigestInput): Promise<void
     // A model wrote or joined it: it is stored only if the filter allows it (#1095).
     const { prompt_text: compiled } = JSON.parse(digestJson) as { prompt_text?: unknown };
     if (piiDecision(String(compiled ?? '')).decision !== 'allow') {
+      _compileRefused = true;
       logger.warn('Digest: not stored, the sensitive-data check does not allow the compiled text');
       return;
     }
     const compiledAt = new Date(nowUnixSeconds * 1000).toISOString();
     const canonical = buildDigestClaim({ digestJson, compiledAt });
     await deps.storeDigestClaim(canonical, compiledAt);
+    _compileRefused = false;
     if (previousClaimId) {
       try {
         await deps.tombstoneDigest(previousClaimId);
@@ -644,10 +649,14 @@ export async function maybeInjectDigest(
     }
   }
 
-  // A digest of an empty vault has nothing to say.
+  // A digest of an empty vault has nothing to say. One that an older release
+  // stored is checked here (#1095). After a refused compile no newer one comes,
+  // so this one is not shown past the age at which it is compiled again.
+  const tooOld = _compileRefused && shouldRecompile({ countNewClaims: 0, hoursSinceCompilation: hoursSince(compiledAt, nowMs) });
+  const stored = loaded.digest.prompt_text;
   const promptText =
-    loaded.digest.fact_count !== 0 && typeof loaded.digest.prompt_text === 'string'
-      ? loaded.digest.prompt_text
+    loaded.digest.fact_count !== 0 && !tooOld && typeof stored === 'string' && piiDecision(stored).decision === 'allow'
+      ? stored
       : null;
   return {
     promptText,
