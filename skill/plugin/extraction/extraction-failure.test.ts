@@ -245,7 +245,8 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
 // ── The host changes the newest message a turn later (#929) ──
 {
   const { hosts } = JSON.parse(fs.readFileSync(new URL('./fixtures/agent-end-messages.json', import.meta.url), 'utf-8')) as { hosts: Record<string, Array<Array<{ role: string }>>> };
-  const said = (messages: unknown[]) => messages.map((m) => messageToText(m)!.content);
+  // A record of the host (12.x chat data, role "custom") gives no text.
+  const said = (messages: unknown[]) => messages.map((m) => messageToText(m)?.content).filter(Boolean);
   for (const [host, turns] of Object.entries(hosts)) {
     const lines: string[] = [];
     const marks = createSessionMarks(messageToText, (l) => lines.push(l));
@@ -255,6 +256,14 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
       return said(pending).join(' / ');
     });
     assert(read.join(' | ') === 'turn-one / done | turn-two / done | turn-three / done' && lines.length === 0, `${host}: each turn reads only what is new (${read.join(' | ')})`);
+  }
+
+  // 12.19 hands the chat data over as its own record: none of it is read.
+  for (const host of ['2026.12.19', '2026.12.19 group']) {
+    const messages = hosts[host].at(-1)! as unknown as Array<{ customType?: string }>;
+    assert(messages.some((m) => m.customType === 'openclaw.runtime-context'), `${host}: the history holds the host's record`);
+    const { batch } = readBatch(messages, messageToText);
+    assert(!/openclaw:ctx|chat_id/.test(JSON.stringify(batch)), `${host}: the record is not read`);
   }
 
   // The newest message of 6.11 with the same short words, and our own and the

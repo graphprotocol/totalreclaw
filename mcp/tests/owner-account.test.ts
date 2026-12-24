@@ -1,10 +1,10 @@
 /**
- * The account a record names is the account that sends it.
+ * The account a record names is the account that sends it, and its address is
+ * computed from the key on this computer.
  *
- * The check before each send is in `userop-built-call.test.ts`. Here: the
- * address at the start (never zero, never the owner key's own address), and a
- * start without an account when it cannot be had. No request leaves a process:
- * the chain and the relay are stand-ins. Public BIP-39 test vector.
+ * The check before each send is in `userop-built-call.test.ts`. No request
+ * leaves a process: the chain and the relay are stand-ins. Public BIP-39 test
+ * vector; the addresses are core's fixture, read once from the chain.
  */
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -12,21 +12,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { mnemonicToAccount } from 'viem/accounts';
 
-let lookupAnswer: () => string;
-jest.mock('permissionless/accounts', () => ({
-  toSimpleSmartAccount: async () => ({ address: lookupAnswer() }),
-}));
-
-import { AccountAddressUnavailableError, deriveSmartAccountAddress } from '../src/smart-account-address';
-import { createCredentialActivator, ACTIVATION_RETRY_COOLDOWN_MS } from '../src/credential-activation';
-import { handlePair } from '../src/tools/pair';
+import { deriveSmartAccountAddress, smartAccountAddressOfKey } from '../src/smart-account-address';
 import { encodeFactProtobuf, factOwner } from '../src/subgraph/protobuf';
-import type { UnusableCredentials } from '../src/dispatch';
+
+const fixture = JSON.parse(
+  fs.readFileSync(path.join(__dirname, '../../tests/parity/fixtures/account-address-v1.json'), 'utf8'),
+) as { vectors: Array<{ owner: string; smart_account: string }> };
 
 const PHRASE = `${'abandon '.repeat(11)}about`;
-const EOA = mnemonicToAccount(PHRASE).address;
-const ACCOUNT = `0x${'11'.repeat(20)}`;
-const ZERO = `0x${'0'.repeat(40)}`;
+const OWNER = mnemonicToAccount(PHRASE);
+const EOA = OWNER.address;
+const ACCOUNT = fixture.vectors[0].smart_account;
+const OTHER = `0x${'11'.repeat(20)}`;
 
 const tmp: string[] = [];
 const tmpDir = () => {
@@ -45,70 +42,18 @@ test('the owner of a record is read back', () => {
   for (const other of ['', 'fact-one', '\x1a\x7f']) expect(factOwner(Buffer.from(other))).toBeUndefined();
 });
 
-test('the address at the start is an account address or nothing', async () => {
-  lookupAnswer = () => ACCOUNT;
-  await expect(deriveSmartAccountAddress(PHRASE)).resolves.toBe(ACCOUNT);
-  for (const answer of [ZERO, EOA, EOA.toLowerCase(), '0x']) {
-    lookupAnswer = () => answer;
-    await expect(deriveSmartAccountAddress(PHRASE)).rejects.toThrow(AccountAddressUnavailableError);
+test('key -> owner -> address, equal to the fixture, without a request', async () => {
+  const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no network'));
+  try {
+    expect(EOA.toLowerCase()).toBe(fixture.vectors[0].owner.toLowerCase());
+    await expect(deriveSmartAccountAddress(PHRASE)).resolves.toBe(ACCOUNT);
+    const key = Buffer.from(OWNER.getHdKey().privateKey!).toString('hex');
+    expect(smartAccountAddressOfKey(key)).toBe(ACCOUNT);
+    expect(smartAccountAddressOfKey(`0x${key}`)).toBe(ACCOUNT);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
   }
-  lookupAnswer = () => {
-    throw new Error('fetch failed');
-  };
-  await expect(deriveSmartAccountAddress(PHRASE)).rejects.toThrow(AccountAddressUnavailableError);
-});
-
-test('a start without the address does not end the server, and is tried again (phrase from the environment)', async () => {
-  let fails = true;
-  let state: string | null = null;
-  let unusable: UnusableCredentials | undefined;
-  let clock = 1_000_000;
-  const activator = createCredentialActivator<string>({
-    credentialsPath: path.join(tmpDir(), 'credentials.json'), // no file
-    isSelfHosted: () => false,
-    resolveCredential: () => ({ kind: 'mnemonic', mnemonic: PHRASE }),
-    initFromBundle: async () => 'bundle',
-    initFromMnemonic: async () => {
-      if (fails) throw new AccountAddressUnavailableError('the network endpoint did not answer');
-      return ACCOUNT;
-    },
-    isUsableMnemonic: () => true,
-    ownerAddress: (s) => s,
-    getState: () => state,
-    commit: (next) => {
-      state = next;
-    },
-    getUnusable: () => unusable,
-    setUnusable: (u) => {
-      unusable = u;
-    },
-    log: () => {},
-    now: () => clock,
-  });
-
-  await activator.activate('startup');
-  expect(state).toBeNull();
-  expect(unusable).toMatchObject({ reason: 'activation_failed', message: expect.stringContaining('look up its address') });
-
-  fails = false;
-  await activator.tryReload(); // within the cooldown
-  expect(state).toBeNull();
-  clock += ACTIVATION_RETRY_COOLDOWN_MS;
-  await activator.tryReload();
-  expect(state).toBe(ACCOUNT);
-  expect(unusable).toBeUndefined();
-});
-
-test('pairing is not offered as if there were no account', async () => {
-  const openSession = jest.fn();
-  const res = await handlePair({} as never, undefined, {
-    credentialsPath: path.join(tmpDir(), 'credentials.json'),
-    openSession,
-    isConfigured: () => false,
-    getUnusableCredentials: () => ({ reason: 'activation_failed', message: 'the account could not start' }),
-  });
-  expect(JSON.parse(res.content[0].text)).toMatchObject({ already_configured: true, reason: 'activation_failed' });
-  expect(openSession).not.toHaveBeenCalled();
 });
 
 // ---------------------------------------------------------------------------
@@ -121,15 +66,11 @@ import fs from 'node:fs';
 const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input?.url ?? input));
-  if (url.hostname === 'relay.test') {
-    fs.appendFileSync(process.env.NETLOG, url.pathname + url.search + '\\n');
-    if (url.pathname === '/v1/billing/status') return json({ tier: 'free', chain_id: 100, data_edge_address: '0x' + '22'.repeat(20) });
-    return json({ success: true, data: { blindIndexes: [], facts: [] } });
-  }
-  if (process.env.CHAIN === 'dead') throw new TypeError('fetch failed');
-  const answer = (b) => ({ jsonrpc: '2.0', id: b.id, result: b.method === 'eth_call' ? '0x' + '0'.repeat(24) + '11'.repeat(20) : b.method === 'eth_getCode' ? '0x60' : '0x14a34' });
-  const body = JSON.parse(init.body);
-  return json(Array.isArray(body) ? body.map(answer) : answer(body));
+  if (url.hostname !== 'relay.test') throw new TypeError('fetch failed');
+  fs.appendFileSync(process.env.NETLOG, url.pathname + url.search + ' ' + (init.body ?? '') + '\\n');
+  if (url.pathname === '/v1/billing/checkout') return json({ checkout_url: 'https://relay.test/pay' });
+  if (url.pathname === '/v1/billing/status') return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100, data_edge_address: '0x' + '22'.repeat(20) });
+  return json({ success: true, data: { blindIndexes: [], facts: [] } });
 };
 `;
 
@@ -182,26 +123,53 @@ async function startServer(env: Record<string, string>, credentials?: object) {
   };
 }
 
-test('built server: a bundle that holds the owner key address has its account looked up', async () => {
+const TYPED = `0x${'33'.repeat(20)}`;
+
+test.each([
+  ['the signing key address', EOA, "names the signing key's own address"],
+  ['another address', OTHER, 'memories saved earlier under the other address are not shown'],
+  ['its account', ACCOUNT, undefined],
+])('built server: a bundle file that names %s', async (_name, stored, says) => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const core = require('@totalreclaw/core') as typeof import('@totalreclaw/core');
-  const bundle = JSON.parse(core.deriveBundleFromMnemonic(PHRASE, 100n, 'local-migration', EOA));
+  const bundle = JSON.parse(core.deriveBundleFromMnemonic(PHRASE, 100n, 'local-migration', stored));
   const server = await startServer({}, { version: 2, ...bundle });
   try {
-    expect(server.netLog()).toContain(`/v1/billing/status?wallet_address=${ACCOUNT}`);
-    expect(server.netLog().toLowerCase()).not.toContain(EOA.toLowerCase());
+    for (const tool of ['totalreclaw_status', 'totalreclaw_account']) {
+      const said = JSON.parse(await server.call(tool, { wallet_address: TYPED }));
+      expect(said.scope_address ?? said.wallet_address).toBe(ACCOUNT);
+      if (says) expect(said.note).toContain(says);
+      else expect(said.note).toBeUndefined();
+    }
+    await server.call('totalreclaw_upgrade', { wallet_address: TYPED });
+    const asked = server.netLog().toLowerCase();
+    expect(asked).toContain(`/v1/billing/checkout {"wallet_address":"${ACCOUNT}"`);
+    expect(asked).toContain(`wallet_address=${ACCOUNT}`);
+    expect(asked).not.toContain(TYPED);
+    if (stored !== ACCOUNT) expect(asked).not.toContain(stored.toLowerCase());
   } finally {
     server.stop();
   }
 }, 60_000);
 
-test('built server: with no answer to the lookup it starts without an account and says why', async () => {
-  const server = await startServer({ CHAIN: 'dead', TOTALRECLAW_RECOVERY_PHRASE: PHRASE });
+test('built server, self-hosted: status and upgrade send no typed address', async () => {
+  const server = await startServer({ TOTALRECLAW_SELF_HOSTED: 'true', TOTALRECLAW_RECOVERY_PHRASE: 'a password' });
   try {
-    const said = JSON.parse(await server.call('totalreclaw_recall', { query: 'anything' }));
-    expect(said).toMatchObject({ error: 'not_configured', reason: 'activation_failed' });
-    expect(said.message).toContain('look up its address');
-    expect(server.netLog()).toBe('');
+    for (const tool of ['totalreclaw_status', 'totalreclaw_upgrade']) {
+      expect(await server.call(tool, { wallet_address: TYPED })).toContain('no paid plan');
+    }
+    expect(server.netLog().toLowerCase()).not.toContain(TYPED);
+  } finally {
+    server.stop();
+  }
+}, 60_000);
+
+test('built server: starts with its account when no chain endpoint answers', async () => {
+  const server = await startServer({ TOTALRECLAW_RECOVERY_PHRASE: PHRASE });
+  try {
+    const status = JSON.parse(await server.call('totalreclaw_status', {}));
+    expect(status.scope_address).toBe(ACCOUNT);
+    expect(status.note).toBeUndefined();
   } finally {
     server.stop();
   }

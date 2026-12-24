@@ -176,6 +176,14 @@ eq([groupsCommand(dir, 'allow 2').startsWith('Nothing was changed'), groupsComma
 eq(carriesNotice('Sure.'), false, 'an answer without the notice');
 eq(carriesNotice('New: I no longer use memory in group chats. You use me in 1 group. To allow one, send `/totalreclaw-groups`. Sure.'), true, 'an answer with it');
 
+// Another program holds the file: it is tried for about a second, then said so.
+fs.rmSync(file('groups.json'), { force: true });
+fs.writeFileSync(file('groups.json.lock'), '');
+const waited = Date.now();
+const held = groupsCommand(dir, 'allow telegram:-8');
+eq([held.includes('another program is using the group files'), Date.now() - waited >= 900], [true, true], 'a held file');
+fs.rmSync(file('groups.json.lock'));
+
 // The list is locked: a change by full id still works, the list is only for the name.
 fs.rmSync(file('groups.json'), { force: true });
 setAllowed(dir, 'telegram:-6', true);

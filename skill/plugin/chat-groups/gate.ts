@@ -7,6 +7,7 @@ import { groupId, isJobTurn, kindOfAddress, memoryAllowed, parseSessionKey } fro
 import type { Decision, SessionEntry, TurnContext } from './decide.js';
 import { closeRange, endOpen, isReadable, openRange } from './closed.js';
 import type { Range } from './closed.js';
+import { inChat } from '../memory/pin-confirm.js';
 import {
   addMark, allowedSince, clearMark, noteSeen, readAllowed, readClosed, readMarks, replaceBrokenMarks, setClosed, startMarks,
 } from './files.js';
@@ -451,7 +452,8 @@ export function createChatGate(opts: {
               execute: async (...args: unknown[]) => {
                 const decision = await this.tool(ctx);
                 if (!decision.on) return { content: [{ type: 'text', text: JSON.stringify(offAnswer(decision)) }] };
-                return tool.execute(...args);
+                // What the call asks the user belongs to this chat.
+                return inChat(ctx, () => tool.execute(...args));
               },
             };
           }, o),

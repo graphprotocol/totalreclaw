@@ -1,0 +1,185 @@
+{
+  "note": "Lines of the .trajectory.jsonl files of a real OpenClaw 2026.6.11 gateway with a fake model and chat service; the text is made up. Only the line types the session file reader uses, cut to type, time, session and the text fields.",
+  "sessions": {
+    "direct": [
+      {
+        "type": "session.started",
+        "ts": "2026-12-24T08:23:34.367Z",
+        "sessionId": "711d8757-7b81-4c3b-91c7-30a4374450ad",
+        "sessionKey": "agent:main:main",
+        "data": {
+          "trigger": "user"
+        }
+      },
+      {
+        "type": "prompt.submitted",
+        "ts": "2026-12-24T08:23:34.441Z",
+        "sessionId": "711d8757-7b81-4c3b-91c7-30a4374450ad",
+        "sessionKey": "agent:main:main",
+        "data": {
+          "prompt": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"100\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Thu 2026-12-24 08:23:33 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\n## Welcome to TotalReclaw\n\nWelcome to TotalReclaw — encrypted, agent-portable memory.\n\nYour memories are stored end-to-end encrypted and on-chain. You can restore them on any agent — OpenClaw, Hermes, or NanoClaw — with a single recovery phrase.\n\nLet's set up your account. Do you already have a recovery phrase, or should we generate a new one?\n\nTo pair from here, GET http://localhost:<gateway-port>/plugin/totalreclaw/pair/init and give the user the url and pin.\nOr the user runs this in their own terminal (never run it yourself): openclaw totalreclaw onboard\n\nYour recovery phrase is 12 words. Store it somewhere safe — a password manager works well. Use it only for TotalReclaw. Don't reuse it anywhere else. Don't put funds on it.\n\n## TotalReclaw setup pending\n\nTotalReclaw encrypted memory is installed but not yet set up on this machine. If the user asks about memory features or wants to configure TotalReclaw, pairing is QR-only (there is no agent tool for it). GET the in-process route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init` — it returns `{url,pin,expires_at_ms}` with no phrase material. Hand the user the `url` and `pin`; they open the URL in a browser where the recovery phrase is generated and encrypted in-browser and never leaves their device in plaintext. Once pairing completes, memory_search/memory_get unlock automatically and this banner stops appearing.\n\n**Do NOT** attempt to generate, display, or relay a recovery phrase in chat. **Do NOT** run `openclaw totalreclaw onboard` — that CLI emits the recovery phrase on stdout and would leak it into the LLM transcript. Do NOT run a CLI pair command from your shell either: it can be stopped before pairing ends. A user who prefers the terminal can run `openclaw totalreclaw pair` in their own local terminal.\n\nhello AUTO mk-nocred"
+        }
+      },
+      {
+        "type": "model.completed",
+        "ts": "2026-12-24T08:23:34.551Z",
+        "sessionId": "711d8757-7b81-4c3b-91c7-30a4374450ad",
+        "sessionKey": "agent:main:main",
+        "data": {
+          "assistantTexts": [
+            "done"
+          ]
+        }
+      },
+      {
+        "type": "session.started",
+        "ts": "2026-12-24T08:26:04.379Z",
+        "sessionId": "711d8757-7b81-4c3b-91c7-30a4374450ad",
+        "sessionKey": "agent:main:main",
+        "data": {
+          "trigger": "user"
+        }
+      },
+      {
+        "type": "prompt.submitted",
+        "ts": "2026-12-24T08:26:04.662Z",
+        "sessionId": "711d8757-7b81-4c3b-91c7-30a4374450ad",
+        "sessionKey": "agent:main:main",
+        "data": {
+          "prompt": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"102\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Thu 2026-12-24 08:23:43 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nConversation context (untrusted, chronological, selected for current message):\n#100 Thu 2026-12-24 08:23:33 UTC Ann: hello AUTO mk-nocred\n#session:b392c499 Thu 2026-12-24 08:23:34 UTC OpenClaw: done\n\nSAVE mk-nocred2"
+        }
+      },
+      {
+        "type": "model.completed",
+        "ts": "2026-12-24T08:26:08.009Z",
+        "sessionId": "711d8757-7b81-4c3b-91c7-30a4374450ad",
+        "sessionKey": "agent:main:main",
+        "data": {
+          "assistantTexts": [
+            "done"
+          ]
+        }
+      }
+    ],
+    "group": [
+      {
+        "type": "session.started",
+        "ts": "2026-12-24T08:33:53.848Z",
+        "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+        "sessionKey": "agent:main:telegram:group:-100222",
+        "data": {
+          "trigger": "user"
+        }
+      },
+      {
+        "type": "prompt.submitted",
+        "ts": "2026-12-24T08:33:54.226Z",
+        "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+        "sessionKey": "agent:main:telegram:group:-100222",
+        "data": {
+          "prompt": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:-100222\",\n  \"message_id\": \"122\",\n  \"sender_id\": \"111\",\n  \"conversation_label\": \"Family id:-100222\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Thu 2026-12-24 08:33:47 UTC\",\n  \"group_subject\": \"Family\",\n  \"inbound_event_kind\": \"user_request\",\n  \"is_group_chat\": true,\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nTotalReclaw memory is off in this turn. If asked to save, find or forget something, say: \"I do not use memory in group chats, so I did not save that. Tell me in our direct chat. The owner can also allow this group there with /totalreclaw-groups.\"\n\nmy thing AUTO mk-grpoff"
+        }
+      },
+      {
+        "type": "model.completed",
+        "ts": "2026-12-24T08:33:55.159Z",
+        "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+        "sessionKey": "agent:main:telegram:group:-100222",
+        "data": {
+          "assistantTexts": [
+            "done"
+          ]
+        }
+      },
+      {
+        "type": "session.started",
+        "ts": "2026-12-24T08:34:00.501Z",
+        "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+        "sessionKey": "agent:main:telegram:group:-100222",
+        "data": {
+          "trigger": "user"
+        }
+      },
+      {
+        "type": "prompt.submitted",
+        "ts": "2026-12-24T08:34:00.795Z",
+        "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+        "sessionKey": "agent:main:telegram:group:-100222",
+        "data": {
+          "prompt": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:-100222\",\n  \"message_id\": \"125\",\n  \"sender_id\": \"111\",\n  \"conversation_label\": \"Family id:-100222\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Thu 2026-12-24 08:33:58 UTC\",\n  \"group_subject\": \"Family\",\n  \"inbound_event_kind\": \"user_request\",\n  \"is_group_chat\": true,\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nTotalReclaw memory is off in this turn. If asked to save, find or forget something, say: \"I do not use memory in group chats, so I did not save that. Tell me in our direct chat. The owner can also allow this group there with /totalreclaw-groups.\"\n\nFIND mk-tool1"
+        }
+      },
+      {
+        "type": "model.completed",
+        "ts": "2026-12-24T08:34:02.404Z",
+        "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+        "sessionKey": "agent:main:telegram:group:-100222",
+        "data": {
+          "assistantTexts": [
+            "done"
+          ]
+        }
+      },
+      {
+        "type": "session.started",
+        "ts": "2026-12-24T08:34:31.621Z",
+        "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+        "sessionKey": "agent:main:telegram:group:-100222",
+        "data": {
+          "trigger": "user"
+        }
+      },
+      {
+        "type": "prompt.submitted",
+        "ts": "2026-12-24T08:34:31.685Z",
+        "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+        "sessionKey": "agent:main:telegram:group:-100222",
+        "data": {
+          "prompt": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:-100222\",\n  \"message_id\": \"131\",\n  \"sender_id\": \"111\",\n  \"conversation_label\": \"Family id:-100222\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Thu 2026-12-24 08:34:31 UTC\",\n  \"group_subject\": \"Family\",\n  \"inbound_event_kind\": \"user_request\",\n  \"is_group_chat\": true,\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nTotalReclaw memory is off in this turn. If asked to save, find or forget something, say: \"I do not use memory in group chats, so I did not save that. Tell me in our direct chat. The owner can also allow this group there with /totalreclaw-groups.\"\n\nmy thing AUTO mk-grpon"
+        }
+      },
+      {
+        "type": "model.completed",
+        "ts": "2026-12-24T08:34:31.729Z",
+        "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+        "sessionKey": "agent:main:telegram:group:-100222",
+        "data": {
+          "assistantTexts": [
+            "done"
+          ]
+        }
+      }
+    ],
+    "job": [
+      {
+        "type": "session.started",
+        "ts": "2026-12-24T08:35:20.352Z",
+        "sessionId": "0fdd799c-eac3-4879-ad73-116d8755ebbf",
+        "sessionKey": "agent:main:cron:296332f7-460e-4fe4-9577-612dee11f437:run:0fdd799c-eac3-4879-ad73-116d8755ebbf",
+        "data": {
+          "trigger": "cron"
+        }
+      },
+      {
+        "type": "prompt.submitted",
+        "ts": "2026-12-24T08:35:20.572Z",
+        "sessionId": "0fdd799c-eac3-4879-ad73-116d8755ebbf",
+        "sessionKey": "agent:main:cron:296332f7-460e-4fe4-9577-612dee11f437:run:0fdd799c-eac3-4879-ad73-116d8755ebbf",
+        "data": {
+          "prompt": "TotalReclaw memory is off in this turn. If asked to save, find or forget something, say: \"Memory is off for scheduled jobs. The owner can allow them with /totalreclaw-groups allow jobs.\"\n\n[cron:296332f7-460e-4fe4-9577-612dee11f437 j1] job line AUTO mk-job1\nCurrent time: Thursday, December 24th, 2026 - 8:35 AM (UTC)\nReference UTC: 2026-12-24 08:35 UTC"
+        }
+      },
+      {
+        "type": "model.completed",
+        "ts": "2026-12-24T08:35:20.714Z",
+        "sessionId": "0fdd799c-eac3-4879-ad73-116d8755ebbf",
+        "sessionKey": "agent:main:cron:296332f7-460e-4fe4-9577-612dee11f437:run:0fdd799c-eac3-4879-ad73-116d8755ebbf",
+        "data": {
+          "assistantTexts": [
+            "done"
+          ]
+        }
+      }
+    ]
+  }
+}

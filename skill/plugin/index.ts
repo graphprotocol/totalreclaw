@@ -186,7 +186,7 @@ import { buildNativeForget } from './memory/forget-runtime.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
-import { pinConfirmations } from './memory/pin-confirm.js';
+import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
@@ -268,6 +268,7 @@ import {
   setImportInProgress,
   getSmartImportWasm,
 } from './import/import-runtime.js';
+import { askImportConsent } from './import/import-consent.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
@@ -3068,6 +3069,10 @@ const plugin = {
       if (!CONFIG.embedderPrefetchDisabled) {
         prefetchEmbedderBundle({ log: (msg) => api.logger.info(msg) })
           .then((result) => {
+            if (result === 'outdated') {
+              api.logger.warn('TotalReclaw: embedder prefetch failed; the bundle of an older release stays in use');
+              return;
+            }
             api.logger.info(`TotalReclaw: embedder prefetch ${result === 'fetched' ? 'completed (downloaded bundle)' : 'cache hit'}`);
           })
           .catch((err: unknown) => {
@@ -3508,6 +3513,7 @@ const plugin = {
             .option('--dry-run', 'Parse + report without storing')
             .option('--resume <importId>', 'Resume a previously-started import by id')
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
+            .option('--yes', 'Start without asking. In a script or agent shell, only after the user agreed.')
             .action(async (source: string, opts: {
               file?: string;
               content?: string;
@@ -3517,12 +3523,13 @@ const plugin = {
               dryRun?: boolean;
               resume?: string;
               json?: boolean;
+              yes?: boolean;
             }) => {
               try {
                 // This process may point at another relay than the gateway (#642).
                 setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
-                const importResult = await handlePluginImportFrom({
+                const request = {
                   source,
                   file_path: opts.file,
                   content: opts.content,
@@ -3531,8 +3538,16 @@ const plugin = {
                   api_url: opts.apiUrl,
                   dry_run: opts.dryRun,
                   resume_id: opts.resume,
-                  disclosure_confirmed: true,
-                }, api.logger);
+                };
+                // Without --yes the importer asks, after it has read the source.
+                const importResult = await handlePluginImportFrom(
+                  { ...request, disclosure_confirmed: opts.yes === true },
+                  api.logger,
+                  askImportConsent,
+                );
+                if (['consent_required', 'declined', 'unknown_provider'].includes(String(importResult.reason))) {
+                  process.exitCode = 1;
+                }
 
                 if (opts.json) {
                   process.stdout.write(JSON.stringify(importResult) + '\n');
@@ -4128,7 +4143,10 @@ const plugin = {
       log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
       onRepair: () => sessionMarks.dropHeld(),
     });
-    api.on('subagent_spawned', (event: unknown, ctx: unknown) => chatGate.spawned(event, ctx), { priority: 10 });
+    api.on('subagent_spawned', (event: unknown, ctx: unknown) => {
+      noteSpawn(event, ctx);
+      chatGate.spawned(event, ctx);
+    }, { priority: 10 });
     /** The messages that may be read for memory (group rule). */
     const readableFor = (ctx: unknown) => (messages: unknown[]) =>
       chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages);
@@ -4136,13 +4154,17 @@ const plugin = {
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
-        const evt = event as { from?: string } | undefined;
-        const c = ctx as { channelId?: string } | undefined;
+        const evt = event as { from?: string; senderId?: string; metadata?: { senderId?: string } } | undefined;
+        const c = ctx as { channelId?: string; sessionKey?: string; senderId?: string } | undefined;
+        const sessionKey = c?.sessionKey ?? (event as { sessionKey?: string } | undefined)?.sessionKey;
         const sender = String(evt?.from ?? '').trim();
         const channel = String(c?.channelId ?? '').trim();
         // Only a message from a chat with memory counts as the user's next one.
         // Before any check: web chat may have no sender.
-        if (chatGate.message(event, ctx)) pinConfirmations.noteUserTurn(`${channel}\n${sender}`);
+        // Web chat has no `from`.
+        const author = sender && authorOf(sender, evt?.senderId ?? evt?.metadata?.senderId ?? c?.senderId, sessionKey);
+        // The group rule first: it also notes the chat for the owner's list.
+        if (chatGate.message(event, ctx) && author !== null) pinConfirmations.noteUserTurn(`${channel}\n${author}`, sessionKey);
         try {
           if (!sender || !channel) return undefined;
           const trackerPath = resolveTrackerPath(CREDENTIALS_PATH);
@@ -4729,6 +4751,8 @@ const plugin = {
     api.on(
       'before_prompt_build',
       async (event: unknown, ctx: unknown) => {
+        // Before the run's tool calls: the chat they ask in.
+        noteRun(ctx);
         const decision = await chatGate.beginTurn(event, ctx);
         if (!decision.on) {
           ensureMemoryHeader(api.logger);

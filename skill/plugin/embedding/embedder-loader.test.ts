@@ -580,6 +580,88 @@ function expectedManifestUrl(): string {
 // path, not let the caller crash with an opaque `autoModel is not a
 // function` downstream.
 // ---------------------------------------------------------------------------
+// A kill around the swap, a second process, too little disk space
+// ---------------------------------------------------------------------------
+{
+  const root = mkTmpRoot();
+  try {
+    const { tarGz, manifest } = buildSyntheticBundle();
+    const raw = JSON.stringify(manifest);
+    const count = { count: 0 };
+    const routes = new Map<string, Buffer | string>([[expectedManifestUrl(), raw], [expectedBundleUrl(), tarGz]]);
+    const load = (cache: string, fetchImpl: typeof fetch, body = raw) =>
+      loadEmbedder({
+        cacheRoot: path.join(root, cache),
+        rcTag: RC_TAG,
+        bundleUrlTemplate: BUNDLE_URL_TEMPLATE,
+        manifestUrlTemplate: MANIFEST_URL_TEMPLATE,
+        fetchImpl,
+        manifestSha256: sha256(Buffer.from(body)),
+        log: () => undefined,
+      });
+    const offline = makeFetchMock(new Map(), count);
+    const first = await load('a', makeFetchMock(routes, count));
+    const own = first.layout.versionRoot;
+
+    // Killed between the two renames: the new folder is complete, the old one aside.
+    fs.renameSync(own, `${own}.tmp-999999999`);
+    fs.mkdirSync(`${own}.tmp-old`);
+    count.count = 0;
+    const back = await load('a', offline);
+    assert(back.layout.versionRoot === own && count.count === 0, 'a complete leftover is taken into use, offline');
+    assert(readdirSync(path.join(root, 'a')).length === 1, `and the other one removed (${readdirSync(path.join(root, 'a')).join()})`);
+
+    // Another process finishes the same bundle while this one downloads.
+    const marker = path.join(root, 'b', path.basename(own), 'theirs');
+    const raced = await load('b', (async (url: string | URL | Request) => {
+      if (String(url) !== expectedBundleUrl()) return new Response(raw);
+      fs.cpSync(own, path.join(root, 'b', path.basename(own)), { recursive: true });
+      fs.writeFileSync(marker, '');
+      return new Response(tarGz);
+    }) as typeof fetch);
+    assert(fs.existsSync(marker) && !raced.wasFetched, 'the folder that is there is used and not replaced');
+    assert(readdirSync(path.join(root, 'b')).length === 1, 'and our own is removed');
+
+    const huge = JSON.stringify({ ...manifest, tarball_size_bytes: 1e18 });
+    count.count = 0;
+    const full = await load('c', makeFetchMock(new Map<string, Buffer | string>([[expectedManifestUrl(), huge]]), count), huge)
+      .then(() => null, (err: Error & { longPause?: boolean }) => err);
+    assert(!!full && /not enough free disk space/.test(full.message) && full.longPause === true, `too little space: said, long pause (${full?.message})`);
+    assert(count.count === 1, 'and the bundle is not downloaded');
+  } finally {
+    rmrf(root);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// An unpack that fails leaves nothing; a login page is an ordinary failed try
+// ---------------------------------------------------------------------------
+{
+  const root = mkTmpRoot();
+  try {
+    const { tarGz, manifest } = buildSyntheticBundle();
+    const wrong = { ...manifest, files: manifest.files.map((f, i) => (i === 2 ? { ...f, sha256: 'a'.repeat(64) } : f)) };
+    const load = (body: string, more: Record<string, unknown> = {}) =>
+      loadEmbedder({
+        cacheRoot: root,
+        rcTag: RC_TAG,
+        bundleUrlTemplate: BUNDLE_URL_TEMPLATE,
+        manifestUrlTemplate: MANIFEST_URL_TEMPLATE,
+        fetchImpl: makeFetchMock(new Map<string, Buffer | string>([[expectedManifestUrl(), body], [expectedBundleUrl(), tarGz]]), { count: 0 }),
+        log: () => undefined,
+        ...more,
+      }).then(() => null, (err: Error & { permanent?: boolean }) => err);
+    const bad = await load(JSON.stringify(wrong), { manifestSha256: '' });
+    assert(!!bad && /not the one the manifest names/.test(bad.message), 'a wrong file stops the unpack');
+    assert(readdirSync(root).length === 0, `and nothing is left behind (${readdirSync(root).join()})`);
+    const page = await load('<html>Sign in</html>', { manifestSha256: sha256(Buffer.from(JSON.stringify(manifest))) });
+    assert(!!page && !page.permanent, 'a login page does not stop later tries');
+  } finally {
+    rmrf(root);
+  }
+}
+
+// ---------------------------------------------------------------------------
 {
   console.log('# Empty namespace — cacheImport throws diagnostic');
   const root = mkTmpRoot();

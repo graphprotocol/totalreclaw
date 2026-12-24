@@ -93,7 +93,7 @@ const save_ = async (params: Record<string, unknown>) => {
   return JSON.parse(out.content[0].text) as Record<string, any>;
 };
 const importTexts = async (texts: string[]) => handlePluginImportFrom(
-  { source: 'mem0', content: JSON.stringify(texts.map((memory, i) => ({ id: String(i), memory }))) },
+  { source: 'mem0', content: JSON.stringify(texts.map((memory, i) => ({ id: String(i), memory }))), disclosure_confirmed: true },
   logger,
 ) as Promise<Record<string, any>>;
 const noValueIn = (lines: string, texts: string[]) => {
@@ -319,6 +319,23 @@ await check('another sender does not give the yes, and an entity role is checked
   const role = await save_({ text: 'User has a bank', entities: [{ name: 'Bank', type: 'concept', role: 'card 4111 1111 1111 1111' }] });
   assert.equal(role.action, 'confirmation_required');
   assert.equal(sends, before);
+});
+
+await check('through the guarded memory_save, only the chat that asked gives the yes', async () => {
+  const before = sends;
+  const card = { text: 'My card is 5555 5555 5555 4444' };
+  pinConfirmations.noteUserTurn('web\n', 'agent:main:main');
+  const asked = await save_(card);
+  const yes = { ...card, allow_sensitive: true, confirm_token: asked.confirm_token };
+  pinConfirmations.noteUserTurn('web\n', 'agent:main:other');
+  skew += 6000;
+  const elsewhere = await save_(yes);
+  assert.equal(elsewhere.action, 'confirmation_required');
+  assert.equal(sends, before);
+  pinConfirmations.noteUserTurn('web\n', 'agent:main:main');
+  skew += 6000;
+  await save_({ ...yes, confirm_token: elsewhere.confirm_token });
+  assert.equal(sends, before + 1);
 });
 
 await check('a yes for sensitive data holds through the pinned-memory question', async () => {
