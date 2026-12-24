@@ -31,6 +31,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
 import { loadEmbedder } from './embedder-loader.js';
 import { listLayouts, pruneLayouts, quickCacheProbe } from './embedder-cache.js';
 import { retryingOnce } from './retry-once.js';
@@ -188,6 +189,25 @@ export function shouldDeferColdEmbedderLoad(options?: { isQuery?: boolean }): bo
 }
 
 /**
+ * On a first load the model file is downloaded alone. transformers 4.3.2 awaits
+ * the data file before the model file: when the model file fails in that time,
+ * the rejection is unhandled and Node ends.
+ */
+async function downloadModelFileFirst(AutoModel: any, env: any, hfId: string): Promise<void> {
+  if (!env?.cacheDir) return;
+  const modelFile = path.join(env.cacheDir, hfId, 'onnx', 'model_q4.onnx');
+  if (existsSync(modelFile)) return;
+  try {
+    // Without the data file: downloads the model file only.
+    const session = await AutoModel.from_pretrained(hfId, { dtype: 'q4', use_external_data_format: false });
+    await session.dispose?.();
+  } catch (error) {
+    // With the file there, only the missing data file was the problem.
+    if (!existsSync(modelFile)) throw error;
+  }
+}
+
+/**
  * Downloads of this model come from the pinned commit. Only the address is
  * changed: a `revision` option would move the cache, and transformers 4.x asks
  * for `tokenizer_config.json` without it, which fails offline.
@@ -298,6 +318,7 @@ export async function generateEmbedding(
 
     if (model.pooling === 'sentence_embedding') {
       autoTokenizer = await AutoTokenizer.from_pretrained(model.hfId);
+      await downloadModelFileFirst(AutoModel, (transformers as { env?: unknown }).env, model.hfId);
       autoModel = await AutoModel.from_pretrained(model.hfId, {
         dtype: model.dtype as any,
       });
