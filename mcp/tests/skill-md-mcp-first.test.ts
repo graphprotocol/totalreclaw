@@ -121,10 +121,10 @@ describe('mcp/SKILL.md — MCP-first directive content', () => {
     expect(md).toMatch(/safety net|still valuable|higher-fidelity|not a substitute/i);
   });
 
-  it('lists the canonical install command (openclaw mcp set + skills install)', () => {
+  it('lists the canonical install command, and no skill registry install (a copy there is not ours)', () => {
     const md = read();
     expect(md).toMatch(/openclaw mcp set totalreclaw/);
-    expect(md).toMatch(/openclaw skills install totalreclaw/);
+    expect(md).not.toMatch(/skills? install\s+\S*totalreclaw/i);
   });
 
   it('frontmatter version matches mcp/package.json', () => {
