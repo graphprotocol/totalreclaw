@@ -12,7 +12,7 @@
  * word-only trapdoors and the turn returns promptly. Write/store embeddings
  * (no `isQuery`) still take the blocking load so facts are always embedded.
  *
- * These assertions are network-free: they exercise the readiness probe and the
+ * These assertions are network-free (`fetch` is replaced): they exercise the readiness probe and the
  * fast-fail branch against a temp cache dir, never reaching GitHub Releases.
  *
  * Run with: npx tsx test_issue_507_query_cold_start_no_block.test.ts
@@ -46,6 +46,19 @@ function assert(condition: boolean, name: string): void {
 
 const HEX64 = 'a'.repeat(64);
 
+// A deferred query starts the download in the background: no real one here.
+let requests = 0;
+globalThis.fetch = (async () => {
+  requests++;
+  throw new TypeError('offline');
+}) as typeof fetch;
+const dirs: string[] = [];
+const tmpDir = (name: string): string => {
+  dirs.push(fs.mkdtempSync(path.join(os.tmpdir(), name)));
+  return dirs[dirs.length - 1];
+};
+process.on('exit', () => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+
 /** A shape-valid manifest so `quickCacheProbe` reports the bundle present. */
 function writeValidManifest(cacheRoot: string): void {
   const layout = resolveCacheLayout(cacheRoot);
@@ -69,7 +82,7 @@ function writeValidManifest(cacheRoot: string): void {
 //    defer the cold load — writes still take the blocking path.
 // ---------------------------------------------------------------------------
 {
-  const emptyCache = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-507-empty-'));
+  const emptyCache = tmpDir('tr-507-empty-');
   configureEmbedder({ cacheRoot: emptyCache, rcTag: '3.4.0-rc.2' });
 
   assert(isEmbedderReady() === false, 'not-ready: isEmbedderReady() is false with no bundle on disk');
@@ -93,7 +106,7 @@ function writeValidManifest(cacheRoot: string): void {
 //    download.
 // ---------------------------------------------------------------------------
 {
-  const emptyCache = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-507-query-'));
+  const emptyCache = tmpDir('tr-507-query-');
   configureEmbedder({ cacheRoot: emptyCache, rcTag: '3.4.0-rc.2' });
 
   let caught: unknown = null;
@@ -106,7 +119,8 @@ function writeValidManifest(cacheRoot: string): void {
   const elapsedMs = Date.now() - start;
 
   assert(caught instanceof EmbedderNotReadyError, 'query cold-start: throws EmbedderNotReadyError');
-  assert(elapsedMs < 1_000, `query cold-start: fails fast (${elapsedMs}ms < 1000ms, no download attempted)`);
+  assert(elapsedMs < 1_000, `query cold-start: fails fast (${elapsedMs}ms < 1000ms, does not wait for the download)`);
+  assert(requests === 1, 'query cold-start: the download is started in the background');
 }
 
 // ---------------------------------------------------------------------------
@@ -114,7 +128,7 @@ function writeValidManifest(cacheRoot: string): void {
 //    (they proceed to the normal in-memory load path once prefetch lands).
 // ---------------------------------------------------------------------------
 {
-  const readyCache = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-507-ready-'));
+  const readyCache = tmpDir('tr-507-ready-');
   writeValidManifest(readyCache);
   configureEmbedder({ cacheRoot: readyCache, rcTag: '3.4.0-rc.2' });
 
