@@ -33,9 +33,9 @@ let leftOut = 0;
 let answer = '{"topics":[],"facts":[]}';
 configureImportRuntime({
   storeExtractedFacts: (async (f: typeof got, _l: unknown, _s: unknown, opts?: { onLeftOut?: (n: number) => void }) => {
+    if (leftOut) opts?.onLeftOut?.(leftOut);
     if (storeFails) throw new Error('quota used up');
     got.push(...f);
-    if (leftOut) opts?.onLeftOut?.(leftOut);
     return f.length;
   }) as never,
   getImportPlan: async () => ({ managed: false, tier: null }),
@@ -192,6 +192,41 @@ const parts = [conversation('a', [11000, 100, 11000, 100, 11000]), conversation(
   check(String(dry.note).includes('Long replies of the assistant are shortened.'), 'the preview says that long replies are shortened');
   const { state } = await run([conversation('a', [100, 3000])]);
   check(!!state?.errors.includes('Long replies of the assistant are shortened.'), 'and so does the status');
+}
+// A store that failed counts no left out text: the part is read again.
+{
+  answer = JSON.stringify({ topics: [], facts: [{ text: 'the user likes green tea', type: 'claim', source: 'user', importance: 8, action: 'ADD' }] });
+  storeFails = true;
+  leftOut = 1;
+  const { id } = await run([conversation('a', [100, 100])]);
+  storeFails = false;
+  const again = await run([conversation('a', [100, 100])], { resume_id: id });
+  check(!!again.state?.errors.includes('1 text was left out because it looks like a password, key or card number.'), 'a left out text is counted once');
+  leftOut = 0;
+  answer = '{"topics":[],"facts":[]}';
+}
+{
+  const files = [conversation('a', [100, 3000]), conversation('b', [100, 100])];
+  refuse = 'b-0-';
+  const { id } = await run(files);
+  refuse = '';
+  const again = await run(files, { resume_id: id });
+  check(!!again.state?.errors.includes('Long replies of the assistant are shortened.'), 'a long reply read before the resume is still said');
+}
+// Stopped after the last part, before the last write.
+{
+  const files = [conversation('a', [100, 100])];
+  const { id, state } = await run(files);
+  fs.writeFileSync(statePath(id), JSON.stringify({ ...state, status: 'running' }));
+  const again = await run(files, { resume_id: id });
+  check(again.state?.status === 'completed' && read === '', 'all parts read: nothing is read again');
+}
+{
+  refuse = 'b-0-';
+  const { id } = await run([conversation('a', [100, 100]), conversation('b', [100, 100])]);
+  refuse = '';
+  const other = await run([conversation('c', [100, 100]), conversation('b', [100, 100])], { resume_id: id });
+  check(other.result.reason === 'other_file' && read === '' && other.state?.status === 'failed', 'a resume with another file of the same size is refused');
 }
 {
   await handlePluginImportFrom({ source: 'mem0', content: '[{"id":"1","memory":"likes tea"}]', dry_run: true }, log);

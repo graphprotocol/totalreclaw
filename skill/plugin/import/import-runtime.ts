@@ -115,6 +115,12 @@ const SHORTENED = 'Long replies of the assistant are shortened.';
 const hasLongReply = (chunks: import('../import-adapters/types.js').ConversationChunk[]): boolean =>
   chunks.some((c) => c.messages.some((m) => m.role === 'assistant' && m.text.length > REPLY_CHARS));
 
+const hashOf = (chunks: import('../import-adapters/types.js').ConversationChunk[]): string =>
+  crypto.createHash('sha256')
+    .update(JSON.stringify(chunks.map((c) => c.messages.map((m) => [m.role, m.text]))))
+    .digest('hex')
+    .slice(0, 16);
+
 /** Said in the state and the status of an import that could not read everything. */
 function unreadMessage(state: Pick<ImportState, 'import_id' | 'source' | 'file_path' | 'total_chunks'>, unread: number[]): string {
   const named = unread.slice(0, 20).map((i) => i + 1).join(', ') + (unread.length > 20 ? ', ...' : '');
@@ -246,6 +252,16 @@ export async function handlePluginImportFrom(
         error: before.status === 'completed' ? 'This import is already finished.' : 'This import was ended. Start a new one to import the file again.',
       };
     }
+    const fileHash = hasChunks ? hashOf(parseResult.chunks) : undefined;
+    if (before?.file_hash && before.file_hash !== fileHash) {
+      return {
+        success: false,
+        blocked: true,
+        reason: 'other_file',
+        import_id: importId,
+        error: 'This is not the file that this import read. Use the same file, or start a new import without --resume.',
+      };
+    }
     priorInProgress = _importInProgress;
     _importInProgress = true;
     raised = true;
@@ -299,9 +315,10 @@ export async function handlePluginImportFrom(
       const totalChunks = parseResult.chunks.length;
       const BATCH_SIZE = 25;
       const SECONDS_PER_BATCH = 45;
-      // A resume reads what the run before could not. Another file: all of it.
+      // A resume reads what the run before could not; none left is none. A state
+      // without a hash and with other counts: all of it.
       const left = before?.total_chunks === totalChunks && before.total_messages === parseResult.totalMessages
-        && before.unread_chunks?.length ? before : null;
+        && before.unread_chunks ? before : null;
       const toRead = left?.unread_chunks ?? parseResult.chunks.map((_, i) => i);
       const estimatedBatches = Math.ceil(toRead.length / BATCH_SIZE);
       const estimatedMinutes = Math.ceil(estimatedBatches * SECONDS_PER_BATCH / 60);
@@ -320,6 +337,7 @@ export async function handlePluginImportFrom(
         batch_total: estimatedBatches,
         facts_stored: left?.facts_stored ?? 0,
         facts_extracted: left?.facts_extracted ?? 0,
+        file_hash: fileHash,
         unread_chunks: toRead,
         part_offsets: left?.part_offsets ?? {},
         sensitive_left_out: left?.sensitive_left_out ?? 0,
@@ -762,6 +780,8 @@ async function handleChunkImport(
       const { batch, read } = readBatch(messages.slice(at), messageToText);
       if (read <= 0) break; // no progress: the chunk stays unread
       let facts: ExtractedFact[];
+      // Counted only once the part is stored: else it is read and counted again.
+      let partLeftOut = 0;
       try {
         facts = await extractFacts(
           batch,
@@ -788,7 +808,7 @@ async function handleChunkImport(
         try {
           // Store through the normal pipeline (dedup, encrypt, store).
           // storeExtractedFacts throws on batch failure to prevent nonce zombies.
-          const stored = await storeExtractedFacts(facts, logger, undefined, (n) => { leftOut += n; });
+          const stored = await storeExtractedFacts(facts, logger, undefined, (n) => { partLeftOut += n; });
           totalStored += stored;
           logger.info(
             `Import chunk ${i + 1}/${chunks.length}: extracted ${facts.length} facts, stored ${stored}`,
@@ -800,7 +820,13 @@ async function handleChunkImport(
         }
       }
       at += read;
+      leftOut += partLeftOut;
       offsets[i] = at;
+      // With the last part, the chunk is saved as read.
+      if (at >= messages.length) {
+        unread.delete(i);
+        delete offsets[i];
+      }
       save();
     }
     if (storeError) break; // Stop processing further chunks — a zombie UserOp may block writes
@@ -821,7 +847,7 @@ async function handleChunkImport(
     : leftOut === 1 ? '1 text was left out because it looks like a password, key or card number.'
       : `${leftOut} texts were left out because they look like passwords, keys or card numbers.`;
   if (leftOutMessage) warnings.push(leftOutMessage);
-  const shortenedMessage = hasLongReply(todo.map((i) => chunks[i])) ? SHORTENED : null;
+  const shortenedMessage = hasLongReply(chunks) ? SHORTENED : null;
   if (shortenedMessage) warnings.push(shortenedMessage);
 
   if (totalExtracted === 0 && chunks.length > 0 && missing.length === 0 && chunksSkipped < chunks.length) {
