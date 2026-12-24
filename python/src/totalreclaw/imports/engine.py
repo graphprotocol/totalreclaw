@@ -160,6 +160,12 @@ class EmptyExtractionAnswer(ExtractionFailed):
     reason = "the model gave an empty answer"
 
 
+class ModelErrorAnswer(ExtractionFailed):
+    """An error object in place of an answer, such as "overloaded"."""
+
+    reason = "the model answered with an error"
+
+
 class UnreadableExtractionAnswer(ExtractionFailed):
     reason = "the model's reply could not be read (another model may help)"
 
@@ -194,11 +200,20 @@ def left_out_message(categories: dict) -> str:
 _NOTE_STARTS = (
     "Conversations without a summary: ",
     "Summaries that may not be stored (write not confirmed): ",
-    "Parts given up after ",
+    "Given up after ",
 )
 
 
-def import_note(no_summary: int, unsure: int = 0, given_up: int = 0) -> str:
+def _given_up_dates(given_up: list[tuple[str, str]]) -> str:
+    """The dates of the given-up conversations. No titles: the note is stored."""
+    dates = sorted({date for date, _title in given_up if date})
+    if not dates:
+        return "conversations without a date"
+    shown = ", ".join(dates[:5]) + (f" and {len(dates) - 5} more dates" if len(dates) > 5 else "")
+    return f"conversations of {shown}"
+
+
+def import_note(no_summary: int, unsure: int = 0, given_up: Optional[list] = None) -> str:
     """One line about what an import leaves out for good."""
     bits = []
     if no_summary:
@@ -207,8 +222,10 @@ def import_note(no_summary: int, unsure: int = 0, given_up: int = 0) -> str:
         bits.append(f"{_NOTE_STARTS[1]}{unsure}.")
     if given_up:
         bits.append(
-            f"{_NOTE_STARTS[2]}{MAX_PART_TRIES} unusable answers: {given_up}. "
-            "Nothing was stored from them."
+            f"{_NOTE_STARTS[2]}{MAX_PART_TRIES} unusable answers: parts of "
+            f"{_given_up_dates(given_up)}. Nothing was stored from those parts, and those "
+            "conversations have no summary. To try them again, import the same file again "
+            "and ask to include what was given up."
         )
     return " ".join(bits)
 
@@ -428,6 +445,12 @@ class ImportEngine:
         #: given up after :data:`MAX_PART_TRIES` unusable answers.
         self._summaries_unsure: set[str] = set()
         self._given_up: set[str] = set()
+        #: part key -> (date, title) of its conversation, for the user.
+        self._given_up_names: dict[str, tuple[str, str]] = {}
+        #: the user asked to read given-up parts again.
+        self.retry_given_up = False
+        #: the model gave a usable answer in this pass over the export.
+        self._model_answered = False
         #: set by a background run: an aborted import writes no more.
         self.should_stop: Optional[Callable[[], bool]] = None
         #: sessions of the last store call with a write of unknown fate.
@@ -810,6 +833,9 @@ class ImportEngine:
         # is still open. Extracting them again would store a second wording.
         imported_parts = load_imported_parts(source) if source else set()
         tries = load_part_tries(source) if source else {}
+        if offset == 0:  # a new pass over the export
+            self._given_up.clear()
+            self._given_up_names.clear()
         part_keys: dict[int, str] = {}
         chunks_already_imported = 0
         skipped_conv_ids: set[str] = set()
@@ -836,8 +862,8 @@ class ImportEngine:
                 chunks_already_imported += 1
                 self._done_chunks.add(global_index)
                 continue
-            if tries.get(part_keys[global_index], 0) >= MAX_PART_TRIES:
-                self._given_up.add(part_keys.pop(global_index))  # not finished
+            if not self.retry_given_up and tries.get(part_keys[global_index], 0) >= MAX_PART_TRIES:
+                self._give_up(part_keys.pop(global_index), chunk)  # not finished
                 continue
             if smart_ctx is not None:
                 if chunk_skip_reason(global_index, smart_ctx.decisions) is not None:
@@ -971,6 +997,7 @@ class ImportEngine:
         )
         if offset == 0:
             self._summaries_asked.clear()  # a new pass over the export
+            self._model_answered = False
         turn_counts = self._session_turn_counts or []
         #: session ids that get a summary: multi-turn sessions, by index.
         summary_sessions = {
@@ -990,13 +1017,23 @@ class ImportEngine:
             ])
 
         batch_parts = range(offset, offset + chunks_processed)
+        # An answer that cannot be used counts against a part only when the
+        # model answered usably for another one: else it is the model that fails.
+        # (A part with almost no text is not sent to the model.)
+        if any(
+            gi not in failed_parts and sum(len(m.get("text") or "") for m in c.messages) >= 20
+            for gi, c, _, _ in to_extract
+        ):
+            self._model_answered = True
+        if not self._model_answered:
+            unusable.clear()
         if source:
             record_part_tries(source, {
                 all_keys[gi]: tries.get(all_keys[gi], 0) + 1 for gi in unusable
             })
-        self._given_up.update(
-            all_keys[gi] for gi in unusable if tries.get(all_keys[gi], 0) + 1 >= MAX_PART_TRIES
-        )
+        for gi in unusable:
+            if tries.get(all_keys[gi], 0) + 1 >= MAX_PART_TRIES:
+                self._give_up(all_keys[gi], parsed.chunks[gi])
         extracted_parts = {gi for gi, _, _, _ in to_extract}
         recorded: set[int] = set()
 
@@ -1127,7 +1164,7 @@ class ImportEngine:
         summary_note = import_note(sum(
             1 for sid in complete.values()
             if sid in due and sid not in self._crystallized_session_ids
-        ), len(self._summaries_unsure), len(self._given_up))
+        ), len(self._summaries_unsure), list(self._given_up_names.values()))
         if summary_note:
             errors.append(summary_note)
 
@@ -1194,6 +1231,10 @@ class ImportEngine:
             sensitive_categories=sensitive,
             left_out_note=left_out_message(sensitive),
             summary_note=summary_note,
+            given_up_conversations=list(dict.fromkeys(
+                f"{date or 'no date'}: {title or 'no title'}"
+                for date, title in self._given_up_names.values()
+            )),
             batch_offset=offset,
             batch_size=batch_size,
             chunks_processed=chunks_processed,
@@ -2006,6 +2047,11 @@ class ImportEngine:
             # A part is recorded from this answer: wait for the op itself.
             confirm="receipt",
         )
+
+    def _give_up(self, key: str, chunk) -> None:
+        self._given_up.add(key)
+        date = str(getattr(chunk, "timestamp", None) or "")[:10]
+        self._given_up_names[key] = (date, str(getattr(chunk, "title", "") or ""))
 
     def _stopped(self) -> bool:
         return self.should_stop is not None and self.should_stop()

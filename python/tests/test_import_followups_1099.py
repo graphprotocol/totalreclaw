@@ -7,13 +7,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from totalreclaw.agent.llm_client import LLMTruncatedError
+
+import totalreclaw.imports.engine as ie
 import totalreclaw.imports.state as ist
 from totalreclaw.hermes import import_tools as it
 from totalreclaw.hermes import tools
 from totalreclaw.hermes.import_tools import _is_whole_answer
 
 from .test_import_marks_1064 import (  # noqa: F401 - fixtures
-    Extractor, _chunks, _run, _state, env,
+    Extractor, _chunks, _engine, _real_extractor, _run, _state, env,
 )
 
 
@@ -498,23 +501,94 @@ def test_an_error_text_that_says_none_is_no_error(answer):
     assert _is_whole_answer(answer, False) is True
 
 
-def test_a_part_is_given_up_after_five_unusable_answers(env):
-    import totalreclaw.imports.engine as ie
+def _bad_for(*parts):
+    """A model whose answer about ``parts`` cannot be used, and fine otherwise."""
+    good = Extractor()
+    asked: list[str] = []
 
+    async def extract(messages, timestamp, **kw):
+        for part in parts:
+            if f"[{part}]" in messages[0]["content"]:
+                asked.append(part)
+                raise ie.UnreadableExtractionAnswer()
+        return await good(messages, timestamp, **kw)
+
+    return extract, asked
+
+
+def _all_bad(error):
+    async def extract(messages, timestamp, **kw):
+        raise error
+
+    return extract
+
+
+@pytest.mark.parametrize("error", [ie.UnreadableExtractionAnswer(), LLMTruncatedError("m", 100, "length")])
+@pytest.mark.parametrize("parts", [1, 2])
+def test_bad_runs_without_one_usable_answer_give_nothing_up(env, error, parts):
+    chunks, vault, client = env
+    chunks[:] = _chunks(4, parts)
+    for _ in range(6):
+        _run(client, _all_bad(error))
+    good = Extractor()
+    result = _run(client, good)
+    assert good.calls == 4 * parts and result.chunks_open == 0 and result.success
+
+
+def test_an_import_of_one_part_never_gives_up(env):
     chunks, vault, client = env
     chunks[:] = _chunks(1, 1)
-    calls: list[int] = []
+    extract, asked = _bad_for("c0p0")
+    for _ in range(7):
+        result = _run(client, extract)
+    assert len(asked) == 7 and result.chunks_open == 1 and result.summary_note == ""
 
-    async def unreadable(messages, timestamp, **_kw):
-        calls.append(1)
-        raise ie.UnreadableExtractionAnswer()
 
-    results = [_run(client, unreadable) for _ in range(7)]
+@pytest.mark.parametrize("answer", ['{"error":"overloaded","facts":[]}', '{"error":{"code":429}}'])
+def test_an_error_answer_is_never_counted(env, monkeypatch, answer):
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 1)
+    extract = _real_extractor(monkeypatch, answer)
+    with pytest.raises(ie.ExtractionFailed) as raised:
+        asyncio.run(extract(chunks[0].messages, chunks[0].timestamp))
+    assert not isinstance(raised.value, ie.UnreadableExtractionAnswer)
 
-    assert len(calls) == 5
-    assert results[3].chunks_open == 1 and results[4].chunks_open == 0
-    assert "given up" not in results[3].summary_note
-    assert "given up" in results[4].summary_note and "given up" in results[6].summary_note
+
+def _five_counted_runs(client, chunks):
+    """Five runs that each read new material beside one bad part."""
+    extract, asked = _bad_for("c0p0")
+    every = _chunks(8, 1)
+    every[0].timestamp = "2026-03-04T09:00:00Z"
+    results = []
+    for n in range(7):
+        chunks[:] = every[: min(n + 2, 8)]
+        results.append(_run(client, extract))
+    return results, asked
+
+
+def test_a_part_is_given_up_and_named_by_its_date(env):
+    chunks, vault, client = env
+    results, asked = _five_counted_runs(client, chunks)
+    assert len(asked) == 5
+    assert results[3].summary_note == ""
+    for result in (results[4], results[6]):
+        note = result.summary_note
+        assert "Given up" in note and "2026-03-04" in note and "no summary" in note
+        assert "c0" not in note  # the note is stored: no title in it
+        assert result.given_up_conversations == ["2026-03-04: c0"]
+        assert ie.is_import_note(note) and result.chunks_open == 0
+
+
+def test_the_user_can_ask_for_the_given_up_parts_again(env):
+    chunks, vault, client = env
+    _five_counted_runs(client, chunks)
+    good = Extractor()
+    assert _run(client, good).chunks_already_imported == 7 and good.calls == 0
+    engine = _engine(client, good)
+    engine.retry_given_up = True
+    result = asyncio.run(engine.process_batch(source="chatgpt", file_path="x", batch_size=50))
+    assert good.calls == 1 and result.success and result.summary_note == ""
+    assert _run(client, good).chunks_already_imported == 8
 
 
 @pytest.mark.parametrize("first,later,still_told", [

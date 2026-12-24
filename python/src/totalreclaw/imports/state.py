@@ -74,6 +74,8 @@ class ImportState:
     #: Extracted memories left out as sensitive, per category (never a value).
     sensitive_left_out: int = 0
     sensitive_categories: dict = field(default_factory=dict)
+    #: "date: title" of conversations with a given-up part.
+    given_up_conversations: list = field(default_factory=list)
 
 
 def _coerce_state(data: dict) -> "ImportState":

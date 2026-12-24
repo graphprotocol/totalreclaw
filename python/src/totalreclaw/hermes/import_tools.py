@@ -119,6 +119,7 @@ def _make_extractor(state: "PluginState"):
     from totalreclaw.agent.llm_client import detect_llm_config, chat_completion
     from totalreclaw.imports.engine import (
         EmptyExtractionAnswer,
+        ModelErrorAnswer,
         NoExtractionModel,
         UnreadableExtractionAnswer,
     )
@@ -165,6 +166,8 @@ def _make_extractor(state: "PluginState"):
         # v1 parser returns facts with source/scope/reasoning populated.
         parsed = parse_facts_response(response)
         if not _is_whole_answer(response, bool(parsed)):
+            if _is_error_answer(response):
+                raise ModelErrorAnswer()
             raise UnreadableExtractionAnswer()
         return [
             {
@@ -180,6 +183,19 @@ def _make_extractor(state: "PluginState"):
         ]
 
     return extract
+
+
+def _is_error_answer(response: str) -> bool:
+    """An object with an error in place of an answer: no fault of the part."""
+    found = re.search(r"\{[\s\S]*\}", response)
+    try:
+        value = json.loads(found.group(0)) if found else None
+    except ValueError:
+        return False
+    return isinstance(value, dict) and any(
+        str(value.get(k) or "").strip().lower() not in ("", "none", "null", "[]", "{}")
+        for k in ("error", "errors")
+    )
 
 
 def _is_whole_answer(response: str, has_facts: bool) -> bool:
@@ -942,6 +958,7 @@ async def _run_small_import(engine, source, file_path, content, import_id, estim
             already_imported=result.chunks_already_imported,
             sensitive_left_out=result.sensitive_left_out,
             sensitive_categories=result.sensitive_categories,
+            given_up_conversations=result.given_up_conversations,
             facts_stored=result.facts_stored,
             facts_extracted=result.facts_extracted,
             derived_facts=getattr(result, "derived_facts", 0),
@@ -976,6 +993,7 @@ async def _run_import_batches(
     open_reasons: list[str] = []
     open_errors: list[str] = []
     summary_note = ""  # the engine counts over all batches: the last one holds
+    given_up: list = []  # the same
     already_imported = 0
     sensitive: dict[str, int] = {}
     s = None
@@ -1032,6 +1050,7 @@ async def _run_import_batches(
             sensitive = _add_counts(sensitive, result.sensitive_categories)
             open_reasons = list(dict.fromkeys(open_reasons + result.open_reasons))
             summary_note = result.summary_note
+            given_up = result.given_up_conversations
             if result.not_finished:
                 open_errors = list(dict.fromkeys(open_errors + result.errors))[:20]
             # #457b (c): re-read before checkpointing — a reap DURING the batch
@@ -1060,6 +1079,7 @@ async def _run_import_batches(
                 already_imported=already_imported,
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
+                given_up_conversations=given_up,
                 estimated_completion_iso=datetime.fromtimestamp(
                     datetime.now(timezone.utc).timestamp() + eta_ms,
                     tz=timezone.utc,
@@ -1107,6 +1127,7 @@ async def _run_import_batches(
                 already_imported=already_imported,
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
+                given_up_conversations=given_up,
             )
         if on_end is not None:
             on_end()  # the result is on disk: the next import may start
@@ -1288,6 +1309,7 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
             llm_extract=_tools._make_extractor(state),
             llm_completion=_tools._make_llm_completion(state),
         )
+        engine.retry_given_up = bool(args.get("include_given_up"))
 
         if dry_run:
             estimate = engine.estimate(source=source, file_path=file_path, content=content)
@@ -1411,6 +1433,7 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
 
     try:
         engine = _get_or_create_import_engine(state, source, file_path)
+        engine.retry_given_up = bool(args.get("include_given_up"))  # per call
         release, refusal = _lock_or_refusal(client, source, import_id)
         if refusal:
             return refusal
@@ -1467,6 +1490,7 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 already_imported=already_imported,
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
+                given_up_conversations=result.given_up_conversations,
                 started_at=prior.started_at if prior and offset else now,
                 last_updated=now,
                 total_chunks=result.total_chunks,
@@ -1610,6 +1634,7 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
         "source": s.source,
         "started_at": s.started_at,
         "errors": s.errors,
+        "given_up_conversations": s.given_up_conversations,
     })
 
 
