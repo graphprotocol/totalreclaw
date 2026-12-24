@@ -21,6 +21,7 @@
 //! - [`store`] — Store pipeline (pure computation: encrypt, index, encode)
 //! - [`search`] — Search pipeline (pure computation: trapdoors, parse, decrypt+rerank; feature: `managed`)
 //! - [`wallet`] — Ethereum wallet derivation (BIP-44 + Keccak256)
+//! - [`account_address`] — The Smart Account address of an owner (CREATE2)
 //! - [`userop`] — ERC-4337 v0.7 UserOp building + signing (feature: `managed`)
 //! - [`hotcache`] — Generic in-memory hot cache for semantic query dedup (no WASM binding)
 //! - [`consolidation`] — Store-time near-duplicate detection + supersede logic
@@ -39,6 +40,7 @@
 //! - [`write_gate`] — Store-time write gate: normalized exact match + cosine near-duplicate decision shared by every write path
 //! - [`kg_ffi`] — Shared JSON-in/JSON-out knowledge-graph marshalling helpers behind the WASM/PyO3 bindings
 
+pub mod account_address;
 pub mod blind;
 pub mod bundle;
 pub mod claims;
