@@ -31,6 +31,8 @@ const wiring: Array<[string, string, RegExp]> = [
   ['the digest is compiled without forgotten rows', index, /forgotten: forgottenRows\(forgottenList\(\)\),/],
   ['automatic recall leaves forgotten and just removed rows out', index, /justRemoved\([^\n]*recentWrites\)\) continue;[\s\S]*?\(id\) => recallBlobs\.get\(id\) \?\? ''/],
   ['the existing-memories block hides them', index, /hiddenRows\(accountOwner\(\), rows, forgottenList\(\), recentWrites\)/],
+  ['a removed row is no candidate for the contradiction check', index, /rows\.filter\(\(r\) => !mayBeRemoved\(owner, r\.id, recentWrites\)\)/],
+  ['a forget notes its removals before it sends them', read('./forget-op.ts'), /writes\.noteRemoval\(deps\.owner, p\.id\)\);[\s\S]{0,300}?await deps\.submit\(batch\);/],
   ['search hides them', index, /justRemoved\([^\n]*recentWrites\)\) continue;[\s\S]*?\(id\) => blobs\.get\(id\) \?\? ''/],
   ['get hides it', index, /hiddenRows\(subgraphOwner, \[row\], forgottenList\(\), recentWrites\)/],
   ['pin and retype see the saved list', index, /\}, recentWrites, forgottenList\(\)\);/],

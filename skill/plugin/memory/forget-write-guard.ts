@@ -21,9 +21,17 @@ import type { ExtractedFact } from '../extraction/extractor.js';
 const requireWasm = createRequire(import.meta.url);
 export const guardCore = () => requireWasm('@totalreclaw/core') as GuardCore;
 
+/** Deriving it takes milliseconds, and an import asks for every fact: the last one is kept. */
+let lastAccount: { phrase: string; address: string } | null = null;
+
 /** The address that names an account's list. */
-export const accountAddress = (phrase: string): string =>
-  (requireWasm('@totalreclaw/core') as { deriveEoa(m: string): { address: string } }).deriveEoa(phrase).address;
+export const accountAddress = (phrase: string): string => {
+  if (lastAccount?.phrase !== phrase) {
+    const core = requireWasm('@totalreclaw/core') as { deriveEoa(m: string): { address: string } };
+    lastAccount = { phrase, address: core.deriveEoa(phrase).address };
+  }
+  return lastAccount.address;
+};
 
 /** The account's saved list. Hermes on the same machine uses the same file. */
 export const forgottenListFor = (dir: string, account: string, encryptionKey: Buffer): SharedForgottenList =>
@@ -77,6 +85,10 @@ export function hiddenRows(
 /** A V2 subgraph returns `<owner>:<payload id>`; removals are listed by payload id. */
 export const justRemoved = (owner: string, id: string, writes: RecentWrites): boolean =>
   writes.hides(owner, toPayloadId(owner, id));
+
+/** For the write gate: a row that was removed here is no proof that a memory is stored. */
+export const mayBeRemoved = (owner: string, id: string, writes: RecentWrites): boolean =>
+  writes.mayBeRemoved(owner, toPayloadId(owner, id));
 
 /**
  * Rank, then check only what came out, and rank again without the rows that
@@ -274,6 +286,8 @@ export async function sendGuarded<R extends {
   payloads: unknown[];
   kinds: unknown[];
   written: RecentWriteInput[];
+  /** The removals among `payloads`, so that they are noted as sent or refused. */
+  removals?: Array<{ payload: unknown; record: RecentWriteInput }>;
   submit: (beforeSend: () => void) => Promise<R>;
 }): Promise<R | null> {
   const { guard, cache, owner, payloads, kinds, written } = opts;
@@ -297,12 +311,15 @@ export async function sendGuarded<R extends {
           ? null
           : whole({ success: true, batchSize: 0, errors: [], groupResults: [] } as unknown as R);
       }
-      const records = [...written];
+      const going = (sent: unknown[]) => (opts.removals ?? [])
+        .filter((r) => sent.includes(r.payload)).map((r) => r.record);
+      const records = [...written, ...going(payloads)];
       let sends = 0;
       let stopped = false;
+      const rowsSent = [...written];
       const unsure = () => {
-        for (const record of records) cache.recordPending(owner, record);
-        cache.settlePending(owner, records.map((r) => r.id));
+        for (const record of rowsSent) cache.recordPending(owner, record);
+        cache.settlePending(owner, rowsSent.map((r) => r.id));
       };
       try {
         const result = await submitTracked({
@@ -311,6 +328,8 @@ export async function sendGuarded<R extends {
           records,
           outcome: submitOutcome,
           blocked: () => guard.stale(),
+          // Split and stored in part: only these removals landed.
+          landed: (r) => going(r.stored ?? []).map((p) => p.id),
           submit: (beforeSend: BeforeSend) => {
             const go: BeforeSend = () => {
               try {
@@ -334,7 +353,7 @@ export async function sendGuarded<R extends {
         if (!result.success && stopped && result.stored?.length
           && result.errors?.every((e) => e.includes(stoppedMessage))) {
           const part = guard.settle(payloads, kinds, written, new Set(result.stored));
-          recordSubmittedPayloads(cache, owner, part.records, { success: true });
+          recordSubmittedPayloads(cache, owner, [...part.records, ...going(part.payloads)], { success: true });
           done.payloads.push(...part.payloads);
           done.kinds.push(...part.kinds);
           done.records.push(...part.records);
@@ -437,7 +456,8 @@ export function guardedStore(
     // What was asked about is what is listed now; a later forget counts.
     const askedIds = forgotten.entries().map((e) => e.id);
     const result = await store({ ...input, askedIds });
-    if (result.ok && result.stored > 0) {
+    // Stored before this save (another client, say) is stored all the same.
+    if (result.ok && (result.stored > 0 || result.action === 'already_stored')) {
       gate.stored(text, reasoning);
       // A confirmed save: every entry it states goes, or search would hide it.
       if (verdict.releaseIds.length > 0) {
