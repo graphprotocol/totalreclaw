@@ -177,7 +177,7 @@ import { type MemoryTypeV1, type MemoryScope } from './v1-types.js';
 import { validateMnemonic, generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { gnosis } from 'viem/chains';
-import { deriveSmartAccountAddress, smartAccountAddressOfKey } from './smart-account-address.js';
+import { deriveSmartAccountAddress, fileAddressNote, smartAccountAddressOfKey } from './smart-account-address.js';
 import crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -456,8 +456,8 @@ interface SubgraphState {
   mnemonic?: string;
   /** Fixed codes about the stored phrase, for `totalreclaw_status` (#926). Never derived from its words. */
   phraseWarnings?: PhraseWarning[];
-  /** The bundle file named another account than its key gives (`totalreclaw_status` says so). */
-  fileNamesOtherAccount?: boolean;
+  /** Set when the bundle file names another account than its key gives (status and account say it). */
+  accountNote?: string;
   /** Bundle-mode signing key — `bundle.signing.private_key`, hex, no `0x`. */
   ownerPrivateKeyHex?: string;
   authKey: Buffer;
@@ -771,13 +771,10 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
   const lshHasher = new LSHHasher(vault.lshSeed, dims);
 
   // The account of the signing key, computed. The file's account.smart_account
-  // is not used (some Hermes versions wrote the key's own address there); when
-  // it differs, totalreclaw_status says so.
+  // is not used (some Hermes versions wrote the key's own address there).
   const smartAccountAddress = smartAccountAddressOfKey(bundle.signing.private_key);
-  const fileNamesOtherAccount = bundle.account.smart_account.toLowerCase() !== smartAccountAddress;
-  if (fileNamesOtherAccount) {
-    console.error('TotalReclaw: the credentials file names another account address than its key gives; the key\'s is used.');
-  }
+  const accountNote = fileAddressNote(bundle.account.smart_account, bundle.signing.address, smartAccountAddress);
+  if (accountNote) console.error(`TotalReclaw: ${accountNote}`);
 
   // See the docstring above, point 4 — the load-bearing fix. #689: retried
   // with backoff like mnemonic mode; bundle mode still fails closed below if
@@ -831,7 +828,7 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
     lshHasher,
     serverUrl: SERVER_URL,
     smartAccountAddress,
-    ...(fileNamesOtherAccount ? { fileNamesOtherAccount } : {}),
+    ...(accountNote ? { accountNote } : {}),
     chainId,
     dataEdgeAddress,
     // assertDataEdgeResolvable above guarantees billing succeeded or an env override is set.
@@ -2622,7 +2619,7 @@ async function statusHandler(args: unknown): Promise<ToolResponse> {
       serverUrl: SERVER_URL,
       authKeyHex,
       phraseWarnings: subgraphState?.phraseWarnings,
-      fileNamesOtherAccount: subgraphState?.fileNamesOtherAccount,
+      accountNote: subgraphState?.accountNote,
     },
     withOwnAccount(args),
   );
@@ -2725,6 +2722,13 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
 }
 
 async function upgradeHandler(args: unknown): Promise<ToolResponse> {
+  // No paid plan there, and no own account: never buy for a typed address.
+  if (process.env.TOTALRECLAW_SELF_HOSTED === 'true') {
+    return {
+      content: [{ type: 'text', text: JSON.stringify({ error: 'A self-hosted server has no paid plan.' }) }],
+      isError: true,
+    };
+  }
   const authKeyHex = subgraphState
     ? Buffer.from(subgraphState.authKey).toString('hex')
     : '';

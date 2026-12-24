@@ -27,6 +27,27 @@ export function smartAccountAddressOfKey(privateKeyHex: string): string {
 }
 
 /**
+ * What `totalreclaw_status` and `totalreclaw_account` say when a credentials
+ * file names another account address than its key gives; `undefined` when it
+ * names the right one.
+ */
+export function fileAddressNote(fileAddress: string, ownerAddress: string, account: string): string | undefined {
+  const named = fileAddress.toLowerCase();
+  if (named === account.toLowerCase()) return undefined;
+  if (named === ownerAddress.toLowerCase()) {
+    // Nothing was saved under it: the index keys records by the sending account.
+    return (
+      "The credentials file names the signing key's own address as the account. " +
+      'TotalReclaw uses the account address of the key.'
+    );
+  }
+  return (
+    'The credentials file names another account address than its key gives. TotalReclaw uses the ' +
+    'address of the key; memories saved earlier under the other address are not shown.'
+  );
+}
+
+/**
  * Pair-ack resolver: the paired Smart Account, or `undefined` on ANY failure.
  * Never returns a fallback (e.g. the EOA) — the relay uses the value to look
  * up the account's plan, so a wrong address is worse than none.

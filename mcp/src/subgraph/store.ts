@@ -201,8 +201,8 @@ export class RecordOwnerError extends Error {
   readonly userOpNotSent = true;
   constructor() {
     super(
-      'TotalReclaw sent nothing: the record does not name the account that would send it. ' +
-        'If it happens again, use totalreclaw_support.',
+      'TotalReclaw did not save: the record does not name the account that would send it. ' +
+        'Nothing was sent. Restart the app; if it happens again, use totalreclaw_support.',
     );
     this.name = 'RecordOwnerError';
   }

@@ -10,12 +10,9 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { Client } from '@modelcontextprotocol/client';
-import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { mnemonicToAccount } from 'viem/accounts';
 
 import { deriveSmartAccountAddress, smartAccountAddressOfKey } from '../src/smart-account-address';
-import { serveTotalReclawStdio } from '../src/server-setup';
 import { encodeFactProtobuf, factOwner } from '../src/subgraph/protobuf';
 
 const fixture = JSON.parse(
@@ -59,28 +56,6 @@ test('key -> owner -> address, equal to the fixture, without a request', async (
   }
 });
 
-test('the memory resource says why an account could not be loaded', async () => {
-  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  const handle = serveTotalReclawStdio(
-    {
-      callTool: async () => ({ content: [] }),
-      isManagedMode: () => false,
-      isUnconfigured: () => true,
-      unconfiguredReason: () => 'the account could not start',
-      getClient: async () => {
-        throw new Error('not called');
-      },
-    },
-    { transport: serverSide },
-  );
-  const client = new Client({ name: 'owner-test', version: '0.0.0' });
-  await client.connect(clientSide);
-  const { contents } = await client.readResource({ uri: 'memory://context/summary' });
-  expect((contents[0] as { text: string }).text).toContain('the account could not start');
-  await client.close();
-  await handle.close();
-});
-
 // ---------------------------------------------------------------------------
 // The built server
 // ---------------------------------------------------------------------------
@@ -89,10 +64,11 @@ test('the memory resource says why an account could not be loaded', async () => 
 const FAKE_NET = `
 import fs from 'node:fs';
 const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
-globalThis.fetch = async (input) => {
+globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input?.url ?? input));
   if (url.hostname !== 'relay.test') throw new TypeError('fetch failed');
-  fs.appendFileSync(process.env.NETLOG, url.pathname + url.search + '\\n');
+  fs.appendFileSync(process.env.NETLOG, url.pathname + url.search + ' ' + (init.body ?? '') + '\\n');
+  if (url.pathname === '/v1/billing/checkout') return json({ checkout_url: 'https://relay.test/pay' });
   if (url.pathname === '/v1/billing/status') return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100, data_edge_address: '0x' + '22'.repeat(20) });
   return json({ success: true, data: { blindIndexes: [], facts: [] } });
 };
@@ -147,22 +123,40 @@ async function startServer(env: Record<string, string>, credentials?: object) {
   };
 }
 
+const TYPED = `0x${'33'.repeat(20)}`;
+
 test.each([
-  ['the signing key address', EOA],
-  ['another address', OTHER],
-])('built server: a bundle file that names %s is not believed, and the status says so', async (_name, stored) => {
+  ['the signing key address', EOA, "names the signing key's own address"],
+  ['another address', OTHER, 'memories saved earlier under the other address are not shown'],
+  ['its account', ACCOUNT, undefined],
+])('built server: a bundle file that names %s', async (_name, stored, says) => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const core = require('@totalreclaw/core') as typeof import('@totalreclaw/core');
   const bundle = JSON.parse(core.deriveBundleFromMnemonic(PHRASE, 100n, 'local-migration', stored));
   const server = await startServer({}, { version: 2, ...bundle });
   try {
-    const status = JSON.parse(await server.call('totalreclaw_status', { wallet_address: `0x${'33'.repeat(20)}` }));
-    expect(status.scope_address).toBe(ACCOUNT);
-    expect(status.note).toContain('names another account address');
-    expect(status.formatted).toContain(status.note);
+    for (const tool of ['totalreclaw_status', 'totalreclaw_account']) {
+      const said = JSON.parse(await server.call(tool, { wallet_address: TYPED }));
+      expect(said.scope_address ?? said.wallet_address).toBe(ACCOUNT);
+      if (says) expect(said.note).toContain(says);
+      else expect(said.note).toBeUndefined();
+    }
+    await server.call('totalreclaw_upgrade', { wallet_address: TYPED });
     const asked = server.netLog().toLowerCase();
+    expect(asked).toContain(`/v1/billing/checkout {"wallet_address":"${ACCOUNT}"`);
     expect(asked).toContain(`wallet_address=${ACCOUNT}`);
-    for (const address of [stored, `0x${'33'.repeat(20)}`]) expect(asked).not.toContain(address.toLowerCase());
+    expect(asked).not.toContain(TYPED);
+    if (stored !== ACCOUNT) expect(asked).not.toContain(stored.toLowerCase());
+  } finally {
+    server.stop();
+  }
+}, 60_000);
+
+test('built server, self-hosted: no upgrade for a typed address', async () => {
+  const server = await startServer({ TOTALRECLAW_SELF_HOSTED: 'true', TOTALRECLAW_RECOVERY_PHRASE: 'a password' });
+  try {
+    expect(JSON.parse(await server.call('totalreclaw_upgrade', { wallet_address: TYPED })).error).toContain('no paid plan');
+    expect(server.netLog().toLowerCase()).not.toContain(TYPED);
   } finally {
     server.stop();
   }

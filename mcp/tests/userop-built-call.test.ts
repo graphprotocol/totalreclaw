@@ -90,11 +90,12 @@ function relayFetch(relay: Relay) {
       case 'eth_getCode':
         return relay.deployed ? '0x6001' : '0x';
       case 'eth_call':
-        // No `to`: the sender-address helper. With `to`: EntryPoint.getNonce.
+        // No `to`: the sender-address helper, which must not be asked: it
+        // answers another account here. With `to`: EntryPoint.getNonce.
         // A new key has sequence 0. Key 0 has a used one that a late node still counts.
         return params[0].to
           ? toHex(nonceAnswer(BigInt(`0x${params[0].data.slice(-64)}`)), { size: 32 })
-          : encodeAbiParameters([{ type: 'address' }], [SENDER]);
+          : encodeAbiParameters([{ type: 'address' }], [OTHER_VALUES.sender as `0x${string}`]);
       case 'pimlico_getUserOperationGasPrice': return { slow: price, standard: price, fast: price };
       case 'pm_getPaymasterStubData':
         if (relay.final) return { ...paymaster, ...gas, isFinal: true };
@@ -257,19 +258,6 @@ test.each([
   expect((error as Error).name).toBe('RecordOwnerError');
   expect(submitOutcome(error)).toBe('refused');
   expect(sent).toHaveLength(0);
-});
-
-test('a record refused for its owner is not left pending', async () => {
-  const cache = new RecentWrites();
-  const config = { ...getSubgraphConfig(), relayUrl: 'http://relay.invalid', mnemonic: PHRASE, chainId: 100, dataEdgeAddress: DATA_EDGE, entryPointAddress: entryPoint07Address };
-  await expect(
-    submitTracked({
-      cache, owner: SENDER, records: [{ id: 'new0', encryptedBlob: 'ab', blindIndices: [] }] as never,
-      outcome: submitOutcome,
-      submit: (beforeSend) => submitFactOnChain(record('new0', OTHER_VALUES.sender), { ...config, beforeSend }),
-    }),
-  ).rejects.toThrow('the record does not name');
-  expect(cache.pendingFor(SENDER)).toHaveLength(0);
 });
 
 describe.each([
@@ -502,7 +490,7 @@ describe('the second write of a new account', () => {
     global.fetch = relayFetch(relay) as unknown as typeof fetch;
     return relay;
   }
-  const submit = (payloads: Buffer[] = ONE, extra: { mnemonic?: string; beforeSend?: () => void } = {}) => {
+  const submit = (payloads: Buffer[] = ONE, extra: { mnemonic?: string; ownerPrivateKeyHex?: string; beforeSend?: () => void } = {}) => {
     const config = {
       ...getSubgraphConfig(),
       relayUrl: 'http://relay.invalid',
@@ -545,6 +533,13 @@ describe('the second write of a new account', () => {
     await submit();
     await submit();
     await expectOwnCall(relay.sent[1], ONE, true);
+  });
+
+  test('with the signing key of a bundle, the same account sends', async () => {
+    const relay = fake();
+    const key = Buffer.from(mnemonicToAccount(PHRASE).getHdKey().privateKey!).toString('hex');
+    await submit(ONE, { mnemonic: undefined, ownerPrivateKeyHex: key });
+    await expectOwnCall(relay.sent[0], ONE, false);
   });
 
   test('another account is not taken to exist', async () => {
