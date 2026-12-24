@@ -1754,7 +1754,7 @@ def test_a_later_allow_never_reaches_back(host, state, work, tmp_path, monkeypat
         hooks._maybe_roll_idle_session(state)
     elif path == "idle":
         monkeypatch.setattr(state, "is_idle", lambda s: True)
-        hooks._maybe_crystallize_idle_active(state)
+        hooks._crystallize_idle_active(hooks._take_idle_active(state))
     elif path == "compaction":
         assert provider.on_pre_compress([]) == ""
     elif path == "extraction":
@@ -1810,7 +1810,7 @@ def test_what_waits_goes_to_the_queue(host, state, work, tmp_path, monkeypatch, 
         hooks._maybe_roll_idle_session(state)
     elif path == "idle":
         monkeypatch.setattr(state, "is_idle", lambda s: True)
-        hooks._maybe_crystallize_idle_active(state)
+        hooks._crystallize_idle_active(hooks._take_idle_active(state))
     else:
         hooks._drain_into_state(state, [{"messages": [{"role": "user", "content": "direct"}]}])
         state.clear_messages()

@@ -9,6 +9,7 @@ Used directly by custom agents, or wrapped by framework-specific adapters
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -209,6 +210,25 @@ _SLOT_DEFAULTS = {"_explicit_saves": [], "_extraction_deferred": False, "_extrac
                   "_extraction_cut_off_streak": 0, "_last_turn_at": 0.0}
 
 
+# What one extraction run notes for its caller. Two runs can go on at once, so
+# each copy of a chat has its own (``_ChatCopy``).
+_RUN_FIELDS = {
+    "_extraction_requeued": False, "_requeue_in_memory": False, "_requeue_crystal": False,
+    "_extraction_llm_cut_off": False, "_extraction_drain": False, "_extraction_give_back": None,
+    "_extraction_answered": False, "_extraction_countable": False, "_extraction_refused": None,
+}
+
+
+def _locked(method):
+    """Hold the lock of the chats for a short piece of bookkeeping. Never for a
+    model call, a network call or a file."""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with self._chat_lock:
+            return method(self, *args, **kwargs)
+    return run
+
+
 def _quiet_seconds(last_activity: float, last_turn_at: float) -> float:
     """Seconds since the last turn. ``time.monotonic()`` stops while the machine
     sleeps, so the wall clock counts too when it shows a longer silence."""
@@ -358,6 +378,10 @@ class AgentState:
         # or auto-configure from env/credentials:
         state = AgentState()
     """
+
+    #: All chats of a gateway share one state, and each has its own thread.
+    #: Held for every switch between chats (``_locked``).
+    _chat_lock = threading.RLock()
 
     def __init__(
         self,
@@ -1001,8 +1025,9 @@ class AgentState:
     # The live ``_SLOT_FIELDS`` are the *active* conversation. Any other
     # conversation seen this lifecycle is stashed in ``_session_slots`` keyed
     # by the host's per-conversation id. ``activate_conversation`` swaps the
-    # active slot; ``stash_active_conversation`` + ``pop_next_conversation``
-    # let a session-finalize sweep crystallize every conversation separately.
+    # active slot. Work that takes time (a model call) gets a copy of its chat
+    # (``chat_copy``, ``take_all_chats``), so that turns of other chats can come
+    # in; ``hand_back`` then notes in the chat what was read.
     # When the host never supplies a per-conversation id these stay empty and
     # every method below is a no-op → byte-identical legacy behavior.
     # ------------------------------------------------------------------
@@ -1038,6 +1063,43 @@ class AgentState:
         self._extraction_outage_streak = 0
         self._extraction_cut_off_streak = 0
 
+    def _chat_fields(self, key: Optional[str]) -> Optional[dict]:
+        """Where the fields of the chat *key* are now, ``None`` if it has none."""
+        self._ensure_slot_store()
+        if key == self._active_conversation_key:
+            return self.__dict__
+        return self._session_slots.get(_DEFAULT_SLOT_KEY if key is None else key)
+
+    @_locked
+    def chat_copy(self, blank: bool = False, read: bool = False) -> "AgentState":
+        """A copy of the live chat to work on without the lock. *blank*: with no
+        messages, for messages that come from elsewhere (the queue). *read*: the
+        caller reads the new messages now; they are not given to anybody else
+        until ``hand_back``."""
+        slot = self._capture_slot()
+        if read:
+            self.mark_messages_processed()
+        if blank:
+            slot.update(_messages=[], _last_processed_idx=0, _turn_count=0, _pending_extract_buffer=[],
+                        _extraction_deferred=False, _extraction_outage_streak=0, _extraction_cut_off_streak=0)
+        return _ChatCopy(self, self.active_conversation_key, slot)
+
+    @_locked
+    def hand_back(self, copy: "AgentState") -> bool:
+        """Give the messages that *copy* (made with ``read``) could not read back
+        to their chat. False: the chat has ended, the caller has to keep them."""
+        unread = {id(m) for m in copy._messages[copy._last_processed_idx:]}
+        chat = self._chat_fields(copy._active_conversation_key) or {}
+        first = next((i for i, m in enumerate(chat.get("_messages", ())) if id(m) in unread), None)
+        if unread and first is None:
+            return False
+        if first is not None:
+            chat["_last_processed_idx"] = min(chat["_last_processed_idx"], first)
+        for field in ("_extraction_deferred", "_extraction_outage_streak", "_extraction_cut_off_streak"):
+            chat[field] = getattr(copy, field)
+        return True
+
+    @_locked
     def activate_conversation(self, external_id: Optional[str]) -> None:
         """Route the live per-conversation state to the slot for *external_id*.
 
@@ -1072,10 +1134,10 @@ class AgentState:
             self.note_activity()
         self._active_conversation_key = external_id
 
+    @_locked
     def stash_active_conversation(self) -> None:
-        """Move the live conversation into ``_session_slots`` so a finalize
-        sweep can iterate every conversation (active + previously stashed).
-        Idempotent-ish: leaves the live slot blank afterwards."""
+        """Move the live conversation into ``_session_slots``. Idempotent-ish:
+        leaves the live slot blank afterwards."""
         self._ensure_slot_store()
         key = (
             _DEFAULT_SLOT_KEY
@@ -1086,17 +1148,30 @@ class AgentState:
         self._active_conversation_key = None
         self._blank_live_slot()
 
-    def pop_next_conversation(self) -> bool:
-        """Load one stashed conversation as the live slot. Returns False when
-        none remain. Drives the per-conversation crystallize loop at finalize."""
-        self._ensure_slot_store()
-        if not self._session_slots:
-            return False
-        key, slot = self._session_slots.popitem()
-        self._restore_slot(slot)
-        self._active_conversation_key = None if key == _DEFAULT_SLOT_KEY else key
-        return True
+    @_locked
+    def take_all_chats(self) -> list["AgentState"]:
+        """Take every conversation out, newest first, for the end of a session.
+        A turn that comes in later starts a conversation of its own."""
+        self.stash_active_conversation()
+        slots, self._session_slots = self._session_slots, {}
+        return [self._taken_copy(key, slot) for key, slot in reversed(slots.items())]
 
+    def _taken_copy(self, key: str, slot: dict) -> "AgentState":
+        return _ChatCopy(self, None if key == _DEFAULT_SLOT_KEY else key, slot)
+
+    @_locked
+    def reset_chats(self, external_ids) -> None:
+        """Drop these conversations, and the live one when it is one of them or
+        has no id of its own. The others go on."""
+        self._ensure_slot_store()
+        for key in external_ids:
+            self._session_slots.pop(key, None)
+        if self._active_conversation_key is None or self._active_conversation_key in external_ids:
+            self.clear_messages()
+            self.reset_turn_counter()
+            self._active_conversation_key = None
+
+    @_locked
     def reset_conversations(self) -> None:
         """Drop all stashed conversation slots. Called at session boundaries."""
         self._session_slots = {}
@@ -1119,17 +1194,27 @@ class AgentState:
                 slot[field] = list(value)
         return slot
 
+    @_locked
     def carry_conversations(self, slots: dict) -> None:
         """Keep conversation slots across a session finalize (#630).
 
         A segment too short to crystallize is carried here, keyed by its host
         conversation id, instead of being dropped. A resumed conversation picks
         it up again (``activate_conversation`` / ``resume_conversation``); one
-        that never resumes is retired by the idle sweep.
+        that never resumes is retired by the idle sweep. When it went on
+        meanwhile, the segment goes in front of the new turns.
         """
-        self._ensure_slot_store()
-        self._session_slots.update(slots)
+        for key, slot in slots.items():
+            chat = self._chat_fields(key)
+            if chat is None:
+                self._session_slots[key] = slot
+                continue
+            before, read = slot["_messages"], slot["_last_processed_idx"]
+            if read == len(before):
+                read += chat["_last_processed_idx"]
+            chat["_messages"], chat["_last_processed_idx"] = before + chat["_messages"], read
 
+    @_locked
     def resume_conversation(self, external_id: Optional[str]) -> bool:
         """Make a carried slot for *external_id* live again. Called at session
         start, for hosts that pass the conversation id to the lifecycle hooks
@@ -1157,6 +1242,7 @@ class AgentState:
             return False
         return _quiet_seconds(self._last_activity, self._last_turn_at) >= idle_seconds
 
+    @_locked
     def find_idle_slots(self, idle_seconds: int) -> list[str]:
         """Keys of STASHED conversation slots idle past *idle_seconds* — the
         conversations that have gone quiet and are ready to crystallize + retire.
@@ -1178,33 +1264,20 @@ class AgentState:
     def sweep_idle_slots(self, idle_seconds: int, finalize_one) -> int:
         """Crystallize + retire every stashed slot idle past *idle_seconds*.
 
-        For each idle slot: load it as the live conversation, call
-        ``finalize_one()`` (the caller's per-conversation flush + Crystal), then
-        drop it. The currently-live conversation is saved first and restored
-        afterward, so the in-progress turn is left exactly as it was. Returns the
-        number of slots crystallized. Never raises from the slot bookkeeping;
-        ``finalize_one`` is the caller's responsibility to keep safe.
+        Each idle slot is taken out first, so nobody else works on it, and then
+        given to ``finalize_one(chat)`` (the caller's per-conversation flush +
+        Crystal). The live conversation is not touched. Returns the number of
+        slots crystallized. ``finalize_one`` is the caller's responsibility to
+        keep safe.
         """
-        self._ensure_slot_store()
-        idle_keys = self.find_idle_slots(idle_seconds)
-        if not idle_keys:
-            return 0
-        saved = self._capture_slot()
-        saved_key = self._active_conversation_key
         swept = 0
-        try:
-            for key in idle_keys:
-                slot = self._session_slots.pop(key, None)
-                if slot is None:
-                    continue
-                self._restore_slot(slot)
-                self._active_conversation_key = None if key == _DEFAULT_SLOT_KEY else key
-                finalize_one()
-                swept += 1
-        finally:
-            # Always put the live conversation back, even if finalize_one raised.
-            self._restore_slot(saved)
-            self._active_conversation_key = saved_key
+        for key in self.find_idle_slots(idle_seconds):
+            with self._chat_lock:
+                if key not in self.find_idle_slots(idle_seconds):
+                    continue  # it spoke again, or another turn took it
+                chat = self._taken_copy(key, self._session_slots.pop(key))
+            finalize_one(chat)
+            swept += 1
         return swept
 
     def note_activity(self) -> None:
@@ -1707,3 +1780,35 @@ class AgentState:
             self._read_block_announced = None
             return "[totalreclaw] Memory lookups are working again."
         return None
+
+
+class _ChatCopy(AgentState):
+    """One chat of a state, to work on without the lock (``chat_copy``).
+
+    It has its own message list (of the same messages, not of copies), counters
+    and session id, and its own notes of a run. Everything else is read from
+    and written to the shared state: account, settings, notices, billing."""
+
+    _OWN = frozenset(_SLOT_FIELDS) | frozenset(_RUN_FIELDS) | {"_session_slots", "_active_conversation_key"}
+
+    def __init__(self, shared: AgentState, key: Optional[str], slot: dict) -> None:
+        self.__dict__.update(_RUN_FIELDS)
+        self.__dict__.update(slot)
+        self.__dict__.update(
+            _shared=shared, _active_conversation_key=key, _session_slots={},
+            _messages=list(slot["_messages"]),
+        )
+
+    def __getattr__(self, name):  # only for what the copy does not have itself
+        if name == "_shared":
+            raise AttributeError(name)
+        return getattr(self._shared, name)
+
+    def __setattr__(self, name, value) -> None:
+        if name in self._OWN:
+            self.__dict__[name] = value
+        else:
+            setattr(self._shared, name, value)
+
+    def __delattr__(self, name) -> None:
+        delattr(self._shared, name)
