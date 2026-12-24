@@ -106,6 +106,14 @@ export interface LoadedEmbedder {
 const DEFAULT_LOG = (msg: string) => console.error(msg);
 
 /**
+ * Bundles that arrived with a wrong hash in this process. The pause before the
+ * next download doubles up to 6 hours, for every caller; a restart tries at once.
+ */
+const wrongHashes = new Map<string, { error: unknown; at: number; pause: number }>();
+const FIRST_WRONG_HASH_PAUSE_MS = 30_000;
+const LONGEST_WRONG_HASH_PAUSE_MS = 6 * 60 * 60_000;
+
+/**
  * Top-level entry point. Idempotent: caching is by `cacheRoot` so repeat
  * calls with a hot cache return immediately.
  *
@@ -209,6 +217,10 @@ export async function loadEmbedder(opts: LoadEmbedderOptions): Promise<LoadedEmb
       );
     }
 
+    const download = `${opts.cacheRoot} ${manifest.tarball_sha256}`;
+    const wrong = wrongHashes.get(download);
+    if (wrong && Date.now() - wrong.at < wrong.pause) throw wrong.error;
+
     // The bundle is put together aside and takes its place when complete.
     const target = unfinishedFolder(own);
     try {
@@ -237,6 +249,10 @@ export async function loadEmbedder(opts: LoadEmbedderOptions): Promise<LoadedEmb
       swapIn(target, own);
     } catch (err) {
       dropUnfinished(target);
+      if ((err as { wrongHash?: boolean }).wrongHash) {
+        const pause = wrong ? Math.min(wrong.pause * 2, LONGEST_WRONG_HASH_PAUSE_MS) : FIRST_WRONG_HASH_PAUSE_MS;
+        wrongHashes.set(download, { error: err, at: Date.now(), pause });
+      }
       throw err;
     }
 
