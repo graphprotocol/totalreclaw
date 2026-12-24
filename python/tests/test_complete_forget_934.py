@@ -194,6 +194,7 @@ def env(tmp_path, monkeypatch):
         patch("totalreclaw.operations.build_and_send_userop_batch", new=vault.send_batch),
         patch("totalreclaw.confirm_indexed.confirm_indexed", new=_indexed),
         patch("totalreclaw.embedding.get_embedding", new=fake_embedding),
+        patch("totalreclaw.embedding.model_files_cached", return_value=True),
         patch("totalreclaw.retype_setscope.get_embedding", new=fake_embedding),
         patch("totalreclaw.operations.get_embedding", new=fake_embedding, create=True),
     ]

@@ -158,7 +158,7 @@ tests.push(['pin and retype hand over their rows before they submit', async () =
 
 tests.push(['the message hook counts the turn, the agent run does not', async () => {
   const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-  assert.match(source, /pinConfirmations\.noteUserTurn\(`\$\{channel\}\\n\$\{sender\}`\);/);
+  assert.match(source, /pinConfirmations\.noteUserTurn\(`\$\{channel\}\\n\$\{sender\}`, sessionKey\);/);
   assert.equal(source.match(/noteUserTurn/g)?.length, 1);
 }]);
 

@@ -58,6 +58,7 @@ import {
   writeCredentialsJson,
   writeOnboardingState,
 } from '../fs-helpers.js';
+import { accountAddress } from '../memory/forget-write-guard.js';
 import {
   awaitPhraseUpload,
   openRemotePairSession,
@@ -384,7 +385,9 @@ export async function runRelayPairCli(
           const base = stripAccountFields(creds);
           const next: typeof creds = { ...base, mnemonic, salt: saltB64 };
           if (registeredUserId) next.userId = registeredUserId;
-          if (scopeAddress) next.scope_address = scopeAddress;
+          if (scopeAddress) {
+            Object.assign(next, { scope_address: scopeAddress, scope_address_eoa: accountAddress(mnemonic) });
+          }
           if (!writeCredentialsJson(opts.credentialsPath, next)) {
             discardReplaceCopy(opts.credentialsPath, keptCopy);
             return { state: 'error', error: 'credentials_write_failed' };

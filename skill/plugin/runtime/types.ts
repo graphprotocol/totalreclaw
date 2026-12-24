@@ -62,12 +62,14 @@ export interface OpenClawPluginApi {
     name: string;
     description: string;
     acceptsArgs?: boolean;
+    requiredScopes?: string[];
     requireAuth?: boolean;
     handler: (ctx: {
       senderId?: string;
       channel?: string;
       args?: string;
       commandBody?: string;
+      accountId?: string;
       isAuthorizedSender?: boolean;
       config?: unknown;
     }) => { text: string } | Promise<{ text: string }>;

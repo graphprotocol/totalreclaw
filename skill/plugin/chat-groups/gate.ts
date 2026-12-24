@@ -161,7 +161,14 @@ export function createChatGate(opts: {
     const start = chatOnly ? undefined : turns.get(sessionId || turn.sessionKey || '');
     const { allowed, jobs } = readAllowed(dir);
     const decision = await memoryAllowed(
-      { ...turn, ...start, inputProvenance: turn.inputProvenance ?? start?.inputProvenance },
+      // What the caller says about this turn wins over what its start said.
+      {
+        ...turn,
+        ...start,
+        trigger: turn.trigger ?? start?.trigger,
+        jobId: turn.jobId ?? start?.jobId,
+        inputProvenance: turn.inputProvenance ?? start?.inputProvenance,
+      },
       {
         entry: opts.entry,
         allowed,

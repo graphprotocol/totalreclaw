@@ -178,12 +178,40 @@ await check('replaces: pinned → confirmation_required with the MCP text; then 
   assert.equal((soon as any).result.action, 'confirmation_required');
   // after the minimum age, with the same arguments
   clockNow += CONFIRM_TOKEN_MIN_AGE_MS + 1;
+  deps.confirmStore!.noteUserTurn();
   const { deps: d2 } = mkDeps([], { pin: { status: 'exists', pinned: true } }, { confirmStore: deps.confirmStore });
   const token2 = ((await gateExplicitSave(d2, { text: 'x', replaces: 'pin' })) as any).result.details.confirm_token as string;
   clockNow += CONFIRM_TOKEN_MIN_AGE_MS + 1;
+  d2.confirmStore!.noteUserTurn();
   assert.deepEqual(await gateExplicitSave(d2, { text: 'x', replaces: 'pin', confirmToken: token2 }), { kind: 'proceed', replaceId: 'pin' });
   // single use
   assert.equal((await gateExplicitSave(d2, { text: 'x', replaces: 'pin', confirmToken: token2 })).kind, 'stop');
+});
+
+await check('replaces: pinned → the token counts only after a new message of the one who was asked', async () => {
+  const store = new ConfirmationStore(() => clockNow);
+  store.noteUserTurn('a');
+  const { deps } = mkDeps([], { pin: { status: 'exists', pinned: true } }, { confirmStore: store });
+  const ask = async (confirmToken?: string) =>
+    (await gateExplicitSave(deps, { text: 'x', replaces: 'pin', confirmToken })) as any;
+  const token = (await ask()).result.details.confirm_token as string;
+  clockNow += CONFIRM_TOKEN_MIN_AGE_MS + 1;
+  assert.equal((await ask(token)).result.action, 'confirmation_required');
+  store.noteUserTurn('b');
+  assert.equal((await ask(token)).result.action, 'confirmation_required');
+  store.noteUserTurn('a');
+  assert.deepEqual(await ask(token), { kind: 'proceed', replaceId: 'pin' });
+});
+
+await check('replaces: the question stays with the sender of the call, also when another writes during the lookup', async () => {
+  const store = new ConfirmationStore(() => clockNow);
+  store.noteUserTurn('a');
+  const { deps } = mkDeps([], {}, {
+    confirmStore: store,
+    lookupReplaceTarget: async () => { store.noteUserTurn('b'); return { status: 'exists', pinned: true }; },
+  });
+  const o = (await gateExplicitSave(deps, { text: 'x', replaces: 'pin' })) as any;
+  assert.equal(store.speakerOf(o.result.details.confirm_token), 'a');
 });
 
 await check('replaces: a token issued for text A is refused for text B (bound to id and text)', async () => {
@@ -191,6 +219,7 @@ await check('replaces: a token issued for text A is refused for text B (bound to
   const { deps } = mkDeps([], { a: { status: 'exists', pinned: true } }, { confirmStore: store });
   const tokenA = ((await gateExplicitSave(deps, { text: 'text A', replaces: 'a' })) as any).result.details.confirm_token as string;
   clockNow += CONFIRM_TOKEN_MIN_AGE_MS + 1;
+  store.noteUserTurn();
   const b = await gateExplicitSave(deps, { text: 'text B', replaces: 'a', confirmToken: tokenA });
   assert.equal(b.kind, 'stop');
   assert.equal((b as any).result.action, 'confirmation_required');
