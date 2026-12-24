@@ -46,7 +46,7 @@ ok(/\.\.\.generateQueryBlindIndices\(text\),\s*\.\.\.lshBuckets,\s*\.\.\.compute
   'explicit write gate candidate query (query list only)');
 ok(/\.\.\.generateQueryBlindIndices\(fact\.text\),\s*\.\.\.\(embeddingResult\?\.lshBuckets \?\? \[\]\),\s*\.\.\.entityTrapdoors/.test(INDEX_SRC),
   'auto-extraction write gate builds a query-only list');
-ok(/loadCandidates: \(\) => loadWriteCandidates\(gateQueryIndices, logger, tombstonedIds\)/.test(INDEX_SRC), 'auto sink gate queries with gateQueryIndices');
+ok(/loadCandidates: \(\) => loadWriteCandidates\(gateQueryIndices, logger, tombstonedIds, \{/.test(INDEX_SRC), 'auto sink gate queries with gateQueryIndices');
 ok(!INDEX_SRC.includes('loadWriteCandidates(allIndices'), 'no write gate queries with the stored allIndices');
 ok(/blindIndices: allIndices,/.test(INDEX_SRC), 'stored payload still uses allIndices');
 ok(!/generateBlindIndices\((query|queryText|evt\.prompt)\)/.test(INDEX_SRC), 'no query site left on the write function');

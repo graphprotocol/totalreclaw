@@ -227,7 +227,9 @@ export class RecentWrites {
   }): Promise<Array<R | SubgraphSearchFact>> {
     this.prune();
     const listed = new Set(opts.forgotten.map(opts.payloadId));
-    const removed = (id: string) => listed.has(id) || this.mayBeRemoved(owner, id);
+    // As `mayBeRemoved`, without a prune for every row: there can be thousands.
+    const removed = (id: string) => listed.has(id)
+      || this.removals.has(this.key(owner, id)) || this.tombstones.has(this.key(owner, id));
     const stamp = (m: Map<string, Stamped<true>>, k: string) => {
       m.delete(k);
       m.set(k, { at: this.now(), value: true });

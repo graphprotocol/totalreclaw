@@ -129,6 +129,7 @@ import { errLabel, failureLabel, planFactWrite, resolveReplacements, type FactPl
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { TOMBSTONE_BLOB_HEX } from './forget/recent-writes.js';
+import { createOwnRowFilter, type OwnRowContent } from './memory/own-rows.js';
 import { guardCuration, recentWrites } from './memory/forget-op.js';
 import { submitAsOne } from './memory/forget-deps.js';
 import { hookSays } from './forget/capture-state.js';
@@ -1384,6 +1385,18 @@ async function generateEmbeddingAndLSH(
 // Store-time candidate loader
 // ---------------------------------------------------------------------------
 
+const ownRowsNear = createOwnRowFilter((row: SubgraphSearchFact) => {
+  try {
+    const docJson = decryptFromHex(row.encryptedBlob, encryptionKey!);
+    return {
+      text: readClaimFromBlob(docJson).text,
+      embedding: row.encryptedEmbedding ? decodeEmbeddingFromHex(row.encryptedEmbedding, encryptionKey!) : null,
+    };
+  } catch {
+    return null; // left out, as an unreadable row is below
+  }
+});
+
 /**
  * Load the vault facts a new fact is compared against at store time.
  *
@@ -1400,6 +1413,8 @@ async function loadWriteCandidates(
   logger: OpenClawPluginApi['logger'],
   /** Ids this batch is about to remove. */
   alsoRemoved: ReadonlySet<string> = new Set(),
+  /** The new fact, when known: own rows that cannot match it are left out. */
+  incoming?: OwnRowContent,
 ): Promise<DecryptedCandidate[]> {
   if (!encryptionKey || !authKeyHex || !userId) return [];
   const decryptedCandidates: DecryptedCandidate[] = [];
@@ -1426,7 +1441,10 @@ async function loadWriteCandidates(
       known: (ids) => readKnownIds(accountOwner(), authKeyHex!, ids),
       failed: (err) => logger.warn(`Store-time gate: could not check the latest writes (${err instanceof Error ? err.name : typeof err})`),
     });
-    const plain = rows.map((r) => {
+    const found = new Set<unknown>(results);
+    const near = incoming && new Set<unknown>(ownRowsNear(rows.filter((r) => !found.has(r)) as SubgraphSearchFact[], incoming));
+    const compared = near ? rows.filter((r) => found.has(r) || near.has(r)) : rows;
+    const plain = compared.map((r) => {
       try {
         return decryptFromHex(r.encryptedBlob, encryptionKey!);
       } catch {
@@ -1435,7 +1453,7 @@ async function loadWriteCandidates(
     });
     // Search hides a copy of a forgotten fact, so it is no stored memory.
     const copies = forgottenRows(forgottenList())?.(plain);
-    for (const [at, result] of rows.entries()) {
+    for (const [at, result] of compared.entries()) {
       if (alsoRemoved.has(toPayloadId(accountOwner(), result.id)) || copies?.has(at)) continue;
       try {
         const docJson = plain[at];
@@ -2058,7 +2076,10 @@ async function storeExtractedFacts(
       // Nothing is tombstoned yet: a tombstone is queued only after the
       // replacement that justifies it has passed every check below.
       const plan: FactPlan = await planFactWrite(fact, embeddingResult?.embedding ?? null, {
-        loadCandidates: () => loadWriteCandidates(gateQueryIndices, logger, tombstonedIds),
+        loadCandidates: () => loadWriteCandidates(gateQueryIndices, logger, tombstonedIds, {
+          text: fact.text,
+          embedding: embeddingResult?.embedding ?? null,
+        }),
         threshold: getStoreDedupThreshold(),
         gateEnabled: STORE_DEDUP_ENABLED,
         skipGate: opts?.skipStoreGate,

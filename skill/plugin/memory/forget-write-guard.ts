@@ -21,9 +21,17 @@ import type { ExtractedFact } from '../extraction/extractor.js';
 const requireWasm = createRequire(import.meta.url);
 export const guardCore = () => requireWasm('@totalreclaw/core') as GuardCore;
 
+/** Deriving it takes milliseconds, and an import asks for every fact: the last one is kept. */
+let lastAccount: { phrase: string; address: string } | null = null;
+
 /** The address that names an account's list. */
-export const accountAddress = (phrase: string): string =>
-  (requireWasm('@totalreclaw/core') as { deriveEoa(m: string): { address: string } }).deriveEoa(phrase).address;
+export const accountAddress = (phrase: string): string => {
+  if (lastAccount?.phrase !== phrase) {
+    const core = requireWasm('@totalreclaw/core') as { deriveEoa(m: string): { address: string } };
+    lastAccount = { phrase, address: core.deriveEoa(phrase).address };
+  }
+  return lastAccount.address;
+};
 
 /** The account's saved list. Hermes on the same machine uses the same file. */
 export const forgottenListFor = (dir: string, account: string, encryptionKey: Buffer): SharedForgottenList =>
