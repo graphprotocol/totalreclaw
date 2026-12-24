@@ -58,7 +58,7 @@ class TestIngestTurn:
         with patch.object(hooks, "_resolve_extraction_llm_config", return_value=sentinel), \
              patch.object(hooks, "_auto_extract") as ax:
             hooks.ingest_turn(s, "u", "a")
-        ax.assert_called_once_with(s, mode="turn", llm_config=sentinel)
+        ax.assert_called_once_with(s.chat_copy.return_value, mode="turn", llm_config=sentinel)
 
     def test_extract_exception_is_swallowed(self):
         s = _state(configured=True, turn_count=3, interval=3)

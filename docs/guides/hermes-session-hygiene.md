@@ -43,7 +43,8 @@ Four plugin-side mechanisms (no host changes required):
    keeps its **own** message buffer, turn counter, and session id, and finalizes
    to its **own** Crystal. Even conversations **interleaved in real time** in the
    same chat no longer mix — each turn lands in the right slot. (Previously the
-   plugin ignored that id and piled every turn into one buffer.)
+   plugin ignored that id and piled every turn into one buffer.) A turn that
+   comes in while the model reads another conversation is kept and read later.
 
 2. **Per-conversation idle Crystal sweep (so topics actually mint Crystals).** A
    Crystal is born at `on_session_finalize` — but in Hermes **gateway** mode that

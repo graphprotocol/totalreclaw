@@ -301,6 +301,7 @@ async function startServer(relayUrl: string, env: Record<string, string> = {}) {
   const bundle = core.deriveBundleFromMnemonic(`${'abandon '.repeat(11)}about`, 100n, 'local-migration', '0x' + '11'.repeat(20));
   fs.writeFileSync(path.join(home, '.totalreclaw', 'credentials.json'), JSON.stringify({ version: 2, ...JSON.parse(bundle) }), { mode: 0o600 });
   const bytes = fs.readFileSync(stateFile);
+  fs.writeFileSync(path.join(home, '.openclaw', 'openclaw.json'), JSON.stringify({ agents: { defaults: { model: 'zai/glm-4.5-flash' } } }));
 
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'dist', 'index.js')], {
     env: { PATH: process.env.PATH ?? '', HOME: home, TOTALRECLAW_SERVER_URL: relayUrl, ...env },
@@ -366,8 +367,8 @@ test('the built server without a key leaves the state alone and says so in the s
     const off = await server.status();
     expect(off.automatic_capture).toMatchObject({ enabled: false });
     expect(off.formatted).toContain('Automatic capture of OpenClaw chats: off.');
-    expect(off.formatted).toContain('runs only when a model is configured');
-    expect(server.stderr().match(/not configured/g)).toHaveLength(1);
+    expect(off.formatted).toContain('No API key was found for "zai"');
+    expect(server.stderr().match(/No API key was found/g)).toHaveLength(1);
 
     // A key that appears later is seen without a restart.
     const agent = path.join(server.home, '.openclaw', 'agents', 'main', 'agent');

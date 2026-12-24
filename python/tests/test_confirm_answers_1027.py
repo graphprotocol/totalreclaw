@@ -74,6 +74,43 @@ def test_every_combination_of_questions_ends(env, pinned, sensitive, forgotten):
     assert _stored(vault) == [text], out
 
 
+@pytest.mark.parametrize("question", ["sensitive", "restates_forgotten", "pinned_replace"])
+def test_one_message_of_the_user_answers_no_question_asked_after_it(env, monkeypatch, question):  # noqa: F811
+    """Hermes can run ``pre_llm_call`` more than once for one message."""
+    from totalreclaw import pii, pin_confirm
+    from totalreclaw.hermes import hooks
+
+    for store in (pii.confirmations, pin_confirm.confirmations):  # process-wide
+        monkeypatch.setattr(store, "_said", {})
+    monkeypatch.setattr(hooks, "recall_for_query", lambda *a, **k: "")
+    state, client, vault = env
+    text = SECRET_FACT if question == "sensitive" else PLAIN
+    args = {"allow_sensitive": True} if question == "sensitive" else {}
+    if question == "restates_forgotten":
+        client.forget_ledger.record("c1", text, fake_embedding(text))
+    if question == "pinned_replace":
+        args["replaces"] = "f1"
+        client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": True})
+
+    def llm_call(at, **mark):
+        hooks.pre_llm_call(state, session_id="chat", user_message="x", turn_id=f"turn-{len(calls)}",
+                           conversation_history=[{"role": "user", "content": "x", "timestamp": at, **mark}])
+        calls.append(at)
+
+    calls: list = []
+    llm_call(100.0)
+    token = _remember(state, text, args=args, session_id="chat")["confirm_token"]
+    for again in ({}, {"display_kind": "process_complete"}):
+        llm_call(100.0 + len(again), **again)
+        out = _remember(state, text, args={**args, "confirm_token": token}, session_id="chat")
+        assert (out.get("confirmation_required") or out["blocked"]) == question, out
+        token = out.get("confirm_token") or token
+    assert _stored(vault) == []
+    llm_call(200.0)
+    _remember(state, text, args={**args, "confirm_token": token}, session_id="chat")
+    assert _stored(vault) == [text]
+
+
 def _to_the_second_question(state, args, conversation=None):
     """Answer the sensitive question and return the token of the pinned one."""
     first = _remember(state, SECRET_FACT, args=args, session_id=conversation)

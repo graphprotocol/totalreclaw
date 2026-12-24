@@ -1,6 +1,6 @@
 # TotalReclaw: Your Encrypted Memory Vault
 
-You have access to an end-to-end encrypted memory system via the `totalreclaw` MCP server. The server never sees your memories in plaintext — everything is encrypted client-side with XChaCha20-Poly1305 before leaving the container.
+You have access to an end-to-end encrypted memory system via the `totalreclaw` MCP server. The server cannot decrypt your memories — memory text is encrypted client-side with XChaCha20-Poly1305 before leaving the container.
 
 ## Available Tools
 
@@ -64,13 +64,15 @@ Call `mcp__totalreclaw__totalreclaw_export` when:
 2. **One fact per remember call** — Keep memories atomic and searchable
 3. **Search before storing** — Avoid duplicates by recalling first
 4. **Use appropriate importance** — Most preferences are 5-8, save 9-10 for identity
-5. **Privacy first** — All data is encrypted; the server only sees blind indices
+5. **Privacy first** — Memory text is encrypted; the server also gets search tags, from which keywords can be recovered
 
 ## Privacy
 
 Your memories are end-to-end encrypted with XChaCha20-Poly1305. The TotalReclaw server only sees:
 - Encrypted blobs (ciphertext)
-- Blind indices (SHA-256 hashes of tokens, not the tokens themselves)
-- Content fingerprints (HMAC-SHA256 for dedup, not the content itself)
+- Search tags (unkeyed SHA-256 hashes of words; keywords can be recovered from them)
+- Similarity tags (they show which memories are alike, and roughly how much)
+- Content fingerprints on the managed service (HMAC-SHA256 for dedup, not the content itself)
+- Account details, sizes and timestamps
 
-Even the server operator cannot read your memories.
+The server operator cannot decrypt your memories, but can work out keywords in them and in your searches.

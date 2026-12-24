@@ -23,6 +23,11 @@
 import {
   initLLMClient,
   resolveLLMConfig,
+  noModelReason,
+  agentMemoryOff,
+  agentsOffNotes,
+  chatCompletion,
+  LLMTruncatedError,
   deriveCheapModel,
   selectCheapestConfiguredModel,
   resolveExtractionModel,
@@ -32,6 +37,7 @@ import {
   ZAI_CODING_BASE_URL,
   ZAI_STANDARD_BASE_URL,
 } from './llm-client.js';
+import { CONFIG } from '../config.js';
 
 let passed = 0;
 let failed = 0;
@@ -327,17 +333,17 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
   try {
     const cap = mkLogger();
     initLLMClient({
-      primaryModel: undefined,
+      primaryModel: 'openai/gpt-5',
       openclawProviders: undefined,
       authProfileKeys: [
-        { provider: 'openai', apiKey: 'sk-authfile-openai', sourcePath: '/tmp/fake.json' },
+        { provider: 'openai', apiKey: 'sk-authfile-openai' },
         { provider: 'anthropic', apiKey: 'sk-authfile-anthropic' },
       ],
       logger: cap.logger,
     });
     const cfg = resolveLLMConfig();
     assert(cfg !== null, 'tier-3: config resolved from auth-profiles');
-    assertEq(cfg?.apiKey, 'sk-authfile-openai', 'tier-3: auth-profiles openai selected (priority order)');
+    assertEq(cfg?.apiKey, 'sk-authfile-openai', 'tier-3: the main provider key selected');
     assertEq(cfg?.model, 'gpt-4.1-mini', 'tier-3: gpt-4.1-mini derived for openai default');
     assert(cap.infos.some((m) => m.includes('auth-profiles.json')), 'tier-3: logs auth-profiles source');
   } finally {
@@ -399,11 +405,7 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
     if (cfg) {
       assert(true, 'tier-4: env-var path produced a valid config when ZAI_API_KEY set');
     } else {
-      assert(
-        cap.infos.some((m) => m.includes('not configured')) ||
-          cap.infos.some((m) => m.includes('auto-extraction disabled')),
-        'tier-4: disabled cleanly with single info log',
-      );
+      assert(cap.warns.length === 1, 'tier-4: off without a main model, one log line');
     }
   } finally {
     restoreEnv(stash);
@@ -426,11 +428,8 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
     });
     const cfg = resolveLLMConfig();
     assert(cfg === null, 'no-sources: config null');
-    assertEq(cap.warns.length, 0, 'no-sources: zero warnings');
-    assert(
-      cap.infos.some((m) => m.includes('not configured')),
-      'no-sources: one info log mentions "not configured"',
-    );
+    assertEq(cap.warns.length, 1, 'no-sources: one log line');
+    assert(cap.warns[0]?.includes('agents.defaults.model'), 'no-sources: it says what to set');
   } finally {
     restoreEnv(stash);
   }
@@ -590,6 +589,288 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Only the provider the user chose: the main model's, or extraction.llm
+// ---------------------------------------------------------------------------
+// Keys are read into CONFIG at load: none of this machine's may take part.
+for (const name of Object.keys(CONFIG.llmApiKeys)) CONFIG.llmApiKeys[name] = '';
+{
+  const get = (options: Parameters<typeof initLLMClient>[0]) => {
+    initLLMClient(options);
+    const c = resolveLLMConfig();
+    return c ? [c.baseUrl, c.model, c.apiKey] : null;
+  };
+  const local = { ollama: { baseUrl: 'http://127.0.0.1:11434/v1', models: [{ id: 'llama3' }] } };
+
+  assertEq(get({
+    primaryModel: 'anthropic/claude-sonnet-4-5',
+    openclawProviders: { openrouter: { apiKey: 'other', baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: 'x/y' }] } },
+    authProfileKeys: [{ provider: 'anthropic', apiKey: 'own' }],
+  }), ['https://api.anthropic.com/v1', 'claude-haiku-4-5-20251001', 'own'], 'chosen: the main provider key from a profile, not another provider of the config');
+  assertEq(get({ primaryModel: 'ollama/llama3', openclawProviders: local, authProfileKeys: [{ provider: 'zai', apiKey: 'other' }] }),
+    ['http://127.0.0.1:11434/v1', 'llama3', ''], 'chosen: a local server without a key is used');
+  assertEq(get({ primaryModel: 'anthropic/claude-sonnet-4-5', authProfileKeys: [{ provider: 'zai', apiKey: 'other' }] }), null, 'chosen: no key for the main provider, no extraction');
+  assert((noModelReason() ?? '').includes('"anthropic"') && (noModelReason() ?? '').includes('extraction.llm'), `chosen: the reason names the provider and the setting (${noModelReason()})`);
+  assertEq(get({ authProfileKeys: [{ provider: 'openai', apiKey: 'k' }], openclawProviders: { openai: { apiKey: 'k', baseUrl: 'https://api.openai.com/v1' } } }), null, 'chosen: main model unknown, no extraction');
+  assert((noModelReason() ?? '').includes('agents.defaults.model'), 'chosen: and the reason says what to set');
+  assertEq(get({
+    primaryModel: 'anthropic/claude-sonnet-4-5',
+    pluginConfig: { extraction: { llm: { provider: 'groq' } } },
+    authProfileKeys: [{ provider: 'groq', apiKey: 'g' }, { provider: 'anthropic', apiKey: 'a' }],
+  }), ['https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile', 'g'], 'chosen: extraction.llm names another provider, its key is looked up');
+  assertEq(get({ pluginConfig: { extraction: { llm: { provider: 'ollama', model: 'llama3', baseUrl: 'http://localhost:11434/v1' } } } }),
+    ['http://localhost:11434/v1', 'llama3', ''], 'chosen: extraction.llm alone works without a main model');
+  assertEq(get({
+    primaryModel: 'anthropic/claude-sonnet-4-5',
+    pluginConfig: { extraction: { llm: { baseUrl: 'https://llm.example.com/v1' } } },
+    authProfileKeys: [{ provider: 'anthropic', apiKey: 'a' }],
+  }), null, 'chosen: a stored key is not sent to an address the user gave without a provider');
+  assertEq(get({ primaryModel: 'vllm/qwen', openclawProviders: { vllm: { baseUrl: 'http://192.168.1.5:8000/v1' } } }),
+    ['http://192.168.1.5:8000/v1', 'qwen', ''], 'chosen: a server in the local network needs no key');
+  assertEq(get({
+    primaryModel: 'google/gemini-2.5-pro',
+    openclawProviders: { google: { apiKey: 'gk', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' } },
+  })?.[2], 'gk', 'chosen: google and gemini are one provider');
+  const cloud = { ollama: { baseUrl: 'http://127.0.0.1:11434/v1', models: [{ id: 'llama3' }, { id: 'gemini-3-flash:cloud' }] } };
+  assertEq(get({ primaryModel: 'ollama/llama3', openclawProviders: cloud })?.[1], 'llama3', 'chosen: on a local server the main model is used, not another listed one');
+}
+
+// A key goes only to its own provider's address, or to the one set for that provider.
+{
+  const stash = stashEnv();
+  process.env.ZAI_BASE_URL = 'https://zai.example.com/v4';
+  process.env.OPENAI_BASE_URL = 'https://openai.example.com/v1';
+  try {
+    const where = (primaryModel: string, provider: string, extra: object = {}) => {
+      initLLMClient({ primaryModel, authProfileKeys: [{ provider, apiKey: 'k' }], ...extra });
+      return resolveLLMConfig()?.baseUrl;
+    };
+    assertEq(where('openai/gpt-5', 'openai'), 'https://api.openai.com/v1', 'address: ZAI_BASE_URL does not move an OpenAI key');
+    assertEq(where('anthropic/claude-sonnet-4-5', 'anthropic'), 'https://api.anthropic.com/v1', 'address: nor does OPENAI_BASE_URL move another key');
+    assertEq(where('zai/glm-4.7', 'zai'), 'https://zai.example.com/v4', "address: ZAI_BASE_URL is z.ai's own");
+    assertEq(
+      where('openai/gpt-5', 'openai', { openclawProviders: { zai: { baseUrl: 'https://zai.example.com/v4' }, openai: { baseUrl: 'https://proxy.example.com/v1' } } }),
+      'https://proxy.example.com/v1',
+      'address: the one set for that provider',
+    );
+  } finally {
+    restoreEnv(stash);
+    delete process.env.OPENAI_BASE_URL;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Without extraction.llm, OpenClaw makes the call with its main model
+// ---------------------------------------------------------------------------
+type Host = NonNullable<Parameters<typeof initLLMClient>[0]['hostComplete']>;
+{
+  const calls: Array<Parameters<Host>[0]> = [];
+  let answer: (p: Parameters<Host>[0]) => Promise<Awaited<ReturnType<Host>>> = async () => ({ text: '{"facts":[]}', stopReason: 'stop' });
+  const host: Host = async (p) => {
+    calls.push(p);
+    return answer(p);
+  };
+  const ask = () => chatCompletion(resolveLLMConfig()!, [{ role: 'system', content: 'S' }, { role: 'user', content: 'U' }], { maxTokens: 800, timeoutMs: 50, retry: { baseDelayMs: 100 } });
+  const failure = () => ask().then(() => new Error('no failure'), (e: Error) => e);
+
+  initLLMClient({ primaryModel: 'openai-codex/gpt-5.6', hostComplete: host });
+  assert(!!resolveLLMConfig()?.host && resolveLLMConfig()!.apiKey === '' && noModelReason() === null, 'host: a sign-in main model needs no key of ours');
+  await ask();
+  assertEq([calls[0].systemPrompt, calls[0].messages, calls[0].maxTokens, 'model' in calls[0], 'agentId' in calls[0]],
+    ['S', [{ role: 'user', content: 'U' }], 16000, false, false], 'host: system prompt apart, a high output limit, no model or agent named');
+
+  for (const [llm, name] of [[{ provider: 'groq' }, 'provider'], [{ apiKey: 'k' }, 'apiKey'], [{ baseUrl: 'http://localhost:1/v1' }, 'baseUrl'], [{ model: 'm' }, 'model']] as const) {
+    initLLMClient({ primaryModel: 'openai/gpt-5', pluginConfig: { extraction: { llm } }, authProfileKeys: [{ provider: 'openai', apiKey: 'k' }, { provider: 'groq', apiKey: 'g' }], hostComplete: host });
+    assert(!resolveLLMConfig()?.host, `host: extraction.llm.${name} keeps its own path`);
+  }
+  initLLMClient({ primaryModel: 'anthropic/claude-x', pluginConfig: { extraction: { llm: { model: 'claude-y' } } }, hostComplete: host });
+  assert(resolveLLMConfig() === null && (noModelReason() ?? '').includes('remove the extraction model setting'), 'host: a model alone without a key says so');
+  initLLMClient({ pluginConfig: { extraction: { enabled: false } }, hostComplete: host });
+  assert(resolveLLMConfig() === null, 'host: extraction.enabled=false stays off');
+
+  initLLMClient({ hostComplete: host });
+  answer = async () => ({ text: 'half', stopReason: 'length' });
+  assert((await failure()) instanceof LLMTruncatedError, 'host: a cut-off reply is seen (stop reason)');
+  answer = async (p) => ({ text: '{"facts":[', usage: { output: p.maxTokens } });
+  assert((await failure()) instanceof LLMTruncatedError, 'host: a cut-off reply is seen without a stop reason');
+  for (const stopReason of ['max_tokens', 'content_filter']) {
+    answer = async () => ({ text: '{"facts":[]}', stopReason });
+    assert((await failure()) instanceof LLMTruncatedError, `host: ${stopReason} counts as cut off`);
+  }
+  answer = async () => ({ text: '', stopReason: 'error' });
+  calls.length = 0;
+  const started = Date.now();
+  assert((await failure()).message === 'the model call through OpenClaw ended without an answer', 'host: a refusal is a failure');
+  assertEq(calls.map((c) => c.maxTokens), [16000, 800], "host: asked once more with the caller's own limit");
+  assert(Date.now() - started >= 90, 'host: it waits before asking again');
+  answer = async () => ({ text: '' });
+  assert((await failure()).message.includes('without an answer'), 'host: an empty reply without a stop reason is a failure');
+  answer = async () => {
+    throw Object.assign(new Error('401 SECRET-FROM-HOST sk-made-up'), { code: 'LLM_COMPLETION_NOT_AUTHORIZED' });
+  };
+  const err = await failure();
+  assertEq(err.message, 'the model call through OpenClaw failed (Error LLM_COMPLETION_NOT_AUTHORIZED)', "host: the host's error text is not passed on");
+  answer = (p) => new Promise((resolve) => {
+    const open = setTimeout(() => undefined, 5000); // AbortSignal.timeout holds no process open
+    p.signal.addEventListener('abort', () => (clearTimeout(open), resolve({ text: '', stopReason: 'aborted' })));
+  });
+  calls.length = 0;
+  assert((await failure()).message.includes('time limit (timeout)') && calls.length === 1, 'host: our time limit works, and the call is not repeated');
+}
+
+// An agent with a model of another provider than the default model gets no automatic memory.
+{
+  const host: Host = async () => ({ text: 'x' });
+  const list = [
+    { id: 'main', default: true },
+    { id: 'same', model: 'anthropic/claude-haiku' },
+    { id: 'other', model: { primary: 'ollama/llama3' } },
+    { id: 'bare', model: 'something' },
+    { id: 'alias', model: 'fast' },
+  ];
+  const agents = { defaults: { model: 'anthropic/claude-x', models: { 'openai/gpt-5': { alias: 'fast' } } }, list };
+  const off = () => ['main', 'same', 'other', 'bare', 'alias', 'unknown', undefined].map((id) => agentMemoryOff(id) !== null);
+  for (const hostComplete of [host, undefined]) {
+    initLLMClient({ agents, hostComplete, authProfileKeys: [{ provider: 'anthropic', apiKey: 'a' }] });
+    assertEq(off(), [false, false, true, true, true, true, true], `agents: other provider is off (${hostComplete ? 'host call' : 'own key'})`);
+  }
+  assert(agentsOffNotes().length === 3 && agentsOffNotes()[0].includes('"other"') && agentsOffNotes()[0].includes('extraction.llm'), 'agents: the status names them and the setting');
+  initLLMClient({ agents, hostComplete: host, pluginConfig: { extraction: { llm: { provider: 'ollama', model: 'llama3' } } } });
+  assertEq(off(), [false, false, false, false, false, false, false], "agents: extraction.llm is the user's choice for all");
+  initLLMClient({ agents: { entries: { main: {}, own: { model: 'openai/gpt-5' } }, defaults: agents.defaults }, hostComplete: host });
+  assert(agentMemoryOff('own') !== null && agentMemoryOff('main') === null, 'agents: the entries form of newer OpenClaw');
+  initLLMClient({ agents: { defaults: agents.defaults, list: [{ id: 'work', default: true, model: 'openai/gpt-5' }, { id: 'b' }, { id: 'c', model: 'openai/gpt-4.1' }] }, authProfileKeys: [{ provider: 'openai', apiKey: 'o' }] });
+  assert(resolveLLMConfig()?.apiKey === 'o' && agentMemoryOff('c') === null, "agents: the default agent's own model is the main model");
+  assert(agentMemoryOff('b') !== null, 'agents: an agent on agents.defaults.model is off when the main model is elsewhere');
+}
+
+// Each agent is read only when its own model is of the provider that reads.
+{
+  const host: Host = async () => ({ text: 'x' });
+  const keys = [{ provider: 'openai', apiKey: 'o' }, { provider: 'anthropic', apiKey: 'a' }];
+  const read = (agents: unknown, ids: string[], llm?: Record<string, string>) => {
+    initLLMClient({ agents, hostComplete: host, authProfileKeys: keys, pluginConfig: llm ? { extraction: { llm } } : undefined });
+    return ids.filter((id) => agentMemoryOff(id) === null);
+  };
+  const defaults = { model: 'openai/gpt-5' };
+  const other = 'ollama/llama3';
+  assertEq(read({ defaults, list: [{ id: 'main', default: true }, { id: 'Home Notes', model: other }] }, ['main', 'home-notes', 'Home Notes']), ['main'], 'ids: written as OpenClaw writes them');
+  assertEq(read({ defaults, entries: { main: { default: true }, Private: { model: other } } }, ['main', 'private']), ['main'], 'ids: capitals in the entries form');
+  assertEq(read({ defaults, list: [{ id: 'main', default: true }], entries: { main: { default: true }, private: { model: other } } }, ['main', 'private']), ['main'], 'agents: entries before list');
+  assertEq(read({ defaults: { model: 'anthropic/claude-x', systemAgent: { agentId: 'Ops' } }, list: [{ id: 'main', default: true }, { id: 'ops', model: 'openai/gpt-5' }] }, ['main', 'ops']), ['ops'], 'agents: the system agent makes the call');
+  assertEq(read({ defaults: { ...defaults, models: { 'ollama/llama3': { alias: 'home' } } }, list: [{ id: 'main', default: true }, { id: 'b', model: 'HOME' }] }, ['main', 'b']), ['main'], 'agents: an alias in other capitals');
+  assertEq(read({ defaults, list: [{ id: 'main', default: true }, { id: 'private', model: other }] }, ['main', 'private'], { apiKey: 'own' }), ['main'], 'agents: a key alone is no choice for all');
+  assertEq(read({ defaults, list: [{ id: 'main', default: true }] }, ['main', 'old']), ['main'], 'agents: one no longer in the settings is not read');
+  const unmarked = { defaults, list: [{ id: 'a', model: 'anthropic/claude-x' }, { id: 'b' }] };
+  assertEq(read(unmarked, ['a', 'b']), ['a'], 'agents: with none marked OpenClaw takes the first agent');
+  assert(!!resolveLLMConfig()?.host, 'host: and its model is called through OpenClaw');
+  assertEq(read({ ...unmarked, ownership: 'explicit' }, ['a', 'b']), ['b'], 'agents: with explicit ownership and no system agent the default model decides');
+  assert(resolveLLMConfig() === null && (noModelReason() ?? '').includes('systemAgent.agentId'), 'host: then the status says what to set');
+  read({ defaults, list: [{ id: 'main', default: true }, { id: 'private', model: other }] }, []);
+  assert(agentMemoryOff(undefined) !== null, 'agents: a chat of an unknown agent is not read while one is off');
+  read({ defaults, list: [{ id: 'main', default: true }] }, []);
+  assert(agentMemoryOff(undefined) === null, 'agents: and is read when none is off');
+  read({ list: [{ id: 'main', default: true }, { id: 'b', model: other }] }, []);
+  assert((agentMemoryOff('b') ?? '').includes('no main model'), 'agents: the note says that no default model is named');
+}
+
+// Model names without a provider: only the agent whose model makes the call is read.
+{
+  const agents = { defaults: { models: { 'ollama/llama3': {}, 'openai/gpt-5': {} } }, list: [{ id: 'main', default: true, model: 'gpt-5' }, { id: 'private', model: 'llama3' }] };
+  initLLMClient({ agents, hostComplete: async () => ({}) });
+  assert(agentMemoryOff('main') === null && agentMemoryOff('private') !== null, 'agents: two names without a provider are no match');
+}
+
+// OpenClaw takes no agent: no second call, no further call, and the status says what to set.
+{
+  let calls = 0;
+  const hostComplete: Host = async () => {
+    calls++;
+    throw Object.assign(new Error('SECRET'), { name: 'AgentSelectionRequiredError', code: 'AGENT_SELECTION_REQUIRED' });
+  };
+  const agents = { list: [{ id: 'a' }, { id: 'b' }] };
+  initLLMClient({ agents, hostComplete, current: () => ({ agents, hostComplete }) });
+  const error = await chatCompletion(resolveLLMConfig()!, [{ role: 'user', content: 'U' }]).then(() => '', (e: Error) => e.message);
+  assert(calls === 1 && error.includes('AGENT_SELECTION_REQUIRED'), 'host: asked once when no agent is chosen');
+  assert(resolveLLMConfig() === null && (noModelReason() ?? '').includes('systemAgent.agentId'), 'host: then no call, and the status says what to set');
+  const set = { ...agents, defaults: { systemAgent: { agentId: 'a' } } };
+  initLLMClient({ agents: set, hostComplete });
+  assert(!!resolveLLMConfig()?.host, 'host: called again once the settings change');
+}
+
+// Another agent's key is never used.
+{
+  const key = (agent: string, apiKey: string, provider = 'openai', profileId = `${provider}:default`) => ({ provider, apiKey, profileId, sourcePath: `/h/.openclaw/agents/${agent}/agent/auth-profiles.json` });
+  const agents = { list: [{ id: 'main', default: true }, { id: 'zeta' }] };
+  const used = (model: string, keys: ReturnType<typeof key>[]) => {
+    initLLMClient({ agents, primaryModel: model, authProfileKeys: keys });
+    return resolveLLMConfig()?.apiKey ?? null;
+  };
+  CONFIG.llmApiKeys.openai = 'env';
+  assertEq(used('openai/gpt-5', [key('zeta', 'theirs')]), 'env', "keys: the environment before another agent's profile");
+  CONFIG.llmApiKeys.openai = '';
+  assertEq(used('openai/gpt-5', [key('zeta', 'theirs')]), null, "keys: without a key of our own, no call");
+  assert((noModelReason() ?? '').includes("default agent's auth profiles"), 'keys: and the status says where a key was looked for');
+  assertEq(used('google/gemini-2.5-pro', [key('main', 'mine', 'gemini'), key('zeta', 'theirs', 'gemini', 'google:default')]), 'mine', 'keys: the default agent under the other name of the provider');
+}
+
+// Of several keys for one provider the default agent's is used, and its profile is named.
+{
+  const key = (agent: string, apiKey: string) => ({ provider: 'openai', apiKey, profileId: `openai:${agent}`, sourcePath: `/h/.openclaw/agents/${agent}/agent/auth-profiles.json` });
+  const logs = mkLogger();
+  initLLMClient({ agents: { list: [{ id: 'main', default: true }, { id: 'zeta' }] }, primaryModel: 'openai/gpt-5', authProfileKeys: [key('main', 'mine'), key('zeta', 'theirs')], logger: logs.logger });
+  assertEq(resolveLLMConfig()?.apiKey, 'mine', "keys: the default agent's profile first");
+  const line = [...logs.warns, ...logs.infos].join();
+  assert(line.includes('"openai:main" of agent "main"') && !line.includes('mine'), 'keys: the log names the profile, never the key');
+}
+
+// The settings are read again before each use; the same choice keeps its object.
+{
+  let model = 'openai/gpt-5';
+  const logs = mkLogger();
+  initLLMClient({
+    agents: { defaults: { model } },
+    current: () => ({ agents: { defaults: { model } } }),
+    authProfileKeys: [{ provider: 'openai', apiKey: 'o' }],
+    logger: logs.logger,
+  });
+  const first = resolveLLMConfig();
+  const lines = logs.infos.length + logs.warns.length;
+  assert(resolveLLMConfig() === first && logs.infos.length + logs.warns.length === lines, 'current: unchanged settings, same object, no new log line');
+  model = 'ollama/llama3';
+  assert(resolveLLMConfig()?.baseUrl === 'http://127.0.0.1:11434/v1', 'current: a changed main model is followed');
+  model = 'anthropic/claude-x';
+  assert(resolveLLMConfig() === null && (noModelReason() ?? '').includes('"anthropic"'), 'current: and one without a key stops the calls');
+}
+
+// Which address and key, in cases found by review.
+{
+  const get = (options: Parameters<typeof initLLMClient>[0]) => {
+    initLLMClient(options);
+    const c = resolveLLMConfig();
+    return c ? [c.baseUrl, c.apiKey, c.apiFormat] : null;
+  };
+  CONFIG.llmApiKeys.google = 'from-google';
+  assertEq(get({ primaryModel: 'google/gemini-2.5-pro' })?.[1], 'from-google', 'review: GOOGLE_API_KEY serves a google main model');
+  CONFIG.llmApiKeys.google = '';
+  get({ primaryModel: 'google/gemini-2.5-pro' });
+  assert((noModelReason() ?? '').includes('"google"'), 'review: the reason uses the name the user wrote');
+  assertEq(get({ primaryModel: 'google/gemini-2.5-pro', openclawProviders: { gemini: { apiKey: 'a', baseUrl: 'https://a.example' }, google: { apiKey: 'b', baseUrl: 'https://b.example' } } }),
+    ['https://b.example', 'b', 'openai'], 'review: the entry with the exact name first');
+  assertEq(get({ primaryModel: 'openai/gpt-5', authProfileKeys: [{ provider: 'openai', apiKey: 'p', baseUrl: 'https://proxy.example/v1' }] }),
+    ['https://proxy.example/v1', 'p', 'openai'], 'review: a key stored with an address goes there');
+  assertEq(get({ primaryModel: 'openai/gpt-5', openclawProviders: { openai: { baseUrl: 'https://api.openai.com/v1' } }, authProfileKeys: [{ provider: 'openai', apiKey: 'p', baseUrl: 'https://proxy.example/v1' }] }),
+    null, 'review: and not to another address');
+  assertEq(get({ primaryModel: 'groq/llama', authProfileKeys: [{ provider: 'groq', apiKey: 'GROQ_API_KEY' }] }), null, "review: a variable's name is not a key");
+  assertEq(get({ primaryModel: 'ollama/llama3', openclawProviders: { ollama: { baseUrl: 'http://ollama:11434' } } }),
+    ['http://ollama:11434/v1', '', 'openai'], 'review: Ollama under a container name needs no key');
+  assertEq(get({ primaryModel: 'z-ai/glm-4.7', authProfileKeys: [{ provider: 'zai', apiKey: 'z' }] })?.[1], 'z', 'review: z-ai is z.ai');
+  assertEq(get({ primaryModel: 'anthropic/claude-x', pluginConfig: { extraction: { llm: { baseUrl: 'http://localhost:1234/v1', model: 'q' } } } }),
+    ['http://localhost:1234/v1', '', 'openai'], 'review: a local address without a provider is called in OpenAI format');
+  get({ primaryModel: 'openai/gpt-5', pluginConfig: { extraction: { llm: { baseUrl: 'https://llm.example.com/v1' } } }, authProfileKeys: [{ provider: 'openai', apiKey: 'o' }] });
+  assert((noModelReason() ?? '').includes('Set extraction.llm.provider or extraction.llm.apiKey.'), 'review: an address without a provider has its own reason');
+}
 
 console.log(`# fail: ${failed}`);
 console.log(`# ${passed}/${passed + failed} passed`);

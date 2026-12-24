@@ -74,7 +74,8 @@ PAIR_SCHEMA: Dict[str, Any] = {
         "NEVER shell out to `totalreclaw setup` or `hermes setup` — those "
         "commands are for users running them in their own terminal "
         "OUTSIDE an agent shell. The link keeps working after your turn "
-        "ends, also in a one-shot `hermes chat -q`."
+        "ends, also in a one-shot `hermes chat -q`, but not when the container "
+        "ends with the command."
     ),
     "parameters": {
         "type": "object",

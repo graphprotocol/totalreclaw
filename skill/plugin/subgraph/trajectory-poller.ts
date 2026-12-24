@@ -154,6 +154,8 @@ export interface TrajectoryPollerDeps {
   persistFacts: (facts: ExtractedFactLike[]) => Promise<number>;
   /** May what was said in this session be stored? */
   mayRead: (sessionKey: string) => Promise<boolean>;
+  /** True: this chat's agent gets no automatic memory; its part waits. */
+  agentOff?: (sessionKey: string) => boolean;
   /** For one session: was a line, written at this time, said while memory was on? */
   readableAt?: (sessionKey: string) => (saidAt: string | undefined) => boolean;
   /** True while the monthly allowance is used up: no model call then. */
@@ -507,6 +509,7 @@ export function startTrajectoryPoller(
           const { newOffset } = parsed;
           rememberPlaces(file, lastEntry.offset, newOffset);
           if (newOffset === lastEntry.offset) break; // nothing new
+          if (parsed.keys.some((key) => key && deps.agentOff?.(key))) break;
           // Only what was said where memory is on.
           const may = new Map<string, boolean>();
           for (const key of parsed.keys) {
@@ -578,7 +581,8 @@ export function startTrajectoryPoller(
             // Keep the offset: the same messages are read again later (#929).
             const message = err instanceof Error ? err.message : String(err);
             // A used-up allowance is no failure of this part.
-            if (deps.isQuotaUsedUp?.()) {
+            // Nor is a call that OpenClaw did not make for want of an agent.
+            if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner')) {
               deps.logger.warn(`extractd: ${failureLabel(err)}`);
               break;
             }

@@ -8,7 +8,7 @@
 
 ## What this covers
 
-TotalReclaw supports two storage backends that sit behind an identical client-side pipeline: **managed service** (the default, on-chain via Pimlico + Graph Studio) and **self-hosted** (PostgreSQL + FastAPI that you run yourself). The encryption, blind-indexing, and reranking stages are byte-identical on both paths — the difference is only in where the encrypted payloads end up and how the client talks to that backend.
+TotalReclaw supports two storage backends that sit behind an identical client-side pipeline: **managed service** (the default, on-chain via Pimlico + Graph Studio) and **self-hosted** (PostgreSQL + FastAPI that you run yourself). Both encrypt on the device; they differ in where the encrypted payloads end up, how the client talks to that backend, and details of key derivation and reranking. Both currently use unkeyed tags, so in both the operator can recover keywords; see [#927](https://github.com/graphprotocol/totalreclaw/issues/927).
 
 This file is a short orientation for picking between the two and understanding what you lose or gain by switching.
 
@@ -76,7 +76,7 @@ flowchart LR
 
 ## When to pick managed service (default)
 
-- **Privacy-conscious but not compliance-bound.** You want end-to-end encryption but do not need to run the backend yourself. The relay cannot read your memories — the server-blindness guarantees in [02 — Write Path](./02-write-path.md) and [03 — Read Path](./03-read-path.md) apply identically.
+- **Privacy-conscious but not compliance-bound.** You want end-to-end encryption but do not need to run the backend yourself. The relay cannot decrypt your memories (it can recover keywords from unkeyed tags) — the protections and limits in [02 — Write Path](./02-write-path.md) and [03 — Read Path](./03-read-path.md) apply identically.
 - **Multi-device / cross-agent.** The subgraph is reachable from anywhere; your memories are available on any machine that holds the mnemonic. No VPN, no server to expose.
 - **Zero ops.** Pimlico handles gas sponsorship, Graph Studio handles indexing, Railway hosts the relay. You install one skill and it works.
 - **Free tier for testing.** Base Sepolia is a free testnet. You can evaluate the full system end-to-end without paying anything until you need the permanence of mainnet.
@@ -92,7 +92,7 @@ The tradeoffs: your encrypted data lives on public blockchains and a public subg
 - **Air-gapped or offline.** Self-hosted can run on a local network without internet. Managed service cannot (by definition, the chain is remote).
 - **Custom SQL extensions.** Want a Postgres view that joins your facts to some external table? Self-hosted lets you. Managed service does not.
 
-The tradeoffs: you own the operational burden. That means database backups, a running FastAPI process, TLS termination, auth hardening, disk monitoring, and everything else that comes with "I run this." The trust-mode is also different — in managed mode the client is server-blind against a remote adversary; in self-hosted mode the client is server-blind against itself (the server is you, so the guarantee is mostly meaningful when the server is on hardware you do not physically control but policy-trust).
+The tradeoffs: you own the operational burden. That means database backups, a running FastAPI process, TLS termination, auth hardening, disk monitoring, and everything else that comes with "I run this." The trust-mode is also different — in managed mode the server is a remote party; in self-hosted mode the server is you, so encryption matters mostly when it runs on hardware you do not physically control but policy-trust. In both modes an operator who reads the database is kept out only to the extent that memory text is encrypted; keywords are not protected.
 
 ---
 

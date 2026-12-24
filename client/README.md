@@ -21,7 +21,7 @@
 
 ---
 
-Build encrypted memory into any AI agent. All encryption happens client-side -- the server never sees plaintext.
+Build encrypted memory into any AI agent. All encryption happens client-side -- the server cannot decrypt memory text. Search tags are unkeyed, so the server can recover keywords from them; see [self-hosted: what your server can see](https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/self-hosted-deployment.md#what-your-server-can-see).
 
 This is the TypeScript library used by [@totalreclaw/totalreclaw](https://www.npmjs.com/package/@totalreclaw/totalreclaw) (OpenClaw plugin), [@totalreclaw/mcp-server](https://www.npmjs.com/package/@totalreclaw/mcp-server) and [@totalreclaw/skill-nanoclaw](https://www.npmjs.com/package/@totalreclaw/skill-nanoclaw). **Most users should install an agent integration instead:** [@totalreclaw/totalreclaw](https://www.npmjs.com/package/@totalreclaw/totalreclaw) for OpenClaw, [@totalreclaw/mcp-server](https://www.npmjs.com/package/@totalreclaw/mcp-server) for Claude Code, Claude Desktop, Cursor and other MCP hosts, or [`totalreclaw`](https://pypi.org/project/totalreclaw/) on PyPI for Hermes.
 
@@ -75,7 +75,7 @@ console.log(results[0]?.fact.text);
 |-----------|-----------|---------|
 | Key derivation | Argon2id + HKDF-SHA256 | Memory-hard password hashing + auth key derivation |
 | Encryption | XChaCha20-Poly1305 | Authenticated encryption of memories and embeddings |
-| Blind indices | SHA-256 | Searchable encryption without exposing plaintext |
+| Blind indices | SHA-256 | Search over encrypted data. Unkeyed today: keywords can be recovered |
 | LSH | Random hyperplane | Approximate nearest neighbor search on encrypted data |
 | Embeddings | Harrier-OSS-v1-270M (640d) | Local semantic similarity (no API calls) |
 | Reranking | BM25 + cosine + RRF | Multi-signal result fusion |
