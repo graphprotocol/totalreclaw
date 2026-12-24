@@ -509,7 +509,7 @@ export function startTrajectoryPoller(
             told.add(gid);
             deps.logger.warn(
               `extractd: memory is off for the group ${gid}; nothing of it is saved. totalreclaw_status shows its name. ` +
-                `To save it, the owner adds the id to "allowed" in groups.json in the TotalReclaw folder.`,
+                `To save it, the owner runs \`npx @totalreclaw/mcp-server groups\` in their own terminal.`,
             );
           },
         });

@@ -2725,7 +2725,7 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
       const named = skipped.map(({ id, name }) => (name ? `"${name}" (${id})` : id)).join(', ');
       parsed.formatted +=
         `\nNothing is saved from these groups: ${named}. ` +
-        'To save one, the owner adds its id to "allowed" in ~/.totalreclaw/groups.json.';
+        'To save one, the owner runs `npx @totalreclaw/mcp-server groups` in their own terminal.';
     }
   }
   return { ...result, content: [{ ...result.content[0], text: JSON.stringify(parsed) }, ...result.content.slice(1)] };
@@ -2891,6 +2891,20 @@ async function main(): Promise<void> {
       stdin: process.stdin,
       stdout: process.stdout,
       credentialsPath: CREDENTIALS_PATH,
+      print: (line) => console.log(line),
+      fail: (line) => console.error(line),
+    });
+    return;
+  }
+
+  if (process.argv[2] === 'groups') {
+    const { runGroups } = await import('./cli/groups.js');
+    process.exitCode = runGroups({
+      env: process.env,
+      stdin: process.stdin,
+      stdout: process.stdout,
+      dir: path.join(os.homedir(), '.totalreclaw'),
+      args: process.argv.slice(3),
       print: (line) => console.log(line),
       fail: (line) => console.error(line),
     });

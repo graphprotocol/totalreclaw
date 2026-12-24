@@ -424,7 +424,7 @@ it('a skipped group is noted for the owner and named once in the log', async () 
   const lines = warned.filter((line) => line.includes('telegram:-100'));
   expect(lines).toHaveLength(1);
   expect(lines[0]).not.toContain('Family');
-  expect(lines[0]).toContain('groups.json');
+  expect(lines[0]).toContain('mcp-server groups');
   expect(skippedGroups(dir()).map((g) => g.id)).toEqual(['telegram:-100']);
   groups({ allowed: ['telegram:-100'] });
   expect(skippedGroups(dir())).toEqual([]);
