@@ -27,6 +27,8 @@ const check = (ok: boolean, name: string) => {
 const log = { info() {}, warn() {}, error() {}, debug() {} } as never;
 let got: Array<{ action: string; existingFactId?: string }> = [];
 let storeFails = false;
+/** Memories stored before the store threw. */
+let storedBefore = 0;
 let cutOff = false;
 let onExtraction: () => void = () => {};
 let leftOut = 0;
@@ -34,7 +36,7 @@ let answer = '{"topics":[],"facts":[]}';
 configureImportRuntime({
   storeExtractedFacts: (async (f: typeof got, _l: unknown, _s: unknown, opts?: { onLeftOut?: (n: number) => void }) => {
     if (leftOut) opts?.onLeftOut?.(leftOut);
-    if (storeFails) throw new Error('quota used up');
+    if (storeFails) throw Object.assign(new Error('quota used up'), { stored: storedBefore });
     got.push(...f);
     return f.length;
   }) as never,
@@ -227,6 +229,30 @@ const parts = [conversation('a', [11000, 100, 11000, 100, 11000]), conversation(
   refuse = '';
   const other = await run([conversation('c', [100, 100]), conversation('b', [100, 100])], { resume_id: id });
   check(other.result.reason === 'other_file' && read === '' && other.state?.status === 'failed', 'a resume with another file of the same size is refused');
+  check(String(other.result.error).includes('Use the same file, or import this one as a new import, without --resume.'), 'and it says both ways on');
+}
+// Counts of the run before are carried over, and a fact is counted once.
+{
+  answer = JSON.stringify({ topics: [], facts: [{ text: 'the user likes green tea', type: 'claim', source: 'user', importance: 8, action: 'ADD' }] });
+  const files = [conversation('a', [100, 100]), conversation('b', [100, 100])];
+  leftOut = 1;
+  refuse = 'b-0-';
+  const { id } = await run(files);
+  leftOut = 0;
+  refuse = '';
+  const again = await run(files, { resume_id: id });
+  check(again.state?.facts_stored === 2 && again.state.sensitive_left_out === 1, 'stored and left out counts are carried over');
+
+  storeFails = true;
+  storedBefore = 1;
+  const broken = await run([conversation('a', [100, 100])]);
+  check(broken.state?.facts_extracted === 0, 'a failed store counts no fact as extracted');
+  check(broken.state?.facts_stored === 1, 'what was stored before the failure is counted');
+  storeFails = false;
+  storedBefore = 0;
+  const done = await run([conversation('a', [100, 100])], { resume_id: broken.id });
+  check(done.state?.facts_extracted === 1, 'and the resume counts it once');
+  answer = '{"topics":[],"facts":[]}';
 }
 {
   await handlePluginImportFrom({ source: 'mem0', content: '[{"id":"1","memory":"likes tea"}]', dry_run: true }, log);

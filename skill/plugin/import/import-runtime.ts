@@ -123,7 +123,7 @@ const hashOf = (chunks: import('../import-adapters/types.js').ConversationChunk[
 
 /** A resume takes only what the run before read. */
 const OTHER_FILE = 'This is not the file that this import read, or it is now read differently. ' +
-  'Import the file as a new import, without --resume.';
+  'Use the same file, or import this one as a new import, without --resume.';
 
 /** Said in the state and the status of an import that could not read everything. */
 function unreadMessage(state: Pick<ImportState, 'import_id' | 'source' | 'file_path' | 'total_chunks'>, unread: number[]): string {
@@ -808,7 +808,6 @@ async function handleChunkImport(
         .map(({ existingFactId: _, ...f }) => ({ ...f, action: f.action === 'UPDATE' ? 'ADD' : f.action }));
 
       if (facts.length > 0) {
-        totalExtracted += facts.length;
         try {
           // Store through the normal pipeline (dedup, encrypt, store).
           // storeExtractedFacts throws on batch failure to prevent nonce zombies.
@@ -817,7 +816,10 @@ async function handleChunkImport(
           logger.info(
             `Import chunk ${i + 1}/${chunks.length}: extracted ${facts.length} facts, stored ${stored}`,
           );
+          // After the store: a part that failed is extracted and counted again.
+          totalExtracted += facts.length;
         } catch (err: unknown) {
+          totalStored += (err as { stored?: number }).stored ?? 0;
           storeError = err instanceof Error ? err.message : String(err);
           logger.warn(`Import stopped at chunk ${i + 1}/${chunks.length}: ${storeError}`);
           break;
@@ -834,7 +836,8 @@ async function handleChunkImport(
       save();
     }
     if (storeError) break; // Stop processing further chunks — a zombie UserOp may block writes
-    if (at >= messages.length) {
+    // A chunk with nothing left to read; one that was read is saved above.
+    if (unread.has(i) && at >= messages.length) {
       unread.delete(i);
       delete offsets[i];
       save();
