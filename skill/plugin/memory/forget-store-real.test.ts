@@ -63,8 +63,10 @@ plugin.register(new Proxy(
     logger: { info: noop, warn: (m: string) => warnings.push(m), error: (m: string) => warnings.push(m), debug: noop },
     config: {},
     pluginConfig: {},
+    // The command line session: a direct chat of the owner.
+    runtime: { agent: { session: { getSessionEntry: () => undefined } } },
     on: noop,
-    registerTool: (t: Tool | (() => Tool)) => tools.push(typeof t === 'function' ? t() : t),
+    registerTool: (t: Tool | ((ctx: unknown) => Tool)) => tools.push(typeof t === 'function' ? t({ sessionKey: 'agent:main:main' }) : t),
   } as Record<string, unknown>,
   { get: (target, key: string) => (key in target ? target[key] : key.startsWith('register') ? noop : undefined) },
 ) as never);

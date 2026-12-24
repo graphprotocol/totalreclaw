@@ -9,7 +9,10 @@
  * Run with: npx tsx userop-built-call.test.ts
  */
 
-import { submitFactOnChain, submitFactBatchOnChain } from './subgraph-store.js';
+import { submitFactOnChain, submitFactBatchOnChain, RETRY_WAIT } from './subgraph-store.js';
+import { RecentWrites } from '../forget/recent-writes.js';
+import { sendGuarded } from '../memory/forget-write-guard.js';
+import { submitOutcome } from '../forget/submit-outcome.js';
 import { signUserOp } from '../crypto/vault-crypto.js';
 
 const core = await import('@totalreclaw/core');
@@ -58,7 +61,7 @@ async function write(
   payloads: Buffer[],
   deployed: boolean,
   more: boolean,
-  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean; nextNonces?: unknown[]; price?: Record<string, unknown>; estimate?: Record<string, unknown>; beforeSend?: () => void; receiptLimitMs?: number; results?: any[] } = {},
+  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean; errors?: Record<string, string[]>; methods?: string[]; nextNonces?: unknown[]; price?: Record<string, unknown>; estimate?: Record<string, unknown>; beforeSend?: () => void; receiptLimitMs?: number; results?: any[] } = {},
 ) {
   const sent: any[] = opts.sent ?? [];
   const extra = more ? OTHER_VALUES : {};
@@ -77,6 +80,13 @@ async function write(
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     const req = JSON.parse(init!.body as string);
     let result: unknown;
+    opts.methods?.push(req.method);
+    const refusal = opts.errors?.[req.method]?.shift();
+    if (refusal) {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32500, message: refusal } }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     if (opts.receiptLimitMs && req.method === 'eth_getUserOperationReceipt') return new Promise<Response>(() => {});
     if (req.method === 'eth_sendUserOperation') {
       sent.push(req.params[0]);
@@ -273,6 +283,145 @@ for (const field of ['callGasLimit', 'verificationGasLimit', 'preVerificationGas
   for (const [label, sponsor] of [['missing', without(field)], ['null', { ...SPONSOR, [field]: null }]] as const) {
     await refused(`batch, estimate ${field} without 0x, sponsor field ${label}`, [...TWO], { sponsor, estimate: { [field]: '1000' } }, NOT_SPONSORED);
   }
+}
+
+RETRY_WAIT.ms = 1;
+
+// AA10 and AA20 (#1060): tried again only when no send was made.
+for (const code of ['AA10 sender already constructed', 'AA20 account not deployed']) {
+  for (const [size, payloads] of [['single', ONE], ['batch', TWO]] as const) {
+    const sent = await write([...payloads], true, false, { errors: { pm_sponsorUserOperation: [code] } });
+    check(sent.length === 1, `${size}: ${code} from the sponsor: built again and sent once`);
+
+    const methods: string[] = [];
+    let error = '';
+    try {
+      await write([...payloads], true, false, { methods, beforeSend: () => {}, errors: { eth_sendUserOperation: [code] } });
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+    check(error.includes(code), `${size}: ${code} from the send: the caller gets the refusal`);
+    check(methods.filter((m) => m === 'eth_sendUserOperation').length === 1, `${size}: ${code} from the send: not sent again`);
+  }
+}
+
+// The second try asks the caller again right before its only send.
+{
+  const sent: any[] = [];
+  let asked = 0;
+  let error = '';
+  try {
+    await write([...ONE], true, false, {
+      sent,
+      errors: { pm_sponsorUserOperation: ['AA10 sender already constructed'] },
+      beforeSend: () => { asked++; throw new Error('forgotten meanwhile'); },
+    });
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+  }
+  check(error === 'forgotten meanwhile' && asked === 1 && sent.length === 0, 'a forget before the second try stops it');
+}
+
+// A forget between a refused send and the second try, through the real save
+// path (`sendGuarded`, which wraps the check before each send).
+const AA25 = 'AA25 invalid account nonce';
+async function forgetAfterRefusal(rows: number, answers: string[], victim: string) {
+  const cache = new RecentWrites();
+  const methods: string[] = [];
+  const sends = () => methods.filter((m) => m === 'eth_sendUserOperation').length;
+  let blocked: Set<string> | undefined;
+  methods.push = (...seen: string[]) => {
+    if (seen[0] === 'eth_sendUserOperation' && sends() === answers.length - 1) {
+      setTimeout(() => { blocked = cache.blockUnsent('0xabc', [victim]); }, 40);
+    }
+    return Array.prototype.push.apply(methods, seen);
+  };
+  const written = Array.from({ length: rows }, (_, i) => ({ id: `row${i}`, encryptedBlob: 'aa', decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' }));
+  const payloads = written.map((row) => Buffer.from(row.id));
+  const guard: any = {
+    recheck: (p: any[], k: any[], w: any[], stopped: (id: string) => boolean) => {
+      for (let i = w.length - 1; i >= 0; i--) if (stopped(w[i].id)) { w.splice(i, 1); p.splice(i, 1); k.splice(i, 1); }
+    },
+    stale: () => false,
+    settle: () => ({ payloads: [], kinds: [], records: [] }),
+  };
+  const sent: any[] = [];
+  RETRY_WAIT.ms = 200;
+  await sendGuarded({
+    guard, cache, owner: '0xabc', payloads, written, kinds: payloads.map(() => 'fact'),
+    submit: (beforeSend) => write([...payloads], true, false, { methods, sent, beforeSend, errors: { eth_sendUserOperation: [...answers] } })
+      .then(() => ({ success: true, batchSize: payloads.length, txHash: '0xabc' })),
+  });
+  RETRY_WAIT.ms = 1;
+  return { blocked: !!blocked?.has(victim), sends: sends(), stored: payloads.map(String) };
+}
+
+{
+  const one = await forgetAfterRefusal(1, [AA25], 'row0');
+  check(one.blocked && one.sends === 1 && one.stored.length === 0, `AA25, one row: the forget stops the second try (${JSON.stringify(one)})`);
+  const two = await forgetAfterRefusal(2, [AA25], 'row0');
+  check(two.blocked && two.stored.join() === 'row1', `AA25, two rows: only the other one is saved (${JSON.stringify(two)})`);
+  // The first UserOp landed: a refusal of the second must not release its rows.
+  const landed = await forgetAfterRefusal(40, ['', AA25], 'row0');
+  check(!landed.blocked, 'AA25 on a second UserOp: a saved row is not taken for one that never left');
+}
+
+// Refused at the send, then refused again before the second send: one send, one
+// refusal. A save of several UserOps: what a forget knows afterwards.
+for (const [name, rows, sendAnswers] of [
+  ['40 rows, the first UserOp fails', 40, [AA25]],
+  ['70 rows, the first fails and the third is refused once', 70, [AA25, '', AA25]],
+] as const) {
+  const cache = new RecentWrites();
+  const methods: string[] = [];
+  let releasedAfterStore = false;
+  const unmarkSent = cache.unmarkSent.bind(cache);
+  cache.unmarkSent = (owner: string, ids: string[]) => {
+    // The second send is the first that is accepted.
+    if (methods.filter((m) => m === 'eth_sendUserOperation').length > 1) releasedAfterStore = true;
+    unmarkSent(owner, ids);
+  };
+  const written = Array.from({ length: rows }, (_, i) => ({ id: `row${i}`, encryptedBlob: 'aa', decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' }));
+  const payloads = written.map((row) => Buffer.from(row.id));
+  const results: any[] = [];
+  await sendGuarded({
+    guard: { recheck: () => {}, stale: () => false, settle: () => ({ payloads: [], kinds: [], records: [] }) } as any,
+    cache, owner: '0xabc', payloads, written, kinds: payloads.map(() => 'fact'),
+    submit: (beforeSend) => write([...payloads], true, false, {
+      methods, results, beforeSend,
+      errors: { eth_sendUserOperation: [...sendAnswers], pm_sponsorUserOperation: ['', AA25] },
+    }).then(() => results[0]),
+  });
+  check(cache.pendingFor('0xabc').length > 0, `${name}: a forget still knows the rows that may be stored`);
+  check(!releasedAfterStore, `${name}: nothing is released once a UserOp is stored`);
+}
+
+// "Already being processed": the operation is with the bundler. Not sent again,
+// and not reported as never written.
+for (const [size, payloads] of [['single', ONE], ['batch', TWO]] as const) {
+  const methods: string[] = [];
+  let error: unknown;
+  await write([...payloads], true, false, { methods, beforeSend: () => {}, errors: { eth_sendUserOperation: ['User operation already being processed'] } })
+    .catch((err) => { error = err; });
+  check(methods.filter((m) => m === 'eth_sendUserOperation').length === 1, `${size}: already being processed: not sent again`);
+  check(submitOutcome(error) === 'unknown', `${size}: already being processed: may have landed`);
+}
+
+// A removal passes no check of its own, so it is tried again after AA10 also from the send.
+{
+  const methods: string[] = [];
+  await write([...ONE], true, false, { methods, errors: { eth_sendUserOperation: ['AA10 sender already constructed'] } });
+  check(methods.filter((m) => m === 'eth_sendUserOperation').length === 2, 'no check before the send: AA10 from the send is tried again');
+}
+
+// A batch refused with the code inside a simulation text is not split.
+for (const code of ['AA10 sender already constructed', 'AA20 account not deployed']) {
+  const methods: string[] = [];
+  await write([...TWO], true, false, {
+    methods, beforeSend: () => {},
+    errors: { eth_sendUserOperation: [`UserOperation reverted during simulation with reason: ${code}`] },
+  }).catch(() => {});
+  check(methods.filter((m) => m === 'eth_sendUserOperation').length === 1, `batch, ${code.slice(0, 4)} in a simulation text: not split and sent again`);
 }
 
 // AA25 is still retried with a fresh nonce.
