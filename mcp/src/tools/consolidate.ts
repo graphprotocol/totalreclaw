@@ -12,7 +12,7 @@ export interface ConsolidateInput {
 
 export const consolidateToolDefinition = {
   name: 'totalreclaw_consolidate',
-  description: `Cluster near-duplicates, merge each to best. Self-hosted only.
+  description: `Cluster near-duplicates, merge each to best. Not available yet.
 INVOKE WHEN USER SAYS:
 - "clean up / dedupe my memory"
 - "lots of duplicates — consolidate"
@@ -20,7 +20,7 @@ INVOKE WHEN USER SAYS:
 - after big totalreclaw_import_from
 DOES: cosine cluster via Rust WASM, delete redundant (unless dry_run).
 WHEN NOT TO USE:
-- managed service — no on-chain batch delete; self-hosted only
+- managed service — no on-chain batch delete
 - specific deletes → totalreclaw_forget
 - unsure → dry_run=true first
 PARAMS: dry_run (def false).`,
