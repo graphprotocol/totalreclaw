@@ -4,3 +4,5 @@
 - **A missing session summary is said.** The import answer and its status say how many conversations have no summary, also after a stop or a second batch call. Their memories are stored. A summary is tried once per run and is never written a second time.
 - **A second import of the same source and account is refused while one runs.**
 - **An empty answer with extra notes** from the model counts as "nothing to save"; one with an error or a refusal keeps the part open.
+- **The finished notice and the saved note also say what was left out**: conversations without a summary, a summary that may not be stored, and parts given up after 5 unusable answers.
+- **An aborted import stops before its next write**, and a new one can start as soon as the result is saved.

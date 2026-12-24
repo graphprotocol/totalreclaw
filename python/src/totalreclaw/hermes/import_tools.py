@@ -200,7 +200,10 @@ def _is_whole_answer(response: str, has_facts: bool) -> bool:
         """"Nothing to save": a fact list with no error and no refusal
         (#1099). Other keys, such as a note, say nothing about that."""
         def failed(obj: dict) -> bool:
-            return any(obj.get(k) for k in ("error", "errors", "refusal"))
+            return any(
+                str(obj.get(k) or "").strip().lower() not in ("", "none", "null", "[]", "{}")
+                for k in ("error", "errors", "refusal")
+            )
 
         if isinstance(value, dict):
             if failed(value):
@@ -953,7 +956,7 @@ async def _run_small_import(engine, source, file_path, content, import_id, estim
 
 async def _run_import_batches(
     state, engine, source, file_path, content, import_id,
-    total_items, num_batches, batch_size, start_dt,
+    total_items, num_batches, batch_size, start_dt, on_end=None,
 ) -> None:
     """Background driver: page through an import, checkpointing after each batch.
 
@@ -976,6 +979,12 @@ async def _run_import_batches(
     already_imported = 0
     sensitive: dict[str, int] = {}
     s = None
+
+    def stopped() -> bool:
+        current = read_import_state(import_id)
+        return current is None or current.status != "running"
+
+    engine.should_stop = stopped
     try:
         # #401: persist the import id to memory at start so the agent
         # recovers it after context compaction and can poll
@@ -1074,7 +1083,7 @@ async def _run_import_batches(
         # Mark complete — only if still running (a reap wins). "completed" only
         # when nothing is open (#1064).
         from totalreclaw.imports.engine import (
-            is_no_summary_message,
+            is_import_note,
             left_out_message,
             not_finished_message,
         )
@@ -1084,7 +1093,7 @@ async def _run_import_batches(
             # The totals over all batches, in front of the per-batch lines.
             summary = not_finished_message(chunks_open, facts_not_stored, open_reasons)
             open_errors = list(dict.fromkeys([summary] + open_errors))
-        open_errors = [e for e in open_errors if not is_no_summary_message(e)]
+        open_errors = [e for e in open_errors if not is_import_note(e)]
         if summary_note:
             open_errors = open_errors + [summary_note]
         s = read_import_state(import_id)
@@ -1099,6 +1108,8 @@ async def _run_import_batches(
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
             )
+        if on_end is not None:
+            on_end()  # the result is on disk: the next import may start
         end_dt = datetime.now(timezone.utc)
         duration_min = (end_dt - start_dt).total_seconds() / 60
         outcome = "not complete" if is_open else "completed"
@@ -1118,6 +1129,7 @@ async def _run_import_batches(
                 f"({batch_done} batches) in {duration_min:.0f} minutes. "
                 f"Source: {source}."
                 + (f" {open_errors[0]}" if is_open else "")
+                + (f" {summary_note}" if summary_note else "")
                 + (f" {already_imported} part(s) were already imported." if already_imported else "")
                 + (f" {left_out_message(sensitive)}" if sensitive else "")
             ),
@@ -1180,7 +1192,7 @@ def _spawn_background_import(
 
     task = asyncio.ensure_future(_run_import_batches(
         state, engine, source, file_path, content, import_id,
-        total_items, num_batches, batch_size, now_dt,
+        total_items, num_batches, batch_size, now_dt, on_end=on_end,
     ))
     _BG_TASKS.add(task)
     task.add_done_callback(_BG_TASKS.discard)
@@ -1418,7 +1430,7 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
         try:
             now = datetime.now(timezone.utc).isoformat()
             prior = read_import_state(import_id)
-            from totalreclaw.imports.engine import is_no_summary_message
+            from totalreclaw.imports.engine import is_import_note
 
             total_batches = max(
                 1, -(-result.total_chunks // batch_size) if batch_size else 1,
@@ -1437,7 +1449,7 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 sensitive = _add_counts(prior.sensitive_categories, sensitive)
                 chunks_open += prior.chunks_open
                 facts_not_stored += prior.facts_not_stored
-                earlier = [e for e in prior.errors if not is_no_summary_message(e)]
+                earlier = [e for e in prior.errors if not is_import_note(e)]
                 errors = list(dict.fromkeys(earlier + errors))[:20]
             if result.quota_exceeded:
                 chunks_open += result.remaining_chunks

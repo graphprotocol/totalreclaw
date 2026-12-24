@@ -361,16 +361,18 @@ def _load_registry(prefix: str, source: str) -> set:
     return set()
 
 
-def _record_registry(prefix: str, source: str, ids) -> None:
+def _record_registry(prefix: str, source: str, ids) -> bool:
+    """``False`` when the ids could not be written."""
     new_ids = {str(x) for x in (ids or [])}
     if not new_ids:
-        return
+        return True
     try:
         path = _registry_path(prefix, source)
         merged = sorted(_load_registry(prefix, source) | new_ids)
         _write_private(path, json.dumps(merged))
     except (OSError, ValueError):
-        pass
+        return False
+    return True
 
 
 def _account_tag(account: str) -> str:
@@ -433,8 +435,8 @@ def load_summary_sessions(kind: str, source: str, account: str) -> set:
     return _load_registry(f"{_SUMMARIES_PREFIX}{kind}-", source + _account_tag(account))
 
 
-def record_summary_sessions(kind: str, source: str, account: str, ids) -> None:
-    _record_registry(f"{_SUMMARIES_PREFIX}{kind}-", source + _account_tag(account), ids)
+def record_summary_sessions(kind: str, source: str, account: str, ids) -> bool:
+    return _record_registry(f"{_SUMMARIES_PREFIX}{kind}-", source + _account_tag(account), ids)
 
 
 # ── One running import per source and account ─────────────────────────────
@@ -466,11 +468,36 @@ def lock_running_import(source: str, account: str, import_id: str):
         return None, running
     except OSError:  # this file system has no locks
         pass
-    os.ftruncate(descriptor, 0)
-    os.write(descriptor, import_id.encode("utf-8"))
+    try:
+        os.ftruncate(descriptor, 0)
+        os.write(descriptor, import_id.encode("utf-8"))
+    except BaseException:
+        os.close(descriptor)
+        raise
+    held = [descriptor]
 
     def release() -> None:
-        with contextlib.suppress(OSError):
-            os.close(descriptor)  # closing frees the lock
+        # Once: a later call would close whatever has that number then.
+        while held:
+            with contextlib.suppress(OSError):
+                os.close(held.pop())  # closing frees the lock
 
     return release, None
+
+
+#: A part whose answer could not be used this often is given up.
+MAX_PART_TRIES = 5
+
+
+def load_part_tries(source: str) -> dict:
+    """Part key -> runs in which its answer could not be used."""
+    tries: dict = {}
+    for entry in _load_registry("import-summaries-tries-", source):
+        key = entry.partition(":")[0]
+        tries[key] = tries.get(key, 0) + 1
+    return tries
+
+
+def record_part_tries(source: str, counts: dict) -> None:
+    """``counts``: part key -> the number this failed run makes it."""
+    _record_registry("import-summaries-tries-", source, [f"{k}:{n}" for k, n in counts.items()])

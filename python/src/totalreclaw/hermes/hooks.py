@@ -1225,6 +1225,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             read_completed_unannounced_imports,
             mark_import_announced,
         )
+        from totalreclaw.imports.engine import is_import_note
         from datetime import datetime, timezone
         now_utc = datetime.now(timezone.utc)
         # Dedup state on the shared plugin state (per-process). We track the
@@ -1264,10 +1265,11 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             # Surface batch progress + duration so the agent can give a useful
             # "finished after X batches / Y memories" line in one shot.
             batches = f"{done.batch_done}/{done.batch_total} batches" if done.batch_total else ""
+            left_out = "".join(f" {e}" for e in done.errors if is_import_note(e))
             context_parts.append(
                 f"[totalreclaw] The background import from {done.source} just "
                 f"finished: {done.facts_stored} memories stored{dups}"
-                f"{(' (' + batches + ')') if batches else ''}. Proactively "
+                f"{(' (' + batches + ')') if batches else ''}.{left_out} Proactively "
                 "tell the user the import is done and briefly what was imported. "
                 "If the user acknowledges (or you already reported it), you can "
                 "call totalreclaw_import_status with this import's id to stop "

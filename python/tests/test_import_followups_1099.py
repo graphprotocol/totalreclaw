@@ -225,7 +225,7 @@ def test_a_summary_that_may_be_stored_is_not_written_again(env, monkeypatch):
     _batch(engine)
 
     assert len(asked) == 1 and writes.count(1) == 1
-    assert first.summary_note == ""
+    assert "may not be stored" in first.summary_note
 
 
 def test_the_session_id_does_not_depend_on_the_zone_of_the_computer(monkeypatch):
@@ -388,3 +388,130 @@ def test_two_imports_started_together_store_everything_once(env, monkeypatch):
     refused = [r for r in (first, second) if "already running" in r.get("error", "")]
     assert len(refused) == 1 and refused[0]["running_import"]["status"] == "running"
     assert sorted(vault.per_part().values()) == [3, 3, 3, 3]
+
+
+def test_the_finished_notice_and_the_vault_note_say_the_missing_summary(env, monkeypatch):
+    from totalreclaw.hermes import hooks
+    from totalreclaw.hermes.state import PluginState
+
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 2)
+    vault.limit = 6
+    notes = AsyncMock()
+    monkeypatch.setattr(tools, "_persist_import_memory", notes)
+
+    async def go():
+        it._spawn_background_import(
+            _state(client), _engine_with_summaries(client, []), "chatgpt", "x",
+            None, "imp3",
+            {"total_chunks": 2, "num_batches": 1, "batch_size": 6, "estimated_minutes": 1},
+        )
+        while it._BG_TASKS:
+            await asyncio.sleep(0.01)
+
+    asyncio.run(go())
+    state = PluginState()
+    monkeypatch.setattr(state, "is_configured", lambda: True)
+    said = hooks.pre_llm_call(state, user_message="hi", is_first_turn=False)["context"]
+
+    assert "without a summary: 1" in said
+    assert "without a summary: 1" in notes.await_args_list[-1].kwargs["text"]
+
+
+def _ambiguous_summary(monkeypatch, vault, error):
+    import totalreclaw.imports.engine as ie
+
+    store = vault.store_batch
+
+    async def summary_fails(facts, **kw):
+        if len(facts) == 1:
+            raise error
+        return await store(facts, **kw)
+
+    monkeypatch.setattr(ie, "store_fact_batch", summary_fails)
+
+
+def test_a_summary_of_unknown_fate_is_said(env, monkeypatch):
+    from totalreclaw.userop import UserOpAmbiguousError
+
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 2)
+    _ambiguous_summary(monkeypatch, vault, UserOpAmbiguousError("not confirmed"))
+
+    out = json.loads(asyncio.run(it._run_small_import(
+        _engine_with_summaries(client, []), "chatgpt", "x", None, "imp4",
+        {"total_chunks": 2},
+    )))
+
+    assert "may not be stored (write not confirmed): 1" in out["summary_note"]
+    assert any("may not be stored" in e for e in ist.read_import_state("imp4").errors)
+
+
+def test_a_cancelled_summary_send_is_not_sent_again(env, monkeypatch):
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 2)
+    _ambiguous_summary(monkeypatch, vault, asyncio.CancelledError())
+    asked: list[str] = []
+    engine = _engine_with_summaries(client, asked)
+    with pytest.raises(asyncio.CancelledError):
+        _batch(engine)
+
+    _batch(engine)
+
+    assert len(asked) == 1
+
+
+def test_an_aborted_import_writes_no_more(env):
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 2)
+    engine = _engine_with_summaries(client, [])
+    engine.should_stop = lambda: True
+
+    result = _batch(engine)
+
+    assert vault.written == [] and result.facts_not_stored == 6
+
+
+def test_the_lock_is_freed_once(env):
+    release, _ = ist.lock_running_import("chatgpt", "a", "one")
+    release()
+    other, running = ist.lock_running_import("chatgpt", "a", "two")
+    release()  # must not free the other one's lock
+
+    assert running is None
+    assert ist.lock_running_import("chatgpt", "a", "three") == (None, "two")
+    other()
+
+
+def test_a_part_stays_open_when_the_due_summary_cannot_be_recorded(env, monkeypatch):
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 2)
+    monkeypatch.setattr(ist, "record_summary_sessions", lambda *a: False)
+
+    result = _batch(_engine_with_summaries(client, []))
+
+    assert result.chunks_open == 2 and ist.load_imported_parts("chatgpt") == set()
+
+
+@pytest.mark.parametrize("answer", ['{"facts":[],"error":"none"}', '{"facts":[],"error":""}'])
+def test_an_error_text_that_says_none_is_no_error(answer):
+    assert _is_whole_answer(answer, False) is True
+
+
+def test_a_part_is_given_up_after_five_unusable_answers(env):
+    import totalreclaw.imports.engine as ie
+
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 1)
+    calls: list[int] = []
+
+    async def unreadable(messages, timestamp, **_kw):
+        calls.append(1)
+        raise ie.UnreadableExtractionAnswer()
+
+    results = [_run(client, unreadable) for _ in range(7)]
+
+    assert len(calls) == 5
+    assert results[3].chunks_open == 1 and results[4].chunks_open == 0
+    assert "given up" not in results[3].summary_note
+    assert "given up" in results[4].summary_note and "given up" in results[6].summary_note
