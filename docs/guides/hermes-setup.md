@@ -448,30 +448,59 @@ Memory works in direct chats. Groups need to be allowed by the owner.
 - Direct chats, the command line, the terminal UI and the desktop app work as described in this guide.
 - In a group, a channel or a thread, TotalReclaw does not recall, save or summarize, and every TotalReclaw tool answers `memory_off_in_group`. Nothing said there is kept for later. A webhook counts as a group.
 - A sub-agent follows the chat it was started from. A scheduled job follows the chat it was created in and every chat it delivers to; if one of them is a group that is not allowed, memory is off in the job.
-- A scheduled job that you created in a direct chat has memory when it answers in a direct chat, or only in Hermes' own log (`deliver: local`). The chat that a failure is reported to counts too. Every other job (created on the command line or over the HTTP API, or for a chat that Hermes cannot find) and every worker of the task board has none. To allow them, add `"jobs": true` to `groups.json` (below). Groups stay off in them unless they are allowed.
+- A scheduled job that you created in a direct chat has memory when it answers in a direct chat, or only in Hermes' own log (`deliver: local`). The chat that a failure is reported to counts too. Every other job (created on the command line or over the HTTP API, or for a chat that Hermes cannot find) and every worker of the task board has none. To allow them, send `/totalreclaw-groups allow jobs`. Groups stay off in them unless they are allowed.
 - For a task that `/bg` starts, Hermes does not tell every part of the plugin which chat it belongs to. TotalReclaw tools can be off in it, also in a direct chat.
 - If Hermes does not say what kind of chat it is, memory is off in that chat. The same is true for platforms where "direct" does not mean one person, such as `ntfy` and `raft`.
-- A message from another agent counts like a group, also when the agent runs on another computer of yours: the answer goes to the sender. The id is that of the sender: `bot:<profile>`, `bot:<computer>/<profile>` or `a2a:<name>`. When Hermes gives no name for the sender, the id ends in `:?` and cannot be allowed; for `a2a`, give each agent its own token (`A2A_PEER_TOKENS`).
+- A message from another agent counts like a group, also when the agent runs on another computer of yours: the answer goes to the sender. The id is that of the sender: `bot:<profile>`, `bot:<computer>/<profile>` or `a2a:<name>`. When Hermes gives no name for the sender, the id ends in `:?` and cannot be allowed; for `a2a`, give each agent its own token (`A2A_PEER_TOKENS`). The list and the commands below hold these senders too. This is known where Hermes says who wrote the message; a background command, a `/bg` task or a scheduled job that such a message started does not carry the sender.
 
-To allow a group, put its id into `~/.totalreclaw/groups.json` (mode 0600). No restart is needed; the file is read at every message. Remove the id to block the group again; what was not saved yet is dropped, also what waits on disk. The exception: conversations and facts that an older version left waiting have no group noted and are still saved.
+To allow a group:
+
+1. Write to the agent once in the group.
+2. In your direct chat with the agent, send `/totalreclaw-groups`. It lists the groups with a number: `1. telegram:-1001234567890 (first seen 2026-12-23): off. Name: Family.` A group chooses its own name, so check the id when two names look the same.
+3. Send `/totalreclaw-groups allow 1`.
+
+| Command | What it does |
+|---|---|
+| `/totalreclaw-groups` | Lists the groups and says if scheduled jobs are on. |
+| `/totalreclaw-groups allow 1` | Memory on in group 1. |
+| `/totalreclaw-groups block 1` | Memory off in group 1. What was not saved yet is dropped, also what waits on disk. |
+| `/totalreclaw-groups remove 1` | Memory off in group 1, and the group leaves the list. The list holds at most 20 groups. |
+| `/totalreclaw-groups allow jobs` / `block jobs` | Memory on or off in jobs and board workers without a direct chat. |
+
+The command needs a Hermes with plugin commands; it was tested with Hermes 0.22.5 and 0.23.4. On an older Hermes use `totalreclaw groups` in the terminal. In Telegram, use `/totalreclaw_groups` or type the command: a tap on `/totalreclaw-groups` can send only its first part. In Slack a new command appears after you update the app manifest; until then use `/hermes totalreclaw-groups`.
+
+No restart is needed. An "allow" counts from that moment: TotalReclaw saves what is said in the group after it. A number is never used again for another group. In place of the number you can give the full id, also when the list cannot be read. The same commands work in the terminal as `totalreclaw groups`, `totalreclaw groups allow 1` and so on. In a chat the command works only when the chat is direct, and it is not a tool that the agent can call. Anybody who may write to the agent directly can use it, unless you set `allow_admin_from` for the platform in Hermes: then only these people can. After the agent has seen a group that is not allowed, it tells you about this rule in your direct chat. It stops when an answer has shown it, when you use the command, or after three turns. With `allow_admin_from`, only these people get it.
+
+One exception to "dropped": conversations and facts that an older version left waiting have no group noted and are still saved.
+
+The setting is in `~/.totalreclaw/groups.json` (mode 0600):
 
 ```json
-{"allowed": ["telegram:-1001234567890"]}
+{"allowed": ["telegram:-1001234567890"], "since": {"telegram:-1001234567890": 1798040000000}, "jobs": false}
 ```
 
-The id is `<platform>:<chat id>`. Upper and lower case do not matter. Leave out words such as `group:` in front of the id: a Signal group is `signal:<id>`. Groups that wrote to the agent are listed with their name in `~/.totalreclaw/groups-seen.json` (at most 20, no message text). One id covers all topics of a Telegram group and all threads of a Slack channel. A Discord thread has its own id. There is no value for "all groups". If the file cannot be read, no group is allowed, and what waits to be saved is kept until the file is correct again.
+The id is `<platform>:<chat id>`. Upper and lower case do not matter. Leave out words such as `group:` in front of the id: a Signal group is `signal:<id>`. The list with names and dates, without message text, is in `~/.totalreclaw/groups-seen.json`. One id covers all topics of a Telegram group and all threads of a Slack channel. A Discord thread has its own id. There is no value for "all groups". `since` is the time of each "allow", in milliseconds since 1970; the command writes it, and you can leave it out when you edit the file.
+
+If the file cannot be read, no group is allowed. What waits to be saved is kept until the file is correct again, and the agent tells you in your direct chat.
 
 `jobs` differs between agents: in Hermes a job between direct chats has memory without it; in OpenClaw every scheduled job needs it.
 
-Everybody in an allowed group who can talk to the agent can read, change and add to your memory.
+Everybody in an allowed group who can talk to the agent can read, change and add to your memory. If you allow a Discord text channel, this also includes everybody who speaks in a voice channel that is linked to it.
+
+**Hermes' own notes:** Hermes can still write to its `USER.md` and `MEMORY.md` in a group. TotalReclaw does not copy a note that was written in a group that is not allowed, also not later. The same is true in an allowed group while Hermes' conversation is older than the "allow" or was compacted; start a new conversation with `/new` to have such notes copied. The same is also true after another agent that is not allowed wrote in a conversation: notes from the rest of it, also from your own messages there, are not copied. If Hermes changes such a note or merges it with another one in a direct chat, the new text is copied.
 
 **Known limits:**
 
+- Notes that Hermes wrote before this version, or before you installed TotalReclaw, carry no mark of the chat they are from. They can still be copied.
+- Where Hermes names no chat and nothing says that the conversation came from a group, a new note is not copied at that moment. A later direct chat copies it. A note from a `/bg` task of a group is not copied later when TotalReclaw is the active memory provider, as it is after the setup.
+- A note from a conversation that was begun in another chat and goes on in Hermes' app is never copied, also when that chat was a direct one, because Hermes does not say which it was.
+- Hermes also starts turns itself, for example when a background command has finished. Such a turn follows the chat it answers in.
 - A group conversation that you continue in Hermes' app after `/new` has no memory. The same is true for a direct one, because Hermes does not say which it was.
 - With `plugins.isolation: host` in Hermes' settings, the plugin runs in a process of its own that never knows the chat. Memory is off there in every chat. The default is `in_process`.
+- A chat platform's own bot that writes to the agent in a direct chat is recognised late when TotalReclaw is not the memory provider in Hermes. Memory is on for its message then.
 - When a message in an allowed group quotes an older one, the quote is part of the message.
 
-**An agent with a shell:** this setting covers TotalReclaw's own tools and automatic memory. An agent that has a shell or file tool in a group can still run the `totalreclaw` command or read the TotalReclaw folder. Use Hermes' tool settings or a sandbox to take those tools away in groups.
+**An agent with a shell:** this setting covers TotalReclaw's own tools and automatic memory. `totalreclaw groups allow` refuses to run in the shell of an agent, but an agent that has a shell or file tool in a group can still change the file or read the TotalReclaw folder. Use Hermes' tool settings or a sandbox to take those tools away in groups.
 
 ## Dates in memories
 

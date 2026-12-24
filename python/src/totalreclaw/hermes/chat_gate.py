@@ -35,21 +35,32 @@ import time
 from collections import OrderedDict
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Optional
 
 from totalreclaw.chat_groups import (
+    COMMAND,
     DIRECT,
     GROUP,
+    GROUPS_FILENAME,
     LOCAL_PLATFORMS,
     UNKNOWN,
     Chat,
+    broken_notice,
+    broken_notice_given,
+    broken_notice_shown,
     chat_of_key,
     classify,
     group_id as _group_id,
+    history_is_new,
     is_allowed,
     jobs_allowed,
     kind_of_id,
     note_seen,
+    notice,
+    notice_given,
+    notice_shown,
+    owner_command as _owner_command,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,12 +68,13 @@ logger = logging.getLogger(__name__)
 ERROR_CODE = "memory_off_in_group"
 USER_NOTE = (
     "I do not use memory in group chats, so I did not save that. Tell me in our "
-    "direct chat. The owner can also allow this group."
+    f"direct chat. To allow this group, the owner sends /{COMMAND} there."
 )
 #: Hermes does not say "one person", or the platform is not known for that.
 UNKNOWN_NOTE = (
     "I cannot tell that this is a direct chat with one person, so I do not use "
-    "memory here. The owner can allow this chat like a group."
+    "memory here. The owner can allow this chat like a group, with "
+    "`totalreclaw groups` in the terminal."
 )
 #: Not a setting: the owner cannot allow a chat that nobody names.
 NO_CHAT_NOTE = (
@@ -72,11 +84,11 @@ NO_CHAT_NOTE = (
 )
 AGENT_NOTE = (
     "I do not use memory for a message from another agent. My owner can allow a "
-    "sender like a group."
+    f"sender like a group, with /{COMMAND}."
 )
 JOB_NOTE = (
     "I do not use memory in this job, because it does not belong to a direct "
-    'chat. The owner can allow such jobs with "jobs": true in groups.json.'
+    f"chat. The owner can allow such jobs with /{COMMAND} allow jobs."
 )
 
 _ENV = {
@@ -86,6 +98,7 @@ _ENV = {
     "chat_id": "HERMES_SESSION_CHAT_ID",
     "chat_name": "HERMES_SESSION_CHAT_NAME",
     "user_id": "HERMES_SESSION_USER_ID",
+    "profile": "HERMES_SESSION_PROFILE",
     "session_key": "HERMES_SESSION_KEY",
     "cron": "HERMES_CRON_SESSION",
 }
@@ -108,6 +121,9 @@ _host_missing_logged = False
 
 #: The kind of a conversation with another agent.
 AGENT = "agent"
+#: The kind of a conversation that was begun in another chat and goes on in the
+#: app. Hermes does not say whether that chat was a group.
+CONTINUED = "continued"
 #: Who wrote the message of this turn, as Hermes tells the memory provider.
 _author: ContextVar = ContextVar("totalreclaw_turn_author", default=None)
 #: Set when another agent started this ``hermes chat`` for one message. Hermes
@@ -115,14 +131,18 @@ _author: ContextVar = ContextVar("totalreclaw_turn_author", default=None)
 _STARTED_BY = os.environ.get("HERMES_TURN_AUTHOR", "")
 
 
-def _gateway_runs() -> bool:
-    """True in a running gateway, also before its first turn. The module alone
-    says nothing: the command line imports it too."""
+def _gateway() -> Any:
+    """The running gateway, also before its first turn. The module alone says
+    nothing: the command line imports it too."""
     for name in ("gateway.run", "__main__"):  # ``python -m gateway.run``
         ref = getattr(sys.modules.get(name), "_gateway_runner_ref", None)
         if callable(ref) and ref() is not None:
-            return True
-    return False
+            return ref()
+    return None
+
+
+def _gateway_runs() -> bool:
+    return _gateway() is not None
 
 
 def _host_session() -> tuple:
@@ -191,9 +211,7 @@ def _chats_of(platform: str, chat_type: str, chat_id: str, key: str, user_id: st
         # The other agent chooses the id of the conversation; Hermes checks who it is.
         return [_agent("a2a", user_id)]
     if key.split(":")[2:3] == ["detached"]:
-        # A conversation of a chat, continued in the app after ``/new``. Its
-        # history can hold the messages of a group, and nothing says which.
-        return [Chat(UNKNOWN)]
+        return [Chat(CONTINUED)]  # after ``/new`` in its chat
     by_key = chat_of_key(key, chat_id)
     chat = classify(platform, chat_type, chat_id) if platform else None
     if chat and by_key and not chat_type and chat.kind == UNKNOWN:
@@ -211,8 +229,9 @@ def _bound_chats(host: dict, serves: bool) -> list:
     # editor binds only its session id, in a process of its own.
     if source in LOCAL_PLATFORMS or (not source and "acp_adapter.server" in sys.modules):
         return [Chat(DIRECT)]
-    # ``hermes --source <label>`` on the command line is no session.
-    return [Chat(UNKNOWN)] if serves else []
+    # ``hermes --source <label>`` on the command line is no session. In the app
+    # the source is the platform where the conversation was begun.
+    return [Chat(CONTINUED if source else UNKNOWN)] if serves else []
 
 
 def _chat_of_target(platform: Any, chat_id: Any) -> Chat:
@@ -328,8 +347,9 @@ def decide(identity: Optional[Mapping[str, Any]] = None, platform: Any = None) -
         return Decision(False, UNKNOWN)
 
 
-#: When the running turn of a conversation was said, by session id and key.
-_said_at: "OrderedDict[str, int]" = OrderedDict()
+#: When the running turn of a conversation was said, and the oldest message in
+#: its history, by session id and key.
+_said_at: "OrderedDict[str, tuple]" = OrderedDict()
 _MAX_TURNS = 1000
 
 
@@ -344,16 +364,17 @@ def turn_began(session_id: Any = "", history: Any = None) -> None:
     raises."""
     try:
         now = int(time.time() * 1000)
-        last = next((m for m in reversed(history or []) if isinstance(m, dict) and m.get("role") == "user"), {})
-        said = min(_ms(last.get("timestamp")) or now, now)
-        _note_time(session_id, said)
+        # Hermes keeps the time of what a person said; a compaction's summary has none.
+        times = [_ms(m.get("timestamp")) for m in history or [] if isinstance(m, dict) and m.get("role") == "user"]
+        said = min((times[-1] if times else None) or now, now)
+        _note_time(session_id, said, min([said, *(at or 0 for at in times[:-1])]))
     except Exception as exc:  # noqa: BLE001 - then the time is not known, which counts as older
         logger.debug("TotalReclaw: time of the turn not noted (%s)", type(exc).__name__)
 
 
 def turn_was_off(session_id: Any = "") -> None:
     """This turn began while memory was off here."""
-    _note_time(session_id, 0)
+    _note_time(session_id, 0, 0)
 
 
 def _turn_keys(session_id: Any) -> list:
@@ -361,10 +382,10 @@ def _turn_keys(session_id: Any) -> list:
     return [k for k in (_host_session()[0]["session_key"], str(session_id or "")) if k]
 
 
-def _note_time(session_id: Any, said: int) -> None:
+def _note_time(session_id: Any, said: int, oldest: int) -> None:
     for key in _turn_keys(session_id):
         _said_at.pop(key, None)
-        _said_at[key] = said
+        _said_at[key] = (said, oldest)
     while len(_said_at) > _MAX_TURNS:
         _said_at.popitem(last=False)
 
@@ -373,8 +394,42 @@ def turn_groups(chat: Decision, session_id: Any = "") -> dict:
     """What the messages of this turn carry (``chat_groups.may_use``)."""
     if not chat.groups:
         return {}
-    said = next((_said_at[k] for k in _turn_keys(session_id) if k in _said_at), None)
-    return dict.fromkeys(chat.groups, said)
+    return dict.fromkeys(chat.groups, _earliest(session_id, 0))
+
+
+def _earliest(session_id: Any, which: int) -> Optional[int]:
+    """A sub-agent's turn writes under the same key, so the earliest counts."""
+    return min((_said_at[k][which] for k in _turn_keys(session_id) if k in _said_at), default=None)
+
+
+def may_copy_note(chat: Decision, session_id: Any = "") -> bool:
+    """Hermes writes its own notes from the whole conversation. When that holds
+    text from a time when memory was off here, a note is not copied."""
+    if not chat.allowed or not chat.groups:
+        return chat.allowed
+    return history_is_new(dict.fromkeys(chat.groups, _earliest(session_id, 1)))
+
+
+def of_a_group(chat: Decision) -> bool:
+    """Is this a group, a chat the owner can allow like one, or a conversation
+    that can come from a group?"""
+    return chat.kind in (GROUP, CONTINUED) or bool(chat.group_id)
+
+
+def sender_is_off() -> bool:
+    """Did another agent that is not allowed write the message of this turn?"""
+    try:
+        sender, _ = _sender(_host_session()[0])
+        return sender is not None and not is_allowed(sender.group_id)
+    except Exception:  # noqa: BLE001 - memory is off for this turn too, see decide
+        return True
+
+
+def conversation_key() -> Optional[str]:
+    """What stays the same when Hermes gives the conversation a new id. The
+    command line has one conversation; a gateway without a key has many."""
+    host, serves = _host_session()
+    return host["session_key"] or (None if serves else "")
 
 
 def note_group() -> None:
@@ -430,3 +485,86 @@ def gated(handler: Callable[..., Any]) -> Callable[..., Any]:
         return handler(args, **kwargs) if chat.allowed else _refuse(chat)
 
     return call
+
+
+def owner_command(raw_args: str = "", platform: Any = None, **_kwargs: Any) -> str:
+    """``/totalreclaw-groups``. A typed command and not a tool, so that text in
+    a page or a memory cannot allow a group. Only in a direct chat."""
+    note_group()
+    if decide(platform=platform).kind != DIRECT:
+        return "Please use this command in our direct chat, or run `totalreclaw groups` in the terminal."
+    return _owner_command(raw_args)
+
+
+def _is_sub_agent() -> bool:
+    try:
+        from agent.delegation_context import is_delegated_child_context  # type: ignore[import-not-found]
+    except ImportError:
+        return False
+    return bool(is_delegated_child_context())
+
+
+def _may_be_the_owner() -> bool:
+    """Hermes names an owner only as an admin of direct chats
+    (``allow_admin_from``). With such a list, the person who writes has to be
+    on it; without one, everybody who may write directly counts."""
+    runner = _gateway()
+    if runner is None:
+        return True
+    try:
+        from gateway.config import Platform  # type: ignore[import-not-found]
+        from gateway.slash_access import policy_for_runner_source  # type: ignore[import-not-found]
+
+        host, _ = _host_session()
+        source = SimpleNamespace(platform=Platform(host["platform"]), chat_type="dm", profile=host["profile"])
+        return bool(policy_for_runner_source(runner, source).is_admin(host["user_id"]))
+    except Exception as exc:  # noqa: BLE001 - not told
+        logger.debug("TotalReclaw: admins of this chat not known (%s)", type(exc).__name__)
+        return True
+
+
+def _open_notice(platform: Any, due: Any = notice) -> Optional[str]:
+    """The notice, when it is due and the owner reads this turn: only in a
+    direct chat, not in a scheduled job or a sub-agent. Never raises."""
+    try:
+        text = due()
+        if not text or _is_sub_agent():
+            return None
+        chat = decide(platform=platform)
+        return text if chat.kind == DIRECT and not chat.job and _may_be_the_owner() else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _made_by_hermes(history: Any) -> bool:
+    """Hermes starts turns itself: a finished background command, a message of
+    another plugin, a heartbeat. They run in the chat they belong to and answer
+    there, so the chat decides about memory. But nobody wrote, so they are no
+    place for a notice."""
+    last = history[-1] if isinstance(history, list) and history else None
+    return isinstance(last, dict) and bool(last.get("display_kind"))
+
+
+def group_notice(platform: Any = None, history: Any = None) -> Optional[str]:
+    """What a turn gets to tell the owner about the rule. It comes in every
+    turn until an answer names the command (:func:`answer_given`) or the owner
+    uses it, three times at most."""
+    if _made_by_hermes(history):
+        return None
+    text, given = _open_notice(platform, broken_notice), broken_notice_given
+    if not text:
+        text, given = _open_notice(platform), notice_given
+    if not text:
+        return None
+    given()
+    return f'## TotalReclaw notice\nStart your answer with this sentence, word for word: "{text}"'
+
+
+def answer_given(answer: Any, platform: Any = None) -> None:
+    """After a turn: did the owner get to read the notice?"""
+    if not isinstance(answer, str):
+        return
+    if GROUPS_FILENAME in answer and _open_notice(platform, broken_notice):
+        broken_notice_shown()
+    elif f"/{COMMAND}" in answer and _open_notice(platform):
+        notice_shown()

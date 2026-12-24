@@ -19,7 +19,7 @@ import uuid
 from typing import Optional, TYPE_CHECKING
 
 from ..chat_groups import may_use, new_text, screen
-from . import chat_gate
+from . import chat_gate, group_notes
 from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
@@ -1170,6 +1170,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     """
     chat_gate.turn_began(kwargs.get("session_id"), kwargs.get("conversation_history"))
     chat_gate.note_group()
+    group_notes.turn_began(kwargs.get("session_id"), bool(kwargs.get("is_first_turn")))
     chat = chat_gate.decide(platform=kwargs.get("platform"))
     if not chat.allowed:
         chat_gate.turn_was_off(kwargs.get("session_id"))
@@ -1263,6 +1264,10 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                 state.turn_count,
             )
 
+    group_notice = chat_gate.group_notice(kwargs.get("platform"), kwargs.get("conversation_history"))
+    if group_notice:
+        context_parts.append(group_notice)
+
     # Inject quota warning (once per session)
     try:
         queue = getattr(state.get_client(), "pending_store", None)
@@ -1309,6 +1314,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
         )
         from totalreclaw.imports.state import is_incomplete
         from totalreclaw.imports.engine import not_finished_message
+        from totalreclaw.imports.engine import is_import_note
         from datetime import datetime, timezone
         now_utc = datetime.now(timezone.utc)
         # Dedup state on the shared plugin state (per-process): the turn each
@@ -1349,6 +1355,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             # Surface batch progress + duration so the agent can give a useful
             # "finished after X batches / Y memories" line in one shot.
             batches = f"{done.batch_done}/{done.batch_total} batches" if done.batch_total else ""
+            left_out = "".join(f" {e}" for e in done.errors if is_import_note(e))
             if is_incomplete(done):
                 # Counts and fixed words only, never the text of an error.
                 how = not_finished_message(done.chunks_open, done.facts_not_stored, []) or (
@@ -1358,7 +1365,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                 )
                 context_parts.append(
                     f"[totalreclaw] The background import from {done.source} is NOT "
-                    f"complete: {done.facts_stored} memories stored. {how} Tell the "
+                    f"complete: {done.facts_stored} memories stored. {how}{left_out} Tell the "
                     "user. You can call totalreclaw_import_status with import_id "
                     f"{done.import_id} to stop this reminder."
                 )
@@ -1367,7 +1374,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             context_parts.append(
                 f"[totalreclaw] The background import from {done.source} just "
                 f"finished: {done.facts_stored} memories stored{dups}"
-                f"{(' (' + batches + ')') if batches else ''}. Proactively "
+                f"{(' (' + batches + ')') if batches else ''}.{left_out} Proactively "
                 "tell the user the import is done and briefly what was imported. "
                 "If the user acknowledges (or you already reported it), you can "
                 f"call totalreclaw_import_status with import_id {done.import_id} "
@@ -1655,6 +1662,7 @@ def post_llm_call(state: "PluginState", **kwargs) -> None:
     chat = chat_gate.decide(platform=kwargs.get("platform"))
     if not chat.allowed:
         return
+    chat_gate.answer_given(kwargs.get("assistant_response"), kwargs.get("platform"))
 
     # Fix #191 safety net — pick up a mid-session pair before ingest_turn
     # decides whether the user is configured. Always runs (the provider does
