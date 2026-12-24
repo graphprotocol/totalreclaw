@@ -180,7 +180,9 @@ async function runCli(p: string, relayUrl: string, replace: boolean, outputMode:
     const now = JSON.parse(fs.readFileSync(p, 'utf-8'));
     const quiet = freshPath();
     writeCredentialsJson(quiet, OLD);
-    ok('the machine outputs say it on stderr', /openclaw gateway restart/.test((await runCli(quiet, relay.url, true)).err));
+    const machine = await runCli(quiet, relay.url, true);
+    ok('the machine outputs say it on stderr', /openclaw gateway restart/.test(machine.err));
+    ok('and in the JSON payload', JSON.parse(machine.out.split('\n')[0]).restart_required === true);
     const copies = fs.readdirSync(path.dirname(p)).filter((f) => f.includes('.replaced-'));
     ok('replace completes', outcome.status === 'completed');
     ok('replace sent replace:true in the open frame', relay.seen[0]?.replace === true);

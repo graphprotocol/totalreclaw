@@ -206,6 +206,9 @@ export async function runRelayPairCli(
         }
       });
 
+  // A replace takes effect only after a restart; the machine outputs say so.
+  const restart = replace ? { restart_required: true as const } : {};
+
   // 3. Emit the visible surface — single JSON line for non-human modes,
   //    multi-line banner + QR for human mode. Identical layout to the
   //    local-mode runner so callers can swap transparently.
@@ -215,6 +218,7 @@ export async function runRelayPairCli(
       url: session.url,
       pin: session.pin,
       expires_at_ms: expiresAtMs,
+      ...restart,
     };
     stdout.write(JSON.stringify(payload) + '\n');
   } else if (outputMode === 'pair-only') {
@@ -223,6 +227,7 @@ export async function runRelayPairCli(
       pair_url: session.url,
       pin: session.pin,
       expires_at_ms: expiresAtMs,
+      ...restart,
     };
     stdout.write(JSON.stringify(payload) + '\n');
   } else if (outputMode === 'json') {
@@ -234,6 +239,7 @@ export async function runRelayPairCli(
       mode,
       expires_at_ms: expiresAtMs,
       qr_ascii: qrAscii,
+      ...restart,
     };
     stdout.write(JSON.stringify(payload) + '\n');
   } else {

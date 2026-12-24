@@ -6,11 +6,19 @@
  * Run with: npx tsx chat-groups/marks-lock.test.ts
  */
 
-import { spawn } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MARKS_FILE, addMark, clearMark, readClosed, readMarks, replaceBrokenMarks, setClosed, startMarks, startReaderMarks } from './files.js';
+
+// As one of the two writers: wait for the start, then add marks.
+const [, , writer, writerDir] = process.argv;
+if (writer) {
+  await new Promise((go) => { process.once('message', go); process.send!('up'); });
+  for (let i = 0; i < 100; i++) addMark(writerDir, `${writer}-${i}`, 'g');
+  process.exit(0);
+}
 
 let passed = 0;
 let failed = 0;
@@ -54,6 +62,15 @@ await new Promise((ok) => other.stdout.once('data', ok));
 assert(!throws(() => addMark(dir, 'b', 'g2')), 'a lock that is held shortly is waited for');
 assert(Object.keys(readMarks(dir)).sort().join() === 'a,b' && !fs.existsSync(lock), 'both marks are there, and no lock is left');
 
+// Two programs that write at once lose nothing.
+const both = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-marks-two-'));
+const writers = ['x', 'y'].map((name) => fork(process.argv[1], [name, both], { execArgv: process.execArgv }));
+await Promise.all(writers.map((w) => new Promise((ok) => w.once('message', ok))));
+const codes = Promise.all(writers.map((w) => new Promise((ok) => w.once('exit', ok))));
+writers.forEach((w) => w.send('go'));
+assert((await codes).join() === '0,0' && Object.keys(readMarks(both)).length === 200, 'two writers at once: all 200 marks are there');
+
+fs.rmSync(both, { recursive: true, force: true });
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(`# ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
