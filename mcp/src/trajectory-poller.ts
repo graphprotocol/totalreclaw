@@ -269,6 +269,9 @@ const STATE_FILE = path.join(os.homedir(), '.totalreclaw', 'extract-state.json')
  */
 const STALE_TRAJECTORY_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
+/** A question without an answer waits this long after the last line of its file. */
+const ANSWER_WAIT_MS = 30 * 60 * 1000;
+
 /**
  * Start the trajectory poller. Runs an initial poll after 5 s, then
  * every `pollIntervalMs` (default 60 s). Returns a handle the caller
@@ -370,6 +373,24 @@ export function startTrajectoryPoller(
     if (ranges.length) shut.set(file, ranges);
   };
 
+  const newGate = () =>
+    chatGate(path.dirname(stateFile), {
+      warn: (message) => {
+        if (told.has(message)) return;
+        told.add(message);
+        deps.logger.warn(`extractd: ${message}`);
+      },
+      // The id only: the name of a group does not go into logs; the status shows it.
+      skipped: (gid) => {
+        if (told.has(gid)) return;
+        told.add(gid);
+        deps.logger.warn(
+          `extractd: memory is off for the group ${gid}; nothing of it is saved. totalreclaw_status shows its name. ` +
+            `To save it, the owner runs \`npx @totalreclaw/mcp-server groups\` in their own terminal.`,
+        );
+      },
+    });
+
   // The file whose window is with the model, by name.
   let inFlight: string | null = null;
   // An older server or plugin without the lock moves marks in the same file.
@@ -468,6 +489,8 @@ export function startTrajectoryPoller(
         marks = loadState(stateFile, deps.logger);
         if (!marks) return; // cannot be read now
         for (const [file, mark] of Object.entries(marks)) if (Array.isArray(mark.off)) shut.set(file, mark.off);
+        // The gate records its first start now, before any chat is waited for.
+        newGate();
       }
       if (!closed) {
         readBefore = true;
@@ -496,23 +519,6 @@ export function startTrajectoryPoller(
       if (files.length === 0) return;
 
       const extractInterval = deps.getExtractInterval();
-      const newGate = () =>
-        chatGate(path.dirname(stateFile), {
-          warn: (message) => {
-            if (told.has(message)) return;
-            told.add(message);
-            deps.logger.warn(`extractd: ${message}`);
-          },
-          // The id only: the name of a group does not go into logs; the status shows it.
-          skipped: (gid) => {
-            if (told.has(gid)) return;
-            told.add(gid);
-            deps.logger.warn(
-              `extractd: memory is off for the group ${gid}; nothing of it is saved. totalreclaw_status shows its name. ` +
-                `To save it, the owner runs \`npx @totalreclaw/mcp-server groups\` in their own terminal.`,
-            );
-          },
-        });
       let gate = newGate();
       // One answer per message.
       const verdicts = async (file: string, turns: Array<ReaderTurn | undefined>) => {
@@ -708,14 +714,22 @@ export function startTrajectoryPoller(
             saidUnknown.add(file);
             continue;
           }
-          const keep = rule.map((verdict) => verdict === 'yes');
+          // A question at the end has no answer yet: its turn runs. The window
+          // and the mark stop before it, because an answer is read only
+          // together with its question. The next question ends the wait.
+          const last = parsed.messages.length - 1;
+          const unanswered =
+            parsed.messages[last]?.role === 'user' && rule[last] === 'yes' && Date.now() - mtimeMs < ANSWER_WAIT_MS;
+          const size = unanswered ? last : parsed.messages.length;
+          if (size === 0) continue;
+          const keep = rule.map((verdict, i) => i < size && verdict === 'yes');
           const messages = parsed.messages.filter((_, i) => keep[i]);
           const endOffsets = parsed.endOffsets.filter((_, i) => keep[i]);
           const keptTurns = parsed.turns.filter((_, i) => keep[i]) as ReaderTurn[];
           // The mark stops behind the last message: the lines after it can
           // belong to the next turn.
-          const readEnd = parsed.endOffsets[parsed.endOffsets.length - 1]!;
-          if (messages.length < parsed.messages.length && !saidSkipped.has(file)) {
+          const readEnd = parsed.endOffsets[size - 1]!;
+          if (messages.length < size && !saidSkipped.has(file)) {
             saidSkipped.add(file);
             deps.logger.info(`extractd: ${path.basename(file)}: memory is off for this chat or a turn of it; not saved`);
           }
@@ -1084,7 +1098,8 @@ function noteLine(evt: TrajectoryLine, run: Run): void {
   const block = /^Conversation info[^\n]*\n```json\n([\s\S]*?)\n```/m.exec(prompt)?.[1];
   if (block !== undefined) {
     asked.namesChat = true;
-    asked.chatId = /"chat_id"\s*:\s*"([^"\\]+)"/.exec(block)?.[1];
+    // An id has no spaces or control characters; anything else is not one.
+    asked.chatId = /"chat_id"\s*:\s*"([^"\\\s\p{C}]{1,200})"/u.exec(block)?.[1];
     asked.chatName = /"group_subject"\s*:\s*"([^"\\]+)"/.exec(block)?.[1];
     if (/"is_group_chat"\s*:\s*false/.test(block)) asked.groupChat = false;
   }

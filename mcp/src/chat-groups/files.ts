@@ -123,7 +123,7 @@ function withLock<T>(file: string, work: () => T): T {
 /**
  * Change `groups.json` under a lock. Only the owner's command gets here. Throws
  * when another writer holds the lock, or when the file is broken (never
- * overwritten). `since`: when each group was allowed.
+ * overwritten). `since`: when each group was allowed; `jobsSince`: jobs.
  */
 function change(dir: string, edit: (now: { allowed: string[]; jobs: boolean }) => void): void {
   const file = path.join(dir, GROUPS_FILE);
@@ -136,8 +136,11 @@ function change(dir: string, edit: (now: { allowed: string[]; jobs: boolean }) =
     edit(next);
     const since: Record<string, number> = {};
     for (const gid of next.allowed) since[gid] = known[gid] ?? (before.has(gid) ? old : Date.now());
+    const jobsSince = !next.jobs
+      ? undefined
+      : data.jobs !== true ? Date.now() : typeof data.jobsSince === 'number' ? data.jobsSince : old;
     // Fields this version does not know stay.
-    writeJson(file, { ...data, ...next, since });
+    writeJson(file, { ...data, ...next, since, jobsSince });
   });
 }
 
@@ -151,6 +154,17 @@ export function allowedSince(dir: string, gid: string): number {
   const file = path.join(dir, GROUPS_FILE);
   try {
     const at = (readFile(file, 'allowed').data.since as Record<string, unknown> | undefined)?.[gid];
+    return typeof at === 'number' ? at : mtime(file);
+  } catch {
+    return Date.now();
+  }
+}
+
+/** Since when jobs are allowed; by the same rule as for a group. */
+export function jobsAllowedSince(dir: string): number {
+  const file = path.join(dir, GROUPS_FILE);
+  try {
+    const at = readFile(file, 'allowed').data.jobsSince;
     return typeof at === 'number' ? at : mtime(file);
   } catch {
     return Date.now();
@@ -298,8 +312,10 @@ interface Marks {
   marks: Record<string, string[]>;
   /** Per session: what was said without memory, never read again. */
   closed?: Record<string, Range[]>;
-  /** Nothing up to then is read in any session: the file had to be replaced. */
+  /** Nothing up to then is read in any session. */
   before?: number;
+  /** When the plugin's gate first started. */
+  gateSince?: number;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -338,6 +354,19 @@ export function replaceBrokenMarks(dir: string): boolean {
 }
 
 export const readMarks = (dir: string): Record<string, string[]> => readMarksFile(dir).marks;
+
+/**
+ * The first start of the plugin's gate: what was said before it is not known,
+ * so it is not read. `gateSince` records that start; the file alone does not,
+ * because another reader can create it. True when it was recorded now.
+ */
+export function startMarks(dir: string): boolean {
+  const data = readMarksFile(dir);
+  if (typeof data.gateSince === 'number') return false;
+  const now = Date.now();
+  writeJson(path.join(dir, MARKS_FILE), { ...data, gateSince: now, before: Math.max(data.before ?? 0, now) });
+  return true;
+}
 
 export function addMark(dir: string, sessionKey: string, gid: string): void {
   const data = readMarksFile(dir);

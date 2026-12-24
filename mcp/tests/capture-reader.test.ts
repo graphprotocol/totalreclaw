@@ -22,6 +22,9 @@ beforeEach(() => {
   stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
   lockFile = path.join(home, '.totalreclaw', 'extract-state.lock');
   (os as unknown as { homedir: () => string }).homedir = () => home;
+  // The group rule has run here before, so no chat of these tests is from before it.
+  fs.mkdirSync(path.join(home, '.totalreclaw'));
+  fs.writeFileSync(path.join(home, '.totalreclaw', 'groups-marks.json'), JSON.stringify({ marks: {}, gateSince: 0 }));
 });
 afterEach(() => {
   (os as unknown as { homedir: () => string }).homedir = origHomedir;

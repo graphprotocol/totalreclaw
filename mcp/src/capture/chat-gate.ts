@@ -20,6 +20,7 @@ import {
 } from '../chat-groups/decide.js';
 import {
   allowedSince,
+  jobsAllowedSince,
   GROUPS_FILE,
   MARKS_FILE,
   noteSeen,
@@ -27,6 +28,7 @@ import {
   readClosed,
   readMarks,
   replaceBrokenMarks,
+  startMarks,
   seenGroups,
   type SeenGroup,
 } from '../chat-groups/files.js';
@@ -51,6 +53,11 @@ export interface ReaderTurn extends TurnContext {
 
 /** `unknown`: what kind of chat it is cannot be read now. */
 export type MayRead = 'yes' | 'no' | 'unknown';
+
+let jobSkipped = false;
+
+/** Did this program leave a job or heartbeat out? For the status. */
+export const jobsNotSaved = (dir: string): boolean => jobSkipped && !readAllowed(dir).jobs;
 
 /** Groups that sent messages and that the owner has not allowed. */
 export function skippedGroups(dir: string): SeenGroup[] {
@@ -87,6 +94,8 @@ export function chatGate(dir: string, notes: GateNotes = {}): (turn: ReaderTurn)
     if (replaceBrokenMarks(dir)) {
       notes.warn?.(`${MARKS_FILE} was damaged: moved aside to ${MARKS_FILE}.broken; nothing said before now is read`);
     }
+    // The first start with the rule records its time: what was said before is not read.
+    startMarks(dir);
   } catch {
     notes.warn?.(`${MARKS_FILE} cannot be read or written; nothing is read until it can`);
     return async () => 'unknown';
@@ -116,7 +125,9 @@ export function chatGate(dir: string, notes: GateNotes = {}): (turn: ReaderTurn)
     return found;
   };
 
-  type Chat = { read: MayRead; groups: string[] };
+  const jobsSince = once((_: null) => jobsAllowedSince(dir));
+  /** `asJob`: only the owner's jobs switch lets it through. */
+  type Chat = { read: MayRead; groups: string[]; asJob?: boolean };
   const asked = new Map<string, Promise<Chat>>();
   const no: Chat = { read: 'no', groups: [] };
 
@@ -162,7 +173,10 @@ export function chatGate(dir: string, notes: GateNotes = {}): (turn: ReaderTurn)
     const marked = (key: string): string[] => allMarks(null)[key] ?? [];
     const key = parseSessionKey(turn.sessionKey ?? '');
     // It may be a job or a heartbeat in the main session.
-    if (turn.unnamedSource && key.form === 'main' && !jobs) return no;
+    if (turn.unnamedSource && key.form === 'main' && !jobs) {
+      jobSkipped = true;
+      return no;
+    }
     const groups: string[] = key.form === 'group' && key.groupId ? [key.groupId] : [];
     // A session is reset or shared; the prompt of the turn keeps its chat.
     const chat = turn.chatId?.toLowerCase() ?? '';
@@ -182,31 +196,36 @@ export function chatGate(dir: string, notes: GateNotes = {}): (turn: ReaderTurn)
       const type = String(entry(turn.sessionKey ?? '')?.chatType).toLowerCase();
       if (type !== 'direct' && type !== 'dm') return no;
     }
-    const decision = await memoryAllowed(turn, {
+    const lookups = {
       entry,
       allowed,
-      jobs,
-      groupsInSession: (key) => marked(key).filter((gid) => gid !== JOB_MARK),
-      startedByJob: (key) => marked(key).includes(JOB_MARK),
-    });
+      groupsInSession: (key: string) => marked(key).filter((gid) => gid !== JOB_MARK),
+      startedByJob: (key: string) => marked(key).includes(JOB_MARK),
+    };
+    const decision = await memoryAllowed(turn, { ...lookups, jobs });
     if (decision.groupId) groups.push(decision.groupId);
     if (decision.reason === 'group_not_allowed') skip(decision.groupId, turn);
+    if (decision.reason === 'scheduled_job') jobSkipped = true;
     groups.push(...parentGroups(turn.sessionKey ?? ''));
     for (const gid of marked(turn.sessionKey ?? '')) if (gid !== JOB_MARK) groups.push(normalizeId(gid));
-    if (decision.on) return { read: 'yes', groups };
+    if (decision.on) {
+      const asJob =
+        jobs && ((turn.unnamedSource && key.form === 'main') || !(await memoryAllowed(turn, { ...lookups, jobs: false })).on);
+      return { read: 'yes', groups, asJob };
+    }
     return { read: decision.reason === 'lookup_failed' ? 'unknown' : 'no', groups };
   };
 
   /**
-   * Was memory on when it was said? Text from before a group was allowed, and
+   * Was memory on when it was said? Text from before a group or jobs were allowed, and
    * from a turn without memory, is never read.
    */
-  const saidWhileOn = (turn: ReaderTurn, groups: string[]): boolean => {
+  const saidWhileOn = (turn: ReaderTurn, { groups, asJob }: Chat): boolean => {
     const sessionKey = turn.sessionKey ?? '';
     const own = closedOf(sessionKey);
     const base = baseKey(sessionKey);
     const ranges = base === sessionKey ? own.ranges : [...own.ranges, ...closedOf(base).ranges];
-    const floor = Math.max(own.before, ...groups.map(since));
+    const floor = Math.max(own.before, asJob ? jobsSince(null) : 0, ...groups.map(since));
     return (turn.at ?? [undefined]).every((at) => isReadable(at, ranges, floor));
   };
 
@@ -214,11 +233,12 @@ export function chatGate(dir: string, notes: GateNotes = {}): (turn: ReaderTurn)
     const { at: _times, ...chat } = turn;
     const id = JSON.stringify(chat);
     let found = asked.get(id);
-    if (!found) asked.set(id, (found = chatNow(chat)));
-    const { read, groups } = await found;
-    if (read !== 'yes') return read;
+    // A session store that cannot be read: not known, so it waits.
+    if (!found) asked.set(id, (found = chatNow(chat).catch((): Chat => ({ read: 'unknown', groups: [] }))));
+    const answer = await found;
+    if (answer.read !== 'yes') return answer.read;
     try {
-      return saidWhileOn(turn, groups) ? 'yes' : 'no';
+      return saidWhileOn(turn, answer) ? 'yes' : 'no';
     } catch {
       return 'unknown';
     }

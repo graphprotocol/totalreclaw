@@ -434,6 +434,8 @@ describe('trajectory poller stores only allow verdicts', () => {
       path.join(home, '.totalreclaw', 'extract-state.json'),
       JSON.stringify({ [path.join(sessions, 's1.trajectory.jsonl')]: { offset: 0 } }),
     );
+    // The group rule has run here before: the chat is not from before it.
+    fs.writeFileSync(path.join(home, '.totalreclaw', 'groups-marks.json'), JSON.stringify({ marks: {}, gateSince: 0 }));
 
     const persisted: Array<{ text: string }> = [];
     const origHome = process.env.HOME;

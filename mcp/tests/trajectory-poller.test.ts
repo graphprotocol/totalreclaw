@@ -337,6 +337,8 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
       // A chat that the reader already knows: without a mark it would start at its end.
       const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
       saveState(stateFile, { ...loadState(stateFile, silentLogger), [file]: { offset: 0, turnsAccum: 0 } }, silentLogger);
+      // The group rule has run here before: the chat is not from before it.
+      fs.writeFileSync(path.join(home, '.totalreclaw', 'groups-marks.json'), JSON.stringify({ marks: {}, gateSince: 0 }));
       return file;
     }
 

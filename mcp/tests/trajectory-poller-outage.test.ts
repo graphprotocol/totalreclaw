@@ -158,6 +158,8 @@ function presetState(stateFile: string, entries: Record<string, unknown>): void 
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
   const before = fs.existsSync(stateFile) ? readState(stateFile) : {};
   fs.writeFileSync(stateFile, JSON.stringify({ ...before, ...entries }));
+  // The group rule has run here before: a chat already there is not from before it.
+  fs.writeFileSync(path.join(path.dirname(stateFile), 'groups-marks.json'), JSON.stringify({ marks: {}, gateSince: 0 }));
 }
 
 describe('a chat the provider refuses', () => {

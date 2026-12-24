@@ -2699,9 +2699,11 @@ function sessionFilesNotice(): { session_files: 'none' | 'old'; reason: string }
 function withCaptureNotice(result: ToolResponse): ToolResponse {
   if (!subgraphState || !captureState || !fs.existsSync(path.join(os.homedir(), '.openclaw', 'agents'))) return result;
   const state = sessionFilesNotice() ?? captureState();
-  const { skippedGroups } = require('./capture/chat-gate.js') as typeof import('./capture/chat-gate.js');
-  const skipped = skippedGroups(path.join(os.homedir(), '.totalreclaw'));
-  if (state === null && skipped.length === 0) return result;
+  const { skippedGroups, jobsNotSaved } = require('./capture/chat-gate.js') as typeof import('./capture/chat-gate.js');
+  const dir = path.join(os.homedir(), '.totalreclaw');
+  const skipped = skippedGroups(dir);
+  const jobsOff = jobsNotSaved(dir);
+  if (state === null && skipped.length === 0 && !jobsOff) return result;
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
@@ -2718,6 +2720,14 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
           ? `off. ${state.reason}`
           : `on. Last failure: ${state.last_failure}`;
     parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
+  }
+  if (jobsOff) {
+    parsed.jobs_not_saved = true;
+    if (typeof parsed.formatted === 'string') {
+      parsed.formatted +=
+        '\nNothing is saved from scheduled jobs and heartbeats. To allow them, the owner runs ' +
+        '`npx @totalreclaw/mcp-server groups allow jobs` in their own terminal.';
+    }
   }
   if (skipped.length > 0) {
     parsed.groups_not_saved = skipped.map(({ id, name }) => ({ id, name }));
