@@ -367,7 +367,7 @@ function memoryUnreachable(): boolean {
   return !needsSetup && isSubgraphMode() && !subgraphOwner;
 }
 
-setBillingCacheAccount(() => subgraphOwner);
+setBillingCacheAccount(() => (isSubgraphMode() ? subgraphOwner : userId));
 
 /** The owner of records and queries. Never the relay's user id in managed mode. */
 function accountOwner(): string {

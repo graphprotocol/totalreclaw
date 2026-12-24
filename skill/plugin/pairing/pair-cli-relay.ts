@@ -422,6 +422,10 @@ export async function runRelayPairCli(
       emitStatus(replace
         ? '\nPairing complete. Restart the gateway to use this account (`openclaw gateway restart`): until then it keeps the previous one.\n'
         : '\nPairing complete. Account is active.\n');
+      // The JSON outputs have no status lines.
+      if (replace && outputMode !== 'human') {
+        opts.io.stderr.write('Restart the gateway to use this account (`openclaw gateway restart`).\n');
+      }
       return { status: 'completed', sid: session.token };
     }
     emitStatus(`\nPairing failed: ${completion.error ?? 'unknown_error'}\n`);

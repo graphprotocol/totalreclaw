@@ -516,6 +516,10 @@ function resetCache(): void {
   account = '0xaaa';
   fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify({ tier: 'pro', free_writes_used: 5, free_writes_limit: 3000, checked_at: Date.now() }));
   assertEq(readBillingCache(), null, 'a cache that names no account: not used');
+  // The routing is the relay's, not the account's: an answer without one keeps the saved pair.
+  fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify({ tier: 'pro', free_writes_used: 5, free_writes_limit: 3000, chain_id: 100, data_edge_address: STAGING_DATA_EDGE, checked_at: Date.now() }));
+  writeBillingCache({ tier: 'pro', free_writes_used: 6, free_writes_limit: 3000, checked_at: Date.now() });
+  assertEq(readBillingCache()?.data_edge_address, STAGING_DATA_EDGE, 'the saved routing pair is kept for any account');
   setBillingCacheAccount(() => null);
 }
 

@@ -178,6 +178,9 @@ async function runCli(p: string, relayUrl: string, replace: boolean, outputMode:
     const { outcome, out } = await runCli(p, relay.url, true, 'human');
     ok('after a replace: the running gateway needs a restart', /openclaw gateway restart/.test(out) && !/Account is active/.test(out));
     const now = JSON.parse(fs.readFileSync(p, 'utf-8'));
+    const quiet = freshPath();
+    writeCredentialsJson(quiet, OLD);
+    ok('the machine outputs say it on stderr', /openclaw gateway restart/.test((await runCli(quiet, relay.url, true)).err));
     const copies = fs.readdirSync(path.dirname(p)).filter((f) => f.includes('.replaced-'));
     ok('replace completes', outcome.status === 'completed');
     ok('replace sent replace:true in the open frame', relay.seen[0]?.replace === true);

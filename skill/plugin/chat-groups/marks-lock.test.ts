@@ -49,8 +49,8 @@ assert(!throws(() => [startMarks(dir), startReaderMarks(dir), replaceBrokenMarks
 assert(!throws(() => [addMark(dir, 'a', 'g1'), clearMark(dir, 'none')]), 'so do a mark that is there and a reset without one');
 
 // It lets go a moment later: the change waits for it.
-const other = spawn(process.execPath, ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(lock)}), 200)`]);
-await new Promise((ok) => other.on('spawn', ok));
+const other = spawn(process.execPath, ['-e', `console.log('up'); setTimeout(() => require('fs').rmSync(${JSON.stringify(lock)}), 200)`]);
+await new Promise((ok) => other.stdout.once('data', ok));
 assert(!throws(() => addMark(dir, 'b', 'g2')), 'a lock that is held shortly is waited for');
 assert(Object.keys(readMarks(dir)).sort().join() === 'a,b' && !fs.existsSync(lock), 'both marks are there, and no lock is left');
 

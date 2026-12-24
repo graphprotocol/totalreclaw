@@ -119,7 +119,8 @@ function withValidRouting(next: BillingCache): BillingCache {
   if ('address' in readRouting({ ...next })) return next;
   const { chain_id: _chain, data_edge_address: _address, ...rest } = next;
   // Not in a read-only process: the shared cache may be from another relay.
-  const before = readOnly ? null : readCacheFile();
+  // The routing is the relay's, not one account's.
+  const before = readOnly ? null : readCacheFile(true);
   const saved = before ? readRouting({ ...before }) : null;
   return saved && 'address' in saved ? { ...rest, chain_id: saved.chainId, data_edge_address: saved.address } : rest;
 }
@@ -159,13 +160,13 @@ export function resolveRecallTopK(
 // Read / write
 // ---------------------------------------------------------------------------
 
-/** The cache file as it is, whatever its age. */
-function readCacheFile(): BillingCache | null {
+/** The cache file of this account, whatever its age. `anyAccount`: of any. */
+function readCacheFile(anyAccount = false): BillingCache | null {
   try {
     if (!fs.existsSync(BILLING_CACHE_PATH)) return null;
     const cache = JSON.parse(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8')) as BillingCache;
     const account = currentAccount();
-    return account && cache.account !== account ? null : cache;
+    return !anyAccount && account && cache.account !== account ? null : cache;
   } catch {
     return null;
   }
