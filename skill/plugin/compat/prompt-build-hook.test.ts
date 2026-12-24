@@ -24,6 +24,8 @@ const api = new Proxy(
     logger: { info: noop, warn: noop, error: noop, debug: noop },
     config: {},
     pluginConfig: {},
+    // The command line session: a direct chat of the owner.
+    runtime: { agent: { session: { getSessionEntry: () => undefined } } },
     on: (hook: string, handler: Handler) => handlers.set(hook, handler),
   } as Record<string, unknown>,
   { get: (target, key: string) => (key in target ? target[key] : key.startsWith('register') ? noop : undefined) },
@@ -32,7 +34,7 @@ plugin.register(api as never);
 const hook = handlers.get('before_prompt_build');
 assert.ok(hook, 'no before_prompt_build handler');
 
-const ask = (runId: string, prompt = 'what do you remember about me?') => hook({ prompt }, { runId, sessionKey: 's' });
+const ask = (runId: string, prompt = 'what do you remember about me?') => hook({ prompt }, { runId, sessionKey: 'agent:main:main' });
 const first = await ask('r1');
 assert.match(first?.prependContext ?? '', /setup pending/);
 // The same run again gets the same block, with its one-time welcome.

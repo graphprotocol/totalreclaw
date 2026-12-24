@@ -86,7 +86,18 @@ async def test_zai_1302_is_outage():
 
 async def test_http_400_is_error_not_outage():
     assert await _extract_with(
-        400, '{"error":{"message":"must contain the word json"}}') == ([], {"llm": "error"})
+        400, '{"error":{"message":"must contain the word json"}}') == ([], {"llm": "error", "refused": True})
+
+
+@pytest.mark.parametrize("text", [
+    "Your credit balance is too low to access the API.",
+    "API key not valid. Please pass a valid API key.",
+    "Billing is not enabled for this project.",
+    "Quota exceeded for this project.",
+])
+async def test_http_400_about_the_account_is_not_a_refusal(text):
+    body = json.dumps({"error": {"message": text}})
+    assert await _extract_with(400, body) == ([], {"llm": "error"})
 
 
 # ---- Task 3: auto_extract keeps, queues or drops a window -------------------
@@ -145,14 +156,15 @@ def test_zero_facts_marks_processed():
     assert env.state._extraction_outage_streak == 0
 
 
-def test_non_outage_error_marks_processed(pending_path):
+def test_non_outage_error_keeps_the_window_like_an_outage(pending_path):
     env = _OutageEnv()
     env.error = True
-    env.turn()
-    assert env.run() == []
-    assert not env.state.has_unprocessed_messages()
-    assert env.state._extraction_outage_streak == 0
-    assert not queue_file(pending_path).exists()
+    for i in range(3):
+        env.turn()
+        assert env.run() == []
+        assert env.state.has_unprocessed_messages() is (i < 2)
+    (b,) = _drained(pending_path)
+    assert b["attempts"] == 0 and len(b["messages"]) == 6
 
 
 def test_outage_moves_to_queue_after_live_retries(pending_path):
