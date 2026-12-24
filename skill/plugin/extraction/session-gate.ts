@@ -23,6 +23,8 @@ const FIRST_RUN_MESSAGES = 6;
 const MARK_MESSAGES = 3;
 /** A run that shows no progress for this long no longer holds its session (#1104). Tests shorten it. */
 export const RUN_LIMIT = { ms: 15 * 60 * 1000 };
+/** Unread turns kept per session, in characters: what a reset reads at most. The oldest go first. */
+export const MAX_KEPT_CHARS = 20 * BATCH_CHARS;
 /** A compaction or reset hook reads at most this many parts. */
 export const MAX_HOOK_PARTS = 5;
 /** After a reset the rest is read in the background: this many parts in all. */
@@ -233,8 +235,6 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     replies: string;
   };
   const marks = new Map<string, Mark>();
-  /** Marks for which a lost place was already logged. */
-  const told = new WeakSet<Mark>();
   /** The last three messages with text before `end`: one "ok" is not enough to find a place. */
   const tail = (texts: unknown[], end: number) => {
     const last: unknown[] = [];
@@ -269,9 +269,9 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
    * How many messages of this history have been read. With the same words said
    * again and again several places look alike: the old position counts only
    * while the front is unchanged, else the earliest place is taken, so that a
-   * turn is read twice rather than skipped.
+   * turn is read twice rather than skipped. `null`: the place is not in it.
    */
-  const readUpTo = (texts: unknown[], mark: Mark) => {
+  const placeIn = (texts: unknown[], mark: Mark): number | null => {
     const unchanged = headOf(texts) === mark.head;
     if (unchanged && mark.count <= texts.length && tail(texts, mark.count) === mark.hash) return mark.count;
     for (let end = 1; end <= texts.length; end++) {
@@ -286,15 +286,60 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
       if (unchanged && found(mark.count - mark.since)) return mark.count;
       for (let at = 0; at < texts.length; at++) if (found(at)) return at + mark.since;
     }
-    const from = newestPart(texts);
-    // Asked twice for the same mark in one run; said once.
-    if (!told.has(mark)) {
-      told.add(mark);
-      log?.(`the history changed since it was last read; reading only the newest messages (${from} earlier ones left out)`);
-    }
-    return from;
+    return null;
   };
   const held = new Map<string, unknown[]>();
+  /** Unread turns that a history no longer reaches: a compaction or reset reads them first. */
+  const lost = new Map<string, unknown[]>();
+  /** When a turn was said, for the group rule: kept turns are only role and text. */
+  const times = new WeakMap<object, unknown>();
+  /** Turns the group rule refused when they were kept: they only mark places. */
+  const refused = new WeakSet<object>();
+  const timeOf = (message: unknown) => (message as { timestamp?: unknown } | null)?.timestamp;
+  /** Without those refused when they were kept, or refused by `readable` now. */
+  const allowed = (turns: unknown[], readable?: (all: unknown[]) => unknown[]): unknown[] => {
+    const kept = turns.filter((t) => !refused.has(t as object));
+    if (!readable) return kept;
+    const probes = kept.map((t) => ({ timestamp: times.get(t as object) }));
+    const may = readable(probes);
+    return kept.filter((_, i) => may[i] === probes[i]);
+  };
+  /** The same words said at another time are another turn. */
+  const keyOf = (turn: unknown, at: unknown = times.get(turn as object)) => JSON.stringify([turn, at]);
+  /** A message of a history as a kept turn; a kept turn as it is. */
+  const asKept = (message: unknown): unknown => {
+    if (times.has(message as object)) return message;
+    const turn = toText(message) || null;
+    if (turn) times.set(turn as object, timeOf(message));
+    return turn;
+  };
+  /** Kept turns that a read in the background has taken. */
+  const loans = new Set<{ key: string }>();
+  /** Drops the oldest until the rest fits `MAX_KEPT_CHARS`. */
+  const capped = (turns: unknown[]): unknown[] => {
+    let chars = 0;
+    let from = turns.length;
+    while (from > 0) {
+      chars += (turns[from - 1] as { content?: string }).content?.length ?? 0;
+      if (chars > MAX_KEPT_CHARS && from < turns.length) break;
+      from--;
+    }
+    if (from === 0) return turns;
+    log?.(`too many unread turns to keep: dropped the ${from} oldest`);
+    return turns.slice(from);
+  };
+  /** Of the kept turns, the unread ones that are not in what is read of `texts` from `from` on. */
+  const strand = (key: string, texts: unknown[], from: number, mark: Mark): void => {
+    const kept = held.get(key);
+    const at = kept ? placeIn(kept, mark) : null;
+    if (!kept || at === null) return;
+    const there = new Set(texts.slice(from).map((t) => JSON.stringify(t)));
+    const already = new Set((lost.get(key) ?? []).map((t) => keyOf(t)));
+    const gone = allowed(kept.slice(at)).filter((t) => !there.has(JSON.stringify(t)) && !already.has(keyOf(t)));
+    if (gone.length === 0) return;
+    remember(lost, key, capped([...(lost.get(key) ?? []), ...gone]));
+    log?.(`kept ${gone.length} unread messages for the next compaction or reset`);
+  };
   const marked = {
     pending(key: string, messages: unknown[]): unknown[] {
       const texts = textsOf(messages);
@@ -305,38 +350,97 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
           if (texts[from - 1]) found++;
         }
         mark = markAt(texts, from);
+      } else if (placeIn(texts, mark) === null) {
+        const from = newestPart(texts);
+        log?.(`the history changed since it was last read; reading only the newest messages (${from} earlier ones left out)`);
+        strand(key, texts, from, mark);
+        // The place is now where this reading starts, so that it is lost once.
+        mark = markAt(texts, from);
       }
       // Without a session id no mark is kept: two sessions would share one.
       if (key && remember(marks, key, mark)) {
         log?.(`more than ${MAX_SESSIONS} sessions: forgot how far the one unused longest was read`);
       }
-      return messages.slice(readUpTo(texts, mark));
+      return messages.slice(placeIn(texts, mark) ?? newestPart(texts));
     },
-    /** The first `count` messages of the history have been read. */
-    done(key: string, messages: unknown[], count: number = messages.length): void {
-      if (key) remember(marks, key, markAt(textsOf(messages), count));
+    /** The first `count` messages of the history have been read, the ones from `from` in this run. */
+    done(key: string, messages: unknown[], count: number = messages.length, from = 0): void {
+      const texts = textsOf(messages);
+      if (key) remember(marks, key, markAt(texts, count));
+      // A run that began before the history was cut has read some of the kept turns.
+      const kept = lost.get(key);
+      if (kept) {
+        // What stands before `from` can be turns that were set aside and never read.
+        const read = new Set(texts.slice(from, count).flatMap((t, i) => (t ? [keyOf(t, timeOf(messages[from + i]))] : [])));
+        marked.lostRead(key, kept.filter((t) => read.has(keyOf(t))));
+      }
     },
     /**
      * Keeps what is unread of this history, with the messages that mark the
      * place before it, for a compaction or reset that brings none (#1056).
      * In memory only, and only the role and text.
      */
-    /** `readable`: what of it may be kept (group rule). */
+    /** `readable`: what of it may be read (group rule). */
     hold(key: string, messages: unknown[], readable: (all: unknown[]) => unknown[] = (all) => all): void {
       const texts = textsOf(messages);
       let from = messages.length - marked.pending(key, messages).length;
-      for (let found = 0; from > 0 && found < MARK_MESSAGES; from--) {
-        if (texts[from - 1]) found++;
+      for (let before = 0; from > 0 && before < MARK_MESSAGES; from--) {
+        if (texts[from - 1]) before++;
       }
-      if (key) remember(held, key, textsOf(readable(messages)).slice(from).filter(Boolean));
+      const may = textsOf(readable(messages));
+      texts.forEach((t, i) => {
+        if (!t) return;
+        times.set(t as object, timeOf(messages[i]));
+        if (!may[i]) refused.add(t as object);
+      });
+      if (key) remember(held, key, texts.slice(from).filter(Boolean));
     },
     /** Forget all kept turns. */
     dropHeld(): void {
       held.clear();
+      lost.clear();
+      loans.clear();
+    },
+    /**
+     * Unread turns that are no longer in the history, oldest first. Those that
+     * `readable` refuses now are dropped.
+     */
+    lost(key: string, readable?: (all: unknown[]) => unknown[]): unknown[] {
+      const turns = lost.get(key) ?? [];
+      if (!readable || turns.length === 0) return turns;
+      const may = new Set(allowed(turns, readable));
+      marked.lostRead(key, turns.filter((t) => !may.has(t)));
+      return lost.get(key) ?? [];
+    },
+    /**
+     * Takes these out for a read in the background, so that no other run reads
+     * them. Call the result with what was not read, kept turns or messages of
+     * the history; it is kept, unless memory was switched off meanwhile.
+     */
+    lend(key: string, turns: unknown[]): (unread: unknown[]) => void {
+      marked.lostRead(key, turns);
+      const loan = { key };
+      loans.add(loan);
+      return (unread) => {
+        if (!loans.delete(loan) || !key) return;
+        const back = unread.map(asKept).filter(Boolean);
+        if (back.length > 0) remember(lost, key, capped([...back, ...(lost.get(key) ?? [])]));
+      };
+    },
+    /** These of them have been read. */
+    lostRead(key: string, read: unknown[]): void {
+      const left = (lost.get(key) ?? []).filter((t) => !read.includes(t));
+      if (left.length > 0) lost.set(key, left);
+      else lost.delete(key);
+    },
+    /** This session's are not to be read: memory is off here. */
+    dropLost(key: string): void {
+      lost.delete(key);
+      for (const loan of loans) if (loan.key === key) loans.delete(loan);
     },
     /** What `hold` kept; with `drop` it is forgotten (a reset ends the conversation). */
-    held(key: string, drop = false): unknown[] {
-      const messages = held.get(key) ?? [];
+    held(key: string, drop = false, readable?: (all: unknown[]) => unknown[]): unknown[] {
+      const messages = allowed(held.get(key) ?? [], readable);
       if (drop) held.delete(key);
       return messages;
     },

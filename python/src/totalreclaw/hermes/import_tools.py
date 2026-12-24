@@ -574,7 +574,7 @@ def _extraction_provider_label() -> str:
         if config:
             base_url = getattr(config, "base_url", "") or ""
             model = getattr(config, "model", "") or ""
-            provider_name = _provider_name_from_base_url(base_url)
+            provider_name = getattr(config, "hermes_provider", "") or _provider_name_from_base_url(base_url)
             if model:
                 return f"{provider_name} — model {model}"
             return provider_name
