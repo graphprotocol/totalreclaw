@@ -32,6 +32,7 @@ let storedBefore = 0;
 let cutOff = false;
 let onExtraction: () => void = () => {};
 let leftOut = 0;
+let tier: { managed: boolean; tier: string | null } = { managed: false, tier: null };
 let answer = '{"topics":[],"facts":[]}';
 configureImportRuntime({
   storeExtractedFacts: (async (f: typeof got, _l: unknown, _s: unknown, opts?: { onLeftOut?: (n: number) => void }) => {
@@ -40,15 +41,18 @@ configureImportRuntime({
     got.push(...f);
     return f.length;
   }) as never,
-  getImportPlan: async () => ({ managed: false, tier: null }),
+  getImportPlan: async () => tier,
 });
 
 let read = '';
 let refuse = '';
+/** Every request to the model. */
+let calls = 0;
 const server = http.createServer((q, r) => {
   let body = '';
   q.on('data', (x) => (body += x));
   q.on('end', () => {
+    calls++;
     const extraction = body.includes('Extract ALL valuable');
     const ok = extraction && !(refuse && body.includes(refuse));
     if (ok) read += body;
@@ -77,7 +81,7 @@ const file = path.join(HOME, 'conversations.json');
 async function run(conversations: unknown[], more: Record<string, unknown> = {}) {
   fs.writeFileSync(file, JSON.stringify(conversations));
   read = '';
-  const result = await handlePluginImportFrom({ source: 'chatgpt', file_path: file, ...more }, log);
+  const result = await handlePluginImportFrom({ source: 'chatgpt', file_path: file, disclosure_confirmed: true, ...more }, log);
   const id = result.import_id as string;
   for (let i = 0; i < 400 && (readImportState(id)?.status === 'running' || isImportInProgress()); i++) await new Promise((ok) => setTimeout(ok, 25));
   return { result, id, state: readImportState(id) };
@@ -257,6 +261,56 @@ const parts = [conversation('a', [11000, 100, 11000, 100, 11000]), conversation(
 {
   await handlePluginImportFrom({ source: 'mem0', content: '[{"id":"1","memory":"likes tea"}]', dry_run: true }, log);
   check(!isImportInProgress(), 'a dry run leaves no import running');
+}
+
+// ── Nothing without a yes ──
+{
+  const two = [conversation('a', [100, 100]), conversation('b', [100, 100, 100, 100])];
+  fs.writeFileSync(file, JSON.stringify(two));
+  const questions: string[] = [];
+  const say = (reply: 'yes' | 'no') => async (text: string) => { questions.push(text); return reply; };
+  const start = (more: Record<string, unknown> = {}, ask?: (t: string) => Promise<'yes' | 'no' | 'no-terminal'>) =>
+    handlePluginImportFrom({ source: 'chatgpt', file_path: file, ...more }, log, ask);
+  const done = async (id: string) => {
+    for (let i = 0; i < 400 && (readImportState(id)?.status === 'running' || isImportInProgress()); i++) await new Promise((ok) => setTimeout(ok, 25));
+    return readImportState(id);
+  };
+
+  calls = 0;
+  const silent = await start();
+  check(silent.reason === 'consent_required' && calls === 0, 'a conversation source without the flag makes zero model calls');
+  check(silent.total_chunks === 2 && silent.total_messages === 6 && silent.conversations === 2, 'and the answer has the counts');
+  check(!readImportState(silent.import_id as string) && !isImportInProgress(), 'and leaves no run behind');
+  const no = await start({}, say('no'));
+  check(no.reason === 'declined' && calls === 0, 'a no sends nothing');
+  check(questions[0].includes('2 conversations (6 messages)') && questions[0].includes(`${new URL(url).host}, model m`), 'the question has count, host and model');
+
+  tier = { managed: true, tier: 'free' };
+  questions.length = 0;
+  const free = await start({}, say('yes'));
+  check(free.reason === 'import_is_pro_only' && questions.length === 0, 'a free user is not asked first and refused after');
+  tier = { managed: false, tier: null };
+
+  refuse = 'b-0-';
+  const yes = await start({}, say('yes'));
+  const id = yes.import_id as string;
+  const first = await done(id);
+  check(first?.disclosure_confirmed === true && first.provider_host === new URL(url).host, 'the yes and the provider are saved');
+  refuse = '';
+
+  initLLMClient({ pluginConfig: { extraction: { llm: { provider: 'openai', apiKey: 'test', baseUrl: url.replace('127.0.0.1', 'localhost'), model: 'm' } } } } as never);
+  calls = 0;
+  const moved = await start({ resume_id: id });
+  check(moved.reason === 'consent_required' && calls === 0, 'another provider: an automatic resume sends nothing');
+  questions.length = 0;
+  await start({ resume_id: id }, say('no'));
+  check(questions[0]?.includes('1 part of your conversations (4 messages)'), 'and a resume by hand counts what is left and asks');
+  initLLMClient({ pluginConfig: { extraction: { llm: { provider: 'openai', apiKey: 'test', baseUrl: url, model: 'm' } } } } as never);
+
+  questions.length = 0;
+  await start({ resume_id: id }, say('no'));
+  const last = await done(id);
+  check(questions.length === 0 && last?.status === 'completed' && last.disclosure_confirmed === true, 'same file and provider: no second question, and the yes stays');
 }
 
 server.close();
