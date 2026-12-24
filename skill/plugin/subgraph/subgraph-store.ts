@@ -751,6 +751,8 @@ async function submitFactOnChainLocked(
 
   while (attempt < maxAttempts) {
     attempt++;
+    // Only a send of this attempt can be refused below.
+    sending = false;
 
     try {
       // 4. Check if Smart Account is deployed (needed for factory/factoryData)
@@ -1057,6 +1059,8 @@ async function submitFactBatchOnChainLocked(
 
   while (attempt < maxAttempts) {
     attempt++;
+    // Only a send of this attempt can be refused below.
+    sending = false;
 
     try {
       // Check if Smart Account is deployed (needed for factory/factoryData)

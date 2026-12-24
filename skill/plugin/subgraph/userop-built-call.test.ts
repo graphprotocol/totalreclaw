@@ -366,6 +366,36 @@ async function forgetAfterRefusal(rows: number, answers: string[], victim: strin
   check(!landed.blocked, 'AA25 on a second UserOp: a saved row is not taken for one that never left');
 }
 
+// Refused at the send, then refused again before the second send: one send, one
+// refusal. A save of several UserOps: what a forget knows afterwards.
+for (const [name, rows, sendAnswers] of [
+  ['40 rows, the first UserOp fails', 40, [AA25]],
+  ['70 rows, the first fails and the third is refused once', 70, [AA25, '', AA25]],
+] as const) {
+  const cache = new RecentWrites();
+  const methods: string[] = [];
+  let releasedAfterStore = false;
+  const unmarkSent = cache.unmarkSent.bind(cache);
+  cache.unmarkSent = (owner: string, ids: string[]) => {
+    // The second send is the first that is accepted.
+    if (methods.filter((m) => m === 'eth_sendUserOperation').length > 1) releasedAfterStore = true;
+    unmarkSent(owner, ids);
+  };
+  const written = Array.from({ length: rows }, (_, i) => ({ id: `row${i}`, encryptedBlob: 'aa', decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' }));
+  const payloads = written.map((row) => Buffer.from(row.id));
+  const results: any[] = [];
+  await sendGuarded({
+    guard: { recheck: () => {}, stale: () => false, settle: () => ({ payloads: [], kinds: [], records: [] }) } as any,
+    cache, owner: '0xabc', payloads, written, kinds: payloads.map(() => 'fact'),
+    submit: (beforeSend) => write([...payloads], true, false, {
+      methods, results, beforeSend,
+      errors: { eth_sendUserOperation: [...sendAnswers], pm_sponsorUserOperation: ['', AA25] },
+    }).then(() => results[0]),
+  });
+  check(cache.pendingFor('0xabc').length > 0, `${name}: a forget still knows the rows that may be stored`);
+  check(!releasedAfterStore, `${name}: nothing is released once a UserOp is stored`);
+}
+
 // "Already being processed": the operation is with the bundler. Not sent again,
 // and not reported as never written.
 for (const [size, payloads] of [['single', ONE], ['batch', TWO]] as const) {
