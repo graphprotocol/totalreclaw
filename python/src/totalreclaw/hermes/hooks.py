@@ -1657,6 +1657,8 @@ def post_llm_call(state: "PluginState", **kwargs) -> None:
     # or the provider's ``sync_turn``). Refreshing the clock here, ahead of
     # ``ingest_turn``, would hide the idle gap from the idle Crystal (#630).
 
+    # A compaction in this turn can have given the conversation a new id.
+    group_notes.turn_began(kwargs.get("session_id"))
     chat = chat_gate.decide(platform=kwargs.get("platform"))
     if not chat.allowed:
         return
