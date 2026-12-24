@@ -267,6 +267,7 @@ const LEFTOVER_MS = 3_600_000;
 
 /** True while the process that made the folder runs and still writes to it. */
 function inUse(folder: string, pid: number): boolean {
+  if (!(pid > 0)) return false; // 0 and NaN would name a process group
   try {
     process.kill(pid, 0);
     const changed = [folder, ...fs.readdirSync(folder).map((n) => path.join(folder, n))].map((p) => fs.statSync(p).mtimeMs);
@@ -276,30 +277,76 @@ function inUse(folder: string, pid: number): boolean {
   }
 }
 
+/** The folders that this process is putting together now. */
+const building = new Set<string>();
+
+const inFolder = (layout: CacheLayout, versionRoot: string): CacheLayout => ({
+  ...layout,
+  versionRoot,
+  manifestPath: path.join(versionRoot, 'manifest.json'),
+  nodeModulesPath: path.join(versionRoot, 'node_modules'),
+  modelPath: path.join(versionRoot, 'model'),
+});
+
 /**
- * Where a new download is put together. Folders that a process left behind
- * when it stopped are removed first.
+ * Puts the folder `from` in the place of `layout`. The old one is renamed aside
+ * first and removed last, so that a kill leaves a whole bundle on disk.
  */
-export function unfinishedFolder(layout: CacheLayout): CacheLayout {
+export function swapIn(from: CacheLayout, layout: CacheLayout): void {
+  const aside = `${layout.versionRoot}.tmp-old`;
+  fs.rmSync(aside, { recursive: true, force: true });
+  if (fs.existsSync(layout.versionRoot)) fs.renameSync(layout.versionRoot, aside);
+  fs.renameSync(from.versionRoot, layout.versionRoot);
+  building.delete(from.versionRoot);
+  fs.rmSync(aside, { recursive: true, force: true });
+}
+
+/**
+ * Folders that a process left behind when it stopped. A whole bundle among them
+ * takes the place of `layout` when that one is not whole; the rest is removed.
+ */
+export function recoverLeftovers(layout: CacheLayout, whole: (at: CacheLayout) => boolean = () => false): void {
   const parent = path.dirname(layout.versionRoot);
   const prefix = `${path.basename(layout.versionRoot)}.tmp-`;
   try {
     for (const name of fs.readdirSync(parent)) {
-      if (!name.startsWith(prefix) || inUse(path.join(parent, name), Number(name.slice(prefix.length)))) continue;
-      fs.rmSync(path.join(parent, name), { recursive: true, force: true });
+      const folder = path.join(parent, name);
+      if (!name.startsWith(prefix) || building.has(folder)) continue;
+      const pid = Number(name.slice(prefix.length));
+      // In a container the new process often has the number of the dead one.
+      if (pid !== process.pid && inUse(folder, pid)) continue;
+      if (whole(inFolder(layout, folder)) && !whole(layout)) swapIn(inFolder(layout, folder), layout);
+      else fs.rmSync(folder, { recursive: true, force: true });
     }
   } catch {
     /* no cache folder yet */
   }
-  const versionRoot = path.join(parent, `${prefix}${process.pid}`);
+}
+
+/** Where a new download is put together. Leftovers are removed first. */
+export function unfinishedFolder(layout: CacheLayout): CacheLayout {
+  recoverLeftovers(layout);
+  const versionRoot = `${layout.versionRoot}.tmp-${process.pid}`;
   fs.rmSync(versionRoot, { recursive: true, force: true });
-  return {
-    ...layout,
-    versionRoot,
-    manifestPath: path.join(versionRoot, 'manifest.json'),
-    nodeModulesPath: path.join(versionRoot, 'node_modules'),
-    modelPath: path.join(versionRoot, 'model'),
-  };
+  building.add(versionRoot);
+  return inFolder(layout, versionRoot);
+}
+
+/** Removes a folder from `unfinishedFolder` that is not wanted. */
+export function dropUnfinished(folder: CacheLayout): void {
+  building.delete(folder.versionRoot);
+  fs.rmSync(folder.versionRoot, { recursive: true, force: true });
+}
+
+/** Free space for a download in `dir`, or `null` when it cannot be read. */
+export function freeBytes(dir: string): number | null {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const { bavail, bsize } = fs.statfsSync(dir);
+    return bavail * bsize;
+  } catch {
+    return null;
+  }
 }
 
 /** The library keeps the downloaded model inside its own package folder. */

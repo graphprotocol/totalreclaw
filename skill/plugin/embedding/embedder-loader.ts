@@ -36,6 +36,10 @@ import {
   BUNDLE_FORMAT_VERSION,
   type BundleManifest,
   type CacheLayout,
+  dropUnfinished,
+  freeBytes,
+  recoverLeftovers,
+  swapIn,
 } from './embedder-cache.js';
 import {
   buildBundleUrl,
@@ -133,6 +137,11 @@ export async function loadEmbedder(opts: LoadEmbedderOptions): Promise<LoadedEmb
     ...more,
   });
 
+  /** A bundle that this load may use as `own`. */
+  const whole = (layout: CacheLayout): boolean => (!pin || manifestHasHash(layout, pin)) && onDisk(layout) !== null;
+  // A process stopped before its new folder was in place: no download needed.
+  recoverLeftovers(own, whole);
+
   // --- Cache hit path -------------------------------------------------------
   for (const layout of pin ? listLayouts(opts.cacheRoot) : [first]) {
     if (pin && !manifestHasHash(layout, pin)) continue;
@@ -189,6 +198,17 @@ export async function loadEmbedder(opts: LoadEmbedderOptions): Promise<LoadedEmb
       return hit(older.layout, manifest);
     }
 
+    // The tarball and the unpacked files are on disk at the same time.
+    const need = manifest.tarball_size_bytes + manifest.files.reduce((sum, f) => sum + f.size, 0);
+    const free = freeBytes(opts.cacheRoot);
+    if (free !== null && free < need) {
+      const mb = (bytes: number): number => Math.ceil(bytes / 1024 / 1024);
+      throw Object.assign(
+        new Error(`not enough free disk space for the embedder bundle: ${mb(need)} MB needed, ${mb(free)} MB free at ${opts.cacheRoot}`),
+        { longPause: true },
+      );
+    }
+
     // The bundle is put together aside and takes its place when complete.
     const target = unfinishedFolder(own);
     try {
@@ -197,6 +217,7 @@ export async function loadEmbedder(opts: LoadEmbedderOptions): Promise<LoadedEmb
         log,
         timeoutMs: opts.bundleTimeoutMs ?? 120_000,
         files: new Map(manifest.files.map((f) => [f.path, f])),
+        maxBytes: manifest.tarball_size_bytes,
       });
       // The manifest, as downloaded, is written last: it marks a complete folder.
       fs.writeFileSync(target.manifestPath, text, { mode: 0o644 });
@@ -206,12 +227,16 @@ export async function loadEmbedder(opts: LoadEmbedderOptions): Promise<LoadedEmb
       if (!postVerify.ok) {
         throw new Error(`embedder bundle integrity check failed AFTER extraction: ${postVerify.reason}.`);
       }
+      // Another process may have put a whole one there meanwhile.
+      if (whole(own)) {
+        dropUnfinished(target);
+        return hit(own, manifest);
+      }
       linkModelCache(older?.layout ?? own, target);
       // Only our own folder, and only one that failed the check above.
-      fs.rmSync(own.versionRoot, { recursive: true, force: true });
-      fs.renameSync(target.versionRoot, own.versionRoot);
+      swapIn(target, own);
     } catch (err) {
-      fs.rmSync(target.versionRoot, { recursive: true, force: true });
+      dropUnfinished(target);
       throw err;
     }
 

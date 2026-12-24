@@ -7,3 +7,5 @@
 - A save tries the download itself when a background try failed a moment before, so the memory is not stored without a vector.
 - The log says when the new bundle could not be fetched and an older one stays in use.
 - A download folder that was left behind is removed after an hour, also when its process number is in use again.
+- A stop or restart while the new bundle is put in place no longer leaves you without a bundle.
+- Too little free disk space is said in the log and nothing is downloaded. A download that is larger than the release names is stopped.

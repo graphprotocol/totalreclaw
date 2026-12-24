@@ -66,6 +66,8 @@ export interface DownloadOptions {
   timeoutMs?: number;
   /** Manifest fetch: the only manifest to take, by its SHA-256. */
   expectedSha256?: string;
+  /** Download: stop when more bytes than this have come. */
+  maxBytes?: number;
   /** Extraction: the only files the archive may hold, and what each must be. */
   files?: ReadonlyMap<string, ExpectedFile>;
 }
@@ -128,6 +130,9 @@ export async function streamDownload(
           alive();
           hasher.update(chunk);
           bytes += chunk.length;
+          if (opts.maxBytes && bytes > opts.maxBytes) {
+            throw new Error(`embedder fetch ${url}: more than the ${opts.maxBytes} bytes that the manifest names`);
+          }
           yield chunk;
         }
       },
@@ -221,6 +226,8 @@ export async function untarGzFile(
   tarGzPath: string,
   destDir: string,
   expected?: ReadonlyMap<string, ExpectedFile>,
+  /** Bytes per piece of unpacked data; only tests set it. */
+  chunkSize?: number,
 ): Promise<{ files: number; dirs: number }> {
   fs.mkdirSync(destDir, { recursive: true });
   let files = 0;
@@ -306,7 +313,7 @@ export async function untarGzFile(
 
   // Read by hand: an error of ours reaches the caller as it is.
   const source = fs.createReadStream(tarGzPath);
-  const gunzip = zlib.createGunzip();
+  const gunzip = zlib.createGunzip(chunkSize ? { chunkSize } : undefined);
   source.on('error', (err) => gunzip.destroy(err));
   source.pipe(gunzip);
   try {
@@ -411,21 +418,24 @@ export async function fetchManifestText(url: string, opts: DownloadOptions = {})
   const timeoutMs = opts.timeoutMs ?? 60_000;
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
-  let res: Response;
+  let text: string;
+  // The limit also covers the body.
   try {
-    res = await fetchImpl(url, { method: 'GET', signal: controller.signal, redirect: 'follow' });
-  } catch (err) {
-    clearTimeout(timeoutHandle);
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`embedder manifest fetch transport error for ${url}: ${msg}`);
+    let res: Response;
+    try {
+      res = await fetchImpl(url, { method: 'GET', signal: controller.signal, redirect: 'follow' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`embedder manifest fetch transport error for ${url}: ${msg}`);
+    }
+    if (!res.ok) {
+      throw new Error(`embedder manifest fetch ${url} returned HTTP ${res.status} ${res.statusText}`);
+    }
+    log(`[TotalReclaw] embedder: fetched manifest from ${url}`);
+    text = await res.text();
   } finally {
     clearTimeout(timeoutHandle);
   }
-  if (!res.ok) {
-    throw new Error(`embedder manifest fetch ${url} returned HTTP ${res.status} ${res.statusText}`);
-  }
-  log(`[TotalReclaw] embedder: fetched manifest from ${url}`);
-  const text = await res.text();
   if (opts.expectedSha256 && crypto.createHash('sha256').update(text).digest('hex') !== opts.expectedSha256) {
     // Not `permanent`: a proxy's login page is such an answer too.
     throw new Error(`embedder manifest at ${url} is not the one of this release`);

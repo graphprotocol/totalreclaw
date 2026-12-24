@@ -292,6 +292,72 @@ function makeFetchMock(routes: Map<string, Buffer | string>): typeof fetch {
 }
 
 // ---------------------------------------------------------------------------
+// Chunk borders, cut headers, names given twice or through a long name
+// ---------------------------------------------------------------------------
+{
+  console.log('# Tar reader at its edges');
+  const root = mkTmpRoot();
+  try {
+    const entries = [3, 700].map((size, i) => ({ name: `f/${i}`, content: crypto.randomBytes(size) }));
+    const files = new Map(entries.map((e) => [e.name, { sha256: sha256(e.content), size: e.content.length }]));
+    const unpack = async (raw: Buffer, sub: string, chunkSize?: number): Promise<string> => {
+      const at = path.join(root, `${sub}.tar.gz`);
+      fs.writeFileSync(at, zlib.gzipSync(raw));
+      return untarGzFile(at, path.join(root, sub), files, chunkSize).then(() => '', (err) => String(err));
+    };
+    const good = makeTarBuffer(entries);
+    assert((await unpack(good, 'border', 100)) === '', 'headers and padding cut by chunk borders are read');
+    assert(entries.every((e) => fs.readFileSync(path.join(root, 'border', e.name)).equals(e.content)), 'byte for byte');
+    assert(/in the middle/.test(await unpack(good.subarray(0, 1024 + 100), 'cut')), 'a cut header is refused');
+    const twice = makeTarBuffer([entries[0], { name: 'f/0', content: Buffer.from('xyz') }]);
+    assert(/not the one the manifest names/.test(await unpack(twice, 'twice')), 'a second file of one name with other content is refused');
+    const block = (name: string, length: number, type: string): Buffer => {
+      const header = makeTarBuffer([{ name, content: Buffer.alloc(length) }]).subarray(0, 512);
+      header[156] = type.charCodeAt(0);
+      return header;
+    };
+    const pad = (b: Buffer) => Buffer.concat([b, Buffer.alloc((512 - (b.length % 512)) % 512)]);
+    const name = Buffer.from('../out.txt\0');
+    const escape = Buffer.concat([block('././@LongLink', name.length, 'L'), pad(name), block('harmless', 0, '0'), Buffer.alloc(1024)]);
+    assert(/path traversal/.test(await unpack(escape, 'escape')) && !fs.existsSync(path.join(root, 'out.txt')), '.. through a long name is refused');
+  } finally {
+    rmrf(root);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A download stops on a failed write and at the size the manifest names
+// ---------------------------------------------------------------------------
+{
+  console.log('# Download: failed write, size limit, stalled manifest body');
+  const root = mkTmpRoot();
+  try {
+    const url = 'https://example.com/x';
+    const get = (dest: string, maxBytes?: number) =>
+      streamDownload(url, dest, { fetchImpl: makeFetchMock(new Map([[url, Buffer.alloc(100)]])), log: () => undefined, maxBytes })
+        .then(() => '', (err) => String(err));
+    assert(/EISDIR/.test(await get(root)), 'a failed write ends the download with its error');
+    assert(/more than the 99 bytes/.test(await get(path.join(root, 'x'), 99)), 'more bytes than named are not taken');
+    assert((await get(path.join(root, 'x'), 100)) === '', 'the named size is');
+
+    const stalls = (async (_u: unknown, init?: RequestInit) =>
+      new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          init!.signal!.addEventListener('abort', () => controller.error(new Error('aborted')));
+        },
+      }))) as typeof fetch;
+    const late = new Promise<string>((r) => setTimeout(() => r('still waiting'), 2000));
+    const got = await Promise.race([
+      fetchManifestJson(url, { fetchImpl: stalls, log: () => undefined, timeoutMs: 100 }).then(() => 'read', () => 'given up'),
+      late,
+    ]);
+    assert(got === 'given up', `a manifest body that stalls is given up (${got})`);
+  } finally {
+    rmrf(root);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // The download limit counts time without data
 // ---------------------------------------------------------------------------
 {
