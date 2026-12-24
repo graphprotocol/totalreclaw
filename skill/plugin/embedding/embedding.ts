@@ -19,7 +19,7 @@
  *   are downloaded lazily when the user actually invokes a memory tool,
  *   and per-turn OOM is recoverable in a way install-time OOM is not.
  *
- * Locked to Harrier-OSS-v1-270M (640d, q4, ~344MB, pre-pooled). Changing
+ * Locked to Harrier-OSS-v1-270M (640d, q4, about 230MB, pre-pooled). Changing
  * the embedding model breaks search across an existing vault, so the
  * `TOTALRECLAW_EMBEDDING_MODEL` user-facing env var was removed in v1.
  *
@@ -58,7 +58,7 @@ const HARRIER_MODEL: ModelConfig = {
   revision: 'd59c919d0159aea2c19ed7d04288fcdd048d0f9c',
   dims: 640,
   pooling: 'sentence_embedding',
-  size: '~344MB',
+  size: '~230MB',
   dtype: 'q4',
 };
 

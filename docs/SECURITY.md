@@ -68,11 +68,23 @@ contract this ceiling applies to.
 
 ## What's protected (in-transit + on-chain)
 
-- **Recovery phrase never crosses any LLM context.** It is generated and entered exclusively in the user's browser during the pair flow, encrypted with x25519 + XChaCha20-Poly1305 against the gateway's ephemeral public key, and forwarded through the relay as opaque ciphertext. The relay sees ciphertext only. The agent / LLM provider never sees plaintext at any point. This is the canonical contract the project commits to.
-- **Memories are encrypted at the user's device** with a key derived from the recovery phrase before they are submitted on-chain. The blockchain stores ciphertext + blind indices for search; the data is not decryptable by anyone except the holder of the recovery phrase.
-- **Storage is decentralized.** Memories live on Gnosis mainnet (all tiers) and are indexed by The Graph subgraph. The TotalReclaw relay only forwards encrypted bundles to the bundler and proxies subgraph reads — it never sees plaintext, can't read memories, and could be replaced by any compatible relay without losing data.
-- **Search is privacy-preserving.** Searches are blind-trapdoor lookups against the subgraph; the relay sees the trapdoor (a SHA-256 digest of query tokens), not the query text.
-- **Account-setup PIN is dual-channel.** The 6-digit PIN is delivered by the agent in chat. The QR code / URL is opened on a separate device or window. The relay validates both before forwarding the encrypted phrase. A third party who steals only the URL or only the PIN cannot complete pairing.
+- **Recovery phrase never crosses any LLM context.** It is generated and entered exclusively in the user's browser during the pair flow, encrypted with X25519 + AES-256-GCM against the gateway's one-time public key, and forwarded through the relay as opaque ciphertext. The relay sees the phrase only as ciphertext. The agent / LLM provider never sees plaintext at any point. This is the canonical contract the project commits to.
+- **Memories are encrypted at the user's device** with a key derived from the recovery phrase before they are submitted on-chain. The blockchain stores ciphertext and search tags. Decrypting the memory text needs your recovery phrase or keys derived from it. The search tags are a limit, described below.
+- **Storage is decentralized.** Memories live on Gnosis mainnet (all tiers) and are indexed by The Graph subgraph. The TotalReclaw relay only forwards encrypted bundles to the bundler and proxies subgraph reads — it receives memory text only as ciphertext, cannot decrypt it, and could be replaced by any compatible relay without losing data.
+- **Search uses hashed tags, and they are not keyed yet.** The relay sees the trapdoors, which are unkeyed SHA-256 digests of the query's words. Anyone with a word list can reverse them. Keyed trapdoors will replace them in an upcoming release. See [What the search tags reveal](#what-the-search-tags-reveal).
+- **Account-setup PIN.** The PIN protects against a link that leaks on its own: the link without the PIN cannot complete setup. It does not protect against someone who can read your chat while the link is valid, because the chat shows both. Your recovery phrase never appears in the chat, so this does not expose it.
+
+## What the search tags reveal
+
+Memory text is encrypted. To search it, each memory is stored with hashed search tags, and each search sends the same kind of tags.
+
+- **Words.** The word, word-stem and entity tags are unkeyed SHA-256. A word list reverses them. So the relay can recover many of the words in your memories and searches. Tags of stored memories are public on chain, so anyone reading the chain can do the same for them.
+- **Similarity.** Other tags depend on a secret seed. They do not reveal words, but they show which memories are alike, and roughly how much.
+- **Metadata.** Your account address, the number and size of memories, when they are written and deleted, and which memories are exact copies are visible. Older memories, and those written by some current client releases, also carry their importance score in clear.
+
+Keyed word tags are planned. They will protect new writes. Tags already on chain stay there.
+
+In self-hosted mode the same limit applies to your server: see the [self-hosted guide](guides/self-hosted-deployment.md#what-your-server-can-see).
 
 ## What's protected at-rest — desktop keychain wrap (cred-2)
 

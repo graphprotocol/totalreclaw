@@ -47,7 +47,7 @@ The flow:
 1. **Dry run first**: the tool returns an estimate: the number of parts, the memories and the minutes.
 2. **Privacy disclosure**: the agent shows what will be sent to your LLM provider for extraction (see [Privacy disclosure](#privacy-disclosure) below) and asks for explicit confirmation.
 3. **Background execution** (OpenClaw + Hermes): the actual extraction runs out-of-band. You can keep chatting with your agent and ask "how's the import?" any time.
-4. **Foreground execution** (MCP hosts — Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only): your host's LLM drives the extraction loop one chunk per turn.
+4. **Foreground execution** (MCP hosts — Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only): your host's LLM drives the extraction loop one chunk per turn. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 5. **Completion notification**: when the import finishes, your agent injects a system message on your next turn — e.g., *"Import done. 234 memories stored, 18 dups skipped."*
 
 ---
