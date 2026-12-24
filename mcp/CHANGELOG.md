@@ -41,6 +41,7 @@
 - A `totalreclaw_remember` with many or long facts is stored. It goes out in several operations, and each result has a `status`.
 - The second memory of a new account no longer fails. A write is tried a second time only when nothing was sent. When the answer says "not stored", send it again.
 - A memory is no longer removed without its replacement.
+- A memory that you save again after you removed it is stored, also right after the removal.
 - A long rate limit no longer holds up a tool call; the answer says that the service is busy.
 - Before each save the server checks that the record names the account that sends it. `totalreclaw_status` and `totalreclaw_upgrade` use your own account's address; with a self-hosted server they answer that there is no paid plan.
 - On the managed service, one confirmation for sensitive data stores a value once, for the account that gave it, and works together with the confirmation for a pinned memory.
