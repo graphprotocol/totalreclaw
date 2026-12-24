@@ -1293,21 +1293,50 @@ pub fn is_forgotten_note(text: &str, entries: &[ForgottenEntry]) -> bool {
     noted_entry(text, entries).is_some()
 }
 
-/// A sentence that says something is not to be kept: a verb of keeping, a
-/// refusal and a word that points at what was said, all three. English, German,
-/// Portuguese, Spanish and French, matched on [`fold_for_patterns`] text.
-const KEEPING_PATTERNS: [&str; 3] = [
-    // store, save, remember, record, keep
-    r"\b(?:stor(?:e|es|ed|ing|age)|(?:re-?)?sav(?:e|es|ed|ing)|remember(?:s|ed|ing)?|memori[sz]\w*|record(?:s|ed|ing)?|keep(?:s|ing)?|kept|retain(?:s|ed|ing)?|(?:ab)?speicher\w*|(?:ab)?gespeichert\w*|merk(?:e|st|t|en)?|gemerkt\w*|aufschreiben|aufgeschrieben|written? down|writing down|anot(?:a|ar|e|en|ado|ada)|apunt(?:a|ar|e|en|ado|ada)|noter|notee?s?|log(?:s|ged|ging)?|fil(?:e|es|ed|ing)|jot(?:s|ted|ting)?|ablegen|abgelegt|sichern|gesichert|vermerk\w*|erfass\w*|escrev\w*|escrit[oa]|reter|retid[oa]|conservar|escrib\w*|apuntad[oa]|ecri(?:re|t|te|ts|ve|vent)|inscri\w*|consign\w*|behalt\w*|aufbewahr\w*|festhalt\w*|festgehalten|notiert?|notieren|guard(?:a|ar|e|em|en|ado|ada|ados|adas|ando)|salv(?:a|ar|e|em|ado|ada|ados|adas|ando)|armazen\w*|almacen\w*|lembr(?:a|ar|e|em|ado|ada)|record(?:a|ar|e|en|ado|ada)|recuerd(?:a|e|en|o)|regist(?:a|ar|e|em|ado|ada)|registr\w*|grav(?:ar|ado|ada)|enregistr\w*|sauvegard\w*|retenir|retenue?s?|retienne\w*|conserv\w*|stocke\w*|souvienne\w*|souvenir|garde[erz]?s?)\b",
-    // not, never, declined, refused
-    r"n['’]t\b|\b(?:not|never|no|cannot|declin\w*|refus\w*|reject\w*|forbid\w*|forbade|opt(?:s|ed)? out|turn(?:s|ed)? down|left out|nicht|kein\w*|nie|niemals|abgelehnt|ablehn\w*|lehnte?|verneint|verweiger\w*|untersag\w*|verbot\w*|nao|non|nunca|jamais|jamas|recus\w*|rejeit\w*|rechaz\w*|nego|nega|negou|niega\w*|prohib\w*|ne|n['’]|pas|aucune?|rejet\w*|interdi\w*)\b|\bn['’]",
-    // the preference, again, that, it
-    r"\b(?:preferenc\w*|preferenz\w*|praferenz\w*|vorliebe\w*|memory|memories|memoire|memoria|gedachtnis\w*|erinnerung\w*|information|again|anymore|that|this|it|dass|das|es|wieder|erneut|nochmals?|que|qu['’]|novamente|de novo|outra vez|de nuevo|otra vez|nuevamente|de nouveau|a nouveau)",
-];
+/// The words of the note rule, English, German, Portuguese, Spanish and French,
+/// matched on [`fold_for_patterns`] text.
+///
+/// A verb of storing or remembering in a form that speaks of it: infinitive,
+/// participle, gerund or subjunctive. Never "saves", "keeps" or "guarda", which
+/// are about other things.
+const STORE_FORM: &str = r"(?:stor(?:e|ed|ing)|(?:re-?)?sav(?:e|ed|ing)|remember(?:ed|ing)|to remember|memori[sz](?:e|ed|ing)|record(?:ed|ing)|to record|retain(?:ed|ing)?|kept|(?:ab)?speichern|(?:ab)?gespeichert|merken|gemerkt|vermerk(?:en|t)|erfass(?:en|t)|aufgeschrieben|aufschreiben|notiert|notieren|festhalten|festgehalten|abgelegt|ablegen|guardar|guardad[oa]|guarde|salvar|salv[oa]|armazenar|armazenad[oa]|memorizar|memorizad[oa]|registar|registad[oa]|registrar|registrad[oa]|gravar|gravad[oa]|anotar|anotad[oa]|almacenar|almacenad[oa]|recordar|recordad[oa]|recuerde|apuntar|apuntad[oa]|enregistrer|enregistree?|memoriser|memorisee?|retenir|retenue?|retienne|sauvegarder|sauvegardee?|conserver|conservee?|noter|notee?|garder|gardee?|logged|logging|filed|filing|escrever|escrito|escribir|escrito|ecrire|ecrite?)";
+const NEGATION: &str = r"(?:n['’]t|\b(?:not|never|no|nicht|nie|niemals|kein\w*|nao|nunca|jamais|jamas|non|ne|pas)\b)";
+const REFUSAL: &str = r"\b(?:declin\w*|refus\w*|reject\w*|said no|says no|opt(?:s|ed)? out|turn(?:s|ed)? down|abgelehnt|ablehn\w*|lehnte?|verneint|verweiger\w*|recus\w*|rejeit\w*|rechaz\w*|nego|nega|negou|a repondu non|dit non)\b";
+const AGAIN: &str = r"\b(?:again|wieder|erneut|nochmals?|noch (?:ein)?mal|novamente|de novo|outra vez|de nuevo|otra vez|nuevamente|nouveau|volt(?:e|ar) a|volver a|vuelva a)\b";
+const MEMORY_NOUN: &str = r"\b(?:memory|memories|memoire|memoria|gedachtnis\w*|erinnerung\w*)\b";
+const PREFERENCE: &str = r"\b(?:preferenc\w*|preferenz\w*|praferenz\w*|vorliebe\w*)\b";
+const WHAT_WAS_SAID: &str = r"\b(?:facts?|information|that (?:they|the user|he|she))\b";
+const PRONOUN: &str = r"\b(?:that|this|it|dass|das|es|que)\b";
 
-fn keeping_regexes() -> &'static [Regex; 3] {
-    static RES: OnceLock<[Regex; 3]> = OnceLock::new();
-    RES.get_or_init(|| KEEPING_PATTERNS.map(|p| Regex::new(p).expect("keeping pattern compiles")))
+/// True when `folded` says that something is not to be stored or remembered:
+/// the refusal belongs to the storing, and the storing is about memory. All on
+/// one sentence.
+fn says_not_to_store(folded: &str) -> bool {
+    static RES: OnceLock<[Regex; 7]> = OnceLock::new();
+    let [refused_form, refusal_form, about, again_or_memory, negation, form, off_record] =
+        RES.get_or_init(|| {
+            [
+                // "not to store", "no to storing", "never be saved"
+                format!(r"{NEGATION}(?:\W+\w+){{0,3}}?\W+{STORE_FORM}\b"),
+                // "declined to store", "das Speichern abgelehnt"
+                format!(r"{REFUSAL}.*\b{STORE_FORM}\b|\b{STORE_FORM}\b.*{REFUSAL}"),
+                // "not to store it", "asked not to save that"
+                format!(
+                    r"{PREFERENCE}|{WHAT_WAS_SAID}|{PRONOUN}(?:\W+\w+){{0,2}}?\W+{STORE_FORM}\b|\b{STORE_FORM}\W+{PRONOUN}"
+                ),
+                format!(r"{AGAIN}|{MEMORY_NOUN}|{PREFERENCE}"),
+                NEGATION.to_string(),
+                format!(r"\b{STORE_FORM}\b"),
+                r"\b(?:out of|off) (?:the )?(?:memory|record)\b".to_string(),
+            ]
+            .map(|p| Regex::new(&p).expect("note rule pattern compiles"))
+        });
+    let again_or_memory = again_or_memory.is_match(folded);
+    ((refused_form.is_match(folded) || refusal_form.is_match(folded))
+        && (again_or_memory || about.is_match(folded)))
+        // "does not want it to be saved again"
+        || (again_or_memory && negation.is_match(folded) && form.is_match(folded))
+        || off_record.is_match(folded)
 }
 
 /// Id of the first entry mentioned by a sentence that says it is not to be
@@ -1315,10 +1344,7 @@ fn keeping_regexes() -> &'static [Regex; 3] {
 fn declined_entry(units: &[&str], entries: &[ForgottenEntry]) -> Option<String> {
     let units: Vec<Haystack<'_>> = units
         .iter()
-        .filter(|u| {
-            let folded = fold_for_patterns(u);
-            keeping_regexes().iter().all(|re| re.is_match(&folded))
-        })
+        .filter(|u| says_not_to_store(&fold_for_patterns(u)))
         .map(|u| Haystack::new(u))
         .collect();
     if units.is_empty() {
@@ -1364,6 +1390,10 @@ fn mentions_by_stem(needle: &Needle<'_>, hay: &Haystack<'_>) -> bool {
 /// All words of the fact, or at least 2 that are half of them, are in the text,
 /// as themselves or as `same` takes them.
 fn shares_enough(needle: &Needle<'_>, hay: &Haystack<'_>, same: impl Fn(&str, &str) -> bool) -> bool {
+    // About someone else, as for a mention.
+    if adds_relation_word(&needle.tokens, &hay.tokens) {
+        return false;
+    }
     let total = needle.tokens.len();
     let shared = needle
         .tokens

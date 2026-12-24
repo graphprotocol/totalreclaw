@@ -439,11 +439,19 @@ struct Cleaner<'a> {
     dropped: Vec<String>,
     /// What `dropped` holds, to add each entry once.
     seen: HashSet<String>,
+    /// The entries for the write check: a sentence it would refuse as a note
+    /// goes too.
+    refused: &'a [ForgottenEntry],
 }
 
 impl Cleaner<'_> {
     fn drops(&self, unit: &str) -> bool {
-        self.all || unit_hits(unit, &self.needles)
+        self.all
+            || unit_hits(unit, &self.needles)
+            // Else the check refuses the cleaned summary as a whole. A request
+            // to forget that hits nothing stays.
+            || guard::check_forgotten_write(unit, None, self.refused)
+                .is_some_and(|w| w.decision != guard::ForgottenWriteKind::Request)
     }
 
     fn record(&mut self, removed: &str) {
@@ -651,6 +659,7 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
         needles,
         dropped: Vec::new(),
         seen: HashSet::new(),
+        refused: entries,
     };
     let unchanged = || CleanedSummary {
         blob: blob.to_string(),
@@ -692,6 +701,7 @@ fn contents(blob: &str) -> Vec<String> {
         all: true,
         dropped: Vec::new(),
         seen: HashSet::new(),
+        refused: &[],
     };
     if let Some(mut obj) = object(blob) {
         cleaner.clean(&mut obj);

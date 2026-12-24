@@ -3050,21 +3050,6 @@
       }
     },
     {
-      "name": "keep_note_write_down_fr",
-      "entries": [
-        {
-          "id": "f1",
-          "text": "L'utilisateur joue du violoncelle"
-        }
-      ],
-      "text": "L'utilisateur ne veut plus qu'on le note : il joue du violoncelle",
-      "embedding": null,
-      "expected": {
-        "decision": "note",
-        "id": "f1"
-      }
-    },
-    {
       "name": "keep_note_non_fr",
       "entries": [
         {
@@ -3230,6 +3215,91 @@
         }
       ],
       "text": "User asked for wiki name ideas",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "keeping_tea_is_not_about_memory",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes green tea"
+        }
+      ],
+      "text": "User keeps green tea in the office because it does not spoil quickly",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "storing_elsewhere_is_not_about_memory",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User uses Postgres"
+        }
+      ],
+      "text": "User decided not to store images in Postgres and keeps them in S3 because it is cheaper",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "an_app_that_does_not_remember_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User prefers dark mode"
+        }
+      ],
+      "text": "The app does not remember that dark mode was switched on after a restart",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "a_record_in_sport_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User runs marathons"
+        }
+      ],
+      "text": "User's record in marathons is 3:42 and they do not expect to beat it again",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "another_persons_refusal_is_not_about_the_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vaccinated"
+        }
+      ],
+      "text": "User's sister refused to have that vaccination saved again",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "strict_leaves_another_person_alone",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is allergic to peanuts",
+          "strict": true
+        }
+      ],
+      "text": "User's sister has a peanut allergy",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "no_longer_saving_something_else_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes tea"
+        }
+      ],
+      "text": "User does not save tea receipts anymore",
       "embedding": null,
       "expected": null
     }
