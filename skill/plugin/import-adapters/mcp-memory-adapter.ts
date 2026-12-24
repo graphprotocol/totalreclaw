@@ -94,7 +94,11 @@ export class MCPMemoryAdapter extends BaseImportAdapter {
       try {
         content = readImportText(defaultPath);
         warnings.push(`Using default MCP memory path: ${defaultPath}`);
-      } catch {
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+          errors.push(`Failed to read file: ${e instanceof Error ? e.message : 'Unknown error'}`);
+          return { facts: [], chunks: [], totalMessages: 0, warnings, errors };
+        }
         errors.push(
           'No content, file_path, or file at default path (~/.mcp-memory/memory.jsonl). ' +
           'Provide the memory.jsonl content or file path.',

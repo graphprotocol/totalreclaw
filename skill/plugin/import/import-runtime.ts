@@ -198,7 +198,9 @@ export async function handlePluginImportFrom(
     if (parseResult.errors.length > 0 && !hasFacts && !hasChunks) {
       return {
         success: false,
-        error: `Failed to parse ${adapter.displayName} data`,
+        // A read error is our own words or the system's: no text of the file.
+        error: [`Failed to parse ${adapter.displayName} data`,
+          ...parseResult.errors.filter((e) => e.startsWith('Failed to read file: '))].join('. '),
         details: parseResult.errors,
       };
     }

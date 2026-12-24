@@ -85,8 +85,16 @@ export function importPathRefusal(filePath: string): string | null {
 /** The text of an export. A zip or another binary file must not be read as lines of text. */
 export function readImportText(filePath: string): string {
   const bytes = fs.readFileSync(filePath);
-  if (bytes.includes(0)) {
-    throw new Error('This file is not text. Unpack an archive and pass the JSON, HTML or text file inside it.');
+  const start = bytes.subarray(0, 2).toString('hex');
+  if (start === 'fffe' || start === 'feff') {
+    throw new Error('This file is UTF-16 text. Save it as UTF-8.');
   }
-  return bytes.toString('utf-8');
+  if (bytes.includes(0)) {
+    throw new Error(
+      'This file is not text. Unpack an archive and pass the file inside it: conversations.json (ChatGPT), ' +
+        'My Activity.html or MyActivity.json (Gemini), memory.jsonl (MCP Memory), or a UTF-8 text file (Claude).',
+    );
+  }
+  // A byte order mark would hide the format of the file.
+  return bytes.toString('utf-8').replace(/^\uFEFF/, '');
 }
