@@ -130,6 +130,8 @@ export interface ActiveRow {
 
 /** One page of a forget's vault read must not hang the tool call. */
 const PAGE_READ_TIMEOUT_MS = 30_000;
+/** A save waits for this read, and goes on without it. */
+const KNOWN_READ_TIMEOUT_MS = 5_000;
 
 /**
  * Which of these payload ids the index knows, and whether each is active.
@@ -157,12 +159,22 @@ export async function readKnownIds(
         }`,
         variables: { ids, owner: owner.toLowerCase(), first: ids.length },
       }),
-      signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS),
+      signal: AbortSignal.timeout(KNOWN_READ_TIMEOUT_MS),
     });
-    if (!response.ok) throw new Error(`subgraph query failed: HTTP ${response.status}`);
+    if (!response.ok) {
+      const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
+      const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);
+      if (err instanceof RelayReadBlocked) setReadBlock(err, owner);
+      throw err;
+    }
+    clearReadBlock(owner);
     const json = await response.json() as { data?: { facts?: Array<{ id: string; isActive?: boolean }> }; errors?: unknown[] };
     if (json.errors || !Array.isArray(json.data?.facts)) throw new Error('subgraph query failed');
-    for (const fact of json.data.facts) known.set(toPayloadId(owner, fact.id), fact.isActive !== false);
+    for (const fact of json.data.facts) {
+      const id = toPayloadId(owner, fact.id);
+      // Both id forms can name one fact: the bare row wins.
+      if (!known.has(id) || !fact.id.includes(':')) known.set(id, fact.isActive !== false);
+    }
   }
   return known;
 }

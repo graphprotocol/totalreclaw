@@ -144,7 +144,7 @@ import {
   blobIsPinned,
 } from './claims-helper.js';
 import { blockedDebriefItem, parseAllowSensitive, screenDebrief, screenExplicit, confirmations } from './pii.js';
-import { ForgottenGate, checkWrite, forgottenConfirmations, mayForget, mustDrop } from './forget/guard.js';
+import { ForgottenGate, checkWrite, forgottenConfirmations, mayForget, mustDrop, copiesForgotten } from './forget/guard.js';
 import { AccountForgottenList, withForgottenCheck } from './forget/account-list.js';
 import { sharedForgottenList, withListState, type LocalFileCore, type SharedForgottenList } from './forget/ledger.js';
 import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatches, sendFactGroups, submitRewrite, UNCONFIRMED_TEXT, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
@@ -1001,12 +1001,16 @@ async function loadDedupCandidates(
     failed: (error) => console.error(`Store-time gate: could not check the latest writes (${shortErrorMessage(error)})`),
   });
   const decryptedCandidates: DecryptedCandidate[] = [];
+  // Without the vectors: far cheaper for core to read.
+  const forgotten = forgottenOf(state).list.entries().map(({ embedding: _, ...e }) => e);
   for (const c of rows) {
     try {
       const blobHex = c.encryptedBlob.startsWith('0x') ? c.encryptedBlob.slice(2) : c.encryptedBlob;
       const blobBase64 = Buffer.from(blobHex, 'hex').toString('base64');
       const decryptedBlob = decrypt(blobBase64, state.encryptionKey);
       if (isDigestBlob(decryptedBlob)) continue;
+      // Search hides a copy of a forgotten fact, so it is no stored memory.
+      if (forgotten.length > 0 && copiesForgotten(forgetCore(), decryptedBlob, forgotten)) continue;
       const doc = readClaimFromBlob(decryptedBlob);
       const text = doc.text;
       const candPinned = blobIsPinned(decryptedBlob);
@@ -2076,9 +2080,9 @@ async function handleRecallSubgraph(
       // Non-fatal — trapdoor results still work
     }
 
-    // Rows removed here a moment ago; the index may still list them.
+    // Rows surely removed here a moment ago; the index may still list them.
     candidates = candidates.filter(
-      (c) => !recentWrites.gone(state.smartAccountAddress, toPayloadId(state.smartAccountAddress, c.id)),
+      (c) => !recentWrites.hides(state.smartAccountAddress, toPayloadId(state.smartAccountAddress, c.id)),
     );
 
     timer.mark('broadened_search');

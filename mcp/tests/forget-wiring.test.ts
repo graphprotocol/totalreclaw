@@ -56,8 +56,10 @@ describe('write guards (spec section 5)', () => {
     const start = remember.indexOf('const groupStart = pendingPayloads.length');
     expect(start).toBeGreaterThan(0);
     expect(start).toBeLessThan(remember.indexOf("queueTombstone(decision.existingFactId, 'mcp_contradiction')"));
-    // The explicit path no longer releases before the store.
+    // The explicit path releases before a store only for a row that is stored already.
     expect(remember).not.toContain('.list.remove(');
+    expect(remember.match(/releaseStored\(/g)).toHaveLength(1);
+    expect(remember).toMatch(/action === 'already_stored'\) \{\s+releaseStored\(/);
   });
 
   test('the reason goes to the question and to the last check, and an automatic one can be dropped', () => {

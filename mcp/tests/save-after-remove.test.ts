@@ -16,6 +16,8 @@ let mockSends = 0;
 /** Another computer removed what is asked about. */
 let mockRemovedElsewhere = false;
 let mockRefuse = false;
+/** The send gets no answer, and nothing lands. */
+let mockLost = false;
 /** Every record that went through. */
 const mockSent: Buffer[] = [];
 const mockRows = new Map<string, Record<string, unknown>>();
@@ -35,6 +37,7 @@ jest.mock('../src/subgraph/store', () => ({
   ...jest.requireActual('../src/subgraph/store'),
   submitFactBatchOnChain: async (payloads: Buffer[], config: { beforeSend?: () => void }) => {
     config.beforeSend?.();
+    if (mockLost) throw new Error('HTTP 502');
     // Reverted: a transaction, and nothing of it stored.
     if (mockRefuse) return { txHash: '0xabcdef0123456789', success: false };
     mockSends++;
@@ -269,4 +272,25 @@ test('a refused forget leaves the memory: saving it again stores no copy', async
   mockRefuse = false;
   await call('totalreclaw_remember', { fact: 'User flies a red kite' });
   expect(live(from)).toEqual(['User flies a red kite']);
+});
+
+test.each([
+  ['totalreclaw_pin', 12, 'User keeps bees'],
+  ['totalreclaw_forget', 13, 'User keeps hens'],
+])('%s with no answer, and nothing landed: recall still finds the memory', async (tool, n, text) => {
+  const id = index(n, text);
+  mockLost = true;
+  await call(tool, { fact_id: id }).catch(() => {});
+  mockLost = false;
+  expect(JSON.stringify(await call('totalreclaw_recall', { query: text }))).toContain(text);
+});
+
+test('a copy of a forgotten memory in the index is no stored memory', async () => {
+  const first = index(14, 'User drinks oat milk');
+  index(15, 'User drinks oat milk');
+  await call('totalreclaw_forget', { fact_id: first });
+  await startServer(); // the notes of the forget are gone, the list stays
+  const before = mockSends;
+  await rememberWithYes('User drinks oat milk');
+  expect(mockSends - before).toBe(1);
 });
