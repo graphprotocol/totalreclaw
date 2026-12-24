@@ -51,8 +51,9 @@ export async function lookupAccountAddress(owner: LocalAccount): Promise<string>
       },
     });
     address = smartAccount.address.toLowerCase();
-  } catch {
-    throw new AccountAddressUnavailableError('the network endpoint did not answer');
+  } catch (err) {
+    const why = err instanceof Error ? err.message.split('\n')[0] : String(err);
+    throw new AccountAddressUnavailableError(`the network endpoint did not answer (${why})`);
   }
   if (!isAccountAddress(address, owner.address)) {
     throw new AccountAddressUnavailableError('the network endpoint answered with an address that cannot be the account');
