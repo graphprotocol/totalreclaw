@@ -1220,7 +1220,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                 state.turn_count,
             )
 
-    group_notice = chat_gate.group_notice(kwargs.get("platform"))
+    group_notice = chat_gate.group_notice(kwargs.get("platform"), kwargs.get("conversation_history"))
     if group_notice:
         context_parts.append(group_notice)
 

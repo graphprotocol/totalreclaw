@@ -292,8 +292,12 @@ def register(ctx):
     # turn), not at true session end, so anything heavy belongs in
     # ``on_session_finalize``. See ``hooks.on_session_end`` docstring +
     # issue #101 for the failure mode this avoids.
-    ctx.register_hook("pre_tool_call", group_notes.before_tool)
-    ctx.register_hook("post_tool_call", group_notes.after_tool)
+    try:
+        ctx.register_hook("pre_tool_call", group_notes.before_tool)
+        ctx.register_hook("post_tool_call", group_notes.after_tool)
+    except Exception as exc:  # noqa: BLE001 - then no note is copied
+        group_notes.cannot_watch()
+        logger.warning("TotalReclaw: Hermes' own notes cannot be watched (%s)", type(exc).__name__)
     try:
         ctx.register_command(
             COMMAND, chat_gate.owner_command,
@@ -337,7 +341,7 @@ def register(ctx):
     # unaffected by plugin import: TR tools stay available, but
     # memory-provider hooks only fire when TR is the active provider.
 
-    logger.info("TotalReclaw plugin registered (14+ tools, 6 hooks)")
+    logger.info("TotalReclaw plugin registered (14+ tools, 8 hooks)")
 
 
 def _restore_builtin_memory_after_upgrade() -> None:

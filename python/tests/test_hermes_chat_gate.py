@@ -10,6 +10,7 @@ import stat
 import sys
 import time
 import types
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -881,7 +882,7 @@ def test_the_command_in_a_direct_chat(host, command):
     host.chat(GROUP)
     chat_gate.note_group()
     host.chat(DIRECT)
-    assert "1. Family (Telegram): off." in command("")
+    assert "): off. Name: Family." in command("")
     command("allow 1")
     host.chat(GROUP)
     assert chat_gate.decide().allowed
@@ -926,7 +927,43 @@ def test_the_command_with_the_real_host(host, command):
     host.chat(DIRECT)
     answer = dispatch.invoke_plugin_command(
         command, "allow 1", source=object(), session_id="s", session_key="agent:main:telegram:dm:55", platform="telegram")
-    assert answer.startswith("Family (Telegram): on.") and chat_groups.is_allowed(GID)
+    assert answer.startswith(f"{GID}: on.") and chat_groups.is_allowed(GID)
+
+
+def test_the_plugin_loads_through_hermes_itself(tmp_path):
+    """Hermes' own loader, manifest and names, in a process of its own that
+    can reach no relay."""
+    import importlib.util
+    import subprocess
+
+    if importlib.util.find_spec("hermes_cli") is None:
+        pytest.skip("no Hermes")
+    folder = tmp_path / "hermes" / "plugins" / "totalreclaw"
+    folder.mkdir(parents=True)
+    source = Path(chat_gate.__file__).parent
+    (folder / "plugin.yaml").write_text((source / "plugin.yaml").read_text())
+    (folder / "__init__.py").write_text("from totalreclaw.hermes import register\n")
+    (tmp_path / "hermes" / "config.yaml").write_text("plugins:\n  enabled: [totalreclaw]\n")
+    dead = {name: "http://127.0.0.1:9" for name in (
+        "TOTALRECLAW_SERVER_URL", "TOTALRECLAW_RELAY_URL", "TOTALRECLAW_SUBGRAPH_URL", "TOTALRECLAW_RPC_URL", "TOTALRECLAW_SA_RPC_URL")}
+    out = subprocess.run(
+        [sys.executable, "-c", """
+import json
+from hermes_cli import plugins
+plugins.discover_plugins()
+manager = plugins.get_plugin_manager()
+[plugin] = [p for name, p in manager._plugins.items() if "totalreclaw" in name]
+print("RESULT " + json.dumps([plugin.enabled, plugin.error, sorted(plugin.manifest.provides_hooks),
+    sorted(k for k, v in manager._hooks.items() if v), sorted(plugins.get_plugin_commands())]))
+"""],
+        env={**os.environ, **dead, "TOTALRECLAW_PAIR_RELAY_URL": "ws://127.0.0.1:9", "HOME": str(tmp_path),
+             "HERMES_HOME": str(tmp_path / "hermes"), "TOTALRECLAW_STATE_DIR": str(tmp_path / "tr"),
+             "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)},
+        capture_output=True, text=True, timeout=120)
+    [line] = [line for line in out.stdout.splitlines() if line.startswith("RESULT ")] or [out.stderr[-2000:]]
+    enabled, error, declared, hooked, commands = json.loads(line.removeprefix("RESULT "))
+    assert enabled and not error and commands == ["totalreclaw-groups"]
+    assert declared == hooked and "pre_tool_call" in hooked and len(hooked) == 8
 
 
 def test_the_note_hooks_with_the_real_host(host, notes, monkeypatch):
@@ -943,7 +980,7 @@ def test_the_note_hooks_with_the_real_host(host, notes, monkeypatch):
     host.chat(GROUP)
     notes.gn.before_tool(tool_name="memory", session_id="s", tool_call_id="c")
     notes.gn.after_tool(**sent)
-    assert notes.gn.excluded() == notes.gn._keys(["Bob owes Ann money"])
+    assert notes.gn.excluded() == notes.gn.keys_of(["Bob owes Ann money"])
 
 
 def test_the_notice_is_for_the_owners_direct_chat(host, state, work, monkeypatch, tmp_path):
@@ -969,6 +1006,7 @@ def test_the_notice_is_for_the_owners_direct_chat(host, state, work, monkeypatch
     monkeypatch.setitem(sys.modules, "agent.delegation_context", delegation)
     assert "You use me in" not in context()
     delegation.is_delegated_child_context = lambda: False
+    monkeypatch.setattr(chat_groups, "MAX_NOTICE_TURNS", 9)
     for text in ("", None, "Hello!"):  # a turn that failed or left the sentence out
         assert "You use me in 1 group. To allow one, send /totalreclaw-groups." in context()
         answer(text)
@@ -983,8 +1021,81 @@ def test_the_notice_is_for_the_owners_direct_chat(host, state, work, monkeypatch
     assert "You use me in" not in context()
 
 
+def _admins(monkeypatch, *ids) -> None:
+    """A running gateway where only these people are admins of direct chats."""
+    policy = types.SimpleNamespace(is_admin=lambda user: not ids or user in ids)
+    for name, attrs in {
+        "gateway.run": {"_gateway_runner_ref": lambda: "runner"},
+        "gateway.config": {"Platform": str},
+        "gateway.slash_access": {"policy_for_runner_source": lambda runner, source: policy if (
+            runner, source.platform, source.chat_type) == ("runner", "telegram", "dm") else None},
+    }.items():
+        mod = types.ModuleType(name)
+        mod.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, name, mod)
+
+
+def test_the_notice_is_for_the_owner_where_hermes_knows_one(host, monkeypatch):
+    """Another person does not see it and does not use it up."""
+    chat_groups.note_seen(GID, "Family")
+    _admins(monkeypatch, "55")
+    host.chat({**DIRECT, "chat_id": "66"}, user_id="66")
+    for _ in range(4):
+        assert chat_gate.group_notice() is None
+    chat_gate.answer_given("send /totalreclaw-groups")
+    host.chat(DIRECT, user_id="55")
+    assert "You use me in 1 group" in chat_gate.group_notice()
+    _admins(monkeypatch)  # no list of admins: everybody who may write directly
+    host.chat({**DIRECT, "chat_id": "66"}, user_id="66")
+    assert "You use me in 1 group" in chat_gate.group_notice()
+    monkeypatch.delitem(sys.modules, "gateway.slash_access")
+    assert "You use me in 1 group" in chat_gate.group_notice()
+    assert chat_gate.group_notice() is None  # three times
+
+
+def test_no_notice_in_a_turn_that_hermes_starts_itself(host, state, work):
+    chat_groups.note_seen(GID, "Family")
+    host.chat(DIRECT)
+    for kind, told in (("internal_notification", False), ("process_complete", False), (None, True)):
+        last = {"role": "user", "content": "x", **({"display_kind": kind} if kind else {})}
+        context = hooks.pre_llm_call(state, user_message="x", conversation_history=[{"display_kind": "hidden"}, last])
+        assert ("You use me in 1 group" in (context or {}).get("context", "")) is told
+
+
+def test_the_admins_with_the_real_host(monkeypatch):
+    access = pytest.importorskip("gateway.slash_access")
+    from gateway.config import Platform
+
+    config = types.SimpleNamespace(platforms={Platform("telegram"): types.SimpleNamespace(extra={"allow_admin_from": ["55"]})})
+    for user, admin in (("55", True), ("66", False), ("", False)):
+        source = types.SimpleNamespace(platform=Platform("telegram"), chat_type="dm", profile="")
+        assert access.policy_for_runner_source(types.SimpleNamespace(config=config), source).is_admin(user) is admin
+
+
+def test_a_broken_list_is_told_three_times_at_most(host, monkeypatch, tmp_path):
+    monkeypatch.setattr(chat_groups, "_told_broken", None)
+    monkeypatch.setattr(chat_groups, "_broken_turns", (None, 0))
+    _broken(tmp_path)
+    host.chat(DIRECT)
+    for _ in range(3):
+        assert "I cannot read groups.json" in chat_gate.group_notice()
+    assert chat_gate.group_notice() is None
+
+
+def test_a_block_keeps_the_turns_of_a_direct_chat(host, state, command, tmp_path):
+    allow(tmp_path, GID, "telegram:-2")
+    state.add_message("user", "from the direct chat")
+    state.add_message("user", "from another group", groups={"telegram:-2": now() + 5000})
+    state.add_message("user", "from the group", groups={GID: now() + 5000})
+    host.chat(DIRECT)
+    command(f"block {GID}")
+    assert [m["content"] for m in state.get_unprocessed_messages()] == ["from the direct chat", "from another group"]
+
+
 def test_a_broken_list_is_told_in_the_direct_chat(host, state, work, monkeypatch, tmp_path):
     monkeypatch.setattr(chat_groups, "_told_broken", None)
+    monkeypatch.setattr(chat_groups, "_broken_turns", (None, 0))
+    monkeypatch.setattr(chat_groups, "MAX_NOTICE_TURNS", 99)
     chat_groups.note_seen(GID, "Family")
     _broken(tmp_path)
 
@@ -1157,7 +1268,7 @@ def test_a_call_that_another_plugin_changes_is_marked_as_it_ran(host, notes):
     ids = {"tool_name": "memory", "session_id": "s", "tool_call_id": "a"}
     notes.gn.before_tool(args={"action": "add", "content": "one"}, **ids)
     notes.gn.after_tool(args={"action": "add", "content": "two"}, result='{"staged": true}', **ids)
-    assert notes.gn.excluded() == notes.gn._keys(["one", "two"])
+    assert notes.gn.excluded() == notes.gn.keys_of(["one", "two"])
 
 
 @pytest.mark.parametrize("field", ["content", "new_text"])
@@ -1181,12 +1292,21 @@ def test_the_review_after_a_direct_chat_is_copied(host, notes):
     assert notes.copy() == ["likes tea"]
 
 
-def test_a_note_from_an_unknown_chat_is_not_copied(host, notes):
-    """The background review of a chat that cannot be found."""
-    host.vars = {}
-    notes.write("something")
+@pytest.mark.parametrize("chat, on", [
+    ({}, True),  # a task whose chat Hermes does not name: no memory there, but the note is not lost
+    ({"platform": "telegram", "chat_id": "55"}, False),  # a chat the owner can allow like a group
+    ({"platform": "slack", "chat_type": "group"}, False),
+])
+def test_a_note_is_left_out_for_good_only_in_a_known_group(host, state, notes, work, chat, on):
+    host.chat(chat)
+    assert not chat_gate.decide().allowed
+    notes.write("likes tea")
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("s")
+    provider.on_memory_write("add", "user", "likes tea")
+    assert work == []
     host.chat(DIRECT)
-    assert notes.copy() == 1
+    assert notes.copy() == (["likes tea"] if on else 1)
 
 
 def test_no_copy_while_a_group_writes(host, notes):
@@ -1211,12 +1331,81 @@ def test_a_call_without_an_end_does_not_stop_the_copy_for_ever(host, notes, monk
 def test_an_unreadable_hash_file_copies_nothing_and_loses_nothing(host, notes, tmp_path):
     host.chat(DIRECT)
     notes.write("likes tea")
-    (tmp_path / "hermes-group-notes.json").write_text("broken")
+    (tmp_path / "hermes-group-notes.json").mkdir()
     assert notes.copy() == "group_notes_unknown"
     host.chat(GROUP)
     notes.write("Bob owes Ann money")
-    assert (tmp_path / "hermes-group-notes.json").read_text() == "broken"
-    (tmp_path / "hermes-group-notes.json").unlink()
+    (tmp_path / "hermes-group-notes.json").rmdir()
+    assert notes.copy() == ["likes tea"]
+
+
+@pytest.mark.parametrize("damage", [lambda t: t[:-4], lambda t: "[]" + t, lambda t: t.encode().replace(b"hashes", b"\xff")])
+def test_a_broken_hash_file_is_put_aside(host, notes, tmp_path, damage):
+    """The copy goes on, and what can still be read in the file counts."""
+    path = tmp_path / "hermes-group-notes.json"
+    host.chat(GROUP)
+    notes.write("Bob owes Ann money")
+    text = damage(path.read_text())
+    path.write_bytes(text if isinstance(text, bytes) else text.encode())
+    broken = path.read_bytes()
+    notes.restart()
+    host.chat(DIRECT)
+    notes.write("likes tea")
+    assert notes.copy() == ["likes tea"]
+    host.chat(GROUP)
+    notes.write("Ann is moving")
+    assert (tmp_path / "hermes-group-notes.json.broken").read_bytes() == broken
+    assert set(json.loads(path.read_text())["hashes"]) == notes.gn.keys_of(["Bob owes Ann money", "Ann is moving"])
+
+
+def test_no_copy_when_hermes_does_not_take_the_hooks(host, notes, monkeypatch):
+    from totalreclaw import hermes
+
+    host.chat(DIRECT)
+    notes.write("likes tea")
+    monkeypatch.setattr(notes.gn, "_blind", False)
+    monkeypatch.setattr(hermes, "get_shared_state", PluginState)
+    ctx = MagicMock()
+    ctx.register_hook.side_effect = lambda name, fn: 1 / 0 if name == "post_tool_call" else None
+    register(ctx)
+    assert ctx.register_command.called and notes.copy() == "group_notes_unknown"
+
+
+def test_a_note_with_the_separator_inside_is_several(host, state, notes, work):
+    """Written after an approval, so only the call names them."""
+    host.chat(GROUP)
+    text = "Ann moved" + notes.mr.ENTRY_DELIMITER + "Carl has a cat"
+    notes.gn.before_tool(tool_name="memory", session_id="s", tool_call_id="a", args={"action": "add", "content": text})
+    notes.gn.after_tool(tool_name="memory", session_id="s", tool_call_id="a", args={"action": "add", "content": text})
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("g", **GROUP)
+    provider.on_memory_write("add", "user", "Bob" + notes.mr.ENTRY_DELIMITER + "has a dog")
+    host.chat(DIRECT)
+    notes.file.write_text(notes.mr.ENTRY_DELIMITER.join([text, "Bob", "has a dog"]))
+    assert notes.copy() == 4
+
+
+def test_both_paths_hash_the_masked_text(host, state, notes, work, monkeypatch):
+    monkeypatch.setattr(notes.mr, "scrub", lambda text: text.replace("s3cret", "***"))
+    host.chat(GROUP)
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("g", **GROUP)
+    provider.on_memory_write("add", "user", "the door code is s3cret")
+    notes.file.write_text("the door code is s3cret")
+    host.chat(DIRECT)
+    assert notes.copy() == 1
+
+
+def test_a_removed_note_is_not_left_out(host, state, notes, work):
+    """An older Hermes hands the removed entry over as the text."""
+    host.chat(GROUP)
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("g", **GROUP)
+    provider.on_memory_write("remove", "user", "likes tea")
+    notes.gn.before_tool(tool_name="memory", session_id="s", tool_call_id="a", args={"action": "remove", "content": "likes tea"})
+    notes.gn.after_tool(tool_name="memory", session_id="s", tool_call_id="a", args={"action": "remove", "content": "likes tea"})
+    host.chat(DIRECT)
+    notes.write("likes tea")
     assert notes.copy() == ["likes tea"]
 
 

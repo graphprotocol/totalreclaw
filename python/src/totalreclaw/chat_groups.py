@@ -22,7 +22,7 @@ import re
 import tempfile
 import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -376,7 +376,8 @@ def _locked(path: Path) -> Iterator[None]:
     try:
         yield
     finally:
-        lock.unlink(missing_ok=True)
+        with suppress(OSError):  # what was written is written; a lock that stays gets old
+            lock.unlink(missing_ok=True)
 
 
 def _create(path: Path) -> None:
@@ -471,7 +472,41 @@ def note_seen(gid: Optional[str], name: Any = None) -> None:
         logger.debug("TotalReclaw: group list not updated (%s)", type(exc).__name__)
 
 
+#: So many turns get a notice at most, also when no answer shows it.
+MAX_NOTICE_TURNS = 3
 _told_broken: Optional[int] = None
+_uncounted_turns = 0  # could not be written to disk
+_broken_turns = (None, 0)  # which state of the broken file, turns
+
+
+def _notice_turns(data: dict) -> int:
+    turns = data.get("notice_turns")
+    return turns if type(turns) is int else 0
+
+
+def notice_given() -> None:
+    """One more turn got the notice. The number is on disk, so a restart does
+    not start again. Never raises."""
+    global _uncounted_turns
+    try:
+        with _locked(seen_path()):
+            data = _read_seen()
+            _write_json(seen_path(), {**data, "notice_turns": _notice_turns(data) + 1})
+    except Exception as exc:  # noqa: BLE001 - counted in this process
+        _uncounted_turns += 1
+        logger.debug("TotalReclaw: group notice not counted (%s)", type(exc).__name__)
+
+
+def broken_notice_given() -> None:
+    """One more turn got the notice about the file. Never raises."""
+    global _broken_turns
+    try:
+        state = _changed_at()
+    except OSError:
+        return
+    _broken_turns = (state, _broken_turns[1] + 1 if _broken_turns[0] == state else 1)
+    if _broken_turns[1] >= MAX_NOTICE_TURNS:
+        broken_notice_shown()
 
 
 def broken_notice() -> Optional[str]:
@@ -500,7 +535,9 @@ def _open_notice() -> int:
     """How many groups the notice is about; 0 when it was shown or not due."""
     data = _read_seen()
     allowed = allowed_groups()
-    return 0 if data.get("notice") else sum(e["id"] not in allowed for e in data["seen"])
+    if data.get("notice") or _notice_turns(data) + _uncounted_turns >= MAX_NOTICE_TURNS:
+        return 0
+    return sum(e["id"] not in allowed for e in data["seen"])
 
 
 def notice() -> Optional[str]:
@@ -522,6 +559,8 @@ def notice() -> Optional[str]:
 def notice_shown() -> None:
     """The owner has read it: never show it again on this machine. Never raises."""
     try:
+        if _read_seen().get("notice"):
+            return
         with _locked(seen_path()):
             _write_json(seen_path(), {**_read_seen(), "notice": _today()})
     except Exception as exc:  # noqa: BLE001 - it is shown once more
@@ -533,9 +572,13 @@ def notice_shown() -> None:
 _HELP = "I know: list, allow <number>, block <number>, remove <number>, allow jobs, block jobs."
 
 
-def _label(entry: dict) -> str:
-    platform, _, chat = entry["id"].partition(":")
-    return f"{entry.get('name') or chat} ({platform.capitalize()})"
+def _shown(gid: str) -> str:
+    return "".join(ch if ch.isprintable() else "?" for ch in gid)
+
+
+def _name(entry: dict) -> str:
+    """The group chooses its name, so it always comes last."""
+    return f" Name: {entry['name']}." if entry.get("name") else ""
 
 
 def _list_text() -> str:
@@ -547,14 +590,15 @@ def _list_text() -> str:
         seen = _read_seen()["seen"]
     except (OSError, ValueError, RecursionError):
         seen = []
-        lines.append("I cannot read the list of groups. Write to me in the group once, then try again.")
+        lines.append(
+            f"I cannot read the list of groups, {seen_path()}. Write to me in the group once, then try again. "
+            "The full id of a group works without the list.")
     else:
         if not seen and not allowed:
             lines.append("I have not seen a group yet. Write to me in the group once, then try again.")
-    # The group chooses its name. The id and the date tell two equal names apart.
     lines += [
-        f"{e['n']}. {_label(e)}: {'on' if e['id'] in allowed else 'off'}. "
-        f"Id {e['id']}, first seen {str(e.get('first') or e.get('date') or 'before')[:10]}."
+        f"{e['n']}. {_shown(e['id'])} (first seen {str(e.get('first') or e.get('date') or 'before')[:10]}): "
+        f"{'on' if e['id'] in allowed else 'off'}.{_name(e)}"
         for e in seen
     ]
     lines += [f"{gid}: on." for gid in sorted(allowed - {e["id"] for e in seen})]
@@ -586,6 +630,13 @@ def owner_command(args: Any = "") -> str:
     the full id; a number is never used again for another group. ``allow jobs``
     and ``block jobs`` set the switch for jobs. The caller makes sure that the
     owner is asking."""
+    answer = _run_command(args)
+    if seen_groups():  # who uses the command knows the rule
+        notice_shown()
+    return answer
+
+
+def _run_command(args: Any) -> str:
     words = str(args or "").split()
     if not words or words[0].lower() == "list":
         return _list_text()
@@ -599,12 +650,17 @@ def owner_command(args: Any = "") -> str:
             "cannot tell who made it. Groups stay off unless you allow them."
             if on else "Scheduled jobs: off. A job uses memory only between direct chats."
         )
-    entry = next((e for e in seen_groups() if target in (str(e["n"]), e["id"])), None)
-    gid = entry["id"] if entry else target
-    platform, _, chat = gid.partition(":")
-    if entry is None and not (platform and chat):
-        return "There is no group with this number.\n" + _list_text()
-    label = _label(entry or {"id": gid})
+    # The same form as the gate asks for, so that "on" is true.
+    platform, _, chat = target.partition(":")
+    gid = group_id(platform, chat)
+    entry = next((e for e in seen_groups() if str(e["n"]) == target or gid == e["id"]), None)
+    if entry:
+        gid = entry["id"]
+    if not gid:
+        problem = "This is no full id. It looks like telegram:-1001234567890." if ":" in target else (
+            "There is no group with this number.")
+        return f"{problem}\n{_list_text()}"
+    label, name = _shown(gid), _name(entry or {})
 
     def change(data: dict) -> None:
         data["allowed"] = [e for e in data["allowed"] if not (isinstance(e, str) and _clean(e) == gid)]
@@ -617,10 +673,10 @@ def owner_command(args: Any = "") -> str:
     if on:
         return (
             f"{label}: on. Everybody in this group who can talk to me can now read, change "
-            "and add to your memory."
+            f"and add to your memory.{name}"
         )
     if action == "block":
-        return f"{label}: off. I no longer use memory there. What is already stored stays."
+        return f"{label}: off. I no longer use memory there. What is already stored stays.{name}"
     try:
         with _locked(seen_path()):
             data = _read_seen()  # keeps ``next``: the number is not used again
@@ -628,8 +684,8 @@ def owner_command(args: Any = "") -> str:
             _write_json(seen_path(), data)
     except Exception as exc:  # noqa: BLE001
         logger.warning("TotalReclaw: %s not changed (%s)", SEEN_FILENAME, type(exc).__name__)
-        return f"{label}: off. It is still on the list, because {seen_path()} cannot be read or written."
-    return f"{label}: off and no longer on the list. It comes back, off, when somebody writes to me there."
+        return f"{label}: off. It is still on the list, because {seen_path()} cannot be read or written.{name}"
+    return f"{label}: off and no longer on the list. It comes back, off, when somebody writes to me there.{name}"
 
 
 def _saved(change: Any) -> Optional[str]:

@@ -14,17 +14,11 @@ OpenClaw's, but we use the same namespaced name preemptively so a
 future Hermes wiring lands without re-rolling the docs / SKILL.md
 contract on both sides.
 
-NOTE on Hermes-side wiring: as of Hermes ``hermes-agent`` 2026.4.x the
-plugin context API does NOT expose ``register_command()`` (the Hermes
-team has it on the roadmap — see ``website/docs/guides/build-a-hermes-
-plugin.md`` line 240). Until that lands, this module is **shipped as
-an exported util** so:
-
-  * The matrix is unit-testable + version-pinned.
-  * When Hermes adds ``register_command``, the plugin's
-    ``register()`` can wire ``/totalreclaw-restart`` in two lines.
-  * Documentation surfaces (SKILL.md, hermes-setup.md) can link the
-    user to the per-tier reasoning if their config rejects them.
+NOTE on Hermes-side wiring: Hermes has ``ctx.register_command()`` (seen in
+0.22.5 and 0.23.4, where ``/totalreclaw-groups`` uses it), but
+``/totalreclaw-restart`` is not registered yet. This module is an exported
+util, so the matrix is unit-tested and documentation can link the user to the
+per-tier reasoning.
 
 Tier order (highest priority first):
 
@@ -39,7 +33,7 @@ Rejection ONLY when explicit config exists and excludes the invoker.
 
 Pure (no fs / network side effects). Filesystem lookups are passed in
 via ``RestartAuthDeps`` — the test suite injects mocks; production
-plumbing (when Hermes ``register_command`` lands) reads from the
+plumbing (once the command is registered) reads from the
 gateway config + the inbound-user tracker.
 """
 from __future__ import annotations

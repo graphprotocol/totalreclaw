@@ -455,7 +455,7 @@ Memory works in direct chats. Groups need to be allowed by the owner.
 To allow a group:
 
 1. Write to the agent once in the group.
-2. In your direct chat with the agent, send `/totalreclaw-groups`. It lists the groups with a number: `1. Family (Telegram): off. Id telegram:-1001234567890, first seen 2026-12-23.` A group chooses its own name, so check the id when two names look the same.
+2. In your direct chat with the agent, send `/totalreclaw-groups`. It lists the groups with a number: `1. telegram:-1001234567890 (first seen 2026-12-23): off. Name: Family.` A group chooses its own name, so check the id when two names look the same.
 3. Send `/totalreclaw-groups allow 1`.
 
 | Command | What it does |
@@ -466,7 +466,9 @@ To allow a group:
 | `/totalreclaw-groups remove 1` | Memory off in group 1, and the group leaves the list. The list holds at most 20 groups. |
 | `/totalreclaw-groups allow jobs` / `block jobs` | Memory on or off in jobs and board workers without a direct chat. |
 
-No restart is needed. An "allow" counts from that moment: TotalReclaw saves what is said in the group after it. A number is never used again for another group. In place of the number you can give the id. The same commands work in the terminal as `totalreclaw groups`, `totalreclaw groups allow 1` and so on. In a chat the command works only when the chat is direct, and it is not a tool that the agent can call. Anybody who may write to the agent directly can use it. After the agent has seen a group that is not allowed, it tells you about this rule once in your direct chat.
+The command needs a Hermes with plugin commands; it was tested with Hermes 0.22.5 and 0.23.4. On an older Hermes use `totalreclaw groups` in the terminal. In Telegram, use `/totalreclaw_groups` or type the command: a tap on `/totalreclaw-groups` can send only its first part. In Slack a new command appears after you update the app manifest; until then use `/hermes totalreclaw-groups`.
+
+No restart is needed. An "allow" counts from that moment: TotalReclaw saves what is said in the group after it. A number is never used again for another group. In place of the number you can give the full id, also when the list cannot be read. The same commands work in the terminal as `totalreclaw groups`, `totalreclaw groups allow 1` and so on. In a chat the command works only when the chat is direct, and it is not a tool that the agent can call. Anybody who may write to the agent directly can use it, unless you set `allow_admin_from` for the platform in Hermes: then only these people can. After the agent has seen a group that is not allowed, it tells you about this rule in your direct chat. It stops when an answer has shown it, when you use the command, or after three turns. With `allow_admin_from`, only these people get it.
 
 One exception to "dropped": conversations and facts that an older version left waiting have no group noted and are still saved.
 
@@ -488,6 +490,9 @@ Everybody in an allowed group who can talk to the agent can read, change and add
 
 **Known limits:**
 
+- Notes that Hermes wrote before this version, or before you installed TotalReclaw, carry no mark of the chat they are from. They can still be copied.
+- Where Hermes names no chat (a `/bg` task, a conversation that goes on in the app), a new note is not copied at that moment. A later direct chat copies it.
+- Hermes also starts turns itself, for example when a background command has finished. Such a turn follows the chat it answers in.
 - A group conversation that you continue in Hermes' app after `/new` has no memory. The same is true for a direct one, because Hermes does not say which it was.
 - With `plugins.isolation: host` in Hermes' settings, the plugin runs in a process of its own that never knows the chat. Memory is off there in every chat. The default is `in_process`.
 - When a message in an allowed group quotes an older one, the quote is part of the message.

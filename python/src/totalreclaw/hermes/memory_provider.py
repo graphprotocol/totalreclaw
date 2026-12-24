@@ -72,7 +72,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from . import chat_gate, group_notes
-from .memory_reconcile import entry_key
 from ..chat_groups import may_use
 from ..phrase_account import refused_phrase_of
 
@@ -944,9 +943,10 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         chat = chat_gate.decide(self._chat)
         # The note stays in Hermes' file; the later copy must skip it too.
         written = content.get("text") if isinstance(content, dict) else content
-        note = [entry_key(written.strip())] if isinstance(written, str) and written.strip() else []
+        note = group_notes.keys_of([written]) if isinstance(written, str) and action != "remove" else set()
         if not chat_gate.may_copy_note(chat, self._session_id):
-            group_notes.remember(note)
+            if chat_gate.of_a_group(chat):
+                group_notes.remember(note)
             return
 
         if isinstance(content, dict):
