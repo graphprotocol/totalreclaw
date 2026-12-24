@@ -48,6 +48,8 @@ Key properties:
 
 ### What You Need
 
+In Hermes, import a Mem0 export file (see "File-based import" below): the Hermes import does not take an API key.
+
 1. A **Mem0 API key** — get it from [app.mem0.ai](https://app.mem0.ai) → Settings → API Keys.
 2. Your **Mem0 user ID** (optional — defaults to `"user"`). This is the `user_id` you used when storing memories via the Mem0 API or SDK.
 
