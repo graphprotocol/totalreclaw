@@ -109,7 +109,7 @@ NEVER echo, generate, or ask the user to paste a recovery phrase in chat. NEVER 
 4. All encryption — XChaCha20-Poly1305 for memories, blind indices for search trapdoors, content fingerprinting — happens inside the MCP server process on your machine. The relay only ever sees ciphertext.
 5. Unlike OpenClaw and Hermes, the MCP server has **no lifecycle hooks** — there's no auto-recall on every message and no auto-extract every N turns. The host agent (Claude Code, etc.) calls `totalreclaw_remember` and `totalreclaw_recall` explicitly when its prompt context tells it to.
 
-First real interaction downloads a ~600 MB embedding model (cached locally, one-time).
+First real interaction downloads a ~230 MB embedding model (cached locally, one-time).
 
 ---
 
@@ -259,7 +259,7 @@ Upgrade: *"Upgrade my TotalReclaw subscription."*
 - **`totalreclaw_pair` says TotalReclaw is already set up**: a credentials file already exists on this computer, so pairing won't replace it. If tools still say "not configured", restart the host; if they mention the keychain, the account belongs to a Hermes install that keeps its phrase in the system keychain, which the MCP server can't read yet.
 - **Tools say the recovery phrase is not valid or cannot be read**: the server checks the BIP-39 checksum and refuses a phrase with a typo or an invented one. If the phrase is in `TOTALRECLAW_RECOVERY_PHRASE`, remove it from the MCP config, restart, and pair. If it is in `credentials.json`, keep an exact copy of the old text first. For extra spaces, tabs or line breaks, ask your agent to pair again with `mode: "import"` and enter the same words written with single spaces. For a wrong checksum the pairing page refuses the same words: compare them with your written copy and import the correct phrase. If you have no correct phrase, pair with `mode: "generate"` (a new, empty vault) and keep the old text. The agent must also pass `replace: true`, and the pairing page asks you to confirm the replacement. The old file stays on disk as `credentials.json.replaced-<time>`, in plain text: delete it when you no longer need it. See [Recovery phrase checks](../../mcp/README.md#recovery-phrase-checks).
 - **"Not authenticated" / 401**: if you imported an existing phrase, check it — exact words, exact order. Pair again with `mode: "import"` to re-enter it.
-- **First-run is slow / model download**: the embedding model is ~600 MB, downloaded once and cached. Be patient on first call.
+- **First-run is slow / model download**: the embedding model is ~230 MB, downloaded once and cached. Be patient on first call.
 - **Quota exceeded (403)**: free tier has a monthly memory cap. Upgrade with *"Upgrade my TotalReclaw subscription"*.
 - **Recovery phrase appeared in chat**: treat it as exposed and file a bug. The leaked phrase can't be made private again once it has been through LLM context; move your memories to a new account (ask `totalreclaw_support` for help).
 
