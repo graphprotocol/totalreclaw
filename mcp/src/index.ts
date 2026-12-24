@@ -2799,6 +2799,10 @@ function unsupportedInSubgraph(message: string): ToolResponse {
   return { content: [{ type: 'text', text: JSON.stringify({ error: message }) }], isError: true };
 }
 
+const IMPORT_ELSEWHERE =
+  'Import is not available through this server on the managed service yet. Hermes and the OpenClaw plugin import with a Pro plan: ' +
+  'https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/importing-memories.md';
+
 function subgraphBundle(state: SubgraphState): HandlerBundle {
   return {
     totalreclaw_remember: async (args) => withForgottenCheck(await handleRememberSubgraph(state, args), forgottenOf(state).list),
@@ -2810,13 +2814,13 @@ function subgraphBundle(state: SubgraphState): HandlerBundle {
     totalreclaw_retype: (args) => handleRetypeWithDeps(args, buildMetadataOpDepsFromState(state)),
     totalreclaw_set_scope: (args) => handleSetScopeWithDeps(args, buildMetadataOpDepsFromState(state)),
     totalreclaw_export: async () =>
-      unsupportedInSubgraph('Export is not yet supported with the managed service. Use self-hosted mode for export.'),
+      unsupportedInSubgraph('Export is not available through this server on the managed service yet. The web vault exports all memories: https://app.totalreclaw.xyz (Settings).'),
     totalreclaw_import: async () =>
-      unsupportedInSubgraph('Import is not yet supported with the managed service. Use self-hosted mode for import.'),
+      unsupportedInSubgraph('Restoring a TotalReclaw export is not available on the managed service yet. Memories that are already in your account need no import.'),
     totalreclaw_import_from: async () =>
-      unsupportedInSubgraph('Import from external sources is not yet supported with the managed service. Use self-hosted mode for import.'),
+      unsupportedInSubgraph(IMPORT_ELSEWHERE),
     totalreclaw_import_batch: async () =>
-      unsupportedInSubgraph('Batch import is not yet supported with the managed service. Use self-hosted mode for import.'),
+      unsupportedInSubgraph(IMPORT_ELSEWHERE),
     totalreclaw_consolidate: async () =>
       unsupportedInSubgraph('Consolidation is not supported with the managed service. On-chain facts require tombstone-based dedup which is handled automatically at store time.'),
   };

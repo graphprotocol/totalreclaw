@@ -63,6 +63,10 @@ let marksFailed = false;
 
 /** Did the last poll read nothing because of the marks file? For the status. */
 export const marksNotUsable = (): boolean => marksFailed;
+/** The reader reads nothing now for another reason: the last answer is old. */
+export const clearMarksFailure = (): void => {
+  marksFailed = false;
+};
 
 /** Groups that sent messages and that the owner has not allowed. */
 export function skippedGroups(dir: string): SeenGroup[] {

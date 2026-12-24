@@ -339,6 +339,8 @@ async function startServer(relayUrl: string, env: Record<string, string> = {}) {
     stderr: () => stderr,
     status: async () =>
       JSON.parse((await request('tools/call', { name: 'totalreclaw_status', arguments: {} })).result.content[0].text),
+    tool: async (name: string, args: object = {}) =>
+      JSON.parse((await request('tools/call', { name, arguments: args })).result.content[0].text),
     /** The first poll runs 5 s after the start. */
     waitFor: async (pattern: RegExp, seconds = 30) => {
       for (let i = 0; i < seconds * 10 && !pattern.test(stderr); i++) await new Promise((r) => setTimeout(r, 100));
@@ -484,6 +486,24 @@ test('the status says when the marks file of the group rule cannot be used', asy
     expect(status.automatic_capture.not_saved).toContain('groups-marks.json');
     expect(status.formatted).toContain('Nothing is captured');
     expect(fs.readFileSync(server.stateFile).equals(server.bytes)).toBe(true);
+  } finally {
+    server.stop();
+    relay.close();
+  }
+}, 60_000);
+
+test('export and import on the managed service name what works, not self-hosted mode', async () => {
+  const relay = await listen(relayHandler);
+  const server = await startServer(relay.url);
+  try {
+    const said = async (name: string, args: object) => String((await server.tool(name, args)).error);
+    expect(await said('totalreclaw_export', {})).toContain('https://app.totalreclaw.xyz');
+    const imported = await said('totalreclaw_import_from', { source: 'mem0' });
+    expect(imported).toContain('Hermes and the OpenClaw plugin import with a Pro plan');
+    expect(await said('totalreclaw_import_batch', { source: 'gemini' })).toBe(imported);
+    const restored = await said('totalreclaw_import', { content: '[]' });
+    expect(restored).toContain('Restoring a TotalReclaw export is not available');
+    for (const text of [imported, restored]) expect(text).not.toMatch(/self-hosted/i);
   } finally {
     server.stop();
     relay.close();
