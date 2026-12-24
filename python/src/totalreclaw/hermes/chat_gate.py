@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Optional
 
+from totalreclaw.agent.llm_client import several_profiles
 from totalreclaw.chat_groups import (
     COMMAND,
     DIRECT,
@@ -316,10 +317,28 @@ def _chats(host: dict, serves: bool, identity: Optional[Mapping[str, Any]], hint
     return found or [Chat(UNKNOWN if serves else DIRECT)]
 
 
-def decide(identity: Optional[Mapping[str, Any]] = None, platform: Any = None) -> Decision:
+#: The kind when one Hermes process serves several profiles.
+PROFILES = "profiles"
+PROFILES_NOTE = (
+    "I do not use memory here by myself, because this Hermes serves several profiles."
+)
+
+
+def _profile_bound() -> bool:
+    """Hermes says which profile this call is for."""
+    override = getattr(sys.modules.get("hermes_constants"), "get_hermes_home_override", None)
+    return bool(override and override())
+
+
+def decide(
+    identity: Optional[Mapping[str, Any]] = None, platform: Any = None, explicit: bool = False,
+) -> Decision:
     """May this conversation use memory? *identity* is what the provider's
-    ``initialize()`` got; *platform* is what a turn hook got. Never raises; a
-    failure means no."""
+    ``initialize()`` got; *platform* is what a turn hook got; *explicit* is a
+    tool call. With several profiles in one process only a tool call whose
+    profile is known may. Never raises; a failure means no."""
+    if several_profiles() and not (explicit and _profile_bound()):
+        return Decision(False, PROFILES)
     # With ``plugins.isolation: host`` Hermes runs plugins in a process of their
     # own, and tells it nothing about the chat.
     if os.environ.get("HERMES_PLUGIN_HOST_PROCESS"):
@@ -450,6 +469,8 @@ def note_group() -> None:
 
 def user_note(chat: Decision) -> str:
     """The sentence for the user. It never says whether a memory exists."""
+    if chat.kind == PROFILES:
+        return PROFILES_NOTE
     if chat.job:
         return JOB_NOTE
     if chat.kind == AGENT:
@@ -481,7 +502,7 @@ def gated(handler: Callable[..., Any]) -> Callable[..., Any]:
         return refusal(chat)
 
     def call(args: Any, **kwargs: Any) -> Any:
-        chat = decide()
+        chat = decide(explicit=True)
         return handler(args, **kwargs) if chat.allowed else _refuse(chat)
 
     return call

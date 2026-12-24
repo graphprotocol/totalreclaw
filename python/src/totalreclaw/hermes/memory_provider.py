@@ -71,6 +71,7 @@ import weakref
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
+from ..agent.llm_client import several_profiles
 from . import chat_gate, group_notes
 from ..chat_groups import may_use
 from ..phrase_account import refused_phrase_of
@@ -480,7 +481,7 @@ def _queue_reconcile(state: "PluginState") -> None:
     try:
         from . import memory_reconcile
 
-        if not memory_reconcile.auto_reconcile_enabled() or not state.is_configured():
+        if several_profiles() or not memory_reconcile.auto_reconcile_enabled() or not state.is_configured():
             return
         if not _MIRROR_WORKER.submit(functools.partial(_run_reconcile, state)):
             logger.warning("memory reconcile: queue full, pass skipped")
@@ -666,7 +667,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         """
         for name, module, attr in _TOOL_HANDLERS:
             if name == tool_name:
-                chat = chat_gate.decide(self._chat)
+                chat = chat_gate.decide(self._chat, explicit=True)
                 if not chat.allowed:
                     return chat_gate.refusal(chat)
                 if module == "tools":

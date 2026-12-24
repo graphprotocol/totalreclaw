@@ -654,6 +654,24 @@ def _hermes_home() -> Path:
     return root
 
 
+SEVERAL_PROFILES_REASON = (
+    "this Hermes process serves several profiles, so automatic memory is off"
+)
+
+
+def several_profiles() -> bool:
+    """One Hermes process serves several profiles (``multiplex_profiles``).
+
+    Threads and process variables then do not say which profile they work for,
+    so nothing runs by itself. A failure of Hermes' own check counts as yes.
+    """
+    active = getattr(_sys.modules.get("agent.secret_scope"), "is_multiplex_active", None)
+    try:
+        return bool(active and active())
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _hermes_install() -> Optional[tuple[Path, Optional[Path]]]:
     """``(home, config.yaml or None)`` when there is a Hermes config, else None.
 
@@ -803,6 +821,20 @@ def _pool_credentials(home: Path) -> dict[str, _PoolEntry]:
                 url if isinstance(url, str) else "",
                 str(entries[0].get("source") or "").startswith("env:"),
             ))
+    return found
+
+
+def _stored_addresses(home: Path, provider: str) -> set[str]:
+    """The own addresses among the usable stored sign-ins of ``provider``.
+    Hermes moves on to the next one when a key is refused."""
+    found: set[str] = set()
+    for auth in _auth_stores(home):
+        pool = auth.get("credential_pool")
+        rows = pool.get(provider) if isinstance(pool, dict) else None
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and row.get("access_token") and not _used_up(row):
+                url = row.get("base_url")
+                found.add(url.rstrip("/") if isinstance(url, str) else "")
     return found
 
 
@@ -986,6 +1018,9 @@ def _request_shape(provider: str, url: str, api_mode: object) -> tuple[str, str]
 _HERMES_FORMAT = "hermes"
 
 #: Never through Hermes: for these names it can pick a provider by itself.
+#: Address variables that Hermes does not name after the provider.
+_HERMES_URL_VARS = {"kimi-coding": "KIMI_BASE_URL", "openai-codex": "HERMES_CODEX_BASE_URL"}
+
 _NOT_THROUGH_HERMES = frozenset({"", "auto", "main", "moa", "custom", "openrouter", "or"})
 
 _HERMES_CALL_ARGS = frozenset(
@@ -1037,18 +1072,29 @@ def _hermes_llm_call(provider: str, home: Path) -> Optional[Any]:
     return call
 
 
-def _hermes_uses_address(provider: str, model: str, url: str) -> bool:
-    """Whether Hermes' client for ``provider`` goes to the host of ``url``."""
+def _hermes_client_problem(provider: str, model: str, url: str) -> str:
+    """Why Hermes' client for ``provider`` cannot be used, or ``""``: it has no
+    sign-in, or it does not go to the host of ``url`` (the user's own address,
+    ``""`` for none). No text of a chat is sent."""
+    shown = re.sub(r"[^A-Za-z0-9_.:-]", "?", provider)[:64]
     try:
         module = importlib.import_module("agent.auxiliary_client")
         client, _ = module.resolve_provider_client(
-            provider, model=model, async_mode=True, explicit_base_url=url
+            provider, model=model, async_mode=True, explicit_base_url=url or None
         )
-        got, want = urlparse(str(client.base_url)), urlparse(url)
-        return (got.scheme, got.netloc) == (want.scheme, want.netloc)
-    except Exception as e:
+        if client is None:
+            return f"no sign-in for provider {shown}: sign in to it in Hermes"
+        if url:
+            got, want = urlparse(str(client.base_url)), urlparse(url)
+            if (got.scheme, got.netloc) != (want.scheme, want.netloc):
+                return (
+                    f"Hermes would not send to your address for provider {shown}: "
+                    "check model.base_url"
+                )
+    except Exception as e:  # its text can hold a key or an address
         logger.debug("Hermes client check failed (%s)", type(e).__name__)
-        return False
+        return f"no sign-in for provider {shown}: sign in to it in Hermes"
+    return ""
 
 
 def _readable(*urls: str) -> bool:
@@ -1070,6 +1116,8 @@ def _resolve_from_hermes(
     its default; when the first two differ, no call. A key never goes to
     another provider's address. The reason never holds a key or an address.
     """
+    if several_profiles():
+        return None, SEVERAL_PROFILES_REASON
     cfg: object = {}
     if config_path is not None:
         try:
@@ -1212,6 +1260,16 @@ def _resolve_from_hermes(
             )
     elif named_in_config and _hermes_llm_call(name, home) is not None:
         stored = _pool_credentials(home).get(name)
+        if stored and not stored.token:
+            return None, f"several sign-ins for provider {shown} and none is marked active"
+        url_var = _HERMES_URL_VARS.get(name, f"{name.upper().replace('-', '_')}_BASE_URL")
+        env_url = var(url_var).rstrip("/")
+        if config_url and env_url and env_url != config_url.rstrip("/"):
+            return None, (
+                f"provider {shown} has two addresses: model.base_url and {url_var} differ"
+            )
+        if len(_stored_addresses(home, name)) > 1:
+            return None, f"the stored sign-ins of provider {shown} have different addresses"
         stored_url = stored.url.rstrip("/") if stored else ""
         if config_url and stored_url and config_url.rstrip("/") != stored_url:
             return None, (
@@ -1221,9 +1279,9 @@ def _resolve_from_hermes(
         own_call, api_key, url = name, "", config_url or stored_url
     else:
         return None, (
-            f"TotalReclaw cannot use provider {shown} for extraction. It can use: "
-            f"{', '.join(sorted([*_HERMES_PROVIDER_KEY_MAP, 'custom']))}, and inside Hermes "
-            "0.22.5 or newer another provider that model.provider names"
+            f"TotalReclaw cannot use provider {shown} for extraction with this Hermes. Update "
+            "Hermes, or set model.provider to one of: "
+            f"{', '.join(sorted([*_HERMES_PROVIDER_KEY_MAP, 'custom']))}"
         )
 
     if not _readable(url):
@@ -1243,11 +1301,8 @@ def _resolve_from_hermes(
             "(or a model env var, e.g. HERMES_MODEL)"
         )
     if own_call:
-        if url and not _hermes_uses_address(own_call, model, url):
-            return None, (
-                f"Hermes would not send to your address for provider {shown}: "
-                "check model.base_url"
-            )
+        if problem := _hermes_client_problem(own_call, model, url):
+            return None, problem
         api_format = _HERMES_FORMAT
     else:
         url, api_format = _request_shape(provider, url, api_mode)
@@ -2091,8 +2146,8 @@ async def _call_hermes(
     if call is None:
         raise LLMUpstreamOutageError("Hermes' model call is not available", attempts=1)
     own_url = config.base_url or None  # the address of the user's config, or no call
-    if own_url and not _hermes_uses_address(provider, config.model, own_url):
-        raise LLMUpstreamOutageError("Hermes would not use the address in your config", attempts=1)
+    if problem := _hermes_client_problem(provider, config.model, config.base_url):
+        raise LLMUpstreamOutageError(problem, attempts=1)
     scoped = importlib.import_module("agent.auxiliary_client").scoped_runtime_main
 
     async def one(**kwargs: Any) -> Any:
