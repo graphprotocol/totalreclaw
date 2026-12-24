@@ -71,7 +71,7 @@ import weakref
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
-from . import chat_gate
+from . import chat_gate, group_notes
 from ..chat_groups import may_use
 from ..phrase_account import refused_phrase_of
 
@@ -843,6 +843,8 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         double-count against ``sync_turn``.
         """
         chat_gate.turn_author(kwargs.get("author_id"), kwargs.get("author_name"), kwargs.get("author_is_bot"))
+        if kwargs.get("author_is_bot"):  # known only here in some starts of Hermes
+            group_notes.turn_began(self._session_id)
 
     def on_pre_compress(self, messages: Optional[List[Dict[str, Any]]] = None, **kwargs: Any) -> str:
         """Hermes compaction hook — extract facts before context discard."""
@@ -940,7 +942,13 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         if not self._state.is_configured():
             return
         chat = chat_gate.decide(self._chat)
-        if not chat.allowed:
+        # The note stays in Hermes' file; the later copy must skip it too.
+        written = content.get("text") if isinstance(content, dict) else content
+        note = group_notes.keys_of([written]) if isinstance(written, str) and action != "remove" else set()
+        fate = group_notes.fate(chat, self._session_id)
+        if fate == "never":
+            group_notes.remember(note)
+        if fate != "copy":
             return
 
         if isinstance(content, dict):
@@ -1006,15 +1014,17 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
             )
 
         job = functools.partial(
-            self._mirror_job, action, target, work, dict.fromkeys(chat.groups, int(time.time() * 1000)))
+            self._mirror_job, action, target, work,
+            dict.fromkeys(chat.groups, int(time.time() * 1000)), note)
         if not _MIRROR_WORKER.submit(job):
             logger.warning(
                 "memory mirror: queue full, dropped %s (target=%s)", action, target
             )
 
     @staticmethod
-    def _mirror_job(action: str, target: str, work: Callable[[], Any], groups: Optional[dict] = None) -> None:
+    def _mirror_job(action: str, target: str, work: Callable[[], Any], groups: Optional[dict] = None, note: Any = ()) -> None:
         if not may_use(groups):  # the owner blocked the group while the job waited
+            group_notes.remember(note)
             logger.info("memory mirror: a group is no longer allowed; skipped %s (target=%s)", action, target)
             return
         try:
