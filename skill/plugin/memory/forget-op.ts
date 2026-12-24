@@ -161,6 +161,7 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites) {
         },
         submit: async (payloads) => {
           const batch = payloads.map(named);
+          for (const p of batch) if (p.encryptedBlob === TOMBSTONE_BLOB_HEX) writes.noteRemoval(deps.owner, p.id);
           const sent = await deps.submit(batch);
           recordSubmittedPayloads(writes, deps.owner, batch, sent);
           return sent;

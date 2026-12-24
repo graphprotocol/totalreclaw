@@ -78,6 +78,10 @@ export function hiddenRows(
 export const justRemoved = (owner: string, id: string, writes: RecentWrites): boolean =>
   writes.hides(owner, toPayloadId(owner, id));
 
+/** For the write gate: a row that was removed here is no proof that a memory is stored. */
+export const mayBeRemoved = (owner: string, id: string, writes: RecentWrites): boolean =>
+  writes.mayBeRemoved(owner, toPayloadId(owner, id));
+
 /**
  * Rank, then check only what came out, and rank again without the rows that
  * state a forgotten fact. A check of the whole pool stops the gateway for long.
@@ -437,7 +441,8 @@ export function guardedStore(
     // What was asked about is what is listed now; a later forget counts.
     const askedIds = forgotten.entries().map((e) => e.id);
     const result = await store({ ...input, askedIds });
-    if (result.ok && result.stored > 0) {
+    // Stored before this save (another client, say) is stored all the same.
+    if (result.ok && (result.stored > 0 || result.action === 'already_stored')) {
       gate.stored(text, reasoning);
       // A confirmed save: every entry it states goes, or search would hide it.
       if (verdict.releaseIds.length > 0) {

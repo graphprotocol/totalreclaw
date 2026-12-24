@@ -183,7 +183,7 @@ import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
-import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, mayBeRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
 import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-confirm.js';
@@ -1382,6 +1382,7 @@ async function loadWriteCandidates(
       authKeyHex,
     );
     for (const result of results) {
+      if (mayBeRemoved(accountOwner(), result.id, recentWrites)) continue; // the index is late
       try {
         const docJson = decryptFromHex(result.encryptedBlob, encryptionKey);
         if (isDigestBlob(docJson)) continue;
@@ -1945,6 +1946,7 @@ async function storeExtractedFacts(
     if (tombstonedIds.has(id)) return;
     tombstonedIds.add(id);
     if (isSubgraphMode()) {
+      recentWrites.noteRemoval(accountOwner(), id);
       const tombstone: FactPayload = {
         id,
         timestamp: new Date().toISOString(),
@@ -2128,7 +2130,7 @@ async function storeExtractedFacts(
             deps: {
               searchSubgraph: (owner, trapdoors, maxCandidates, authKey) =>
                 searchSubgraph(owner, trapdoors, maxCandidates, authKey).then((rows) =>
-                  rows.map((r) => ({
+                  rows.filter((r) => !mayBeRemoved(owner, r.id, recentWrites)).map((r) => ({
                     id: r.id,
                     encryptedBlob: r.encryptedBlob,
                     encryptedEmbedding: r.encryptedEmbedding ?? null,
