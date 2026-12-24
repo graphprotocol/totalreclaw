@@ -463,8 +463,8 @@ test('the status names skipped groups and says that jobs are not saved', async (
     await server.waitFor(/memory is off for this chat/);
     const status = await server.status();
     expect(status.groups_not_saved).toEqual([{ id: 'telegram:-100', name: 'Family' }]);
-    expect(status.jobs_not_saved).toBe(true);
-    expect(status.formatted).toContain('groups allow jobs');
+    expect(status.automatic_capture).toMatchObject({ enabled: true, not_saved: expect.stringContaining('groups allow jobs') });
+    expect(status.formatted).toContain('are not saved');
   } finally {
     server.stop();
     relay.close();

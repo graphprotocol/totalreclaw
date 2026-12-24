@@ -2722,17 +2722,20 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
     parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
   }
   if (jobsOff) {
-    parsed.jobs_not_saved = true;
-    if (typeof parsed.formatted === 'string') {
-      parsed.formatted +=
-        '\nNothing is saved from scheduled jobs and heartbeats. To allow them, the owner runs ' +
-        '`npx @totalreclaw/mcp-server groups allow jobs` in their own terminal.';
-    }
+    const notSaved =
+      'Scheduled jobs, heartbeats and turns that name no source are not saved. To allow them, the owner runs ' +
+      '`npx @totalreclaw/mcp-server groups allow jobs` in their own terminal.';
+    parsed.automatic_capture = { ...(state ?? { enabled: true }), not_saved: notSaved };
+    if (typeof parsed.formatted === 'string') parsed.formatted += `\n${notSaved}`;
   }
   if (skipped.length > 0) {
-    parsed.groups_not_saved = skipped.map(({ id, name }) => ({ id, name }));
+    // As the owner's list prints them: the files can hold what another program wrote.
+    const { shownId } = require('./chat-groups/owner-list.js') as typeof import('./chat-groups/owner-list.js');
+    const { cleanName } = require('./chat-groups/files.js') as typeof import('./chat-groups/files.js');
+    const shown = skipped.map(({ id, name }) => ({ id: shownId(id), name: cleanName(name) }));
+    parsed.groups_not_saved = shown;
     if (typeof parsed.formatted === 'string') {
-      const named = skipped.map(({ id, name }) => (name ? `"${name}" (${id})` : id)).join(', ');
+      const named = shown.map(({ id, name }) => (name ? `"${name}" (${id})` : id)).join(', ');
       parsed.formatted +=
         `\nNothing is saved from these groups: ${named}. ` +
         'To save one, the owner runs `npx @totalreclaw/mcp-server groups` in their own terminal.';

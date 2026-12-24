@@ -74,6 +74,7 @@ import {
 } from './capture/capture-state.js';
 import { chatGate, type ReaderTurn } from './capture/chat-gate.js';
 import { closeRange, isReadable, type Range } from './chat-groups/closed.js';
+import { shownId } from './chat-groups/owner-list.js';
 
 // ---------------------------------------------------------------------------
 // Public surface
@@ -385,7 +386,7 @@ export function startTrajectoryPoller(
         if (told.has(gid)) return;
         told.add(gid);
         deps.logger.warn(
-          `extractd: memory is off for the group ${gid}; nothing of it is saved. totalreclaw_status shows its name. ` +
+          `extractd: memory is off for the group ${shownId(gid)}; nothing of it is saved. totalreclaw_status shows its name. ` +
             `To save it, the owner runs \`npx @totalreclaw/mcp-server groups\` in their own terminal.`,
         );
       },
@@ -1077,6 +1078,13 @@ interface Run {
 }
 
 /** Take up what a `session.started` or `prompt.submitted` line says about its run. */
+/**
+ * The chat block of OpenClaw: first in the prompt, after at most a time stamp
+ * and the host's delivery hint (6.11, 12.18 and 12.19).
+ */
+const HOST_BLOCK =
+  /^\s*(?:\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]\n]*\] *)?(?:Delivery: [^\n]*\n\s*)*Conversation info[^\n]*\n```json\n([\s\S]*?)\n```/;
+
 function noteLine(evt: TrajectoryLine, run: Run): void {
   if (evt.type === 'session.started') {
     run.started = { trigger: evt.data?.trigger, provider: evt.data?.messageProvider };
@@ -1094,17 +1102,20 @@ function noteLine(evt: TrajectoryLine, run: Run): void {
   const asked: ReaderTurn = { ...run.started, sessionKey, at: [evt.ts] };
   // Another session asks: its text may come from a group, and the answer goes back.
   if (prompt.includes('[Inter-session message')) asked.inputProvenance = { kind: 'inter_session' };
-  // The host's own words about the chat, before the text of the turn.
-  const block = /^Conversation info[^\n]*\n```json\n([\s\S]*?)\n```/m.exec(prompt)?.[1];
+  // Only the host's own line names the chat: it stands at the start of the
+  // prompt, before the user's text. The same words anywhere else are ignored.
+  const block = HOST_BLOCK.exec(prompt)?.[1];
   if (block !== undefined) {
     asked.namesChat = true;
-    // An id has no spaces or control characters; anything else is not one.
-    asked.chatId = /"chat_id"\s*:\s*"([^"\\\s\p{C}]{1,200})"/u.exec(block)?.[1];
+    asked.chatId = /"chat_id"\s*:\s*"([A-Za-z0-9@.:_+=!#/;~-]{1,128})"/.exec(block)?.[1];
     asked.chatName = /"group_subject"\s*:\s*"([^"\\]+)"/.exec(block)?.[1];
     if (/"is_group_chat"\s*:\s*false/.test(block)) asked.groupChat = false;
+    if (/"is_group_chat"\s*:\s*true/.test(block)) asked.groupChat = true;
+  } else if (/"is_group_chat"\s*:\s*true/.test(prompt)) {
+    // Not at its place: it can turn memory off only, and names nothing.
+    asked.groupChat = true;
   }
-  if (/"is_group_chat"\s*:\s*true/.test(prompt)) asked.groupChat = true;
-  if (!asked.trigger && !asked.provider && !/^Conversation info\b/m.test(prompt)) asked.unnamedSource = true;
+  if (!asked.trigger && !asked.provider && block === undefined) asked.unnamedSource = true;
   run.asked = asked;
 }
 

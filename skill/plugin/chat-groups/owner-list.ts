@@ -11,7 +11,7 @@ import type { SeenGroup } from './files.js';
 export const HEAD = 'Memory works in direct chats. Groups need to be allowed by the owner.';
 
 /** The chat part of an id, without anything a chat app would act on. */
-const shownId = (id: string): string => id.replace(/[\p{C}\s]/gu, '');
+export const shownId = (id: string): string => id.replace(/[\p{C}\s]/gu, '');
 
 /** One group on one line. The name is last: a group admin chooses it. */
 function line(gid: string, state: string, seen?: SeenGroup): string {
