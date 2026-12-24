@@ -136,6 +136,15 @@ _write_retry_at = 0.0
 _MEMORY: list[dict] = []
 _MEMORY_LOCK = threading.RLock()
 
+#: Tokens of batches that are a copy of a chat this process still has, for the
+#: next start. This process does not drain them.
+_FOR_NEXT_START: set = set()
+
+
+def for_next_start(token: str) -> None:
+    """Call it before the batch is queued under *token*."""
+    _FOR_NEXT_START.add(token)
+
 
 def _pending_path() -> Path:
     return Path.home() / ".totalreclaw" / ".pending_extract.jsonl"
@@ -495,7 +504,7 @@ def _matching(
         r for r in records
         if str(r.get("owner") or "").lower() in accept and not _claimed(r, now) and not _stuck(r)
         and _own_home(r, home)
-        and not r.get(DROPPED_KEY)
+        and not r.get(DROPPED_KEY) and r.get("token") not in _FOR_NEXT_START
     ]
 
 
@@ -619,6 +628,7 @@ def _take(
             r for r in records
             if str(r.get("owner") or "").lower() in accept and not _claimed(r, now)
             and not _stuck(r) and not r.get(DROPPED_KEY) and r.get("token") not in skip
+            and r.get("token") not in _FOR_NEXT_START
             and _own_home(r, home)
             and (remove or not _refused_lately(r, now))
         ]
