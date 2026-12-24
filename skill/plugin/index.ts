@@ -107,6 +107,7 @@ import {
   chatCompletion,
   generateEmbedding,
   embeddingLoadFailed,
+  LOAD_FAILED_PREFIX,
   getEmbeddingDims,
   getEmbeddingModelId,
   configureEmbedder,
@@ -4054,7 +4055,9 @@ const plugin = {
                   : 'Memory tools are gated. Run `openclaw totalreclaw onboard` (local) or `openclaw totalreclaw pair` (remote) to complete setup.') +
                 (noModelReason() ? `\nAutomatic memory is off. ${noModelReason()}` : agentsOffNotes().map((note) => `\n${note}`).join('')) +
                 (embeddingLoadFailed()
-                  ? '\nThe embedding model did not load. Search matches words only, and memories saved now are not found by meaning. The gateway log says why.'
+                  ? '\nThe embedding model did not load. Search matches words only, and memories saved now are not found by meaning. ' +
+                    'It is tried again at a later use; a restart of the gateway tries at once. ' +
+                    `The gateway log says why, in a line that starts with "${LOAD_FAILED_PREFIX}".`
                   : ''),
             };
           }

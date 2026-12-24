@@ -218,6 +218,8 @@ const ALLOWED = new Set([
   "digest/digest-sync.ts: Digest: tombstone of previous *\u2026 failed: *",
   "digest/digest-sync.ts: Digest: recompile failed: *",
   "embedding/download-ux.ts: [TotalReclaw] *: attempt * failed (*). Retrying in *s\u2026",
+  // The start of the model and its download only; no text is embedded there.
+  "embedding/embedding.ts: * *",
   "import/import-runtime.ts: Import *: background task failed: *",
   "import/import-runtime.ts: Import failed: *",
   "index.ts: Failed to fetch fact count (using *): *",

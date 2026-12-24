@@ -77,6 +77,8 @@ export interface EmbedderRuntimeConfig {
   cacheRoot: string;
   /** RC tag used to build the GitHub-Releases URL, e.g. `"3.3.1-rc.22"`. */
   rcTag: string;
+  /** Override of the release's manifest hash (test injection). */
+  manifestSha256?: string;
 }
 
 let runtimeConfig: EmbedderRuntimeConfig | null = null;
@@ -103,12 +105,50 @@ function activeRuntimeConfig(): EmbedderRuntimeConfig {
   return runtimeConfig ?? { cacheRoot: defaultCacheRoot(), rcTag: ownRcTag() };
 }
 
+/** The start of the line in the log that says why the model did not load. */
+export const LOAD_FAILED_PREFIX = '[TotalReclaw] embedding model not loaded:';
+let loadFailed = false;
+
+/** True after the model or its bundle did not load and until the model does (#1181). */
+export function embeddingLoadFailed(): boolean {
+  return loadFailed;
+}
+
+/** Logs the first failure since the model last loaded. */
+function noteLoadFailure(error: unknown): void {
+  if (!loadFailed) console.error(`${LOAD_FAILED_PREFIX} ${error instanceof Error ? error.message : String(error)}`);
+  loadFailed = true;
+}
+
+/** Set when an older release's bundle is on disk and does not load: it is not used again. */
+let wantUpdate = false;
+let updating: ReturnType<typeof loadEmbedder> | null = null;
+
+/** This release's bundle, fetched beside an older one. One download at a time. */
+function updateBundle(log?: (msg: string) => void): ReturnType<typeof loadEmbedder> {
+  updating ??= loadEmbedder({ ...activeRuntimeConfig(), update: true, log })
+    .then((loaded) => {
+      if (!loaded.outdated) wantUpdate = false;
+      return loaded;
+    })
+    .finally(() => { updating = null; });
+  return updating;
+}
+
 /** The bundle on disk, downloaded first when there is none. One run for every caller. */
-const fetchBundle = retryingOnce(() => {
-  const cfg = activeRuntimeConfig();
-  return loadEmbedder({ cacheRoot: cfg.cacheRoot, rcTag: cfg.rcTag });
+const fetchBundle = retryingOnce(async () => {
+  try {
+    if (!wantUpdate) return await loadEmbedder(activeRuntimeConfig());
+    const loaded = await updateBundle();
+    if (loaded.outdated) {
+      throw new Error('the embedder bundle on disk does not load, and the one of this release could not be fetched');
+    }
+    return loaded;
+  } catch (error) {
+    noteLoadFailure(error);
+    throw error;
+  }
 });
-let updating: Promise<unknown> | null = null;
 
 /**
  * 3.3.3-rc.1 (issue #187 — ONNX decouple): prefetch the embedder bundle
@@ -130,10 +170,7 @@ export async function prefetchEmbedderBundle(opts?: { log?: (msg: string) => voi
   const loaded = await fetchBundle.background();
   if (!loaded.outdated) return loaded.wasFetched ? 'fetched' : 'cache_hit';
   // An older bundle serves this run; this release's one is fetched beside it.
-  const cfg = activeRuntimeConfig();
-  updating ??= loadEmbedder({ cacheRoot: cfg.cacheRoot, rcTag: cfg.rcTag, update: true, log: opts?.log })
-    .finally(() => { updating = null; });
-  const updated = await (updating as ReturnType<typeof loadEmbedder>);
+  const updated = await updateBundle(opts?.log);
   if (updated.outdated) return 'outdated';
   return updated.wasFetched ? 'fetched' : 'cache_hit';
 }
@@ -188,7 +225,7 @@ export function isEmbedderReady(): boolean {
  * facts are guaranteed to be embedded.
  */
 export function shouldDeferColdEmbedderLoad(options?: { isQuery?: boolean }): boolean {
-  return Boolean(options?.isQuery) && !isEmbedderReady();
+  return Boolean(options?.isQuery) && (wantUpdate || !isEmbedderReady());
 }
 
 /**
@@ -227,12 +264,6 @@ export function pinModelDownloads(env: any, model: ModelConfig): void {
 }
 
 const loadOnce = retryingOnce(async (load: () => Promise<void>) => load());
-let loadFailed = false;
-
-/** True after the model did not load and until a later try does (#1181). */
-export function embeddingLoadFailed(): boolean {
-  return loadFailed;
-}
 
 /**
  * Generate an embedding vector for the given text.
@@ -258,6 +289,8 @@ export async function generateEmbedding(
       throw new EmbedderNotReadyError();
     }
     await loadOnce(async () => {
+    let outdated = false;
+    try {
     const model = getModelConfig();
     const cfg = activeRuntimeConfig();
     console.error(
@@ -265,6 +298,7 @@ export async function generateEmbedding(
     );
 
     const loaded = await fetchBundle();
+    outdated = loaded.outdated === true;
     if (loaded.manifest.dimension !== model.dims) {
       throw Object.assign(new Error(
         `embedder bundle dimension ${loaded.manifest.dimension} does not match plugin-expected ${model.dims}. ` +
@@ -339,9 +373,12 @@ export async function generateEmbedding(
     console.error('[TotalReclaw] Embedding model ready. Future calls are in-memory.');
     activeModel = model; // only now: a model that failed to load is not there
     pruneLayouts(activeRuntimeConfig().cacheRoot, loaded.layout.versionRoot);
-    }).catch((error: unknown) => {
-      loadFailed = true;
+    } catch (error) {
+      // Inside the load: a caller that only gets the last error changes nothing.
+      if (outdated) wantUpdate = true;
+      noteLoadFailure(error);
       throw error;
+    }
     });
     loadFailed = false;
   }

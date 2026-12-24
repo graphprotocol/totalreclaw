@@ -40,6 +40,9 @@ jobs:
           node-version: '22'
       - name: Build the plugin
         run: cd skill/plugin && rm -f package-lock.json && npm install --legacy-peer-deps && npm run build
+      # The release builds the bundle with npm 11 (npm-publish.yml).
+      - name: Use npm 11
+        run: npm install -g npm@11
       - name: Build the bundle
         run: node scripts/build-embedder-bundle.mjs --out-dir dist/embedder
       - name: Run it

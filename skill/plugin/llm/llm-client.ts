@@ -1764,6 +1764,7 @@ async function chatCompletionAnthropic(
 export {
   generateEmbedding,
   embeddingLoadFailed,
+  LOAD_FAILED_PREFIX,
   getEmbeddingDims,
   getEmbeddingModelId,
   configureEmbedder,

@@ -1,6 +1,7 @@
 ### Fixed
 
-- The embedding model loads on a Mac with Apple silicon, on Linux ARM and on Windows, not only on Linux x64 (#1181). The download no longer holds an image library that was built for one platform. It still does not load on an Intel Mac.
+- The embedding model loads on a Mac with Apple silicon, Linux arm64 (glibc) and Windows x64, not only on Linux x64 (#1181). The download no longer holds an image library that was built for one platform. Alpine and Windows on ARM are not tested; an Intel Mac is not supported.
+- When the bundle of an older release does not load, the new one is fetched at a later try, without a restart of the gateway.
 - `/totalreclaw status` says when the embedding model did not load. Search then matches words only.
 
 ### Changed
