@@ -2,7 +2,7 @@
 nothing keeps the answers given, and the notices at the next turn."""
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -98,7 +98,8 @@ def test_a_result_that_stores_nothing_keeps_the_yes(env):  # noqa: F811
 def test_an_ordinary_duplicate_result_has_no_token(env):  # noqa: F811
     state, client, vault = env
     state._extraction_works = True
-    with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
+    with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True), \
+            patch.object(client, "recall", new=AsyncMock(return_value=[])):  # no pin
         out = _remember(state, "User likes jazz")
     assert out["suppressed"] and "confirm_token" not in out, out
 
@@ -168,3 +169,19 @@ def test_a_note_told_while_waiting_for_the_lock_is_not_told_again(forgot, tmp_pa
 
     queue._file.lock = told_by_another_turn
     assert queue.take_given_up_notice() is None
+
+
+@pytest.mark.parametrize("pins, left_to_extraction", [
+    ([], True),
+    ([True], False),     # a pinned memory is near: the automatic path could drop the save
+    (None, False),       # the pins cannot be read
+])
+def test_a_save_near_a_pinned_memory_is_not_left_to_extraction(env, pins, left_to_extraction):  # noqa: F811
+    state, client, vault = env
+    state._extraction_works = True
+    found = None if pins is None else [MagicMock(pinned=p, embedding=None) for p in pins]
+    read = AsyncMock(side_effect=OSError("down")) if pins is None else AsyncMock(return_value=found)
+    with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True), \
+            patch.object(client, "recall", new=read, create=True):
+        out = _remember(state, "User likes jazz")
+    assert bool(out.get("suppressed")) is left_to_extraction, out

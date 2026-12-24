@@ -1240,6 +1240,7 @@ def auto_extract(
         # re-stamps facts with the original session. ``relay._session_id`` here
         # reflects any active override, so a re-deferred drain preserves it.
         owner = _owner_address(state)
+        draining = getattr(state, "_extraction_drain", False) is True
         if session_id_override is not None:
             source_session_id = session_id_override or None
         else:
@@ -1262,7 +1263,8 @@ def auto_extract(
                 "process exits.", len(messages),
             )
             try:
-                state.set_quota_warning(_INTERPRETER_SHUTDOWN_LOST_NOTE.format(n=len(messages)))
+                if not draining:  # a drain keeps its record: nothing to tell
+                    state.set_quota_warning(_INTERPRETER_SHUTDOWN_LOST_NOTE.format(n=len(messages)))
             except Exception:
                 pass
         elif where == "disk":
@@ -1275,9 +1277,10 @@ def auto_extract(
                 len(messages),
             )
             try:
-                state.set_quota_warning(
-                    _INTERPRETER_SHUTDOWN_QUOTA_NOTE.format(n=len(messages))
-                )
+                if not draining:
+                    state.set_quota_warning(
+                        _INTERPRETER_SHUTDOWN_QUOTA_NOTE.format(n=len(messages))
+                    )
             except Exception:
                 pass
         else:
@@ -1776,6 +1779,8 @@ def _auto_extract_inner(
     # No loop: the next run knows the entry from its start.
     if not late_dropped:
         state.mark_messages_processed()
+    else:
+        state._extraction_late_dropped = True  # a drain keeps its batch
     logger.info(
         "auto-extract: %d proposals, %d pii-dropped, %d noop, %d gate-skipped, "
         "%d forget-skipped, %d stored, %d other %s",

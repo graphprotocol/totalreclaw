@@ -1003,6 +1003,7 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
             state._requeue_in_memory = False
             state._extraction_drain = True
             state._extraction_give_back = None
+            state._extraction_late_dropped = False
         except Exception:
             pass
         drained_texts: list[str] = []
@@ -1086,6 +1087,14 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
                     _deferred_crystals_done.add(crystal_key)
                 except Exception as exc:
                     logger.warning("TotalReclaw: drain-side Crystal failed: %s", exc)
+
+        # A fact was dropped by the last check before the send and nothing was
+        # marked as read: the batch stays queued and is read again.
+        if getattr(state, "_extraction_late_dropped", False) is True and not requeued:
+            release_record(tokens[idx], vault=_local_vault(state), to_back=True)
+            if isolate:
+                state.clear_messages()
+            continue
 
         # Done: landed, queued again (its own record carries attempts + the
         # Crystal flag), or failed and consumed as before. When the new copy is

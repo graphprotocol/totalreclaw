@@ -375,9 +375,9 @@ def test_the_worker_hands_the_pin_notices_to_the_live_state():
     live = SimpleNamespace(push_quota_notice=said.append)
     batch = SimpleNamespace(_quota_warning=f"{lifecycle.PIN_DROPPED_NOTICE}\n\nTotalReclaw: queued.")
 
-    drain_worker._push_pin_notices(batch, live)
+    drain_worker._hand_over(batch, live, False)
 
-    assert said == [lifecycle.PIN_DROPPED_NOTICE]
+    assert said == [batch._quota_warning]
 
 
 def test_the_finalize_budget_reaches_the_check(monkeypatch):

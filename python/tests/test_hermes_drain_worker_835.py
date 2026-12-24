@@ -568,3 +568,70 @@ def test_worker_logs_queue_state(env, monkeypatch, caplog):
     assert lines[0].startswith("pending-extract: drained 1, 1 left, oldest ")
     assert lines[1].startswith("pending-extract: drained 1, 0 left, oldest ")
     assert lines[0].endswith("m")
+
+
+# ------------------------------------------------ what the worker says and keeps
+
+
+class Says(Extract):
+    """A drained batch whose run has something to tell the user."""
+
+    def __init__(self, say):
+        super().__init__()
+        self.say = say
+
+    def __call__(self, state, *a, **kw):
+        self.say(state)
+        return super().__call__(state, *a, **kw)
+
+
+def test_every_notice_of_a_drained_batch_reaches_the_live_session(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+
+    def say(st):
+        st.announce_write_quota("QUOTA USED UP")
+        st.push_quota_notice("DROPPED AFTER 5 TRIES")
+
+    monkeypatch.setattr(hooks, "_auto_extract", Says(say))
+    live = _state()
+    _worker().run_until_idle(live)
+
+    told = live.get_quota_warning()
+    assert "QUOTA USED UP" in told and "DROPPED AFTER 5 TRIES" in told
+    assert live.write_quota_announced is True  # not said again by the live session
+
+
+def test_writes_that_work_again_in_the_worker_are_told_and_reset_the_mark(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+
+    def say(st):
+        assert st.write_quota_announced is True
+        st.push_quota_notice("SAVING WORKS AGAIN")
+        st.reset_write_quota_announcement()
+
+    monkeypatch.setattr(hooks, "_auto_extract", Says(say))
+    live = _state()
+    live.mark_write_quota_announced()
+    _worker().run_until_idle(live)
+
+    assert "SAVING WORKS AGAIN" in live.get_quota_warning()
+    assert live.write_quota_announced is False
+
+
+def test_a_drained_batch_with_a_late_dropped_fact_is_read_again(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+
+    class Late(Extract):
+        def __call__(self, state, *a, **kw):
+            if not self.calls:  # the first run dropped a fact and marked nothing
+                self.calls.append({})
+                state._extraction_late_dropped = True
+                return []
+            return super().__call__(state, *a, **kw)
+
+    extract = Late()
+    monkeypatch.setattr(hooks, "_auto_extract", extract)
+    _worker().run_until_idle(_state())
+
+    assert len(extract.calls) == 2 and extract.calls[1]["texts"][0] == "turn-0"
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 0
