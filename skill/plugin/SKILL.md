@@ -101,7 +101,7 @@ The plugin self-reloads: after install it writes the gateway config it needs and
 
 **Status + data CLI (always `node "$TR_CLI" …`, never a bare `tr`):** `status`, `export`, `forget <factId>` (only on the user's request). To pair, use the `/plugin/totalreclaw/pair/init` route; `pair` is only the fallback above. `remember --json` is for manual use: it skips the duplicate check, so to store a fact use `memory_save`.
 
-**Import and upgrade** run through OpenClaw: `openclaw totalreclaw import from <source> --file <path> [--json]`, `openclaw totalreclaw import status|abort`, `openclaw totalreclaw upgrade [--json]`. Before an import, tell the user that the conversations go in plain text to their LLM provider, and get a yes: the command does not ask. Import is a Pro feature on the managed service: `blocked: true` means nothing was imported. Relay its `error`; for `reason: "import_is_pro_only"` offer the upgrade, for `"tier_unknown"` ask the user to try again shortly.
+**Import and upgrade** run through OpenClaw: `openclaw totalreclaw import from <source> --file <path> [--json]`, `openclaw totalreclaw import status|abort`, `openclaw totalreclaw upgrade [--json]`. Before an import, tell the user that the conversations go in plain text to their LLM provider, and get a yes; then add `--yes` (without it the command asks in a terminal and otherwise stops). Import is a Pro feature on the managed service: `blocked: true` means nothing was imported. Relay its `error`; for `reason: "import_is_pro_only"` offer the upgrade, for `"tier_unknown"` ask the user to try again shortly.
 
 ## Answers that are not a result
 

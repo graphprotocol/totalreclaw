@@ -73,7 +73,7 @@ TotalReclaw uses **LLM extraction** to identify facts from your Gemini conversat
 
 LLM extraction sends your Gemini conversation content **in cleartext** to your LLM provider. Before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. The LLM provider set up for extraction receives the conversations in cleartext and can read them.
 
-On OpenClaw, import is a terminal command (`openclaw totalreclaw import from gemini --file <path>`), not an agent tool. The command shows no disclosure and does not ask first: running it is your consent.
+On OpenClaw, import is a terminal command (`openclaw totalreclaw import from gemini --file <path>`), not an agent tool. The command says which provider gets the text and asks before it starts; a script or agent shell passes `--yes`.
 
 This is the same trade-off that applies to the `conversations.json` path for ChatGPT and is documented up-front. Inline "memory" sources like ChatGPT Memories or Claude memories have a smaller surface area because the data is already pre-curated short facts; full conversation imports (Gemini Takeout, ChatGPT conversations.json) involve the entire chat history.
 

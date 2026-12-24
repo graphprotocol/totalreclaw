@@ -356,7 +356,7 @@ TotalReclaw can import from Mem0, MCP Memory Server, ChatGPT, Claude, and Gemini
 openclaw totalreclaw import from <mem0|mcp-memory|chatgpt|claude|gemini> --file <path>
 ```
 
-The command does not ask before it sends conversations to your LLM provider. See [Importing Memories](importing-memories.md).
+The command says which provider gets the text and asks before it starts (`--yes` skips the question). See [Importing Memories](importing-memories.md).
 
 ---
 
