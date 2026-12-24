@@ -66,7 +66,7 @@
  * sees plaintext.
  */
 
-import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch } from './extraction/session-gate.js';
+import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch, type RunLease } from './extraction/session-gate.js';
 import {
   deriveKeys,
   deriveLshSeed,
@@ -516,7 +516,7 @@ async function extractUnread(
   let parts = 0;
   let at = 0;
   /** Reads parts until `limit` in all. True: stopped there, with messages left. */
-  const readParts = async (limit: number, mark: boolean): Promise<boolean> => {
+  const readParts = async (limit: number, mark: boolean, lease?: RunLease): Promise<boolean> => {
     while (at < unread.length) {
       if (quotaUsedUp()) {
         logger.info(`${hook}: monthly allowance used up; ${unread.length - at} messages not read`);
@@ -531,6 +531,8 @@ async function extractUnread(
           const maxFacts = getMaxFactsPerExtraction();
           if (kept.length > maxFacts) logger.info(`${hook}: capped extraction from ${kept.length} to ${maxFacts} facts`);
           const facts = kept.slice(0, maxFacts);
+          // Given up on by the gate: a later run reads this part.
+          if (lease?.expired()) return false;
           // A group message can arrive while the model reads.
           if (!(await memoryOn())) return false;
           if (facts.length > 0) await storeExtractedFacts(facts, logger);
@@ -540,6 +542,8 @@ async function extractUnread(
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
         return false;
       }
+      if (lease?.expired()) return false;
+      lease?.progress();
       at += read;
       if (mark) sessionMarks.done(session, history, history.length - unread.length + at);
     }
@@ -548,9 +552,9 @@ async function extractUnread(
   // The session's one extraction: it waits for a running one, and an
   // `agent_end` that arrives meanwhile runs after it.
   let more = false;
-  await extractionGate.exclusive(session, async () => {
+  await extractionGate.exclusive(session, async (lease) => {
     unread = readable(sessionMarks.pending(session, history));
-    more = await readParts(MAX_HOOK_PARTS, true);
+    more = await readParts(MAX_HOOK_PARTS, true, lease);
   });
   if (!more) return texts;
   if (hook === 'before_compaction') {
@@ -4805,7 +4809,7 @@ const plugin = {
           markLogger = api.logger;
           if (turnsSinceLastExtraction >= extractInterval) {
             const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
-            const ran = await extractionGate(session, async () => {
+            const ran = await extractionGate(session, async (lease) => {
               // Turns that arrive while this runs stay counted for the next run.
               const turnsCovered = turnsSinceLastExtraction;
               const cycleDone = () => {
@@ -4881,6 +4885,8 @@ const plugin = {
                 );
               }
               const facts = importanceFiltered.slice(0, maxFacts);
+              // Given up on by the gate: a later run reads these turns.
+              if (lease.expired()) return;
               // A group message can arrive while the model reads.
               if (await off()) return;
               if (facts.length > 0) {
@@ -4892,9 +4898,11 @@ const plugin = {
                   `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
                 );
               }
+                if (lease.expired()) return;
                 extractionFailures.clear(session);
                 sessionMarks.done(session, history, upTo);
               } catch (err) {
+                if (lease.expired()) return;
                 cycleDone();
                 // A used-up allowance is no failure of this part: it is read later.
                 if (quotaUsedUp()) throw err;

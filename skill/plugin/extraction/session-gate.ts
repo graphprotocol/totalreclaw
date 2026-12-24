@@ -21,28 +21,66 @@ export const CUT_OFF_TRIES = 2;
 const FIRST_RUN_MESSAGES = 6;
 /** How many read messages make up a session's mark. */
 const MARK_MESSAGES = 3;
+/** A run that shows no progress for this long no longer holds its session (#1104). */
+export const RUN_LIMIT_MS = 15 * 60 * 1000;
 /** A compaction or reset hook reads at most this many parts. */
 export const MAX_HOOK_PARTS = 5;
 /** After a reset the rest is read in the background: this many parts in all. */
 export const MAX_RESET_PARTS = 20;
 
 /**
- * One run at a time per session. A call that arrives while one is running
- * returns false; the latest such call runs once when that one ends well.
+ * What a run holds of its session. `expired()`: the gate gave up on it, so it
+ * must not store or move the mark any more. `progress()` starts the limit anew.
  */
-export function createSessionGate(onQueuedError?: (err: unknown) => void) {
-  const running = new Map<string, (() => Promise<void>) | undefined>();
+export interface RunLease {
+  expired(): boolean;
+  progress(): void;
+}
+type Run = (lease: RunLease) => Promise<void>;
+
+/** Settles as `run` does, or rejects after `limitMs` without progress. */
+function withLimit(run: Run, limitMs: number): Promise<void> {
+  let expired = false;
+  return new Promise<void>((done, failed) => {
+    const expire = () => {
+      expired = true;
+      const err = new Error(`extraction run gave no result for ${Math.round(limitMs / 60_000)} minutes`);
+      err.name = 'ExtractionRunLimit'; // the logs show the name only
+      failed(err);
+    };
+    let timer = setTimeout(expire, limitMs);
+    timer.unref?.();
+    const lease: RunLease = {
+      expired: () => expired,
+      progress: () => {
+        if (expired) return;
+        clearTimeout(timer);
+        timer = setTimeout(expire, limitMs);
+        timer.unref?.();
+      },
+    };
+    run(lease).then(done, failed).finally(() => clearTimeout(timer));
+  });
+}
+
+/**
+ * One run at a time per session. A call that arrives while one is running
+ * returns false; the latest such call runs once when that one ends well. A run
+ * that exceeds the limit counts as failed.
+ */
+export function createSessionGate(onQueuedError?: (err: unknown) => void, limitMs: number = RUN_LIMIT_MS) {
+  const running = new Map<string, Run | undefined>();
   const waiters = new Map<string, Array<() => void>>();
-  const gate = async (key: string, run: () => Promise<void>): Promise<boolean> => {
+  const gate = async (key: string, run: Run): Promise<boolean> => {
     if (running.has(key)) {
       running.set(key, run);
       return false;
     }
     running.set(key, undefined);
     try {
-      let next: (() => Promise<void>) | undefined = run;
+      let next: Run | undefined = run;
       while (next) {
-        await next();
+        await withLimit(next, limitMs);
         next = running.get(key);
         running.set(key, undefined);
       }
@@ -59,21 +97,22 @@ export function createSessionGate(onQueuedError?: (err: unknown) => void) {
       ? new Promise((wake) => { waiters.set(key, [...(waiters.get(key) ?? []), wake]); })
       : Promise.resolve();
   /** Runs `run` as this session's extraction, after the one that is going. */
-  const exclusive = async (key: string, run: () => Promise<void>): Promise<void> => {
+  const exclusive = async (key: string, run: Run): Promise<void> => {
     while (running.has(key)) await idle(key);
     // Only its own run: what waits behind it neither holds nor fails this caller.
     await new Promise<void>((done, failed) => {
       let own = true;
-      gate(key, async () => {
+      gate(key, async (lease) => {
         try {
-          await run();
+          await run(lease);
           own = false;
           done();
         } catch (err) {
           failed(err);
           throw err;
         }
-      }).catch((err) => { if (!own) onQueuedError?.(err); });
+      // `own`: also the limit, which never reaches the `catch` above.
+      }).catch((err) => { if (own) failed(err); else onQueuedError?.(err); });
     });
   };
   return Object.assign(gate, { idle, exclusive });

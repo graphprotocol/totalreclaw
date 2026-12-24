@@ -63,6 +63,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.startsWith('http://relay.test/v1/bundler')) {
     // The monthly allowance is used up.
     if (body.method === 'pm_sponsorUserOperation') {
+      sponsored++;
       return refusal === 'http'
         ? json({ error: 'quota_exceeded' }, 403)
         : json({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'quota exceeded', data: { reason: 'quota_exceeded' } } });
@@ -80,6 +81,16 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (body.jsonrpc) return json({ jsonrpc: '2.0', id: 1, result: '0x0' });
   return json({ data: { facts: [] } });
 }) as typeof fetch;
+
+/** The limits of the running extractions, to end one by hand. */
+const limits: Array<() => void> = [];
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
+  if (ms === 15 * 60 * 1000) limits.push(fn);
+  return realSetTimeout(fn, ms, ...rest);
+}) as typeof setTimeout;
+/** Writes the relay was asked to sponsor. */
+let sponsored = 0;
 
 let passed = 0;
 let failed = 0;
@@ -404,6 +415,40 @@ model = 'unfinished';
 lines.length = 0;
 for (let i = 1; i <= 2; i++) await turn('silent', `t${i}`);
 assert(lines.filter((l) => /giving up on .* after 2 tries, reason=cut_off/.test(l)).length === 1, 'no stop reason, unfinished JSON: cut off');
+
+// A run that never ends gives up its session after the limit (#1104).
+const settles = (p: Promise<unknown>) => Promise.race([p.then(() => true), new Promise<boolean>((r) => realSetTimeout(() => r(false), 2000))]);
+model = 'empty';
+await turn('hang', 'g0');
+hold = (r) => { release = r; };
+const hung = turn('hang', 'g1');
+while (hold) await new Promise((r) => setTimeout(r, 10));
+assert((await turn('hang', 'g2')).length === 0, 'while a run goes on, the session waits');
+lines.length = 0;
+limits.at(-1)?.();
+assert((await settles(hung)) && lines.some((l) => l.includes('ExtractionRunLimit')), 'after the limit the run ends, with a line');
+assert(tags(await turn('hang', 'g3')) === 'g1,g2,g3', `the next run starts and reads what waited (${tags(prompts)})`);
+// The model answers late: nothing is stored and the mark stays.
+model = 'fact';
+sponsored = 0;
+release();
+await new Promise((r) => setTimeout(r, 200));
+model = 'empty';
+assert(sponsored === 0, 'the given up run stores nothing');
+assert(tags(await turn('hang', 'g4')) === 'g4', `and does not move the mark (${tags(prompts)})`);
+
+// The same for a compaction, which would else wait for ever.
+await turn('hang2', 'i0');
+const hang2 = history.get('hang2')!;
+hang2.push({ role: 'user', content: 'i1 is what I tell you now' }, { role: 'assistant', content: 'ok then' });
+hold = (r) => { release = r; };
+const stuck = hooks.get('before_compaction')!({ messages: [...hang2] }, { sessionKey: 'hang2' });
+while (hold) await new Promise((r) => setTimeout(r, 10));
+limits.at(-1)?.();
+assert(await settles(stuck), 'before_compaction returns after the limit');
+assert(tags(await turn('hang2', 'i2')) === 'i1,i2', `its part is read again (${tags(prompts)})`);
+release();
+await new Promise((r) => setTimeout(r, 200));
 
 // A used-up allowance: the model is not called.
 model = 'fact';
