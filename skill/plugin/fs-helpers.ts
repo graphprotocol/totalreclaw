@@ -30,6 +30,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { envHomeDir } from './entry.js';
+import { KEYCHAIN_MARKER_PREFIX } from './keychain-marker.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -66,6 +67,8 @@ export interface CredentialsFile {
    * Format: lowercase 0x-prefixed 40-hex-char address. Public, non-secret.
    */
   scope_address?: string;
+  /** Key address of the phrase `scope_address` was looked up for. */
+  scope_address_eoa?: string;
   firstRunAnnouncementShown?: boolean;
   [extra: string]: unknown;
 }
@@ -305,12 +308,57 @@ export function hasExistingAccount(credentialsPath: string): boolean {
   }
 }
 
+/**
+ * True when the file is not one the account of `phrase` may write or take a
+ * user id from: another phrase, a keychain marker, a key bundle, or content
+ * that cannot be read. A file without a phrase but with a user id stays in use,
+ * as before.
+ */
+export function isOtherCredentialsFile(credentialsPath: string, phrase: string): boolean {
+  let parsed: unknown;
+  try {
+    const raw = fs.readFileSync(credentialsPath, 'utf-8');
+    if (!raw.trim()) return false;
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
+  const creds = parsed as Record<string, unknown>;
+  const words = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase().split(/\s+/).join(' ') : '');
+  const own = words(creds.mnemonic) || words(creds.recovery_phrase);
+  if (own) return own !== words(phrase);
+  if (['account', 'vault', 'signing', 'schema', 'version'].some((k) => creds[k] !== undefined)) return true;
+  return !creds.userId && hasExistingAccount(credentialsPath);
+}
+
+/** True for a keychain marker that names the key address `eoa`. */
+export function isMarkerOf(creds: CredentialsFile | null, eoa: string): boolean {
+  const value = creds?.mnemonic || creds?.recovery_phrase;
+  return !!eoa && typeof value === 'string' && value.trim().toLowerCase() === `${KEYCHAIN_MARKER_PREFIX}${eoa}`.toLowerCase();
+}
+
+/** The saved Smart Account address, when it was saved for the key address `eoa`. */
+export function savedScopeAddress(credentialsPath: string, eoa: string): string | null {
+  const creds = loadCredentialsJson(credentialsPath);
+  const address = creds?.scope_address;
+  return eoa && creds?.scope_address_eoa === eoa && /^0x(?!0{40}$)[0-9a-f]{40}$/i.test(address ?? '') ? address! : null;
+}
+
+/** Keeps a looked-up address for the next start, in the file of this phrase only. */
+export function saveScopeAddress(credentialsPath: string, phrase: string, eoa: string, address: string): void {
+  const creds = loadCredentialsJson(credentialsPath);
+  if (!creds || !eoa || isOtherCredentialsFile(credentialsPath, phrase)) return;
+  if (creds.scope_address === address && creds.scope_address_eoa === eoa) return;
+  writeCredentialsJson(credentialsPath, { ...creds, scope_address: address, scope_address_eoa: eoa });
+}
+
 /** Fields that identify an account. A replace drops all of them so nothing
  *  from the outgoing account (e.g. its `userId`) lands next to the new phrase. */
 export function stripAccountFields(creds: CredentialsFile): CredentialsFile {
   const rest: Record<string, unknown> = { ...(creds as Record<string, unknown>) };
   for (const k of [
-    'mnemonic', 'recovery_phrase', 'userId', 'salt', 'scope_address',
+    'mnemonic', 'recovery_phrase', 'userId', 'salt', 'scope_address', 'scope_address_eoa',
     'account', 'vault', 'signing', 'schema', 'version', 'keychain_wrapped',
     'provisioned_at', 'provisioned_by',
   ]) {
@@ -356,8 +404,8 @@ export function discardReplaceCopy(credentialsPath: string, copyPath: string | n
 }
 
 /**
- * Delete `credentials.json` if it exists. Used by `forceReinitialization`
- * to clear stale salt/userId before a fresh registration. Returns `true`
+ * Delete `credentials.json` if it exists, to clear stale salt/userId before a
+ * fresh registration. Returns `true`
  * if a file was deleted, `false` if no file existed or the delete failed.
  * The caller is expected to log warn on `false` when appropriate.
  */

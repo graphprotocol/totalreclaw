@@ -62,6 +62,7 @@ export interface OpenClawPluginApi {
     name: string;
     description: string;
     acceptsArgs?: boolean;
+    requiredScopes?: string[];
     requireAuth?: boolean;
     handler: (ctx: {
       senderId?: string;
