@@ -3507,6 +3507,7 @@ const plugin = {
                         `Dry run: ~${importResult.estimated_facts} facts from ${chunks} chunks ` +
                         `(~${importResult.estimated_minutes} min). Confirm without --dry-run to start.\n`,
                       );
+                      if (importResult.long_replies) process.stdout.write(`${importResult.long_replies}\n`);
                     } else {
                       process.stdout.write(
                         `Dry run: found ${importResult.total_found} facts. Confirm without --dry-run to import.\n`,
@@ -3565,6 +3566,8 @@ const plugin = {
                     process.stdout.write(
                       `Import ${statusResult.import_id}: ${status} — ${stored ?? 0} facts stored.\n`,
                     );
+                    for (const line of (statusResult.errors as string[] | undefined) ?? []) process.stdout.write(`${line}\n`);
+                    if (statusResult.message) process.stdout.write(`${statusResult.message}\n`);
                   }
                 }
               } catch (err: unknown) {
@@ -3596,6 +3599,7 @@ const plugin = {
                     process.stdout.write(
                       `Import ${importId}: abort requested. ${abortResult.facts_already_stored ?? 0} facts already stored (kept).\n`,
                     );
+                    if (abortResult.message) process.stdout.write(`${abortResult.message}\n`);
                   } else {
                     process.stdout.write(
                       `Import ${importId}: ${abortResult.error ?? 'abort failed'}\n`,
