@@ -242,6 +242,38 @@ def test_an_earlier_part_that_is_too_short_for_a_summary_stays_in_the_chat(gw):
     assert sorted(gw.read) == [f"A-turn{n}" for n in (1, 2, 3, 4)]
 
 
+@pytest.mark.parametrize("away", ["model", "raises", "write"])
+def test_an_earlier_part_without_its_summary_goes_back(gw, monkeypatch, away):
+    """The model or the vault is away when the chat goes on after a silence."""
+    for n in range(1, 5):
+        gw.turn("A", n)
+    gw.state._last_turn_at -= 7200
+    with monkeypatch.context() as m:
+        if away == "write":
+            m.setattr(gw.state._client, "remember", AsyncMock(side_effect=ValueError("no")))
+        elif away == "raises":
+            m.setattr(hooks, "_finalize_one_conversation", MagicMock(side_effect=RuntimeError("no")))
+        else:
+            async def no_model(messages, *a, failures=None, **k):
+                failures.append("model")
+
+            m.setattr(lifecycle, "generate_crystal", no_model)
+        gw.turn("A", 5)
+    assert gw.summaries == []
+    hooks.on_session_finalize(gw.state, session_id="A")
+    assert gw.summaries == [(" / ".join(f"A-turn{n}" for n in range(1, 6)), _sid("A"))]
+    assert sorted(gw.read) == [f"A-turn{n}" for n in range(1, 6)]
+
+
+def test_an_earlier_part_with_nothing_to_summarise_does_not_come_back(gw, monkeypatch):
+    for n in range(1, 5):
+        gw.turn("A", n)
+    gw.state._last_turn_at -= 7200
+    monkeypatch.setattr(lifecycle, "generate_crystal", AsyncMock(return_value=None))
+    gw.turn("A", 5)
+    assert [m["content"] for m in gw.state.get_all_messages()] == ["A-turn5", "ok A 5"]
+
+
 def test_a_turn_is_read_later_when_the_reading_could_not_start(gw, monkeypatch):
     gw.turn("A", 1), gw.turn("A", 2)
     with monkeypatch.context() as m:
