@@ -137,6 +137,10 @@ class ExtractedFact:
     _embedding: Optional[List[float]] = None
 
 
+#: A 400 whose text says this is about the account, not about the conversation.
+_ACCOUNT_ERROR = re.compile(r"credit|balance|billing|quota|api[ _-]?key", re.IGNORECASE)
+
+
 def normalize_confidence(raw: Any) -> float:
     """Clamp a raw confidence value to ``[0, 1]`` with default fallback."""
     if isinstance(raw, bool):
@@ -1207,6 +1211,10 @@ async def extract_facts_llm(
         if isinstance(outcome, dict):
             outcome["llm"] = state
 
+    def _refused() -> None:
+        if isinstance(outcome, dict):
+            outcome["refused"] = True
+
     chat_config = llm_config or detect_llm_config()
     if not chat_config:
         # Bug #5: loud, actionable warning — no more silent extraction disable.
@@ -1273,6 +1281,14 @@ async def extract_facts_llm(
     except Exception as e:
         logger.warning("extract_facts_llm: chat_completion threw: %s", e)
         _set("error")
+        # A 400 is about this text (a content filter, too long). Any other
+        # error says nothing about it (#1098).
+        # A 400 can be about the account too (#1098): that one does not count.
+        answer = getattr(e, "response", None)
+        if getattr(answer, "status_code", None) == 400 and not _ACCOUNT_ERROR.search(
+            str(getattr(answer, "text", ""))
+        ):
+            _refused()
         return []
 
     if not response:
@@ -1296,6 +1312,7 @@ async def extract_facts_llm(
             config.base_url,
         )
         _set("empty")
+        _refused()
         return []
 
     _set("ok")

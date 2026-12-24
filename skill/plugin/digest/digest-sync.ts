@@ -12,6 +12,7 @@
  */
 
 import { createRequire } from 'node:module';
+import { piiDecision } from '../forget/pii-check.js';
 import {
   DIGEST_CLAIM_CAP,
   DIGEST_TRAPDOOR,
@@ -451,6 +452,8 @@ export async function fetchAllActiveClaims(
       const claim = JSON.parse(canonicalJson) as { c?: string };
       // Skip infrastructure claims — digest and entity records aren't user memories.
       if (claim.c === 'dig' || claim.c === 'ent') continue;
+      // The digest is a new memory, written with no question: `allow` only (#1095).
+      if (piiDecision(String((claim as { t?: unknown }).t ?? '')).decision !== 'allow') continue;
       claimsOut.push(claim);
     } catch {
       // Skip un-parseable rows. Don't fail the whole compilation.
@@ -504,6 +507,12 @@ export async function recompileDigest(input: RecompileDigestInput): Promise<void
       llmFn: deps.llmFn,
       logger,
     });
+    // A model wrote or joined it: it is stored only if the filter allows it (#1095).
+    const { prompt_text: compiled } = JSON.parse(digestJson) as { prompt_text?: unknown };
+    if (piiDecision(String(compiled ?? '')).decision !== 'allow') {
+      logger.warn('Digest: not stored, the sensitive-data check does not allow the compiled text');
+      return;
+    }
     const compiledAt = new Date(nowUnixSeconds * 1000).toISOString();
     const canonical = buildDigestClaim({ digestJson, compiledAt });
     await deps.storeDigestClaim(canonical, compiledAt);
