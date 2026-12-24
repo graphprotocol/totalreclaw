@@ -15,6 +15,8 @@ integration (Hermes, LangChain, CrewAI, or custom agents).
 from __future__ import annotations
 
 import asyncio as _asyncio
+import importlib
+import inspect
 import json
 import logging
 import math
@@ -56,13 +58,16 @@ class LLMConfig:
     api_key: str
     base_url: str
     model: str
-    api_format: str  # "openai" or "anthropic"
+    api_format: str  # "openai", "anthropic" or "hermes"
     #: True when the endpoint came from the user's own configuration
     #: (``ZAI_BASE_URL`` / ``GLM_BASE_URL``, Hermes ``config.yaml`` or
     #: ``auth.json``) rather than our default. :func:`chat_completion` never
     #: flips a pinned z.ai endpoint: a Coding-plan user's calls stay on the
     #: Coding endpoint, even when it answers 1113 (its rate-limit code).
     endpoint_pinned: bool = False
+    #: With ``api_format="hermes"``: the provider that Hermes calls for us.
+    #: ``api_key`` and ``base_url`` are then empty; Hermes has both.
+    hermes_provider: str = ""
 
 
 # zai exposes TWO public endpoints:
@@ -863,6 +868,52 @@ def _request_shape(provider: str, url: str, api_mode: object) -> tuple[str, str]
     return url, "openai"
 
 
+_HERMES_FORMAT = "hermes"
+
+#: Never through Hermes: for these names it can pick a provider by itself.
+_NOT_THROUGH_HERMES = frozenset({"", "auto", "main", "moa", "custom", "openrouter", "or"})
+
+_HERMES_CALL_ARGS = frozenset(
+    {"provider", "model", "messages", "temperature", "max_tokens", "timeout"}
+)
+
+
+def _hermes_llm_call(provider: str, home: Optional[Path] = None) -> Optional[Any]:
+    """Hermes' own ``async_call_llm``, or ``None`` when we must not use it.
+
+    The function is internal to Hermes, so it is imported only here and
+    checked: it must be async and take the arguments we pass.
+    """
+    if provider in _NOT_THROUGH_HERMES or provider.startswith("custom:"):
+        return None
+    try:
+        module = importlib.import_module("agent.auxiliary_client")
+        call = module.async_call_llm
+        params = inspect.signature(call).parameters
+        if not inspect.iscoroutinefunction(call) or not _HERMES_CALL_ARGS <= set(params):
+            return None
+        if any(
+            p.default is p.empty
+            and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+            and name not in _HERMES_CALL_ARGS
+            for name, p in params.items()
+        ):
+            return None
+        # Hermes' own aliases: a name must not turn into one of the above.
+        normalize = getattr(module, "_normalize_aux_provider", None)
+        if callable(normalize) and str(normalize(provider)) in _NOT_THROUGH_HERMES:
+            return None
+        # Outside the Hermes process it may not see the same home.
+        constants = _sys.modules.get("hermes_constants")
+        if home is not None and constants is not None:
+            if Path(constants.get_hermes_home()).resolve() != home.resolve():
+                return None
+    except Exception as e:
+        logger.debug("Hermes model call not available (%s)", type(e).__name__)
+        return None
+    return call
+
+
 def _resolve_from_hermes(
     home: Path, config_path: Optional[Path]
 ) -> tuple[Optional[LLMConfig], str]:
@@ -893,6 +944,8 @@ def _resolve_from_hermes(
         return (env.get(key) or os.environ.get(key) or "").strip()
 
     name = name.lower()
+    named_in_config = name not in ("", "auto")
+    own_call = ""
     if name in ("", "auto"):
         if config_url:
             name = _provider_of_address(config_url) or "custom"
@@ -956,6 +1009,8 @@ def _resolve_from_hermes(
         else:
             url_var = "LM_BASE_URL" if provider == "lmstudio" else f"{provider.upper()}_BASE_URL"
             url = config_url or pool_url or var(url_var) or default_url
+    elif named_in_config and _hermes_llm_call(name, home) is not None:
+        own_call, api_key, url = name, "", ""
     else:
         return None, (
             f"TotalReclaw cannot use provider {shown} for extraction. It can use: "
@@ -968,13 +1023,16 @@ def _resolve_from_hermes(
             f"no model for provider {shown}: set model.default in config.yaml "
             "(or a model env var, e.g. HERMES_MODEL)"
         )
-    url, api_format = _request_shape(provider, url, api_mode)
+    if own_call:
+        api_format = _HERMES_FORMAT
+    else:
+        url, api_format = _request_shape(provider, url, api_mode)
     logger.info(
         "TotalReclaw LLM config resolved from Hermes (provider=%s, model=%s)", shown, model
     )
     return LLMConfig(
         api_key=api_key, base_url=url, model=model, api_format=api_format,
-        endpoint_pinned=pinned,
+        endpoint_pinned=pinned, hermes_provider=own_call,
     ), ""
 
 
@@ -1326,7 +1384,9 @@ async def chat_completion(
     while attempt < _MAX_RETRIES:
         attempt += 1
         try:
-            if active.api_format == "anthropic":
+            if active.api_format == _HERMES_FORMAT:
+                return await _call_hermes(active, system_prompt, user_prompt, max_tokens, temperature)
+            elif active.api_format == "anthropic":
                 return await _call_anthropic(active, system_prompt, user_prompt, max_tokens)
             else:
                 # rc.24 F2: empty-content responses are surfaced with a
@@ -1507,6 +1567,8 @@ async def chat_completion(
                 )
             await _asyncio.sleep(delay)
             continue
+        except LLMUpstreamOutageError:
+            raise
         except LLMTruncatedError:
             # Not retried (the same request would be cut off again) and never
             # "no answer": callers must not treat it as an empty extraction.
@@ -1753,6 +1815,100 @@ def _is_zai_base_url(base_url: str) -> bool:
     if not base_url:
         return False
     return "z.ai" in base_url.lower()
+
+
+def _hermes_error(error: Exception, provider: str) -> Exception:
+    """An error from Hermes' call as one of ours, with no text from it.
+
+    Its message can hold a response body, a key or chat text, so only the
+    type name and the HTTP status are used.
+    """
+    kind = type(error).__name__
+    status = getattr(error, "status_code", None)
+    if isinstance(status, int) and 400 <= status <= 599:
+        request = httpx.Request("POST", "http://hermes.invalid")
+        # Only the fact that the model is unknown is kept, for the walk to
+        # the next extraction model.
+        body = "model_not_found" if _MODEL_UNUSABLE_BODY_RE.search(str(error)) else ""
+        return httpx.HTTPStatusError(
+            f"Hermes model call failed (HTTP {status})",
+            request=request,
+            response=httpx.Response(status, text=body, request=request),
+        )
+    if isinstance(error, (TimeoutError, _asyncio.TimeoutError)) or "Timeout" in kind:
+        return httpx.ReadTimeout("Hermes model call timed out")
+    if isinstance(error, ConnectionError) or "Connection" in kind:
+        return httpx.ConnectError("Hermes model call could not connect")
+    shown = re.sub(r"[^A-Za-z0-9_.:-]", "?", provider)[:64]
+    logger.warning("Hermes model call for provider %s failed (%s)", shown, kind)
+    return LLMUpstreamOutageError(
+        f"Hermes model call for provider {shown} failed ({kind})", attempts=1
+    )
+
+
+async def _call_hermes(
+    config: LLMConfig,
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int,
+    temperature: float,
+) -> Optional[str]:
+    """One completion through Hermes, for a provider it can call and we cannot.
+
+    Same time limit, cut-off and empty-answer rules as our own calls.
+    """
+    call = _hermes_llm_call(config.hermes_provider)
+    if call is None:
+        raise LLMUpstreamOutageError("Hermes' model call is not available", attempts=1)
+    claude = _is_claude_via_openai_format(config.model)
+    limit = max(max_tokens, ANTHROPIC_MIN_MAX_TOKENS) if claude else max_tokens
+
+    async def ask(tokens: int) -> tuple[Optional[str], Optional[str]]:
+        try:
+            reply = await _asyncio.wait_for(
+                call(
+                    provider=config.hermes_provider,
+                    model=config.model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    temperature=None if _rejects_temperature(config.model) else temperature,
+                    max_tokens=tokens,
+                    timeout=_LLM_TIMEOUT,
+                ),
+                _LLM_TIMEOUT,
+            )
+            choice = reply.choices[0]
+            content = choice.message.content or getattr(choice.message, "reasoning_content", None)
+            reason = getattr(choice, "finish_reason", None)
+        except Exception as e:
+            raise _hermes_error(e, config.hermes_provider) from None
+        return (content if isinstance(content, str) else None), reason
+
+    def cut_off(content: Optional[str], reason: Optional[str]) -> bool:
+        if reason in ("length", "max_tokens", "model_context_window_exceeded"):
+            return claude or bool(content)
+        # Hermes reports "stop" when the provider gave no reason.
+        return _ends_inside_json(content)
+
+    content, reason = await ask(limit)
+    if cut_off(content, reason):
+        limit *= 2
+        try:
+            second = await ask(limit)
+            if not cut_off(*second):
+                content, reason = second
+        except (httpx.HTTPError, LLMUpstreamOutageError):
+            pass  # refused or unreachable: the reply stays cut off
+    if cut_off(content, reason):
+        error = LLMTruncatedError(config.model, limit, "length")
+        logger.warning("%s", error)
+        raise error
+    if not content:
+        logger.warning("LLM returned empty content through Hermes (model=%s)", config.model)
+        return None
+    return content
 
 
 async def _call_openai(
