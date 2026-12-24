@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { configureEmbedder, generateEmbedding } from './embedding.js';
+import { configureEmbedder, generateEmbedding, prefetchEmbedderBundle } from './embedding.js';
 
 let passed = 0;
 let failed = 0;
@@ -65,7 +65,11 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-embedder-start-'));
 configureEmbedder({ cacheRoot: root, rcTag: 'test' });
 const failure = async (): Promise<string> => generateEmbedding('tea').then(() => '', (e: Error) => e.message);
 
-assert((await failure()).includes('offline'), 'a failed download is an error');
+await prefetchEmbedderBundle().catch(() => {});
+const background = requests;
+await prefetchEmbedderBundle().catch(() => {});
+assert(requests === background, 'a background try waits out its own pause');
+assert((await failure()).includes('offline') && requests > background, 'a save does not wait out that pause');
 const after = requests;
 assert((await failure()).includes('offline') && requests === after, 'inside the pause: the same error, no new try');
 ahead += 31_000;

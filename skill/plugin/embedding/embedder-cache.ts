@@ -262,6 +262,20 @@ export function manifestHasHash(layout: CacheLayout, sha256: string): boolean {
   return sha256OfFile(layout.manifestPath) === sha256;
 }
 
+/** A download folder in which nothing changed for this long is a leftover. */
+const LEFTOVER_MS = 3_600_000;
+
+/** True while the process that made the folder runs and still writes to it. */
+function inUse(folder: string, pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    const changed = [folder, ...fs.readdirSync(folder).map((n) => path.join(folder, n))].map((p) => fs.statSync(p).mtimeMs);
+    return Date.now() - Math.max(...changed) < LEFTOVER_MS;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Where a new download is put together. Folders that a process left behind
  * when it stopped are removed first.
@@ -271,12 +285,8 @@ export function unfinishedFolder(layout: CacheLayout): CacheLayout {
   const prefix = `${path.basename(layout.versionRoot)}.tmp-`;
   try {
     for (const name of fs.readdirSync(parent)) {
-      if (!name.startsWith(prefix)) continue;
-      try {
-        process.kill(Number(name.slice(prefix.length)), 0);
-      } catch {
-        fs.rmSync(path.join(parent, name), { recursive: true, force: true });
-      }
+      if (!name.startsWith(prefix) || inUse(path.join(parent, name), Number(name.slice(prefix.length)))) continue;
+      fs.rmSync(path.join(parent, name), { recursive: true, force: true });
     }
   } catch {
     /* no cache folder yet */

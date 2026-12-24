@@ -3033,6 +3033,10 @@ const plugin = {
       if (!CONFIG.embedderPrefetchDisabled) {
         prefetchEmbedderBundle({ log: (msg) => api.logger.info(msg) })
           .then((result) => {
+            if (result === 'outdated') {
+              api.logger.warn('TotalReclaw: embedder prefetch failed; the bundle of an older release stays in use');
+              return;
+            }
             api.logger.info(`TotalReclaw: embedder prefetch ${result === 'fetched' ? 'completed (downloaded bundle)' : 'cache hit'}`);
           })
           .catch((err: unknown) => {

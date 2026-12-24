@@ -115,20 +115,23 @@ let updating: Promise<unknown> | null = null;
  * Returns:
  *   - `'cache_hit'` if the bundle was already extracted + verified.
  *   - `'fetched'` if the bundle was downloaded this call.
+ *   - `'outdated'` if this release's bundle could not be fetched and an older one serves.
  *   - throws on transport / extraction failure.
  *
  * Pre-flight is the caller's job (disk-space, network reachability) — this
  * function focuses on the cache-resolve + fetch-on-miss path so it can also
  * be reused as a fast cache-validation probe.
  */
-export async function prefetchEmbedderBundle(opts?: { log?: (msg: string) => void }): Promise<'cache_hit' | 'fetched'> {
-  const loaded = await fetchBundle();
+export async function prefetchEmbedderBundle(opts?: { log?: (msg: string) => void }): Promise<'cache_hit' | 'fetched' | 'outdated'> {
+  const loaded = await fetchBundle.background();
   if (!loaded.outdated) return loaded.wasFetched ? 'fetched' : 'cache_hit';
   // An older bundle serves this run; this release's one is fetched beside it.
   const cfg = activeRuntimeConfig();
   updating ??= loadEmbedder({ cacheRoot: cfg.cacheRoot, rcTag: cfg.rcTag, update: true, log: opts?.log })
     .finally(() => { updating = null; });
-  return (await (updating as ReturnType<typeof loadEmbedder>)).wasFetched ? 'fetched' : 'cache_hit';
+  const updated = await (updating as ReturnType<typeof loadEmbedder>);
+  if (updated.outdated) return 'outdated';
+  return updated.wasFetched ? 'fetched' : 'cache_hit';
 }
 
 /** Lazily initialized state. */
@@ -206,7 +209,7 @@ export async function generateEmbedding(
     // the background prefetch keeps filling the cache for later turns.
     if (shouldDeferColdEmbedderLoad(options)) {
       // Also starts the download again after a failed one.
-      void fetchBundle().catch(() => {});
+      void fetchBundle.background().catch(() => {});
       throw new EmbedderNotReadyError();
     }
     await loadOnce(async () => {
