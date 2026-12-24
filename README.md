@@ -58,7 +58,7 @@ One command per client. v1 is the default — no env toggles, no feature flags.
 
 | Client | Install |
 |---|---|
-| **OpenClaw** | `openclaw plugins install @totalreclaw/totalreclaw` then `openclaw plugins enable totalreclaw` |
+| **OpenClaw** | `openclaw plugins install npm:@totalreclaw/totalreclaw` then `openclaw plugins enable totalreclaw` |
 | **Claude Desktop** (and other MCP chat apps) | Install the TotalReclaw extension (or add `npx -y @totalreclaw/mcp-server` to the app's MCP config), then ask *"Set up TotalReclaw"* — see the [Claude Desktop guide](docs/guides/claude-desktop-setup.md) |
 | **Claude Code / Cursor / Windsurf** | `claude mcp add -s user totalreclaw -- npx -y @totalreclaw/mcp-server` (or the JSON config), then ask *"Set up TotalReclaw"* — see the [coding-tools guide](docs/guides/claude-code-setup.md) |
 | **Codex** (CLI, IDE extension, ChatGPT desktop app) | `codex plugin marketplace add graphprotocol/totalreclaw` then `codex plugin add totalreclaw@totalreclaw`, restart, then ask *"Set up TotalReclaw"* — see the [Codex guide](docs/guides/codex-setup.md) |
@@ -115,7 +115,7 @@ View and curate your memories at [app.totalreclaw.xyz](https://app.totalreclaw.x
 
 | Package | Description | Install |
 | --- | --- | --- |
-| [@totalreclaw/totalreclaw](https://www.npmjs.com/package/@totalreclaw/totalreclaw) | OpenClaw plugin — automatic encrypted memory | `openclaw plugins install @totalreclaw/totalreclaw` then `openclaw plugins enable totalreclaw` |
+| [@totalreclaw/totalreclaw](https://www.npmjs.com/package/@totalreclaw/totalreclaw) | OpenClaw plugin — automatic encrypted memory | `openclaw plugins install npm:@totalreclaw/totalreclaw` then `openclaw plugins enable totalreclaw` |
 | [@totalreclaw/mcp-server](https://www.npmjs.com/package/@totalreclaw/mcp-server) | MCP server for Claude Desktop and other MCP clients | Add it to your app's MCP config: see the [setup guides](docs/guides/client-setup-v1.md) |
 | [@totalreclaw/client](https://www.npmjs.com/package/@totalreclaw/client) | Client library (encryption, indexing, search, re-ranking) | `npm install @totalreclaw/client` |
 | [totalreclaw](https://pypi.org/project/totalreclaw/) | Python client + Hermes Agent plugin | `pip install totalreclaw` |

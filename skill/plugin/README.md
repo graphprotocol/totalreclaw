@@ -5,7 +5,7 @@ End-to-end encrypted memory for [OpenClaw](https://github.com/openclaw/openclaw)
 ## Install
 
 ```bash
-openclaw plugins install @totalreclaw/totalreclaw
+openclaw plugins install npm:@totalreclaw/totalreclaw
 openclaw plugins enable totalreclaw
 ```
 
