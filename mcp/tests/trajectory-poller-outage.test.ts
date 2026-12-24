@@ -41,14 +41,15 @@ afterEach(() => {
 function sessionsDir(home: string): string {
   const d = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
   fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'sessions.json'), '{}');
   return d;
 }
 
 function appendTurns(file: string, from: number, to: number, tag = ''): void {
   const lines: string[] = [];
   for (let i = from; i <= to; i++) {
-    lines.push(JSON.stringify({ type: 'prompt.submitted', data: { prompt: `${tag}user ${i}` } }));
-    lines.push(JSON.stringify({ type: 'model.completed', data: { assistantTexts: [`${tag}assistant ${i}`] } }));
+    lines.push(JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: `${tag}user ${i}` } }));
+    lines.push(JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: [`${tag}assistant ${i}`] } }));
   }
   fs.appendFileSync(file, lines.join('\n') + '\n');
 }
@@ -157,6 +158,8 @@ function presetState(stateFile: string, entries: Record<string, unknown>): void 
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
   const before = fs.existsSync(stateFile) ? readState(stateFile) : {};
   fs.writeFileSync(stateFile, JSON.stringify({ ...before, ...entries }));
+  // The group rule has run here before: a chat already there is not from before it.
+  fs.writeFileSync(path.join(path.dirname(stateFile), 'groups-marks.json'), JSON.stringify({ marks: {}, gateSince: 0 }));
 }
 
 describe('a chat the provider refuses', () => {
@@ -631,8 +634,8 @@ describe('window slicing, stage isolation, reentrancy, truncation', () => {
     const big = 'x'.repeat(2500);
     const lines: string[] = [];
     for (let i = 1; i <= 10; i++) {
-      lines.push(JSON.stringify({ type: 'prompt.submitted', data: { prompt: `u${i} ${big}` } }));
-      lines.push(JSON.stringify({ type: 'model.completed', data: { assistantTexts: [`a${i} ${big}`] } }));
+      lines.push(JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: `u${i} ${big}` } }));
+      lines.push(JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: [`a${i} ${big}`] } }));
     }
     fs.appendFileSync(file, lines.join('\n') + '\n');
     for (let i = 0; i < 12; i++) await r.poll();
@@ -724,10 +727,10 @@ describe('window slicing, stage isolation, reentrancy, truncation', () => {
     fs.writeFileSync(file, '');
     markAtBeginning(r.home, file);
     fs.appendFileSync(file, [
-      JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'z'.repeat(30_000) } }),
-      JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }),
-      JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'second' } }),
-      JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok2'] } }),
+      JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: 'z'.repeat(30_000) } }),
+      JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['ok'] } }),
+      JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: 'second' } }),
+      JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['ok2'] } }),
     ].join('\n') + '\n');
     await r.poll();
     expect(r.calls.length).toBe(1);

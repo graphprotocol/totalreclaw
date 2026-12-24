@@ -73,6 +73,9 @@ import {
   writeCaptureState,
   type CaptureLockTimes,
 } from './capture/capture-state.js';
+import { chatGate, type ReaderTurn } from './capture/chat-gate.js';
+import { closeRange, isReadable, type Range } from './chat-groups/closed.js';
+import { shownId } from './chat-groups/owner-list.js';
 
 // ---------------------------------------------------------------------------
 // Public surface
@@ -164,7 +167,7 @@ export type ExtractedFactLike = {
  */
 export type PollerState = Record<
   string,
-  { offset: number; turnsAccum: number; seq?: number; outageRetries?: number; outageSince?: number; failures?: number; cutOffs?: number; persistRetries?: number; persistRefusals?: number;
+  { offset: number; turnsAccum: number; off?: Range[]; seq?: number; outageRetries?: number; outageSince?: number; failures?: number; cutOffs?: number; persistRetries?: number; persistRefusals?: number;
     retryAt?: number;
     /**
      * Set while facts of a window are not stored: since when, the mark once
@@ -268,6 +271,9 @@ const STATE_FILE = path.join(os.homedir(), '.totalreclaw', 'extract-state.json')
  */
 const STALE_TRAJECTORY_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
+/** A question without an answer waits this long after the last line of its file. */
+const ANSWER_WAIT_MS = 30 * 60 * 1000;
+
 /**
  * Start the trajectory poller. Runs an initial poll after 5 s, then
  * every `pollIntervalMs` (default 60 s). Returns a handle the caller
@@ -285,6 +291,11 @@ export function startTrajectoryPoller(
   let polling = false;
   // Newest end offset already logged as "deferred" per file (log-noise guard only).
   const lastSeen = new Map<string, number>();
+  // Files whose chat was already logged as skipped, or as not readable yet.
+  const saidSkipped = new Set<string>();
+  const saidUnknown = new Set<string>();
+  // What was already said once about the group rule.
+  const told = new Set<string>();
   // Facts of a window that are extracted but not stored, by file. In memory
   // only, they are plaintext; after a restart the window is extracted again.
   interface Held {
@@ -294,6 +305,8 @@ export function startTrajectoryPoller(
     seq?: number;
     facts: ExtractedFactLike[];
     unconfirmed: Map<ExtractedFactLike, string>;
+    /** Where the window was said: asked again before a later write. */
+    turns: ReaderTurn[];
   }
   const held = new Map<string, Held>();
   const lock = captureLock(lockPathFor(stateFile), opts.lockTimes);
@@ -340,6 +353,46 @@ export function startTrajectoryPoller(
     if (held.size === 0) lock.release();
   };
 
+  // Per file: when the messages were said that were judged without memory. They
+  // are never judged or read again, whatever the owner allows later.
+  const shut = new Map<string, Range[]>();
+  const saidShut = (file: string, turn: ReaderTurn): boolean =>
+    (turn.at ?? []).some((at) => !isReadable(at, shut.get(file) ?? [], 0));
+  const close = (file: string, turns: Array<ReaderTurn | undefined>): void => {
+    let ranges = shut.get(file) ?? [];
+    let run: [number, number] | undefined;
+    for (const turn of [...turns, undefined]) {
+      if (turn) {
+        const times = (turn.at ?? []).map((at) => Date.parse(at ?? '')).filter(Number.isFinite);
+        // No time: everything up to now.
+        const [from, to] = times.length ? [Math.min(...times), Math.max(...times)] : [0, Date.now()];
+        run = run ? [Math.min(run[0], from), Math.max(run[1], to)] : [from, to];
+      } else if (run) {
+        ranges = closeRange(ranges, run[0], run[1]);
+        run = undefined;
+      }
+    }
+    if (ranges.length) shut.set(file, ranges);
+  };
+
+  const newGate = () =>
+    chatGate(path.dirname(stateFile), {
+      warn: (message) => {
+        if (told.has(message)) return;
+        told.add(message);
+        deps.logger.warn(`extractd: ${message}`);
+      },
+      // The id only: the name of a group does not go into logs; the status shows it.
+      skipped: (gid) => {
+        if (told.has(gid)) return;
+        told.add(gid);
+        deps.logger.warn(
+          `extractd: memory is off for the group ${shownId(gid)}; nothing of it is saved. totalreclaw_status shows its name. ` +
+            `To save it, the owner runs \`npx @totalreclaw/mcp-server groups\` in their own terminal.`,
+        );
+      },
+    });
+
   // The file whose window is with the model, by name.
   let inFlight: string | null = null;
   // An older server or plugin without the lock moves marks in the same file.
@@ -350,6 +403,8 @@ export function startTrajectoryPoller(
 
   const save = (): boolean => {
     takeNewer();
+    // A mark that is written anew keeps what is closed for its file.
+    for (const [file, ranges] of shut) if (marks?.[file]) marks[file].off = ranges;
     if (marks) unsaved = !saveState(stateFile, marks, deps.logger, lock.isMine);
     return !unsaved;
   };
@@ -435,6 +490,9 @@ export function startTrajectoryPoller(
         // Read after the lock is taken: another program may have written it.
         marks = loadState(stateFile, deps.logger);
         if (!marks) return; // cannot be read now
+        for (const [file, mark] of Object.entries(marks)) if (Array.isArray(mark.off)) shut.set(file, mark.off);
+        // The gate records its first start now, before any chat is waited for.
+        newGate();
       }
       if (!closed) {
         readBefore = true;
@@ -463,6 +521,14 @@ export function startTrajectoryPoller(
       if (files.length === 0) return;
 
       const extractInterval = deps.getExtractInterval();
+      let gate = newGate();
+      // One answer per message.
+      const verdicts = async (file: string, turns: Array<ReaderTurn | undefined>) => {
+        const answers: Array<Awaited<ReturnType<typeof gate>>> = [];
+        // No session key or no question: nothing says where it was said.
+        for (const turn of turns) answers.push(!turn || saidShut(file, turn) ? 'no' : await gate(turn));
+        return answers;
+      };
       let stateChanged = false;
       // 3.3.11-rc.5: cap extractions per poll iteration. Pedro's
       // 2026-05-07 zai 429 cascade was caused by N session files all
@@ -479,7 +545,13 @@ export function startTrajectoryPoller(
       // stays until all of it is stored. The trying ends after
       // PERSIST_MAX_REFUSALS refused writes, and in any case after
       // HELD_MAX_MS (see giveUp below).
-      const store = async (file: string, facts: ExtractedFactLike[], offset: number, batchEnd: number) => {
+      const store = async (
+        file: string,
+        facts: ExtractedFactLike[],
+        offset: number,
+        batchEnd: number,
+        turns: ReaderTurn[],
+      ) => {
         stateChanged = true;
         // The numbers of this window: a retry has no fresh read to take them from.
         const seq = state[file]?.seq;
@@ -512,7 +584,7 @@ export function startTrajectoryPoller(
                   Math.max((failure.retryAfterS ?? 0) * 1000, outageBackoffMs(retries))
                 : outageBackoffMs(retries);
           if (unconfirmed.size > 0) waitMs = Math.max(waitMs, UNCONFIRMED_WAIT_MS);
-          held.set(file, { offset, batchEnd, seq: state[file]?.seq, facts: remaining, unconfirmed });
+          held.set(file, { offset, batchEnd, seq: state[file]?.seq, facts: remaining, unconfirmed, turns });
           const why = {
             quota: 'monthly write limit',
             busy: 'service busy',
@@ -566,7 +638,7 @@ export function startTrajectoryPoller(
         }
         if (!stillMine()) return;
         if (waiting.facts.length > 0) {
-          await store(file, waiting.facts, waiting.offset, waiting.batchEnd);
+          await store(file, waiting.facts, waiting.offset, waiting.batchEnd, waiting.turns);
           return;
         }
         held.delete(file);
@@ -594,30 +666,46 @@ export function startTrajectoryPoller(
 
           const entry = state[file];
           if (!entry) continue; // no mark yet: not read
-          // A window waiting out an LLM outage is not touched until its backoff elapsed.
           // Where the plugin's agent_end hook captures, the turns are its own: the
           // mark moves on. Facts that already wait are still written.
           const hooked = () => (state[file]?.waiting ? undefined : hookMarker(stateFile));
-          if (entry.retryAt !== undefined && Date.now() < entry.retryAt && !hooked()) continue;
           // Just before it is read: OpenClaw may have cut the file meanwhile.
           if (updateMarks(state, [file], since, true)) stateChanged = true;
           const lastEntry = state[file]!;
+
+          // Everything since the last CONSUMED offset: turns are recounted from
+          // there each poll, so deferred turns are not lost. Judged at once,
+          // also while a window waits: what is off now stays off.
+          const parsed = parseNewMessages(file, lastEntry.offset);
+          const newOffset = parsed.newOffset;
+          rememberPlaces(file, lastEntry.offset, newOffset);
+          const rule = await verdicts(file, parsed.turns);
+          const off = parsed.turns.map((turn, i) => (turn && rule[i] === 'no' && !saidShut(file, turn) ? turn : undefined));
+          if (off.some(Boolean)) {
+            close(file, off);
+            stateChanged = true;
+          }
+          const waits = entry.retryAt !== undefined && Date.now() < entry.retryAt;
+
           const waiting = held.get(file);
           if (waiting && (waiting.offset === lastEntry.offset || (waiting.seq !== undefined && waiting.seq === lastEntry.seq))) {
+            if (waits) continue;
             waiting.offset = lastEntry.offset;
             waiting.batchEnd = lastEntry.waiting?.end ?? waiting.batchEnd;
+            // A group blocked since then: its facts are dropped, not written.
+            const now = await verdicts(file, waiting.turns);
+            if (now.includes('unknown')) continue;
+            if (now.includes('no')) {
+              held.delete(file);
+              state[file] = { offset: waiting.batchEnd, seq: state[file]?.waiting?.endSeq, turnsAccum: 0 };
+              stateChanged = true;
+              continue;
+            }
             await retry(file, waiting);
             continue;
           }
           held.delete(file);
           if (closed) continue;
-
-          // Everything since the last CONSUMED offset: turns are recounted from
-          // there each poll, so deferred turns are not lost.
-          const { messages: windowMessages, newOffset: windowEnd, endOffsets } = parseNewMessages(file, lastEntry.offset);
-          rememberPlaces(file, lastEntry.offset, windowEnd);
-          const messages = windowMessages;
-          const newOffset = windowEnd;
           if (newOffset === lastEntry.offset) continue; // nothing unconsumed
           const hook = hooked();
           if (hook === 'capture') {
@@ -625,6 +713,44 @@ export function startTrajectoryPoller(
             stateChanged = true;
           }
           if (hook) continue; // 'hold': left unread, the mark stays
+          // A window waiting out a failed call is not sent before its backoff elapsed.
+          if (waits) continue;
+          if (parsed.messages.length === 0) continue;
+
+          // Only what was said where memory is on.
+          if (rule.includes('unknown')) {
+            if (!saidUnknown.has(file)) {
+              deps.logger.warn(
+                `extractd: ${path.basename(file)}: the kind of chat cannot be read (sessions.json); not read yet`,
+              );
+            }
+            saidUnknown.add(file);
+            continue;
+          }
+          // A question at the end has no answer yet: its turn runs. The window
+          // and the mark stop before it, because an answer is read only
+          // together with its question. The next question ends the wait.
+          const last = parsed.messages.length - 1;
+          const unanswered =
+            parsed.messages[last]?.role === 'user' && rule[last] === 'yes' && Date.now() - mtimeMs < ANSWER_WAIT_MS;
+          const size = unanswered ? last : parsed.messages.length;
+          if (size === 0) continue;
+          const keep = rule.map((verdict, i) => i < size && verdict === 'yes');
+          const messages = parsed.messages.filter((_, i) => keep[i]);
+          const endOffsets = parsed.endOffsets.filter((_, i) => keep[i]);
+          const keptTurns = parsed.turns.filter((_, i) => keep[i]) as ReaderTurn[];
+          // The mark stops behind the last message: the lines after it can
+          // belong to the next turn.
+          const readEnd = parsed.endOffsets[size - 1]!;
+          if (messages.length < size && !saidSkipped.has(file)) {
+            saidSkipped.add(file);
+            deps.logger.info(`extractd: ${path.basename(file)}: memory is off for this chat or a turn of it; not saved`);
+          }
+          if (messages.length === 0) {
+            state[file] = { offset: readEnd, turnsAccum: 0 };
+            stateChanged = true;
+            continue;
+          }
 
           const turns = countTurns(messages);
           const shouldExtract =
@@ -651,7 +777,7 @@ export function startTrajectoryPoller(
           // messages actually sent; the rest stays for the next poll.
           const sliceLen = sliceToPromptBudget(messages);
           const batch = messages.slice(0, sliceLen);
-          const batchEnd = sliceLen < messages.length ? endOffsets[sliceLen - 1] : newOffset;
+          const batchEnd = sliceLen < messages.length ? endOffsets[sliceLen - 1] : readEnd;
           if (sliceLen === 1 && `[${batch[0].role}]: ${batch[0].content}`.length > PROMPT_CHAR_BUDGET) {
             deps.logger.warn(
               `extractd: ${path.basename(file)}: one message of ${batch[0].content.length} chars exceeds the ${PROMPT_CHAR_BUDGET}-char prompt; only its first part is extracted`,
@@ -749,7 +875,20 @@ export function startTrajectoryPoller(
           // token may store a sensitive value.
           const facts = filterForAutoExtraction(kept.slice(0, maxFacts)).kept;
           if (facts.length > 0) {
-            await store(file, facts, lastEntry.offset, batchEnd);
+            // The owner may have changed the rule while the model read.
+            gate = newGate();
+            const again = await verdicts(file, keptTurns.slice(0, sliceLen));
+            if (again.includes('unknown')) {
+              inFlight = null;
+              continue;
+            }
+            if (again.includes('no')) {
+              state[file] = { offset: batchEnd, turnsAccum: 0 };
+              stateChanged = true;
+              inFlight = null;
+              continue;
+            }
+            await store(file, facts, lastEntry.offset, batchEnd, keptTurns.slice(0, sliceLen));
           } else {
             deps.logger.info('extractd: 0 storable facts after filter');
             // Consumed (a genuine zero-facts answer): advance past the slice
@@ -868,10 +1007,12 @@ export function parseNewMessages(
   newOffset: number;
   /** Byte offset just past the line that produced each message (same order). */
   endOffsets: number[];
+  /** Where each message was said; undefined when its line names no session. */
+  turns: Array<ReaderTurn | undefined>;
 } {
   const stat = fs.statSync(file);
   if (stat.size <= lastOffset) {
-    return { messages: [], newOffset: stat.size, endOffsets: [] };
+    return { messages: [], newOffset: stat.size, endOffsets: [], turns: [] };
   }
   const fd = fs.openSync(file, 'r');
   let text: string;
@@ -889,19 +1030,34 @@ export function parseNewMessages(
 
   const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   const endOffsets: number[] = [];
+  const turns: Array<ReaderTurn | undefined> = [];
+  // What the lines of one run say about it. An answer takes what its own
+  // question says; without one in the lines read here it is not read.
+  const runs = new Map<string, Run>();
+  const runOf = (id: string): Run => {
+    let run = runs.get(id);
+    if (!run) runs.set(id, (run = {}));
+    return run;
+  };
   let lineStart = lastOffset;
   for (const line of completeText.split('\n')) {
     const lineEnd = lineStart + Buffer.byteLength(line, 'utf-8') + 1;
     lineStart = lineEnd;
     if (!line.trim()) continue;
     const before = messages.length;
+    let said: ReaderTurn | undefined;
     try {
-      const evt = JSON.parse(line) as {
-        type?: string;
-        data?: { prompt?: string; assistantTexts?: string[] };
-      };
-      if (evt.type === 'prompt.submitted' && typeof evt.data?.prompt === 'string') {
-        messages.push({ role: 'user', content: evt.data.prompt });
+      const evt = JSON.parse(line) as TrajectoryLine;
+      const id = evt.runId ?? '';
+      if (evt.type === 'session.started') {
+        noteLine(evt, runOf(id));
+      } else if (evt.type === 'prompt.submitted') {
+        const run = runOf(id);
+        noteLine(evt, run);
+        if (typeof evt.data?.prompt === 'string') {
+          messages.push({ role: 'user', content: evt.data.prompt });
+          said = run.asked;
+        }
       } else if (
         evt.type === 'model.completed' &&
         Array.isArray(evt.data?.assistantTexts) &&
@@ -910,14 +1066,81 @@ export function parseNewMessages(
         const content = evt.data.assistantTexts.filter((t) => typeof t === 'string').join('\n\n');
         if (content.trim().length > 0) {
           messages.push({ role: 'assistant', content });
+          const asked = runOf(id).asked;
+          // No question, or one of another chat: nothing says where it was said.
+          said = asked && asked.sessionKey === evt.sessionKey ? { ...asked, at: [...(asked.at ?? []), evt.ts] } : undefined;
         }
       }
     } catch {
       // Skip malformed line; offset still advances.
     }
-    if (messages.length > before) endOffsets.push(lineEnd);
+    if (messages.length > before) {
+      endOffsets.push(lineEnd);
+      turns.push(said);
+    }
   }
-  return { messages, newOffset, endOffsets };
+  return { messages, newOffset, endOffsets, turns };
+}
+
+interface TrajectoryLine {
+  type?: string;
+  ts?: string;
+  sessionKey?: string;
+  runId?: string;
+  data?: { prompt?: unknown; assistantTexts?: string[]; trigger?: string; messageProvider?: string };
+}
+
+interface Run {
+  /** From its `session.started` line. */
+  started?: { trigger?: string; provider?: string };
+  /** Where its question was asked; unset when it cannot be read. */
+  asked?: ReaderTurn;
+}
+
+/** Take up what a `session.started` or `prompt.submitted` line says about its run. */
+/**
+ * The chat block of OpenClaw: first in the prompt, after at most a time stamp
+ * and the host's delivery hint (read in the source of 2026.6.11; later hosts
+ * write no session files for this reader). Known limit: the text of a job that
+ * itself starts with such a block, in a run without a start line, looks like
+ * the host's.
+ */
+const HOST_BLOCK =
+  /^\s*(?:\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]\n]*\] *)?(?:Delivery: [^\n]*\n\s*)*Conversation info[^\n]*\n```json\n([\s\S]*?)\n```/;
+
+function noteLine(evt: TrajectoryLine, run: Run): void {
+  if (evt.type === 'session.started') {
+    run.started = { trigger: evt.data?.trigger, provider: evt.data?.messageProvider };
+    run.asked = undefined;
+    return;
+  }
+  if (evt.type !== 'prompt.submitted') return;
+  const prompt = evt.data?.prompt;
+  const sessionKey = evt.sessionKey;
+  // A question that is not there to read (too long for the file) says nothing.
+  if (typeof prompt !== 'string' || typeof sessionKey !== 'string' || !sessionKey) {
+    run.asked = undefined;
+    return;
+  }
+  const asked: ReaderTurn = { ...run.started, sessionKey, at: [evt.ts] };
+  // Another session asks: its text may come from a group, and the answer goes back.
+  if (prompt.includes('[Inter-session message')) asked.inputProvenance = { kind: 'inter_session' };
+  // Only the host's own line names the chat: it stands at the start of the
+  // prompt, before the user's text. The same words anywhere else are ignored.
+  const block = HOST_BLOCK.exec(prompt)?.[1];
+  if (block !== undefined) {
+    asked.namesChat = true;
+    const id = /"chat_id"\s*:\s*"([A-Za-z0-9@.:_+=!#/;~-]{1,128})"/.exec(block)?.[1];
+    asked.chatId = id?.includes('//') ? undefined : id; // a link is no id
+    asked.chatName = /"group_subject"\s*:\s*"([^"\\]+)"/.exec(block)?.[1];
+    if (/"is_group_chat"\s*:\s*false/.test(block)) asked.groupChat = false;
+    if (/"is_group_chat"\s*:\s*true/.test(block)) asked.groupChat = true;
+  } else if (/"is_group_chat"\s*:\s*true/.test(prompt)) {
+    // Not at its place: it can turn memory off only, and names nothing.
+    asked.groupChat = true;
+  }
+  if (!asked.trigger && !asked.provider && block === undefined) asked.unnamedSource = true;
+  run.asked = asked;
 }
 
 /**
