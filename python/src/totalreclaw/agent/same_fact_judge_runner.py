@@ -168,7 +168,7 @@ class JudgeBudget:
         if self._started is None:
             return True
         left = self.cycle_budget_s - (self._clock() - self._started) - JUDGE_PART_RESERVE_S
-        return left >= JUDGE_PART_MIN_S
+        return left >= 0
 
     def reserve_update_check(self) -> Optional[float]:
         """Like :meth:`reserve`, for the second question about an ``UPDATE``. It
@@ -187,6 +187,9 @@ class JudgeBudget:
             self._started = now
         remaining = self.cycle_budget_s - (now - self._started)
         left = remaining - self._held_back_s
+        if self._held_back_s and remaining >= self._held_back_s:
+            # A slow model still gets its few seconds while the reserve is whole.
+            left = max(left, self._min_remaining_s)
         return None if left < self._min_remaining_s else min(self.call_timeout_s, left)
 
     def log_cap_hit(self) -> None:

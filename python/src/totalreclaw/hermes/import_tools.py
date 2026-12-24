@@ -1376,7 +1376,7 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 already_imported=already_imported,
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
-                started_at=prior.started_at if prior else now,
+                started_at=prior.started_at if prior and offset else now,
                 last_updated=now,
                 total_chunks=result.total_chunks,
                 batch_total=total_batches,

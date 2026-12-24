@@ -469,3 +469,65 @@ async def test_an_incomplete_import_is_told_until_it_is_asked_about(tmp_path, mo
     assert "NOT complete" in ctx and "Run the same import again" in ctx and "claude" not in ctx
     await import_tools.import_status({"import_id": "part1"}, state)
     assert read_completed_unannounced_imports() == []
+
+
+def _import_record(import_id, status, started, **kw):
+    now = _now_iso()
+    write_import_state(ImportState(
+        import_id=import_id, source="gemini", status=status, started_at=started,
+        last_updated=now, total_chunks=4, batch_total=kw.pop("batch_total", 1), **kw,
+    ))
+
+
+def test_an_incomplete_import_is_not_told_after_a_later_run(tmp_path, monkeypatch):
+    _redirect_state_dir(tmp_path, monkeypatch)
+    from totalreclaw.hermes import hooks
+
+    _import_record("first", "failed", "2026-12-01T00:00:00+00:00", batch_done=1, chunks_open=2)
+    _import_record("second", "completed", "2026-12-01T01:00:00+00:00", batch_done=1)
+    state = _configured_state(monkeypatch)
+    told = []
+    for turn in range(8):
+        if turn:
+            state.increment_turn()
+        out = hooks.pre_llm_call(state, user_message="hello", is_first_turn=False)
+        told.append((out or {}).get("context", ""))
+
+    assert not any("NOT complete" in c for c in told)
+    assert "just finished" in told[0] and "second" in told[0]
+
+
+def test_an_import_that_broke_partway_is_told_in_fixed_words(tmp_path, monkeypatch):
+    _redirect_state_dir(tmp_path, monkeypatch)
+    from totalreclaw.hermes import hooks
+
+    _import_record(
+        "broke", "failed", _now_iso(), batch_total=10, batch_done=2,
+        errors=["a secret inside an exception"],
+    )
+    ctx = hooks.pre_llm_call(
+        _configured_state(monkeypatch), user_message="hello", is_first_turn=False,
+    )["context"]
+
+    assert "stopped after 2 of 10 batches" in ctx and "import_id broke" in ctx
+    assert "secret" not in ctx
+
+
+def test_each_import_keeps_its_own_pause_between_reminders(tmp_path, monkeypatch):
+    _redirect_state_dir(tmp_path, monkeypatch)
+    from totalreclaw.hermes import hooks
+
+    _import_record("open", "failed", "2026-12-01T00:00:00+00:00", batch_done=1, chunks_open=1)
+    now = _now_iso()
+    write_import_state(ImportState(
+        import_id="other", source="claude", status="completed",
+        started_at=now, last_updated=now,
+    ))
+    state = _configured_state(monkeypatch)
+    told = []
+    for turn in range(3):
+        if turn:
+            state.increment_turn()
+        told.append(bool(hooks.pre_llm_call(state, user_message="hi", is_first_turn=False)))
+
+    assert told == [True, False, False]

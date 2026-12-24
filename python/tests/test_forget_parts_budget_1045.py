@@ -134,7 +134,7 @@ def test_parts_are_not_embedded_when_no_question_can_follow(monkeypatch):
     now = [0.0]
     budget = runner.JudgeBudget(clock=lambda: now[0])
     assert budget.reserve()
-    now[0] = runner.JUDGE_CYCLE_BUDGET_S - runner.JUDGE_PART_RESERVE_S
+    now[0] = runner.JUDGE_CYCLE_BUDGET_S - runner.JUDGE_PART_RESERVE_S + 0.5
     monkeypatch.setattr(lifecycle, "_close_parts", lambda *a: pytest.fail("embedded"))
     why, asked = _prepass(monkeypatch, ORDINARY[:2], {ORDINARY[0]: 0.8}, budget, lambda c: "SAME")
     assert why == {} and asked == [] and budget.parts_unchecked == 2
@@ -185,3 +185,21 @@ def test_an_update_that_restates_a_forgotten_fact_is_not_written(env, monkeypatc
             api_key="k", base_url="http://localhost", model="m", api_format="openai",
         ))
     assert REWORDED not in [f["text"] for f in vault.facts.values()]
+
+
+@pytest.mark.parametrize("elapsed, timeout", [(8.0, 4.0), (10.0, 3.0), (12.0, 3.0)])
+def test_a_part_question_starts_while_the_reserve_is_whole(elapsed, timeout):
+    now = [0.0]
+    budget = runner.JudgeBudget(clock=lambda: now[0])
+    assert budget.reserve()
+    now[0] = elapsed
+    assert budget.has_part_time()
+    with budget.part_calls():
+        assert budget.reserve() == pytest.approx(timeout)
+
+
+def test_a_part_question_with_no_answer_is_counted(monkeypatch):
+    budget = runner.JudgeBudget()
+    why, asked = _prepass(monkeypatch, ORDINARY[:2], {t: 0.8 for t in ORDINARY[:2]},
+                          budget, lambda c: None)
+    assert why == {} and asked and budget.parts_unchecked == 2

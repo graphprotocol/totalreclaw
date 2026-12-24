@@ -667,7 +667,7 @@ def _judged_forget_prepass(
             if budget.cap_reason == "deadline":
                 unchecked += 1
                 continue
-            refused = budget.refused
+            refused, unanswered = budget.refused, budget.fallback
 
             def by_parts(text: str, _embedding: Optional[list[float]]) -> Optional[str]:
                 match = run_sync(judge_forget_by_parts(llm_config, text, found, budget))
@@ -679,13 +679,13 @@ def _judged_forget_prepass(
                 )
 
             check(idx, by_parts)
-            if idx not in why and budget.refused > refused:
+            if idx not in why and (budget.refused > refused or budget.fallback > unanswered):
                 unchecked += 1
     if unchecked:
         budget.parts_unchecked += unchecked
         logger.info(
             "same-fact judge: %d fact(s) got no question about their sentence parts "
-            "(limit of calls or time); that check does not block them",
+            "(limit of calls or time, or no answer); that check does not block them",
             unchecked,
         )
     return why
