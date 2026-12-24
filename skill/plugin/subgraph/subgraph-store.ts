@@ -176,8 +176,13 @@ export async function deriveSmartAccountAddress(mnemonic: string, chainId?: numb
   if (!json.result || json.result === '0x') {
     throw new Error('Failed to resolve Smart Account address: empty result');
   }
-  // Result is a 32-byte ABI-encoded address — take last 20 bytes
-  return `0x${(json.result as string).slice(-40)}`.toLowerCase();
+  // Result is a 32-byte ABI-encoded address — take last 20 bytes. Anything
+  // else, or the zero address, is no answer: the address is saved for later.
+  const result = String(json.result);
+  if (!/^0x0{24}[0-9a-f]{40}$/i.test(result) || /^0x0{64}$/.test(result)) {
+    throw new Error('Failed to resolve Smart Account address: the answer is not an address');
+  }
+  return `0x${result.slice(-40)}`.toLowerCase();
 }
 
 // ---------------------------------------------------------------------------

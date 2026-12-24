@@ -16,10 +16,11 @@ import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 
 jest.mock('permissionless/accounts', () => ({
-  // The CREATE2 lookup needs an RPC. Return the owner address, so the test
-  // sees which key `deriveSmartAccountAddress` hands to the factory.
+  // The CREATE2 lookup needs an RPC. Return an address that names the owner
+  // (never the owner's own, which is no account), so the test sees which key
+  // `deriveSmartAccountAddress` hands to the factory.
   toSimpleSmartAccount: jest.fn(async ({ owner }: { owner: { address: string } }) => ({
-    address: owner.address,
+    address: `0x${owner.address.slice(2).split('').reverse().join('')}`,
   })),
 }));
 
@@ -256,7 +257,7 @@ describe('non-canonical stored forms', () => {
     // Rows 29 and 30: the address that is registered is the address that signs.
     const registered = await deriveSmartAccountAddress(stored.phrase);
     const signer = resolveOwnerAccount({ mnemonic: stored.phrase } as never).address.toLowerCase();
-    expect(registered).toBe(signer);
+    expect(registered).toBe(`0x${signer.slice(2).split('').reverse().join('')}`);
     expect(signer).toBe(stored.t_nfkd!.eoa_address.toLowerCase());
   });
 

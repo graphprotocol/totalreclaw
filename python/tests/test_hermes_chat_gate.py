@@ -1952,6 +1952,8 @@ def test_a2a_is_known_by_the_sender_and_not_by_the_conversation(host, tmp_path, 
     for nobody in ("", "ip:10.0.0.3"):  # a shared password does not say who it is
         host.chat({**chat, "user_id": nobody}, key=key)
         assert chat_gate.decide() == chat_gate.Decision(False, chat_gate.AGENT, "a2a:?")
+    host.vars = {"HERMES_SESSION_KEY": key}  # the key alone names only the conversation
+    assert chat_gate.decide().group_id == "a2a:?"
     host.cron({"platform": "a2a", "chat_id": "alice"}, [DIRECT])  # the job knows only the conversation
     assert not chat_gate.decide().allowed
     host.chat({"platform": "local", "chat_type": "dm", "chat_id": "local-1", "source": "a2a"})
