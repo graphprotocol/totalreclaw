@@ -1277,12 +1277,20 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     if group_notice:
         context_parts.append(group_notice)
 
+    # Notices about the account are for the owner: in a group they wait, unless
+    # there was no direct chat for a day.
+    chat = chat_gate.decide(platform=kwargs.get("platform"))
+    if chat.kind == chat_gate.DIRECT and not chat.job:
+        state._direct_turn_at = time.time()
+    seen = getattr(state, "_direct_turn_at", None)
+    hold = chat.kind == chat_gate.GROUP and isinstance(seen, float) and time.time() - seen < 86400
+
     # Inject quota warning (once per session)
     try:
         queue = getattr(state.get_client(), "pending_store", None)
     except Exception:
         queue = None
-    if isinstance(queue, PendingStoreQueue):
+    if isinstance(queue, PendingStoreQueue) and not hold:
         # One at a time: a notice is gone once taken, so it is queued before
         # the next one can fail.
         for take in (queue.take_unsaved_notice, queue.take_given_up_notice):
@@ -1293,7 +1301,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             except Exception as e:
                 logger.debug("pending store notice failed (%s)", type(e).__name__)
     try:
-        owners = _owner_addresses(state)
+        owners = [] if hold else _owner_addresses(state)
         dropped = take_refused_notice(owners, vault=_local_vault(state)) if owners else None
         if dropped:
             state.push_quota_notice(dropped)
@@ -1301,7 +1309,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
         logger.debug("dropped-conversation notice failed (%s)", type(e).__name__)
 
     quota_warning = state.get_quota_warning()
-    if quota_warning:
+    if quota_warning and not hold:
         context_parts.append(quota_warning)
         state.clear_quota_warning()
 
@@ -1332,7 +1340,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
         injected = getattr(state, "_import_announce_turns", None)
         if not isinstance(injected, dict):
             injected = state._import_announce_turns = {}
-        for done in read_completed_unannounced_imports():
+        for done in [] if hold else read_completed_unannounced_imports():
             try:
                 completed_at = datetime.fromisoformat(
                     done.last_updated.replace("Z", "+00:00")
