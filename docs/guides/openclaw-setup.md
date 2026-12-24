@@ -1,8 +1,6 @@
 # TotalReclaw for OpenClaw
 
-> **Audience map.** This guide serves three readers — **(a) humans** wanting to understand what their agent is about to do, **(b) the agent itself** that just fetched this URL, and **(c) Pedro / future-Pedro doing QA on a fresh VM**. The lean agent-executable version (~5 KB, no rationale prose) lives at [`openclaw-setup-quickstart.md`](./openclaw-setup-quickstart.md). If you are an agent and the user only pasted this guide URL, prefer the quickstart for execution and use this file for context.
-
-TotalReclaw gives your OpenClaw agent encrypted, persistent memory. The fastest path is a single chat message — your agent fetches this guide, you and your agent install the plugin together, and the agent walks you through setting up your TotalReclaw account.
+TotalReclaw gives your OpenClaw agent encrypted, persistent memory. The fastest path is a single chat message — your agent fetches this guide, you and your agent install the plugin together, and the agent walks you through setting up your TotalReclaw account. For a short version, see the [quickstart](./openclaw-setup-quickstart.md).
 
 > **Wrong runtime?** This guide is for **OpenClaw** only. If you are a **Hermes** agent, follow [`hermes-setup.md`](./hermes-setup.md); if you are **Claude Desktop**, follow [`claude-desktop-setup.md`](./claude-desktop-setup.md); if you are **Claude Code / Cursor / Windsurf / another MCP coding tool**, follow [`claude-code-setup.md`](./claude-code-setup.md); if you are unsure which runtime you are, follow the universal dispatcher [`install.md`](./install.md) instead.
 
@@ -18,7 +16,7 @@ Install TotalReclaw. See https://github.com/graphprotocol/totalreclaw/blob/main/
 
 The agent installs the stable channel (`@totalreclaw/totalreclaw` from npm `latest`) and proceeds to setup.
 
-To see what the channels currently resolve to: `npm view @totalreclaw/totalreclaw dist-tags` (e.g. `latest: 3.4.5`, `rc: 3.5.0-rc.1` as of 2026-12-10).
+To see what the channels currently resolve to: `npm view @totalreclaw/totalreclaw dist-tags`.
 
 ### RC (user specifies a version)
 
@@ -107,38 +105,13 @@ Do NOT pre-narrate diagnostics that succeed. Do NOT narrate retries that succeed
 
 The plugin self-reloads: after install it writes the gateway config it needs and asks the gateway to restart (this can take about a minute), so a manual restart is normally not needed. **If `memory_search` / `memory_get` are not bound** (tools didn't take effect on first load), issue the literal slash command `/totalreclaw-restart` **autonomously** — announce it in one line, never ask the user to authorize it, never stall, and never `kill` / `docker restart` it yourself. Only when the log or `/totalreclaw-restart` says the plugin cannot restart OpenClaw, ask the user to restart it. (The legacy `totalreclaw_pair` tool, `hybrid-primary` framing, `.pair-pending.json`, `before_agent_start` injection, and the CLI `recall` subcommand are all retired — do not invoke them. The `/pair/init` route is the pair path; `memory_search` is recall.)
 
-### ⛔ FORBIDDEN actions during install + pair (hard rules from Pedro's QA history)
+### Forbidden during install and pairing
 
-These freelancing patterns have broken pair flows. They are FORBIDDEN regardless of how clever the workaround feels:
-
-1. **Do NOT restart by hand, and do NOT ask permission to restart.** If `memory_search` / `memory_get` aren't bound, issue `/totalreclaw-restart` autonomously (one user-visible line) and continue. Never `kill` or `docker restart`. Ask the user to restart only when the log or `/totalreclaw-restart` says the plugin cannot restart OpenClaw.
-
-2. **Do NOT hand-write `~/.openclaw/openclaw.json`** after the install. The plugin's `register()` already wrote the two host keys it owns (`plugins.entries.totalreclaw.hooks.allowConversationAccess`, `channels.telegram.streaming.mode`) and asked the gateway to restart; OpenClaw's native install owns the slot/allowlist/discovery keys. Any manual config write (redirect / sed / jq into `openclaw.json`, `openclaw config set …`) triggers a fresh deferred reload that can kill an in-flight pair subprocess and is FORBIDDEN. The one sanctioned config action is the `openclaw plugins enable totalreclaw` command (Step 1) — that is OpenClaw's own slot-selection path, not a hand-write, and it is safe.
-
-3. **Do NOT re-render the QR.** The CLI `pair --json` returns `qr_ascii` (Unicode) AND the pair page renders a real PNG. Saving the QR to `/tmp/totalreclaw-pair-qr.png` triggers OpenClaw's media-access policy block and Telegram delivery fails with `LocalMediaAccessError`. Just emit the URL + PIN as user-visible line 4 as **plain text on its own line** (the `#pk=` URL fragment breaks if wrapped in markdown/backticks) — that is your only QR responsibility.
-
-4. **Do NOT invoke the CLI `pair --json` in the foreground.** A foreground pair subprocess is killed when your shell-tool exec returns. The pair WS dies → relay returns 502. **Prefer the in-process HTTP route `curl -s http://localhost:18789/plugin/totalreclaw/pair/init` (3.3.12+) instead — it opens the relay WS in the gateway process and needs no detachment.** If you must fall back to the CLI path (older plugin, or HTTP route unreachable), Step 4's `setsid -f` block is mandatory — copy it VERBATIM. Do not "simplify". Do not drop the `setsid -f`. Do not omit `< /dev/null`.
-
-5. **Do NOT narrate.** Examples that have appeared in past QAs and MUST NEVER appear again: "Now let me verify the CLI…" / "Gateway needs a restart, let me restart it" / "Let me find and signal the gateway process" / "The CLI is at the npm path, not the extensions path" / "CLI reports itself as version X (lag)" / "Now let me also add the required post-install config" / "Let me save the QR as a PNG". All silent — these are internal details. Emit only the 4-5 user-visible lines.
-
-### Forbidden vocabulary in agent prose
-
-Unless the user explicitly asks how the install works, the following words / patterns must not appear in your chat output during install + setup. These are the patterns that surface as edit churn in transports like Telegram:
-
-- "Let me check that…"
-- "Plugin loaded. Let me verify…"
-- "I'll now…"
-- "Quick fix…"
-- "However, I don't see…"
-- "I need to use…"
-- "Should I /totalreclaw-restart" / "Want me to restart" / "Let me check if the tool is bound" / "I need permission to restart" / "Do you have a public URL"
-- "Now installing…" / "Got it" / "In parallel…" / "Step 1a/1b/1c"
-- `manifest`, `descriptor`, `file-watcher`, `polling`, `auto-reload-detect`, `find`, `lookup`, `detect`, `probing`, `let me try`
-- retired flow names: `hybrid mode`, `hybrid-primary`, `hybrid_mode`, `auto-pair`, `totalreclaw_pair`, the `recall` subcommand, `.pair-pending`
-
-Substitute every one of those with silence — the next user-visible line in the set, or nothing.
-
-If the user explicitly asks ("what's it doing?", "why so quiet?", "show me the commands"), then narrate freely — the silence rule only governs the default install path.
+1. Do not restart by hand (`kill`, `docker restart`) and do not ask permission to restart; see the rule above.
+2. Do not edit `~/.openclaw/openclaw.json` (no redirect, `sed`, `jq` or `openclaw config set`): it can trigger a reload that stops a pairing. `openclaw plugins enable totalreclaw` is the only config step.
+3. Do not render or save the QR code. Send the URL and PIN as plain text.
+4. Do not run `pair --json` in the foreground; use the `/pair/init` route (Step 4).
+5. Do not narrate. No "Let me check…", "Now installing…", "Should I restart?" or internal words (manifest, polling, probe). If the user asks what you are doing, answer freely.
 
 ### Step 1 — Install the plugin (silent — emit user-visible line 1, then no prose until line 2)
 
@@ -152,7 +125,7 @@ If the install dies with `requires capability consent` or stops at the npm-sourc
 
 **Do NOT run `openclaw skills install totalreclaw`.** That command pulls from ClawHub, which TotalReclaw retired on 2026-07-30; the bare `totalreclaw` slug there is ambiguous and can resolve to an unaffiliated third-party copy. You don't need it: the plugin installs its own skill. On load it mirrors the bundled `SKILL.md` + `skill.json` into `~/.openclaw/workspace/skills/totalreclaw/`, and its manifest also links them into `~/.openclaw/plugin-skills/` so they show up in `openclaw skills list`. One `openclaw plugins install` covers both.
 
-> **The skill reaches the agent on the next gateway load, not the instant it installs.** OpenClaw's skill scanner runs at gateway load; the in-process reload that follows `plugins install` re-registers the *tools* but does not re-scan skills. So for a short window the agent has `memory_search` / `memory_get` / `memory_save` without the SKILL.md guidance on how to use them. A hosted gateway resolves this on its own restart cycle; if you control the process, restart it and confirm with `openclaw skills list | grep totalreclaw`.
+> The tools work as soon as the plugin loads; this skill's text reaches the agent at the next gateway load.
 
 **Bind the memory slot (idempotent):**
 
@@ -160,25 +133,19 @@ If the install dies with `requires capability consent` or stops at the npm-sourc
 openclaw plugins enable totalreclaw
 ```
 
-Run this right after the install commands, always. On a **clean** install OpenClaw's native slot-selection already set `plugins.slots.memory = "totalreclaw"`, so `enable` is a harmless no-op. On a **reinstall over leftover config** from a prior version (stale `plugins.allow` / `plugins.bundledDiscovery` / `plugins.entries` keys), that native slot-selection can silently skip — leaving the plugin installed but `Status: disabled` with the slot stuck at `memory-core`. A disabled plugin's `register()` never runs, so the memory tools and the pair HTTP routes are never served and pairing later fails with a 502. `openclaw plugins enable totalreclaw` re-runs the exclusive slot-selection and flips the slot (`Exclusive slot "memory" switched from "memory-core" to "totalreclaw"`), so it makes both cases correct with one idempotent command. See the reinstall note below if `enable` itself reports the plugin isn't found.
+Run it after every install. On a clean install it does nothing. On a reinstall over old config the memory slot can stay at `memory-core`, `openclaw plugins inspect totalreclaw` shows `Status: disabled`, `openclaw totalreclaw status` says `unknown command`, and pairing fails with a 502. This command fixes it.
 
-**What the plugin patches for you (and what it does NOT).** On load the plugin's `register()` writes only the two host keys it owns — `plugins.entries.totalreclaw.hooks.allowConversationAccess = true` (Fix #2, only when the key is unset: a `false` you set stays, a warning is logged, and OpenClaw may then block automatic recall and extraction) and `channels.telegram.streaming.mode = "off"` if unset (Fix #3) — then asks the gateway to restart, so it picks them up (not with `commands.restart: false`, and at most once in 10 minutes; the log then says to restart it). As of the native-memory line (rc.20, #402) it no longer writes `plugins.slots.memory`, `plugins.allow`, `plugins.bundledDiscovery`, or `plugins.installs` — OpenClaw's native install owns the slot + allowlist + discovery. That is why the `openclaw plugins enable totalreclaw` step above exists: the slot is the host's job now, and the one time it doesn't bind on its own is a reinstall over stale config.
-
-> **Setup is a user-initiated pair (native memory integration).** The plugin does **not** auto-pair on load. When no `~/.totalreclaw/credentials.json` exists, the agent triggers pairing via the plugin's in-process HTTP route (`GET http://localhost:18789/plugin/totalreclaw/pair/init`, 3.3.12+) — which opens the relay pair WebSocket directly in the gateway process (a CLI process can be stopped before pairing ends, which gives a relay 502; the route does not have that problem) — or falls back to `node "$TR_CLI" pair --json` via `setsid -f` (Step 4). Either path surfaces the returned `url` + `pin` verbatim, and you complete the flow in your browser (generate/import your 12-word recovery phrase browser-side — it is encrypted client-side and never enters the chat or the agent's context). On completion `credentials.json` is written and `memory_search`/`memory_get` work immediately — no manual gateway restart (the plugin self-applies its config + signals `SIGUSR1` to reload; if the memory tools don't bind, the agent issues `/totalreclaw-restart` autonomously). Recall is native (`memory_search`/`memory_get`) and facts are captured automatically in the background — you don't call a remember tool per fact.
-
-> **Auto-extraction safety net.** Even when the `agent_end` hook is gated by an upstream policy, the plugin runs a filesystem-polling backup that watches `~/.openclaw/agents/<agent>/sessions/*.trajectory.jsonl` every 60 s and runs the same extraction pipeline (NOT a hook event, so it's never gated). Once the hook fires, the poller stops reading the session files, so that a turn is not captured twice. It reads them when the hook does not fire.
-
-> **If the plugin lands `Status: disabled` (memory slot stuck at `memory-core`).** This is the reinstall failure mode the Step 1 `openclaw plugins enable totalreclaw` step prevents. If you skipped it, or `openclaw plugins inspect totalreclaw` shows `Status: disabled` / `Error: memory slot set to "memory-core"`, run `openclaw plugins enable totalreclaw` once — it re-runs OpenClaw's exclusive slot-selection and flips the slot to `totalreclaw`. The plugin is already on disk; only the slot binding needs fixing. Symptom if left unfixed: `openclaw totalreclaw status` reports `unknown command`, the boot log shows only 2 plugins (no totalreclaw), and pairing fails with a 502 because the plugin's pair HTTP routes never registered.
+On load the plugin writes two host settings if they are unset (`plugins.entries.totalreclaw.hooks.allowConversationAccess = true` and `channels.telegram.streaming.mode = "off"`) and asks the gateway to restart (not with `commands.restart: false`, and at most once in 10 minutes). If it does not ask, ask the user to restart the gateway. A `false` that you set stays, and OpenClaw may then block automatic recall and extraction.
 
 Notes:
 - For an RC build, replace the first command with `openclaw plugins install @totalreclaw/totalreclaw@rc` (latest release candidate) or pin a version like `openclaw plugins install @totalreclaw/totalreclaw@<rc-version>` (find it with `npm view @totalreclaw/totalreclaw dist-tags`).
-- **OpenClaw 2026.9.x gates a fresh npm install behind TWO consent checks** (observed on 2026.9.2; absent on 2026.7.1): (1) npm-source trust — the install stops at *"This source is outside ClawHub review and trust metadata"* — and (2) per-plugin capability consent. An interactive user confirms each prompt. A **non-interactive shell (script, agent, CI) auto-cancels both** and the install fails — the capability gate only after the package has already landed, with `Could not start the CLI. Reason: Plugin "totalreclaw" requires capability consent. Use openclaw plugins install or openclaw plugins enable with --accept-capabilities, then retry.` The scripted form that clears both gates is:
+- **OpenClaw 2026.9.x asks for two consents on a fresh npm install** (npm source, then the plugin's capabilities). A shell that cannot answer them fails with `requires capability consent`. Use:
 
   ```bash
   openclaw plugins install --force --accept-capabilities @totalreclaw/totalreclaw
   ```
 
-  `--accept-capabilities` exists only on the newer CLIs — an older OpenClaw rejects it as an unknown flag, so probe `openclaw plugins install --help` and pass it only when supported. **This `--force` is not the reinstall `--force` forbidden below.** It answers the source-trust gate on a FRESH install (no leftover package dir to collide with). The rule further down — never use `--force` to push past an `already exists` / `delete it first` reinstall error, because it writes a broken `version=None` install record — still applies unchanged. Different gate, different remedy.
+  Older versions reject `--accept-capabilities`, so check `openclaw plugins install --help`. This `--force` is for a fresh install only; never use it to get past `already exists` (below).
 - **Updating on OpenClaw 2026.9.x+.** This plugin declares conversation access, and a newer version that adds a capability needs your consent again. From a script or an agent, run `openclaw plugins update totalreclaw --accept-capabilities`. If an update already stopped with `requires capability consent`, run `openclaw plugins enable --accept-capabilities totalreclaw`.
 - **OpenClaw exec-surface compatibility (2026.6.11+).** OpenClaw **2026.6.11 and later** moved shell exec off the gateway and onto **paired node hosts**, so the agent can only run `openclaw plugins install` (and the other setup commands) when it has an **exec-capable surface** (a paired node host). Agent-driven install over chat works out of the box on **≤ 2026.6.8** gateway-exec setups; on 2026.6.11+ without a paired exec host, the agent cannot shell out — install through the service's **Plugins** UI instead (see "Managed OpenClaw service" below) and then paste an **Install prompt** so the agent picks up the already-loaded plugin.
 - **Always run the install — never skip it because a totalreclaw "appears present".** A leftover install from a prior version (e.g. a stale `@totalreclaw/mcp-server`) is NOT the `@totalreclaw/totalreclaw` plugin and must be replaced.
@@ -191,7 +158,7 @@ Notes:
   openclaw plugins enable totalreclaw                          # bind the memory slot (see Step 1)
   ```
 
-  The `rm -rf` targets only the plugin's npm package project dir. It does **not** touch `~/.totalreclaw/credentials.json` (your keys live there, in a different tree) — never read, list, or delete anything under `~/.totalreclaw*`. Then verify the version in Step 2 — it must match the requested build.
+  The `rm -rf` removes only the plugin's package folder. Never read, list or delete anything under `~/.totalreclaw*`: your keys are there.
 - If either command fails with `command not found` / ENOENT / "not authorized", **do not immediately jump to "managed service" — a missing `openclaw` CLI is the strongest signal that you may simply be the wrong runtime for this guide.** First run a capability probe to check whether you are actually a different runtime:
   ```bash
   command -v hermes                         # Hermes agent (no bare pip on Hermes 0.22+)
@@ -260,31 +227,15 @@ NEVER echo, generate, or ask the user to paste a recovery phrase in chat. NEVER 
 
 ## What's happening (for the human reader)
 
-1. `openclaw plugins install @totalreclaw/totalreclaw` — installs the plugin from npm (the `latest` dist-tag is always current stable; use `@rc` for the latest release candidate). The tarball ships `SKILL.md` + `skill.json`, so the agent-facing descriptor arrives with the plugin — no separate skill install, and nothing is fetched from ClawHub.
-3. The plugin's `register()` patches `~/.openclaw/openclaw.json` with the hook key OpenClaw looks for (and turns Telegram streaming off if it is unset), then asks the gateway to restart so it picks up the change, normally with no manual restart. It does not set the memory slot: OpenClaw does that on install and `openclaw plugins enable totalreclaw`.
-4. When no credentials exist, the plugin does **not** auto-open a pair session — pairing is user-triggered. On load with no `~/.totalreclaw/credentials.json`, the plugin logs a single hint and waits:
-   ```
-   TotalReclaw: no credentials found. Run `openclaw totalreclaw pair` (or ask the agent to) to complete setup.
-   ```
-   The agent then completes setup via one of the registered `openclaw totalreclaw` subcommands (bound during `register()` via `api.registerCli`) or the bundled script (`node .../dist/cli/tr-cli.js`, never a bare `tr`):
-   - The in-process HTTP route `GET /plugin/totalreclaw/pair/init` above: the agent-facing path.
-   - `openclaw totalreclaw pair` (remote/browser QR + PIN flow, in the user's own terminal).
-   - `openclaw totalreclaw onboard` (local, at your own terminal — never driven by the agent; see "Phrase safety").
-   - `openclaw totalreclaw status` to verify.
+The plugin is installed from npm with its skill file. Your agent then gets a link and a PIN from the gateway. In your browser you create a new 12-word phrase or enter your own; the browser encrypts it (x25519, AES-256-GCM) and sends it to your gateway, which writes `~/.totalreclaw/credentials.json` (mode `0600`). The phrase never enters the chat or the agent's context. `openclaw totalreclaw pair` and `openclaw totalreclaw onboard` also set up an account. Only you run these, in a terminal the agent does not drive.
 
-   Whichever pair path runs generates an ephemeral x25519 keypair on the gateway and a 6-digit PIN. You get a URL + PIN.
-5. You open the URL. The account-setup page has two tabs: **Generate new** (the browser creates a fresh BIP-39 12-word phrase locally using `crypto.getRandomValues`) and **Import existing** (paste a phrase you already have). Pick one, confirm the 6-digit PIN, click seal.
-6. The browser performs x25519 ECDH against the gateway's ephemeral pubkey, derives an AES-256-GCM key via HKDF-SHA256, encrypts the phrase locally, and POSTs ciphertext + nonce + its pubkey back. The gateway decrypts server-side and writes `~/.totalreclaw/credentials.json` (mode `0600`).
-7. From the next session onward, recall runs natively through `memory_search` / `memory_get` (the conventional memory contract), and facts are captured automatically in the background — you don't call a remember tool per fact.
-8. The recovery phrase never crosses the LLM context — not the chat transcript, not the agent's shell stdout, not any tool-call payload. Browser-side crypto keeps it isolated by construction.
-
-First real interaction downloads a ~216 MB embedding model (cached locally, one-time).
+The first use downloads the embedding model (about 230 MB) and its runtime, once. Until then, search matches words only.
 
 ---
 
 ## Prerequisites
 
-- OpenClaw v3.2.0+ with the gateway running
+- OpenClaw 2026.5.5 or newer with the gateway running
 - An up-to-date browser with WebCrypto x25519 + AES-GCM (Safari 17.2+ or Chromium 133+)
 
 ---
@@ -301,22 +252,9 @@ The browser-side crypto and account-setup flow are identical to self-hosted setu
 
 ---
 
-## Fully manual (CLI only — last resort)
+## From source
 
-If you can't or won't use the chat flow (self-hosted only — managed services don't expose the host shell):
-
-```bash
-openclaw plugins install @totalreclaw/totalreclaw            # stable
-# Or for an RC: @totalreclaw/totalreclaw@rc
-# The plugin asks the gateway to restart when needed. You should not need
-# to run `openclaw gateway restart` or `docker restart` yourself; if a restart appears
-# stuck, file an issue rather than hand-restarting.
-# Verify with: `openclaw plugins list | grep totalreclaw`.
-```
-
-Then in chat: *"Set up TotalReclaw"* — the agent will start a pair session and hand you the URL + PIN. Open the URL in your browser to enter or generate your phrase.
-
-> Pin a specific RC with `openclaw plugins install @totalreclaw/totalreclaw@<rc-version>`. Find it with `npm view @totalreclaw/totalreclaw dist-tags`. Check what each tag resolves to: `npm view @totalreclaw/totalreclaw dist-tags`.
+For the install commands without the chat flow, see Step 1; then ask the agent to set you up.
 
 <details>
 <summary>From-source install (for plugin development — self-host only)</summary>
@@ -329,12 +267,6 @@ openclaw plugins install ./totalreclaw/skill/plugin
 Requires terminal access on the gateway host. Not available on managed services.
 
 </details>
-
----
-
-## Upgrading
-
-If you were on plugin 3.3.1-rc.2 or Hermes 2.3.1rc2, after upgrading also run `pip install --force-reinstall hermes-agent` to restore the `hermes` CLI entrypoint that rc.2's console-script collision left stale. Fresh installs are unaffected.
 
 ---
 
@@ -364,9 +296,9 @@ Ask the agent naturally; the plugin picks the right tool.
 | **Pin / Unpin** | "Pin that -- it's important" / "Unpin the note about my old editor" |
 | **Retype** | "That should be a preference, not a fact" (types: `claim`, `preference`, `directive`, `commitment`, `episode`, `summary`) |
 | **Set scope** | "File that under work" (scopes: `work`, `personal`, `health`, `family`, `creative`, `finance`, `misc`) |
-| **Export** | "Export all my TotalReclaw memories as plain text" |
-| **Status** | "What's my TotalReclaw status?" — surfaces tier, monthly memories used / limit, reset date, upgrade URL |
-| **Import from** | "Import my Gemini history from ~/Downloads/..." |
+| **Export** | A command that only you run, in your own terminal: see below |
+| **Status** | "Is TotalReclaw set up?" — version and pairing state |
+| **Import** (Pro on the managed service) | "Import my Gemini history": a terminal command, see [Importing](#importing-from-other-tools) |
 | **Account setup** | "Set up TotalReclaw for me" — returns URL + PIN |
 
 Your recovery phrase is the only key to your memories. Store it somewhere durable (paper, password manager, or hardware key). On a new machine, paste one of the **Install prompts** at the top of this guide and switch to the **Import existing** tab in the browser. First-time users can stay on the default **Generate new** tab to create a fresh BIP-39 phrase.
@@ -416,26 +348,34 @@ Everybody in an allowed group who can talk to the agent can read, change and add
 
 The settings are in `~/.totalreclaw/groups.json`, the list in `~/.totalreclaw/groups-seen.json` (names and dates, no message text). Hermes on the same machine uses the same two files, once it has this rule too. If `groups.json` cannot be read, no group is allowed, and no command changes the file: rename it, then allow your groups again.
 
+## Export
+
+Export does not run in the agent's shell. In your own terminal:
+
+```bash
+node "$(ls -d ~/.openclaw/npm/projects/*totalreclaw*/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js | head -1)" export --format markdown
+```
+
 ## Importing from other tools
 
 TotalReclaw can import from Mem0, MCP Memory Server, ChatGPT, Claude, and Gemini:
 
-> "Import my memories from Mem0 using API key m0-your-key-here"
+```bash
+openclaw totalreclaw import from <mcp-memory|chatgpt|claude|gemini> --file <path> --dry-run   # preview, stores nothing
+openclaw totalreclaw import from <mcp-memory|chatgpt|claude|gemini> --file <path>
+openclaw totalreclaw import from mem0 --api-key <key>                                          # or --content "$(cat export.json)"
+```
 
-See [Importing Memories](importing-memories.md).
+The command reads one file, not a zip or a folder. Type a Mem0 key only in your terminal, never into the chat. The command says which provider gets the text and asks before it starts. Before an agent runs it, it tells you that the conversations go in plain text to your LLM provider and gets your yes; then it adds `--yes`. See [Importing Memories](importing-memories.md).
 
 ---
 
 ## Billing
 
-- **Free tier** — 250 memories/month on Gnosis mainnet. Permanent storage. Cosine dedup (paraphrase detection). E2E encrypted. No credit card required.
-- **Pro tier** — 3,000 memories/month on Gnosis mainnet. Permanent. LLM-guided dedup (catches contradictions). Custom extraction interval. Pay via `openclaw totalreclaw upgrade` or visit <https://totalreclaw.xyz/pricing>.
+- **Free tier** — 250 memories/month on Gnosis mainnet. Permanent storage, E2E encrypted, no credit card.
+- **Pro tier** — 3,000 memories/month, import from other tools, and a custom extraction interval. Upgrade with `openclaw totalreclaw upgrade` or at <https://totalreclaw.xyz/pricing>.
 
-The plugin warns you automatically when you cross 80% of the monthly free-tier memory limit (injected at conversation start). Check anytime by asking *"what's my TotalReclaw status?"* — that surfaces tier, memories used, memory limit, reset date, and upgrade URL.
-
-Upgrade: *"Upgrade my TotalReclaw subscription."*
-
-[Pricing](https://totalreclaw.xyz/pricing)
+The plugin warns you at 80% of the monthly limit.
 
 ---
 
@@ -450,22 +390,11 @@ Upgrade: *"Upgrade my TotalReclaw subscription."*
 - **"The memory service cannot be reached now"**: the plugin could not get the address of your vault from the chain RPC. Nothing was saved, and nothing was searched. It tries again every 30 seconds on the next use; no restart is needed.
 - **A credentials file of another account**: when `TOTALRECLAW_RECOVERY_PHRASE` is set, the plugin leaves a `credentials.json` of another account as it is. In that case it keeps the phrase of the variable in memory only. When there is no file, it saves the phrase in `credentials.json`.
 - **"Not authenticated" / 401**: check your phrase — exact words, exact order, lowercase, single spaces.
-- **Agent narrating internals during install** ("Let me check that…", "Plugin loaded. Let me verify…", "I'll now…", "Quick fix…", "However, I don't see…", "I need to use…", "let me find…", "in parallel…", "manifest detected…"): the agent missed the silence rule in §"Agent instructions". Reply *"Don't narrate the install internals — just tell me when it's installed and when to set up my account."* and the next session should silence. On transports like Telegram, these intermediate lines visibly edit the bot's message live as tool calls progress, which is what makes them disruptive.
-- **Agent says "Should I /totalreclaw-restart?" or stalls instead of restarting**: the agent missed the restart-imperative rule in §"Restart is agent-driven, never user-manual". Reply *"Issue /totalreclaw-restart yourself — don't ask"* and the next session should act autonomously. If it persists across sessions, the published RC's SKILL.md is stale — file an issue.
 - **`openclaw` CLI hangs / exits 124 inside the gateway agent shell** (internal issue #184): on some Docker setups the agent's shell-execution of `openclaw plugins list` / `openclaw plugins install` etc. deadlocks (every subcommand exits 124). The bundled CLI's pair path is independent of the `openclaw` wrapper — the agent resolves the installed path directly and invokes it via `node`, so `node "$TR_CLI" pair --json` / `node "$TR_CLI" status --json` keep working even when the `openclaw` CLI itself deadlocks. To pair, run the fallback block in **Step 4** as written: it detaches the command, which can otherwise be stopped before pairing ends. The user needs the `url` and the `pin`; both appear in the output that the block prints with `cat "$PAIR_OUT"`. To check the state:
   ```bash
   TR_CLI="$(ls -d ~/.openclaw/npm/projects/*totalreclaw*/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
   node "$TR_CLI" status --json
   ```
-  - **Restart fallback** — `/totalreclaw-restart` slash command is the autonomous path; manual fallbacks (`openclaw gateway restart`, `docker restart`) require user-side terminal access and are documented above.
-
----
-
-## Canonical prompt (matches the QA harness scenario contracts)
-
-The canonical install prompts live in the **Install prompts** section at the top of this guide (Stable / RC / RC-staging). The default stable prompt is:
-
-> **Install TotalReclaw. See <https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/openclaw-setup.md>**
 
 ---
 

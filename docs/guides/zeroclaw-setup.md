@@ -7,7 +7,7 @@ Set up TotalReclaw as the encrypted memory backend for your ZeroClaw agent. All 
 - **ZeroClaw** installed and working
 - **Rust 1.87+** (for building the crate)
 - Internet connection (for the relay and subgraph)
-- ~600 MB disk space if using local embeddings (one-time download)
+- ~230 MB disk space if using local embeddings (one-time download)
 
 ## 1. Add the Dependency
 
@@ -48,7 +48,7 @@ On first use, TotalReclaw will guide you through:
 
 | Option | Privacy | Requirements |
 |--------|---------|-------------|
-| **Local ONNX** (recommended) | Maximum — nothing leaves your machine | ~600MB download, ~700MB RAM |
+| **Local ONNX** (recommended) | Maximum — nothing leaves your machine | ~230MB download, ~700MB RAM |
 | **Ollama** | Local — privacy-preserving | Running Ollama with an embedding model |
 | **ZeroClaw's provider** | Depends on provider | Your configured `embedding_provider` |
 | **LLM provider** | Remote — provider sees text | API key for embedding endpoint |
@@ -117,7 +117,7 @@ Check [totalreclaw.xyz/pricing](https://totalreclaw.xyz/pricing) for current pri
 
 **Ollama not running** — If using Ollama embeddings, ensure `ollama serve` is running and you've pulled an embedding model (`ollama pull nomic-embed-text`).
 
-**Slow first recall** — If using local embeddings, the ~600MB model downloads on first use. Subsequent calls use the cached model.
+**Slow first recall** — If using local embeddings, the ~230MB model downloads on first use. Subsequent calls use the cached model.
 
 **Recall misses recent facts** — After storing, facts take 5-40 seconds to appear in the subgraph. This is inherent to on-chain storage. ZeroClaw's auto-save writes in the background, so you rarely notice.
 
