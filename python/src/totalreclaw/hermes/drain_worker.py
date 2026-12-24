@@ -142,6 +142,8 @@ def make_worker_state(live):
     st._extraction_works = None
     st._extraction_llm_cut_off = False
     st._extraction_give_back = None
+    st._extraction_answered = False
+    st._extraction_countable = False
     return st
 
 

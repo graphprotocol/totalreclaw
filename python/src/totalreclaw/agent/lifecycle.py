@@ -808,6 +808,19 @@ def _holds_save(state, messages: list[dict]) -> bool:
     )
 
 
+def _mark_saves(state, messages: list[dict]) -> list[dict]:
+    """*messages* for the pending queue, with every save the user asked for
+    marked: a batch that holds one is never dropped (#1098)."""
+    holds = getattr(state, "holds_explicit_save", None)
+    if not callable(holds):
+        return list(messages)
+    return [
+        {**m, "explicit_save": True}
+        if m.get("role") == "user" and holds(m.get("content")) is True else m
+        for m in messages
+    ]
+
+
 def _enqueue_unprocessed(
     state: "AgentState", client, messages: list[dict], attempts: int = 0,
     crystal: Optional[bool] = None, last_resort: bool = False,
@@ -832,14 +845,7 @@ def _enqueue_unprocessed(
     if not isinstance(session_id, str):
         session_id = None
     token = uuid.uuid4().hex
-    holds = getattr(state, "holds_explicit_save", None)
-    if callable(holds):
-        # A batch with a save the user asked for is never dropped (#1098).
-        messages = [
-            {**m, "explicit_save": True}
-            if m.get("role") == "user" and holds(m.get("content")) is True else m
-            for m in messages
-        ]
+    messages = _mark_saves(state, messages)
     try:
         where = enqueue_messages(
             owner, list(messages), session_id=session_id, attempts=attempts, crystal=bool(crystal),
@@ -1225,7 +1231,7 @@ def auto_extract(
             source_session_id = getattr(relay, "_session_id", None) if relay is not None else None
         if owner:
             where = enqueue_messages(
-                owner, list(messages), session_id=source_session_id,
+                owner, _mark_saves(state, messages), session_id=source_session_id,
                 attempts=_counted_tries(state), source_at=source_at or _last_message_time(state),
                 vault=_local_vault(state),
             )

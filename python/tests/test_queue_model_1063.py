@@ -290,8 +290,10 @@ def test_refused_conversations_do_not_hide_a_good_one_and_are_dropped(env, inlin
 def test_refused_conversations_are_kept_when_nothing_lands(env):
     _queue(5)
     env.answer = "error"
-    for _ in range(4):
-        _work(env)
+    real = time.time
+    for day in range(4):  # a refused one is tried again a day later
+        with patch.object(pending_drain.time, "time", lambda: real() + 2 * day * 86400):
+            _work(env)
     assert len(env.llm_calls) == 12 and len(_queued(env)) == 5
 
 

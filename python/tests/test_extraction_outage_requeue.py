@@ -89,6 +89,17 @@ async def test_http_400_is_error_not_outage():
         400, '{"error":{"message":"must contain the word json"}}') == ([], {"llm": "error", "refused": True})
 
 
+@pytest.mark.parametrize("text", [
+    "Your credit balance is too low to access the API.",
+    "API key not valid. Please pass a valid API key.",
+    "Billing is not enabled for this project.",
+    "Quota exceeded for this project.",
+])
+async def test_http_400_about_the_account_is_not_a_refusal(text):
+    body = json.dumps({"error": {"message": text}})
+    assert await _extract_with(400, body) == ([], {"llm": "error"})
+
+
 # ---- Task 3: auto_extract keeps, queues or drops a window -------------------
 
 class _OutageEnv(_Env):

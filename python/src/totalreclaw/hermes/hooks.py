@@ -35,6 +35,8 @@ from totalreclaw.agent.lifecycle import (
     _local_vault,
     _owner_addresses,
     _enqueue_unprocessed,
+    _mark_saves,
+    _mark_saves,
     _last_message_time,
     _outage_streak,
     _set_flag,
@@ -53,6 +55,7 @@ from totalreclaw.agent.pending_drain import (
     release_record,
     take_dropped_notice,
     count_refusal,
+    mark_refused,
     take_refused_notice,
     REFUSALS,
     REFUSED_IN_A_ROW,
@@ -956,6 +959,9 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         batch = batches[idx]
         msgs, session_id, attempts, want_crystal, source_at = _batch_fields(batch)
 
+        # Read by the worker: a batch without messages was not answered.
+        _set_flag(state, "_extraction_answered", False)
+        _set_flag(state, "_extraction_countable", False)
         if isolate:
             state.clear_messages()
         added = 0
@@ -982,8 +988,6 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
             state._requeue_in_memory = False
             state._extraction_drain = True
             state._extraction_give_back = None
-            state._extraction_answered = False
-            state._extraction_countable = False
         except Exception:
             pass
         drained_texts: list[str] = []
@@ -1014,6 +1018,7 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
                 refused.append(tokens[idx])
                 if getattr(state, "_extraction_countable", False) is True:
                     countable.append(tokens[idx])
+                    mark_refused(tokens[idx], vault=_local_vault(state))
                 in_a_row += 1
                 if isolate:
                     state.clear_messages()
@@ -1700,7 +1705,7 @@ def _journal_messages(
     token = uuid.uuid4().hex
     try:
         where = _enqueue_messages(
-            owner, list(messages), session_id=session_id, token=token, crystal=crystal,
+            owner, _mark_saves(state, messages), session_id=session_id, token=token, crystal=crystal,
             attempts=attempts, source_at=source_at, vault=_local_vault(state),
         )
     except Exception as exc:

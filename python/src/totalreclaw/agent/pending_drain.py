@@ -601,6 +601,7 @@ def _take(
             r for r in records
             if str(r.get("owner") or "").lower() in accept and not _claimed(r, now)
             and not _stuck(r) and not r.get(DROPPED_KEY) and r.get("token") not in skip
+            and (remove or not _refused_lately(r, now))
         ]
         # A batch that may have killed a process goes behind the others.
         found.sort(key=_claims)
@@ -784,16 +785,30 @@ REFUSED_NOTICE = (
 )
 
 
+def _refused_lately(record: dict, now: float) -> bool:
+    """Did the model refuse this batch's text within ``REFUSED_GAP_S``? It is
+    not taken again until then, so it holds back no other batch."""
+    at = record.get("refused_last")
+    return isinstance(at, (int, float)) and 0 <= now - at < REFUSED_GAP_S
+
+
+def mark_refused(
+    token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> None:
+    """Note that the model refused this batch's text just now."""
+    _change(token, path, vault, lambda r: {**r, "refused_last": time.time()})
+
+
 def count_refusal(
     token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
 ) -> bool:
     """Count one refusal of the batch. ``True`` when that was the last one and
     the batch was dropped. A batch that holds a save the user asked for is
-    never dropped."""
+    never dropped, and one that somebody is reading is left alone."""
     dropped: list = []
 
     def edit(r: dict) -> Optional[dict]:
-        if any(isinstance(m, dict) and m.get("explicit_save") for m in r.get("messages") or []):
+        if "claim" in r or any(isinstance(m, dict) and m.get("explicit_save") for m in r.get("messages") or []):
             return r
         at = r.get("refused_at")
         if isinstance(at, (int, float)) and 0 <= time.time() - at < REFUSED_GAP_S:
