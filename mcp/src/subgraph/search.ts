@@ -42,7 +42,7 @@ import {
   getReadBlock,
   setReadBlock,
 } from './read-block.js';
-import { lookupIds, rowsByPayloadId, selectFactRow } from './fact-ids.js';
+import { lookupIds, rowsByPayloadId, selectFactRow, toPayloadId } from './fact-ids.js';
 
 export {
   RelayReadBlocked,
@@ -130,6 +130,42 @@ export interface ActiveRow {
 
 /** One page of a forget's vault read must not hang the tool call. */
 const PAGE_READ_TIMEOUT_MS = 30_000;
+
+/**
+ * Which of these payload ids the index lists as removed. An id it does not know
+ * yet is not one of them. Throws on every failed read.
+ */
+export async function readInactiveIds(
+  owner: string,
+  payloadIds: string[],
+  relayUrl?: string,
+  authKeyHex?: string,
+): Promise<Set<string>> {
+  const paused = getReadBlock(owner);
+  if (paused) throw paused.error;
+  const endpoint =
+    process.env.TOTALRECLAW_SUBGRAPH_URL || `${relayUrl ?? getSubgraphConfig().relayUrl}/v1/subgraph`;
+  const gone = new Set<string>();
+  for (let at = 0; at < payloadIds.length; at += 100) {
+    const ids = payloadIds.slice(at, at + 100).flatMap((id) => lookupIds(owner, id));
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
+      body: JSON.stringify({
+        query: `query RemovedRows($ids: [ID!]!, $owner: Bytes!, $first: Int!) {
+          facts(where: { id_in: $ids, owner: $owner, isActive: false }, first: $first) { id isActive }
+        }`,
+        variables: { ids, owner: owner.toLowerCase(), first: ids.length },
+      }),
+      signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`subgraph query failed: HTTP ${response.status}`);
+    const json = await response.json() as { data?: { facts?: Array<{ id: string; isActive?: boolean }> }; errors?: unknown[] };
+    if (json.errors || !Array.isArray(json.data?.facts)) throw new Error('subgraph query failed');
+    for (const fact of json.data.facts) if (fact.isActive === false) gone.add(toPayloadId(owner, fact.id));
+  }
+  return gone;
+}
 
 /**
  * One page of every ACTIVE row of `owner`, ordered by id, after `afterId`

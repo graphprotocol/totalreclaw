@@ -13,6 +13,8 @@ type Server = { callTool: (name: string, args: unknown) => Promise<{ content: Ar
 type Poller = { persistFacts(facts: unknown[]): Promise<unknown> };
 const mockCaptured: { server?: Server; poller?: Poller } = {};
 let mockSends = 0;
+/** Another computer removed what is asked about. */
+let mockRemovedElsewhere = false;
 const mockRows = new Map<string, Record<string, unknown>>();
 
 jest.mock('../src/server-setup', () => ({
@@ -50,6 +52,10 @@ jest.mock('../src/subgraph/search', () => ({
   searchSubgraph: async () => [...mockRows.values()],
   fetchFactForForget: async (_owner: string, id: string) => mockRows.get(id) ?? null,
   readActiveRowsPage: async () => [...mockRows.values()],
+  readInactiveIds: async (_owner: string, ids: string[]) => new Set(mockRemovedElsewhere ? ids : []),
+  lookupFactById: async (_owner: string, id: string) =>
+    mockRows.has(id) ? { state: 'active', fact: mockRows.get(id) } : { state: 'absent' },
+  searchSubgraphBroadened: async () => [...mockRows.values()],
 }));
 jest.mock('../src/subgraph/confirm-indexed', () => ({
   ...jest.requireActual('../src/subgraph/confirm-indexed'),
@@ -161,5 +167,39 @@ test('replaced, then captured again automatically: stored', async () => {
   await call('totalreclaw_remember', { fact: 'User prefers black coffee after lunch', replaces: tea });
   const before = mockSends;
   await mockCaptured.poller!.persistFacts([{ text: 'User prefers green tea after lunch', importance: 8, type: 'preference' }]);
+  expect(mockSends - before).toBe(1);
+});
+
+test('pinned, then the same text saved or captured while the index is late: no second copy', async () => {
+  const seat = index(6, 'User prefers aisle seats on planes');
+  expect(await call('totalreclaw_pin', { fact_id: seat })).toMatchObject({ success: true });
+  const before = mockSends;
+  const out = await call('totalreclaw_remember', { fact: 'User prefers aisle seats on planes' });
+  await mockCaptured.poller!.persistFacts([{ text: 'User prefers aisle seats on planes', importance: 8, type: 'preference' }]);
+  expect([mockSends - before, out]).toEqual([0, expect.anything()]);
+});
+
+test('pinned, then removed by another computer: saving it again stores it', async () => {
+  const tent = index(7, 'User sleeps in a blue tent');
+  expect(await call('totalreclaw_pin', { fact_id: tent })).toMatchObject({ success: true });
+  mockRows.clear();
+  mockRemovedElsewhere = true;
+  const before = mockSends;
+  await call('totalreclaw_remember', { fact: 'User sleeps in a blue tent' });
+  mockRemovedElsewhere = false;
+  expect(mockSends - before).toBe(1);
+});
+
+test('forgotten by another program here, then the yes: stored', async () => {
+  const fig = index(8, 'User grows figs on the balcony');
+  // What the other program did: the same saved list, its own memory of removals.
+  const { sharedForgottenList } = require('../src/forget/ledger');
+  const { deriveKeys } = require('../src/subgraph/crypto');
+  const { mnemonicToAccount } = require('viem/accounts');
+  sharedForgottenList(home, mnemonicToAccount(PHRASE).address.toLowerCase(), deriveKeys(PHRASE).encryptionKey, () => require('@totalreclaw/core'))
+    .add({ id: fig, text: 'User grows figs on the balcony' });
+  await startServer();
+  const before = mockSends;
+  await rememberWithYes('User grows figs on the balcony');
   expect(mockSends - before).toBe(1);
 });
