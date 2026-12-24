@@ -264,6 +264,25 @@ tests.push(['a split batch keeps the note of a removal whose answer was lost, or
   assert.equal(await noted(['other'], []), false);
 }]);
 
+tests.push(['a session summary is cleaned with its metadata, and only for what its conversation forgot (#934)', () => {
+  const real = createRequire(import.meta.url)('@totalreclaw/core');
+  let entries: Array<{ strict?: boolean }> = [];
+  let blob: any;
+  const core = () => new Proxy(real, { get: (t, k) => (k === 'cleanSummary'
+    ? (b: string, e: string) => {
+      blob = JSON.parse(b); entries = JSON.parse(e);
+      return JSON.stringify({ blob: JSON.stringify({ ...blob, metadata: { subtype: 'session_crystal' } }), dropped: ['x'] });
+    }
+    : t[k]) });
+  const summary = { type: 'summary', text: 'Talk about teams', action: 'ADD', crystalMetadata: { subtype: 'session_crystal', key_outcomes: ['x'] } } as any;
+  const [kept] = writeGuard(list(SCUBA), [], core).screen([summary]) as any[];
+  assert.deepEqual(blob.metadata.key_outcomes, ['x']);
+  assert.deepEqual(kept.crystalMetadata, { subtype: 'session_crystal' });
+  assert.equal(entries[0].strict, true);
+  writeGuard(list(SCUBA), [], core, Date.now() / 1000 + 60).screen([summary]);
+  assert.equal(entries[0].strict, undefined);
+}]);
+
 tests.push(['a send with no new forget does not compare the facts again', () => {
   const real = createRequire(import.meta.url)('@totalreclaw/core');
   let calls = 0;
