@@ -1578,7 +1578,9 @@ def test_a_block_stops_a_running_summary(host, state, writes, tmp_path, monkeypa
     monkeypatch.setattr(writes.lifecycle, "generate_crystal", crystal)
     allow(tmp_path, GID)
     state.add_message("user", "book the train", groups={GID: 5})
-    writes.lifecycle.session_debrief(state, gate_already_passed=True)
+    why: list = []
+    writes.lifecycle.session_debrief(state, gate_already_passed=True, skip_reasons=why)
+    assert why == (["group"] if change else [])
     assert len(writes.stored) == stored and writes.queue.count() == queued
 
 

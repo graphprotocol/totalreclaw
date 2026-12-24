@@ -76,6 +76,8 @@ from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
     NothingSentError,
     UserOpAmbiguousError,
+    UserOpDroppedError,
+    UserOpRevertedError,
     DataEdgeOverrideInUse,
     register_data_edge_refresher,
     resolve_op_fate,
@@ -512,8 +514,13 @@ class BatchStoreError(RuntimeError):
         *,
         unsent: Optional[list[int]] = None,
         maybe_ops: Optional[list[dict]] = None,
+        not_stored: Optional[list[int]] = None,
     ):
         super().__init__(message)
+        #: Positions whose group failed with proof that nothing was stored
+        #: (the error was marked ``nothing_sent``, or the op reverted or was
+        #: dropped). Unlike ``unsent``, sending again counts as a try (#1063).
+        self.not_stored: list[int] = list(not_stored or [])
         self.batch_results: list[Optional[str]] = list(batch_results)
         self.unsent: list[int] = list(unsent or [])
         self.maybe_ops: list[dict] = [dict(m) for m in (maybe_ops or [])]
@@ -1608,9 +1615,13 @@ class TotalReclaw:
         # Before the first await: the callers screened these facts just now.
         if all(isinstance(f, dict) for f in facts):  # else refused below
             facts = register_writes(ledger_for(self), facts)
-        await self._ensure_address()
-        await self._ensure_registered()
-        chain_id = await self._ensure_chain_id()
+        try:
+            await self._ensure_address()
+            await self._ensure_registered()
+            chain_id = await self._ensure_chain_id()
+        except Exception as e:
+            e.nothing_sent = True  # no group was started: safe to send again
+            raise
         # LSH is needed iff at least one fact carries an embedding. One hasher
         # is shared across every group (store_fact_batch only uses it for the
         # facts in a group that actually carry an embedding).
@@ -1631,10 +1642,16 @@ class TotalReclaw:
         # sent but whose fate is unknown ("maybe stored").
         unsent: list[int] = []
         maybe_ops: list[dict] = []
+        not_stored: list[int] = []
         if on_lost is None:
             on_lost = self._release_lost_writes
 
         async def _store_group(group: list[dict]) -> list[str]:
+            # A group is sent again in halves: only the last attempt says what
+            # is known about a fact, so an older proof does not count.
+            mine = {position[id(f)] for f in group if id(f) in position}
+            unsent[:] = [i for i in unsent if i not in mine]
+            not_stored[:] = [i for i in not_stored if i not in mine]
             try:
                 stored, group_ids = await store_unblocked(ledger_for(self), group, lambda g: store_fact_batch(
                     facts=g,
@@ -1661,6 +1678,12 @@ class TotalReclaw:
                     "indices": [position[id(f)] for f in group if id(f) in position],
                 })
                 raise
+            except Exception as e:
+                if getattr(e, "nothing_sent", False) is True or isinstance(
+                    e, (UserOpDroppedError, UserOpRevertedError)
+                ):
+                    not_stored.extend(position[id(f)] for f in group if id(f) in position)
+                raise
             for fact, fact_id in zip(stored, group_ids):
                 if id(fact) in position:
                     stored_at[position[id(fact)]] = fact_id
@@ -1685,6 +1708,7 @@ class TotalReclaw:
                 results,
                 unsent=sorted(set(unsent)),
                 maybe_ops=maybe_ops,
+                not_stored=sorted(set(not_stored)),
             )
         return BatchIds(ids, results)
 
