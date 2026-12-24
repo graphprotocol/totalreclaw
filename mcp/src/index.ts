@@ -2612,10 +2612,6 @@ function failureReason(failure: Error): string {
   return status ? `The call to the model failed (HTTP ${status}).` : 'The call to the model failed.';
 }
 
-const NO_MODEL_REASON =
-  'The automatic capture runs only when a model is configured. None was found in the OpenClaw auth profiles ' +
-  'or in an API key environment variable (for example OPENAI_API_KEY). totalreclaw_remember still works.';
-
 const modelRefusedReason = (status: number): string =>
   `The model provider refused the call (HTTP ${status}): check the API key, the credit and the model name. ` +
   'The chats are not marked as read. The server asks again in 30 minutes, or at once when the key or model changes.';
@@ -2918,6 +2914,8 @@ function startPollerSafely(): void {
     const llmClient = require('./extraction/llm-client.js') as typeof import('./extraction/llm-client.js');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const profileReader = require('./extraction/llm-profile-reader.js') as typeof import('./extraction/llm-profile-reader.js');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const openclawConfig = require('./extraction/openclaw-config.js') as typeof import('./extraction/openclaw-config.js');
 
     const logger = {
       info: (m: string) => console.error(`[trajectory-poller] ${m}`),
@@ -2926,35 +2924,21 @@ function startPollerSafely(): void {
     };
 
     // ── Initialize the extraction LLM client ────────────────────────────────
-    // Resolution cascade (highest priority first):
-    //   1. Plugin-config override — N/A in MCP-only mode (no plugin manifest).
-    //   2. SDK-passed openclawProviders — N/A in MCP-only mode.
-    //   3. ~/.openclaw/agents/<agent>/agent/auth-profiles.json (or models.json
-    //      legacy fallback). This is the primary source for MCP-only users
-    //      because it's where their OpenClaw install already stores the keys.
-    //   4. Env-var fallback (ZAI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY,
-    //      ...) for self-hosted / dev setups.
-    //
-    // The `primaryModel` hint is left undefined — MCP-only mode has no
-    // single primary chat model concept (the user could be running
-    // OpenClaw with Claude Sonnet AND z.ai GLM-4.6 across different
-    // sessions). The cascade picks the first available cheap model from
-    // the priority list (zai > openai > anthropic > ...).
-    const authProfileKeys = profileReader.readAllProfileKeys({
-      root: profileReader.defaultAuthProfilesRoot(os.homedir()),
+    // The chat text goes only to the provider of OpenClaw's main model, or to
+    // the one set in the plugin's `extraction.llm` (both from openclaw.json).
+    const modelSettings = () => ({
+      ...openclawConfig.readOpenClawModelSettings(),
+      authProfileKeys: profileReader.readAllProfileKeys({
+        root: profileReader.defaultAuthProfilesRoot(os.homedir()),
+      }),
     });
-    llmClient.initLLMClient({
-      authProfileKeys,
-      logger,
-    });
+    llmClient.initLLMClient({ ...modelSettings(), logger });
     // Read again each time, without the log line: a key can be added or changed later.
     captureState = () => {
-      llmClient.initLLMClient({
-        authProfileKeys: profileReader.readAllProfileKeys({
-          root: profileReader.defaultAuthProfilesRoot(os.homedir()),
-        }),
-      });
-      if (!llmClient.resolveLLMConfig()) return { enabled: false, reason: NO_MODEL_REASON };
+      llmClient.initLLMClient(modelSettings());
+      if (!llmClient.resolveLLMConfig()) {
+        return { enabled: false, reason: `${llmClient.noModelReason()} totalreclaw_remember still works.` };
+      }
       const status = llmClient.modelRefusedStatus();
       if (status !== null) return { enabled: false, reason: modelRefusedReason(status) };
       const failure = llmClient.lastExtractionFailure();

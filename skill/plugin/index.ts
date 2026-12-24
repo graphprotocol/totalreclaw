@@ -100,6 +100,8 @@ import {
 import {
   initLLMClient,
   resolveLLMConfig,
+  mainModelRef,
+  noModelReason,
   chatCompletion,
   generateEmbedding,
   getEmbeddingDims,
@@ -3117,7 +3119,7 @@ const plugin = {
     }
 
     initLLMClient({
-      primaryModel: api.config?.agents?.defaults?.model?.primary as string | undefined,
+      primaryModel: mainModelRef(api.config?.agents),
       pluginConfig: api.pluginConfig,
       openclawProviders: api.config?.models?.providers,
       authProfileKeys: harvestedKeys,
@@ -3785,7 +3787,8 @@ const plugin = {
                 `TotalReclaw onboarding state: ${stateLabel}.\n` +
                 (stateLabel === 'active'
                   ? 'Memory tools are active on this machine.'
-                  : 'Memory tools are gated. Run `openclaw totalreclaw onboard` (local) or `openclaw totalreclaw pair` (remote) to complete setup.'),
+                  : 'Memory tools are gated. Run `openclaw totalreclaw onboard` (local) or `openclaw totalreclaw pair` (remote) to complete setup.') +
+                (noModelReason() ? `\nAutomatic memory is off. ${noModelReason()}` : ''),
             };
           }
           if (sub === 'diag') {

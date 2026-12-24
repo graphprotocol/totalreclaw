@@ -358,20 +358,53 @@ function buildConfigForProvider(
 }
 
 /**
- * Initialize the LLM client by detecting the provider from OpenClaw's config.
- * Called once from the plugin's `register()` function.
- *
- * 3.3.1 resolution cascade (highest priority first):
- *   1. Plugin config `extraction.llm` override block (provider/apiKey/baseUrl/model)
- *   2. `api.config.providers` / `openclawProviders` — SDK-passed
- *   3. `~/.openclaw/agents/*\/agent/auth-profiles.json` (harvested by caller)
- *   4. Env var fallback (`ZAI_API_KEY`, `OPENAI_API_KEY`, ...)
- *   5. No source → disable extraction cleanly (single log at startup, never
- *      per-turn).
- *
- * The `TOTALRECLAW_LLM_MODEL` user-facing override was removed in v1 —
- * `deriveCheapModel(provider)` covers the 99% case and a model-level knob
- * was adding config surface for no tangible win.
+ * OpenClaw's main model as "provider/model", from its `agents` settings:
+ * `agents.defaults.model` is a string or `{ primary }`, and may be an alias
+ * of one of `agents.defaults.models`.
+ */
+export function mainModelRef(agents: unknown): string | undefined {
+  const defaults = (agents as { defaults?: { model?: unknown; models?: Record<string, { alias?: unknown }> } } | undefined)?.defaults;
+  const set = defaults?.model;
+  const name = typeof set === 'string' ? set : (set as { primary?: unknown } | undefined)?.primary;
+  if (typeof name !== 'string' || !name.trim()) return undefined;
+  if (name.includes('/')) return name.trim();
+  return Object.entries(defaults?.models ?? {}).find(([, m]) => m?.alias === name.trim())?.[0] ?? name.trim();
+}
+
+/** Other names OpenClaw and its profile files use for a provider. */
+const PROVIDER_ALIASES: Record<string, string> = { google: 'gemini', 'z.ai': 'zai', 'x.ai': 'xai' };
+const canonicalProvider = (name: string): string => PROVIDER_ALIASES[name.toLowerCase()] ?? name.toLowerCase();
+
+/** This computer or its own network: such a server is used without a key. */
+function isLocalServer(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return (
+      host === 'localhost' || host === '::1' || host === '0.0.0.0' || host === 'host.docker.internal' ||
+      host.endsWith('.local') || host.endsWith('.localhost') ||
+      /^(127|10)\.\d+\.\d+\.\d+$/.test(host) || /^192\.168\.\d+\.\d+$/.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
+let _noModel: string | null = null;
+
+/** Why there is no model for extraction, and what to set. Null when there is one. */
+export function noModelReason(): string | null {
+  return _initialized && !_cachedConfig ? _noModel : null;
+}
+
+const SET_EXTRACTION_LLM = 'plugins.entries.totalreclaw.config.extraction.llm (provider, model, apiKey, baseUrl)';
+
+/**
+ * Choose the model for extraction. The chat text goes to one provider only:
+ * the one in `extraction.llm`, else the one of OpenClaw's main model. Its key
+ * is looked up in the provider config, the auth profiles and the environment;
+ * a server on the local network needs none. Without it there is no extraction,
+ * and `noModelReason()` says what to set. No other provider is ever used.
  */
 export function initLLMClient(options: {
   primaryModel?: string;
@@ -383,17 +416,28 @@ export function initLLMClient(options: {
    * this file has `fetch`/`POST` in it).
    */
   authProfileKeys?: AuthProfileKeyInput[];
+  /** `env` of openclaw.json: OpenClaw puts it into its own environment. */
+  openclawEnv?: Record<string, unknown>;
+  /** openclaw.json could not be read, so the main model is not known. */
+  configProblem?: string;
   logger?: { warn: (msg: string) => void; info?: (msg: string) => void };
 }): void {
   _logger = options.logger ?? null;
   _initialized = true;
   _cachedConfig = null;
+  _noModel = null;
+  if (options.configProblem) {
+    _noModel = options.configProblem;
+    _logger?.warn(`TotalReclaw extraction LLM: ${_noModel}`);
+    return;
+  }
 
   const { primaryModel, pluginConfig, openclawProviders, authProfileKeys } = options;
 
   // Check if extraction is explicitly disabled
   const extraction = pluginConfig?.extraction as Record<string, unknown> | undefined;
   if (extraction?.enabled === false) {
+    _noModel = 'Automatic extraction is off (extraction.enabled=false in the plugin config).';
     _logger?.info?.(
       'TotalReclaw extraction LLM: disabled via plugin config (extraction.enabled=false).',
     );
@@ -406,190 +450,74 @@ export function initLLMClient(options: {
   const llmOverride: ExtractionLlmOverride | undefined =
     typeof llmOverrideRaw === 'object' && llmOverrideRaw !== null ? llmOverrideRaw : undefined;
 
-  // Derive provider name from primary-model ("anthropic/claude-sonnet-4-5" etc)
-  let providerFromPrimary = '';
-  let modelFromPrimary: string | undefined;
-  if (primaryModel) {
-    const parts = primaryModel.split('/');
-    if (parts.length >= 2) {
-      providerFromPrimary = parts[0].toLowerCase();
-      modelFromPrimary = parts.slice(1).join('/');
-    } else {
-      modelFromPrimary = primaryModel;
-    }
+  // "anthropic/claude-sonnet-4-5": the provider is the part before the first slash.
+  const slash = primaryModel?.indexOf('/') ?? -1;
+  const mainProvider = slash > 0 ? canonicalProvider(primaryModel!.slice(0, slash)) : '';
+  const mainModel = slash > 0 ? primaryModel!.slice(slash + 1) : undefined;
+
+  const text = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  const setProvider = text(llmOverride?.provider);
+  const setUrl = text(llmOverride?.baseUrl);
+  const provider = setProvider ? canonicalProvider(setProvider) : mainProvider;
+  const none = (why: string): void => {
+    _noModel = `${why} Set it, or set ${SET_EXTRACTION_LLM}.`;
+    _logger?.warn(`TotalReclaw extraction LLM: ${_noModel}`);
+  };
+  if (!provider) {
+    none('The provider of your main model is not known: agents.defaults.model.primary in openclaw.json has to name it as "provider/model".');
+    return;
   }
 
-  // ---------------------------------------------------------------------
-  // Tier 1 — explicit plugin-config override (highest priority)
-  // Accepts any subset of { provider, model, apiKey, baseUrl }. A bare
-  // `model` override without a provider+apiKey falls through to lower
-  // tiers — matches pre-3.3.1 behaviour.
-  // ---------------------------------------------------------------------
-  if (llmOverride && typeof llmOverride === 'object') {
-    const provider = (llmOverride.provider ?? providerFromPrimary).toLowerCase();
-    const apiKey =
-      typeof llmOverride.apiKey === 'string' && llmOverride.apiKey.trim()
-        ? llmOverride.apiKey.trim()
-        : undefined;
-    if (provider && apiKey) {
-      const cfg = buildConfigForProvider(provider, apiKey, {
-        baseUrlOverride: llmOverride.baseUrl,
-        modelOverride: llmOverride.model ?? modelOverride,
-        primaryModelHint: modelFromPrimary,
-      });
-      if (cfg) {
-        _cachedConfig = cfg;
-        _logger?.info?.(`TotalReclaw extraction LLM: resolved ${provider}/${cfg.model} (plugin config override)`);
-        return;
-      }
-    }
+  const entry = Object.entries(openclawProviders ?? {}).find(([name]) => canonicalProvider(name) === provider)?.[1];
+  let baseUrl =
+    setUrl ?? text(entry?.baseUrl) ??
+    (provider === 'zai' ? getZaiBaseUrl() : PROVIDER_BASE_URLS[provider]) ??
+    (provider === 'ollama' ? 'http://127.0.0.1:11434' : undefined);
+  if (!baseUrl) {
+    none(`No address is known for "${provider}".`);
+    return;
   }
-
-  // ---------------------------------------------------------------------
-  // Tier 2 — SDK-passed openclawProviders. Try the primary-model's provider
-  // first, then any other provider that has an apiKey.
-  // ---------------------------------------------------------------------
-  if (openclawProviders) {
-    if (providerFromPrimary) {
-      const ocProvider = openclawProviders[providerFromPrimary];
-      if (ocProvider?.apiKey) {
-        const cfg = buildConfigForProvider(providerFromPrimary, ocProvider.apiKey, {
-          baseUrlOverride: ocProvider.baseUrl,
-          modelOverride,
-          primaryModelHint: modelFromPrimary,
-          apiFormatOverride:
-            ocProvider.api === 'anthropic-messages' || providerFromPrimary === 'anthropic'
-              ? 'anthropic'
-              : 'openai',
-        });
-        if (cfg) {
-          _cachedConfig = cfg;
-          _logger?.info?.(
-            `TotalReclaw extraction LLM: resolved ${providerFromPrimary}/${cfg.model} (OpenClaw provider config)`,
-          );
-          return;
-        }
-      }
-    }
-    for (const [providerName, providerConfig] of Object.entries(openclawProviders)) {
-      if (!providerConfig?.apiKey) continue;
-      const provider = providerName.toLowerCase();
-      const firstModelId = providerConfig.models?.[0]?.id;
-      const cfg = buildConfigForProvider(provider, providerConfig.apiKey, {
-        baseUrlOverride: providerConfig.baseUrl,
-        modelOverride,
-        primaryModelHint: firstModelId,
-        apiFormatOverride:
-          providerConfig.api === 'anthropic-messages' || provider === 'anthropic'
-            ? 'anthropic'
-            : 'openai',
-      });
-      if (cfg) {
-        _cachedConfig = cfg;
-        _logger?.info?.(
-          `TotalReclaw extraction LLM: resolved ${provider}/${cfg.model} (OpenClaw provider config)`,
-        );
-        return;
-      }
-    }
+  // Ollama's own address has no "/v1"; the calls below need it.
+  if (!setUrl && (provider === 'ollama' || entry?.api === 'ollama')) {
+    baseUrl = `${baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '')}/v1`;
   }
+  const local = isLocalServer(baseUrl);
 
-  // ---------------------------------------------------------------------
-  // Tier 3 — auth-profiles.json keys harvested by llm-profile-reader.
-  // 3.3.1: new tier. Prefer the primary-model's provider, then any other.
-  // ---------------------------------------------------------------------
-  if (authProfileKeys && authProfileKeys.length > 0) {
-    if (providerFromPrimary) {
-      const hit = authProfileKeys.find((k) => k.provider === providerFromPrimary);
-      if (hit) {
-        const cfg = buildConfigForProvider(providerFromPrimary, hit.apiKey, {
-          modelOverride,
-          primaryModelHint: modelFromPrimary,
-        });
-        if (cfg) {
-          _cachedConfig = cfg;
-          _logger?.info?.(
-            `TotalReclaw extraction LLM: resolved ${providerFromPrimary}/${cfg.model} (auth-profiles.json)`,
-          );
-          return;
-        }
-      }
-    }
-    // Try zai / openai / anthropic first (cheapest+most available), then anything else.
-    const priority = ['zai', 'openai', 'anthropic', 'gemini', 'groq', 'deepseek', 'mistral', 'openrouter', 'xai', 'together', 'cerebras'];
-    const ordered = [
-      ...priority.flatMap((p) => authProfileKeys.filter((k) => k.provider === p)),
-      ...authProfileKeys.filter((k) => !priority.includes(k.provider)),
-    ];
-    for (const entry of ordered) {
-      const cfg = buildConfigForProvider(entry.provider, entry.apiKey, {
-        modelOverride,
-      });
-      if (cfg) {
-        _cachedConfig = cfg;
-        _logger?.info?.(
-          `TotalReclaw extraction LLM: resolved ${entry.provider}/${cfg.model} (auth-profiles.json)`,
-        );
-        return;
-      }
-    }
-  }
-
-  // ---------------------------------------------------------------------
-  // Tier 4 — env var fallback (for dev/test without OpenClaw config)
-  // ---------------------------------------------------------------------
-  const envFallback: Array<[string, string]> = [
-    ['zai', 'zai'],
-    ['openai', 'openai'],
-    ['anthropic', 'anthropic'],
-    ['gemini', 'gemini'],
-    ['groq', 'groq'],
-    ['deepseek', 'deepseek'],
-    ['mistral', 'mistral'],
-    ['openrouter', 'openrouter'],
-    ['xai', 'xai'],
+  // A stored key goes to the provider's own address, or to one set together with its name.
+  const stored = !setUrl || !!setProvider;
+  const names = PROVIDER_KEY_NAMES[provider] ?? [];
+  const envKey =
+    names.map((name) => CONFIG.llmApiKeys[name]).find(Boolean) ??
+    names.map((name) => text(options.openclawEnv?.[`${name.toUpperCase()}_API_KEY`])).find(Boolean);
+  const sources: Array<[string, string | undefined]> = [
+    ['plugin config override', text(llmOverride?.apiKey)],
+    ['OpenClaw provider config', stored ? text(entry?.apiKey) : undefined],
+    ['auth-profiles.json', stored ? authProfileKeys?.find((k) => canonicalProvider(k.provider) === provider)?.apiKey : undefined],
+    ['env var', stored ? envKey : undefined],
   ];
-  // If primary model hints a specific provider, try it first.
-  if (providerFromPrimary) {
-    const keyNames = PROVIDER_KEY_NAMES[providerFromPrimary];
-    if (keyNames) {
-      const apiKey = keyNames.map((n) => CONFIG.llmApiKeys[n]).find(Boolean);
-      if (apiKey) {
-        const cfg = buildConfigForProvider(providerFromPrimary, apiKey, {
-          modelOverride,
-          primaryModelHint: modelFromPrimary,
-        });
-        if (cfg) {
-          _cachedConfig = cfg;
-          _logger?.info?.(
-            `TotalReclaw extraction LLM: resolved ${providerFromPrimary}/${cfg.model} (env var)`,
-          );
-          return;
-        }
-      }
-    }
-  }
-  for (const [provider, keyName] of envFallback) {
-    const apiKey = CONFIG.llmApiKeys[keyName];
-    if (!apiKey) continue;
-    const cfg = buildConfigForProvider(provider, apiKey, { modelOverride });
-    if (cfg) {
-      _cachedConfig = cfg;
-      _logger?.info?.(`TotalReclaw extraction LLM: resolved ${provider}/${cfg.model} (env var)`);
-      return;
-    }
+  const [source, apiKey] = sources.find(([, key]) => key) ?? (local ? ['local server, no key', ''] : [undefined, undefined]);
+  if (apiKey === undefined) {
+    none(`No API key was found for "${provider}" in the OpenClaw provider config, the auth profiles or the environment.`);
+    return;
   }
 
-  // ---------------------------------------------------------------------
-  // No source — extraction disabled. Single startup log, INFO-level.
-  // NOT a warn: this is the default state for users who have not set up a
-  // provider. Warning per turn is what 3.3.0 did and it was misleading.
-  // ---------------------------------------------------------------------
-  _logger?.info?.(
-    'TotalReclaw extraction LLM: not configured — auto-extraction disabled. ' +
-      'To enable, configure a provider in ~/.openclaw/agents/*\/agent/auth-profiles.json ' +
-      'or set an API key env var (ZAI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, ...).',
-  );
+  const wanted = text(llmOverride?.model) ?? modelOverride;
+  const mainHint = provider === mainProvider ? mainModel : undefined;
+  const config = buildConfigForProvider(provider, apiKey, {
+    baseUrlOverride: baseUrl,
+    // On a local server the user's own model is used: another listed one may
+    // run elsewhere (an Ollama ":cloud" model).
+    modelOverride: wanted ?? (local ? mainHint : undefined),
+    primaryModelHint: mainHint,
+    apiFormatOverride: entry?.api === 'anthropic-messages' || provider === 'anthropic' ? 'anthropic' : 'openai',
+  });
+  if (!config) {
+    none(`No model is known for "${provider}".`);
+    return;
+  }
+  _cachedConfig = config;
+  _logger?.info?.(`TotalReclaw extraction LLM: resolved ${provider}/${config.model} (${source})`);
 }
 
 // ---------------------------------------------------------------------------
@@ -597,40 +525,10 @@ export function initLLMClient(options: {
 // ---------------------------------------------------------------------------
 
 /**
- * Resolve LLM configuration. Returns the cached config set by `initLLMClient()`,
- * or falls back to the legacy env-var detection if `initLLMClient()` was never called.
+ * The config `initLLMClient()` chose, or null.
  */
 export function resolveLLMConfig(): LLMClientConfig | null {
-  if (_initialized) {
-    return _cachedConfig;
-  }
-
-  // Legacy fallback: if initLLMClient() was never called (e.g. running outside
-  // the plugin context), try the config-based approach for backwards compat.
-  const zaiKey = CONFIG.llmApiKeys.zai;
-  const openaiKey = CONFIG.llmApiKeys.openai;
-
-  const model = zaiKey ? 'glm-4.5-flash' : 'gpt-4.1-mini';
-
-  if (zaiKey) {
-    return {
-      apiKey: zaiKey,
-      baseUrl: getZaiBaseUrl(),
-      model,
-      apiFormat: 'openai',
-    };
-  }
-
-  if (openaiKey) {
-    return {
-      apiKey: openaiKey,
-      baseUrl: 'https://api.openai.com/v1',
-      model,
-      apiFormat: 'openai',
-    };
-  }
-
-  return null;
+  return _cachedConfig;
 }
 
 /**
@@ -1040,7 +938,7 @@ async function chatCompletionOpenAI(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${config.apiKey}`,
+          ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
         },
         body: JSON.stringify(body),
         signal: withAbort(timeoutMs, extra.signal),
@@ -1129,7 +1027,7 @@ async function chatCompletionAnthropic(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-api-key': config.apiKey,
+        ...(config.apiKey ? { 'x-api-key': config.apiKey } : {}),
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify(body),

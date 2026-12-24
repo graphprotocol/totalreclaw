@@ -23,6 +23,7 @@
 import {
   initLLMClient,
   resolveLLMConfig,
+  noModelReason,
   deriveCheapModel,
   selectCheapestConfiguredModel,
   resolveExtractionModel,
@@ -327,7 +328,7 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
   try {
     const cap = mkLogger();
     initLLMClient({
-      primaryModel: undefined,
+      primaryModel: 'openai/gpt-5',
       openclawProviders: undefined,
       authProfileKeys: [
         { provider: 'openai', apiKey: 'sk-authfile-openai', sourcePath: '/tmp/fake.json' },
@@ -337,7 +338,7 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
     });
     const cfg = resolveLLMConfig();
     assert(cfg !== null, 'tier-3: config resolved from auth-profiles');
-    assertEq(cfg?.apiKey, 'sk-authfile-openai', 'tier-3: auth-profiles openai selected (priority order)');
+    assertEq(cfg?.apiKey, 'sk-authfile-openai', 'tier-3: the main provider key selected');
     assertEq(cfg?.model, 'gpt-4.1-mini', 'tier-3: gpt-4.1-mini derived for openai default');
     assert(cap.infos.some((m) => m.includes('auth-profiles.json')), 'tier-3: logs auth-profiles source');
   } finally {
@@ -399,11 +400,7 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
     if (cfg) {
       assert(true, 'tier-4: env-var path produced a valid config when ZAI_API_KEY set');
     } else {
-      assert(
-        cap.infos.some((m) => m.includes('not configured')) ||
-          cap.infos.some((m) => m.includes('auto-extraction disabled')),
-        'tier-4: disabled cleanly with single info log',
-      );
+      assert(cap.warns.length === 1, 'tier-4: off without a main model, one log line');
     }
   } finally {
     restoreEnv(stash);
@@ -426,11 +423,8 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
     });
     const cfg = resolveLLMConfig();
     assert(cfg === null, 'no-sources: config null');
-    assertEq(cap.warns.length, 0, 'no-sources: zero warnings');
-    assert(
-      cap.infos.some((m) => m.includes('not configured')),
-      'no-sources: one info log mentions "not configured"',
-    );
+    assertEq(cap.warns.length, 1, 'no-sources: one log line');
+    assert(cap.warns[0]?.includes('agents.defaults.model'), 'no-sources: it says what to set');
   } finally {
     restoreEnv(stash);
   }
@@ -590,6 +584,50 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Only the provider the user chose: the main model's, or extraction.llm
+// ---------------------------------------------------------------------------
+{
+  const get = (options: Parameters<typeof initLLMClient>[0]) => {
+    initLLMClient(options);
+    const c = resolveLLMConfig();
+    return c ? [c.baseUrl, c.model, c.apiKey] : null;
+  };
+  const local = { ollama: { baseUrl: 'http://127.0.0.1:11434/v1', models: [{ id: 'llama3' }] } };
+
+  assertEq(get({
+    primaryModel: 'anthropic/claude-sonnet-4-5',
+    openclawProviders: { openrouter: { apiKey: 'other', baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: 'x/y' }] } },
+    authProfileKeys: [{ provider: 'anthropic', apiKey: 'own' }],
+  }), ['https://api.anthropic.com/v1', 'claude-haiku-4-5-20251001', 'own'], 'chosen: the main provider key from a profile, not another provider of the config');
+  assertEq(get({ primaryModel: 'ollama/llama3', openclawProviders: local, authProfileKeys: [{ provider: 'zai', apiKey: 'other' }] }),
+    ['http://127.0.0.1:11434/v1', 'llama3', ''], 'chosen: a local server without a key is used');
+  assertEq(get({ primaryModel: 'anthropic/claude-sonnet-4-5', authProfileKeys: [{ provider: 'zai', apiKey: 'other' }] }), null, 'chosen: no key for the main provider, no extraction');
+  assert((noModelReason() ?? '').includes('"anthropic"') && (noModelReason() ?? '').includes('extraction.llm'), `chosen: the reason names the provider and the setting (${noModelReason()})`);
+  assertEq(get({ authProfileKeys: [{ provider: 'openai', apiKey: 'k' }], openclawProviders: { openai: { apiKey: 'k', baseUrl: 'https://api.openai.com/v1' } } }), null, 'chosen: main model unknown, no extraction');
+  assert((noModelReason() ?? '').includes('agents.defaults.model'), 'chosen: and the reason says what to set');
+  assertEq(get({
+    primaryModel: 'anthropic/claude-sonnet-4-5',
+    pluginConfig: { extraction: { llm: { provider: 'groq' } } },
+    authProfileKeys: [{ provider: 'groq', apiKey: 'g' }, { provider: 'anthropic', apiKey: 'a' }],
+  }), ['https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile', 'g'], 'chosen: extraction.llm names another provider, its key is looked up');
+  assertEq(get({ pluginConfig: { extraction: { llm: { provider: 'ollama', model: 'llama3', baseUrl: 'http://localhost:11434/v1' } } } }),
+    ['http://localhost:11434/v1', 'llama3', ''], 'chosen: extraction.llm alone works without a main model');
+  assertEq(get({
+    primaryModel: 'anthropic/claude-sonnet-4-5',
+    pluginConfig: { extraction: { llm: { baseUrl: 'https://llm.example.com/v1' } } },
+    authProfileKeys: [{ provider: 'anthropic', apiKey: 'a' }],
+  }), null, 'chosen: a stored key is not sent to an address the user gave without a provider');
+  assertEq(get({ primaryModel: 'vllm/qwen', openclawProviders: { vllm: { baseUrl: 'http://192.168.1.5:8000/v1' } } }),
+    ['http://192.168.1.5:8000/v1', 'qwen', ''], 'chosen: a server in the local network needs no key');
+  assertEq(get({
+    primaryModel: 'google/gemini-2.5-pro',
+    openclawProviders: { google: { apiKey: 'gk', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' } },
+  })?.[2], 'gk', 'chosen: google and gemini are one provider');
+  const cloud = { ollama: { baseUrl: 'http://127.0.0.1:11434/v1', models: [{ id: 'llama3' }, { id: 'gemini-3-flash:cloud' }] } };
+  assertEq(get({ primaryModel: 'ollama/llama3', openclawProviders: cloud })?.[1], 'llama3', 'chosen: on a local server the main model is used, not another listed one');
+}
 
 console.log(`# fail: ${failed}`);
 console.log(`# ${passed}/${passed + failed} passed`);
