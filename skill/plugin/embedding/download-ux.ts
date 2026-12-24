@@ -91,7 +91,7 @@ export async function downloadWithUX<T>(
   const finalMsg = lastErr instanceof Error ? lastErr.message : String(lastErr);
   throw new Error(
     `[TotalReclaw] Embedding model download failed after ${maxAttempts} attempts (last error: ${finalMsg}). ` +
-      `Check your network connection and retry: \`openclaw plugins install totalreclaw\`. ` +
+      `Check your network connection and retry: \`openclaw plugins install npm:@totalreclaw/totalreclaw\`. ` +
       `On slow connections, set TOTALRECLAW_ONNX_INSTALL_TIMEOUT=1200 (in seconds) to extend the per-attempt timeout.`,
   );
 }

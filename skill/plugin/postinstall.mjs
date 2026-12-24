@@ -119,7 +119,7 @@ if (failures.length > 0) {
   console.error('');
   console.error('This usually means npm install left node_modules in a partial state.');
   console.error('Re-run the install (npm cache + partial state will let it complete):');
-  console.error('  openclaw plugins install @totalreclaw/totalreclaw');
+  console.error('  openclaw plugins install npm:@totalreclaw/totalreclaw');
   console.error('');
   console.error(`Leaving ${PARTIAL_INSTALL_MARKER} marker in place so the next attempt`);
   console.error('detects the partial install and wipes before retrying.');
