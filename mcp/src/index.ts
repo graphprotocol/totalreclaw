@@ -2714,15 +2714,19 @@ function sessionFilesNotice(): { session_files: 'none' | 'old'; reason: string }
 function withCaptureNotice(result: ToolResponse): ToolResponse {
   if (!subgraphState || !captureState || !fs.existsSync(path.join(os.homedir(), '.openclaw', 'agents'))) return result;
   const state = sessionFilesNotice() ?? captureState();
-  if (state === null) return result;
+  const { skippedGroups, jobsNotSaved } = require('./capture/chat-gate.js') as typeof import('./capture/chat-gate.js');
+  const dir = path.join(os.homedir(), '.totalreclaw');
+  const skipped = skippedGroups(dir);
+  const jobsOff = jobsNotSaved(dir);
+  if (state === null && skipped.length === 0 && !jobsOff) return result;
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
   } catch {
     return result;
   }
-  parsed.automatic_capture = state;
-  if (typeof parsed.formatted === 'string') {
+  if (state !== null) parsed.automatic_capture = state;
+  if (state !== null && typeof parsed.formatted === 'string') {
     // `in`, not `state.enabled`: the tests compile without strict null checks, which cannot narrow on it.
     const said =
       'session_files' in state
@@ -2731,6 +2735,26 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
           ? `off. ${state.reason}`
           : `on. Last failure: ${state.last_failure}`;
     parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
+  }
+  if (jobsOff) {
+    const notSaved =
+      'Scheduled jobs, heartbeats and turns that name no source are not saved. To allow them, the owner runs ' +
+      '`npx @totalreclaw/mcp-server groups allow jobs` in their own terminal.';
+    parsed.automatic_capture = { ...(state ?? { enabled: true }), not_saved: notSaved };
+    if (typeof parsed.formatted === 'string') parsed.formatted += `\n${notSaved}`;
+  }
+  if (skipped.length > 0) {
+    // As the owner's list prints them: the files can hold what another program wrote.
+    const { shownId } = require('./chat-groups/owner-list.js') as typeof import('./chat-groups/owner-list.js');
+    const { cleanName } = require('./chat-groups/files.js') as typeof import('./chat-groups/files.js');
+    const shown = skipped.map(({ id, name }) => ({ id: shownId(id), name: cleanName(name) }));
+    parsed.groups_not_saved = shown;
+    if (typeof parsed.formatted === 'string') {
+      const named = shown.map(({ id, name }) => (name ? `"${name}" (${id})` : id)).join(', ');
+      parsed.formatted +=
+        `\nNothing is saved from these groups: ${named}. ` +
+        'To save one, the owner runs `npx @totalreclaw/mcp-server groups` in their own terminal.';
+    }
   }
   return { ...result, content: [{ ...result.content[0], text: JSON.stringify(parsed) }, ...result.content.slice(1)] };
 }
@@ -2897,6 +2921,20 @@ async function main(): Promise<void> {
       stdin: process.stdin,
       stdout: process.stdout,
       credentialsPath: CREDENTIALS_PATH,
+      print: (line) => console.log(line),
+      fail: (line) => console.error(line),
+    });
+    return;
+  }
+
+  if (process.argv[2] === 'groups') {
+    const { runGroups } = await import('./cli/groups.js');
+    process.exitCode = runGroups({
+      env: process.env,
+      stdin: process.stdin,
+      stdout: process.stdout,
+      dir: path.join(os.homedir(), '.totalreclaw'),
+      args: process.argv.slice(3),
       print: (line) => console.log(line),
       fail: (line) => console.error(line),
     });
