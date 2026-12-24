@@ -28,7 +28,7 @@ from totalreclaw.agent.llm_client import (
     LLMConfig,
     ZAI_CODING_BASE_URL,
     _extract_provider_and_model,
-    _pick_credential_from_pool,
+    _pool_credentials,
     _read_hermes_auth_json,
     _resolve_hermes_model_from_runtime_env,
     detect_llm_config,
@@ -117,45 +117,28 @@ class TestReadHermesAuthJson:
         assert "credential_pool" in result
 
 
-class TestPickCredentialFromPool:
-    def test_empty_pool(self):
-        assert _pick_credential_from_pool({}) == ("", "", "")
-        assert _pick_credential_from_pool({"credential_pool": {}}) == ("", "", "")
+class TestPoolCredentials:
+    def _pool(self, tmp_path, pool):
+        (tmp_path / "auth.json").write_text(json.dumps({"credential_pool": pool}))
+        return _pool_credentials(tmp_path)
 
-    def test_first_usable_wins(self):
-        auth = {
-            "credential_pool": {
-                "zai": [
-                    {"access_token": "key1", "base_url": "https://a"},
-                    {"access_token": "key2", "base_url": "https://b"},
-                ]
-            }
-        }
-        assert _pick_credential_from_pool(auth) == (
-            "zai", "key1", "https://a",
-        )
+    def test_empty_pool(self, tmp_path):
+        assert _pool_credentials(tmp_path) == {}
+        assert self._pool(tmp_path, {}) == {}
 
-    def test_skips_credential_without_token(self):
-        auth = {
-            "credential_pool": {
-                "zai": [
-                    {"access_token": "", "base_url": "https://a"},
-                    {"access_token": "keyok", "base_url": "https://b"},
-                ]
-            }
+    def test_first_usable_per_provider(self, tmp_path):
+        pool = {
+            "zai": [
+                {"access_token": "", "base_url": "https://a"},
+                {"access_token": "keyok", "base_url": "https://b"},
+                {"access_token": "later", "base_url": "https://c"},
+            ],
+            "openai-api": [{"access_token": "oai-key"}],
         }
-        assert _pick_credential_from_pool(auth) == ("zai", "keyok", "https://b")
-
-    def test_multiple_providers_ordered(self):
-        # Dict insertion order preserved → first provider wins.
-        auth = {
-            "credential_pool": {
-                "openai": [{"access_token": "oai-key", "base_url": ""}],
-                "zai": [{"access_token": "zai-key", "base_url": ""}],
-            }
+        assert self._pool(tmp_path, pool) == {
+            "zai": ("keyok", "https://b"),
+            "openai": ("oai-key", ""),
         }
-        provider, _, _ = _pick_credential_from_pool(auth)
-        assert provider == "openai"
 
 
 class TestResolveHermesModelFromRuntimeEnv:

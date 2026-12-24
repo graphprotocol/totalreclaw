@@ -1346,8 +1346,7 @@ def recall_for_query(
 def _resolve_extraction_llm_config(state: "PluginState"):
     """Resolve the LLM config for auto-extraction.
 
-    Hermes config first, then env-var detection (so non-Hermes-hosted agents
-    work). If neither resolves, surface a one-time quota-channel warning so the
+    :func:`detect_llm_config` decides. If nothing resolves, surface a one-time quota-channel warning so the
     user sees *why* memories stopped appearing (Bug #5). Returns the config or
     ``None`` — ``auto_extract`` treats ``None`` as a safe silent skip.
     """
@@ -1363,14 +1362,13 @@ def _resolve_extraction_llm_config(state: "PluginState"):
         _warned_attr = "_totalreclaw_llm_missing_warned"
         if not getattr(state, _warned_attr, False):
             setattr(state, _warned_attr, True)
+            from totalreclaw.agent.llm_client import llm_unavailable_reason
+
             state.set_quota_warning(
-                "TotalReclaw: automatic memory extraction is DISABLED — no "
-                "LLM config was resolved. To enable: ensure ~/.hermes/"
-                "config.yaml has a model + provider set AND ~/.hermes/.env "
-                "contains the matching API key. (Fallback: export "
-                "OPENAI_MODEL + OPENAI_API_KEY.) Until this is fixed, "
-                "explicit `totalreclaw_remember` and `totalreclaw_recall` "
-                "still work."
+                "TotalReclaw: automatic memory extraction is DISABLED: "
+                f"{llm_unavailable_reason()}. The extraction uses only the model "
+                "provider that you chose. Explicit `totalreclaw_remember` and "
+                "`totalreclaw_recall` still work."
             )
             logger.warning(
                 "TotalReclaw: no LLM config for auto-extraction; surfacing "
