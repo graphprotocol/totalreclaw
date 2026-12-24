@@ -114,6 +114,7 @@ export {
   PROTOBUF_VERSION_V4,
   type FactPayload,
 } from './protobuf.js';
+import { factOwner } from './protobuf.js';
 
 // ---------------------------------------------------------------------------
 // Chain helpers
@@ -193,6 +194,27 @@ function knownDeployState<A extends { getFactoryArgs: () => Promise<any> }>(acco
   return account;
 }
 
+/** A record that does not name its sender. Nothing was sent. */
+export class RecordOwnerError extends Error {
+  /** Read by `submitOutcome`: the write is known not to have happened. */
+  readonly userOpNotSent = true;
+  constructor() {
+    super(
+      'TotalReclaw did not save: the record does not name the account that would send it. ' +
+        'Nothing was sent. Restart the app; if it happens again, use totalreclaw_support.',
+    );
+    this.name = 'RecordOwnerError';
+  }
+}
+
+/** Before each send: every record must name the account that sends it. */
+function assertRecordsNameSender(payloads: Buffer[], sender: string): void {
+  const account = sender.toLowerCase();
+  if (payloads.some((payload) => factOwner(payload)?.toLowerCase() !== account)) {
+    throw new RecordOwnerError();
+  }
+}
+
 async function sendFactOnce(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
@@ -253,6 +275,7 @@ async function sendFactOnce(
       version: '0.7',
     },
   });
+  assertRecordsNameSender([protobufPayload], smartAccount.address);
 
   // 5. Create smart account client wired to relay bundler + paymaster
   const smartAccountClient = createSmartAccountClient({
@@ -382,6 +405,7 @@ async function sendBatchOnce(
       version: '0.7',
     },
   });
+  assertRecordsNameSender(protobufPayloads, smartAccount.address);
 
   const smartAccountClient = createSmartAccountClient({
     account: knownDeployState(sponsoredOnly(smartAccount), config),

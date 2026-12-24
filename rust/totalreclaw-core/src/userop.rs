@@ -31,8 +31,7 @@ pub const DATA_EDGE_ADDRESS: &str = "0xC445af1D4EB9fce4e1E61fE96ea7B8feBF03c5ca"
 /// EntryPoint v0.7 address.
 pub const ENTRYPOINT_ADDRESS: &str = "0x0000000071727De22E5E9d8BAf0edAc6f37da032";
 
-/// SimpleAccountFactory address (v0.7, same on all EVM chains).
-pub const SIMPLE_ACCOUNT_FACTORY: &str = "0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985";
+pub use crate::account_address::SIMPLE_ACCOUNT_FACTORY;
 
 /// Max facts per batched UserOp (`executeBatch`). #392 Part 2 raised this from
 /// 15 → 30 so imports emit fewer UserOps (Pimlico bills per-UserOp). This is

@@ -129,6 +129,8 @@ import { guardCuration, recentWrites } from './memory/forget-op.js';
 import { submitAsOne } from './memory/forget-deps.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import { createChatGate, offLine, sessionEntryReader } from './chat-groups/gate.js';
+import * as chatGroups from './chat-groups/command.js';
+import { setNoticeGiven } from './chat-groups/files.js';
 import {
   clusterFacts,
   getStoreDedupThreshold,
@@ -2915,6 +2917,8 @@ const plugin = {
   configSchema: CONFIG_SCHEMA,
 
   register(api: OpenClawPluginApi) {
+    /** Where the files of the group rule are. */
+    const groupDir = nodePath.join(CONFIG.home, '.totalreclaw');
     const thisGateway = () => ({
       version: (api as { runtime?: { version?: string } }).runtime?.version,
       restartOff: (api.config as { commands?: { restart?: boolean } } | undefined)?.commands?.restart === false,
@@ -3503,6 +3507,7 @@ const plugin = {
                         `Dry run: ~${importResult.estimated_facts} facts from ${chunks} chunks ` +
                         `(~${importResult.estimated_minutes} min). Confirm without --dry-run to start.\n`,
                       );
+                      if (importResult.long_replies) process.stdout.write(`${importResult.long_replies}\n`);
                     } else {
                       process.stdout.write(
                         `Dry run: found ${importResult.total_found} facts. Confirm without --dry-run to import.\n`,
@@ -3561,6 +3566,8 @@ const plugin = {
                     process.stdout.write(
                       `Import ${statusResult.import_id}: ${status} — ${stored ?? 0} facts stored.\n`,
                     );
+                    for (const line of (statusResult.errors as string[] | undefined) ?? []) process.stdout.write(`${line}\n`);
+                    if (statusResult.message) process.stdout.write(`${statusResult.message}\n`);
                   }
                 }
               } catch (err: unknown) {
@@ -3592,6 +3599,7 @@ const plugin = {
                     process.stdout.write(
                       `Import ${importId}: abort requested. ${abortResult.facts_already_stored ?? 0} facts already stored (kept).\n`,
                     );
+                    if (abortResult.message) process.stdout.write(`${abortResult.message}\n`);
                   } else {
                     process.stdout.write(
                       `Import ${importId}: ${abortResult.error ?? 'abort failed'}\n`,
@@ -3607,6 +3615,20 @@ const plugin = {
                 }
                 process.exit(1);
               }
+            });
+
+          // `openclaw totalreclaw groups` — the owner in a terminal. Not for the
+          // agent: a shell that the agent runs is refused.
+          tr.command('groups')
+            .description('Choose the group chats in which memory works: list, allow <n>, block <n>, remove <n>, allow jobs, block jobs.')
+            .argument('[words...]', 'what to do; nothing lists the groups')
+            .action((words: string[]) => {
+              if (chatGroups.inAgentShell() || !process.stdin.isTTY) {
+                process.stderr.write('Run this command yourself in a terminal. It is not for the agent.\n');
+                process.exitCode = 1;
+                return;
+              }
+              process.stdout.write(chatGroups.groupsCommand(groupDir, (words ?? []).join(' ')) + '\n');
             });
 
           // `openclaw totalreclaw upgrade` — Stripe checkout URL for Pro.
@@ -3910,6 +3932,24 @@ const plugin = {
         },
       });
 
+      // The owner's command for groups. `operator.admin` makes the host tell
+      // whether the sender is the owner.
+      api.registerCommand({
+        name: chatGroups.COMMAND,
+        description: 'Choose the group chats in which memory works (owner only, in a direct chat)',
+        acceptsArgs: true,
+        requireAuth: true,
+        requiredScopes: ['operator.admin'],
+        handler: async (ctx) => ({
+          text:
+            (await chatGroups.refusal(
+              ctx as chatGroups.CommandContext,
+              sessionEntryReader(api),
+              api.config as chatGroups.OwnerConfig | undefined,
+            )) ?? chatGroups.groupsCommand(groupDir, ctx.args ?? ''),
+        }),
+      });
+
       // ---------------------------------------------------------------
       // 3.3.7-rc.2 (issue #215, follow-up) — `/totalreclaw-restart`
       // ---------------------------------------------------------------
@@ -3984,7 +4024,7 @@ const plugin = {
           };
 
           const verdict = resolveRestartAuth(
-            { senderId, channel, config: api.config as RestartAuthConfig | undefined },
+            { senderId, channel, accountId: ctx.accountId, config: api.config as RestartAuthConfig | undefined },
             {
               loadCredentialsExists: credentialsExists,
               wasPairedViaChannel: pairedViaChannel,
@@ -4038,7 +4078,7 @@ const plugin = {
     // Memory works in direct chats. Groups need to be allowed by the owner.
     // One gate for every entry: hooks, tools, search manager and poller.
     const chatGate = createChatGate({
-      dir: nodePath.join(CONFIG.home, '.totalreclaw'),
+      dir: groupDir,
       entry: sessionEntryReader(api),
       log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
       onRepair: () => sessionMarks.dropHeld(),
@@ -4638,6 +4678,9 @@ const plugin = {
         }
     };
 
+    /** Sessions whose running turn was asked for the group notice, with the run. */
+    const noticeAsked = new Map<string, string | undefined>();
+
     api.on(
       'before_prompt_build',
       async (event: unknown, ctx: unknown) => {
@@ -4646,7 +4689,7 @@ const plugin = {
           ensureMemoryHeader(api.logger);
           return { prependContext: offLine(decision) };
         }
-        return oncePerRun(event, ctx, async (dontKeep) => {
+        const built = await oncePerRun(event, ctx, async (dontKeep) => {
           let digest = '';
           const found = await keepNoticesUnlessDelivered((keep) =>
             buildRecallContext(event, keep, (block) => (digest = block), dontKeep),
@@ -4655,6 +4698,24 @@ const plugin = {
           checkDownNotice = '';
           return withDigest(withDigest(found, digest), notice);
         });
+        // The one-time notice about groups: only in the owner's own direct chat.
+        const c = ctx as { trigger?: string; sessionKey?: string; runId?: string } | undefined;
+        const ownerReads =
+          decision.kind === 'direct' && (!c?.trigger || c.trigger === 'user') &&
+          !/:subagent:/.test(c?.sessionKey ?? '') &&
+          chatGroups.isOwnersChat(ctx, api.config as chatGroups.OwnerConfig | undefined);
+        const key = c?.sessionKey;
+        const notice = ownerReads && key ? chatGroups.pendingNotice(groupDir) : undefined;
+        if (!notice || !key) return built;
+        // A turn that is built again counts once. It counts before it is asked for.
+        if (!c?.runId || noticeAsked.get(key) !== c.runId) {
+          if (!chatGroups.countNoticeTry(groupDir)) return built;
+          noticeAsked.set(key, c?.runId);
+        }
+        return {
+          ...built,
+          prependContext: [chatGroups.noticeContext(notice), built?.prependContext].filter(Boolean).join('\n\n'),
+        };
       },
       { priority: 10, timeoutMs: HOOK_BUDGET_MS },
     );
@@ -4690,6 +4751,15 @@ const plugin = {
           if (!end.on) {
             if (end.groupOff) await skipHistory(ctx, evt?.messages);
             return { memoryHandled: true };
+          }
+          // The notice counts as given only when an answer to the owner carries it.
+          const answer = [...(evt?.messages ?? [])].reverse().map(messageToText).find((m) => m?.role === 'assistant');
+          if (noticeAsked.delete((ctx as { sessionKey?: string }).sessionKey ?? '') && answer && chatGroups.carriesNotice(answer.content)) {
+            try {
+              setNoticeGiven(groupDir);
+            } catch {
+              api.logger.warn('agent_end: the group notice could not be marked as given');
+            }
           }
           if (!evt?.messages || evt.messages.length < 2) {
             api.logger.info('agent_end: skipping extraction (no messages)');

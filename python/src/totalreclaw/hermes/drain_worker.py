@@ -75,6 +75,16 @@ def _push_dropped(state) -> None:
         state.push_quota_notice(notice)
 
 
+def _push_pin_notices(batch_state, live_state) -> None:
+    """What the batch's queue run said about session summaries (#1076)."""
+    from totalreclaw.agent.lifecycle import PIN_DROPPED_NOTICE, PIN_GIVEN_UP_NOTICE
+
+    said = getattr(batch_state, "_quota_warning", None)
+    for notice in (PIN_DROPPED_NOTICE, PIN_GIVEN_UP_NOTICE):
+        if said and notice in said:
+            live_state.push_quota_notice(notice)
+
+
 def tell_waiting(state) -> None:
     """Say once that queued conversations wait for a working model (#1063)."""
     global _told_waiting
@@ -397,6 +407,7 @@ class DrainWorker:
         if isinstance(wstate._extraction_works, bool):
             live_state._extraction_works = wstate._extraction_works
         _push_dropped(live_state)
+        _push_pin_notices(wstate, live_state)
         left, oldest = pending_summary(owners, vault=vault)
         logger.info(
             "pending-extract: drained 1, %d left, oldest %dm", left, _oldest_minutes(oldest),
