@@ -273,7 +273,7 @@ await check('index.ts wiring: the tombstone of a resolved replacement is queued 
 
 await check('imports make no judge calls: import-runtime passes judge:false and the sink honors it', async () => {
   const imp = readFileSync(new URL('../import/import-runtime.ts', import.meta.url), 'utf8');
-  assert.match(imp, /_storeExtractedFacts\(facts, logger, sourceOverride, \{ judge: false \}\)/);
+  assert.match(imp, /_storeExtractedFacts\(facts, logger, sourceOverride, \{ judge: false, onLeftOut \}\)/);
   const idx = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
   assert.match(idx, /judge: opts\?\.judge === false \? undefined : judgeCycle/);
   // and with no judge handed to the plan, no LLM call is made
