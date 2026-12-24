@@ -1416,6 +1416,20 @@ def test_another_chat_without_a_key_is_not_marked(host, state, notes, work, monk
     assert notes.copy() == 1
 
 
+@pytest.mark.parametrize("by_agent", [True, False])
+def test_a_compaction_in_the_turn_of_another_agent(host, state, notes, work, monkeypatch, by_agent):
+    """That turn can run in a process of its own, which ends with it."""
+    host.chat(BOT_CHAT)
+    _from_gateway(monkeypatch, HELPER if by_agent else None)
+    hooks.pre_llm_call(state, user_message="hi", session_id="s", is_first_turn=True)
+    hooks.post_llm_call(state, user_message="hi", assistant_response="ok", session_id="s2")
+    notes.gn._conversations.clear()  # the owner opens it in another process
+    _from_gateway(monkeypatch, None)
+    hooks.pre_llm_call(state, user_message="hi", session_id="s2", is_first_turn=False)
+    notes.write("the helper likes gold", session="s2")
+    assert notes.copy() == (1 if by_agent else ["the helper likes gold"])
+
+
 def test_a_compaction_without_another_agent_marks_nothing(host, state, notes, work):
     host.chat(DIRECT, key="k1")
     for session, first in (("s", True), ("s2", False)):

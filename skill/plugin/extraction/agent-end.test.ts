@@ -28,7 +28,7 @@ Object.assign(process.env, {
 
 /** What the extraction model does, and the prompts it got. */
 /** The two forms in which the relay refuses a write. */
-let refusal: 'http' | 'rpc' = 'http';
+let refusal: 'http' | 'rpc' | 'none' = 'http';
 let model: 'empty' | 'fact' | 'down' | 'cut' | 'unfinished' = 'empty';
 let prompts: string[] = [];
 /** Set to hold the next model call until it is called. */
@@ -63,9 +63,24 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.startsWith('http://relay.test/v1/bundler')) {
     // The monthly allowance is used up.
     if (body.method === 'pm_sponsorUserOperation') {
+      sponsored++;
+      if (refusal === 'none') {
+        return json({ jsonrpc: '2.0', id: 1, result: {
+          paymaster: '0x' + '3'.repeat(40), paymasterData: '0x', paymasterVerificationGasLimit: '0x10000',
+          paymasterPostOpGasLimit: '0x10000', callGasLimit: '0x30000', verificationGasLimit: '0x30000', preVerificationGas: '0x10000',
+        } });
+      }
       return refusal === 'http'
         ? json({ error: 'quota_exceeded' }, 403)
         : json({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'quota exceeded', data: { reason: 'quota_exceeded' } } });
+    }
+    if (body.method === 'eth_sendUserOperation') {
+      sends++;
+      return json({ jsonrpc: '2.0', id: 1, result: '0x' + 'ab'.repeat(32) });
+    }
+    if (body.method === 'eth_getUserOperationReceipt') {
+      if (receipt) await receipt;
+      return json({ jsonrpc: '2.0', id: 1, result: { success: true, receipt: { transactionHash: '0x' + 'ef'.repeat(32) } } });
     }
     const result = body.method === 'pimlico_getUserOperationGasPrice'
       ? { fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } }
@@ -80,6 +95,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (body.jsonrpc) return json({ jsonrpc: '2.0', id: 1, result: '0x0' });
   return json({ data: { facts: [] } });
 }) as typeof fetch;
+
+/** Writes the relay was asked to sponsor, and operations it got. */
+let sponsored = 0;
+let sends = 0;
+/** Holds the receipt of a sent operation until it resolves. */
+let receipt: Promise<void> | null = null;
 
 let passed = 0;
 let failed = 0;
@@ -404,6 +425,118 @@ model = 'unfinished';
 lines.length = 0;
 for (let i = 1; i <= 2; i++) await turn('silent', `t${i}`);
 assert(lines.filter((l) => /giving up on .* after 2 tries, reason=cut_off/.test(l)).length === 1, 'no stop reason, unfinished JSON: cut off');
+
+// A run that never ends gives up its session after the limit (#1104).
+const { RUN_LIMIT } = await import('./session-gate.js');
+// The limit's timers do not hold the process; in the gateway the server does.
+setInterval(() => {}, 1000);
+/** Longer than `until`: the first store loads the embedder. The script's timeout guards it. */
+const when = async (done: () => boolean, ms = 600_000) => { for (let i = 0; i < ms / 10 && !done(); i++) await new Promise((r) => setTimeout(r, 10)); };
+const logged = (line: string) => when(() => lines.some((l) => l.includes(line)), 20_000);
+const LATE = 'the answer came after the run limit';
+/** Starts a run with a short limit and holds its model call. */
+async function hang(run: () => Promise<unknown>): Promise<{ done: Promise<unknown>; answer: () => void }> {
+  let answer!: () => void;
+  const full = RUN_LIMIT.ms;
+  RUN_LIMIT.ms = 1000;
+  hold = (r) => { answer = r; };
+  const done = run();
+  while (hold) await new Promise((r) => setTimeout(r, 10));
+  RUN_LIMIT.ms = full;
+  return { done, answer };
+}
+
+model = 'empty';
+await turn('hang', 'g0');
+let held = await hang(() => turn('hang', 'g1'));
+assert((await turn('hang', 'g2')).length === 0, 'while a run goes on, the session waits');
+lines.length = 0;
+await held.done;
+assert(lines.some((l) => l.includes('ExtractionRunLimit')), 'after the limit the run ends, with a line');
+assert(tags(await turn('hang', 'g3')) === 'g1,g2,g3', `the next run starts and reads what waited (${tags(prompts)})`);
+// The model answers late with a fact: nothing is stored and the mark stays.
+model = 'fact';
+sponsored = 0;
+lines.length = 0;
+held.answer();
+await logged(LATE);
+model = 'empty';
+assert(sponsored === 0, 'the given up run stores nothing');
+assert(tags(await turn('hang', 'g4')) === 'g4', `and does not move the mark (${tags(prompts)})`);
+
+// A late error counts no failure and moves nothing.
+held = await hang(() => turn('hang', 'g5'));
+await held.done;
+assert(tags(await turn('hang', 'g6')) === 'g5,g6', 'after the limit: read by the next run');
+model = 'down';
+lines.length = 0;
+held.answer();
+await logged('after the run limit');
+model = 'empty';
+assert(tags(await turn('hang', 'g7')) === 'g7', `a late error leaves no wait (${tags(prompts)})`);
+
+// A store that had started when the limit passed is waited for: sent once.
+await turn('slowstore', 'j0');
+refusal = 'none';
+model = 'fact';
+sends = 0;
+let arrive!: () => void;
+receipt = new Promise<void>((r) => { arrive = r; });
+const fullLimit = RUN_LIMIT.ms;
+RUN_LIMIT.ms = 1000;
+const storing = turn('slowstore', 'j1');
+await when(() => sends === 1);
+RUN_LIMIT.ms = fullLimit;
+await storing;
+const second = turn('slowstore', 'j2');
+await new Promise((r) => setTimeout(r, 300));
+model = 'empty';
+arrive();
+receipt = null;
+assert(tags(await second) === 'j2' && sends === 1, `the next run waits, and the stored turn counts as read (${sends} sends, ${tags(prompts)})`);
+refusal = 'http';
+
+// The same for a compaction, which would else wait for ever.
+for (const [hook, session] of [['before_compaction', 'hang2'], ['before_reset', 'hang3']] as const) {
+  await turn(session, 'i0');
+  const at = history.get(session)!;
+  at.push({ role: 'user', content: 'i1 is what I tell you now' }, { role: 'assistant', content: 'ok then' });
+  held = await hang(() => hooks.get(hook)!({ messages: [...at] }, { sessionKey: session }) as Promise<unknown>);
+  await held.done;
+  model = 'fact';
+  sponsored = 0;
+  lines.length = 0;
+  held.answer();
+  await logged(LATE);
+  model = 'empty';
+  assert(sponsored === 0, `${hook}: returns after the limit, and the late fact is not stored`);
+  assert(tags(await turn(session, 'i2')) === 'i1,i2', `${hook}: its part is read again (${tags(prompts)})`);
+}
+
+// A compaction behind a hung `agent_end` gets the session after the limit.
+await turn('behind', 'o0');
+held = await hang(() => turn('behind', 'o1'));
+prompts = [];
+await hooks.get('before_compaction')!({ messages: [...history.get('behind')!] }, { sessionKey: 'behind' });
+await held.done;
+assert(prompts.some((p) => p.includes('o1 is what')), 'the hook behind a hung run reads its turns');
+held.answer();
+
+// A hung background read of one reset does not hold up the next one's.
+const full = RUN_LIMIT.ms;
+RUN_LIMIT.ms = 1500;
+const slowPrompt = 'r6 is what';
+let openGate!: () => void;
+gate = { text: slowPrompt, open: new Promise<void>((r) => { openGate = r; }) };
+const many = (tag: string) => Array.from({ length: 8 }, (_, i) => ({ role: 'user', content: `${tag}${i} is what ${'m'.repeat(11_000)}` }));
+prompts = [];
+await hooks.get('before_reset')!({ messages: many('r') }, { sessionKey: 'hung-reset' });
+await hooks.get('before_reset')!({ messages: many('t') }, { sessionKey: 'next-reset' });
+await when(() => prompts.some((p) => p.includes('t7 is what')), 10_000);
+assert(prompts.some((p) => p.includes('t7 is what')), 'the next reset reads after the limit');
+openGate();
+gate = null;
+RUN_LIMIT.ms = full;
 
 // A used-up allowance: the model is not called.
 model = 'fact';

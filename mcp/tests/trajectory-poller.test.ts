@@ -112,10 +112,10 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
       const lines = [
         JSON.stringify({ type: 'session.started', ts: '2026-05-06T00:27:30Z' }),
         JSON.stringify({ type: 'trace.metadata', ts: '2026-05-06T00:27:30Z' }),
-        JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'I prefer Python over Go.' } }),
-        JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['Got it. Logged your Python preference.'] } }),
-        JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'I work at Graph Foundation.' } }),
-        JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['Noted that you work at Graph Foundation.', 'Anything else?'] } }),
+        JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: 'I prefer Python over Go.' } }),
+        JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['Got it. Logged your Python preference.'] } }),
+        JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: 'I work at Graph Foundation.' } }),
+        JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['Noted that you work at Graph Foundation.', 'Anything else?'] } }),
         JSON.stringify({ type: 'session.ended', ts: '2026-05-06T00:30:00Z' }),
       ];
       fs.writeFileSync(file, lines.join('\n') + '\n');
@@ -135,7 +135,7 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
 
     {
       const file = path.join(TMP, 'partial.trajectory.jsonl');
-      const completeLine = JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'complete user msg' } });
+      const completeLine = JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: 'complete user msg' } });
       const partialLine = '{"type":"model.completed","data":{"assista';
       fs.writeFileSync(file, completeLine + '\n' + partialLine);
       const { messages, newOffset } = parseNewMessages(file, 0);
@@ -163,9 +163,9 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
         file,
         [
           'this is not json',
-          JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'after the bad line' } }),
+          JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: 'after the bad line' } }),
           '{ broken json',
-          JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }),
+          JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['ok'] } }),
         ].join('\n') + '\n',
       );
       const { messages } = parseNewMessages(file, 0);
@@ -324,18 +324,21 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
     function writeTrajectoryFile(home: string, sid: string, turns: Array<[string, string]>): string {
       const sessionsDir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
       fs.mkdirSync(sessionsDir, { recursive: true });
+      fs.writeFileSync(path.join(sessionsDir, 'sessions.json'), '{}');
       const file = path.join(sessionsDir, `${sid}.trajectory.jsonl`);
       const lines: string[] = [];
       lines.push(JSON.stringify({ type: 'session.started' }));
       for (const [user, assistant] of turns) {
-        lines.push(JSON.stringify({ type: 'prompt.submitted', data: { prompt: user } }));
-        lines.push(JSON.stringify({ type: 'model.completed', data: { assistantTexts: [assistant] } }));
+        lines.push(JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: user } }));
+        lines.push(JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: [assistant] } }));
       }
       lines.push(JSON.stringify({ type: 'session.ended' }));
       fs.writeFileSync(file, lines.join('\n') + '\n');
       // A chat that the reader already knows: without a mark it would start at its end.
       const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
       saveState(stateFile, { ...loadState(stateFile, silentLogger), [file]: { offset: 0, turnsAccum: 0 } }, silentLogger);
+      // The group rule has run here before: the chat is not from before it.
+      fs.writeFileSync(path.join(home, '.totalreclaw', 'groups-marks.json'), JSON.stringify({ marks: {}, gateSince: 0 }));
       return file;
     }
 
@@ -409,18 +412,18 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
         assertEq(calls.persisted, persistedAfter1, 'pollOnce offset: nothing additional persisted on no-op poll');
         fs.appendFileSync(
           file,
-          JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'turn 3 user' } }) +
+          JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: 'turn 3 user' } }) +
             '\n' +
-            JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['turn 3 assistant'] } }) +
+            JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['turn 3 assistant'] } }) +
             '\n',
         );
         await h.pollOnce();
         assertEq(calls.extraction, 1, 'pollOnce offset: 1 new turn after extraction reset accumulates, defers');
         fs.appendFileSync(
           file,
-          JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'turn 4 user' } }) +
+          JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: 'turn 4 user' } }) +
             '\n' +
-            JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['turn 4 assistant'] } }) +
+            JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['turn 4 assistant'] } }) +
             '\n',
         );
         await h.pollOnce();

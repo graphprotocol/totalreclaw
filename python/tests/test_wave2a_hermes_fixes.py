@@ -29,7 +29,6 @@ import yaml
 
 from totalreclaw.agent.llm_client import (
     LLMConfig,
-    _extract_provider_and_model,
     detect_llm_config,
     read_hermes_llm_config,
 )
@@ -45,24 +44,6 @@ class TestBug4HermesConfigYaml:
     Hermes writes (top-level ``provider`` + ``model`` keys), NOT only the
     nested ``model: {provider, model}`` shape that the 2.2.1 helper required.
     """
-
-    def test_extract_accepts_top_level_provider_model(self):
-        cfg = {"provider": "zai", "model": "glm-5-turbo"}
-        provider, model = _extract_provider_and_model(cfg)
-        assert provider == "zai"
-        assert model == "glm-5-turbo"
-
-    def test_extract_accepts_nested_model_block(self):
-        """Defensive — future-proofs against Hermes reorganizing."""
-        cfg = {"model": {"provider": "openai", "model": "gpt-4o-mini"}}
-        provider, model = _extract_provider_and_model(cfg)
-        assert provider == "openai"
-        assert model == "gpt-4o-mini"
-
-    def test_extract_missing_keys_returns_empty(self):
-        assert _extract_provider_and_model({}) == ("", "")
-        assert _extract_provider_and_model({"provider": "zai"}) == ("", "")
-        assert _extract_provider_and_model({"model": "glm-5-turbo"}) == ("", "")
 
     def test_read_hermes_llm_config_resolves_with_top_level_yaml(self, tmp_path, monkeypatch):
         """End-to-end: top-level YAML + adjacent .env → full LLMConfig.
@@ -145,8 +126,8 @@ class TestBug4HermesConfigYaml:
         assert config.model == "glm-5-turbo"
         assert config.api_key == "zai-abc"
 
-    def test_detect_llm_config_prefers_env_over_hermes(self, tmp_path, monkeypatch):
-        """Env vars take priority — if the user set both, we trust the env."""
+    def test_detect_llm_config_uses_the_hermes_provider(self, tmp_path, monkeypatch):
+        """With a Hermes config, only its provider is used."""
         hermes_dir = tmp_path / ".hermes"
         hermes_dir.mkdir()
         (hermes_dir / "config.yaml").write_text(
@@ -155,21 +136,19 @@ class TestBug4HermesConfigYaml:
         (hermes_dir / ".env").write_text("ZAI_API_KEY=zai-from-hermes\n")
 
         monkeypatch.setenv("HERMES_CONFIG", str(hermes_dir / "config.yaml"))
-        # Clear most, keep OPENAI_API_KEY + OPENAI_MODEL for env priority path.
+        # A second provider's key and model are in the environment.
         for k in (
             "ZAI_API_KEY", "ANTHROPIC_API_KEY", "GLM_API_KEY",
             "ANTHROPIC_MODEL", "LLM_MODEL",
         ):
             monkeypatch.delenv(k, raising=False)
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-env-wins")
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-other")
         monkeypatch.setenv("OPENAI_MODEL", "gpt-4o-mini")
 
         config = detect_llm_config()
         assert config is not None
-        # Env priority: should resolve via OPENAI_API_KEY + OPENAI_MODEL,
-        # not the z.ai path from config.yaml.
-        assert config.model == "gpt-4o-mini"
-        assert config.api_key == "sk-env-wins"
+        assert config.model == "glm-5-turbo"
+        assert config.api_key == "zai-from-hermes"
 
 
 # ----------------------------------------------------------------------------
