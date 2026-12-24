@@ -890,11 +890,11 @@ def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
     return total
 
 
-# Original sessions whose deferred Crystal this process already wrote. Queue
+# Deferred Crystals this process already wrote, by session and messages. Queue
 # delivery is at-least-once (a kill between the Crystal store and the journal
 # discard replays the batch), so a replay in the same process must not store a
-# second copy. Records without a session id are keyed on a hash of their
-# messages. Across processes a replay can still duplicate one Crystal.
+# second copy. The messages are part of the key: a chat that goes on after its
+# end has another part. Across processes a replay can still duplicate one Crystal.
 _deferred_crystals_done: set[str] = set()
 
 
@@ -1098,11 +1098,11 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         # Its length gate was decided then, so do not re-run it on this
         # (deduplicated, possibly empty) fact list.
         if want_crystal and not requeued:
-            crystal_key = session_id or hashlib.sha256(
+            crystal_key = (session_id or "") + hashlib.sha256(
                 json.dumps(msgs, sort_keys=True, default=str).encode("utf-8")
             ).hexdigest()
             if crystal_key in _deferred_crystals_done:
-                logger.info("TotalReclaw: deferred Crystal already stored for this session; skipped.")
+                logger.info("TotalReclaw: deferred Crystal already stored for this conversation part; skipped.")
             else:
                 try:
                     _session_debrief(
