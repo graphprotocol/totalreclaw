@@ -638,3 +638,23 @@ def test_the_lock_is_free_while_the_model_works(gw, work):
         "summary tool": lambda: _debrief(gw, "A"),
     }[work], look)
     assert free == [True]
+
+
+def test_a_later_part_of_a_chat_gets_its_queued_summary_too(gw, monkeypatch):
+    """Two ends of one chat, each without time for its summary, in one process.
+    A batch that is read again still gets one summary."""
+    monkeypatch.delenv("TOTALRECLAW_FINALIZE_STAGE_ESTIMATE_SECONDS", raising=False)
+    monkeypatch.setenv("TOTALRECLAW_FINALIZE_BUDGET_SECONDS", "1")
+    monkeypatch.setattr(hooks, "_stage_seconds", {})  # measured by earlier tests
+    monkeypatch.setattr(hooks, "_deferred_crystals_done", set())
+    monkeypatch.setattr(hooks, "_start_drain_worker", lambda state: True)
+    for first in (1, 5):
+        for n in range(first, first + 4):
+            gw.turn("A", n)
+        hooks.on_session_finalize(gw.state, session_id="A")
+        batches = _queued()
+        assert [b["session_id"] for b in batches] == [_sid("A")]
+        for _ in range(2):
+            hooks._drain_batches(gw.state, [dict(b) for b in batches])
+    assert [text for text, _ in gw.summaries] == [
+        " / ".join(f"A-turn{n}" for n in part) for part in (range(1, 5), range(5, 9))]
