@@ -21,8 +21,8 @@ export const CUT_OFF_TRIES = 2;
 const FIRST_RUN_MESSAGES = 6;
 /** How many read messages make up a session's mark. */
 const MARK_MESSAGES = 3;
-/** A run that shows no progress for this long no longer holds its session (#1104). */
-export const RUN_LIMIT_MS = 15 * 60 * 1000;
+/** A run that shows no progress for this long no longer holds its session (#1104). Tests shorten it. */
+export const RUN_LIMIT = { ms: 15 * 60 * 1000 };
 /** A compaction or reset hook reads at most this many parts. */
 export const MAX_HOOK_PARTS = 5;
 /** After a reset the rest is read in the background: this many parts in all. */
@@ -30,16 +30,21 @@ export const MAX_RESET_PARTS = 20;
 
 /**
  * What a run holds of its session. `expired()`: the gate gave up on it, so it
- * must not store or move the mark any more. `progress()` starts the limit anew.
+ * must not start to store or move the mark any more. `progress()` starts the
+ * limit anew. `store()` runs a write that the session's next run waits for when
+ * it outlives the limit; `landed` moves the mark then, if the write succeeded.
  */
 export interface RunLease {
   expired(): boolean;
   progress(): void;
+  store(write: () => Promise<unknown>, landed?: () => void): Promise<void>;
 }
 type Run = (lease: RunLease) => Promise<void>;
+/** A write under way: whether it succeeded, and what then marks its part as read. */
+type Write = { ok: Promise<boolean>; landed?: () => void };
 
 /** Settles as `run` does, or rejects after `limitMs` without progress. */
-function withLimit(run: Run, limitMs: number): Promise<void> {
+export function withLimit(run: Run, limitMs: number = RUN_LIMIT.ms, keep: (write: Write | null) => void = () => {}): Promise<void> {
   let expired = false;
   return new Promise<void>((done, failed) => {
     const expire = () => {
@@ -48,8 +53,7 @@ function withLimit(run: Run, limitMs: number): Promise<void> {
       err.name = 'ExtractionRunLimit'; // the logs show the name only
       failed(err);
     };
-    let timer = setTimeout(expire, limitMs);
-    timer.unref?.();
+    let timer: ReturnType<typeof setTimeout>;
     const lease: RunLease = {
       expired: () => expired,
       progress: () => {
@@ -58,7 +62,19 @@ function withLimit(run: Run, limitMs: number): Promise<void> {
         timer = setTimeout(expire, limitMs);
         timer.unref?.();
       },
+      store: async (write, landed) => {
+        lease.progress();
+        const under = write();
+        keep({ ok: under.then(() => true, () => false), landed });
+        try {
+          await under;
+        } finally {
+          // In time, the run marks its part itself.
+          if (!expired) keep(null);
+        }
+      },
     };
+    lease.progress();
     run(lease).then(done, failed).finally(() => clearTimeout(timer));
   });
 }
@@ -66,11 +82,29 @@ function withLimit(run: Run, limitMs: number): Promise<void> {
 /**
  * One run at a time per session. A call that arrives while one is running
  * returns false; the latest such call runs once when that one ends well. A run
- * that exceeds the limit counts as failed.
+ * that exceeds the limit counts as failed. The run after it first waits for a
+ * write that it left under way.
  */
-export function createSessionGate(onQueuedError?: (err: unknown) => void, limitMs: number = RUN_LIMIT_MS) {
+export function createSessionGate(onQueuedError?: (err: unknown) => void, limitMs?: number) {
   const running = new Map<string, Run | undefined>();
   const waiters = new Map<string, Array<() => void>>();
+  const writes = new Map<string, Write>();
+  const limited = (key: string, run: Run) => withLimit(
+    async (lease) => {
+      const left = writes.get(key);
+      if (left) {
+        // Within this run's limit: a write that never ends keeps the runs waiting, not stacking.
+        const ok = await left.ok;
+        if (lease.expired()) return;
+        writes.delete(key);
+        if (ok) left.landed?.();
+        lease.progress();
+      }
+      await run(lease);
+    },
+    limitMs ?? RUN_LIMIT.ms,
+    (write) => { if (write) writes.set(key, write); else writes.delete(key); },
+  );
   const gate = async (key: string, run: Run): Promise<boolean> => {
     if (running.has(key)) {
       running.set(key, run);
@@ -80,7 +114,7 @@ export function createSessionGate(onQueuedError?: (err: unknown) => void, limitM
     try {
       let next: Run | undefined = run;
       while (next) {
-        await withLimit(next, limitMs);
+        await limited(key, next);
         next = running.get(key);
         running.set(key, undefined);
       }
@@ -115,7 +149,12 @@ export function createSessionGate(onQueuedError?: (err: unknown) => void, limitM
       }).catch((err) => { if (own) failed(err); else onQueuedError?.(err); });
     });
   };
-  return Object.assign(gate, { idle, exclusive });
+  /** The history is not to be marked from a write left under way (group rule). */
+  const forget = (key: string): void => {
+    const left = writes.get(key);
+    if (left) left.landed = undefined;
+  };
+  return Object.assign(gate, { idle, exclusive, forget });
 }
 
 /** Returns true when the session unused longest was dropped to make room. */

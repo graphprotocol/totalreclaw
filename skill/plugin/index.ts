@@ -66,7 +66,7 @@
  * sees plaintext.
  */
 
-import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch, type RunLease } from './extraction/session-gate.js';
+import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch, withLimit, type RunLease } from './extraction/session-gate.js';
 import {
   deriveKeys,
   deriveLshSeed,
@@ -489,6 +489,7 @@ async function skipHistory(ctx: unknown, messages?: unknown[]): Promise<void> {
   sessionMarks.held(session, true);
   // An extraction that is still running would move the mark back afterwards.
   await extractionGate.idle(session);
+  extractionGate.forget(session);
   extractionFailures.clear(session);
   if (history) sessionMarks.done(session, history);
 }
@@ -528,14 +529,24 @@ async function extractUnread(
       try {
         if (batch.length > 0) {
           const { kept } = filterByImportance(await extract(batch), logger);
+          lease?.progress();
           const maxFacts = getMaxFactsPerExtraction();
           if (kept.length > maxFacts) logger.info(`${hook}: capped extraction from ${kept.length} to ${maxFacts} facts`);
           const facts = kept.slice(0, maxFacts);
-          // Given up on by the gate: a later run reads this part.
-          if (lease?.expired()) return false;
           // A group message can arrive while the model reads.
-          if (!(await memoryOn())) return false;
-          if (facts.length > 0) await storeExtractedFacts(facts, logger);
+          const on = !lease?.expired() && (await memoryOn());
+          // Given up on by the gate: a later run reads this part.
+          if (lease?.expired()) {
+            logger.info(`${hook}: the answer came after the run limit; nothing stored`);
+            return false;
+          }
+          if (!on) return false;
+          if (facts.length > 0) {
+            const write = () => storeExtractedFacts(facts, logger);
+            const end = at + read;
+            if (lease) await lease.store(write, mark ? () => sessionMarks.done(session, history, history.length - unread.length + end) : undefined);
+            else await write();
+          }
           texts.push(...facts.map((f) => f.text));
         }
       } catch (err) {
@@ -566,9 +577,12 @@ async function extractUnread(
   const hookTexts = [...texts];
   resetReads = resetReads.then(async () => {
     try {
-      if (await readParts(MAX_RESET_PARTS, false)) {
-        logger.info(`${hook}: read ${MAX_RESET_PARTS} parts; ${unread.length - at} messages not read`);
-      }
+      // The same limit as a run of the session: a hung read holds up no later reset.
+      await withLimit(async (lease) => {
+        if (await readParts(MAX_RESET_PARTS, false, lease)) {
+          logger.info(`${hook}: read ${MAX_RESET_PARTS} parts; ${unread.length - at} messages not read`);
+        }
+      });
     } catch (err) {
       logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
     }
@@ -4868,6 +4882,7 @@ const plugin = {
                 api.logger,
                 { allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction() },
               );
+              lease.progress();
               api.logger.info(
                 `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
               );
@@ -4885,12 +4900,21 @@ const plugin = {
                 );
               }
               const facts = importanceFiltered.slice(0, maxFacts);
-              // Given up on by the gate: a later run reads these turns.
-              if (lease.expired()) return;
+              /** Given up on by the gate: a later run reads these turns. */
+              const late = (): boolean => {
+                if (lease.expired()) api.logger.info('agent_end: the answer came after the run limit; nothing stored');
+                return lease.expired();
+              };
+              if (late()) return;
               // A group message can arrive while the model reads.
               if (await off()) return;
+              if (late()) return;
               if (facts.length > 0) {
-                await storeExtractedFacts(facts, api.logger);
+                await lease.store(
+                  () => storeExtractedFacts(facts, api.logger),
+                  () => sessionMarks.done(session, history, upTo),
+                );
+                if (lease.expired()) return;
                 api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
               } else {
                 // Phase 2.2.5: no longer silent when extraction produces nothing.
@@ -4902,7 +4926,10 @@ const plugin = {
                 extractionFailures.clear(session);
                 sessionMarks.done(session, history, upTo);
               } catch (err) {
-                if (lease.expired()) return;
+                if (lease.expired()) {
+                  api.logger.info(`agent_end: ${failureLabel(err)} after the run limit; the turns are read again`);
+                  return;
+                }
                 cycleDone();
                 // A used-up allowance is no failure of this part: it is read later.
                 if (quotaUsedUp()) throw err;
