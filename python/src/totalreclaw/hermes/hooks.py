@@ -18,6 +18,8 @@ import time
 import uuid
 from typing import Optional, TYPE_CHECKING
 
+from ..chat_groups import may_use, new_text, screen
+from . import chat_gate
 from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
@@ -538,6 +540,8 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
     """
     session_id = kwargs.get("session_id", "")
     logger.debug("TotalReclaw on_session_start: %s", session_id)
+    if not chat_gate.decide(platform=kwargs.get("platform")).allowed:
+        return
 
     state.reset_turn_counter()
     # internal#645 — drop stale plaintext export dumps once per process.
@@ -838,7 +842,8 @@ def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
     # consumed by this isolation: queue it for the next session first. If the
     # queue write fails, skip the isolation (nothing lost; the drained batch
     # then shares the extraction with the live messages).
-    live = state.get_unprocessed_messages() if state.has_unprocessed_messages() else []
+    live = _held(state, unprocessed=True) or (
+        state.get_unprocessed_messages() if state.has_unprocessed_messages() else [])
     if live:
         if _enqueue_unprocessed(state, state.get_client(), live) == "disk":
             state.mark_messages_processed()
@@ -935,6 +940,7 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         callable(getattr(state, "clear_messages", None))
         and callable(getattr(state, "get_all_messages", None))
         and not state.get_all_messages()
+        and not _held(state)
     )
     total = 0
     idx = -1
@@ -962,14 +968,23 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         # Read by the worker: a batch without messages was not answered.
         _set_flag(state, "_extraction_answered", False)
         _set_flag(state, "_extraction_countable", False)
+        # The owner may have blocked the group while this waited.
+        readable = screen(msgs)
+        if readable is None:  # not known now: the batches stay queued
+            for token in tokens[idx:]:
+                release_record(token, vault=_local_vault(state), to_back=token == tokens[idx])
+            _set_flag(state, "_extraction_requeued", True)
+            break
+
         if isolate:
             state.clear_messages()
         added = 0
-        for msg in msgs:
+        for msg in readable:
             role = msg.get("role") if isinstance(msg, dict) else None
             content = msg.get("content") if isinstance(msg, dict) else None
+            groups = msg.get("groups") if isinstance(msg, dict) else None
             if role and content:
-                state.add_message(role, content)
+                state.add_message(role, content, **({"groups": groups} if groups else {}))
                 added += 1
                 held = getattr(state, "_messages", None)
                 if msg.get("explicit_save") and held:
@@ -1034,6 +1049,14 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
                 )
             if isolate:
                 state.clear_messages()
+            break
+
+        if isolate and _held(state):  # the owner's list became unreadable meanwhile
+            release_record(tokens[idx], vault=_local_vault(state), to_back=True)
+            for token in tokens[idx + 1:]:
+                release_record(token, vault=_local_vault(state))
+            _set_flag(state, "_extraction_requeued", True)
+            state.clear_messages()
             break
 
         requeued = getattr(state, "_extraction_requeued", False) is True
@@ -1108,6 +1131,7 @@ def _maybe_roll_idle_session(state: "PluginState") -> None:
             state.reset_turn_counter()
             return
         logger.info("TotalReclaw: rolling idle session before new turn")
+        _queue_held(state)
         stored: list[str] = []
         if state.has_unprocessed_messages():
             try:
@@ -1144,6 +1168,13 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     built-in ``memory`` for fact/preference/directive/commitment/episode
     intents.
     """
+    chat_gate.turn_began(kwargs.get("session_id"), kwargs.get("conversation_history"))
+    chat_gate.note_group()
+    chat = chat_gate.decide(platform=kwargs.get("platform"))
+    if not chat.allowed:
+        chat_gate.turn_was_off(kwargs.get("session_id"))
+        return {"context": chat_gate.turn_context(chat)}
+
     # Before recall: roll into a fresh session if this turn resumes after a
     # long idle gap (guards against parallel conversations interleaving).
     _maybe_roll_idle_session(state)
@@ -1538,6 +1569,7 @@ def ingest_turn(
     user_message: str,
     assistant_response: str,
     session_id: str = "",
+    groups: Optional[dict] = None,
 ) -> None:
     """Record a completed turn and run interval-gated auto-extraction (hook-free).
 
@@ -1551,7 +1583,17 @@ def ingest_turn(
     separate buffers, turn counters, and session ids, and never collapse into
     one mixed Crystal. When absent (or a host that hands one coarse id to the
     whole chat) the behavior is byte-identical to the prior single buffer.
+
+    Callers ask ``chat_gate.decide`` first and never pass a turn of a group the
+    owner did not allow. ``groups`` (``chat_gate.turn_groups``) names the allowed
+    groups of the turn and when it was said. It stays with each message, so
+    blocking a group later drops what is unsaved.
     """
+    if groups:
+        if not may_use(groups):
+            logger.info("TotalReclaw: a turn that was said while memory was off here is not saved")
+            return
+        user_message = new_text(user_message)
     if _is_duplicate_turn(session_id, user_message, assistant_response):
         logger.info(
             "TotalReclaw ingest_turn: duplicate delivery of the same turn within %ds "
@@ -1569,8 +1611,9 @@ def ingest_turn(
     # Always track turns and messages (client may be configured mid-session).
     state.increment_turn()
     _pii_note_turn_completed(session_id or None)  # S35: sensitive-write confirmation needs a later turn
-    state.add_message("user", user_message)
-    state.add_message("assistant", assistant_response)
+    of_group = {"groups": groups} if groups else {}
+    state.add_message("user", user_message, **of_group)
+    state.add_message("assistant", assistant_response, **of_group)
     # 2.4.4rc2 (F7) — pending-extract buffer so later manual
     # `totalreclaw_remember` calls can suppress duplicates. Idempotent on "".
     state.track_pending_extract(user_message)
@@ -1609,6 +1652,10 @@ def post_llm_call(state: "PluginState", **kwargs) -> None:
     # or the provider's ``sync_turn``). Refreshing the clock here, ahead of
     # ``ingest_turn``, would hide the idle gap from the idle Crystal (#630).
 
+    chat = chat_gate.decide(platform=kwargs.get("platform"))
+    if not chat.allowed:
+        return
+
     # Fix #191 safety net — pick up a mid-session pair before ingest_turn
     # decides whether the user is configured. Always runs (the provider does
     # not handle mid-session reconfigure), so it stays outside the gate below.
@@ -1628,6 +1675,7 @@ def post_llm_call(state: "PluginState", **kwargs) -> None:
         kwargs.get("user_message", ""),
         kwargs.get("assistant_response", ""),
         session_id=kwargs.get("session_id", ""),
+        groups=chat_gate.turn_groups(chat, kwargs.get("session_id", "")),
     )
 
 
@@ -1743,6 +1791,26 @@ def _discard_journal(state: "PluginState", token: Optional[str]) -> None:
             logger.debug("journal discard failed: %s", exc)
 
 
+def _held(state: "PluginState", unprocessed: bool = False) -> list:
+    """Messages of a group while the owner's list cannot be read."""
+    held = getattr(state, "held_messages", None)
+    found = held(unprocessed) if callable(held) else None
+    return found if isinstance(found, list) else []
+
+
+def _queue_held(state: "PluginState") -> bool:
+    """Queue what cannot be read now, before the buffer is cleared. True when
+    there was something."""
+    held = _held(state)
+    if not held:
+        return False
+    eligible = crystal_gate_passes(len(held), 0)
+    waiting = held if eligible else _held(state, unprocessed=True)
+    if waiting and not _defer_conversation(state, waiting, eligible):
+        logger.warning("TotalReclaw: %d message(s) of a group could not be queued", len(waiting))
+    return True
+
+
 def _defer_conversation(state: "PluginState", messages: list, with_crystal: bool) -> bool:
     """Queue ``messages`` for the next session. ``False`` when the write
     failed (the caller then keeps them in the live buffer)."""
@@ -1764,6 +1832,8 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
 
     Returns whether the segment was long enough for a Crystal. ``False`` means
     the caller may carry the segment over instead of dropping it (#630)."""
+    if _queue_held(state):
+        return True
     if deadline is None:
         stored_fact_texts: list[str] = []
         if state.has_unprocessed_messages():

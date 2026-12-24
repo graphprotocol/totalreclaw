@@ -1,0 +1,432 @@
+"""Memory works in direct chats. Groups need to be allowed by the owner.
+
+:func:`decide` is the one place that says whether the running conversation may
+use memory. The provider, the lifecycle hooks and every tool ask it, each time:
+``groups.json`` is read again, so a change needs no restart.
+
+Where Hermes tells us what the chat is:
+
+- ``initialize()`` of the memory provider gets ``platform``, ``chat_type``,
+  ``chat_id`` and ``chat_name`` (one provider per conversation).
+- Hooks and tools read ``HERMES_SESSION_*`` through ``get_session_env``. These
+  are context variables: a sub-agent runs in a copy of its parent's context and
+  sees the parent's chat.
+- The session key names the chat too. A group in the key counts also when the
+  chat type says "dm": Hermes fills that in for a stored chat without a type.
+- A scheduled job has no chat. It follows the chat it was made in and every
+  chat it delivers to.
+- A job without a known origin or target, and a worker of the task board, has
+  nobody who stands behind it: memory is off unless the owner set
+  ``"jobs": true``.
+- A message from another agent counts like a group: the answer goes to the
+  sender. Its id is what the owner can allow (:func:`_sender`).
+
+All signals must agree that memory may be used. When the signal is missing on a
+chat platform, or something fails, memory is off.
+"""
+from __future__ import annotations
+
+import importlib
+import json
+import logging
+import os
+import sys
+import time
+from collections import OrderedDict
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping, Optional
+
+from totalreclaw.chat_groups import (
+    DIRECT,
+    GROUP,
+    LOCAL_PLATFORMS,
+    UNKNOWN,
+    Chat,
+    chat_of_key,
+    classify,
+    group_id as _group_id,
+    is_allowed,
+    jobs_allowed,
+    kind_of_id,
+    note_seen,
+)
+
+logger = logging.getLogger(__name__)
+
+ERROR_CODE = "memory_off_in_group"
+USER_NOTE = (
+    "I do not use memory in group chats, so I did not save that. Tell me in our "
+    "direct chat. The owner can also allow this group."
+)
+#: Hermes does not say "one person", or the platform is not known for that.
+UNKNOWN_NOTE = (
+    "I cannot tell that this is a direct chat with one person, so I do not use "
+    "memory here. The owner can allow this chat like a group."
+)
+#: Not a setting: the owner cannot allow a chat that nobody names.
+NO_CHAT_NOTE = (
+    "I cannot use memory in this answer, because Hermes does not tell me which "
+    "chat it belongs to. That does not mean that there are no memories. Please "
+    "ask me in a normal message in our direct chat."
+)
+AGENT_NOTE = (
+    "I do not use memory for a message from another agent. My owner can allow a "
+    "sender like a group."
+)
+JOB_NOTE = (
+    "I do not use memory in this job, because it does not belong to a direct "
+    'chat. The owner can allow such jobs with "jobs": true in groups.json.'
+)
+
+_ENV = {
+    "platform": "HERMES_SESSION_PLATFORM",
+    "source": "HERMES_SESSION_SOURCE",
+    "chat_type": "HERMES_SESSION_CHAT_TYPE",
+    "chat_id": "HERMES_SESSION_CHAT_ID",
+    "chat_name": "HERMES_SESSION_CHAT_NAME",
+    "user_id": "HERMES_SESSION_USER_ID",
+    "session_key": "HERMES_SESSION_KEY",
+    "cron": "HERMES_CRON_SESSION",
+}
+
+
+@dataclass(frozen=True)
+class Decision:
+    """``allowed`` is the answer; ``group_id`` is the group it is about."""
+
+    allowed: bool
+    kind: str
+    group_id: Optional[str] = None
+    #: A scheduled job or a worker of the task board, not a chat.
+    job: bool = field(default=False, compare=False)
+    #: Every allowed group that has a say in this call.
+    groups: tuple = field(default=(), compare=False)
+
+
+_host_missing_logged = False
+
+#: The kind of a conversation with another agent.
+AGENT = "agent"
+#: Who wrote the message of this turn, as Hermes tells the memory provider.
+_author: ContextVar = ContextVar("totalreclaw_turn_author", default=None)
+#: Set when another agent started this ``hermes chat`` for one message. Hermes
+#: takes it away before the turn, so it is read when the plugin loads.
+_STARTED_BY = os.environ.get("HERMES_TURN_AUTHOR", "")
+
+
+def _gateway_runs() -> bool:
+    """True in a running gateway, also before its first turn. The module alone
+    says nothing: the command line imports it too."""
+    for name in ("gateway.run", "__main__"):  # ``python -m gateway.run``
+        ref = getattr(sys.modules.get(name), "_gateway_runner_ref", None)
+        if callable(ref) and ref() is not None:
+            return True
+    return False
+
+
+def _host_session() -> tuple:
+    """The host's session values for this call, all as strings, and whether
+    this process serves chats. When it does, a call without any value is not
+    the command line. When Hermes does not tell, it counts as serving chats."""
+    global _host_missing_logged
+    try:
+        ctx = importlib.import_module("gateway.session_context")
+        read, engaged = ctx.get_session_env, ctx.session_context_engaged
+    except (ImportError, AttributeError) as exc:
+        if not _host_missing_logged:
+            _host_missing_logged = True
+            logger.warning(
+                "TotalReclaw: Hermes does not say which chat this is (%s); memory is off where that is "
+                "not known", type(exc).__name__)
+        return {**dict.fromkeys(_ENV, ""), "missing": "1"}, True
+    serves = bool(engaged()) or _gateway_runs()
+    bound = getattr(ctx, "bound_session_env", None)
+    if bound is None and hasattr(ctx, "_VAR_MAP"):  # Hermes 0.22
+        bound = lambda name: "" if (v := ctx._VAR_MAP[name].get()) is ctx._UNSET else v  # noqa: E731
+    # A gateway that was started from a chat's shell or a job inherits the
+    # values of that chat in its environment. They say nothing about this call.
+    inherit = not serves or bound is None
+    host = {}
+    for key, name in _ENV.items():
+        try:
+            host[key] = str((read(name, "") if inherit else bound(name)) or "")
+        except KeyError:  # a name this Hermes does not have
+            host[key] = ""
+    return host, serves
+
+
+def turn_author(author_id: Any, name: Any, is_bot: Any) -> None:
+    """Hermes tells the memory provider this at the start of each turn."""
+    _author.set({"id": author_id, "name": name, "is_bot": is_bot})
+
+
+def _agent(platform: str, who: Any) -> Chat:
+    """Another agent. Without a name of its own (an ``ip:`` can be anybody's)
+    the id is ``<platform>:?``, which the owner cannot allow."""
+    who = str(who or "").strip()
+    return Chat(AGENT, _group_id(platform, "?" if not who or who.startswith("ip:") else who))
+
+
+def _sender(host: dict) -> tuple:
+    """The other agent that wrote the message of this turn, and its name. Raises
+    when Hermes says something that cannot be read."""
+    # Set for every turn of the gateway, before the first hook.
+    of_gateway = getattr(sys.modules.get("gateway.session_ingress"), "admission_author", None)
+    found = [_author.get(), of_gateway.get() if of_gateway else None]
+    if _STARTED_BY and not _gateway_runs():
+        found.append({**json.loads(_STARTED_BY), "is_bot": True})
+    author = next((a for a in found if a and a.get("is_bot")), None)
+    who = str((author or {}).get("id") or "")
+    if author is None or who.startswith("kanban:"):  # a worker of the task board, see _board_worker
+        return None, ""
+    if who.startswith("bot:"):
+        return _agent("bot", who), author.get("name")
+    return _agent("a2a" if host["source"] == "a2a" else host["platform"] or "bot", who), author.get("name")
+
+
+def _chats_of(platform: str, chat_type: str, chat_id: str, key: str, user_id: str = "") -> list:
+    """Every chat these values name; empty when they say nothing."""
+    if "a2a" in (platform.strip().lower(), *key.split(":")[2:3]):
+        # The other agent chooses the id of the conversation; Hermes checks who it is.
+        return [_agent("a2a", user_id)]
+    if key.split(":")[2:3] == ["detached"]:
+        # A conversation of a chat, continued in the app after ``/new``. Its
+        # history can hold the messages of a group, and nothing says which.
+        return [Chat(UNKNOWN)]
+    by_key = chat_of_key(key, chat_id)
+    chat = classify(platform, chat_type, chat_id) if platform else None
+    if chat and by_key and not chat_type and chat.kind == UNKNOWN:
+        chat = None  # the key says more
+    return [c for c in (chat, by_key) if c]
+
+
+def _bound_chats(host: dict, serves: bool) -> list:
+    """What the session of this call says."""
+    found = _chats_of(host["platform"], host["chat_type"], host["chat_id"], host["session_key"], host["user_id"])
+    source, key = host["source"].strip().lower(), host["session_key"]
+    if found or not (source or key):
+        return found
+    # The terminal UI and the desktop app bind a source without a platform; an
+    # editor binds only its session id, in a process of its own.
+    if source in LOCAL_PLATFORMS or (not source and "acp_adapter.server" in sys.modules):
+        return [Chat(DIRECT)]
+    # ``hermes --source <label>`` on the command line is no session.
+    return [Chat(UNKNOWN)] if serves else []
+
+
+def _chat_of_target(platform: Any, chat_id: Any) -> Chat:
+    """The chat a scheduled job was made in or delivers to."""
+    if str(platform).strip().lower() == "a2a":
+        return _agent("a2a", "")  # only the id of the conversation is known
+    kind = kind_of_id(platform, chat_id)
+    if kind is None:
+        from gateway.channel_directory import lookup_channel_type  # type: ignore[import-not-found]
+
+        known = lookup_channel_type(str(platform), str(chat_id))
+        return classify(platform, known or "", chat_id)
+    return Chat(DIRECT) if kind == DIRECT else Chat(GROUP, _group_id(platform, chat_id))
+
+
+def _cron_chats() -> list:
+    """Every chat the running scheduled job belongs to. Raises when the host
+    cannot say which job runs."""
+    from cron import execution_identity  # type: ignore[import-not-found]
+    from cron.jobs import get_job  # type: ignore[import-not-found]
+    from cron.scheduler_delivery import _resolve_delivery_targets  # type: ignore[import-not-found]
+
+    # The public reader answers None inside a sub-agent; the variable does not.
+    run = execution_identity.current_cron_execution() or execution_identity._CURRENT.get()
+    job = get_job(run.job_id) if run else None
+    if not job:
+        return [Chat(UNKNOWN)]
+    # No origin: made on the command line, over HTTP, by a board worker or by
+    # a background task of a group.
+    origin = job.get("origin")
+    source = _chat_of_target(origin.get("platform"), origin.get("chat_id")) if origin else Chat(UNKNOWN)
+    targets, missing = [], False
+    for failure in (False, True):  # a failure can be reported to another chat
+        found = [t for t in _resolve_delivery_targets(job, for_failure=failure) if t]
+        targets += [_chat_of_target(t.get("platform"), t.get("chat_id")) for t in found]
+        missing |= not found and not _stays_local((failure and job.get("failure_deliver")) or job.get("deliver"))
+    if not jobs_allowed():
+        return [source, *targets, *([Chat(UNKNOWN)] if missing else [])]
+    # The owner's switch stands in for what is not known, never for a group.
+    return [Chat(DIRECT) if source.kind == UNKNOWN else source, *targets]
+
+
+def _stays_local(deliver: Any) -> bool:
+    """The answer goes to no chat, only into the job's own log."""
+    lanes = deliver if isinstance(deliver, (list, tuple)) else [deliver]
+    return all(str(lane or "local").strip().lower() == "local" for lane in lanes)
+
+
+def _board_worker() -> bool:
+    """Set in every worker of the task board and in all it starts. Nothing says
+    who made the task, and a group can make one. A worker is a process of its
+    own; a gateway that was started by one is not a worker."""
+    return bool(os.environ.get("HERMES_KANBAN_TASK", "").strip()) and not _gateway_runs()
+
+
+def _chats(host: dict, serves: bool, identity: Optional[Mapping[str, Any]], hint: str) -> list:
+    """Every chat that has a say in this call."""
+    if _board_worker() and not jobs_allowed():
+        return [Chat(UNKNOWN)]
+    ident = {k: str(v) for k, v in (identity or {}).items() if isinstance(v, (str, int)) and v}
+    platform = ident.get("platform", "")
+    if "cron" in (platform, hint) or host["cron"] == "1":
+        return _cron_chats()
+    found = _bound_chats(host, serves)
+    # ``subagent`` and ``gateway`` name no chat: the parent's values count.
+    # Hermes writes ``cli`` for an agent without a platform; in a gateway that
+    # is no chat either.
+    no_chat = ["subagent", "gateway"]
+    if serves and not found and ("missing" not in host or _gateway_runs()):
+        no_chat.append("cli")
+    if platform and platform not in no_chat:
+        found += _chats_of(
+            platform, ident.get("chat_type", ""), ident.get("chat_id", ""),
+            ident.get("gateway_session_key", ""), ident.get("user_id", ""),
+        )
+    if not found and hint not in no_chat:
+        found = _chats_of(hint, "", "", "")
+    if _board_worker():  # the switch stands in for the missing chat, never for a group
+        return [c for c in found if c.kind == GROUP] or [Chat(DIRECT)]
+    # Nothing is known. The command line is one process for one person; in a
+    # gateway this is a background task whose chat cannot be found.
+    return found or [Chat(UNKNOWN if serves else DIRECT)]
+
+
+def decide(identity: Optional[Mapping[str, Any]] = None, platform: Any = None) -> Decision:
+    """May this conversation use memory? *identity* is what the provider's
+    ``initialize()`` got; *platform* is what a turn hook got. Never raises; a
+    failure means no."""
+    # With ``plugins.isolation: host`` Hermes runs plugins in a process of their
+    # own, and tells it nothing about the chat.
+    if os.environ.get("HERMES_PLUGIN_HOST_PROCESS"):
+        return Decision(False, UNKNOWN)
+    try:
+        host, serves = _host_session()
+        hint = platform.strip().lower() if isinstance(platform, str) else ""
+        job = _board_worker() or host["cron"] == "1" or "cron" in (hint, (identity or {}).get("platform"))
+        groups = []
+        chats = _chats(host, serves, identity, hint)
+        sender, _ = _sender(host)
+        # In a group everybody can write, also a bot of the platform. An agent
+        # that Hermes itself brings gets the answer, wherever that is.
+        if sender and (sender.group_id.startswith("bot:") or all(c.kind != GROUP for c in chats)):
+            chats.append(sender)
+        for chat in chats:
+            if chat.kind == DIRECT:
+                continue
+            if not is_allowed(chat.group_id):
+                return Decision(False, chat.kind, chat.group_id, job)
+            groups.append(chat.group_id)
+        return Decision(True, GROUP, groups[-1], job, tuple(groups)) if groups else Decision(True, DIRECT, None, job)
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        logger.warning("TotalReclaw: cannot tell what chat this is (%s); memory is off for this call", type(exc).__name__)
+        return Decision(False, UNKNOWN)
+
+
+#: When the running turn of a conversation was said, by session id and key.
+_said_at: "OrderedDict[str, int]" = OrderedDict()
+_MAX_TURNS = 1000
+
+
+def _ms(timestamp: Any) -> Optional[int]:
+    return int(timestamp * 1000) if isinstance(timestamp, (int, float)) and timestamp > 0 else None
+
+
+def turn_began(session_id: Any = "", history: Any = None) -> None:
+    """Note when this turn was said, before anything can change. A turn that
+    was said while memory was off is not saved, also when the owner allows the
+    group before the turn ends. Hermes gives the time of the message. Never
+    raises."""
+    try:
+        now = int(time.time() * 1000)
+        last = next((m for m in reversed(history or []) if isinstance(m, dict) and m.get("role") == "user"), {})
+        said = min(_ms(last.get("timestamp")) or now, now)
+        _note_time(session_id, said)
+    except Exception as exc:  # noqa: BLE001 - then the time is not known, which counts as older
+        logger.debug("TotalReclaw: time of the turn not noted (%s)", type(exc).__name__)
+
+
+def turn_was_off(session_id: Any = "") -> None:
+    """This turn began while memory was off here."""
+    _note_time(session_id, 0)
+
+
+def _turn_keys(session_id: Any) -> list:
+    """The session id can change in a turn (compaction); the key does not."""
+    return [k for k in (_host_session()[0]["session_key"], str(session_id or "")) if k]
+
+
+def _note_time(session_id: Any, said: int) -> None:
+    for key in _turn_keys(session_id):
+        _said_at.pop(key, None)
+        _said_at[key] = said
+    while len(_said_at) > _MAX_TURNS:
+        _said_at.popitem(last=False)
+
+
+def turn_groups(chat: Decision, session_id: Any = "") -> dict:
+    """What the messages of this turn carry (``chat_groups.may_use``)."""
+    if not chat.groups:
+        return {}
+    said = next((_said_at[k] for k in _turn_keys(session_id) if k in _said_at), None)
+    return dict.fromkeys(chat.groups, said)
+
+
+def note_group() -> None:
+    """Put the group of the running turn on the owner's list. Never raises."""
+    try:
+        host, _ = _host_session()
+        sender, name = _sender(host)
+        if sender:
+            note_seen(sender.group_id, name)
+        if host["cron"] == "1" or not host["platform"]:
+            return
+        for chat in _bound_chats(host, True):
+            if chat.kind != DIRECT:
+                note_seen(chat.group_id, host["chat_name"])
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("TotalReclaw: group not noted (%s)", type(exc).__name__)
+
+
+def user_note(chat: Decision) -> str:
+    """The sentence for the user. It never says whether a memory exists."""
+    if chat.job:
+        return JOB_NOTE
+    if chat.kind == AGENT:
+        return AGENT_NOTE
+    if chat.kind == GROUP:
+        return USER_NOTE
+    return UNKNOWN_NOTE if chat.group_id else NO_CHAT_NOTE
+
+
+def turn_context(chat: Decision) -> str:
+    return (
+        "## TotalReclaw memory is off in this chat\n"
+        "Do not call the TotalReclaw tools here. If somebody asks you to remember, "
+        f'recall, change or forget something, answer: "{user_note(chat)}" '
+        "Never say that there are no memories."
+    )
+
+
+def refusal(chat: Decision) -> str:
+    """What a tool answers instead of touching the vault."""
+    return json.dumps({"error": ERROR_CODE, "user_note": user_note(chat)})
+
+
+def gated(handler: Callable[..., Any]) -> Callable[..., Any]:
+    """*handler* (an async tool) behind the gate. The gate is asked when the
+    host makes the call, in the host's own context."""
+
+    async def _refuse(chat: Decision) -> str:
+        return refusal(chat)
+
+    def call(args: Any, **kwargs: Any) -> Any:
+        chat = decide()
+        return handler(args, **kwargs) if chat.allowed else _refuse(chat)
+
+    return call
