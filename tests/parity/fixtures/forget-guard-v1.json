@@ -2865,6 +2865,174 @@
       "text": "User asked the DBA for removal of the stored procedure that leaks connections",
       "embedding": null,
       "expected": null
+    },
+    {
+      "name": "keep_note_declined",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User declined to store the preference for jasmine tea in the evening again",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_asked_not_to_save",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User asked not to save their evening jasmine tea habit again",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_said_no",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User said no to storing the jasmine tea preference",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_one_sentence_of_two",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "They fixed a bug. User didn't want the jasmine tea preference saved",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_de",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "Der Nutzer trinkt Kaffee am liebsten mit Hafermilch"
+        }
+      ],
+      "text": "Der Nutzer hat abgelehnt, die Vorliebe für Kaffee mit Hafermilch erneut zu speichern",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_pt",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador prefere leite de aveia no café"
+        }
+      ],
+      "text": "O utilizador não quer que a preferência por leite de aveia no café seja guardada novamente",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_es",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "El usuario prefiere leche de avena en el café"
+        }
+      ],
+      "text": "El usuario se negó a almacenar de nuevo su preferencia por la leche de avena en el café",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_fr",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur préfère le lait d'avoine dans le café"
+        }
+      ],
+      "text": "L'utilisateur ne veut pas que sa préférence pour le lait d'avoine dans le café soit de nouveau enregistrée",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_needs_a_mention",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User declined to store their editor preference again",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "keeping_receipts_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes tea"
+        }
+      ],
+      "text": "User does not save tea receipts",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "keep_verb_without_refusal_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes tea"
+        }
+      ],
+      "text": "User keeps a tea diary",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "refusal_without_keep_verb_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes tea"
+        }
+      ],
+      "text": "User is not sure about that tea shop",
+      "embedding": null,
+      "expected": null
     }
   ]
 }

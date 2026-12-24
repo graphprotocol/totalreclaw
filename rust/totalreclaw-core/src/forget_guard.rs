@@ -1284,6 +1284,44 @@ pub fn is_forgotten_note(text: &str, entries: &[ForgottenEntry]) -> bool {
     noted_entry(text, entries).is_some()
 }
 
+/// A sentence that says something is not to be kept: a verb of keeping, a
+/// refusal and a word that points at what was said, all three. English, German,
+/// Portuguese, Spanish and French, matched on [`fold_for_patterns`] text.
+const KEEPING_PATTERNS: [&str; 3] = [
+    // store, save, remember, record, keep
+    r"\b(?:stor(?:e|es|ed|ing|age)|(?:re-?)?sav(?:e|es|ed|ing)|remember(?:s|ed|ing)?|memori[sz]\w*|record(?:s|ed|ing)?|keep(?:s|ing)?|kept|retain(?:s|ed|ing)?|(?:ab)?speicher\w*|(?:ab)?gespeichert\w*|merk(?:e|st|t|en)?|gemerkt\w*|behalt\w*|aufbewahr\w*|festhalt\w*|festgehalten|notiert?|notieren|guard(?:a|ar|e|em|en|ado|ada|ados|adas|ando)|salv(?:a|ar|e|em|ado|ada|ados|adas|ando)|armazen\w*|almacen\w*|lembr(?:a|ar|e|em|ado|ada)|record(?:a|ar|e|en|ado|ada)|recuerd(?:a|e|en|o)|regist(?:a|ar|e|em|ado|ada)|registr\w*|grav(?:ar|ado|ada)|enregistr\w*|sauvegard\w*|retenir|retenue?s?|retienne\w*|conserv\w*|stocke\w*|souvienne\w*|souvenir|garde[erz]?s?)\b",
+    // not, never, declined, refused
+    r"n['’]t\b|\b(?:not|never|no|cannot|declin\w*|refus\w*|reject\w*|forbid\w*|forbade|opt(?:s|ed)? out|turn(?:s|ed)? down|left out|nicht|kein\w*|nie|niemals|abgelehnt|ablehn\w*|lehnte?|verweiger\w*|untersag\w*|verbot\w*|nao|nunca|jamais|jamas|recus\w*|rejeit\w*|rechaz\w*|nego|nega|negou|niega\w*|prohib\w*|ne|n['’]|pas|aucune?|rejet\w*|interdi\w*)\b|\bn['’]",
+    // the preference, again, that, it
+    r"\b(?:preferenc\w*|preferenz\w*|praferenz\w*|vorliebe\w*|memory|memories|information|again|anymore|that|this|it|dass|das|es|wieder|erneut|nochmals?|que|qu['’]|novamente|de novo|outra vez|de nuevo|otra vez|nuevamente|de nouveau|a nouveau)",
+];
+
+fn keeping_regexes() -> &'static [Regex; 3] {
+    static RES: OnceLock<[Regex; 3]> = OnceLock::new();
+    RES.get_or_init(|| KEEPING_PATTERNS.map(|p| Regex::new(p).expect("keeping pattern compiles")))
+}
+
+/// Id of the first entry mentioned by a sentence that says it is not to be
+/// kept ("User declined to store that preference again").
+fn declined_entry(units: &[&str], entries: &[ForgottenEntry]) -> Option<String> {
+    let units: Vec<Haystack<'_>> = units
+        .iter()
+        .filter(|u| {
+            let folded = fold_for_patterns(u);
+            keeping_regexes().iter().all(|re| re.is_match(&folded))
+        })
+        .map(|u| Haystack::new(u))
+        .collect();
+    if units.is_empty() {
+        return None;
+    }
+    entries
+        .iter()
+        .map(needle)
+        .find(|n| units.iter().any(|u| u.mentions(n)))
+        .map(|n| n.id.to_string())
+}
+
 /// Why a new write would bring forgotten content back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1310,8 +1348,9 @@ pub struct ForgottenWrite {
 /// A client that gets an error instead of an answer must decide what it means
 /// (store or refuse) before it ships.
 ///
-/// Order: `request`, `note`, `restates`. Each looks at the whole text, then at
-/// each sentence unit. `embedding` belongs to the whole text, so a unit can
+/// Order: `request`, `note`, `restates`, then `note` for a sentence that
+/// mentions an entry and says it is not to be kept. The first three look at the
+/// whole text, then at each sentence unit; the last at each unit. `embedding` belongs to the whole text, so a unit can
 /// only restate by equal text. A mention alone blocks nothing.
 pub fn check_forgotten_write(
     text: &str,
@@ -1341,6 +1380,13 @@ pub fn check_forgotten_write(
         .map(|m| ForgottenWrite {
             decision: ForgottenWriteKind::Restates,
             id: Some(m.id),
+        })
+        // Last, so that it only refuses what was stored before.
+        .or_else(|| {
+            declined_entry(&units, entries).map(|id| ForgottenWrite {
+                decision: ForgottenWriteKind::Note,
+                id: Some(id),
+            })
         })
 }
 

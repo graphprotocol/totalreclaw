@@ -41,6 +41,9 @@ Rules:
    clearly accepts one ("yes, let's do that"), store the USER's decision with
    source:user. Never phrase the assistant's advice as something the user
    decided, chose or plans to do.
+10. Write no memory about what the user asked you to store, not store or
+    forget ("User declined to save that"). A lasting rule about a kind of
+    information ("never save my health data") is a directive: keep it.
 
 Importance rubric (use FULL 1-10 range):
 - 10: Critical, core identity, never-forget content

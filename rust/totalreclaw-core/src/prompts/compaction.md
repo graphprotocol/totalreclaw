@@ -27,6 +27,9 @@ Rules:
    never copy, paraphrase, or partially mask it. A fact about the item that
    omits the value is fine ("uses a hardware wallet", "has a Portuguese
    passport"). Names, e-mail addresses and phone numbers are NOT secrets.
+8. Write no memory about what the user asked you to store, not store or
+   forget ("User declined to save that"). A lasting rule about a kind of
+   information ("never save my health data") is a directive: keep it.
 
 Importance rubric (full 1-10 range, NOT just 7-8):
 - 10: Core identity, never-forget ("remember this forever", name/birthday)
