@@ -13,7 +13,7 @@ If you use the plugin and the MCP server on one computer, update both.
 - **Memory works in direct chats. A group needs to be allowed by the owner** (`/totalreclaw-groups` or `openclaw totalreclaw groups`). A group, a scheduled job or a chat that cannot be told has no memory until then, also in existing installations. Text said while memory was off is not read later. Automatic memory begins with new messages. The owner is named in `commands.ownerAllowFrom`.
 - **Automatic memory uses only the model provider you chose**: the one of OpenClaw's main model, or the one in `extraction.llm`. It can be off until there is a model and a key it may use; `/totalreclaw status` and the gateway log say why.
 - **An import asks before it sends.** `openclaw totalreclaw import` names the model provider that gets the text. In a script or an agent shell it sends nothing without `--yes`. On the managed service import is a Pro feature (#911); a preview (`--dry-run`) works on every plan.
-- **The download is much smaller**: the embedder runtime is about 170 MB instead of 730 MB. The embedding model (about 230 MB) is downloaded at one fixed version.
+- **The download is much smaller**: the embedder runtime is about 115 MB instead of 730 MB. The embedding model (about 230 MB) is downloaded at one fixed version.
 - `tr` memory commands (`remember`, `recall`, `forget`, `export`, `pin`, `unpin`, `retype`, `set_scope`) run only in your own terminal.
 
 ### Added

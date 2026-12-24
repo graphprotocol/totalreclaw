@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { configureEmbedder, generateEmbedding, prefetchEmbedderBundle } from './embedding.js';
+import { configureEmbedder, embeddingLoadFailed, generateEmbedding, prefetchEmbedderBundle } from './embedding.js';
 
 let passed = 0;
 let failed = 0;
@@ -87,11 +87,13 @@ down = false;
 g.modelFails = true;
 ahead += 61_000;
 assert((await failure()).includes('model download failed'), 'the download works, the model load fails');
+assert(embeddingLoadFailed(), 'status can say that the model did not load');
 g.modelFails = false;
 g.loads = 0;
 ahead += 121_000;
 const both = await Promise.all([generateEmbedding('tea'), generateEmbedding('coffee')]);
 assert(both.every((v) => v.length === 640), 'then it works, without a restart');
+assert(!embeddingLoadFailed(), 'and status stops saying it');
 assert(g.loads === 1, `two callers share one load (${g.loads})`);
 
 const urls = (globalThis as { urls?: string[] }).urls ?? [];

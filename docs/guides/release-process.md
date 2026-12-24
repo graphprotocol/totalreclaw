@@ -112,7 +112,7 @@ Announce (GitHub release, Telegram, website)
 
 ### OpenClaw plugin: the embedder bundle
 
-The `publish-plugin` job builds the embedder bundle, writes the hash of its manifest into the package, uploads both files to the GitHub release `v<version>`, and only then runs `npm publish`. The check unpacks the bundle and embeds one text with its libraries. A dry run does the build (twice, the files must be the same) and the checks and uploads nothing. A stable release is marked latest only after npm has the package. The bundle's packages are locked in `scripts/embedder-bundle/`; change versions there and regenerate the lock file with `npm install --package-lock-only`.
+The `publish-plugin` job builds the embedder bundle, writes the hash of its manifest into the package, uploads both files to the GitHub release `v<version>`, and only then runs `npm publish`. The check unpacks the bundle and embeds a few texts with its libraries. The workflow `embedder-bundle.yml` also runs one Linux-built bundle on Linux ARM, macOS and Windows. A dry run does the build (twice, the files must be the same) and the checks and uploads nothing. A stable release is marked latest only after npm has the package. The bundle's packages are locked in `scripts/embedder-bundle/`; change versions there and regenerate the lock file with `npm install --package-lock-only`.
 
 If the job stops after the upload and before npm has the version, run it again. It keeps files that are the same and stops when they differ (another commit). Then, only if `npm view @totalreclaw/totalreclaw@<version>` finds nothing, delete the two `embedder-v1` assets of that release and run the job again. Never delete the assets of a published version: the package takes no other bundle.
 
