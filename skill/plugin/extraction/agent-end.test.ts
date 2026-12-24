@@ -664,6 +664,21 @@ arrive();
 receipt = null;
 refusal = 'http';
 
+// A cut that leaves more than one part unread: what `agent_end` does not read stays kept.
+await turn('leftout', 'n-first');
+model = 'down';
+const half = (tag: string) => ({ role: 'user', content: `${tag} is what ${'m'.repeat(5_000)}` });
+history.get('leftout')!.push(...Array.from({ length: 12 }, (_, i) => half(`n${i}`)));
+await turn('leftout', 'n-more');
+history.set('leftout', [{ role: 'user', content: 'sum is what a summary says' }, ...history.get('leftout')!.slice(-9)]);
+model = 'empty';
+prompts = [];
+await turn('leftout', 'n-after');
+await resetWith('leftout', [...history.get('leftout')!]);
+await settled();
+const lost = Array.from({ length: 12 }, (_, i) => i).filter((i) => !seen('n').includes(i));
+assert(lost.length === 0, `no turn that was left out is dropped (lost ${lost})`);
+
 // A used-up allowance: the model is not called.
 model = 'fact';
 assert((await turn('quota', 'q1')).length > 0, 'the write that meets the limit');

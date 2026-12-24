@@ -4890,7 +4890,8 @@ const plugin = {
               const history = evt.messages!;
               const unread = readable(sessionMarks.pending(session, history));
               const { batch, read, chars } = readBatch(unread, messageToText, (line) => api.logger.info(`agent_end: ${line}`));
-              const upTo = history.length - unread.length + read;
+              const start = history.length - unread.length;
+              const upTo = start + read;
               try {
               const existingMemories = isLlmDedupEnabled()
                 ? await fetchExistingMemoriesForExtraction(api.logger, 20, readable(evt!.messages!))
@@ -4933,7 +4934,7 @@ const plugin = {
               if (facts.length > 0) {
                 await lease.store(
                   () => storeExtractedFacts(facts, api.logger),
-                  () => sessionMarks.done(session, history, upTo),
+                  () => sessionMarks.done(session, history, upTo, start),
                 );
                 if (lease.expired()) return;
                 api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
@@ -4945,7 +4946,7 @@ const plugin = {
               }
                 if (lease.expired()) return;
                 extractionFailures.clear(session);
-                sessionMarks.done(session, history, upTo);
+                sessionMarks.done(session, history, upTo, start);
               } catch (err) {
                 if (lease.expired()) {
                   api.logger.info(`agent_end: ${failureLabel(err)} after the run limit; the turns are read again`);
@@ -4961,7 +4962,7 @@ const plugin = {
                     `agent_end: giving up on ${batch.length} messages (${chars} characters) after ${tries} tries, reason=${reason}`,
                   );
                   extractionFailures.clear(session);
-                  sessionMarks.done(session, history, upTo);
+                  sessionMarks.done(session, history, upTo, start);
                 }
                 throw err;
               }

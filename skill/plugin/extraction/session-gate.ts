@@ -363,14 +363,15 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
       }
       return messages.slice(placeIn(texts, mark) ?? newestPart(texts));
     },
-    /** The first `count` messages of the history have been read. */
-    done(key: string, messages: unknown[], count: number = messages.length): void {
+    /** The first `count` messages of the history have been read, the ones from `from` in this run. */
+    done(key: string, messages: unknown[], count: number = messages.length, from = 0): void {
       const texts = textsOf(messages);
       if (key) remember(marks, key, markAt(texts, count));
       // A run that began before the history was cut has read some of the kept turns.
       const kept = lost.get(key);
       if (kept) {
-        const read = new Set(texts.slice(0, count).flatMap((t, i) => (t ? [keyOf(t, timeOf(messages[i]))] : [])));
+        // What stands before `from` can be turns that were set aside and never read.
+        const read = new Set(texts.slice(from, count).flatMap((t, i) => (t ? [keyOf(t, timeOf(messages[from + i]))] : [])));
         marked.lostRead(key, kept.filter((t) => read.has(keyOf(t))));
       }
     },
