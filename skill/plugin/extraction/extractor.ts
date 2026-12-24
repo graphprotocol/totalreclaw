@@ -1001,7 +1001,15 @@ const _CRYSTAL_COMMON_FIELDS = `Return a JSON object (no markdown, no code fence
   "open_threads": ["unfinished item 1"],
   "lessons": ["lesson or gotcha 1"],
   "importance": 8
-}`;
+}
+
+NEVER extract secrets or sensitive identifiers: passwords, PINs, API
+   keys, access tokens, private keys, wallet recovery phrases, payment card
+   numbers, bank account numbers (IBAN), or government ID numbers (passport,
+   national ID, tax number, social security number). Skip the value itself —
+   never copy, paraphrase, or partially mask it. A fact about the item that
+   omits the value is fine ("uses a hardware wallet", "has a Portuguese
+   passport"). Names, e-mail addresses and phone numbers are NOT secrets.`;
 
 export const CRYSTAL_SYSTEM_PROMPT_CHAT = `You are crystallising a finished conversation into one structured session summary.
 

@@ -37,6 +37,8 @@ const wiring: Array<[string, string, RegExp]> = [
   ['the batch write can be stopped', index, /submitFactBatchOnChain\(pendingPayloads, batchConfig, \{ beforeSend \}\)/],
   ['tr remember refuses', cli, /ctx\.forgotten\.size > 0 && checkWrite\(guardCore\(\), text, null, ctx\.forgotten\.entries\(\)\)\) \{\s*die\(/],
   ['tr forget uses the saved list', cli, /list: ctx\.forgotten,/],
+  ['the user is told once when the sensitive-data check cannot run', index, /return withDigest\(withDigest\(found, digest\), notice\);/],
+  ['the terminal remember command checks for sensitive data', cli, /const sensitive = piiDecision\(text\);/],
   ['the digest read fails loudly', index, /searchSubgraphBroadened\(o, n, a, \{ strict: true \}\)/],
   ['a forgotten reason is left out before the blob is built', index, /guard\.withoutForgottenReason\(/],
   ['the curate tool passes the note on', tools, /message \+= ` \$\{result\.forgotten_check\}`/],

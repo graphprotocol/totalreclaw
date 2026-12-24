@@ -7,7 +7,7 @@
  */
 
 import {
-  ALLOW_SENSITIVE_PARAM, FILTER_ERROR_CATEGORY, checkFields, cleanSummary, fieldsNextStep, piiDecision,
+  ALLOW_SENSITIVE_PARAM, FILTER_ERROR_CATEGORY, checkFields, cleanSummary, fieldsNextStep, piiDecision, setPiiWarn,
   type MemoryFields,
 } from '../forget/pii-check.js';
 import type { ExtractedFact } from '../extraction/extractor.js';
@@ -22,9 +22,13 @@ const CHECK_FAILED =
 
 type Content = Pick<ExtractedFact, 'text' | 'reasoning' | 'entities'>;
 
+// The plugin logs one line per batch, with the category, not one per call.
+setPiiWarn(() => {});
+
 /** Every free text of a memory, each on its own and all read together. */
 function fieldsOf(memory: Content, others: Record<string, unknown> = {}, entries: string[] = []): MemoryFields {
-  const all: Record<string, unknown> = { ...others };
+  // The reason is one of the joined texts, so it is read with the text once.
+  const all: Record<string, unknown> = { reasoning: memory.reasoning, ...others };
   (memory.entities ?? []).forEach((e, i) => {
     all[`entity ${i + 1} name`] = e.name;
     all[`entity ${i + 1} role`] = e.role;
@@ -35,7 +39,6 @@ function fieldsOf(memory: Content, others: Record<string, unknown> = {}, entries
   const field = texts.join('\n');
   return {
     text: memory.text,
-    reasoning: memory.reasoning,
     others: all,
     ...(texts.length > 1 ? { withEntries: { field, result: piiDecision(field) } } : {}),
   };

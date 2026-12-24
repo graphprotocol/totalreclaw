@@ -40,6 +40,13 @@ function coreFilter(): PiiFilterFn {
   return _filterOverride ?? corePiiFilter;
 }
 
+let warn = (line: string): void => console.error(line);
+
+/** A host that writes its own line about a failed check replaces this one. */
+export function setPiiWarn(fn: (line: string) => void): void {
+  warn = fn;
+}
+
 /** Run the core filter on `text`. Never throws. */
 export function piiDecision(text: string): PiiDecision {
   try {
@@ -54,7 +61,7 @@ export function piiDecision(text: string): PiiDecision {
       message: typeof raw.message === 'string' ? raw.message : undefined,
     };
   } catch (err) {
-    console.error(
+    warn(
       `[pii] pii_filter unavailable (${err instanceof Error ? err.name : 'error'}); ` +
         `treating text as flag/${FILTER_ERROR_CATEGORY}`,
     );

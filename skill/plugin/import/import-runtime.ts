@@ -341,9 +341,6 @@ export async function handlePluginImportFrom(
     }
 
     const importWarnings = [...parseResult.warnings];
-    if (leftOut > 0) {
-      importWarnings.push(`${leftOut} ${leftOut === 1 ? 'memory was' : 'memories were'} left out by the sensitive-data check.`);
-    }
     if (storeError) {
       importWarnings.push(`Import stopped early: ${storeError}`);
     }

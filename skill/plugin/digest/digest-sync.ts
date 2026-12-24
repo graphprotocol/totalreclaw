@@ -507,6 +507,12 @@ export async function recompileDigest(input: RecompileDigestInput): Promise<void
       llmFn: deps.llmFn,
       logger,
     });
+    // A model wrote or joined it: it is stored only if the filter allows it (#1095).
+    const { prompt_text: compiled } = JSON.parse(digestJson) as { prompt_text?: unknown };
+    if (piiDecision(String(compiled ?? '')).decision !== 'allow') {
+      logger.warn('Digest: not stored, the sensitive-data check does not allow the compiled text');
+      return;
+    }
     const compiledAt = new Date(nowUnixSeconds * 1000).toISOString();
     const canonical = buildDigestClaim({ digestJson, compiledAt });
     await deps.storeDigestClaim(canonical, compiledAt);

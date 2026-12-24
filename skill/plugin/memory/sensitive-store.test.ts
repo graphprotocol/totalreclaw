@@ -70,8 +70,10 @@ plugin.register(new Proxy(
     logger: { info: (m: string) => logged.push(m), warn: (m: string) => logged.push(m), error: (m: string) => logged.push(m), debug: noop },
     config: {},
     pluginConfig: {},
+    // The command line session: a direct chat of the owner.
+    runtime: { agent: { session: { getSessionEntry: () => undefined } } },
     on: noop,
-    registerTool: (t: Tool | (() => Tool)) => tools.push(typeof t === 'function' ? t() : t),
+    registerTool: (t: Tool | ((ctx: unknown) => Tool)) => tools.push(typeof t === 'function' ? t({ sessionKey: 'agent:main:main' }) : t),
   } as Record<string, unknown>,
   { get: (target, key: string) => (key in target ? target[key] : key.startsWith('register') ? noop : undefined) },
 ) as never);
@@ -272,7 +274,6 @@ await check('one yes is used by one call, and ends with the account', async () =
 await check('an import says how many it left out', async () => {
   const out = await importTexts(['User likes long hikes', 'My card is 4111 1111 1111 1111']);
   assert.equal(out.sensitive_left_out, 1, JSON.stringify(out));
-  assert.ok((out.warnings as string[]).includes('1 memory was left out by the sensitive-data check.'), JSON.stringify(out));
 });
 
 await check('the digest is not compiled from a sensitive memory', async () => {
@@ -305,6 +306,61 @@ await check('the terminal remember command refuses a blocked text', async () => 
   assert.equal(sends, before);
 });
 
+await check('another sender does not give the yes, and an entity role is checked', async () => {
+  const before = sends;
+  const card = { text: 'My card is 6011 1111 1111 1117' };
+  pinConfirmations.noteUserTurn('alice');
+  const first = await save_(card);
+  pinConfirmations.noteUserTurn('bob');
+  skew += 6000;
+  const other = await save_({ ...card, allow_sensitive: true, confirm_token: first.confirm_token });
+  assert.equal(other.action, 'confirmation_required');
+  assert.equal(sends, before);
+  const role = await save_({ text: 'User has a bank', entities: [{ name: 'Bank', type: 'concept', role: 'card 4111 1111 1111 1111' }] });
+  assert.equal(role.action, 'confirmation_required');
+  assert.equal(sends, before);
+});
+
+await check('a yes for sensitive data holds through the pinned-memory question', async () => {
+  const { screenedStore } = await import('./sensitive.js');
+  const { pinReplaceConfirmation } = await import('./pin-confirm.js');
+  const store = new ConfirmationStore(() => Date.now());
+  const chain = screenedStore(async (input) => {
+    const ask = pinReplaceConfirmation('fact-1', input.text, input.confirmToken, store);
+    return ask ? { ok: true, stored: 0, action: 'confirmation_required', details: { ...ask } } : { ok: true, stored: 1 };
+  }, () => {}, store);
+  const card = { text: 'My card is 3530 1113 3330 0000' };
+  const sensitive = await chain(card);
+  store.noteUserTurn();
+  skew += 6000;
+  const pinned = await chain({ ...card, allowSensitive: true, confirmToken: String(sensitive.details?.confirm_token) });
+  assert.equal(pinned.details?.confirmation_required, 'pinned_replace');
+  store.noteUserTurn();
+  skew += 6000;
+  const done = await chain({ ...card, allowSensitive: true, confirmToken: String(pinned.details?.confirm_token) });
+  assert.equal(done.stored, 1, JSON.stringify(done));
+});
+
+await check('a compiled digest that the filter does not allow is not stored', async () => {
+  const { recompileDigest } = await import('../digest/digest-sync.js');
+  const run = async (text: string) => {
+    let stored = 0;
+    await recompileDigest({
+      mode: 'template', previousClaimId: null, nowUnixSeconds: 1_800_000_000,
+      logger: { info: () => {}, warn: () => {} } as never,
+      deps: {
+        fetchAllActiveClaimsFn: async () => JSON.stringify([{ t: text, c: 'pref', cf: 0.9, i: 8, sa: 'test' }]),
+        storeDigestClaim: async () => { stored++; },
+        tombstoneDigest: async () => {},
+        llmFn: null,
+      },
+    });
+    return stored;
+  };
+  assert.equal(await run('User likes oat milk'), 1);
+  assert.equal(await run('My card is 4111 1111 1111 1111'), 0);
+});
+
 await check('the extraction prompts hold core\'s rule about secrets', async () => {
   const rule = (s: string) => /NEVER extract secrets[\s\S]*?are NOT secrets\./.exec(s)?.[0];
   const core = readFileSync(new URL('../../../rust/totalreclaw-core/src/prompts/extraction.md', import.meta.url), 'utf8');
@@ -312,6 +368,9 @@ await check('the extraction prompts hold core\'s rule about secrets', async () =
   assert.ok(rule(core));
   assert.equal(rule(EXTRACTION_SYSTEM_PROMPT), rule(core));
   assert.equal(rule(COMPACTION_SYSTEM_PROMPT), rule(core));
+  const x = await import('../extraction/extractor.js');
+  assert.equal(rule(x.CRYSTAL_SYSTEM_PROMPT_CHAT), rule(core));
+  assert.equal(rule(x.CRYSTAL_SYSTEM_PROMPT_CODING), rule(core));
 });
 
 process.exit(failed ? 1 : 0);

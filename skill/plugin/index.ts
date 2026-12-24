@@ -753,9 +753,13 @@ let stagingBannerLogged = false;
  * available here, `needsSetup` is flipped and the `before_tool_call` gate
  * directs the caller to `openclaw totalreclaw onboard`.
  */
+/** Told to the user once, in the next context block. */
+let checkDownNotice = '';
+
 async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   // Without the filter every automatic write is left out: say so once, loudly.
   if (piiDecision('ok').category === FILTER_ERROR_CATEGORY) {
+    checkDownNotice = 'TotalReclaw: the sensitive-data check cannot run, so no memory is saved automatically. Tell the user to reinstall the plugin.';
     logger.error('TotalReclaw: the sensitive-data check cannot run, so no memory is saved automatically. Reinstall the plugin.');
   }
   // 3.3.12-rc.1 (F flip): production is the source default for all builds.
@@ -4580,7 +4584,9 @@ const plugin = {
           const found = await keepNoticesUnlessDelivered((keep) =>
             buildRecallContext(event, keep, (block) => (digest = block), dontKeep),
           );
-          return withDigest(found, digest);
+          const notice = checkDownNotice;
+          checkDownNotice = '';
+          return withDigest(withDigest(found, digest), notice);
         });
       },
       { priority: 10, timeoutMs: HOOK_BUDGET_MS },
