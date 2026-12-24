@@ -106,6 +106,7 @@ import {
   noModelReason,
   chatCompletion,
   generateEmbedding,
+  embeddingLoadFailed,
   getEmbeddingDims,
   getEmbeddingModelId,
   configureEmbedder,
@@ -4051,7 +4052,10 @@ const plugin = {
                 (stateLabel === 'active'
                   ? 'Memory tools are active on this machine.'
                   : 'Memory tools are gated. Run `openclaw totalreclaw onboard` (local) or `openclaw totalreclaw pair` (remote) to complete setup.') +
-                (noModelReason() ? `\nAutomatic memory is off. ${noModelReason()}` : agentsOffNotes().map((note) => `\n${note}`).join('')),
+                (noModelReason() ? `\nAutomatic memory is off. ${noModelReason()}` : agentsOffNotes().map((note) => `\n${note}`).join('')) +
+                (embeddingLoadFailed()
+                  ? '\nThe embedding model did not load. Search matches words only, and memories saved now are not found by meaning. The gateway log says why.'
+                  : ''),
             };
           }
           if (sub === 'diag') {

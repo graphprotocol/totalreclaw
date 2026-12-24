@@ -1763,6 +1763,7 @@ async function chatCompletionAnthropic(
 // see embedding.ts + embedder-loader.ts.
 export {
   generateEmbedding,
+  embeddingLoadFailed,
   getEmbeddingDims,
   getEmbeddingModelId,
   configureEmbedder,

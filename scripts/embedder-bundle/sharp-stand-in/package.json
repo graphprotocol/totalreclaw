@@ -1,0 +1,7 @@
+{
+  "name": "sharp",
+  "version": "0.0.0",
+  "description": "Stand-in in the embedder bundle. It embeds text only and holds no image library.",
+  "main": "index.js",
+  "license": "MIT"
+}

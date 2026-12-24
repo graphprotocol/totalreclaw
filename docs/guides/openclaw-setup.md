@@ -230,7 +230,7 @@ NEVER echo, generate, or ask the user to paste a recovery phrase in chat. NEVER 
 
 The plugin is installed from npm with its skill file. Your agent then gets a link and a PIN from the gateway. In your browser you create a new 12-word phrase or enter your own; the browser encrypts it (x25519, AES-256-GCM) and sends it to your gateway, which writes `~/.totalreclaw/credentials.json` (mode `0600`). The phrase never enters the chat or the agent's context. `openclaw totalreclaw pair` and `openclaw totalreclaw onboard` also set up an account. Only you run these, in a terminal the agent does not drive.
 
-The first use downloads the embedding model (about 230 MB) and its runtime, once. Until then, search matches words only.
+The first use downloads the embedding model (about 230 MB) and its runtime, once. Until then, search matches words only. The runtime runs on Linux (x64 and ARM), Windows and Macs with Apple silicon. On an Intel Mac it does not load and search stays with words.
 
 ---
 

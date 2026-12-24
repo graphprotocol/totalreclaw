@@ -227,6 +227,12 @@ export function pinModelDownloads(env: any, model: ModelConfig): void {
 }
 
 const loadOnce = retryingOnce(async (load: () => Promise<void>) => load());
+let loadFailed = false;
+
+/** True after the model did not load and until a later try does (#1181). */
+export function embeddingLoadFailed(): boolean {
+  return loadFailed;
+}
 
 /**
  * Generate an embedding vector for the given text.
@@ -333,7 +339,11 @@ export async function generateEmbedding(
     console.error('[TotalReclaw] Embedding model ready. Future calls are in-memory.');
     activeModel = model; // only now: a model that failed to load is not there
     pruneLayouts(activeRuntimeConfig().cacheRoot, loaded.layout.versionRoot);
+    }).catch((error: unknown) => {
+      loadFailed = true;
+      throw error;
     });
+    loadFailed = false;
   }
 
   const model = activeModel!;

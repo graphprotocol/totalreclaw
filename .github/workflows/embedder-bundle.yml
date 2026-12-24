@@ -1,0 +1,76 @@
+name: Embedder bundle
+
+# The plugin downloads one bundle on every platform (#1181). It is built once, on
+# Linux x64, as for a release, and that same file is run on each platform.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/embedder-bundle.yml'
+      - 'scripts/build-embedder-bundle.mjs'
+      - 'scripts/check-embedder-bundle.mjs'
+      - 'scripts/embedder-bundle/**'
+      - 'skill/plugin/embedding/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/embedder-bundle.yml'
+      - 'scripts/build-embedder-bundle.mjs'
+      - 'scripts/check-embedder-bundle.mjs'
+      - 'scripts/embedder-bundle/**'
+      - 'skill/plugin/embedding/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and run (Linux x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Build the plugin
+        run: cd skill/plugin && rm -f package-lock.json && npm install --legacy-peer-deps && npm run build
+      - name: Build the bundle
+        run: node scripts/build-embedder-bundle.mjs --out-dir dist/embedder
+      - name: Run it
+        run: node scripts/check-embedder-bundle.mjs dist/embedder --vectors dist/embedder/vectors.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: embedder-bundle
+          path: |
+            dist/embedder
+            skill/plugin/dist
+          retention-days: 3
+
+  run:
+    name: Run (${{ matrix.os }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v7
+        with:
+          name: embedder-bundle
+          path: .
+      - name: Run the bundle built on Linux x64
+        run: node scripts/check-embedder-bundle.mjs dist/embedder --expect dist/embedder/vectors.json

@@ -21,10 +21,13 @@
  * Bundle contents:
  *   - `node_modules/@huggingface/transformers`  (the JS code that loads + runs ONNX)
  *   - `node_modules/onnxruntime-node`           (the native runtime)
- *   - the entire transitive `node_modules/` graph for those two packages,
- *     installed via a one-shot `npm install --no-save --no-audit
- *     --no-fund` into a temp directory so the plugin's own node_modules
- *     stays clean.
+ *   - what those two depend on, installed with `npm ci` into a temp directory,
+ *     except LEFT_OUT below. Only these packages' own files go in, so the
+ *     bundle does not depend on what else a version of npm installs.
+ *   - `node_modules/sharp`: our stand-in (scripts/embedder-bundle/sharp-stand-in).
+ *
+ * One tarball serves every platform (#1181): nothing in it may be built for
+ * the platform of the build only.
  *
  * Manifest fields:
  *   {
@@ -98,6 +101,10 @@ const { dependencies: DEPENDENCIES } = JSON.parse(fs.readFileSync(path.join(PACK
 const TRANSFORMERS_VERSION = DEPENDENCIES['@huggingface/transformers'];
 const ONNXRUNTIME_VERSION = DEPENDENCIES['onnxruntime-node'];
 const INCLUDE_MODEL = hasFlag('include-model');
+// `sharp` is an image library with program files per platform. transformers
+// holds its own copy of onnxruntime-web and does not load the package in Node.
+const LEFT_OUT = new Set(['sharp', 'onnxruntime-web']);
+const SHARP_STAND_IN = path.join(PACKAGES_DIR, 'sharp-stand-in');
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -139,6 +146,28 @@ function walkFiles(root, base = root) {
     }
   }
   return out;
+}
+
+// The folders of the wanted packages and of what they depend on.
+function packageDirs(stageRoot) {
+  const found = new Set();
+  const visit = (name, from) => {
+    if (LEFT_OUT.has(name)) return;
+    // As Node resolves it: the nearest node_modules above `from`.
+    let dir = from;
+    let at = path.join(dir, 'node_modules', name);
+    while (!fs.existsSync(path.join(at, 'package.json'))) {
+      if (dir === stageRoot) throw new Error(`${name}, needed by ${from}, is not installed`);
+      dir = path.dirname(dir);
+      at = path.join(dir, 'node_modules', name);
+    }
+    if (found.has(at)) return;
+    found.add(at);
+    const { dependencies = {} } = JSON.parse(fs.readFileSync(path.join(at, 'package.json'), 'utf8'));
+    for (const dependency of Object.keys(dependencies)) visit(dependency, at);
+  };
+  for (const name of Object.keys(DEPENDENCIES)) visit(name, stageRoot);
+  return [...found];
 }
 
 // Minimal USTAR tar writer (matches embedder-fetch.ts reader).
@@ -267,12 +296,20 @@ async function main() {
       }
     }
 
-    // Step 3: collect every file in node_modules + (optional) embedder-cache.
+    // Step 3: collect the files of the packages + (optional) embedder-cache.
     const filesToBundle = [];
-    const nodeModulesAbs = path.join(stageRoot, 'node_modules');
-    for (const rel of walkFiles(nodeModulesAbs)) {
-      filesToBundle.push({ rel: `node_modules/${rel}`, abs: path.join(nodeModulesAbs, rel) });
+    for (const dir of packageDirs(stageRoot)) {
+      const prefix = path.relative(stageRoot, dir).split(path.sep).join('/');
+      for (const rel of walkFiles(dir)) {
+        // A nested package is taken only when something needs it.
+        if (rel.startsWith('node_modules/')) continue;
+        filesToBundle.push({ rel: `${prefix}/${rel}`, abs: path.join(dir, rel) });
+      }
     }
+    for (const rel of walkFiles(SHARP_STAND_IN)) {
+      filesToBundle.push({ rel: `node_modules/sharp/${rel}`, abs: path.join(SHARP_STAND_IN, rel) });
+    }
+    filesToBundle.sort((a, b) => (a.rel < b.rel ? -1 : 1));
     if (INCLUDE_MODEL) {
       const cacheAbs = path.join(stageRoot, 'embedder-cache');
       for (const rel of walkFiles(cacheAbs)) {
