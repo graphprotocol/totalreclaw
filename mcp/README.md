@@ -83,7 +83,7 @@ Restart your MCP client, then ask your agent: *"Set up TotalReclaw."* It calls `
 
 > **Save your recovery phrase somewhere safe.** It's the only way to recover your encrypted memories. To read it back later, run `npx @totalreclaw/mcp-server show-phrase` yourself: `show-phrase` and `setup` refuse to run through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them). On Windows use PowerShell or Windows Terminal for them, not Git Bash.
 
-**Group chats.** Memory works in direct chats. Groups need to be allowed by the owner: the automatic capture saves nothing from a group until then. To see the groups and allow one, run `npx @totalreclaw/mcp-server groups` and then `groups allow <number>` in your own terminal. Changes are refused through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them). The command exits 1 when it did not do what was asked. If you use the plugin and the MCP server on one computer, update both.
+**Group chats.** Memory works in direct chats. Groups need to be allowed by the owner: the automatic capture saves nothing from a group until then. To see the groups and allow one, run `npx @totalreclaw/mcp-server groups` and then `groups allow <number>` in your own terminal. Changes are refused through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them). The command exits 1 when it did not do what was asked. If you use the plugin and the MCP server on one computer, update both. This setting is about the automatic capture; for the tools, see [Group chats and the MCP tools](#group-chats-and-the-mcp-tools).
 
 > **Note:** The first run downloads an embedding model of about 230 MB. This happens once.
 
@@ -132,6 +132,35 @@ The mark moves only when the model has read the text:
 - An outage (rate limit, server error, time-out, no connection): the part is retried for 24 hours, at most every 30 minutes.
 
 `totalreclaw_status` names the last failure.
+
+### Group chats and the MCP tools
+
+The TotalReclaw MCP server cannot tell which chat a tool call comes from:
+OpenClaw sends it the tool's name and arguments, nothing about the chat. If
+your agent is in a group, anyone there who can talk to it can have it search, add
+or delete your memories, and what it finds is posted in the group. To stop this, give
+groups their own agent and deny it the server's tools
+(`"tools": { "deny": ["totalreclaw__*"] }`, with the name you gave the server in
+`mcp.servers`), bound to `peer: { "kind": "group", "id": "*" }` on each
+channel. A deny on `channels.<channel>.groups."*"` also works, but a group with
+its own `tools` setting replaces it, so repeat the deny there. Neither setting
+helps if the agent can run shell commands or read files in that group.
+
+Example for `openclaw.json` (Telegram, with a server named `totalreclaw`):
+
+```json
+{
+  "agents": { "list": [
+    { "id": "main", "default": true },
+    { "id": "groups", "workspace": "~/.openclaw/workspace-groups",
+      "tools": { "deny": ["totalreclaw__*"] } }
+  ] },
+  "bindings": [
+    { "agentId": "groups",
+      "match": { "channel": "telegram", "peer": { "kind": "group", "id": "*" } } }
+  ]
+}
+```
 
 ## Available Tools
 
