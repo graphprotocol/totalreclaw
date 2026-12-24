@@ -46,8 +46,8 @@ describe('extraction/llm-profile-reader', () => {
     expect(byProvider.anthropic).toBe('sk-ant-1');
     expect(byProvider.zai).toBe('zai-key-1');
     expect(byProvider.gemini).toBe('goog-key-1');
-    // Non-default + unknown-ns + empty are dropped.
-    expect(Object.keys(byProvider).sort()).toEqual(['anthropic', 'gemini', 'openai', 'zai']);
+    // Non-default and empty are dropped; an unlisted provider keeps its name.
+    expect(Object.keys(byProvider).sort()).toEqual(['anthropic', 'gemini', 'openai', 'unknown-ns', 'zai']);
   });
 
   it('parseAuthProfilesFile returns [] on malformed JSON / missing profiles', () => {
@@ -84,7 +84,7 @@ describe('extraction/llm-profile-reader', () => {
         zai: { apiKey: 'zai-1' },
         openai: { api_key: 'openai-1' },
         anthropic: { key: 'ant-1' },
-        unknown: { apiKey: 'should-skip' },
+        unknown: { apiKey: 'own-name' },
       },
     }));
     const keys = parseModelsJsonFile(file);
@@ -92,7 +92,7 @@ describe('extraction/llm-profile-reader', () => {
     expect(map.zai).toBe('zai-1');
     expect(map.openai).toBe('openai-1');
     expect(map.anthropic).toBe('ant-1');
-    expect(Object.keys(map).sort()).toEqual(['anthropic', 'openai', 'zai']);
+    expect(Object.keys(map).sort()).toEqual(['anthropic', 'openai', 'unknown', 'zai']);
   });
 
   it('findModelsJsonFiles walks agent subdirectories', () => {

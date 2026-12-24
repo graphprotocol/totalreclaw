@@ -98,6 +98,8 @@ export interface TrajectoryPollerDeps {
 
   /** False when no extraction model is configured, or the provider refused it. Asked at every poll. */
   hasModel?: () => boolean;
+  /** True: this file's agent gets no automatic memory; its chats wait. */
+  agentOff?: (file: string) => boolean;
   /** Lifts the pause of a refusal that turned out to be about one chat. */
   reopenModel?: () => void;
 
@@ -708,7 +710,8 @@ export function startTrajectoryPoller(
             continue;
           }
           held.delete(file);
-          if (closed) continue;
+          // Before the hook is asked: a chat that waits for a model does not count as read.
+          if (closed || deps.agentOff?.(file)) continue;
           if (newOffset === lastEntry.offset) continue; // nothing unconsumed
           const hook = hooked();
           if (hook === 'capture') {

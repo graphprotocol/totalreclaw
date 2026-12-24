@@ -229,6 +229,51 @@ describe('which chats are read', () => {
   });
 });
 
+describe('a chat whose agent gets no automatic memory', () => {
+  it('waits where it is, and is read once the agent may be', async () => {
+    let off = true;
+    const read: string[] = [];
+    const deps: TrajectoryPollerDeps = {
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      ensureInitialized: async () => {},
+      isPairingPending: () => false,
+      agentOff: (file) => off && path.basename(path.dirname(path.dirname(file))) === 'main',
+      isImportActive: () => false,
+      getExtractInterval: () => 1,
+      getMaxFactsPerExtraction: () => 10,
+      isDedupEnabled: () => false,
+      getDedupCandidates: async () => [],
+      runExtraction: async (messages) => {
+        read.push(...messages.filter((m) => m.role === 'user').map((m) => m.content));
+        return [];
+      },
+      filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+      persistFacts: async (facts) => facts.length,
+      isStored: async () => false,
+    };
+    const handle = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
+    try {
+      // The first poll must be done: a chat written before it counts as old.
+      await handle.pollOnce();
+      await sleep(100);
+      await handle.pollOnce();
+      const texts = chat('mine', 1, 2);
+      await sleep(5);
+      await handle.pollOnce();
+      expect(read).toEqual([]);
+      off = false;
+      // A poll that meets one still running does nothing, so more than one.
+      for (let i = 0; i < 40 && read.length < texts.length; i++) {
+        await handle.pollOnce();
+        await sleep(25);
+      }
+      expect(read).toEqual(texts);
+    } finally {
+      handle.stop();
+    }
+  });
+});
+
 describe('without a model', () => {
   it('the lock is left free, and chats from that time stay out', async () => {
     let model = true;

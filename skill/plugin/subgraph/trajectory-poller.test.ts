@@ -386,6 +386,21 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // OpenClaw chose no agent: no try is counted, so the messages are never given up.
+  {
+    const home = path.join(TMP, 'home-no-owner');
+    writeTrajectoryFile(home, 'sess-no-owner', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let tries = 0;
+    let works = false;
+    let read = 0;
+    await withPoller(home, { runExtraction: async (messages) => { if (!works) { tries++; throw new Error('extraction failed (reason=no_owner)'); } read = messages.length; return []; } }, async (h) => {
+      for (let i = 0; i < 12; i++) await h.pollOnce();
+      works = true;
+      await h.pollOnce();
+      assert(tries === 12 && read === 4, `no agent chosen: tried each poll, never given up (${tries}, ${read})`);
+    });
+  }
+
   // Nothing is skipped while waiting, and a long backlog is read in parts (#929).
   {
     const home = path.join(TMP, 'home-wait');
@@ -451,6 +466,34 @@ async function runTests(): Promise<void> {
     await withPoller(home, { hasModel: () => false }, async (h, calls) => {
       await h.pollOnce();
       assertEq([calls.extraction, fs.readFileSync(stateFile, 'utf-8')], [0, '{}'], 'no model: nothing read, state untouched');
+    });
+  }
+
+  // A chat whose agent gets no automatic memory waits: nothing read, the position stays.
+  {
+    const home = path.join(TMP, 'home-agent-off');
+    const file = writeTrajectoryFile(home, 'sess-agent-off', [['user 1', 'a'], ['user 2', 'b']]);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').replace(/"type"/g, '"sessionKey":"agent:other:main","type"'));
+    let off = true;
+    await withPoller(home, { agentOff: () => off }, async (h, calls) => {
+      await h.pollOnce();
+      assertEq(calls.extraction, 0, 'agent off: not read');
+      off = false;
+      await h.pollOnce();
+      assertEq(calls.extraction, 1, 'agent on again: read from where it was');
+    });
+  }
+
+
+  // The hook does not read an agent without a model either: its chat is not counted as read.
+  {
+    const home = path.join(TMP, 'home-agent-off-hooked');
+    const file = writeTrajectoryFile(home, 'sess-agent-off-hooked', [['user 1', 'a']]);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').replace(/"type"/g, '"sessionKey":"agent:other:main","type"'));
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    await withPoller(home, { agentOff: () => true, hookCaptures: () => true }, async (h) => {
+      await h.pollOnce();
+      assertEq(loadState(stateFile, silentLogger)[file]?.offset, 0, 'agent off beside the hook: the position stays');
     });
   }
 

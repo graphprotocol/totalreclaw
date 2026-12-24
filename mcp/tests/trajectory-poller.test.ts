@@ -426,6 +426,21 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
       });
     }
 
+    // A chat that waits for a model does not count as read because the hook captures.
+    for (const [name, without] of [
+      ['home-hooked-no-model', { hasModel: () => false }],
+      ['home-hooked-agent-off', { agentOff: () => true }],
+    ] as const) {
+      const home = path.join(TMP, name);
+      const file = writeTrajectoryFile(home, name, [['waits', 'a']]);
+      const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+      fs.writeFileSync(path.join(home, '.totalreclaw', 'extract-hook.active'), '');
+      await withPoller(home, without, async (h) => {
+        await h.pollOnce();
+        assertEq(loadState(stateFile, silentLogger)[file]?.offset, 0, `${name}: the position stays`);
+      });
+    }
+
     // The hook starts while the reader's model call runs: nothing of that window is stored.
     {
       const home = path.join(TMP, 'home-hooked-late');

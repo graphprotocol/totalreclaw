@@ -739,6 +739,28 @@ await hooks.get('before_compaction')!({ messages: [...history.get('nomodel')!] }
 assert(prompts.length === 0 && lines.some((l) => l.includes('agent_end: no model')) && lines.some((l) => l.includes('before_compaction: no model')), 'no model: nothing is read');
 initLLMClient({ primaryModel: 'zai/glm-5.1', openclawProviders: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } } as Parameters<typeof initLLMClient>[0]);
 assert(tags(await turn('nomodel', 'f2')) === 'f1,f2', `what came without a model is read with one (${tags(prompts)})`);
+// An agent with a model of another provider than the default model is not read.
+const zai = { openclawProviders: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } };
+initLLMClient({ ...zai, agents: { defaults: { model: 'zai/glm-5.1' }, list: [{ id: 'boss', default: true }, { id: 'main', model: 'openai/gpt-5' }] } } as Parameters<typeof initLLMClient>[0]);
+lines.length = 0;
+const own = await turn('own-agent', 'g1');
+await hooks.get('before_compaction')!({ messages: [...history.get('own-agent')!] }, { sessionKey: 'own-agent' });
+await hooks.get('before_reset')!({ messages: [...history.get('own-agent')!] }, { sessionKey: 'own-agent' });
+assert(own.length === 0 && prompts.length === 0, 'agent with another provider: nothing is read, by any hook');
+assert(['agent_end', 'before_compaction', 'before_reset'].every((hook) => lines.some((l) => l.includes(`${hook}: Automatic memory is off for agent "main"`))), 'and the log says why');
+
+// OpenClaw lists CLI commands by registering without a runtime: reading it throws (2026.12.18).
+let commands = 0;
+lines.length = 0;
+plugin.register({
+  logger: { info: log, warn: log, error: log, debug: noop },
+  config: {}, pluginConfig: {}, registrationMode: 'cli-metadata',
+  get runtime(): never { throw new Error('runtime is intentionally unavailable'); },
+  registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, on: noop,
+  registerCli: () => { commands++; },
+} as unknown as Parameters<typeof plugin.register>[0]);
+assert(commands > 0 && !lines.some((l) => l.includes('extraction LLM')), `without a runtime the CLI commands are still registered (${commands})`);
+
 Date.now = realNow;
 
 // --- While an import runs: the group bookkeeping still runs, and the mark stays ---
@@ -759,7 +781,8 @@ Date.now = realNow;
 // The hold ends with any write that succeeds, and an old failure holds no one.
 const marker = () => fs.readFileSync(path.join(dir, 'extract-hook.active'), 'utf8');
 const hoursOn = (hours: number) => { Date.now = () => realNow() + hours * 61 * 60 * 1000; };
-// First end what the tests above left: a write that works.
+// First end what the tests above left: a model for every agent, and a write that works.
+initLLMClient({ primaryModel: 'zai/glm-5.1', openclawProviders: zai.openclawProviders } as Parameters<typeof initLLMClient>[0]);
 model = 'fact';
 refusal = 'none';
 hoursOn(198);

@@ -100,6 +100,10 @@ import {
 import {
   initLLMClient,
   resolveLLMConfig,
+  agentMemoryOff,
+  agentsOffNotes,
+  type HostComplete,
+  noModelReason,
   chatCompletion,
   generateEmbedding,
   getEmbeddingDims,
@@ -110,7 +114,6 @@ import {
 import {
   defaultAuthProfilesRoot,
   readAllProfileKeys,
-  dedupeByProvider,
 } from './llm/llm-profile-reader.js';
 import { LSHHasher } from './embedding/lsh.js';
 import {
@@ -526,6 +529,11 @@ async function extractUnread(
         return false;
       }
       if (parts === limit) return true;
+      // Without a model nothing is read, and no mark may move.
+      if (!resolveLLMConfig()) {
+        logger.info(`${hook}: no model for extraction now; ${unread.length - at} messages not read`);
+        return false;
+      }
       parts++;
       const { batch, read } = readBatch(unread.slice(at), messageToText, (line) => logger.info(`${hook}: ${line}`));
       try {
@@ -3241,31 +3249,51 @@ const plugin = {
     // network triggers) and the aggregated entries are handed to
     // initLLMClient as a plain array.
 
-    let harvestedKeys: Array<{ provider: string; apiKey: string; sourcePath?: string; profileId?: string }> = [];
-    try {
-      const root = defaultAuthProfilesRoot(CONFIG.home);
-      if (root) {
+    const harvestKeys = () => {
+      try {
+        const root = defaultAuthProfilesRoot(CONFIG.home);
         // 3.3.1-rc.2 — readAllProfileKeys merges auth-profiles.json AND
         // the legacy models.json format (pre-auth-profiles OpenClaw
         // installs). Auth-profiles wins when both have the same provider.
-        const all = readAllProfileKeys({ root });
-        // Dedupe so each provider appears once (last-wins — later agent
-        // files shadow earlier ones).
-        const byProvider = dedupeByProvider(all);
-        harvestedKeys = Object.values(byProvider);
+        // All of them: the choice prefers the default agent's profile.
+        return root ? readAllProfileKeys({ root }) : [];
+      } catch (err) {
+        // Never crash plugin init on a bad auth-profiles.json / models.json.
+        const msg = err instanceof Error ? err.message : String(err);
+        api.logger.warn(`TotalReclaw: could not read OpenClaw profile JSONs (${msg}) — falling through to env vars`);
+        return [];
       }
-    } catch (err) {
-      // Never crash plugin init on a bad auth-profiles.json / models.json.
-      const msg = err instanceof Error ? err.message : String(err);
-      api.logger.warn(`TotalReclaw: could not read OpenClaw profile JSONs (${msg}) — falling through to env vars`);
+    };
+    /** The model settings as they are now: OpenClaw applies a change without restarting us. */
+    const modelSettings = () => {
+      const host = api as unknown as { runtime?: { config?: { current?: () => typeof api.config } } };
+      const config = host.runtime?.config?.current?.() ?? api.config;
+      return {
+        agents: config?.agents,
+        pluginConfig: (config as { plugins?: { entries?: Record<string, { config?: Record<string, unknown> }> } } | undefined)
+          ?.plugins?.entries?.totalreclaw?.config ?? api.pluginConfig,
+        openclawProviders: config?.models?.providers,
+        authProfileKeys: harvestKeys(),
+      };
+    };
+    // While OpenClaw only lists CLI commands, reading `api.runtime` throws, and
+    // a throw here would lose everything registered below.
+    let hostLlm: { complete?: HostComplete } | undefined;
+    let listing = false;
+    try {
+      hostLlm = (api as unknown as { runtime?: { llm?: { complete?: HostComplete } } }).runtime?.llm;
+      void hostLlm?.complete;
+    } catch {
+      listing = true;
     }
+    const complete = listing ? undefined : hostLlm?.complete;
 
     initLLMClient({
-      primaryModel: api.config?.agents?.defaults?.model?.primary as string | undefined,
-      pluginConfig: api.pluginConfig,
-      openclawProviders: api.config?.models?.providers,
-      authProfileKeys: harvestedKeys,
-      logger: api.logger,
+      ...(listing ? { pluginConfig: api.pluginConfig } : modelSettings()),
+      hostComplete: typeof complete === 'function' ? (params) => hostLlm!.complete!(params) : undefined,
+      current: modelSettings,
+      // Nothing is extracted in such a run: its choice is not news.
+      logger: listing || (api as { registrationMode?: string }).registrationMode === 'cli-metadata' ? undefined : api.logger,
     });
 
     // 3.3.1 — memoize plugin-config extraction.interval / extraction.maxFactsPerExtraction
@@ -3342,6 +3370,7 @@ const plugin = {
           isPairingPending: () => needsSetup || memoryUnreachable(),
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
+          agentOff: (sessionKey) => agentOff({ sessionKey }) !== null,
           getExtractInterval,
           getMaxFactsPerExtraction,
           isDedupEnabled: isLlmDedupEnabled,
@@ -3969,7 +3998,8 @@ const plugin = {
                 `TotalReclaw onboarding state: ${stateLabel}.\n` +
                 (stateLabel === 'active'
                   ? 'Memory tools are active on this machine.'
-                  : 'Memory tools are gated. Run `openclaw totalreclaw onboard` (local) or `openclaw totalreclaw pair` (remote) to complete setup.'),
+                  : 'Memory tools are gated. Run `openclaw totalreclaw onboard` (local) or `openclaw totalreclaw pair` (remote) to complete setup.') +
+                (noModelReason() ? `\nAutomatic memory is off. ${noModelReason()}` : agentsOffNotes().map((note) => `\n${note}`).join('')),
             };
           }
           if (sub === 'diag') {
@@ -4155,6 +4185,11 @@ const plugin = {
     /** The messages that may be read for memory (group rule). */
     const readableFor = (ctx: unknown) => (messages: unknown[]) =>
       chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages);
+    /** Why the chat's agent gets no automatic memory, or null. */
+    const agentOff = (ctx: { sessionKey?: string; agentId?: string } | undefined): string | null => {
+      resolveLLMConfig(); // the settings as they are now
+      return agentMemoryOff(ctx?.agentId ?? /^agent:([^:]+):/.exec(ctx?.sessionKey ?? '')?.[1]);
+    };
 
     api.on(
       'message_received',
@@ -4905,6 +4940,12 @@ const plugin = {
                 cycleDone();
                 return;
               }
+              const why = agentOff(ctx as { sessionKey?: string; agentId?: string });
+              if (why) {
+                api.logger.info(`agent_end: ${why}`);
+                cycleDone();
+                return;
+              }
               if (!resolveLLMConfig()) {
                 api.logger.info('agent_end: no model for extraction; not read');
                 cycleDone();
@@ -4984,7 +5025,7 @@ const plugin = {
                 }
                 cycleDone();
                 // A used-up allowance is no failure of this part: it is read later.
-                if (quotaUsedUp()) throw err;
+                if (quotaUsedUp() || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
                 const tries = extractionFailures.failed(session);
                 const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
                 if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {
@@ -5043,6 +5084,11 @@ const plugin = {
           const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
           const messages = evt?.messages?.length ? evt.messages : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
+          const why = agentOff(ctx as { sessionKey?: string; agentId?: string });
+          if (why) {
+            api.logger.info(`before_compaction: ${why}`);
+            return;
+          }
           if (quotaUsedUp()) {
             api.logger.info('before_compaction: monthly allowance used up; not extracting');
             return;
@@ -5130,6 +5176,11 @@ const plugin = {
           const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
           const messages = evt?.messages?.length ? evt.messages : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
+          const why = agentOff(ctx as { sessionKey?: string; agentId?: string });
+          if (why) {
+            api.logger.info(`before_reset: ${why}`);
+            return;
+          }
           if (quotaUsedUp()) {
             api.logger.info('before_reset: monthly allowance used up; not extracting');
             return;
