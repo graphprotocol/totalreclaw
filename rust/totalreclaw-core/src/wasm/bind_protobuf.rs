@@ -36,6 +36,12 @@ pub fn wasm_encode_fact_protobuf_keyed(json: &str) -> Result<Vec<u8>, JsError> {
     protobuf::encode_fact_protobuf_keyed(&fact_payload_from_json(json)?).map_err(to_js_error)
 }
 
+/// The owner (field 3) of an encoded fact record; `undefined` when it cannot be read.
+#[wasm_bindgen(js_name = "factOwner")]
+pub fn wasm_fact_owner(payload: &[u8]) -> Option<String> {
+    protobuf::fact_owner(payload)
+}
+
 fn fact_payload_from_json(json: &str) -> Result<protobuf::FactPayload, JsError> {
     let payload: FactPayloadJson =
         serde_json::from_str(json).map_err(|e| JsError::new(&format!("invalid JSON: {}", crate::forget_guard::json_place(&e))))?;

@@ -219,6 +219,7 @@ assert(protobufBytes.length > 0, 'protobuf is non-empty');
 const bytesStr = new TextDecoder().decode(protobufBytes);
 assert(bytesStr.includes('test-fact-id'), 'protobuf contains fact ID');
 
+assert(wasm.factOwner(new Uint8Array()) === undefined, 'factOwner of an unreadable record is undefined');
 const tombstoneBytes = wasm.encodeTombstoneProtobuf('fact-to-delete', '0xOwner');
 assert(tombstoneBytes instanceof Uint8Array, 'encodeTombstoneProtobuf returns Uint8Array');
 assert(tombstoneBytes.length > 0, 'tombstone is non-empty');

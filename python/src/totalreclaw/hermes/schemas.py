@@ -89,7 +89,9 @@ REMEMBER = {
                     "Fact id of one stored memory that this text corrects or "
                     "updates, from totalreclaw_recall or a possible_duplicate "
                     "result. The new text is stored and the old memory "
-                    "is removed in one call. Leave it out for a new fact."
+                    "is removed in one call. If the old memory is pinned, the "
+                    "user is asked first and the new one is pinned too. Leave "
+                    "it out for a new fact."
                 ),
             },
             "allow_sensitive": {

@@ -154,3 +154,13 @@ pub(crate) fn py_encode_tombstone_protobuf_keyed<'py>(
     let encoded = protobuf::encode_tombstone_protobuf_keyed(fact_id, owner);
     Ok(PyBytes::new(py, &encoded))
 }
+
+/// The owner (field 3) of an encoded fact record.
+///
+/// Returns:
+///     str, or ``None`` when it cannot be read.
+#[pyfunction]
+#[pyo3(name = "fact_owner")]
+pub(crate) fn py_fact_owner(payload: &[u8]) -> Option<String> {
+    protobuf::fact_owner(payload)
+}

@@ -192,6 +192,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_encode_tombstone_protobuf, m)?)?;
     m.add_function(wrap_pyfunction!(py_encode_fact_protobuf_keyed, m)?)?;
     m.add_function(wrap_pyfunction!(py_encode_tombstone_protobuf_keyed, m)?)?;
+    m.add_function(wrap_pyfunction!(py_fact_owner, m)?)?;
 
     // Debrief
     m.add_function(wrap_pyfunction!(py_parse_debrief_response, m)?)?;

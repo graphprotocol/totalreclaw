@@ -420,6 +420,10 @@ def test_decode_rejects_bad_length_and_bad_json():
 # ---------------------------------------------------------------------------
 
 
+def test_fact_owner_of_an_unreadable_record_is_none():
+    assert totalreclaw_core.fact_owner(b"") is None
+
+
 if __name__ == "__main__":
     test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     passed = 0
