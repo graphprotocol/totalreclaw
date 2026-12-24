@@ -2609,7 +2609,21 @@ function withOwnAccount(args: unknown): Record<string, unknown> {
   return { ...(args as Record<string, unknown>), ...(own ? { wallet_address: own } : {}) };
 }
 
+/**
+ * A self-hosted server has no plan and no own account to ask about: status and
+ * upgrade send nothing there, never a typed address. `null` otherwise.
+ */
+function noPlanResponse(): ToolResponse | null {
+  if (process.env.TOTALRECLAW_SELF_HOSTED !== 'true') return null;
+  return {
+    content: [{ type: 'text', text: JSON.stringify({ error: 'A self-hosted server has no paid plan.' }) }],
+    isError: true,
+  };
+}
+
 async function statusHandler(args: unknown): Promise<ToolResponse> {
+  const noPlan = noPlanResponse();
+  if (noPlan) return noPlan;
   const generation = accountGeneration;
   const authKeyHex = subgraphState
     ? Buffer.from(subgraphState.authKey).toString('hex')
@@ -2722,13 +2736,8 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
 }
 
 async function upgradeHandler(args: unknown): Promise<ToolResponse> {
-  // No paid plan there, and no own account: never buy for a typed address.
-  if (process.env.TOTALRECLAW_SELF_HOSTED === 'true') {
-    return {
-      content: [{ type: 'text', text: JSON.stringify({ error: 'A self-hosted server has no paid plan.' }) }],
-      isError: true,
-    };
-  }
+  const noPlan = noPlanResponse();
+  if (noPlan) return noPlan;
   const authKeyHex = subgraphState
     ? Buffer.from(subgraphState.authKey).toString('hex')
     : '';

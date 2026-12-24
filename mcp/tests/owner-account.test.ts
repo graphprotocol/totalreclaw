@@ -152,10 +152,12 @@ test.each([
   }
 }, 60_000);
 
-test('built server, self-hosted: no upgrade for a typed address', async () => {
+test('built server, self-hosted: status and upgrade send no typed address', async () => {
   const server = await startServer({ TOTALRECLAW_SELF_HOSTED: 'true', TOTALRECLAW_RECOVERY_PHRASE: 'a password' });
   try {
-    expect(JSON.parse(await server.call('totalreclaw_upgrade', { wallet_address: TYPED })).error).toContain('no paid plan');
+    for (const tool of ['totalreclaw_status', 'totalreclaw_upgrade']) {
+      expect(await server.call(tool, { wallet_address: TYPED })).toContain('no paid plan');
+    }
     expect(server.netLog().toLowerCase()).not.toContain(TYPED);
   } finally {
     server.stop();

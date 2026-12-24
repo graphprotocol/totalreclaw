@@ -35,10 +35,12 @@ export function fileAddressNote(fileAddress: string, ownerAddress: string, accou
   const named = fileAddress.toLowerCase();
   if (named === account.toLowerCase()) return undefined;
   if (named === ownerAddress.toLowerCase()) {
-    // Nothing was saved under it: the index keys records by the sending account.
+    // Some Hermes versions wrote this. An index that takes the owner from the
+    // record (DataEdge V1) holds what was saved with it under that address.
     return (
       "The credentials file names the signing key's own address as the account. " +
-      'TotalReclaw uses the account address of the key.'
+      'TotalReclaw uses the account address of the key. Memories saved earlier under ' +
+      "the key's own address may not be shown."
     );
   }
   return (
