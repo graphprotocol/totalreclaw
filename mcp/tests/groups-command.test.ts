@@ -1,5 +1,5 @@
 /**
- * #1056: `npx @totalreclaw/mcp-server groups`, the owner's way to allow a group
+ * `npx @totalreclaw/mcp-server groups`, the owner's way to allow a group
  * on a host without the OpenClaw plugin. Changes run in the user's own
  * terminal only.
  */

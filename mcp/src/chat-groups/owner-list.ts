@@ -1,7 +1,7 @@
 // GENERATED from skill/plugin/chat-groups/owner-list.ts by skill/scripts/sync-forget.mjs. Do not edit.
 /**
  * The words of the owner's command about groups: list, allow, block, remove,
- * jobs. The OpenClaw plugin and the MCP server answer them the same way (#1056);
+ * jobs. The OpenClaw plugin and the MCP server answer them the same way;
  * each checks for itself who is asking. The plugin holds the source and
  * skill/scripts/sync-forget.mjs copies it into the MCP server.
  */

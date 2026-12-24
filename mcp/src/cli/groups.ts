@@ -1,6 +1,6 @@
 /**
- * `groups`: the owner's command for an MCP host without the OpenClaw plugin
- * (#1056). Not a tool, so the agent cannot allow a group with a tool call.
+ * `groups`: the owner's command for an MCP host without the OpenClaw plugin.
+ * Not a tool, so the agent cannot allow a group with a tool call.
  * Every change runs in the user's own terminal only (see `own-terminal.ts`);
  * the list is shown anywhere.
  */
