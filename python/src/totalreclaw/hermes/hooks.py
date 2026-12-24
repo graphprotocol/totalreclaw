@@ -774,7 +774,7 @@ def _maybe_queue_update_notice(state: "PluginState", billing: dict) -> None:
             return
         notice = maybe_build_update_notice(latest, __version__)
         if notice:
-            state.set_quota_warning(notice)
+            state.push_quota_notice(notice)  # keeps what is waiting
             # Burn the 24h window only after the notice is actually queued.
             mark_notified()
             logger.info(

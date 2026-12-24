@@ -729,3 +729,12 @@ def test_a_used_up_quota_told_while_the_batch_ran_is_not_told_again(env, monkeyp
     told = live.get_quota_warning()
     assert "OTHER" in told and WRITE_REFUSED_PREFIX not in told
     assert live.write_quota_announced is True
+
+
+def test_an_update_notice_does_not_replace_a_waiting_notice(env, monkeypatch):
+    monkeypatch.setattr("totalreclaw.update_notice.maybe_build_update_notice", lambda *a: "NEW VERSION")
+    monkeypatch.setattr("totalreclaw.update_notice.mark_notified", lambda: None)
+    st = _state()
+    st.push_quota_notice("WAITING")
+    hooks._maybe_queue_update_notice(st, {"features": {"latest_stable_python": "99.0.0"}})
+    assert "WAITING" in st.get_quota_warning() and "NEW VERSION" in st.get_quota_warning()

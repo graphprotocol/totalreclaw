@@ -1388,10 +1388,20 @@ class AgentState:
             # Either direction of containment counts. Catches agent
             # paraphrase-shortening AND verbatim echo.
             if norm in other or other in norm:
-                saves = getattr(self, "_explicit_saves", [])
-                self._explicit_saves = [*saves, other][-20:]
                 return True
         return False
+
+    def mark_left_to_extraction(self, text: str) -> None:
+        """A save the user asked for was left to the extraction of this
+        message (#1098): its batch is not dropped as refused."""
+        norm = _normalize_for_dedup(text or "")
+        if not norm:
+            return
+        for entry in getattr(self, "_pending_extract_buffer", []):
+            other = entry["text_normalized"]
+            if other and (norm in other or other in norm):
+                saves = getattr(self, "_explicit_saves", [])
+                self._explicit_saves = [*saves, other][-20:]
 
     def holds_explicit_save(self, content) -> bool:
         """Is *content* a message a save the user asked for was left to?"""

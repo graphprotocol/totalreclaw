@@ -501,3 +501,23 @@ def test_pins_without_a_vector_do_not_push_out_a_close_pin(run, monkeypatch):
     close = SimpleNamespace(id="p9", text="Analytics moves to ClickHouse.", pinned=True, embedding=[1.0, 0.9])
     _, asked = run(_crystal(), [set()] * 4, found=(*blind, close))
     assert close.text in [pinned for pinned, _ in asked]
+
+
+def test_the_word_user_is_not_a_shared_word(monkeypatch):
+    def broken(text):
+        raise OSError("no model")
+
+    others = [_blind(i, f"User likes jazz{i}.") for i in range(4)]
+    close = _blind(9, "Analytics stays in Postgres until the whole finance group signs.")
+    assert _check(monkeypatch, [*others, close], broken) == [close.text]
+
+
+def test_pins_whose_vector_cannot_be_made_are_ranked_by_shared_words(monkeypatch):
+    def only_the_summary(text):
+        if text.startswith("Pinned") or text.startswith("Analytics stays"):
+            raise OSError("no vector for this text")
+        return [1.0, 0.0]
+
+    others = [_blind(i, f"Pinned: decided about something else entirely, number {i}.") for i in range(4)]
+    close = _blind(9, "Analytics stays in Postgres.")
+    assert _check(monkeypatch, [*others, close], only_the_summary)[0] == close.text

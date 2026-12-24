@@ -449,6 +449,7 @@ async def remember(
             embedding, embedding_ready = _embed_for_remember(text), True
         suppress = not await _pinned_near(client, text, embedding)
     if suppress:
+        state.mark_left_to_extraction(text)
         state.increment_suppressed_writes()
         logger.info("totalreclaw_remember suppressed (duplicate of pending auto-extract)")
         return _keep_answers({
