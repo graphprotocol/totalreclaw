@@ -378,10 +378,11 @@ again. It prints a notice once. All memory tools work as before.
 - The old file is kept as `~/.totalreclaw/credentials.json.bak` (mode `0600`). It
   can hold your phrase in plain text. If the phrase was in the OS keychain, the
   entry stays there and the `.bak` file does not hold the phrase.
-- **After the migration, the phrase cannot be recovered from this host.** Your
-  own copy of the phrase is the only long-term way back to your vault.
+- **The new credentials do not contain the phrase. After you delete the backup,
+  it cannot be recovered from this host.** Your own copy of the phrase is the
+  only long-term way back to your vault.
 - **The `.bak` file is the way back** to the old state: restore it and install
-  the previous version. It is kept for one release cycle.
+  the previous version. It stays until you delete it.
 
 When you no longer need it, you can delete the backup.
 Only the user does this, in their own terminal, after they have checked their
