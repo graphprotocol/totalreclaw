@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { MARKS_FILE, addMark, clearMark, readClosed, readMarks, setClosed, startMarks, startReaderMarks } from './files.js';
+import { MARKS_FILE, addMark, clearMark, readClosed, readMarks, replaceBrokenMarks, setClosed, startMarks, startReaderMarks } from './files.js';
 
 let passed = 0;
 let failed = 0;
@@ -40,6 +40,13 @@ assert(throws(() => setClosed(dir, 'a', [[0, 1]])), 'nor setClosed');
 assert(throws(() => clearMark(dir, 'a')), 'nor clearMark');
 assert(throws(() => startMarks(dir)) && throws(() => startReaderMarks(dir)), 'nor the first starts');
 assert(Object.keys(readMarks(dir)).join() === 'a' && readClosed(dir, 'a').ranges.length === 0, 'the file is as it was');
+
+// Nothing to write: no lock is asked for (a read-only folder, a lock left by a kill).
+fs.rmSync(lock);
+startMarks(dir);
+fs.writeFileSync(lock, '');
+assert(!throws(() => [startMarks(dir), startReaderMarks(dir), replaceBrokenMarks(dir)]), 'the starts and the repair read only, when done');
+assert(!throws(() => [addMark(dir, 'a', 'g1'), clearMark(dir, 'none')]), 'so do a mark that is there and a reset without one');
 
 // It lets go a moment later: the change waits for it.
 const other = spawn(process.execPath, ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(lock)}), 200)`]);
