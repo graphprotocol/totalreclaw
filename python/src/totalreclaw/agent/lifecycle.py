@@ -2309,6 +2309,14 @@ DRAIN_RECENT_LIMIT = 50
 #: A queued fact that fails this many drains for a non-quota reason is dropped.
 _DRAIN_MAX_ATTEMPTS = 5
 
+#: A queued fact whose group failed this often is sent alone, so that one bad
+#: fact does not hold back the others.
+_SEND_ALONE_AFTER = 2
+
+#: A queued fact refused before the send counts no try for this long; after it,
+#: at most one try in this time.
+_REFUSED_MAX_AGE_S = 24 * 3600.0
+
 
 def _pending_store(client) -> Optional[PendingStoreQueue]:
     """The client's retry queue, or ``None`` (unconfigured, mocks, errors)."""
@@ -2340,12 +2348,10 @@ def _announce_write_quota(
         logger.debug("write quota notice not queued: %s", e)
 
 
-def _surely_not_stored(exc: BaseException, n: int) -> list[int]:
-    """Positions of a failed ``remember_batch`` of *n* facts that are proven not
-    stored, besides ``unsent``."""
+def _surely_not_stored(exc: BaseException) -> list[int]:
+    """Positions of a failed ``remember_batch`` that are proven not stored,
+    besides ``unsent`` (sent, then reverted or dropped)."""
     for e in (exc, exc.__cause__):
-        if getattr(e, "nothing_sent", False) is True:
-            return list(range(n))  # failed before any group was started
         found = getattr(e, "not_stored", None)
         if isinstance(found, list):
             return found
@@ -2362,12 +2368,14 @@ def _queue_unconfirmed_chunk(client, chunk: list, results: list, exc: BaseExcept
       in the write ledger (so the write gate will not store it again) and queued
       as ``maybe_stored`` with the op's hashes; the drain resolves the op first;
     * another failure with proof that nothing was stored
-      (``BatchStoreError.not_stored``, or a failure before any group started):
+      (``BatchStoreError.not_stored``):
       queued the same way (#1063). Any other error is left alone, so nothing is
       stored twice.
     """
     unsent, maybe_ops = _batch_outcome_flags(exc)
-    unsent = sorted(set(unsent) | set(_surely_not_stored(exc, len(chunk))))
+    unsent = sorted(set(unsent) | set(_surely_not_stored(exc)))
+    if isinstance(exc, RelayReadBlocked):  # raised before any group is started
+        unsent = list(range(len(chunk)))
     if not unsent and not maybe_ops:
         return set()
     queue = _pending_store(client)
@@ -2448,7 +2456,8 @@ def _queue_crystal(client, crystal, fields: dict, exc: BaseException, kind: str)
 def _handle_write_quota(
     state: "AgentState", client, err: RelayWriteQuotaExceeded, refused: list[dict],
     *, what: str = "auto-extracted facts",
-) -> None:
+) -> int:
+    """Returns how many of *refused* are queued."""
     try:
         state.invalidate_billing_cache()
     except Exception:
@@ -2467,6 +2476,7 @@ def _handle_write_quota(
         what, queued, lost,
     )
     _announce_write_quota(state, client, err, queued=queued, lost=lost)
+    return queued
 
 
 def _after_successful_write(state: "AgentState", client) -> None:
@@ -2922,7 +2932,31 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         )
     if not to_store:
         return 0
+    # One group, but a fact whose group failed before goes alone: the others
+    # are not held back by it, and it alone runs out of tries.
+    rows = list(zip(to_store, to_store_entries, to_store_old))
+    alone = [
+        r for r in rows
+        if max(int(r[1].get("refusals") or 0), int(r[1].get("attempts") or 0)) >= _SEND_ALONE_AFTER
+    ]
+    groups = [[r for r in rows if r not in alone]] + [[r] for r in alone]
+    groups = [g for g in groups if g]
+    stored = 0
+    for n, group in enumerate(groups):
+        got, stop = _submit_queued(state, client, queue, *(list(column) for column in zip(*group)))
+        stored += got
+        if stop:  # no quota or the program ends: the rest goes back as it is
+            queue.put_back([entry for g in groups[n + 1:] for _, entry, _ in g])
+            break
+    return stored
 
+
+def _submit_queued(
+    state: "AgentState", client, queue: PendingStoreQueue,
+    to_store: list, to_store_entries: list, to_store_old: list,
+) -> tuple[int, bool]:
+    """Store one group of queued facts. Returns ``(stored, stop)``; ``stop``
+    when no other group may be tried now."""
     failure: Optional[Exception] = None
     shutdown = False
     try:
@@ -2950,7 +2984,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             pass
         _announce_write_quota(state, client, e, queued=len(back), lost=0)
         logger.info("pending store: relay still refuses writes; %d fact(s) stay queued", len(back))
-        return stored
+        return stored, True
     except Exception as e:
         # Other groups may have landed (#753), also when interpreter
         # shutdown cut the batch short (#777): only the rest is retried.
@@ -2976,6 +3010,12 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     # Neither counts an attempt (nothing is wrong with the fact).
     if failure is not None and not shutdown and not_stored:
         unsent_pos, maybe_ops = _batch_outcome_flags(failure)
+        refused_pos = set(getattr(failure, "refused", None) or ())
+        if getattr(failure, "nothing_sent", False) is True and _write_outcome_kind(failure) != "unsent":
+            refused_pos = set(range(len(to_store)))
+            unsent_pos = list(refused_pos)
+        if isinstance(failure, RelayReadBlocked):
+            unsent_pos = list(range(len(to_store)))
         if not unsent_pos and not maybe_ops:
             kind = _write_outcome_kind(failure)
             if kind == "unsent":
@@ -2997,6 +3037,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                 }
         unsent_set = set(unsent_pos)
         put_back: list[dict] = []
+        refused: list[dict] = []
         rest: list[dict] = []
         for pos, (fact, entry, fact_id) in enumerate(zip(to_store, to_store_entries, results)):
             if fact_id:
@@ -3006,6 +3047,8 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                 record_write(client, info["fact_id"], fact["text"], fact.get("embedding"))
                 entry["maybe_op"] = {**info, "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
                 put_back.append(entry)
+            elif pos in refused_pos:
+                refused.append(entry)
             elif pos in unsent_set:
                 put_back.append(entry)
             else:
@@ -3016,6 +3059,8 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                 "pending store: %d fact(s) kept with no attempt counted (not sent, or sent and unconfirmed)",
                 len(put_back),
             )
+        if refused:
+            _put_back_refused(state, queue, refused, failure)
         not_stored = rest
     if shutdown:
         # The shutdown is not these facts' fault: they go back as they were,
@@ -3027,6 +3072,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         # vault: retry it (the write gate drops it if it is), up to the
         # attempt limit.
         kept, dropped = _retry_later(queue, not_stored)
+        _tell_dropped(state, dropped)
         logger.warning(
             "pending store: %d queued fact(s) not stored%s; %d kept, %d dropped after %d attempts",
             len(not_stored), f" ({failure})" if failure is not None else "",
@@ -3034,7 +3080,39 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         )
     if stored or failure is None:
         logger.info("pending store: saved %d queued fact(s)", stored)
-    return stored
+    return stored, shutdown
+
+
+def _put_back_refused(
+    state: "AgentState", queue: PendingStoreQueue, entries: list[dict], failure: Exception,
+) -> None:
+    """Put back facts whose every build was refused. They count no try while
+    the refusals are young; then one a day, so they do not wait for ever."""
+    now = time.time()
+    young, due = [], []
+    for entry in entries:
+        entry["refusals"] = int(entry.get("refusals") or 0) + 1
+        since = entry.setdefault("refused_since", now)
+        last = entry.get("refused_counted_at", 0)
+        if now - since > _REFUSED_MAX_AGE_S and now - last > _REFUSED_MAX_AGE_S:
+            entry["refused_counted_at"] = now
+            due.append(entry)
+        else:
+            young.append(entry)
+    queue.put_back(young)
+    logger.warning(
+        "pending store: %d queued fact(s) refused before the send (%s)", len(entries), failure,
+    )
+    if due:
+        _tell_dropped(state, _retry_later(queue, due)[1])
+
+
+def _tell_dropped(state: "AgentState", dropped: int) -> None:
+    if dropped:
+        state.push_quota_notice(
+            f"TotalReclaw: {dropped} waiting memory(ies) could not be saved after "
+            f"{_DRAIN_MAX_ATTEMPTS} tries and were dropped."
+        )
 
 
 def _retry_later(queue: PendingStoreQueue, entries: list[dict]) -> tuple[int, int]:
@@ -3148,6 +3226,14 @@ def _scrub_queued_crystal(fact: dict, ledger: Optional[ForgetLedger]) -> Optiona
     return {**fact, "text": crystal.narrative, "extra_metadata": crystal.to_metadata()}
 
 
+#: What became of a session summary: one word per :func:`session_debrief` run.
+DEBRIEF_OUTCOMES = (
+    "stored", "queued", "unconfirmed", "write_failed", "deferred", "failed",
+    "model", "cut_off", "unreadable", "unknown", "nothing", "too_short", "sensitive", "forgotten",
+    "not_configured",
+)
+
+
 def session_debrief(
     state: "AgentState",
     stored_fact_texts: Optional[list[str]] = None,
@@ -3156,6 +3242,7 @@ def session_debrief(
     session_id: Optional[str] = None,
     skip_reasons: Optional[list] = None,
     said_at: Optional[str] = None,
+    outcome: Optional[list] = None,
 ) -> list[str]:
     """Run session debrief: generate one Crystal summary and store it.
 
@@ -3176,11 +3263,18 @@ def session_debrief(
             ``forgotten``), for a caller that tells the user.
         said_at: ISO 8601 time the messages were said, for a deferred Crystal.
             ``None`` (the live path) uses the time of the last turn.
+        outcome: gets exactly one word of :data:`DEBRIEF_OUTCOMES`.
 
     Returns:
         List containing the Crystal fact id, or empty list on failure.
     """
+    def done(word: str) -> None:
+        assert word in DEBRIEF_OUTCOMES, word
+        if outcome is not None:
+            outcome.append(word)
+
     if not state.is_configured():
+        done("not_configured")
         return []
 
     all_messages = state.get_all_messages()
@@ -3189,10 +3283,12 @@ def session_debrief(
         stored_fact_texts = []
 
     if not gate_already_passed and not crystal_gate_passes(len(all_messages), len(stored_fact_texts)):
+        done("too_short")
         return []
 
     client = state.get_client()
     if not client:
+        done("not_configured")
         return []
 
     stored_fact_ids: list[str] = []
@@ -3206,6 +3302,7 @@ def session_debrief(
         ))
         if model_failed and skip_reasons is not None:
             skip_reasons.append("model")
+        word = model_failed[0] if model_failed else "nothing"
         blocked = None
         if crystal:
             res, cleaned = screen_summary(crystal.narrative, crystal.to_metadata())
@@ -3226,12 +3323,16 @@ def session_debrief(
             crystal = None
             if skip_reasons is not None:
                 skip_reasons.append("sensitive")
+        if blocked is not None:
+            word = "sensitive"
         if crystal:
             # The Crystal reads the whole conversation, including a fact the
             # user forgot mid-session (#605 / #640). Drop those parts.
             crystal = _scrub_crystal(crystal, _forget_ledger(client))
-            if crystal is None and skip_reasons is not None:
-                skip_reasons.append("forgotten")
+            if crystal is None:
+                word = "forgotten"
+                if skip_reasons is not None:
+                    skip_reasons.append("forgotten")
         if crystal:
             # Tag the Crystal with the active conversation's session_id so it
             # groups with the same conversation's atomic facts in a vault reader
@@ -3258,40 +3359,51 @@ def session_debrief(
             )[0]:
                 if skip_reasons is not None:
                     skip_reasons.append("forgotten")
+                done("forgotten")
                 return stored_fact_ids
+            word = "write_failed"
             try:
                 fact_id = run_sync(
                     client.remember(crystal.narrative, source="hermes_debrief", **fields)
                 )
                 if fact_id:
                     stored_fact_ids.append(fact_id)
+                    word = "stored"
                     logger.info("Session Crystal stored (id=%s, importance=%d)", fact_id, crystal.importance)
             except InterpreterShutdownError:
                 raise
             except RelayWriteQuotaExceeded as e:
                 # #749: keep it for later, like refused auto-extracted facts.
-                _handle_write_quota(
+                kept = _handle_write_quota(
                     state, client, e, [{"text": crystal.narrative, **fields}],
                     what="the session Crystal",
                 )
+                word = "queued" if kept else "write_failed"
             except Exception as e:
                 if is_interpreter_shutdown_error(e):
                     raise InterpreterShutdownError(str(e)) from e
                 kind = _write_outcome_kind(e)
                 if kind and _queue_crystal(client, crystal, fields, e, kind):
-                    pass  # #646/#650: kept for the drain (see _queue_crystal)
+                    # #646/#650: kept for the drain (see _queue_crystal)
+                    word = "unconfirmed" if kind == "maybe" else "queued"
                 else:
+                    if kind == "maybe":  # sent, and no queue to check it later
+                        word = "unknown"
                     logger.warning("Failed to store Crystal: %s", e)
+        done(word)
     except InterpreterShutdownError:
+        done("deferred")
         logger.warning(
             "TotalReclaw: session Crystal deferred — interpreter shutdown race; "
             "next session will re-run extract on the drained messages."
         )
     except Exception as e:
         if is_interpreter_shutdown_error(e):
+            done("deferred")
             logger.warning(
                 "TotalReclaw: session Crystal deferred — interpreter shutdown race."
             )
         else:
+            done("failed")
             logger.warning("Session Crystal generation failed: %s", e)
     return stored_fact_ids

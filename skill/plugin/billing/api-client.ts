@@ -99,21 +99,33 @@ export function createApiClient(serverUrl: string) {
   // ------------------------------------------------------------------
 
   /**
+   * The server's error code, when it is one. The rest of an answer stays out of
+   * errors: they reach tool results.
+   */
+  function errorCode(answer: unknown): string | undefined {
+    const code = (answer as { error_code?: unknown } | null)?.error_code;
+    return typeof code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(code) ? code : undefined;
+  }
+
+  /**
    * Throw a descriptive error when the server returns a non-2xx status.
    */
   async function assertOk(res: Response, context: string): Promise<void> {
     if (res.ok) return;
-    let body: string;
-    try {
-      body = await res.text();
-    } catch {
-      body = '(could not read response body)';
-    }
+    const code = errorCode(await res.json().catch(() => null));
     const hint = res.status === 401
       ? ' Authentication failed. If using a recovery phrase, check that all 12 words are in the correct order and spelled correctly.'
       : '';
-    // `status` lets a log line say what failed without the response body.
-    throw Object.assign(new Error(`${context}: HTTP ${res.status} - ${body}${hint}`), { status: res.status });
+    // `status` lets a log line say what failed without reading the message.
+    throw Object.assign(
+      new Error(`${context}: HTTP ${res.status}${code ? ` (${code})` : ''}${hint}`),
+      { status: res.status },
+    );
+  }
+
+  /** An answer that says it failed. */
+  function refused(context: string, answer: unknown): Error {
+    return new Error(`${context}: server returned success=false - ${errorCode(answer) ?? 'no error code'}`);
   }
 
   // ------------------------------------------------------------------
@@ -143,13 +155,11 @@ export function createApiClient(serverUrl: string) {
       await assertOk(res, 'register');
       const json = (await res.json()) as Record<string, unknown>;
       if (!json.success && json.error_code !== 'USER_EXISTS') {
-        throw new Error(
-          `register: server returned success=false - ${json.error_code}: ${json.error_message}`,
-        );
+        throw refused('register', json);
       }
       if (!json.user_id) {
         throw new Error(
-          `register: server did not return user_id (error_code=${json.error_code})`,
+          `register: server did not return user_id (error_code=${errorCode(json)})`,
         );
       }
       return { user_id: json.user_id as string };
@@ -181,9 +191,7 @@ export function createApiClient(serverUrl: string) {
       await assertOk(res, 'store');
       const json = (await res.json()) as Record<string, unknown>;
       if (!json.success) {
-        throw new Error(
-          `store: server returned success=false - ${json.error_code}: ${json.error_message}`,
-        );
+        throw refused('store', json);
       }
       return {
         ids: (json.ids as string[]) ?? [],
@@ -224,9 +232,7 @@ export function createApiClient(serverUrl: string) {
       await assertOk(res, 'search');
       const json = (await res.json()) as Record<string, unknown>;
       if (!json.success) {
-        throw new Error(
-          `search: server returned success=false - ${json.error_code}: ${json.error_message}`,
-        );
+        throw refused('search', json);
       }
       return (json.results as SearchCandidate[]) ?? [];
     },
@@ -250,9 +256,7 @@ export function createApiClient(serverUrl: string) {
       await assertOk(res, 'deleteFact');
       const json = (await res.json()) as Record<string, unknown>;
       if (!json.success) {
-        throw new Error(
-          `deleteFact: server returned success=false - ${json.error_code}: ${json.error_message}`,
-        );
+        throw refused('deleteFact', json);
       }
     },
 
@@ -278,9 +282,7 @@ export function createApiClient(serverUrl: string) {
       await assertOk(res, 'batchDelete');
       const json = (await res.json()) as Record<string, unknown>;
       if (!json.success) {
-        throw new Error(
-          `batchDelete: server returned success=false - ${json.error_code}: ${json.error_message}`,
-        );
+        throw refused('batchDelete', json);
       }
       return (json.deleted_count as number) ?? 0;
     },
@@ -313,9 +315,7 @@ export function createApiClient(serverUrl: string) {
       await assertOk(res, 'exportFacts');
       const json = (await res.json()) as Record<string, unknown>;
       if (!json.success) {
-        throw new Error(
-          `exportFacts: server returned success=false - ${json.error_code}: ${json.error_message}`,
-        );
+        throw refused('exportFacts', json);
       }
       return {
         facts: (json.facts as ExportedFact[]) ?? [],
