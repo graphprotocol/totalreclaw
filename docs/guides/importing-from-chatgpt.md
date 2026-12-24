@@ -102,15 +102,14 @@ Always preview before importing:
 
 > "Import my ChatGPT memories with dry run first"
 
-This parses your data and shows an estimate: `total_chunks`, `est_facts`, `est_minutes`, `est_completion_iso`, and the projected LLM cost. Review and confirm before running the actual import.
+This parses your data and shows an estimate: the number of parts, the memories and the minutes. Review and confirm before running the actual import.
 
 ---
 
 ## File size limits
 
 - **Hard cap**: 500 MB per import file. Larger files are rejected up-front with guidance to split.
-- **RAM pre-flight**: imports require ~10× the file size in free RAM (JSON parse peak overhead). The tool checks available memory before loading and aborts with a clear error if the gateway / host doesn't have enough headroom. Workarounds: split the export, or upgrade your VPS.
-- **Streaming parser**: not yet — phase 2 follow-up.
+- **RAM check**: an import needs free RAM of about 2× the file size. If there is less, it stops with a clear error before it loads the file. Split the export, or use a machine with more memory.
 
 ---
 
@@ -136,7 +135,7 @@ Imported memories behave identically to natively stored ones:
 ## Abort + resume
 
 - **Abort**: say "stop the import" — the background loop exits at the next chunk boundary. Already-stored facts stay (dedup makes resume idempotent, except imports through the MCP server in self-hosted mode, which currently store duplicates ([#784](https://github.com/graphprotocol/totalreclaw/issues/784))).
-- **Resume**: re-run the import with the same file (not in self-hosted MCP mode, where it stores duplicates, #784). State persists in `~/.totalreclaw/import-state/<import_id>.json`; on OpenClaw a resumed import reads only the parts that were not read yet. On OpenClaw + Hermes, restarts auto-resume if the previous run was less than 1 hour ago. On OpenClaw only the gateway resumes on its own, and an import has at most one running copy. If the `import` command stops while the gateway is running, the gateway picks the import up only at its next start: run `openclaw totalreclaw import from <source> --file <path> --resume <import_id>` to go on at once.
+- **Resume**: re-run the import with the same file (not in self-hosted MCP mode, where it stores duplicates, #784). State persists in `~/.totalreclaw/import-state/<import_id>.json`; on OpenClaw a resumed import reads only the parts that were not read yet. In Hermes, a restart ends a running import: run the same import again, and finished parts are skipped. On OpenClaw the gateway resumes an import on its own at its next start if the previous run was less than 1 hour ago, and an import has at most one running copy. If the `import` command stops while the gateway is running, the gateway picks the import up only at its next start: run `openclaw totalreclaw import from <source> --file <path> --resume <import_id>` to go on at once.
 
 ---
 
@@ -144,5 +143,4 @@ Imported memories behave identically to natively stored ones:
 
 - **Start with memories, not conversations.** ChatGPT memories are pre-curated and import cleanly with minimal LLM cost. The full conversation export is noisier and costs more LLM tokens.
 - **Review after import.** Run `totalreclaw_recall` with a few queries to verify the imported facts make sense.
-- **Use consolidate after large imports.** If you import from both methods, run `totalreclaw_consolidate` with `dry_run=true` to find and merge near-duplicates.
 - **Curate manually if needed.** Use `totalreclaw_forget` to remove any imported facts that are outdated or incorrect.
