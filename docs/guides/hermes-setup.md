@@ -492,7 +492,8 @@ Everybody in an allowed group who can talk to the agent can read, change and add
 **Known limits:**
 
 - Notes that Hermes wrote before this version, or before you installed TotalReclaw, carry no mark of the chat they are from. They can still be copied.
-- Where Hermes names no chat (a `/bg` task, a conversation that goes on in the app), a new note is not copied at that moment. A later direct chat copies it.
+- Where Hermes names no chat and nothing says that the conversation came from a group, a new note is not copied at that moment. A later direct chat copies it. A note from a `/bg` task of a group is not copied later when TotalReclaw is the active memory provider, as it is after the setup.
+- A note from a conversation that was begun in another chat and goes on in Hermes' app is never copied, also when that chat was a direct one, because Hermes does not say which it was.
 - Hermes also starts turns itself, for example when a background command has finished. Such a turn follows the chat it answers in.
 - A group conversation that you continue in Hermes' app after `/new` has no memory. The same is true for a direct one, because Hermes does not say which it was.
 - With `plugins.isolation: host` in Hermes' settings, the plugin runs in a process of its own that never knows the chat. Memory is off there in every chat. The default is `in_process`.

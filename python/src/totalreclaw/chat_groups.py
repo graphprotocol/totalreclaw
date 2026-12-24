@@ -485,7 +485,7 @@ _broken_turns = (None, 0)  # which state of the broken file, turns
 
 
 def _notice_turns(data: dict) -> int:
-    turns = data.get("notice_turns")
+    turns = data.get("notice_tries")
     return turns if type(turns) is int else 0
 
 
@@ -496,7 +496,7 @@ def notice_given() -> None:
     try:
         with _locked(seen_path()):
             data = _read_seen()
-            _write_json(seen_path(), {**data, "notice_turns": _notice_turns(data) + 1})
+            _write_json(seen_path(), {**data, "notice_tries": _notice_turns(data) + 1})
     except Exception as exc:  # noqa: BLE001 - counted in this process
         _uncounted_turns += 1
         logger.debug("TotalReclaw: group notice not counted (%s)", type(exc).__name__)

@@ -414,7 +414,7 @@ def test_the_notice_comes_three_times_at_most(folder, monkeypatch):
     assert cg.notice()
     cg.notice_given()
     assert cg.notice() is None  # a restart does not start again
-    assert json.loads((folder / "groups-seen.json").read_text())["notice_turns"] == 3
+    assert json.loads((folder / "groups-seen.json").read_text())["notice_tries"] == 3
 
 
 def test_the_notice_ends_also_when_nothing_can_be_written(folder, monkeypatch):

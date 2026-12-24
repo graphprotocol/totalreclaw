@@ -5,8 +5,10 @@ Hermes keeps its own notes (``USER.md``, ``MEMORY.md``) and
 longer known. This module watches Hermes' ``memory`` tool, also in Hermes'
 background review, which no memory provider sees. An entry that appears while
 memory is off for the group, or while the conversation still holds text from
-such a time, is remembered by its hash and never copied. Where Hermes names no
-chat, nothing is copied at that moment, but a later direct chat may copy it.
+such a time, is remembered by its hash and never copied. So is one from a
+conversation that was begun in another chat and goes on in the app. Where Hermes
+names no chat and nothing says that the conversation came from a group, nothing
+is copied at that moment, but a later direct chat may copy it.
 
 ``hermes-group-notes.json`` (mode 0600) holds the hashes, no text.
 """

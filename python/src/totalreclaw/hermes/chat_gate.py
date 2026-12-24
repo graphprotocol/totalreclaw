@@ -121,6 +121,9 @@ _host_missing_logged = False
 
 #: The kind of a conversation with another agent.
 AGENT = "agent"
+#: The kind of a conversation that was begun in another chat and goes on in the
+#: app. Hermes does not say whether that chat was a group.
+CONTINUED = "continued"
 #: Who wrote the message of this turn, as Hermes tells the memory provider.
 _author: ContextVar = ContextVar("totalreclaw_turn_author", default=None)
 #: Set when another agent started this ``hermes chat`` for one message. Hermes
@@ -208,9 +211,7 @@ def _chats_of(platform: str, chat_type: str, chat_id: str, key: str, user_id: st
         # The other agent chooses the id of the conversation; Hermes checks who it is.
         return [_agent("a2a", user_id)]
     if key.split(":")[2:3] == ["detached"]:
-        # A conversation of a chat, continued in the app after ``/new``. Its
-        # history can hold the messages of a group, and nothing says which.
-        return [Chat(UNKNOWN)]
+        return [Chat(CONTINUED)]  # after ``/new`` in its chat
     by_key = chat_of_key(key, chat_id)
     chat = classify(platform, chat_type, chat_id) if platform else None
     if chat and by_key and not chat_type and chat.kind == UNKNOWN:
@@ -228,8 +229,9 @@ def _bound_chats(host: dict, serves: bool) -> list:
     # editor binds only its session id, in a process of its own.
     if source in LOCAL_PLATFORMS or (not source and "acp_adapter.server" in sys.modules):
         return [Chat(DIRECT)]
-    # ``hermes --source <label>`` on the command line is no session.
-    return [Chat(UNKNOWN)] if serves else []
+    # ``hermes --source <label>`` on the command line is no session. In the app
+    # the source is the platform where the conversation was begun.
+    return [Chat(CONTINUED if source else UNKNOWN)] if serves else []
 
 
 def _chat_of_target(platform: Any, chat_id: Any) -> Chat:
@@ -409,8 +411,9 @@ def may_copy_note(chat: Decision, session_id: Any = "") -> bool:
 
 
 def of_a_group(chat: Decision) -> bool:
-    """Is it known that this is a group, or a chat the owner can allow like one?"""
-    return chat.kind == GROUP or bool(chat.group_id)
+    """Is this a group, a chat the owner can allow like one, or a conversation
+    that can come from a group?"""
+    return chat.kind in (GROUP, CONTINUED) or bool(chat.group_id)
 
 
 def note_group() -> None:

@@ -1314,6 +1314,49 @@ def test_a_note_is_left_out_for_good_only_in_a_known_group(host, state, notes, w
     assert notes.copy() == (["likes tea"] if on else 1)
 
 
+IN_THE_APP = [
+    # after ``/new`` in the chat (Hermes 0.23)
+    {"HERMES_SESSION_PLATFORM": "local", "HERMES_SESSION_CHAT_TYPE": "dm", "HERMES_SESSION_CHAT_ID": "s1",
+     "HERMES_SESSION_KEY": "agent:main:detached:s1"},
+    {"HERMES_SESSION_KEY": "agent:main:detached:s1"},
+    # opened in the app from the list of all conversations
+    {"HERMES_SESSION_SOURCE": "telegram", "HERMES_SESSION_KEY": "20261223_1"},
+]
+
+
+@pytest.mark.parametrize("path", ["hook", "provider"])
+@pytest.mark.parametrize("app", IN_THE_APP)
+def test_a_group_conversation_that_goes_on_in_the_app(host, state, notes, work, app, path):
+    """What the group said is in its history, so its notes are never copied."""
+    host.chat(GROUP)
+    notes.write("Bob owes Ann money")
+    host.vars = dict(app)
+    chat = chat_gate.decide()
+    assert not chat.allowed and chat_gate.user_note(chat) == chat_gate.NO_CHAT_NOTE
+    if path == "hook":  # also without our memory provider
+        notes.write("Ann moved to Rome", call="c2")
+    else:
+        notes.file.write_text(notes.mr.ENTRY_DELIMITER.join(["Bob owes Ann money", "Ann moved to Rome"]))
+        provider = mp.TotalReclawMemoryProvider(state)
+        provider.initialize("s1", platform="local", chat_type="dm", chat_id="s1")
+        provider.on_memory_write("add", "user", "Ann moved to Rome")
+    notes.restart()
+    host.chat(DIRECT)
+    notes.write("likes tea", call="c3")
+    assert notes.copy() == ["likes tea"]
+
+
+def test_a_bg_task_of_a_group(host, state, notes, work):
+    """Only the memory provider knows the group there."""
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("s", **GROUP)
+    host.vars = {}
+    notes.write("Bob owes Ann money")
+    provider.on_memory_write("add", "user", "Bob owes Ann money")
+    host.chat(DIRECT)
+    assert notes.copy() == 1
+
+
 def test_no_copy_while_a_group_writes(host, notes):
     host.chat(GROUP)
     notes.gn.before_tool(tool_name="memory", session_id="s", tool_call_id="x")
