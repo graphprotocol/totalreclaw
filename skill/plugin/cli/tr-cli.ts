@@ -105,6 +105,7 @@ import { LSHHasher } from '../embedding/lsh.js';
 import { encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
 import { computeEntityTrapdoor } from '../extraction/claims-helper.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
+import { inAgentShell } from '../chat-groups/agent-shell.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -822,6 +823,11 @@ export async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = args[0];
 
+  // In an agent's shell there is no chat to check, so memory is not reachable
+  // from it: the agent has the memory tools, which follow the group rule.
+  if (inAgentShell() && ['remember', 'recall', 'forget', 'pin', 'unpin', 'retype', 'set_scope', 'export', 'import'].includes(cmd ?? '')) {
+    die(`${cmd} does not run in an agent's shell. Use the memory tools, or run it in your own terminal.`);
+  }
   switch (cmd) {
     case 'status': {
       const [jsonMode] = popFlag(args.slice(1), '--json');

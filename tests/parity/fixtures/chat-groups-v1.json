@@ -150,6 +150,7 @@
     {"name": "main session, provider heartbeat", "turn": {"sessionKey": "agent:main:main", "provider": "heartbeat"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "on": false, "kind": "unknown"},
     {"name": "main session, provider cron-event", "turn": {"sessionKey": "agent:main:main", "provider": "cron-event"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "on": false, "kind": "unknown"},
     {"name": "main session, provider exec-event", "turn": {"sessionKey": "agent:main:main", "provider": "exec-event"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "on": false, "kind": "unknown"},
+    {"name": "a turn that a system event started (2026.12.18)", "turn": {"sessionKey": "agent:main:main", "provider": "telegram", "chatId": "55", "trigger": "event"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "on": false, "kind": "unknown"},
     {"name": "heartbeat, jobs allowed", "turn": {"sessionKey": "agent:main:main", "provider": "telegram", "chatId": "55", "trigger": "heartbeat"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "jobs": true, "on": true, "kind": "direct"},
     {"name": "heartbeat to a group, jobs allowed", "turn": {"sessionKey": "agent:main:main", "provider": "telegram", "chatId": "-100", "trigger": "heartbeat"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "jobs": true, "on": false, "kind": "group", "group_id": "telegram:-100"},
     {"name": "discord, group address while the entry says direct", "turn": {"sessionKey": "agent:main:main", "provider": "discord", "chatId": "channel:99"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "discord"}}, "on": false, "kind": "group", "group_id": "discord:99"},
@@ -181,5 +182,21 @@
     {"name": "web chat in main, entry says an allowed group", "turn": {"sessionKey": "agent:main:main", "provider": "webchat"}, "entries": {"agent:main:main": {"chatType": "group", "channel": "telegram", "groupId": "-100"}}, "allowed": ["telegram:-100"], "on": true, "kind": "group", "group_id": "telegram:-100"},
     {"name": "direct entry with its own id", "turn": {"sessionKey": "agent:main:main", "provider": "telegram", "chatId": "55"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram", "groupId": "55"}}, "on": true, "kind": "direct"},
     {"name": "noted id in other letters", "turn": {"sessionKey": "agent:main:main", "provider": "webchat"}, "groups_in_session": {"agent:main:main": ["Telegram:-100"]}, "allowed": ["telegram:-100"], "on": true, "kind": "group", "group_id": "telegram:-100"}
+  ],
+  "readable": [
+    {"name": "no limit, no time", "closed": [], "allowed_since": 0, "said_at": null, "read": true},
+    {"name": "said before the allow", "closed": [], "allowed_since": 1000, "said_at": 999, "read": false},
+    {"name": "said at the allow", "closed": [], "allowed_since": 1000, "said_at": 1000, "read": false},
+    {"name": "said after the allow", "closed": [], "allowed_since": 1000, "said_at": 1001, "read": true},
+    {"name": "a limit and no time counts as older", "closed": [], "allowed_since": 1000, "said_at": null, "read": false},
+    {"name": "a turn without memory and no time", "closed": [[500, 600]], "allowed_since": 0, "said_at": null, "read": false},
+    {"name": "before a job turn", "closed": [[500, 600]], "allowed_since": 0, "said_at": 499, "read": true},
+    {"name": "in a job turn", "closed": [[500, 600]], "allowed_since": 0, "said_at": 550, "read": false},
+    {"name": "after a job turn", "closed": [[500, 600]], "allowed_since": 0, "said_at": 601, "read": true},
+    {"name": "group off: everything up to then", "closed": [[0, 600]], "allowed_since": 0, "said_at": 10, "read": false},
+    {"name": "said after the group was off", "closed": [[0, 600]], "allowed_since": 0, "said_at": 601, "read": true},
+    {"name": "a turn without memory still runs", "closed": [[500, null]], "allowed_since": 0, "said_at": 900, "read": false},
+    {"name": "before the running turn", "closed": [[500, null]], "allowed_since": 0, "said_at": 400, "read": true},
+    {"name": "closed and allowed late: the later limit counts", "closed": [[0, 600]], "allowed_since": 800, "said_at": 700, "read": false}
   ]
 }

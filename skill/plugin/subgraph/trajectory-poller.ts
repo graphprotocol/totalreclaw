@@ -147,6 +147,8 @@ export interface TrajectoryPollerDeps {
   persistFacts: (facts: ExtractedFactLike[]) => Promise<number>;
   /** May what was said in this session be stored? */
   mayRead: (sessionKey: string) => Promise<boolean>;
+  /** For one session: was a line, written at this time, said while memory was on? */
+  readableAt?: (sessionKey: string) => (saidAt: string | undefined) => boolean;
   /** True while the monthly allowance is used up: no model call then. */
   isQuotaUsedUp?: () => boolean;
 }
@@ -377,7 +379,11 @@ export function startTrajectoryPoller(
           for (const key of parsed.keys) {
             if (key && !may.has(key)) may.set(key, await deps.mayRead(key));
           }
-          const keep = parsed.keys.map((key) => !!key && may.get(key) === true);
+          // And only what was said while it was on.
+          const at = new Map([...may.keys()].map((key) => [key, deps.readableAt?.(key)]));
+          const keep = parsed.keys.map(
+            (key, i) => !!key && may.get(key) === true && (at.get(key)?.(parsed.times[i]) ?? true),
+          );
           const messages = parsed.messages.filter((_, i) => keep[i]);
           const ends = parsed.ends.filter((_, i) => keep[i]);
           if (messages.length === 0 && parsed.messages.length > 0) {
@@ -420,7 +426,12 @@ export function startTrajectoryPoller(
             const { kept, dropped } = deps.filterByImportance(rawFacts);
             deps.logger.info(`extractd: importance-filter kept=${kept.length} dropped=${dropped}`);
             const facts = kept.slice(0, deps.getMaxFactsPerExtraction());
-            if (facts.length > 0) {
+            // A group can be blocked, or join, while the model reads.
+            let stillOn = true;
+            for (const key of may.keys()) if (may.get(key) && !(await deps.mayRead(key))) stillOn = false;
+            if (!stillOn) {
+              deps.logger.info('extractd: memory was switched off meanwhile; nothing stored');
+            } else if (facts.length > 0) {
               const stored = await deps.persistFacts(facts);
               deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
             } else {
@@ -533,11 +544,13 @@ export function parseNewMessages(
   ends: number[];
   /** The session of the line of each message. */
   keys: Array<string | undefined>;
+  /** When the line of each message was written. */
+  times: Array<string | undefined>;
   newOffset: number;
 } {
   const stat = fs.statSync(file);
   if (stat.size <= lastOffset) {
-    return { messages: [], ends: [], keys: [], newOffset: stat.size };
+    return { messages: [], ends: [], keys: [], times: [], newOffset: stat.size };
   }
   const fd = fs.openSync(file, 'r');
   let text: string;
@@ -556,6 +569,7 @@ export function parseNewMessages(
   const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   const ends: number[] = [];
   const keys: Array<string | undefined> = [];
+  const times: Array<string | undefined> = [];
   let end = lastOffset;
   for (const line of completeText.split('\n')) {
     end += Buffer.byteLength(line, 'utf-8') + 1;
@@ -564,12 +578,14 @@ export function parseNewMessages(
       const evt = JSON.parse(line) as {
         type?: string;
         sessionKey?: string;
+        ts?: string;
         data?: { prompt?: string; assistantTexts?: string[] };
       };
       if (evt.type === 'prompt.submitted' && typeof evt.data?.prompt === 'string') {
         messages.push({ role: 'user', content: evt.data.prompt });
         ends.push(end);
         keys.push(evt.sessionKey);
+        times.push(evt.ts);
       } else if (
         evt.type === 'model.completed' &&
         Array.isArray(evt.data?.assistantTexts) &&
@@ -580,13 +596,14 @@ export function parseNewMessages(
           messages.push({ role: 'assistant', content });
           ends.push(end);
           keys.push(evt.sessionKey);
+          times.push(evt.ts);
         }
       }
     } catch {
       // Skip malformed line; offset still advances.
     }
   }
-  return { messages, ends, keys, newOffset };
+  return { messages, ends, keys, times, newOffset };
 }
 
 /**
