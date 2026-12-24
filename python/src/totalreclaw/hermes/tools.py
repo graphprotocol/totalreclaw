@@ -1679,7 +1679,9 @@ async def set_extraction_model(args: dict, state: "PluginState", **kwargs) -> st
     info = _extraction_model_info()
     effective = info.get("model")
     env_override = os.environ.get("TOTALRECLAW_EXTRACTION_MODEL", "").strip()
-    if env_override:
+    if info.get("source") == "unavailable":
+        message = f"Saved, but automatic memory extraction is off: {info.get('reason')}."
+    elif env_override:
         message = (
             f"Saved, but the operator pinned TOTALRECLAW_EXTRACTION_MODEL={env_override}, "
             f"which takes precedence. Memories are extracted with {effective}."

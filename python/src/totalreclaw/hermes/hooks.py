@@ -1358,8 +1358,10 @@ def _resolve_extraction_llm_config(state: "PluginState"):
         except Exception:
             llm_config = None
 
-    if llm_config is None:
-        _warned_attr = "_totalreclaw_llm_missing_warned"
+    _warned_attr = "_totalreclaw_llm_missing_warned"
+    if llm_config is not None:
+        setattr(state, _warned_attr, False)  # a later breakage is said again
+    else:
         if not getattr(state, _warned_attr, False):
             setattr(state, _warned_attr, True)
             from totalreclaw.agent.llm_client import llm_unavailable_reason

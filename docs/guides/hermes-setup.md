@@ -451,9 +451,10 @@ TotalReclaw extracts memories with the LLM provider Hermes already uses (same ke
 
 The extraction uses only the model provider that you chose.
 
-- **Provider:** `model.provider` in the Hermes `config.yaml` (of `HERMES_HOME` or the active profile). If the config names none: an OpenRouter key, else your only provider key, else `active_provider` in `auth.json`.
+- **Provider:** `model.provider` in the Hermes `config.yaml` (of `HERMES_HOME` or the active profile). If the config names none: an OpenRouter key, else your only key for OpenAI, Gemini, z.ai, Anthropic, DeepSeek or xAI, else `active_provider` in `auth.json`.
 - **Key:** that provider's own key, from the Hermes `.env` or `auth.json`. A `custom` provider also works without a key (a local server).
 - **Address:** `model.base_url`, else that provider's variable (for example `OPENAI_BASE_URL` for OpenAI only), else its default. For z.ai, `ZAI_BASE_URL` comes first.
+- **`/model` in one session** is not followed: the extraction reads `config.yaml`.
 - **If this cannot be resolved:** automatic memory is off. `totalreclaw_status` and `totalreclaw extraction-model` say why and what to set. `totalreclaw_remember` and `totalreclaw_recall` still work.
 
 If the user asks for a specific model to extract or store memories, call `totalreclaw_set_extraction_model` with that model id (`default` goes back to automatic). It applies from the next turn: no `.env` edit, no restart. `totalreclaw_status` reports the model in use and why (`extraction_model.source`). An operator-set `TOTALRECLAW_EXTRACTION_MODEL` takes precedence over the user's choice.

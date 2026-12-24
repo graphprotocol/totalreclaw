@@ -571,7 +571,7 @@ _HERMES_PROVIDER_KEY_MAP = {
 #: Other names Hermes accepts for a provider in ``model.provider``.
 _HERMES_PROVIDER_ALIASES = {
     "glm": "zai", "z-ai": "zai", "z.ai": "zai", "zhipu": "zai",
-    "claude": "anthropic", "claude-code": "anthropic", "claude-oauth": "anthropic",
+    "claude": "anthropic",
     "openai-api": "openai",
     "google": "gemini", "google-gemini": "gemini", "google-ai-studio": "gemini",
     "x-ai": "xai", "x.ai": "xai", "grok": "xai",
@@ -811,6 +811,12 @@ def _expand(value: object, env: dict[str, str]) -> str:
     )
 
 
+def _unset_variables(value: object, env: dict[str, str]) -> list[str]:
+    """The ``${VAR}`` names in ``value`` that have no value."""
+    names = re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", value if isinstance(value, str) else "")
+    return [n for n in names if not (env.get(n) or os.environ.get(n))]
+
+
 def _named_endpoint(cfg: dict, name: str, address: str = "") -> Optional[dict]:
     """The user's own entry under ``providers:`` or ``custom_providers:`` that
     is called ``name`` or, for ``address``, is at that address."""
@@ -829,27 +835,49 @@ def _named_endpoint(cfg: dict, name: str, address: str = "") -> Optional[dict]:
 
 def _provider_of_address(url: str) -> str:
     """The provider whose default host ``url`` names, else ``""``."""
-    host = (urlparse(url).hostname or "").lower()
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:  # a malformed address names no provider
+        return ""
     for provider, (_keys, default) in _HERMES_PROVIDER_KEY_MAP.items():
         if provider != "lmstudio" and host == urlparse(default).hostname:
             return provider
     return ""
 
 
+#: Keys that Hermes itself takes as a choice of chat provider. It uses others
+#: (Groq, Mistral) for speech, so they decide nothing here.
+_HERMES_PICKS_BY_KEY = ("openai", "gemini", "zai", "anthropic", "deepseek", "xai")
+
+#: Keys of providers Hermes can pick that we have no table entry for.
+_OTHER_PROVIDER_KEYS = (
+    "KIMI_API_KEY", "MINIMAX_API_KEY", "MINIMAX_CN_API_KEY", "NOUS_API_KEY",
+    "NVIDIA_API_KEY", "DASHSCOPE_API_KEY", "XIAOMI_API_KEY",
+)
+
+
 def _unnamed_provider(env: dict[str, str], home: Path) -> str:
     """The provider when ``config.yaml`` names none, following Hermes: an
     OpenRouter key, the one provider key, ``auth.json``'s ``active_provider``.
-    ``""`` with several provider keys: no guess."""
+    ``""``: no guess."""
+    def is_set(key: str) -> bool:
+        return bool(env.get(key) or os.environ.get(key))
+
     def has_key(provider: str) -> bool:
-        return any(env.get(k) or os.environ.get(k) for k in _HERMES_PROVIDER_KEY_MAP[provider][0])
+        return any(is_set(k) for k in _HERMES_PROVIDER_KEY_MAP[provider][0])
 
     if has_key("openrouter"):
         return "openrouter"
-    keyed = [p for p in _HERMES_PROVIDER_KEY_MAP if has_key(p)]
-    if keyed:
-        return keyed[0] if len(keyed) == 1 else ""
+    keyed = [p for p in _HERMES_PICKS_BY_KEY if has_key(p)]
+    other = any(is_set(k) for k in _OTHER_PROVIDER_KEYS)
+    if len(keyed) == 1 and not other:
+        return keyed[0]
+    if active := _active_provider(home):
+        return active
+    if keyed or other:
+        return ""
     pool = _pool_credentials(home)
-    return _active_provider(home) or (next(iter(pool)) if len(pool) == 1 else "")
+    return next(iter(pool)) if len(pool) == 1 else ""
 
 
 def _request_shape(provider: str, url: str, api_mode: object) -> tuple[str, str]:
@@ -901,6 +929,11 @@ def _resolve_from_hermes(
             if not name:
                 return None, "it names no model provider: set model.provider in config.yaml"
     named = _named_endpoint(cfg, name)
+    unset = _unset_variables(_extract_base_url(cfg), env) + _unset_variables(
+        (named or {}).get("base_url"), env
+    )
+    if unset:
+        return None, f"the provider's address uses {unset[0]}, which is not set"
     builtin = _HERMES_PROVIDER_ALIASES.get(name, name)
     if (
         named
@@ -932,7 +965,7 @@ def _resolve_from_hermes(
         host_keys = _HERMES_PROVIDER_KEY_MAP.get(_provider_of_address(url), ([], ""))[0]
         api_key = (
             key_of(entry)
-            or ("" if named else key_of(model_cfg))
+            or ("" if named else key_of(model_cfg) or var("CUSTOM_API_KEY"))
             or (pooled[0] if pooled else "")
             or next((var(k) for k in host_keys if var(k)), "")
             or _NO_KEY
@@ -961,6 +994,11 @@ def _resolve_from_hermes(
             f"TotalReclaw cannot use provider {shown} for extraction. It can use: "
             f"{', '.join(sorted([*_HERMES_PROVIDER_KEY_MAP, 'custom']))}"
         )
+
+    try:
+        urlparse(url).hostname
+    except ValueError:
+        return None, f"the address of provider {shown} cannot be read"
 
     model = model or _resolve_hermes_model_from_runtime_env(provider, env)
     if not model:

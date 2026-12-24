@@ -38,7 +38,7 @@ from .extraction import (
     heuristic_fallback_facts,
 )
 from .contradiction import detect_and_resolve_contradictions
-from .llm_client import detect_llm_config
+from .llm_client import detect_llm_config, _hermes_install
 from .same_fact_judge_runner import (
     JudgeBudget,
     judge_enabled,
@@ -1379,7 +1379,11 @@ def _auto_extract_inner(
     _set_flag(state, "_extraction_outage_streak", 0)
     _set_flag(state, "_extraction_cut_off_streak", 0)
 
-    if not facts and outcome.get("llm") == "unavailable":
+    # With Hermes, no usable provider means no extraction at all, not even the
+    # patterns: the turns stay unread.
+    hermes_without_model = llm == "unavailable" and _hermes_install() is not None
+
+    if not facts and llm == "unavailable" and not hermes_without_model:
         facts = heuristic_fallback_facts(messages, max_facts, existing_memories)
         logger.info(
             "auto-extract: no LLM configured; pattern extractor proposed %d fact(s)",
@@ -1392,6 +1396,11 @@ def _auto_extract_inner(
         not facts and llm in _NO_MODEL and on_paused == ON_PAUSED_QUEUE
         and _queue_window(state, client, messages, attempts=0, why="no working model")
     ):
+        return []
+
+    if hermes_without_model and not facts:
+        if len(messages) > DEFER_MAX_MESSAGES:
+            _queue_window(state, client, messages, attempts=0, why="no working model")
         return []
 
     # PRD-04 DEP-4: automatic extraction stores only facts the core PII
