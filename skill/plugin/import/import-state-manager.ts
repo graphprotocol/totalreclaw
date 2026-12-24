@@ -35,6 +35,8 @@ export interface ImportState {
   dups_skipped: number;
   errors: string[];
   file_path?: string;
+  /** Chunks (from 0) that no model has read yet. A resume reads these only. */
+  unread_chunks?: number[];
   estimated_total_facts: number;
   estimated_minutes: number;
   estimated_completion_iso: string;

@@ -23,15 +23,18 @@ import {
   readMostRecentActiveImport,
   claimImport,
   isPlainImportId,
+  listAllImportStates,
   absoluteImportPath,
   type ImportClaim,
   type ImportState,
 } from './import-state-manager.js';
 import {
   extractFacts,
+  messageToText,
   EXTRACTION_SYSTEM_PROMPT,
   type ExtractedFact,
 } from '../extraction/extractor.js';
+import { BATCH_CHARS, readBatch } from '../extraction/session-gate.js';
 import { resolveLLMConfig, chatCompletion } from '../llm/llm-client.js';
 import { encrypt } from '../crypto/crypto.js';
 import type { OpenClawPluginApi, SmartImportContext } from '../runtime/types.js';
@@ -90,6 +93,31 @@ export function setImportInProgress(value: boolean): void {
 // ---------------------------------------------------------------------------
 
 /**
+ * A chunk's messages for `readBatch`. A user's message that is longer than one
+ * model call reads is split: an import has no later turn that repeats it.
+ */
+function toParts(messages: Array<{ role: string; text: string }>): Array<{ role: string; content: string }> {
+  return messages.flatMap(({ role, text }) => {
+    if (role !== 'user') return [{ role, content: text }];
+    const parts: Array<{ role: string; content: string }> = [];
+    for (let at = 0; at < text.length; ) {
+      // Never cut inside an emoji.
+      const content = text.slice(at, at + BATCH_CHARS).replace(/[\uD800-\uDBFF]$/, '');
+      parts.push({ role, content });
+      at += content.length;
+    }
+    return parts;
+  });
+}
+
+/** Said in the state and the status of an import that could not read everything. */
+function unreadMessage(importId: string, source: string, unread: number[], total: number): string {
+  const named = unread.slice(0, 20).map((i) => i + 1).join(', ') + (unread.length > 20 ? ', ...' : '');
+  return `Could not read ${unread.length} of ${total} parts (${named}). Read them with ` +
+    `\`openclaw totalreclaw import from ${source} --file <path> --resume ${importId}\` on the gateway host.`;
+}
+
+/**
  * Handle import_from calls (CLI subcommand path; was the totalreclaw_import_from
  * agent tool before Phase 3.2 retired the agent tools).
  *
@@ -109,8 +137,6 @@ export async function handlePluginImportFrom(
     return { success: false, error: 'Invalid import id. Use the id that `import status` shows.' };
   }
 
-  const priorInProgress = _importInProgress;
-  _importInProgress = true;
   const startTime = Date.now();
 
   const source = params.source as string;
@@ -122,7 +148,12 @@ export async function handlePluginImportFrom(
 
   // Generate import_id up front so dry-run responses and background tasks share it.
   const importId = (params.resume_id as string | undefined) ?? crypto.randomUUID();
-  const statusAtStart = params.resume_id ? readImportState(importId)?.status : undefined;
+  const before = params.resume_id ? readImportState(importId) : null;
+  const statusAtStart = before?.status;
+  // The flag stays set only when a background task takes over.
+  const priorInProgress = _importInProgress;
+  _importInProgress = true;
+  let background = false;
 
   try {
     const { getAdapter } = await import('../import-adapters/index.js');
@@ -207,8 +238,6 @@ export async function handlePluginImportFrom(
     }
     const gate = importTierGate(plan.managed, plan.tier);
     if (!gate.allowed) {
-      // Restore, don't clear: another import may really be running.
-      _importInProgress = priorInProgress;
       return {
         success: false,
         blocked: true,
@@ -219,13 +248,22 @@ export async function handlePluginImportFrom(
       };
     }
     if (plan.routingProblem) {
-      _importInProgress = priorInProgress;
       return {
         success: false,
         blocked: true,
         reason: 'routing_unknown',
         import_id: importId,
         error: plan.routingProblem,
+      };
+    }
+
+    if (hasChunks && !resolveLLMConfig()) {
+      return {
+        success: false,
+        blocked: true,
+        reason: 'no_model',
+        import_id: importId,
+        error: 'No model is configured for extraction, so nothing was read. Configure one and start the import again.',
       };
     }
 
@@ -238,6 +276,8 @@ export async function handlePluginImportFrom(
       const estimatedMinutes = Math.ceil(estimatedBatches * SECONDS_PER_BATCH / 60);
       const estimatedTotalFacts = Math.round(totalChunks * 2.5);
       const now = new Date();
+      // A resume reads what the run before could not. Another file: all of it.
+      const left = before?.total_chunks === totalChunks && before.unread_chunks?.length ? before : null;
 
       const initialState: ImportState = {
         import_id: importId,
@@ -249,8 +289,9 @@ export async function handlePluginImportFrom(
         total_messages: parseResult.totalMessages,
         batch_done: 0,
         batch_total: estimatedBatches,
-        facts_stored: 0,
-        facts_extracted: 0,
+        facts_stored: left?.facts_stored ?? 0,
+        facts_extracted: left?.facts_extracted ?? 0,
+        ...(left ? { unread_chunks: left.unread_chunks } : {}),
         dups_skipped: 0,
         errors: [],
         file_path: absoluteImportPath(params.file_path as string | undefined),
@@ -264,7 +305,6 @@ export async function handlePluginImportFrom(
       const statusNow = readImportState(importId)?.status;
       if (!claim || (statusAtStart === 'running' && statusNow && statusNow !== 'running')) {
         claim?.release();
-        _importInProgress = priorInProgress;
         return {
           success: false,
           blocked: true,
@@ -281,6 +321,7 @@ export async function handlePluginImportFrom(
       }
       logger.info(`Import ${importId}: background task started (${totalChunks} chunks, ~${estimatedMinutes}min)`);
 
+      background = true;
       void handleChunkImport(
         parseResult.chunks, parseResult.totalMessages, source, logger, startTime, parseResult.warnings, importId, claim,
       ).catch((err: unknown) => {
@@ -358,6 +399,9 @@ export async function handlePluginImportFrom(
     const msg = e instanceof Error ? e.message : 'Unknown error';
     logger.error(`Import failed: ${msg}`);
     return { success: false, error: `Import failed: ${msg}` };
+  } finally {
+    // Restore, don't clear: another import may really be running.
+    if (!background) _importInProgress = priorInProgress;
   }
 }
 
@@ -712,8 +756,11 @@ async function handleChunkImport(
   importId?: string,
   claim?: ImportClaim,
 ): Promise<Record<string, unknown>> {
-  let totalExtracted = 0;
-  let totalStored = 0;
+  const stateAtStart = importId ? readImportState(importId) : null;
+  let totalExtracted = stateAtStart?.facts_extracted ?? 0;
+  let totalStored = stateAtStart?.facts_stored ?? 0;
+  const todo = stateAtStart?.unread_chunks ?? chunks.map((_, i) => i);
+  const unread = new Set(todo);
   let chunksProcessed = 0;
   let chunksSkipped = 0;
   const resolvedImportId = importId ?? crypto.randomUUID();
@@ -725,7 +772,7 @@ async function handleChunkImport(
 
   const CHECKPOINT_EVERY = 25; // write state file every N chunks
 
-  for (let i = 0; i < chunks.length; i++) {
+  for (const i of todo) {
     claim?.progress();
     // Another process took the import over (this one was silent too long).
     if (claim && !claim.stillMine()) {
@@ -754,53 +801,58 @@ async function handleChunkImport(
           `Import: skipping chunk ${chunksProcessed}/${chunks.length} (triage: skip)`,
         );
         chunksSkipped++;
+        unread.delete(i);
         continue;
       }
     }
 
     logger.info(
-      `Import: extracting facts from chunk ${chunksProcessed}/${chunks.length}`,
+      `Import: extracting facts from chunk ${i + 1}/${chunks.length}`,
     );
 
-    // Convert chunk messages to the format extractFacts() expects.
-    // extractFacts() takes an array of message-like objects with { role, content }.
-    const messages = chunk.messages.map((m) => ({
-      role: m.role,
-      content: m.text,
-    }));
-
-    // Use 'full' mode to extract ALL valuable memories from the chunk
-    // (not just the last few messages like 'turn' mode does).
-    // Smart import: pass enriched system prompt with user profile context.
-    const facts = await extractFacts(
-      messages,
-      'full',
-      undefined, // no existing memories for dedup during import
-      smartCtx?.enrichedSystemPrompt, // profile-enriched extraction prompt
-    ).catch((err) => {
-      // As before #929: a failed chunk yields no facts and the import goes on.
-      logger.warn(`Import: ${failureLabel(err)}`);
-      return [];
-    });
-
-    if (facts.length > 0) {
-      totalExtracted += facts.length;
-
+    // One model call reads a limited length: the chunk goes in parts, as in the
+    // live capture. 'full' mode extracts ALL valuable memories of a part.
+    const messages = toParts(chunk.messages);
+    let at = 0;
+    while (at < messages.length) {
+      const { batch, read } = readBatch(messages.slice(at), messageToText);
+      let facts: ExtractedFact[];
       try {
-        // Store through the normal pipeline (dedup, encrypt, store).
-        // storeExtractedFacts throws on batch failure to prevent nonce zombies.
-        const stored = await storeExtractedFacts(facts, logger);
-        totalStored += stored;
-
-        logger.info(
-          `Import chunk ${chunksProcessed}/${chunks.length}: extracted ${facts.length} facts, stored ${stored}`,
+        facts = await extractFacts(
+          batch,
+          'full',
+          undefined, // no existing memories for dedup during import
+          smartCtx?.enrichedSystemPrompt, // profile-enriched extraction prompt
+          undefined,
+          { allMessages: true },
         );
-      } catch (err: unknown) {
-        storeError = err instanceof Error ? err.message : String(err);
-        logger.warn(`Import stopped at chunk ${chunksProcessed}/${chunks.length}: ${storeError}`);
-        break; // Stop processing further chunks — a zombie UserOp may block writes
+      } catch (err) {
+        // The chunk stays unread: a resume reads it again.
+        logger.warn(`Import: chunk ${i + 1}/${chunks.length} not read: ${failureLabel(err)}`);
+        break;
       }
+      claim?.progress();
+
+      if (facts.length > 0) {
+        totalExtracted += facts.length;
+        try {
+          // Store through the normal pipeline (dedup, encrypt, store).
+          // storeExtractedFacts throws on batch failure to prevent nonce zombies.
+          const stored = await storeExtractedFacts(facts, logger);
+          totalStored += stored;
+          logger.info(
+            `Import chunk ${i + 1}/${chunks.length}: extracted ${facts.length} facts, stored ${stored}`,
+          );
+        } catch (err: unknown) {
+          storeError = err instanceof Error ? err.message : String(err);
+          logger.warn(`Import stopped at chunk ${i + 1}/${chunks.length}: ${storeError}`);
+          break;
+        }
+      }
+      at += read;
     }
+    if (storeError) break; // Stop processing further chunks — a zombie UserOp may block writes
+    if (at >= messages.length) unread.delete(i);
 
     // Checkpoint state file periodically so _import_status reflects live progress.
     if (importId && chunksProcessed % CHECKPOINT_EVERY === 0 && (!claim || claim.stillMine())) {
@@ -817,13 +869,20 @@ async function handleChunkImport(
           batch_done: doneBatches,
           facts_stored: totalStored,
           facts_extracted: totalExtracted,
+          unread_chunks: [...unread],
           estimated_completion_iso: new Date(Date.now() + etaMs).toISOString(),
         });
       }
     }
   }
 
-  if (totalExtracted === 0 && chunks.length > 0 && !storeError && chunksSkipped < chunks.length) {
+  const missing = [...unread];
+  const missingMessage = missing.length > 0 && importId
+    ? unreadMessage(importId, source, missing, chunks.length)
+    : null;
+  if (missingMessage) warnings.push(missingMessage);
+
+  if (totalExtracted === 0 && chunks.length > 0 && missing.length === 0 && chunksSkipped < chunks.length) {
     warnings.push(
       `Processed ${chunks.length} conversation chunks (${totalMessages} messages) but the LLM ` +
       `did not extract any facts worth storing. This can happen if the conversations are mostly ` +
@@ -832,7 +891,7 @@ async function handleChunkImport(
   }
 
   if (storeError) {
-    warnings.push(`Import stopped early: ${storeError}. ${chunks.length - chunksProcessed} chunk(s) not processed.`);
+    warnings.push(`Import stopped early: ${storeError}.`);
   }
 
   // Final state file write for background imports. A copy that was taken over
@@ -845,14 +904,17 @@ async function handleChunkImport(
   if (importId) {
     const finalState = readImportState(importId);
     if (finalState) {
-      const finalStatus = storeError ? 'failed' : (finalState.status === 'aborted' ? 'aborted' : 'completed');
+      const finalStatus = storeError ? 'failed'
+        : finalState.status === 'aborted' ? 'aborted'
+          : missingMessage ? 'failed' : 'completed';
       writeImportState({
         ...finalState,
         status: finalStatus,
         batch_done: finalState.batch_total,
         facts_stored: totalStored,
         facts_extracted: totalExtracted,
-        errors: storeError ? [...finalState.errors, storeError] : finalState.errors,
+        unread_chunks: missing,
+        errors: [...finalState.errors, ...(storeError ? [storeError] : []), ...(missingMessage ? [missingMessage] : [])],
       });
     }
     _importInProgress = false;
@@ -897,7 +959,9 @@ export async function handleImportStatus(
     state = readImportState(importId);
     if (!state) return { error: `No import found with id: ${importId}` };
   } else {
-    state = readMostRecentActiveImport();
+    // Else the newest one that still has parts to read.
+    const newest = listAllImportStates()[0];
+    state = readMostRecentActiveImport() ?? (newest?.unread_chunks?.length ? newest : null);
     if (!state) return { status: 'no_active_import', message: 'No active import found. Start one with `openclaw totalreclaw import from <source>` on the gateway host. (Auto-resume still picks up running imports on gateway restart.)' };
   }
 

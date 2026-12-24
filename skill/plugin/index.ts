@@ -3466,6 +3466,7 @@ const plugin = {
                     process.stdout.write(
                       `Import ${statusResult.import_id}: ${status} — ${stored ?? 0} facts stored.\n`,
                     );
+                    for (const line of (statusResult.errors as string[] | undefined) ?? []) process.stdout.write(`${line}\n`);
                   }
                 }
               } catch (err: unknown) {

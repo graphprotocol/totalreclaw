@@ -1,0 +1,119 @@
+// scanner-sim: allow — test only, excluded from the npm tarball by `!**/*.test.ts`. Fake model on loopback.
+/**
+ * What of an export reaches the model, what the status says, and what a later
+ * run reads. Real importer, adapter and extractor; fake model and store.
+ *
+ * Run with: npx tsx import/import-text.test.ts
+ */
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-import-text-'));
+process.env.HOME = HOME;
+
+const { configureImportRuntime, handleImportStatus, handlePluginImportFrom, isImportInProgress } =
+  await import('./import-runtime.js');
+const { initLLMClient } = await import('../llm/llm-client.js');
+const { readImportState, setImportStateDirForTests } = await import('./import-state-manager.js');
+setImportStateDirForTests(path.join(HOME, 'state'));
+
+let failed = 0;
+const check = (ok: boolean, name: string) => {
+  if (!ok) failed++;
+  console.log(`${ok ? 'ok' : 'not ok'} - ${name}`);
+};
+const log = { info() {}, warn() {}, error() {}, debug() {} } as never;
+let got = 0;
+configureImportRuntime({
+  storeExtractedFacts: (async (f: unknown[]) => { got += f.length; return f.length; }) as never,
+  getImportPlan: async () => ({ managed: false, tier: null }),
+});
+
+let read = '';
+let refuse = '';
+const server = http.createServer((q, r) => {
+  let body = '';
+  q.on('data', (x) => (body += x));
+  q.on('end', () => {
+    const extraction = body.includes('Extract ALL valuable');
+    const ok = extraction && !(refuse && body.includes(refuse));
+    if (ok) read += body;
+    r.statusCode = ok ? 200 : 400;
+    r.setHeader('content-type', 'application/json');
+    r.end(JSON.stringify(ok
+      ? { choices: [{ message: { content: '{"topics":[],"facts":[]}' }, finish_reason: 'stop' }] }
+      : { error: { message: 'refused' } }));
+  });
+});
+
+/** One conversation; message i starts with `<tag>-<i>-` and ends with `-<tag>-<i>-end`. */
+const conversation = (tag: string, sizes: number[]) => {
+  const mapping: Record<string, unknown> = {};
+  sizes.forEach((size, i) => {
+    const text = `${tag}-${i}- ${'word '.repeat(Math.ceil(size / 5))} -${tag}-${i}-end`;
+    mapping[`n${i}`] = {
+      id: `n${i}`, parent: i ? `n${i - 1}` : null, children: i < sizes.length - 1 ? [`n${i + 1}`] : [],
+      message: { author: { role: i % 2 ? 'assistant' : 'user' }, create_time: 1700000000 + i, content: { content_type: 'text', parts: [text] } },
+    };
+  });
+  return { title: tag, create_time: 1700000000, mapping };
+};
+const file = path.join(HOME, 'conversations.json');
+async function run(conversations: unknown[], more: Record<string, unknown> = {}) {
+  fs.writeFileSync(file, JSON.stringify(conversations));
+  read = '';
+  const result = await handlePluginImportFrom({ source: 'chatgpt', file_path: file, ...more }, log);
+  const id = result.import_id as string;
+  for (let i = 0; i < 400 && readImportState(id)?.status === 'running'; i++) await new Promise((ok) => setTimeout(ok, 25));
+  return { result, id, state: readImportState(id) };
+}
+
+// Without a model nothing is read, and nothing says it was.
+{
+  const { result, state } = await run([conversation('a', [100, 100])]);
+  check(result.success === false && result.reason === 'no_model' && !state, 'no model: the import does not start');
+  check(!isImportInProgress(), 'no model: no import is left running');
+}
+
+await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+initLLMClient({ pluginConfig: { extraction: { llm: { provider: 'openai', apiKey: 'test', baseUrl: url, model: 'm' } } } } as never);
+
+{
+  const sizes = Array.from({ length: 20 }, (_, i) => (i % 2 ? 2000 : 300));
+  const { state } = await run([conversation('a', sizes)]);
+  check(sizes.every((_, i) => read.includes(`a-${i}- `)), 'long answers: every message reaches the model');
+  check(state?.status === 'completed', 'long answers: completed');
+}
+{
+  await run([conversation('a', [13000, 500, 30000, 500])]);
+  check([0, 1, 2, 3].every((i) => read.includes(`a-${i}- `)), 'long documents: every message reaches the model');
+  check(read.includes('-a-0-end') && read.includes('-a-2-end'), 'long documents: their ends too');
+}
+{
+  const two = [conversation('a', [100, 100]), conversation('b', [100, 100])];
+  refuse = 'b-0-';
+  const { id, state } = await run(two);
+  check(state?.status === 'failed', 'one refused call: not completed');
+  check(state?.unread_chunks?.join() === '1', 'one refused call: the part is kept');
+  check(!!state?.errors.join().includes('1 of 2 parts') && state.errors.join().includes(`--resume ${id}`), 'one refused call: named, with the command');
+  const status = await handleImportStatus({}, log);
+  check(status.import_id === id && (status.errors as string[]).join().includes('parts'), '`import status` without an id shows it');
+
+  refuse = '';
+  const again = await run(two, { resume_id: id });
+  check(read.includes('b-0- ') && !read.includes('a-0- '), 'the next run reads the missing part only');
+  check(again.state?.status === 'completed' && !again.state.unread_chunks?.length, 'and then it is completed');
+  check(again.state?.errors.length === 0, 'with no old error');
+}
+{
+  await handlePluginImportFrom({ source: 'mem0', content: '[{"id":"1","memory":"likes tea"}]', dry_run: true }, log);
+  check(!isImportInProgress(), 'a dry run leaves no import running');
+}
+
+server.close();
+fs.rmSync(HOME, { recursive: true, force: true });
+console.log(`# ${failed} failed`);
+process.exit(failed ? 1 : 0);
