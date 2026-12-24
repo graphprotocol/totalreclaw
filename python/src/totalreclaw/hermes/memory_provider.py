@@ -71,6 +71,8 @@ import weakref
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
+from . import chat_gate, group_notes
+from ..chat_groups import may_use
 from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
@@ -541,6 +543,8 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
             state = get_shared_state()
         self._state = state
         self._session_id: Optional[str] = None
+        #: What ``initialize`` said about this conversation's chat.
+        self._chat: Dict[str, Any] = {}
         # Short random id so QA can tell provider instances apart in the log
         # (internal#720). Not derived from any key material.
         self._instance_id = uuid.uuid4().hex[:8]
@@ -556,6 +560,11 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
     @property
     def name(self) -> str:
         return "totalreclaw"
+
+    def _memory_allowed(self) -> bool:
+        """Memory works in direct chats. Groups need to be allowed by the
+        owner. Asked at every call, so a change needs no restart."""
+        return chat_gate.decide(self._chat).allowed
 
     def is_available(self) -> bool:
         """True iff TotalReclaw credentials are present + parsed.
@@ -592,6 +601,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         calls ``on_session_start`` itself — doing so would double it.
         """
         self._session_id = session_id
+        self._chat = dict(kwargs)
         logger.info(
             "TotalReclaw MemoryProvider initialize (instance=%s, session=%s)",
             self._instance_id, (session_id or "-")[:12],
@@ -603,7 +613,8 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         # Catch up on built-in memory writes that never reached
         # on_memory_write (background review, hand edits). Queued on the
         # mirror worker: init never waits on the vault.
-        _queue_reconcile(self._state)
+        if self._memory_allowed():
+            _queue_reconcile(self._state)
 
     def shutdown(self) -> None:
         """Best-effort flush at agent exit.
@@ -655,6 +666,9 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         """
         for name, module, attr in _TOOL_HANDLERS:
             if name == tool_name:
+                chat = chat_gate.decide(self._chat)
+                if not chat.allowed:
+                    return chat_gate.refusal(chat)
                 if module == "tools":
                     from . import tools as _mod
                 else:
@@ -701,8 +715,11 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         recalls from), so "remember X" goes to ``totalreclaw_remember``
         rather than the built-in tool (the rc.24 intent-stealing NO-GO,
         #167). Injected every turn: keep it short. Unconfigured users get
-        pointed at the pair flow instead.
+        pointed at the pair flow instead. Empty in a group the owner did not
+        allow; the turn context says why.
         """
+        if not self._memory_allowed():
+            return ""
         if self._state.is_configured():
             return (
                 "## TotalReclaw memory\n"
@@ -758,7 +775,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         the plugin's ``pre_llm_call`` uses. Returns "" when unconfigured or on
         any error (the manager treats empty as "no context", never fatal).
         """
-        if not self._state.is_configured():
+        if not self._state.is_configured() or not self._memory_allowed():
             return ""
         try:
             from .hooks import recall_for_query
@@ -795,6 +812,9 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         try:
             from .hooks import ingest_turn
 
+            chat = chat_gate.decide(self._chat)
+            if not chat.allowed:
+                return
             # Forward the host's per-conversation ``session_id`` so parallel
             # conversations route to separate slots (parallel-chat fix). Hermes
             # passes its per-conversation ``self.agent.session_id`` here every
@@ -804,6 +824,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 user_content,
                 assistant_content,
                 session_id=session_id,
+                groups=chat_gate.turn_groups(chat, session_id),
             )
         except Exception as exc:  # pragma: no cover — non-fatal per ABC contract
             logger.warning("TotalReclaw MemoryProvider.sync_turn failed: %s", exc)
@@ -813,20 +834,23 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
     # ------------------------------------------------------------------
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs: Any) -> None:
-        """Per-user-turn tick — intentionally a counting no-op (§5.3).
+        """Per-user-turn tick: note who wrote the message. Counts nothing (§5.3).
 
         Turn counting is owned solely by ``sync_turn`` (via ``ingest_turn``),
         which Hermes drives every turn through ``memory_manager.sync_all`` —
         reliable, unlike ``on_turn_start`` (upstream NousResearch/hermes-agent
         #7193 doesn't fire it for some configs). Incrementing here too would
-        double-count against ``sync_turn``. Kept as a no-op so the ABC hook
-        stays satisfied without touching the turn counter.
+        double-count against ``sync_turn``.
         """
-        return
+        chat_gate.turn_author(kwargs.get("author_id"), kwargs.get("author_name"), kwargs.get("author_is_bot"))
+        if kwargs.get("author_is_bot"):  # known only here in some starts of Hermes
+            group_notes.turn_began(self._session_id)
 
     def on_pre_compress(self, messages: Optional[List[Dict[str, Any]]] = None, **kwargs: Any) -> str:
         """Hermes compaction hook — extract facts before context discard."""
-        if not self._state.is_configured():
+        # The answer goes into this conversation's summary, and the live buffer
+        # can be another conversation's: never in a group that is not allowed.
+        if not self._state.is_configured() or not self._memory_allowed():
             return ""
 
         if not self._state.has_unprocessed_messages():
@@ -864,7 +888,8 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         single, well-tested session-end path. Running it here too would double
         the debrief (§5.3).
         """
-        _queue_reconcile(self._state)
+        if self._memory_allowed():
+            _queue_reconcile(self._state)
 
     def on_memory_write(
         self,
@@ -915,6 +940,15 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         if action not in _MIRROR_ACTIONS or target not in _MIRROR_TARGETS:
             return
         if not self._state.is_configured():
+            return
+        chat = chat_gate.decide(self._chat)
+        # The note stays in Hermes' file; the later copy must skip it too.
+        written = content.get("text") if isinstance(content, dict) else content
+        note = group_notes.keys_of([written]) if isinstance(written, str) and action != "remove" else set()
+        fate = group_notes.fate(chat, self._session_id)
+        if fate == "never":
+            group_notes.remember(note)
+        if fate != "copy":
             return
 
         if isinstance(content, dict):
@@ -979,14 +1013,20 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 self._mirror_remove, target, old, exact_previous and bool(previous)
             )
 
-        job = functools.partial(self._mirror_job, action, target, work)
+        job = functools.partial(
+            self._mirror_job, action, target, work,
+            dict.fromkeys(chat.groups, int(time.time() * 1000)), note)
         if not _MIRROR_WORKER.submit(job):
             logger.warning(
                 "memory mirror: queue full, dropped %s (target=%s)", action, target
             )
 
     @staticmethod
-    def _mirror_job(action: str, target: str, work: Callable[[], Any]) -> None:
+    def _mirror_job(action: str, target: str, work: Callable[[], Any], groups: Optional[dict] = None, note: Any = ()) -> None:
+        if not may_use(groups):  # the owner blocked the group while the job waited
+            group_notes.remember(note)
+            logger.info("memory mirror: a group is no longer allowed; skipped %s (target=%s)", action, target)
+            return
         try:
             work()
         except Exception as exc:
