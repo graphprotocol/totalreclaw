@@ -35,11 +35,16 @@ let restart: () => Promise<void>;
 const origHomedir = os.homedir;
 
 const store = (entries: unknown) => fs.writeFileSync(path.join(sessions, 'sessions.json'), JSON.stringify(entries));
-/** The owner's file; each group allowed a moment ago unless `since` says else. */
+/** The owner's file; each group, and jobs, allowed a moment ago unless `since` says else. */
 const groups = (body: { allowed: string[]; jobs?: boolean; since?: Record<string, number> }) =>
   fs.writeFileSync(
     path.join(home, '.totalreclaw', 'groups.json'),
-    JSON.stringify({ since: Object.fromEntries(body.allowed.map((id) => [id, Date.now() - 5])), ...body }),
+    JSON.stringify({
+      since: Object.fromEntries(body.allowed.map((id) => [id, Date.now() - 5])),
+      // Not left to the file's time: it can be a millisecond ahead of the next line.
+      ...(body.jobs ? { jobsSince: Date.now() - 5 } : {}),
+      ...body,
+    }),
   );
 const stored = (file: string) => JSON.parse(fs.readFileSync(stateFile, 'utf-8'))[file];
 
