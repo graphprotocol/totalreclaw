@@ -19,10 +19,9 @@ export const statusToolDefinition = {
     properties: {
       wallet_address: {
         type: 'string',
-        description: 'Smart Account address (derived from recovery phrase)',
+        description: 'Ignored with the managed service: the address of your account is used.',
       },
     },
-    required: ['wallet_address'],
   },
   annotations: {
     readOnlyHint: true,
@@ -162,6 +161,7 @@ export async function handleStatus(
       `Quota resets: 1st of each month`,
       expiresLabel,
       ...(ctx.phraseWarnings?.length ? [`Warning: ${NON_CANONICAL_WARNING}`] : []),
+      ...(ctx.accountNote ? [`Note: ${ctx.accountNote}`] : []),
     ].join('\n');
 
     return {
@@ -179,6 +179,7 @@ export async function handleStatus(
           expires_at: billingJson.expires_at,
           scope_address: walletAddress,
           ...(ctx.phraseWarnings?.length ? { warnings: ctx.phraseWarnings } : {}),
+          ...(ctx.accountNote ? { note: ctx.accountNote } : {}),
           ...(typeof billingJson.upgrade_writes_limit === 'number'
             ? { upgrade_writes_limit: billingJson.upgrade_writes_limit }
             : {}),
