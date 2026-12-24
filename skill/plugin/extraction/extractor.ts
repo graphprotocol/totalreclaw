@@ -741,6 +741,8 @@ function atMost(max: number | undefined): string {
 }
 
 function failureReason(message: string): string {
+  // OpenClaw chose no agent: the call was not made, so it is no try.
+  if (message.includes('AGENT_SELECTION_REQUIRED')) return 'no_owner';
   if (message.includes('cut off at a token limit')) return 'cut_off';
   if (/timeout|abort/i.test(message)) return 'timeout';
   const status = message.match(/\b([45]\d\d)\b/);

@@ -14,8 +14,9 @@ export function modelTarget(): ModelTarget | null | undefined {
   const config = resolveLLMConfig();
   if (!config) return undefined;
   // OpenClaw makes the call itself: no address of ours.
-  if ((config as { host?: unknown }).host) {
-    return { host: 'openclaw-main-model', label: 'the provider of your main model in OpenClaw' };
+  if (config.host) {
+    const provider = config.hostProvider ? ` (${config.hostProvider})` : '';
+    return { host: `openclaw-main-model${provider}`, label: `the provider of your main model in OpenClaw${provider}` };
   }
   try {
     const { host } = new URL(config.baseUrl);
