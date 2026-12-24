@@ -116,6 +116,8 @@ class Decision:
     job: bool = field(default=False, compare=False)
     #: Every allowed group that has a say in this call.
     groups: tuple = field(default=(), compare=False)
+    #: Several profiles: memory is off here, and the chat is a group or can come from one.
+    from_group: bool = field(default=False, compare=False)
 
 
 _host_missing_logged = False
@@ -319,8 +321,10 @@ def _chats(host: dict, serves: bool, identity: Optional[Mapping[str, Any]], hint
 
 #: The kind when one Hermes process serves several profiles.
 PROFILES = "profiles"
+PROFILES_CODE = "memory_off_several_profiles"
 PROFILES_NOTE = (
-    "I do not use memory here by myself, because this Hermes serves several profiles."
+    "This Hermes serves several profiles and does not say which one this is, so I do "
+    "not use memory here. Run one Hermes process for each profile."
 )
 
 
@@ -337,8 +341,15 @@ def decide(
     ``initialize()`` got; *platform* is what a turn hook got; *explicit* is a
     tool call. With several profiles in one process only a tool call whose
     profile is known may. Never raises; a failure means no."""
+    chat = _decide_chat(identity, platform)
     if several_profiles() and not (explicit and _profile_bound()):
-        return Decision(False, PROFILES)
+        # The group rule is the same: a note from a group stays marked.
+        return Decision(False, PROFILES, chat.group_id, chat.job, from_group=of_a_group(chat))
+    return chat
+
+
+def _decide_chat(identity: Optional[Mapping[str, Any]], platform: Any) -> Decision:
+    """The answer of :func:`decide` by the chat alone."""
     # With ``plugins.isolation: host`` Hermes runs plugins in a process of their
     # own, and tells it nothing about the chat.
     if os.environ.get("HERMES_PLUGIN_HOST_PROCESS"):
@@ -432,7 +443,7 @@ def may_copy_note(chat: Decision, session_id: Any = "") -> bool:
 def of_a_group(chat: Decision) -> bool:
     """Is this a group, a chat the owner can allow like one, or a conversation
     that can come from a group?"""
-    return chat.kind in (GROUP, CONTINUED) or bool(chat.group_id)
+    return chat.kind in (GROUP, CONTINUED) or bool(chat.group_id) or chat.from_group
 
 
 def sender_is_off() -> bool:
@@ -491,7 +502,8 @@ def turn_context(chat: Decision) -> str:
 
 def refusal(chat: Decision) -> str:
     """What a tool answers instead of touching the vault."""
-    return json.dumps({"error": ERROR_CODE, "user_note": user_note(chat)})
+    code = PROFILES_CODE if chat.kind == PROFILES else ERROR_CODE
+    return json.dumps({"error": code, "user_note": user_note(chat)})
 
 
 def gated(handler: Callable[..., Any]) -> Callable[..., Any]:

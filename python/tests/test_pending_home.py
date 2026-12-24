@@ -1,6 +1,8 @@
 """A queued chat is worked on only under the Hermes home it came from."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from totalreclaw.agent import pending_drain as P
@@ -37,3 +39,22 @@ def test_a_batch_without_a_home_belongs_to_the_default_one(tmp_path, monkeypatch
 
     monkeypatch.delenv("HERMES_HOME")
     assert P.has_pending("0xabc")
+
+
+def test_batches_of_another_home_are_counted_and_told_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(P, "_told_other_homes", False)
+    gone = str(tmp_path / "removed")
+    P._MEMORY.append({"owner": "0xabc", "home": gone, "messages": TURNS})
+    assert P.other_homes("0xabc") == {gone: 1}
+    notice = P.take_other_homes_notice("0xabc")
+    assert f"{gone} (removed)" in notice
+    assert P.take_other_homes_notice("0xabc") is None
+
+
+def test_an_old_plaintext_batch_gets_the_home_of_the_import(tmp_path, monkeypatch):
+    vault = P.LocalVault(eoa="0x" + "1" * 40, key=b"k" * 32)
+    pending = tmp_path / "queue.jsonl"
+    old = {"owner": vault.eoa, "queued_at": "2026-01-01T00:00:00Z", "messages": TURNS}
+    pending.write_text(json.dumps(old) + "\n")
+    assert P.has_pending(vault.eoa, path=pending, vault=vault)
+    assert P.other_homes(vault.eoa, path=pending, vault=vault) == {}

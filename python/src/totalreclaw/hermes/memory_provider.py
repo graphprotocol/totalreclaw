@@ -481,7 +481,7 @@ def _queue_reconcile(state: "PluginState") -> None:
     try:
         from . import memory_reconcile
 
-        if several_profiles() or not memory_reconcile.auto_reconcile_enabled() or not state.is_configured():
+        if not memory_reconcile.auto_reconcile_enabled() or not state.is_configured():
             return
         if not _MIRROR_WORKER.submit(functools.partial(_run_reconcile, state)):
             logger.warning("memory reconcile: queue full, pass skipped")

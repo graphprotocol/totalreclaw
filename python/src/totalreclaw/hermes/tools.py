@@ -1641,7 +1641,9 @@ async def status(args: dict, state: "PluginState", **kwargs) -> str:
         # denied reports ``paused: true`` during the re-probe gap too.
         read_blk = _real_read_block_record(client)
         warning = _phrase_warning(client)
+        strays = _other_homes(state)
         return json.dumps({
+            **({"queued_for_other_hermes_folders": strays} if strays else {}),
             **({"recovery_phrase_warning": warning} if warning else {}),
             "tier": billing.tier,
             "free_writes_used": billing.free_writes_used,
@@ -1673,6 +1675,18 @@ async def status(args: dict, state: "PluginState", **kwargs) -> str:
     except Exception as e:
         logger.error("totalreclaw_status failed: %s", e)
         return json.dumps({"error": str(e)})
+
+
+def _other_homes(state: "PluginState") -> dict:
+    """Queued conversations per other Hermes home; ``{}`` when not known."""
+    try:
+        from ..agent.lifecycle import _local_vault, _owner_addresses
+        from ..agent.pending_drain import other_homes
+
+        return other_homes(_owner_addresses(state), vault=_local_vault(state))
+    except Exception as e:
+        logger.debug("queue status unavailable: %s", e)
+        return {}
 
 
 def _extraction_model_info() -> dict:

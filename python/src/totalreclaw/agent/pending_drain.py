@@ -290,13 +290,18 @@ def _home_of_now() -> str:
     return os.path.realpath(_hermes_home())
 
 
-def _own_home(record: dict, home: str) -> bool:
-    """A batch is worked on only under the Hermes home it came from, so its
-    chat goes to that home's provider. Old records name none: the default."""
+def _record_home(record: dict) -> str:
+    """The Hermes home a batch came from. Old records name none: the default."""
     stored = record.get("home")
     if not isinstance(stored, str) or not stored:
-        stored = os.path.realpath(Path.home() / ".hermes")
-    return stored == home
+        return os.path.realpath(Path.home() / ".hermes")
+    return stored
+
+
+def _own_home(record: dict, home: str) -> bool:
+    """A batch is worked on only under the Hermes home it came from, so its
+    chat goes to that home's provider."""
+    return _record_home(record) == home
 
 
 def _in_memory(accept: frozenset) -> list[dict]:
@@ -409,8 +414,10 @@ def _import_staged(
     mine, others, bad = _split_old(raw, accept)
     # A crash after the sealed write and before the removal below leaves the
     # batches in both files: skip the ones already moved.
-    moved = {_identity(r) for r in records}
-    added = [r for r in mine if _identity(r) not in moved]
+    moved = {_identity({**r, "home": None}) for r in records}
+    added = [r for r in mine if _identity({**r, "home": None}) not in moved]
+    # A batch of an older version names no home: this process's.
+    added = [{**r, "home": r.get("home") or _home_of_now()} for r in added]
     if added:
         records = _cap(sorted(records + added, key=_queued_at))
         _sealed(vault, pending).write_verified(_dump(records))
@@ -475,6 +482,14 @@ def _nothing_on_disk(vault: LocalVault, pending: Path) -> bool:
 def _matching(
     owner: OwnerSpec, path: Optional[Path], vault: Optional[LocalVault],
 ) -> list[dict]:
+    """The queued records of *owner* for this Hermes home. Read-only."""
+    home = _home_of_now()
+    return [r for r in _waiting(owner, path, vault) if _own_home(r, home)]
+
+
+def _waiting(
+    owner: OwnerSpec, path: Optional[Path], vault: Optional[LocalVault],
+) -> list[dict]:
     """Every queued record of *owner*, on disk then in memory. Read-only."""
     accept = _normalize_owners(owner)
     if not accept:
@@ -490,13 +505,46 @@ def _matching(
             logger.warning("TotalReclaw: failed to read pending queue: %s", type(exc).__name__)
     with _MEMORY_LOCK:
         records = records + list(_MEMORY)
-    now, home = time.time(), _home_of_now()
+    now = time.time()
     return [
         r for r in records
         if str(r.get("owner") or "").lower() in accept and not _claimed(r, now) and not _stuck(r)
-        and _own_home(r, home)
         and not r.get(DROPPED_KEY)
     ]
+
+
+def other_homes(
+    owner: OwnerSpec, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> dict[str, int]:
+    """How many batches of *owner* wait for another Hermes home, per home."""
+    home, found = _home_of_now(), {}
+    for record in _waiting(owner, path, vault):
+        if not _own_home(record, home):
+            name = _record_home(record)
+            found[name] = found.get(name, 0) + 1
+    return found
+
+
+_told_other_homes = False
+
+
+def take_other_homes_notice(
+    owner: OwnerSpec, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> Optional[str]:
+    """One notice per process while batches wait for another Hermes home."""
+    global _told_other_homes
+    if _told_other_homes:
+        return None
+    found = other_homes(owner, path, vault)
+    if not found:
+        return None
+    _told_other_homes = True
+    names = ", ".join(n if os.path.isdir(n) else f"{n} (removed)" for n in sorted(found))
+    return (
+        f"TotalReclaw: {sum(found.values())} queued conversation(s) belong to another Hermes "
+        f"profile folder: {names}. They are added to memory only when Hermes runs with that "
+        "folder. For a removed folder they stay queued."
+    )
 
 
 def enqueue_messages(

@@ -9,7 +9,7 @@ import pytest
 
 from totalreclaw.agent import llm_client as L
 from totalreclaw import user_settings
-from totalreclaw.hermes import chat_gate
+from totalreclaw.hermes import chat_gate, drain_worker, group_notes, memory_provider
 
 #: Taken before a fixture of conftest replaces it.
 SETTINGS_PATH = user_settings.settings_path
@@ -65,3 +65,53 @@ def test_own_credentials_and_state_dir_separate_a_profile(tmp_path, monkeypatch)
 
     for a, b in zip(paths("a"), paths("b")):
         assert a != b
+
+
+@pytest.mark.parametrize("chat,expected", [("group", "never"), ("dm", "later")])
+def test_the_group_rule_is_the_same(monkeypatch, several, chat, expected):
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "-100" if chat == "group" else "7")
+    monkeypatch.setenv("HERMES_SESSION_CHAT_TYPE", chat)
+    monkeypatch.setenv("HERMES_SESSION_USER_ID", "7")
+    decision = chat_gate.decide(platform="telegram")
+    assert not decision.allowed and decision.kind == chat_gate.PROFILES
+    assert group_notes.fate(decision) == expected
+
+
+def test_its_own_code(several):
+    answer = json.loads(chat_gate.refusal(chat_gate.decide(explicit=True)))
+    assert answer["error"] == "memory_off_several_profiles"
+    assert "one Hermes process for each profile" in answer["user_note"]
+
+
+def test_the_drain_worker_does_not_start(several, monkeypatch):
+    started = []
+    monkeypatch.setattr(drain_worker._WORKER, "start", started.append)
+    assert drain_worker.ensure_started(object()) is True
+    assert started == []
+
+
+def test_the_provider_does_not_ask_for_a_reconcile_pass(several):
+    provider = memory_provider.TotalReclawMemoryProvider.__new__(
+        memory_provider.TotalReclawMemoryProvider
+    )
+    provider._chat = {}
+    assert provider._memory_allowed() is False
+
+
+def test_a_missing_hermes_check_is_logged_once(monkeypatch, caplog):
+    monkeypatch.setitem(sys.modules, "agent.secret_scope", types.ModuleType("agent.secret_scope"))
+    monkeypatch.setattr(L, "_told_no_multiplex_check", False)
+    with caplog.at_level("WARNING"):
+        assert not L.several_profiles() and not L.several_profiles()
+    assert len([r for r in caplog.records if "is_multiplex_active" in r.message]) == 1
+
+
+def test_installed_hermes_says_when_it_serves_several(monkeypatch):
+    scope = pytest.importorskip("agent.secret_scope")
+    monkeypatch.setitem(sys.modules, "agent.secret_scope", scope)
+    scope.set_multiplex_active(True)
+    try:
+        assert L.several_profiles()
+    finally:
+        scope.set_multiplex_active(False)

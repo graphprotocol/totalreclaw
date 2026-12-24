@@ -659,13 +659,24 @@ SEVERAL_PROFILES_REASON = (
 )
 
 
+_told_no_multiplex_check = False
+
+
 def several_profiles() -> bool:
     """One Hermes process serves several profiles (``multiplex_profiles``).
 
     Threads and process variables then do not say which profile they work for,
     so nothing runs by itself. A failure of Hermes' own check counts as yes.
     """
-    active = getattr(_sys.modules.get("agent.secret_scope"), "is_multiplex_active", None)
+    global _told_no_multiplex_check
+    scope = _sys.modules.get("agent.secret_scope")
+    active = getattr(scope, "is_multiplex_active", None)
+    if scope is not None and active is None and not _told_no_multiplex_check:
+        _told_no_multiplex_check = True
+        logger.warning(
+            "TotalReclaw: this Hermes does not say whether it serves several profiles "
+            "(agent.secret_scope.is_multiplex_active is missing); it is taken to serve one."
+        )
     try:
         return bool(active and active())
     except Exception:  # noqa: BLE001
@@ -825,16 +836,24 @@ def _pool_credentials(home: Path) -> dict[str, _PoolEntry]:
 
 
 def _stored_addresses(home: Path, provider: str) -> set[str]:
-    """The own addresses among the usable stored sign-ins of ``provider``.
-    Hermes moves on to the next one when a key is refused."""
+    """The addresses that the usable stored sign-ins of ``provider`` name, from
+    the first store that has one (as :func:`_pool_credentials`). Hermes moves on
+    to the next sign-in when a key is refused."""
     found: set[str] = set()
     for auth in _auth_stores(home):
         pool = auth.get("credential_pool")
         rows = pool.get(provider) if isinstance(pool, dict) else None
-        for row in rows if isinstance(rows, list) else []:
-            if isinstance(row, dict) and row.get("access_token") and not _used_up(row):
-                url = row.get("base_url")
-                found.add(url.rstrip("/") if isinstance(url, str) else "")
+        usable = [
+            row for row in (rows if isinstance(rows, list) else [])
+            if isinstance(row, dict) and isinstance(row.get("access_token"), str)
+            and row["access_token"] and not _used_up(row)
+        ]
+        for row in usable:
+            url = row.get("base_url")
+            if isinstance(url, str) and url:
+                found.add(url.rstrip("/"))
+        if usable:
+            break
     return found
 
 
@@ -1093,7 +1112,7 @@ def _hermes_client_problem(provider: str, model: str, url: str) -> str:
                 )
     except Exception as e:  # its text can hold a key or an address
         logger.debug("Hermes client check failed (%s)", type(e).__name__)
-        return f"no sign-in for provider {shown}: sign in to it in Hermes"
+        return f"Hermes could not check provider {shown} ({type(e).__name__}): see its log"
     return ""
 
 
@@ -1261,7 +1280,10 @@ def _resolve_from_hermes(
     elif named_in_config and _hermes_llm_call(name, home) is not None:
         stored = _pool_credentials(home).get(name)
         if stored and not stored.token:
-            return None, f"several sign-ins for provider {shown} and none is marked active"
+            return None, (
+                f"several sign-ins for provider {shown} and none is marked active: keep one "
+                "(hermes auth remove), or give each a priority number in Hermes' auth.json"
+            )
         url_var = _HERMES_URL_VARS.get(name, f"{name.upper().replace('-', '_')}_BASE_URL")
         env_url = var(url_var).rstrip("/")
         if config_url and env_url and env_url != config_url.rstrip("/"):

@@ -444,7 +444,12 @@ def test_no_sign_in_is_one_reason_and_no_call(home, monkeypatch, result):
 
     sys.modules["agent.auxiliary_client"].resolve_provider_client = resolve_provider_client
     assert nous(home, monkeypatch) is None
-    assert L.llm_unavailable_reason() == "no sign-in for provider nous: sign in to it in Hermes"
+    expected = (
+        "Hermes could not check provider nous (RuntimeError): see its log"
+        if isinstance(result, Exception)
+        else "no sign-in for provider nous: sign in to it in Hermes"
+    )
+    assert L.llm_unavailable_reason() == expected
     assert calls == []
 
 
@@ -492,6 +497,7 @@ def test_two_stored_sign_ins_that_are_not_ranked(home, monkeypatch):
     hermes(home, monkeypatch, cfg("nous"), auth={"credential_pool": {"nous": rows}})
     assert L.detect_llm_config() is None
     assert "several sign-ins" in L.llm_unavailable_reason()
+    assert "priority number" in L.llm_unavailable_reason()
 
 
 def test_stored_sign_ins_with_different_addresses(home, monkeypatch):
@@ -510,3 +516,20 @@ def test_the_address_variable_differs_from_the_config(home, monkeypatch):
     hermes(home, monkeypatch, config, dotenv={"KIMI_BASE_URL": "https://other.example/v1"})
     assert L.detect_llm_config() is None
     assert "KIMI_BASE_URL" in L.llm_unavailable_reason()
+
+
+def test_a_sign_in_without_an_address_is_not_a_second_one(home, monkeypatch):
+    stand_in(monkeypatch)
+    rows = [{"access_token": "k-one", "priority": 0, "base_url": "https://one.example"},
+            {"access_token": "k-two", "priority": 1}]
+    hermes(home, monkeypatch, cfg("nous"), auth={"credential_pool": {"nous": rows}})
+    assert L.detect_llm_config() is not None
+
+
+def test_only_the_first_store_names_the_addresses(home, monkeypatch):
+    stores = [
+        {"credential_pool": {"nous": [{"access_token": "a", "base_url": "https://own.example"}]}},
+        {"credential_pool": {"nous": [{"access_token": "b", "base_url": "https://shared.example"}]}},
+    ]
+    monkeypatch.setattr(L, "_auth_stores", lambda _home: stores)
+    assert L._stored_addresses(home, "nous") == {"https://own.example"}
