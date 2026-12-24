@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { initLLMClient, resolveLLMConfig, noModelReason } from '../src/extraction/llm-client';
+import { initLLMClient, resolveLLMConfig, noModelReason, agentMemoryOff, agentsOffNotes } from '../src/extraction/llm-client';
 import { readOpenClawModelSettings } from '../src/extraction/openclaw-config';
 
 const logger = { info: () => {}, warn: () => {} };
@@ -74,5 +74,43 @@ describe('which provider gets the chat text', () => {
     } finally {
       delete process.env.ZAI_BASE_URL;
     }
+  });
+
+  it('does not read an agent whose model is of another provider', () => {
+    const config = { agents: { defaults: { model: 'openai/gpt-5' }, list: [{ id: 'main', default: true }, { id: 'private', model: 'ollama/llama3' }, { id: 'mini', model: 'openai/gpt-4.1-mini' }] } };
+    chosen(config, [{ provider: 'openai', apiKey: 'k' }]);
+    expect(['main', 'private', 'mini'].map((id) => agentMemoryOff(id) !== null)).toEqual([false, true, false]);
+    expect(agentsOffNotes()).toEqual([expect.stringContaining('"private"')]);
+    chosen({ ...config, plugins: { entries: { totalreclaw: { config: { extraction: { llm: { provider: 'openai' } } } } } } }, [{ provider: 'openai', apiKey: 'k' }]);
+    expect(agentMemoryOff('private')).toBeNull();
+  });
+
+  it('reads openclaw.json with comments and trailing commas', () => {
+    const config = '{ // mine\n  agents: { defaults: { model: "openai/gpt-5", }, }, }';
+    expect(chosen(config, [{ provider: 'openai', apiKey: 'k' }])?.[0]).toBe('https://api.openai.com/v1');
+  });
+
+  it.each([
+    ['address in extraction.llm', { plugins: { entries: { totalreclaw: { config: { extraction: { llm: { provider: 'openai', baseUrl: '${COMPANY_PROXY}' } } } } } } }],
+    ['provider name in extraction.llm', { plugins: { entries: { totalreclaw: { config: { extraction: { llm: { provider: '${COMPANY_PROXY}' } } } } } } }],
+    ['address of the provider', { models: { providers: { openai: { baseUrl: '${COMPANY_PROXY}' } } } }],
+  ])('guesses nothing for a variable it does not have: %s', (_name, extra) => {
+    expect(chosen(main('openai/gpt-5', extra), [{ provider: 'openai', apiKey: 'k' }])).toBeNull();
+    expect(noModelReason()).toContain('COMPANY_PROXY');
+  });
+
+  it('takes the cheapest listed model, and the later of two keys for one provider', () => {
+    const config = main('openrouter/some/big-model', { models: { providers: { openrouter: { models: [{ id: 'a/big' }, { id: 'a/tiny-mini' }] } } } });
+    expect(chosen(config, [{ provider: 'openrouter', apiKey: 'first' }, { provider: 'openrouter', apiKey: 'last' }])?.slice(1)).toEqual(['a/tiny-mini', 'last']);
+  });
+
+  it('keeps a key stored with an address at that address', () => {
+    expect(chosen(main('openai/gpt-5'), [{ provider: 'openai', apiKey: 'p', baseUrl: 'https://proxy.example/v1' } as { provider: string; apiKey: string }])?.[0]).toBe('https://proxy.example/v1');
+  });
+
+  it('has its own reason for an address without a provider', () => {
+    const config = main('openai/gpt-5', { plugins: { entries: { totalreclaw: { config: { extraction: { llm: { baseUrl: 'https://llm.example.com/v1' } } } } } } });
+    expect(chosen(config, [{ provider: 'openai', apiKey: 'k' }])).toBeNull();
+    expect(noModelReason()).toContain('Set extraction.llm.provider or extraction.llm.apiKey.');
   });
 });

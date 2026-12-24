@@ -145,6 +145,8 @@ export interface AuthProfileKey {
   provider: string;
   /** The API key string (unmodified from disk — validated non-empty). */
   apiKey: string;
+  /** The address stored with the key in models.json. */
+  baseUrl?: string;
   /** Absolute path of the file the key was read from — used only for diagnostics. */
   sourcePath: string;
   /** Profile id the key came from (e.g. "openai:default"). */
@@ -305,6 +307,7 @@ export function parseModelsJsonFile(filePath: string): AuthProfileKey[] {
     out.push({
       provider,
       apiKey: trimmed,
+      ...(typeof rec.baseUrl === 'string' && rec.baseUrl.trim() ? { baseUrl: rec.baseUrl.trim() } : {}),
       sourcePath: filePath,
       profileId: `${providerName}:models-json-legacy`,
     });

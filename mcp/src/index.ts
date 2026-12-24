@@ -2644,7 +2644,10 @@ async function statusHandler(args: unknown): Promise<ToolResponse> {
   return withCaptureNotice(withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress));
 }
 
-type CaptureState = { enabled: false; reason: string } | { enabled: true; last_failure: string };
+type CaptureState =
+  | { enabled: false; reason: string }
+  | { enabled: true; last_failure: string }
+  | { enabled: true; agents_off: string[] };
 
 /** What is wrong with the automatic capture, or null. Set when the poller starts. */
 let captureState: (() => CaptureState | null) | undefined;
@@ -2710,7 +2713,9 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
         ? `no recent chat file to read. ${state.reason}`
         : 'reason' in state
           ? `off. ${state.reason}`
-          : `on. Last failure: ${state.last_failure}`;
+          : 'agents_off' in state
+            ? `on. ${state.agents_off.join(' ')}`
+            : `on. Last failure: ${state.last_failure}`;
     parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
   }
   return { ...result, content: [{ ...result.content[0], text: JSON.stringify(parsed) }, ...result.content.slice(1)] };
@@ -3023,7 +3028,9 @@ function startPollerSafely(): void {
       const status = llmClient.modelRefusedStatus();
       if (status !== null) return { enabled: false, reason: modelRefusedReason(status) };
       const failure = llmClient.lastExtractionFailure();
-      return failure ? { enabled: true, last_failure: failureReason(failure) } : null;
+      if (failure) return { enabled: true, last_failure: failureReason(failure) };
+      const notes = llmClient.agentsOffNotes();
+      return notes.length ? { enabled: true, agents_off: notes } : null;
     };
 
     startTrajectoryPoller({
@@ -3036,6 +3043,8 @@ function startPollerSafely(): void {
       // No import-flow tracking in mcp-server today.
       isImportActive: () => false,
       hasModel: () => captureState!()?.enabled !== false,
+      // The agent is the folder: agents/<id>/sessions/.
+      agentOff: (file) => llmClient.agentMemoryOff(path.basename(path.dirname(path.dirname(file)))) !== null,
       reopenModel: () => llmClient.forgetModelRefused(),
       getExtractInterval: () => {
         const raw = process.env.TOTALRECLAW_EXTRACT_INTERVAL;

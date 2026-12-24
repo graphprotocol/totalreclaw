@@ -352,6 +352,33 @@ If you were on plugin 3.3.1-rc.2 or Hermes 2.3.1rc2, after upgrading also run `p
 
 ---
 
+### Which model reads your chats
+
+For automatic memory, OpenClaw makes a call with your main model: the model of your default agent, or `agents.defaults.model`. The plugin needs no key of its own for this. Each call is in OpenClaw's log as `plugin llm completion`.
+
+To use another model, set `extraction.llm` with its provider and key. For example, a cheaper model of the same provider:
+
+```json
+{
+  "plugins": {
+    "entries": {
+      "totalreclaw": {
+        "config": {
+          "extraction": {
+            "llm": { "provider": "openai", "model": "gpt-4.1-mini", "apiKey": "${OPENAI_API_KEY}" }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+- An agent whose own model is of another provider than your default model gets no automatic memory. If you set `extraction.llm`, it is used for all agents.
+- A model that you pick with `/model` in one session is not followed.
+- On OpenClaw older than 2026.5.12, the plugin calls the provider of your main model itself, with that provider's key.
+- When automatic memory is off, `/totalreclaw status` says why.
+
 ## Explicit tools
 
 Ask the agent naturally; the plugin picks the right tool.

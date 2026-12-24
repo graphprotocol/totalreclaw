@@ -699,7 +699,33 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Model id on your chat provider, or `default` to reset.",
     )
 
+    # `groups` — the owner's list of group chats. Same as /totalreclaw-groups
+    # in a direct chat with the agent.
+    sp_groups = sub.add_parser(
+        "groups",
+        help=(
+            "Memory works in direct chats; groups need to be allowed by the owner. "
+            "Lists the groups, or changes one: `totalreclaw groups allow 1`, `block 1`, "
+            "`remove 1`, `allow jobs`, `block jobs`."
+        ),
+    )
+    sp_groups.add_argument("action", nargs="*", help="list | allow <number> | block <number> | remove <number> | allow jobs | block jobs")
+
     args = parser.parse_args(argv)
+
+    if args.command == "groups":
+        from totalreclaw.chat_groups import owner_command
+        from totalreclaw.hermes.cli import _is_agent_runtime
+
+        # Hermes gives the shell of an agent the values of its chat.
+        of_a_chat = any(os.environ.get(n) for n in ("HERMES_SESSION_KEY", "HERMES_SESSION_PLATFORM", "HERMES_KANBAN_TASK"))
+        if args.action and args.action[0].lower() != "list" and (of_a_chat or _is_agent_runtime()):
+            sys.stderr.write(
+                "Only the owner can change this. Send /totalreclaw-groups in a direct chat with the agent, "
+                "or run this command yourself in a terminal.\n")
+            return 3
+        print(owner_command(" ".join(args.action)))
+        return 0
 
     if args.command == "setup":
         return run_setup(

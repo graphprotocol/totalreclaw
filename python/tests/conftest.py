@@ -53,6 +53,26 @@ def _stub_wallet_privates(client) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _hermes_command_line(monkeypatch):
+    """Without Hermes the chat gate cannot tell which chat it is and turns
+    memory off. Most tests run as on the Hermes command line; the tests of the
+    gate bring their own host."""
+    import importlib.util
+    import sys
+    import types
+
+    try:
+        installed = importlib.util.find_spec("gateway.session_context") is not None
+    except (ImportError, ValueError):
+        installed = False
+    if not installed:
+        host = types.ModuleType("gateway.session_context")
+        host.get_session_env = os.environ.get
+        host.session_context_engaged = lambda: False
+        monkeypatch.setitem(sys.modules, "gateway.session_context", host)
+
+
+@pytest.fixture(autouse=True)
 def _reset_read_backoff():
     """The relay read-failure backoff is process-level state: no test may
     inherit another test's 5xx / network failure."""

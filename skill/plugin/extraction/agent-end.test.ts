@@ -458,6 +458,18 @@ await hooks.get('before_reset')!({ messages: [...history.get('own-agent')!] }, {
 assert(own.length === 0 && prompts.length === 0, 'agent with another provider: nothing is read, by any hook');
 assert(['agent_end', 'before_compaction', 'before_reset'].every((hook) => lines.some((l) => l.includes(`${hook}: Automatic memory is off for agent "main"`))), 'and the log says why');
 
+// OpenClaw lists CLI commands by registering without a runtime: reading it throws (2026.12.18).
+let commands = 0;
+lines.length = 0;
+plugin.register({
+  logger: { info: log, warn: log, error: log, debug: noop },
+  config: {}, pluginConfig: {}, registrationMode: 'cli-metadata',
+  get runtime(): never { throw new Error('runtime is intentionally unavailable'); },
+  registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, on: noop,
+  registerCli: () => { commands++; },
+} as unknown as Parameters<typeof plugin.register>[0]);
+assert(commands > 0 && !lines.some((l) => l.includes('extraction LLM')), `without a runtime the CLI commands are still registered (${commands})`);
+
 Date.now = realNow;
 
 fs.rmSync(home, { recursive: true, force: true });

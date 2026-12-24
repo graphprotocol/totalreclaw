@@ -1900,6 +1900,7 @@ _DEBRIEF_SKIPPED = {
         "The summary is not stored yet: it could not be checked against your pinned memories. "
         "It waits and is checked again in a later session."
     ),
+    "group": "Nothing was stored: a group of this conversation is not allowed, or the list of groups cannot be read.",
 }
 
 
