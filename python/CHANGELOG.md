@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `totalreclaw doctor` names the Python and the environment that it checks, and fails when Hermes says that it runs another one.
+- The time in an import preview no longer counts about 20 minutes of profiling for a small import.
+- The notice about several Hermes profiles names both steps.
 **Saving**
 
 - Conversations and facts wait when the model or the relay cannot be used, and are saved later. A background worker does the waiting work, and its notices reach you.
