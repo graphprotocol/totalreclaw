@@ -67,7 +67,7 @@ const entries: Record<string, Record<string, unknown>> = {};
 let unreadable = false;
 
 const { default: plugin } = await import('../index.js');
-const { sessionEntryReader } = await import('./gate.js');
+const { createChatGate, sessionEntryReader } = await import('./gate.js');
 const hooks = new Map<string, (event: unknown, ctx: unknown) => any>();
 type Tool = { name: string; execute: (...args: unknown[]) => Promise<any> };
 const factories: Array<(ctx: unknown) => Tool> = [];
@@ -102,7 +102,7 @@ plugin.register({
 const toolCtx = (sessionKey: string, extra = {}) => ({ sessionKey, messageChannel: 'telegram', ...extra });
 const hookCtx = (sessionKey: string, extra = {}) => ({ sessionKey, messageProvider: 'telegram', ...extra });
 const answer = async (tool: Tool) => JSON.parse((await tool.execute('call', { query: 'x', text: 'y', path: 'z', factId: 'z' })).content[0].text);
-const TURN = [{ role: 'user', content: 'gg is what I tell you now', timestamp: Date.now() + 60_000 }, { role: 'assistant', content: 'Noted.', timestamp: Date.now() + 60_000 }];
+const TURN = [{ role: 'user', content: 'gg is what I tell you now', timestamp: Date.now() }, { role: 'assistant', content: 'Noted.', timestamp: Date.now() }];
 
 // Every tool the plugin registers, also one added later.
 const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../openclaw.plugin.json'), 'utf-8'));
@@ -325,6 +325,8 @@ during = () => void hooks.get('message_received')!(
 );
 logs = [];
 prompts = [];
+// As on a host: every turn starts with this hook.
+await hooks.get('before_prompt_build')!({ prompt: 'mm', messages: [] }, hookCtx(MAIN, { chatId: '55' }));
 await hooks.get('agent_end')!({ messages: turn('mm I live in Lisbon').map((m) => ({ ...m, timestamp: Date.now() + 1000 })), success: true }, hookCtx(MAIN, { chatId: '55' }));
 assert(prompts.length === 1 && !logs.some((l) => /agent_end: stored|storing|extraction failed/i.test(l)), 'not stored');
 during = undefined;
@@ -333,6 +335,7 @@ reply = '{"topics":[],"facts":[]}';
 // A sub-agent takes its parent's mark, and keeps it when the parent is reset.
 const CHILD = 'agent:main:subagent:c1';
 entries[CHILD] = { spawnedBy: MAIN };
+await hooks.get('subagent_spawned')!({ childSessionKey: CHILD }, { childSessionKey: CHILD, requesterSessionKey: MAIN });
 assert((await answer(factories[0](toolCtx(CHILD)))).error === 'memory_off_in_group', 'a sub-agent of a marked session');
 await hooks.get('before_reset')!({ messages: [] }, hookCtx(MAIN, { chatId: '55' }));
 assert((await answer(merged)).error === undefined, 'the parent is reset');
@@ -388,6 +391,50 @@ for (const name of ['before_compaction', 'before_reset']) {
   during = undefined;
   reply = '{"topics":[],"facts":[]}';
   prompts = [];
+}
+
+// A heartbeat as the first turn after a restart, or a session entry that cannot
+// be read, closes only its own turn in a direct chat.
+for (const [name, extra, fail] of [['a heartbeat first', { trigger: 'heartbeat' }, false], ['an entry that cannot be read', {}, true]] as const) {
+  const key = fail ? 'agent:main:main' : 'agent:main:telegram:direct:5000';
+  let time = Date.now() - 100_000;
+  const at = (text: string) => [{ role: 'user', content: text, timestamp: ++time }, { role: 'assistant', content: `ok ${text}`, timestamp: ++time }];
+  const mine = [...at(`${name} b1`), ...at(`${name} b2`)];
+  const off = [...mine, { role: 'user', content: 'offtext here', timestamp: Date.now() }, { role: 'assistant', content: 'offreply', timestamp: Date.now() }];
+  if (fail) entries[key] = undefined as never;
+  else delete entries[key];
+  const saved = entries['agent:main:main'];
+  if (fail) Object.defineProperty(entries, key, { configurable: true, get: () => { throw new Error('unreadable'); } });
+  await hooks.get('agent_end')!({ messages: off, success: true }, hookCtx(key, extra));
+  if (fail) Object.defineProperty(entries, key, { configurable: true, writable: true, enumerable: true, value: saved ?? { chatType: 'direct', channel: 'telegram' } });
+  await new Promise((r) => setTimeout(r, 5));
+  await hooks.get('before_prompt_build')!({ prompt: 'x', messages: off }, hookCtx(key, { chatId: '55' }));
+  prompts = [];
+  await hooks.get('before_compaction')!({ messages: off }, hookCtx(key, { chatId: '55' }));
+  const read = prompts.join();
+  assert(read.includes(`${name} b1`) && !read.includes('offtext'), `${name}: only its own turn is closed`);
+  prompts = [];
+}
+
+// On the shape of a host's history (every message has a time): a heartbeat in
+// the main session closes only its own turn.
+{
+  const { hosts } = JSON.parse(
+    fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../extraction/fixtures/agent-end-messages.json'), 'utf-8'),
+  ) as { hosts: Record<string, Array<Array<{ role: string; timestamp?: number }>>> };
+  for (const [host, turns] of Object.entries(hosts)) {
+    const key = `agent:main:telegram:direct:${host.replace(/\./g, '')}`;
+    const start = Date.now() - 100_000;
+    const mine = turns.at(-1)!.map((m, i) => ({ ...m, timestamp: start + i }));
+    assert(mine.every((m) => typeof m.timestamp === 'number'), `${host}: the fixture has times`);
+    const gate = createChatGate({ dir: path.join(home, '.totalreclaw'), entry: async () => ({ chatType: 'direct' }), log: () => {} });
+    const beat = hookCtx(key, { sessionId: 'hb', trigger: 'heartbeat' });
+    await gate.beginTurn({ prompt: 'x', messages: mine }, beat);
+    const all = [...mine, { role: 'user', content: 'heartbeat text', timestamp: Date.now() }, { role: 'assistant', content: 'done', timestamp: Date.now() }];
+    await gate.endTurn(beat, all);
+    const read = gate.readable(key, all) as Array<{ role?: string }>;
+    assert(read.slice(0, mine.length).every((m) => m.role) && read.slice(mine.length).every((m) => !m.role), `${host}: the owner's turns are read, the heartbeat is not`);
+  }
 }
 
 // A marks file that is broken does not keep memory off for good.

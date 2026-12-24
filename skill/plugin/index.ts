@@ -3984,6 +3984,7 @@ const plugin = {
       dir: groupDir,
       entry: sessionEntryReader(api),
       log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
+      onRepair: () => sessionMarks.dropHeld(),
     });
     api.on('subagent_spawned', (event: unknown, ctx: unknown) => chatGate.spawned(event, ctx), { priority: 10 });
     /** The messages that may be read for memory (group rule). */
@@ -4628,7 +4629,7 @@ const plugin = {
           // is off by itself (a job) leaves the older unread turns for the next one.
           const end = await chatGate.endTurn(ctx, evt?.messages);
           if (!end.on) {
-            if (!end.chatOn) await skipHistory(ctx, evt?.messages);
+            if (end.groupOff) await skipHistory(ctx, evt?.messages);
             return { memoryHandled: true };
           }
           // The notice counts as given only when an answer carries it.
@@ -4684,11 +4685,14 @@ const plugin = {
               };
               // This run may have waited: memory can be off by now.
               const off = async (): Promise<boolean> => {
-                if ((await chatGate.chat(ctx)).on) return false;
-                extractionFailures.clear(session);
-                sessionMarks.held(session, true);
-                sessionMarks.done(session, evt!.messages!);
-                chatGate.close(session);
+                const state = await chatGate.chatState(ctx);
+                if (state.on) return false;
+                if (state.groupOff) {
+                  extractionFailures.clear(session);
+                  sessionMarks.held(session, true);
+                  sessionMarks.done(session, evt!.messages!);
+                  chatGate.close(session);
+                }
                 cycleDone();
                 return true;
               };
@@ -4796,10 +4800,12 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; messageCount?: number } | undefined;
-          if (!(await chatGate.chat(ctx)).on) {
-            await skipHistory(ctx, evt?.messages);
-            const key = (ctx as { sessionKey?: string } | undefined)?.sessionKey;
-            if (key) chatGate.close(key);
+          const state = await chatGate.chatState(ctx);
+          if (!state.on) {
+            if (state.groupOff) {
+              await skipHistory(ctx, evt?.messages);
+              chatGate.close((ctx as { sessionKey: string }).sessionKey);
+            }
             return;
           }
 
@@ -4872,13 +4878,14 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; reason?: string } | undefined;
-          const on = (await chatGate.chat(ctx)).on;
+          const state = await chatGate.chatState(ctx);
           // The next history of this session starts empty.
           chatGate.reset(ctx);
-          if (!on) {
-            await skipHistory(ctx, evt?.messages);
-            const key = (ctx as { sessionKey?: string } | undefined)?.sessionKey;
-            if (key) chatGate.close(key);
+          if (!state.on) {
+            if (state.groupOff) {
+              await skipHistory(ctx, evt?.messages);
+              chatGate.close((ctx as { sessionKey: string }).sessionKey);
+            }
             return;
           }
 

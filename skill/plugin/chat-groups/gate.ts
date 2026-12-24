@@ -8,7 +8,7 @@ import type { Decision, SessionEntry, TurnContext } from './decide.js';
 import { closeRange, endOpen, isReadable, openRange } from './closed.js';
 import type { Range } from './closed.js';
 import {
-  addMark, allowedSince, clearMark, noteSeen, readAllowed, readClosed, readMarks, replaceBrokenMarks, setChild, setClosed,
+  addMark, allowedSince, clearMark, noteSeen, readAllowed, readClosed, readMarks, replaceBrokenMarks, setClosed,
 } from './files.js';
 
 const GROUP_NOTE =
@@ -50,6 +50,8 @@ export function createChatGate(opts: {
   dir: string;
   entry: (sessionKey: string) => Promise<SessionEntry | undefined>;
   log: (line: string) => void;
+  /** The marks file was replaced: what was kept in memory is older than the new limit. */
+  onRepair?: () => void;
 }) {
   const { dir } = opts;
   /** What only the start of a turn tells; the tools of that turn need it too. */
@@ -121,7 +123,10 @@ export function createChatGate(opts: {
   /** A broken marks file is replaced once, so that direct chats work again. */
   function repair(): void {
     try {
-      if (replaceBrokenMarks(dir)) opts.log('the list of sessions with a group message was broken: moved aside, nothing said before now is read');
+      if (replaceBrokenMarks(dir)) {
+        opts.onRepair?.();
+        opts.log('the list of sessions with a group message was broken: moved aside, nothing said before now is read');
+      }
     } catch {
       // It cannot be read or written at all: the decision is off.
     }
@@ -197,6 +202,13 @@ export function createChatGate(opts: {
     return check({ sessionKey: c.sessionKey, provider: c.messageProvider, chatId: c.chatId }, undefined, true);
   }
 
+  /**
+   * Off because of who is in the chat: a group that is not allowed. Only then is
+   * everything of the session closed; else a turn closes only itself.
+   */
+  const groupOff = (decision: Decision, key: string): boolean =>
+    !decision.on && decision.kind === 'group' && !groupsOf(key).length;
+
   /** Nothing up to then of a group's own session: it was not allowed yet. */
   const floorOf = (key: string, before: number): number => {
     const parsed = parseSessionKey(key);
@@ -243,45 +255,60 @@ export function createChatGate(opts: {
       const c = (ctx ?? {}) as Loose;
       this.startTurn(event, ctx);
       offStart.delete(c.sessionId);
+      if (c.sessionKey) unsaved(c.sessionKey);
       const decision = await hook(ctx);
       if (c.sessionId && !decision.on) offStart.set(c.sessionId, decision);
       capMap(offStart);
       const key: string = c.sessionKey;
       if (!key) return decision;
       const last = Math.max(textAt((event as Loose)?.messages, (at) => Math.max(...at)) ?? 0, lastEnd.get(key) ?? 0);
-      const from = last ? last + 1 : 0;
+      // Not known (no history): a little before now, so the turn's own message is in.
+      const from = last ? last + 1 : Date.now() - 10_000;
       turnFrom.set(key, from);
       capMap(turnFrom);
-      // A group that is not allowed closes all of its session, a job only itself.
       if (!decision.on) {
-        const all = !(await chat(ctx)).on;
+        const all = groupOff(await chat(ctx), key);
         update(key, (ranges) => openRange(ranges, all ? 0 : from));
       } else update(key, (ranges) => endOpen(ranges, Math.max(from - 1, Date.now() - 60_000)));
       return decision;
     },
 
     /**
-     * A turn ended. `on`: it may be read. `chatOn`: older unread text of the
-     * session may be read by a later turn.
+     * A turn ended. `on`: it may be read. `groupOff`: the session is of a group
+     * that is not allowed, so nothing of it is read, now or later.
      */
-    async endTurn(ctx: unknown, messages?: unknown[]): Promise<{ on: boolean; chatOn: boolean }> {
+    async endTurn(ctx: unknown, messages?: unknown[]): Promise<{ on: boolean; groupOff: boolean }> {
       const c = (ctx ?? {}) as Loose;
       const turn = await hook(ctx);
-      const chatOn = (await chat(ctx)).on;
+      const session = await chat(ctx);
       const key: string = c.sessionKey;
-      const on = turn.on && chatOn;
+      const all = !!key && groupOff(session, key);
+      const on = turn.on && session.on;
       if (key) {
         const now = Date.now();
+        const waiting = unsaved(key);
         if (!on) {
-          const asked = textAt(messages, (at) => Math.max(...at), 'user');
-          const started = turnFrom.get(key) ?? asked ?? 0;
-          const from = chatOn ? Math.min(started, asked ?? started) : 0;
-          update(key, (ranges) => closeRange(ranges, from, now));
+          // The turn's own messages: from the last one of the person on.
+          const list = Array.isArray(messages) ? messages : [];
+          const own = list.slice(list.map((m) => (m as Loose)?.role).lastIndexOf('user'));
+          const first = textAt(own, (at) => Math.min(...at));
+          const newest = textAt(own, (at) => Math.max(...at)) ?? 0;
+          const started = turnFrom.get(key) ?? first ?? now;
+          const from = all ? 0 : Math.min(started, first ?? started);
+          update(key, (ranges) => closeRange(ranges, from, Math.max(now, newest)));
         }
         lastEnd.set(key, now);
         capMap(lastEnd);
+        return { on: on && !waiting && !unsaved(key), groupOff: all };
       }
-      return { on: on && !(key && unsaved(key)), chatOn };
+      return { on, groupOff: all };
+    },
+
+    /** Is the chat of this session a group that is not allowed? */
+    async chatState(ctx: unknown): Promise<{ on: boolean; groupOff: boolean }> {
+      const decision = await chat(ctx);
+      const key: string | undefined = (ctx as Loose)?.sessionKey;
+      return { on: decision.on, groupOff: !!key && groupOff(decision, key) };
     },
 
     /** The chat is off: everything said up to now is closed. */
@@ -304,7 +331,6 @@ export function createChatGate(opts: {
       const parent: string = (ctx as Loose)?.requesterSessionKey;
       if (!child || !parent) return;
       try {
-        setChild(dir, child, parent);
         for (const gid of groupsOf(parent)) if (gid !== JOB_MARK) mark(child, gid);
         if (jobSessions.has(parent) || startedByJob(parent)) mark(child, JOB_MARK);
       } catch {
@@ -377,7 +403,10 @@ export function createChatGate(opts: {
       try {
         // A turn that still runs keeps the answer it had.
         const id = (ctx as Loose)?.sessionId;
-        if (id && groupsOf(sessionKey).length) offStart.set(id, { on: false, reason: 'group_message', kind: 'group' });
+        if (groupsOf(sessionKey).length) {
+          if (id) offStart.set(id, { on: false, reason: 'group_message', kind: 'group' });
+          update(sessionKey, (ranges) => openRange(ranges, turnFrom.get(sessionKey) ?? Date.now()));
+        }
         heldMarks.delete(sessionKey);
         clearMark(dir, sessionKey);
       } catch {
