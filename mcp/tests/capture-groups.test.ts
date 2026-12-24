@@ -12,6 +12,8 @@ import * as fs from 'fs';
 import os from 'node:os';
 import * as path from 'path';
 
+import { skippedGroups } from '../src/capture/chat-gate.js';
+import { seenGroups, setAllowed } from '../src/chat-groups/files.js';
 import { startTrajectoryPoller, type ExtractedFactLike, type TrajectoryPollerDeps } from '../src/trajectory-poller.js';
 
 const DIRECT = 'agent:main:telegram:direct:55';
@@ -27,6 +29,9 @@ let refuse: boolean;
 let handle: ReturnType<typeof startTrajectoryPoller>;
 let extracted: string[];
 let whileReading: (() => void) | undefined;
+let interval: number;
+let warned: string[];
+let restart: () => Promise<void>;
 const origHomedir = os.homedir;
 
 const store = (entries: unknown) => fs.writeFileSync(path.join(sessions, 'sessions.json'), JSON.stringify(entries));
@@ -38,10 +43,14 @@ const groups = (body: { allowed: string[]; jobs?: boolean; since?: Record<string
   );
 const stored = (file: string) => JSON.parse(fs.readFileSync(stateFile, 'utf-8'))[file];
 
+/** Each line a millisecond of its own, as real lines have. */
+let lastTime = 0;
+
 /** Append one line of the run `runId`. */
 function event(id: string, sessionKey: string | undefined, runId: string, type: string, data: object): string {
   const file = path.join(sessions, `${id}.trajectory.jsonl`);
-  fs.appendFileSync(file, `${JSON.stringify({ type, ts: new Date().toISOString(), runId, sessionKey, data })}\n`);
+  lastTime = Math.max(Date.now(), lastTime + 1);
+  fs.appendFileSync(file, `${JSON.stringify({ type, ts: new Date(lastTime).toISOString(), runId, sessionKey, data })}\n`);
   return file;
 }
 
@@ -65,13 +74,15 @@ beforeEach(async () => {
   written = [];
   refuse = false;
   extracted = [];
+  warned = [];
+  interval = 1;
   whileReading = undefined;
   const deps: TrajectoryPollerDeps = {
-    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    logger: { info: () => {}, warn: (message: string) => warned.push(message), error: () => {} },
     ensureInitialized: async () => {},
     isPairingPending: () => false,
     isImportActive: () => false,
-    getExtractInterval: () => 1,
+    getExtractInterval: () => interval,
     getMaxFactsPerExtraction: () => 10,
     isDedupEnabled: () => false,
     getDedupCandidates: async () => [],
@@ -90,9 +101,16 @@ beforeEach(async () => {
     },
     isStored: async () => false,
   };
-  handle = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
-  await handle.pollOnce(); // the start: chats from here on are new ones
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  const start = async () => {
+    handle = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
+    await handle.pollOnce(); // the start: chats from here on are new ones
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  restart = async () => {
+    handle.stop();
+    await start();
+  };
+  await start();
 });
 afterEach(() => {
   handle.stop();
@@ -247,7 +265,7 @@ it.each([
   expect(extracted).toEqual(['my own words', 'ok']);
 });
 
-it('an answer whose question is in the file before the mark is read with it', async () => {
+it('an answer whose question lies before the mark is not read', async () => {
   event('d', MAIN, 'r1', 'session.started', { trigger: 'user' });
   const file = event('d', MAIN, 'r1', 'prompt.submitted', { prompt: 'a question' });
   await polls(1);
@@ -256,7 +274,7 @@ it('an answer whose question is in the file before the mark is read with it', as
   event('d', MAIN, 'r1', 'model.completed', { assistantTexts: ['its answer'] });
   turn('d', MAIN, 'my own words');
   await polls();
-  expect(extracted).toEqual(['its answer', 'my own words', 'ok']);
+  expect(extracted).toEqual(['my own words', 'ok']);
 });
 
 it('an answer without a question in the file is not read', async () => {
@@ -290,7 +308,7 @@ it('what a group said before it was allowed is not read, also when no poll came 
 it('what the plugin closed is not read', async () => {
   const from = Date.now() - 1000;
   turn('direct', DIRECT, 'in a turn without memory');
-  const to = Date.now();
+  const to = lastTime;
   fs.writeFileSync(
     path.join(home, '.totalreclaw', 'groups-marks.json'),
     JSON.stringify({ marks: {}, closed: { [DIRECT]: [[from, to]] } }),
@@ -299,4 +317,126 @@ it('what the plugin closed is not read', async () => {
   turn('direct', DIRECT, 'later');
   await polls();
   expect(extracted).toEqual(['later', 'ok']);
+});
+
+const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+const dir = () => path.join(home, '.totalreclaw');
+
+describe('what was judged without memory stays out', () => {
+  const chatTurns = ['one', 'two', 'three'];
+  /** A job turn in front of a chat turn, below the turn limit; then the owner allows jobs. */
+  const jobThenAllowed = async (between: () => Promise<void>) => {
+    interval = 3;
+    turn('main', MAIN, 'from a job', { trigger: 'cron' });
+    turn('main', MAIN, chatTurns[0]);
+    await polls(1);
+    expect(extracted).toEqual([]);
+    await between();
+    groups({ allowed: [], jobs: true });
+    turn('main', MAIN, chatTurns[1]);
+    turn('main', MAIN, chatTurns[2]);
+    await polls();
+    expect(extracted.filter((text) => text !== 'ok')).toEqual(chatTurns);
+  };
+
+  it('a job turn in a window that waited, after jobs are allowed', () => jobThenAllowed(async () => {}));
+  it('and also after a restart', () => jobThenAllowed(() => restart()));
+
+  it('a group turn in a window that waited, after the group is allowed', async () => {
+    interval = 3;
+    turn('main', MAIN, `${inGroup}said in the group`, { trigger: 'user', messageProvider: 'telegram' });
+    turn('main', MAIN, 'one');
+    await polls(1);
+    groups({ allowed: ['telegram:-100'], since: { 'telegram:-100': 1 } });
+    turn('main', MAIN, 'two');
+    turn('main', MAIN, 'three');
+    await polls();
+    expect(extracted.filter((text) => text !== 'ok')).toEqual(chatTurns);
+  });
+});
+
+it('a sub-agent of a group: what it said before the group was allowed is not read', async () => {
+  const SUB = 'agent:main:subagent:x';
+  store({ [SUB]: { spawnedBy: GROUP } });
+  turn('sub', SUB, 'said by the sub-agent');
+  groups({ allowed: ['telegram:-100'], since: { 'telegram:-100': Date.now() + 1 } });
+  await polls();
+  expect(extracted).toEqual([]);
+});
+
+it('allow, block and allow again with the plugin command', async () => {
+  setAllowed(dir(), 'telegram:-100', true);
+  await pause();
+  turn('group', GROUP, 'while allowed');
+  await polls();
+  setAllowed(dir(), 'telegram:-100', false);
+  turn('group', GROUP, 'while blocked');
+  await polls();
+  setAllowed(dir(), 'telegram:-100', true);
+  await pause();
+  turn('group', GROUP, 'allowed again');
+  await polls();
+  expect(read).toEqual(['while allowed', 'allowed again']);
+});
+
+it('a groups.json written by hand, without times, allows from its last change', async () => {
+  turn('group', GROUP, 'before the file');
+  await pause();
+  fs.writeFileSync(path.join(dir(), 'groups.json'), JSON.stringify({ allowed: ['telegram:-100'] }));
+  await pause();
+  turn('group', GROUP, 'after the file');
+  await polls();
+  expect(read).toEqual(['after the file']);
+});
+
+it('a topic or thread follows its group', async () => {
+  turn('topic', `${GROUP}:topic:5`, 'in the topic');
+  await polls();
+  expect(read).toEqual([]);
+  groups({ allowed: ['telegram:-100'] });
+  turn('topic', `${GROUP}:topic:5`, 'in the allowed topic');
+  turn('thread', 'agent:main:slack:channel:c1:thread:9', 'in a slack thread');
+  await polls();
+  expect(read).toEqual(['in the allowed topic']);
+});
+
+it('a damaged marks file is moved aside; direct chats go on from now', async () => {
+  const marks = path.join(dir(), 'groups-marks.json');
+  turn('direct', DIRECT, 'before it was noticed');
+  await pause();
+  fs.writeFileSync(marks, '{"marks":');
+  await polls(1);
+  expect(fs.existsSync(`${marks}.broken`)).toBe(true);
+  await pause();
+  turn('direct', DIRECT, 'after');
+  await polls();
+  expect(read).toEqual(['after']);
+  expect(warned.filter((line) => line.includes('groups-marks.json'))).toHaveLength(1);
+});
+
+it('a skipped group is noted for the owner and named once in the log', async () => {
+  store({ [GROUP]: { chatType: 'group', groupId: '-100', channel: 'telegram', subject: 'Family' } });
+  turn('group', GROUP, 'first');
+  await polls();
+  turn('group', GROUP, 'second');
+  await polls();
+  expect(seenGroups(dir()).map((g) => [g.id, g.name])).toEqual([['telegram:-100', 'Family']]);
+  const lines = warned.filter((line) => line.includes('telegram:-100'));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).not.toContain('Family');
+  expect(lines[0]).toContain('groups.json');
+  expect(skippedGroups(dir()).map((g) => g.id)).toEqual(['telegram:-100']);
+  groups({ allowed: ['telegram:-100'] });
+  expect(skippedGroups(dir())).toEqual([]);
+});
+
+it.each([
+  ['a group chat id and no other field', info({ chat_id: 'telegram:-100' }), 'telegram', []],
+  ['a direct chat id and no other field', info({ chat_id: 'telegram:55' }), 'telegram', ['said', 'ok']],
+  ['neither, in a session that is not surely direct', info({ message_id: '1' }), 'webchat', []],
+])('a prompt that names %s', async (_what, block, provider, expected) => {
+  if (provider === 'telegram') store({ [MAIN]: { chatType: 'direct', channel: 'telegram' } });
+  turn('main', MAIN, `${block}said`, { trigger: 'user', messageProvider: provider });
+  await polls();
+  expect(extracted.map((text) => (text === `${block}said` ? 'said' : text))).toEqual(expected);
 });

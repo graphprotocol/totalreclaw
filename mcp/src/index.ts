@@ -2692,15 +2692,17 @@ function sessionFilesNotice(): { session_files: 'none' | 'old'; reason: string }
 function withCaptureNotice(result: ToolResponse): ToolResponse {
   if (!subgraphState || !captureState || !fs.existsSync(path.join(os.homedir(), '.openclaw', 'agents'))) return result;
   const state = sessionFilesNotice() ?? captureState();
-  if (state === null) return result;
+  const { skippedGroups } = require('./capture/chat-gate.js') as typeof import('./capture/chat-gate.js');
+  const skipped = skippedGroups(path.join(os.homedir(), '.totalreclaw'));
+  if (state === null && skipped.length === 0) return result;
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
   } catch {
     return result;
   }
-  parsed.automatic_capture = state;
-  if (typeof parsed.formatted === 'string') {
+  if (state !== null) parsed.automatic_capture = state;
+  if (state !== null && typeof parsed.formatted === 'string') {
     // `in`, not `state.enabled`: the tests compile without strict null checks, which cannot narrow on it.
     const said =
       'session_files' in state
@@ -2709,6 +2711,15 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
           ? `off. ${state.reason}`
           : `on. Last failure: ${state.last_failure}`;
     parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
+  }
+  if (skipped.length > 0) {
+    parsed.groups_not_saved = skipped.map(({ id, name }) => ({ id, name }));
+    if (typeof parsed.formatted === 'string') {
+      const named = skipped.map(({ id, name }) => (name ? `"${name}" (${id})` : id)).join(', ');
+      parsed.formatted +=
+        `\nNothing is saved from these groups: ${named}. ` +
+        'To save one, the owner adds its id to "allowed" in ~/.totalreclaw/groups.json.';
+    }
   }
   return { ...result, content: [{ ...result.content[0], text: JSON.stringify(parsed) }, ...result.content.slice(1)] };
 }

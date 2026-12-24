@@ -73,6 +73,7 @@ import {
   type CaptureLockTimes,
 } from './capture/capture-state.js';
 import { chatGate, type ReaderTurn } from './capture/chat-gate.js';
+import { closeRange, isReadable, type Range } from './chat-groups/closed.js';
 
 // ---------------------------------------------------------------------------
 // Public surface
@@ -164,7 +165,7 @@ export type ExtractedFactLike = {
  */
 export type PollerState = Record<
   string,
-  { offset: number; turnsAccum: number; seq?: number; outageRetries?: number; outageSince?: number; failures?: number; cutOffs?: number; persistRetries?: number; persistRefusals?: number;
+  { offset: number; turnsAccum: number; off?: Range[]; seq?: number; outageRetries?: number; outageSince?: number; failures?: number; cutOffs?: number; persistRetries?: number; persistRefusals?: number;
     retryAt?: number;
     /**
      * Set while facts of a window are not stored: since when, the mark once
@@ -288,6 +289,8 @@ export function startTrajectoryPoller(
   // Files whose chat was already logged as skipped, or as not readable yet.
   const saidSkipped = new Set<string>();
   const saidUnknown = new Set<string>();
+  // What was already said once about the group rule.
+  const told = new Set<string>();
   // Facts of a window that are extracted but not stored, by file. In memory
   // only, they are plaintext; after a restart the window is extracted again.
   interface Held {
@@ -345,6 +348,28 @@ export function startTrajectoryPoller(
     if (held.size === 0) lock.release();
   };
 
+  // Per file: when the messages were said that were judged without memory. They
+  // are never judged or read again, whatever the owner allows later.
+  const shut = new Map<string, Range[]>();
+  const saidShut = (file: string, turn: ReaderTurn): boolean =>
+    (turn.at ?? []).some((at) => !isReadable(at, shut.get(file) ?? [], 0));
+  const close = (file: string, turns: Array<ReaderTurn | undefined>): void => {
+    let ranges = shut.get(file) ?? [];
+    let run: [number, number] | undefined;
+    for (const turn of [...turns, undefined]) {
+      if (turn) {
+        const times = (turn.at ?? []).map((at) => Date.parse(at ?? '')).filter(Number.isFinite);
+        // No time: everything up to now.
+        const [from, to] = times.length ? [Math.min(...times), Math.max(...times)] : [0, Date.now()];
+        run = run ? [Math.min(run[0], from), Math.max(run[1], to)] : [from, to];
+      } else if (run) {
+        ranges = closeRange(ranges, run[0], run[1]);
+        run = undefined;
+      }
+    }
+    if (ranges.length) shut.set(file, ranges);
+  };
+
   // The file whose window is with the model, by name.
   let inFlight: string | null = null;
   // An older server or plugin without the lock moves marks in the same file.
@@ -355,6 +380,8 @@ export function startTrajectoryPoller(
 
   const save = (): boolean => {
     takeNewer();
+    // A mark that is written anew keeps what is closed for its file.
+    for (const [file, ranges] of shut) if (marks?.[file]) marks[file].off = ranges;
     if (marks) unsaved = !saveState(stateFile, marks, deps.logger, lock.isMine);
     return !unsaved;
   };
@@ -440,6 +467,7 @@ export function startTrajectoryPoller(
         // Read after the lock is taken: another program may have written it.
         marks = loadState(stateFile, deps.logger);
         if (!marks) return; // cannot be read now
+        for (const [file, mark] of Object.entries(marks)) if (Array.isArray(mark.off)) shut.set(file, mark.off);
       }
       if (!closed) {
         readBefore = true;
@@ -468,12 +496,29 @@ export function startTrajectoryPoller(
       if (files.length === 0) return;
 
       const extractInterval = deps.getExtractInterval();
+      const newGate = () =>
+        chatGate(path.dirname(stateFile), {
+          warn: (message) => {
+            if (told.has(message)) return;
+            told.add(message);
+            deps.logger.warn(`extractd: ${message}`);
+          },
+          // The id only: the name of a group does not go into logs; the status shows it.
+          skipped: (gid) => {
+            if (told.has(gid)) return;
+            told.add(gid);
+            deps.logger.warn(
+              `extractd: memory is off for the group ${gid}; nothing of it is saved. totalreclaw_status shows its name. ` +
+                `To save it, the owner adds the id to "allowed" in groups.json in the TotalReclaw folder.`,
+            );
+          },
+        });
+      let gate = newGate();
       // One answer per message.
-      const verdicts = async (turns: Array<ReaderTurn | undefined>) => {
-        const mayRead = chatGate(path.dirname(stateFile));
-        const answers: Array<Awaited<ReturnType<typeof mayRead>>> = [];
-        // No session key: nothing says where it was said.
-        for (const turn of turns) answers.push(turn ? await mayRead(turn) : 'no');
+      const verdicts = async (file: string, turns: Array<ReaderTurn | undefined>) => {
+        const answers: Array<Awaited<ReturnType<typeof gate>>> = [];
+        // No session key or no question: nothing says where it was said.
+        for (const turn of turns) answers.push(!turn || saidShut(file, turn) ? 'no' : await gate(turn));
         return answers;
       };
       let stateChanged = false;
@@ -613,17 +658,32 @@ export function startTrajectoryPoller(
 
           const entry = state[file];
           if (!entry) continue; // no mark yet: not read
-          // A window waiting out an LLM outage is not touched until its backoff elapsed.
-          if (entry.retryAt !== undefined && Date.now() < entry.retryAt) continue;
           // Just before it is read: OpenClaw may have cut the file meanwhile.
           if (updateMarks(state, [file], since, true)) stateChanged = true;
           const lastEntry = state[file]!;
+
+          // Everything since the last CONSUMED offset: turns are recounted from
+          // there each poll, so deferred turns are not lost. Judged at once,
+          // also while a window waits: what is off now stays off.
+          const parsed = parseNewMessages(file, lastEntry.offset);
+          const newOffset = parsed.newOffset;
+          rememberPlaces(file, lastEntry.offset, newOffset);
+          const rule = await verdicts(file, parsed.turns);
+          const off = parsed.turns.map((turn, i) => (turn && rule[i] === 'no' && !saidShut(file, turn) ? turn : undefined));
+          if (off.some(Boolean)) {
+            close(file, off);
+            stateChanged = true;
+          }
+          // A window waiting out a failed call is not sent before its backoff elapsed.
+          const waits = entry.retryAt !== undefined && Date.now() < entry.retryAt;
+
           const waiting = held.get(file);
           if (waiting && (waiting.offset === lastEntry.offset || (waiting.seq !== undefined && waiting.seq === lastEntry.seq))) {
+            if (waits) continue;
             waiting.offset = lastEntry.offset;
             waiting.batchEnd = lastEntry.waiting?.end ?? waiting.batchEnd;
             // A group blocked since then: its facts are dropped, not written.
-            const now = await verdicts(waiting.turns);
+            const now = await verdicts(file, waiting.turns);
             if (now.includes('unknown')) continue;
             if (now.includes('no')) {
               held.delete(file);
@@ -635,17 +695,10 @@ export function startTrajectoryPoller(
             continue;
           }
           held.delete(file);
-          if (closed) continue;
-
-          // Everything since the last CONSUMED offset: turns are recounted from
-          // there each poll, so deferred turns are not lost.
-          const parsed = parseNewMessages(file, lastEntry.offset);
-          const newOffset = parsed.newOffset;
-          rememberPlaces(file, lastEntry.offset, newOffset);
-          if (newOffset === lastEntry.offset) continue; // nothing unconsumed
+          if (closed || waits) continue;
+          if (parsed.messages.length === 0) continue; // nothing unconsumed
 
           // Only what was said where memory is on.
-          const rule = await verdicts(parsed.turns);
           if (rule.includes('unknown')) {
             if (!saidUnknown.has(file)) {
               deps.logger.warn(
@@ -659,13 +712,15 @@ export function startTrajectoryPoller(
           const messages = parsed.messages.filter((_, i) => keep[i]);
           const endOffsets = parsed.endOffsets.filter((_, i) => keep[i]);
           const keptTurns = parsed.turns.filter((_, i) => keep[i]) as ReaderTurn[];
+          // The mark stops behind the last message: the lines after it can
+          // belong to the next turn.
+          const readEnd = parsed.endOffsets[parsed.endOffsets.length - 1]!;
           if (messages.length < parsed.messages.length && !saidSkipped.has(file)) {
             saidSkipped.add(file);
             deps.logger.info(`extractd: ${path.basename(file)}: memory is off for this chat or a turn of it; not saved`);
           }
-          if (messages.length === 0 && parsed.messages.length > 0) {
-            // Moved past: it must not be read on the day the group is allowed.
-            state[file] = { offset: newOffset, turnsAccum: 0 };
+          if (messages.length === 0) {
+            state[file] = { offset: readEnd, turnsAccum: 0 };
             stateChanged = true;
             continue;
           }
@@ -695,7 +750,7 @@ export function startTrajectoryPoller(
           // messages actually sent; the rest stays for the next poll.
           const sliceLen = sliceToPromptBudget(messages);
           const batch = messages.slice(0, sliceLen);
-          const batchEnd = sliceLen < messages.length ? endOffsets[sliceLen - 1] : newOffset;
+          const batchEnd = sliceLen < messages.length ? endOffsets[sliceLen - 1] : readEnd;
           if (sliceLen === 1 && `[${batch[0].role}]: ${batch[0].content}`.length > PROMPT_CHAR_BUDGET) {
             deps.logger.warn(
               `extractd: ${path.basename(file)}: one message of ${batch[0].content.length} chars exceeds the ${PROMPT_CHAR_BUDGET}-char prompt; only its first part is extracted`,
@@ -786,7 +841,8 @@ export function startTrajectoryPoller(
           const facts = filterForAutoExtraction(kept.slice(0, maxFacts)).kept;
           if (facts.length > 0) {
             // The owner may have changed the rule while the model read.
-            const again = await verdicts(keptTurns.slice(0, sliceLen));
+            gate = newGate();
+            const again = await verdicts(file, keptTurns.slice(0, sliceLen));
             if (again.includes('unknown')) {
               inFlight = null;
               continue;
@@ -941,16 +997,11 @@ export function parseNewMessages(
   const endOffsets: number[] = [];
   const turns: Array<ReaderTurn | undefined> = [];
   // What the lines of one run say about it. An answer takes what its own
-  // question says, also one that stands before the mark.
-  let earlier: Map<string, Run> | undefined;
+  // question says; without one in the lines read here it is not read.
   const runs = new Map<string, Run>();
   const runOf = (id: string): Run => {
     let run = runs.get(id);
-    if (!run) {
-      earlier ??= runsBefore(file, lastOffset);
-      run = earlier.get(id) ?? {};
-      runs.set(id, run);
-    }
+    if (!run) runs.set(id, (run = {}));
     return run;
   };
   let lineStart = lastOffset;
@@ -964,9 +1015,7 @@ export function parseNewMessages(
       const evt = JSON.parse(line) as TrajectoryLine;
       const id = evt.runId ?? '';
       if (evt.type === 'session.started') {
-        const run = runs.get(id) ?? {};
-        noteLine(evt, run);
-        runs.set(id, run);
+        noteLine(evt, runOf(id));
       } else if (evt.type === 'prompt.submitted') {
         const run = runOf(id);
         noteLine(evt, run);
@@ -1032,29 +1081,16 @@ function noteLine(evt: TrajectoryLine, run: Run): void {
   // Another session asks: its text may come from a group, and the answer goes back.
   if (prompt.includes('[Inter-session message')) asked.inputProvenance = { kind: 'inter_session' };
   // The host's own words about the chat, before the text of the turn.
-  if (/"is_group_chat"\s*:\s*true/.test(prompt)) {
-    asked.groupChat = true;
-    asked.chatId = /"chat_id"\s*:\s*"([^"\\]+)"/.exec(prompt)?.[1];
+  const block = /^Conversation info[^\n]*\n```json\n([\s\S]*?)\n```/m.exec(prompt)?.[1];
+  if (block !== undefined) {
+    asked.namesChat = true;
+    asked.chatId = /"chat_id"\s*:\s*"([^"\\]+)"/.exec(block)?.[1];
+    asked.chatName = /"group_subject"\s*:\s*"([^"\\]+)"/.exec(block)?.[1];
+    if (/"is_group_chat"\s*:\s*false/.test(block)) asked.groupChat = false;
   }
+  if (/"is_group_chat"\s*:\s*true/.test(prompt)) asked.groupChat = true;
   if (!asked.trigger && !asked.provider && !/^Conversation info\b/m.test(prompt)) asked.unnamedSource = true;
   run.asked = asked;
-}
-
-/** The runs named by the lines before `end`. */
-function runsBefore(file: string, end: number): Map<string, Run> {
-  const runs = new Map<string, Run>();
-  for (const line of fs.readFileSync(file).subarray(0, end).toString('utf-8').split('\n')) {
-    try {
-      const evt = JSON.parse(line) as TrajectoryLine;
-      const id = evt.runId ?? '';
-      const run = runs.get(id) ?? {};
-      noteLine(evt, run);
-      runs.set(id, run);
-    } catch {
-      // Not a whole line.
-    }
-  }
-  return runs;
 }
 
 /**

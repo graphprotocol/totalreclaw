@@ -11,13 +11,25 @@ import { isReadable } from '../chat-groups/closed.js';
 import {
   baseKey,
   groupId,
+  kindOfAddress,
   memoryAllowed,
   normalizeId,
   parseSessionKey,
   type SessionEntry,
   type TurnContext,
 } from '../chat-groups/decide.js';
-import { allowedSince, readAllowed, readClosed, readMarks } from '../chat-groups/files.js';
+import {
+  allowedSince,
+  GROUPS_FILE,
+  MARKS_FILE,
+  noteSeen,
+  readAllowed,
+  readClosed,
+  readMarks,
+  replaceBrokenMarks,
+  seenGroups,
+  type SeenGroup,
+} from '../chat-groups/files.js';
 
 /** In the marks of a session: a job or heartbeat started it. */
 const JOB_MARK = 'job:';
@@ -25,8 +37,12 @@ const GROUP_TYPES = new Set(['group', 'channel', 'thread']);
 
 /** What the lines of a run say, more than the plugin's hooks are told. */
 export interface ReaderTurn extends TurnContext {
-  /** The recorded prompt says a group, whatever the session entry says now. */
+  /** The prompt has the host's "Conversation info" block, which speaks of this turn's chat. */
+  namesChat?: boolean;
+  /** What the prompt says outright: a group, or not. */
   groupChat?: boolean;
+  /** The group's name, as the prompt gives it. */
+  chatName?: string;
   /** Neither its start line nor its prompt says what started the run. */
   unnamedSource?: boolean;
   /** The times of the lines that the message rests on: its own and its question's. */
@@ -36,11 +52,49 @@ export interface ReaderTurn extends TurnContext {
 /** `unknown`: what kind of chat it is cannot be read now. */
 export type MayRead = 'yes' | 'no' | 'unknown';
 
+/** Groups that sent messages and that the owner has not allowed. */
+export function skippedGroups(dir: string): SeenGroup[] {
+  const { allowed } = readAllowed(dir);
+  return seenGroups(dir).filter((group) => !allowed.has(group.id));
+}
+
+export interface GateNotes {
+  /** Something is wrong with a file of the group rule. */
+  warn?: (message: string) => void;
+  /** Nothing of this group is saved. */
+  skipped?: (gid: string) => void;
+}
+
+/** How many sessions back a sub-agent's parents are looked at. */
+const MAX_PARENTS = 10;
+
+const once = <K, V>(read: (key: K) => V): ((key: K) => V) => {
+  const known = new Map<K, V>();
+  return (key) => {
+    if (!known.has(key)) known.set(key, read(key));
+    return known.get(key)!;
+  };
+};
+
 /**
- * Make one before each use: `sessions.json` of each agent is read once, and each
- * different turn is asked once. `dir` is the TotalReclaw folder.
+ * Make one per poll, and a new one after a model call: each file is read once and
+ * each different turn is asked once. `dir` is the TotalReclaw folder.
  */
-export function chatGate(dir: string): (turn: ReaderTurn) => Promise<MayRead> {
+export function chatGate(dir: string, notes: GateNotes = {}): (turn: ReaderTurn) => Promise<MayRead> {
+  try {
+    // A damaged marks file would keep every chat unread: it is moved aside, as
+    // the plugin does, and nothing said before now is read.
+    if (replaceBrokenMarks(dir)) {
+      notes.warn?.(`${MARKS_FILE} was damaged: moved aside to ${MARKS_FILE}.broken; nothing said before now is read`);
+    }
+  } catch {
+    notes.warn?.(`${MARKS_FILE} cannot be read or written; nothing is read until it can`);
+    return async () => 'unknown';
+  }
+  const file = once((_: null) => readAllowed(dir));
+  const allMarks = once((_: null) => readMarks(dir));
+  const closedOf = once((key: string) => readClosed(dir, key));
+  const since = once((gid: string) => allowedSince(dir, gid));
   const stores = new Map<string, Record<string, SessionEntry>>();
 
   const entry = (sessionKey: string): SessionEntry | undefined => {
@@ -66,23 +120,67 @@ export function chatGate(dir: string): (turn: ReaderTurn) => Promise<MayRead> {
   const asked = new Map<string, Promise<Chat>>();
   const no: Chat = { read: 'no', groups: [] };
 
+  /**
+   * The groups of the sessions that started this one. What a sub-agent holds was
+   * said there, so it counts from when those were allowed.
+   */
+  const parentGroups = (sessionKey: string): string[] => {
+    const found: string[] = [];
+    let key = sessionKey;
+    for (let depth = 0; depth < MAX_PARENTS; depth++) {
+      const own = entry(key);
+      const parent = own?.spawnedBy ?? own?.parentSessionKey;
+      if (!parent) break;
+      const parsed = parseSessionKey(parent);
+      const above = entry(parent);
+      if (parsed.form === 'group' && parsed.groupId) found.push(parsed.groupId);
+      else if (above && GROUP_TYPES.has(String(above.chatType).toLowerCase())) {
+        const gid = groupId(above.channel ?? parsed.platform, above.groupId);
+        if (gid) found.push(gid);
+      }
+      key = parent;
+    }
+    return found;
+  };
+
+  const skip = (gid: string | undefined, turn: ReaderTurn): void => {
+    if (!gid) return;
+    let name = turn.chatName;
+    try {
+      name ??= (entry(turn.sessionKey ?? '') as { subject?: string } | undefined)?.subject;
+    } catch {
+      // The name is a help only.
+    }
+    noteSeen(dir, gid, name);
+    notes.skipped?.(gid);
+  };
+
   /** Is memory on for this chat now? `groups`: the ones whose text it holds. */
   const chatNow = async (turn: ReaderTurn): Promise<Chat> => {
-    const { allowed, jobs } = readAllowed(dir);
-    const marked = (key: string): string[] => readMarks(dir)[key] ?? [];
+    const { allowed, jobs, broken } = file(null);
+    if (broken) notes.warn?.(`${GROUPS_FILE} cannot be read; no group is allowed`);
+    const marked = (key: string): string[] => allMarks(null)[key] ?? [];
     const key = parseSessionKey(turn.sessionKey ?? '');
     // It may be a job or a heartbeat in the main session.
     if (turn.unnamedSource && key.form === 'main' && !jobs) return no;
     const groups: string[] = key.form === 'group' && key.groupId ? [key.groupId] : [];
     // A session is reset or shared; the prompt of the turn keeps its chat.
-    if (turn.groupChat) {
-      const chat = turn.chatId?.toLowerCase() ?? '';
-      const platform = turn.provider || key.platform;
+    const chat = turn.chatId?.toLowerCase() ?? '';
+    const platform = turn.provider || key.platform;
+    const kind = platform && chat ? kindOfAddress(platform, chat) : undefined;
+    if (turn.groupChat || kind === 'group') {
       const ids = chat ? [platform && groupId(platform, chat), chat.includes(':') && normalizeId(chat)] : [];
       // Without a usable id it cannot be an allowed one.
       const named = ids.find((id): id is string => !!id && allowed.has(id));
-      if (!named) return no;
+      if (!named) {
+        skip(ids.find((id): id is string => !!id), turn);
+        return no;
+      }
       groups.push(named);
+    } else if (turn.namesChat && turn.groupChat === undefined && !kind && key.form === 'main') {
+      // Neither the prompt nor the id tells: only a session that is surely direct.
+      const type = String(entry(turn.sessionKey ?? '')?.chatType).toLowerCase();
+      if (type !== 'direct' && type !== 'dm') return no;
     }
     const decision = await memoryAllowed(turn, {
       entry,
@@ -92,6 +190,8 @@ export function chatGate(dir: string): (turn: ReaderTurn) => Promise<MayRead> {
       startedByJob: (key) => marked(key).includes(JOB_MARK),
     });
     if (decision.groupId) groups.push(decision.groupId);
+    if (decision.reason === 'group_not_allowed') skip(decision.groupId, turn);
+    groups.push(...parentGroups(turn.sessionKey ?? ''));
     for (const gid of marked(turn.sessionKey ?? '')) if (gid !== JOB_MARK) groups.push(normalizeId(gid));
     if (decision.on) return { read: 'yes', groups };
     return { read: decision.reason === 'lookup_failed' ? 'unknown' : 'no', groups };
@@ -103,10 +203,10 @@ export function chatGate(dir: string): (turn: ReaderTurn) => Promise<MayRead> {
    */
   const saidWhileOn = (turn: ReaderTurn, groups: string[]): boolean => {
     const sessionKey = turn.sessionKey ?? '';
-    const own = readClosed(dir, sessionKey);
+    const own = closedOf(sessionKey);
     const base = baseKey(sessionKey);
-    const ranges = base === sessionKey ? own.ranges : [...own.ranges, ...readClosed(dir, base).ranges];
-    const floor = Math.max(own.before, ...groups.map((gid) => allowedSince(dir, gid)));
+    const ranges = base === sessionKey ? own.ranges : [...own.ranges, ...closedOf(base).ranges];
+    const floor = Math.max(own.before, ...groups.map(since));
     return (turn.at ?? [undefined]).every((at) => isReadable(at, ranges, floor));
   };
 
