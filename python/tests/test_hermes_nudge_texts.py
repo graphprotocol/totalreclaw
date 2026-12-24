@@ -83,7 +83,7 @@ def test_the_guide_leaves_the_credentials_files_to_the_user() -> None:
         "written copy. The agent never deletes or edits these files."
     )
     assert text.count(rule) == 2
-    assert "the phrase cannot be recovered from this host" in text
+    assert "it cannot be recovered from this host" in text
     assert "The `.bak` file is the way back" in text
 
 

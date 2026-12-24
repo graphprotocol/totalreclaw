@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,12 @@ import pytest
 from totalreclaw.agent import llm_client as L
 
 CASES = json.loads((Path(__file__).parent / "fixtures" / "hermes-provider-cases.json").read_text())
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_hermes(monkeypatch):
+    """The same result with and without Hermes in this Python."""
+    monkeypatch.setitem(sys.modules, "agent.auxiliary_client", None)
 
 
 @pytest.mark.parametrize("case", CASES, ids=[f"case{i:02d}" for i in range(len(CASES))])
