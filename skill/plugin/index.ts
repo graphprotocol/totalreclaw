@@ -964,6 +964,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     if (masterPassword) {
       credsToSave.mnemonic = masterPassword;
     }
+    // Asked again: the file may have changed while the registration ran.
+    credentialsFileLeft ||= isOtherCredentialsFile(CREDENTIALS_PATH, masterPassword);
     if (!credentialsFileLeft) writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
 
     logger.info(`Registered new user: ${userId}`);

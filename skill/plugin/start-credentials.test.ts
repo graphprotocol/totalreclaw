@@ -28,6 +28,7 @@ Object.assign(process.env, {
 
 const relay: string[] = [];
 let registerFails = 0;
+let duringRegister: (() => void) | null = null;
 const realNow = Date.now;
 let ahead = 0;
 Date.now = () => realNow() + ahead;
@@ -41,6 +42,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   relay.push(`${url} ${init?.body ?? ''}`);
   if (url.includes('/v1/billing/status')) return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100 });
   if (url.includes('/v1/register') && registerFails-- > 0) return json({}, 503);
+  if (url.includes('/v1/register')) duringRegister?.();
   if (url.includes('/v1/register')) return json({ user_id: 'u-new', success: true });
   return json({ data: { facts: [], blindIndexes: [] } });
 }) as typeof fetch;
@@ -107,6 +109,13 @@ assert(JSON.parse(fs.readFileSync(file, 'utf8')).userId === 'u-new', 'no file: i
 await start(JSON.stringify({ mnemonic: VARIABLE, someOtherField: 'kept' }));
 const own = JSON.parse(fs.readFileSync(file, 'utf8'));
 assert(own.userId === 'u-new' && own.mnemonic === VARIABLE && own.someOtherField === 'kept', 'the same phrase: the user id is added, the rest stays');
+
+// A file that appears while the first registration is under way.
+const late = JSON.stringify({ mnemonic: OTHER });
+duringRegister = () => fs.writeFileSync(file, late);
+await start(null);
+duringRegister = null;
+assert(fs.readFileSync(file, 'utf8') === late, 'a file of another account that appears meanwhile is left as it is');
 
 // A first registration that fails is tried again, after a short pause.
 registerFails = 1;

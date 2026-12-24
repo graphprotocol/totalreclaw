@@ -335,7 +335,7 @@ export function isOtherCredentialsFile(credentialsPath: string, phrase: string):
 export function savedScopeAddress(credentialsPath: string, eoa: string): string | null {
   const creds = loadCredentialsJson(credentialsPath);
   const address = creds?.scope_address;
-  return eoa && creds?.scope_address_eoa === eoa && /^0x[0-9a-f]{40}$/i.test(address ?? '') ? address! : null;
+  return eoa && creds?.scope_address_eoa === eoa && /^0x(?!0{40}$)[0-9a-f]{40}$/i.test(address ?? '') ? address! : null;
 }
 
 /** Keeps a looked-up address for the next start, in the file of this phrase only. */

@@ -30,7 +30,7 @@ Object.assign(process.env, {
   TOTALRECLAW_EXTRACT_INTERVAL: '1',
 });
 
-let rpc: 'down' | 'hang' | 'up' = 'down';
+let rpc: 'down' | 'hang' | 'zero' | 'short' | 'up' = 'down';
 let addressCalls = 0;
 let prompts: string[] = [];
 /** Every request that is not for the model or the address lookup. */
@@ -46,6 +46,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (body.params?.[0]?.data?.startsWith('0x8cb84e18')) {
     addressCalls++;
     if (rpc === 'hang') await new Promise(() => {});
+    if (rpc === 'zero' || rpc === 'short') return json({ jsonrpc: '2.0', id: 1, result: rpc === 'zero' ? '0x' + '0'.repeat(64) : '0x01' });
     return rpc === 'down' ? json({}, 503) : json({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(24) + 'a1'.repeat(20) });
   }
   relay.push(`${url} ${init?.body ?? ''}`);
@@ -190,6 +191,18 @@ __resetForTesting();
 fs.writeFileSync(file, JSON.stringify({ ...bound, scope_address_eoa: '0x' + 'c3'.repeat(20) }));
 lookups = addressCalls;
 assert((await call('memory_search', { query: 'tea' })).includes(UNREACHABLE) && addressCalls === lookups + 1, 'an address of another phrase is not');
+
+// --- An answer that is not an address is not taken, saved or used ---
+for (const answer of ['zero', 'short'] as const) {
+  __resetForTesting();
+  fs.writeFileSync(file, JSON.stringify({ mnemonic: bound.mnemonic, userId: 'u-test' }));
+  rpc = answer;
+  assert((await call('memory_search', { query: 'tea' })).includes(UNREACHABLE) && !JSON.parse(fs.readFileSync(file, 'utf8')).scope_address, `${answer} answer: no address`);
+}
+__resetForTesting();
+rpc = 'down';
+fs.writeFileSync(file, JSON.stringify({ ...bound, scope_address: '0x' + '0'.repeat(40) }));
+assert((await call('memory_search', { query: 'tea' })).includes(UNREACHABLE), 'a saved zero address is not used');
 
 console.log(`# ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
