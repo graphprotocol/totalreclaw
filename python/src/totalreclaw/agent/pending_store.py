@@ -64,7 +64,6 @@ _FACT_KEYS = (
     "provenance",
     "scope",
     "reasoning",
-    "pin_unchecked",
     "volatility",
     "extra_metadata",
     "agent_name",

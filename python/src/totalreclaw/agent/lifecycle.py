@@ -2846,21 +2846,33 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             if fact is None:
                 logger.info("pending store: dropping a queued session Crystal (all of it was forgotten)")
                 continue
-            if fact.pop("pin_unchecked", False):
-                if pin_deadline - time.monotonic() < PIN_CHECK_MIN_REMAINING_S:
+            # A summary that waits for the pin check, or one the monthly limit
+            # held back: a pin may have been added meanwhile.
+            if entry.get("reason") in ("pin_unchecked", "write_quota"):
+                if (
+                    pin_deadline - time.monotonic() < PIN_CHECK_MIN_REMAINING_S
+                    or time.time() - float(entry.get("pin_tried_at") or 0) < PIN_RETRY_GAP_S
+                ):
                     no_time.append(entry)
                     continue
+                dropped: list = []
                 try:
                     checked = _drop_pin_conflicts(
-                        _queued_crystal(fact), client, detect_llm_config(), pin_deadline,
+                        _queued_crystal(fact), client, deadline=pin_deadline, dropped=dropped,
                     )
-                except PinUnchecked:
+                    if checked is not None:
+                        fact.update(text=checked.narrative, extra_metadata=checked.to_metadata())
+                except InterpreterShutdownError:
+                    raise
+                except Exception:  # one bad entry must not hold the others
+                    entry["pin_tried_at"] = time.time()
                     unanswered.append(entry)
                     continue
+                if dropped:
+                    _push_notice(state, PIN_DROPPED_NOTICE)
                 if checked is None:
                     logger.info("pending store: dropping a queued session Crystal that goes against a pinned fact")
                     continue
-                fact.update(text=checked.narrative, extra_metadata=checked.to_metadata())
             to_store.append(fact)
             to_store_entries.append(entry)
             to_store_old.append(None)
@@ -2916,10 +2928,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     if no_time:
         queue.put_back(no_time)  # not asked: no try counted
     if unanswered and _retry_later(queue, unanswered)[1]:
-        state.push_quota_notice(
-            "TotalReclaw: a session summary was not stored, because it could not be checked "
-            "against your pinned memories."
-        )
+        _push_notice(state, PIN_GIVEN_UP_NOTICE)
     if not to_store:
         return 0
 
@@ -3117,61 +3126,99 @@ def _scrub_crystal(crystal, ledger: Optional[ForgetLedger]):
 #: Pinned facts a session Crystal is checked against, the closest first.
 CRYSTAL_PIN_MAX_FACTS = 3
 #: A pinned fact further away than this is about something else.
-CRYSTAL_PIN_MIN_COSINE = 0.5
+CRYSTAL_PIN_MIN_COSINE = 0.4
+#: Memories read to find the pinned ones. The read fetches its candidates anyway.
+CRYSTAL_PIN_READ = 100
+#: Shortest time between two tries to check a summary that waits.
+PIN_RETRY_GAP_S = 600.0
+PIN_DROPPED_NOTICE = (
+    "TotalReclaw: part of a session summary was not stored, because it disagrees with a "
+    "pinned memory. If that memory is out of date, ask me to update or unpin it."
+)
+
+
+def _push_notice(state, notice: str) -> None:
+    push = getattr(state, "push_quota_notice", None)
+    if callable(push):
+        push(notice)
+
+
+PIN_GIVEN_UP_NOTICE = (
+    "TotalReclaw: a session summary was not stored, because it could not be checked "
+    "against your pinned memories."
+)
 
 
 class PinUnchecked(Exception):
     """A session Crystal could not be checked against the pinned facts."""
 
 
-def _drop_pin_conflicts(crystal, client, llm_config, deadline: Optional[float] = None):
+def _drop_pin_conflicts(
+    crystal, client, llm_config=None, deadline: Optional[float] = None, dropped: Optional[list] = None,
+):
     """Remove the parts of a session Crystal that go against a pinned fact.
 
     A pin wins over automatic memory. Extracted facts are checked in
     ``detect_and_resolve_contradictions``; the Crystal is written from the whole
     conversation, so it can turn "maybe we move back" into a decision. One
-    question per pinned fact, asked twice at most, all within
-    :data:`PIN_CHECK_CYCLE_BUDGET_S` and, when given, before *deadline* (a
-    ``time.monotonic()`` value). Returns the Crystal, or ``None`` when nothing
-    of its narrative may be stored. Raises :class:`PinUnchecked` when the relay
-    does not answer the vault read or a question gets no answer. Any other error
-    before the questions keeps the Crystal, like a fact.
+    question per pinned fact, asked twice at most. The vault read and the
+    questions end within :data:`PIN_CHECK_CYCLE_BUDGET_S` and, when given,
+    before *deadline* (a ``time.monotonic()`` value).
+
+    Returns the Crystal, or ``None`` when nothing of it may be stored; *dropped*
+    gets one item when a part was left out. Every failure before a clear answer
+    raises :class:`PinUnchecked`.
     """
+    until = time.monotonic() + PIN_CHECK_CYCLE_BUDGET_S
+    if deadline is not None:
+        until = min(until, deadline)
+    if until - time.monotonic() < PIN_CHECK_MIN_REMAINING_S:
+        raise PinUnchecked
+    try:
+        return _check_against_pins(crystal, client, llm_config or detect_llm_config(), until, dropped)
+    except (InterpreterShutdownError, PinUnchecked):
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.info("Session Crystal: pinned facts not checked (%s)", type(e).__name__)
+        raise PinUnchecked from e
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 3}
+
+
+def _check_against_pins(crystal, client, llm_config, until: float, dropped: Optional[list]):
     from totalreclaw.embedding import get_embedding
 
     names = ("key_outcomes", "open_threads", "lessons")
     parts = [(None, x) for x in _SENTENCE_SPLIT.split(crystal.narrative.strip()) if x]
     parts += [(n, x) for n in names for x in getattr(crystal, n, None) or []]
     texts = [x for _, x in parts]
-    try:
-        embedding = get_embedding(crystal.narrative)
-        found = run_sync(client.recall(" ".join(texts)[:1000], query_embedding=embedding, top_k=20))
-        pins = [r for r in found or [] if getattr(r, "pinned", False) is True and r.text]
-        if not pins:
-            return crystal
-        vectors = [embedding] + [get_embedding(x) for x in texts]
-    except InterpreterShutdownError:
-        raise
-    except Exception as e:
-        if is_interpreter_shutdown_error(e):
-            raise InterpreterShutdownError(str(e)) from e
-        logger.info("Session Crystal: pinned facts not checked (%s)", type(e).__name__)
-        if isinstance(e, httpx.HTTPError):  # the relay did not answer: try later
-            raise PinUnchecked from e
+    embedding = get_embedding(crystal.narrative)
+    found = run_sync(asyncio.wait_for(
+        client.recall(" ".join(texts)[:1000], query_embedding=embedding, top_k=CRYSTAL_PIN_READ),
+        max(0.0, until - time.monotonic()),
+    ))
+    pins = [r for r in found or [] if getattr(r, "pinned", False) is True and r.text]
+    if not pins:
         return crystal
+    vectors = [embedding] + [get_embedding(x) for x in texts]
+    said = _words(" ".join(texts))
 
     def _closeness(pin) -> float:
-        # A pin without a vector is asked about rather than skipped.
-        return max((c for c in (_cosine_or_none(v, pin.embedding) for v in vectors) if c is not None), default=1.0)
+        scores = [c for c in (_cosine_or_none(v, getattr(pin, "embedding", None)) for v in vectors) if c is not None]
+        if scores:
+            return max(scores)
+        words = _words(pin.text)  # no vector: chosen by shared words
+        shared = len(words & said)
+        return max(shared / len(words), CRYSTAL_PIN_MIN_COSINE) if shared else 0.0
 
     ranked = sorted(((_closeness(p), p) for p in pins), key=lambda x: -x[0])
     close = [p for c, p in ranked if c >= CRYSTAL_PIN_MIN_COSINE][:CRYSTAL_PIN_MAX_FACTS]
 
     async def _ask() -> list:
-        until = time.monotonic() + PIN_CHECK_CYCLE_BUDGET_S
-        if deadline is not None:
-            until = min(until, deadline)
-
         async def one(pin):
             for _ in range(2):
                 left = until - time.monotonic()
@@ -3196,6 +3243,8 @@ def _drop_pin_conflicts(crystal, client, llm_config, deadline: Optional[float] =
         against |= hit
     if not against:
         return crystal
+    if dropped is not None:
+        dropped.append(True)
     kept = [part for i, part in enumerate(parts) if i not in against]
     for name in names:
         setattr(crystal, name, [x for n, x in kept if n == name])
@@ -3335,10 +3384,13 @@ def session_debrief(
                 skip_reasons.append("forgotten")
         unchecked = False
         if crystal:
+            dropped: list = []
             try:
-                crystal = _drop_pin_conflicts(crystal, client, detect_llm_config(), pin_deadline)
+                crystal = _drop_pin_conflicts(crystal, client, deadline=pin_deadline, dropped=dropped)
             except PinUnchecked:
                 unchecked = True
+            if dropped:
+                _push_notice(state, PIN_DROPPED_NOTICE)
             if crystal is None and skip_reasons is not None:
                 skip_reasons.append("pinned")
         if crystal:
@@ -3372,13 +3424,10 @@ def session_debrief(
                 # Not stored unchecked, not lost: the drain asks again.
                 queue = _pending_store(client)
                 if queue is not None:
-                    queue.add(
-                        [{"text": crystal.narrative, **fields, "pin_unchecked": True}],
-                        reason="pin_unchecked",
-                    )
+                    queue.add([{"text": crystal.narrative, **fields}], reason="pin_unchecked")
                     logger.info("Session Crystal queued: not checked against pinned facts yet")
                 if skip_reasons is not None:
-                    skip_reasons.append("waiting" if queue is not None else "pinned")
+                    skip_reasons.append("waiting" if queue is not None else "unchecked")
                 return stored_fact_ids
             try:
                 fact_id = run_sync(

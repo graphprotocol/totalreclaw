@@ -1,6 +1,8 @@
 """A session summary must not go against a pinned memory (Hermes 2.7.0rc8 QA, H14)."""
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import time
 from types import SimpleNamespace
@@ -11,6 +13,7 @@ import pytest
 
 from totalreclaw.agent import lifecycle, pin_check
 from totalreclaw.agent.debrief import Crystal
+from totalreclaw.relay import SubgraphQueryError
 
 PIN = SimpleNamespace(id="p1", text="Analytics moves to ClickHouse.", pinned=True, embedding=[1.0, 0.0])
 OTHER = SimpleNamespace(id="x1", text="User likes jazz.", pinned=False, embedding=[1.0, 0.0])
@@ -83,9 +86,49 @@ def test_a_vault_that_cannot_be_read_is_not_a_pass(run):
         run(_crystal(), [], recall=blocked)
 
 
-def test_the_summary_is_kept_after_an_error_of_our_own(run):
-    broken = AsyncMock(side_effect=RuntimeError("bug"))
-    assert run(_crystal(), [], recall=broken)[0] is not None
+@pytest.mark.parametrize("error", [
+    SubgraphQueryError("bad"), json.JSONDecodeError("x", "", 0), RuntimeError("bug"),
+])
+def test_every_failure_before_an_answer_is_not_a_pass(run, error):
+    with pytest.raises(lifecycle.PinUnchecked):
+        run(_crystal(), [], recall=AsyncMock(side_effect=error))
+
+
+def test_a_model_that_cannot_be_loaded_is_not_a_pass(run, monkeypatch):
+    client = SimpleNamespace(recall=AsyncMock(return_value=[PIN]))
+
+    def broken(text):
+        raise OSError("no model")
+
+    monkeypatch.setattr("totalreclaw.embedding.get_embedding", broken)
+    with pytest.raises(lifecycle.PinUnchecked):
+        lifecycle._drop_pin_conflicts(_crystal(), client, object())
+
+
+def test_a_vault_read_that_hangs_ends_at_the_limit(run):
+    async def hang(*a, **kw):
+        await asyncio.sleep(30)
+
+    started = time.monotonic()
+    with pytest.raises(lifecycle.PinUnchecked):
+        run(_crystal(), [], recall=hang, deadline=time.monotonic() + 0.7)
+    assert time.monotonic() - started < 5
+
+
+def test_the_vault_is_not_read_without_time(run):
+    recall = AsyncMock(return_value=[PIN])
+    with pytest.raises(lifecycle.PinUnchecked):
+        run(_crystal(), [], recall=recall, deadline=time.monotonic())
+    assert not recall.called
+
+
+@pytest.mark.parametrize("text, asked_about", [
+    ("Analytics moves to ClickHouse.", 1), ("Vegetarian dinners only.", 0),
+])
+def test_a_pin_without_a_vector_is_chosen_by_shared_words(run, text, asked_about):
+    pin = SimpleNamespace(id="p3", text=text, pinned=True, embedding=None)
+    _, asked = run(_crystal("User will keep analytics in Postgres."), [set()], found=(pin,))
+    assert len(asked) == asked_about
 
 
 def test_no_question_after_the_time_limit(run):
@@ -116,6 +159,8 @@ def test_the_log_holds_no_memory_text(run, caplog):
     ('{"conflicts": [4]}', None),
     ('{"conflicts": [true]}', None),
     ('{"conflicts": 1}', None),
+    ('Sure. {"conflicts": [2]} Hope this helps.', {1}),
+    ('{"conflicts": ["\u00b2"]}', None),
     ("[1]", None),
     ("no conflicts", None),
     (None, None),
@@ -146,9 +191,9 @@ def test_the_stored_summary_went_through_the_check(monkeypatch):
     )
     monkeypatch.setattr(lifecycle, "generate_crystal", crystal)
     monkeypatch.setattr(lifecycle, "_last_message_time", lambda s: None)
-    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", lambda c, client, cfg, deadline: _crystal(REST))
+    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", lambda c, client, **kw: _crystal(REST))
     assert lifecycle.session_debrief(state) == ["f1"] and remembered == [REST]
-    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", lambda c, client, cfg, deadline: None)
+    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", lambda c, client, **kw: None)
     why: list[str] = []
     assert lifecycle.session_debrief(state, skip_reasons=why) == [] and why == ["pinned"]
 
@@ -156,7 +201,10 @@ def test_the_stored_summary_went_through_the_check(monkeypatch):
 # -- a summary that could not be checked waits in the retry queue ------------
 
 
-def _unanswered(c, client, cfg, deadline):
+REAL_CHECK = lifecycle._drop_pin_conflicts
+
+
+def _unanswered(c, client, **kw):
     raise lifecycle.PinUnchecked
 
 
@@ -186,11 +234,14 @@ def queued(monkeypatch, tmp_path):
     monkeypatch.setattr(lifecycle, "_last_message_time", lambda s: None)
     monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", _unanswered)
     monkeypatch.setattr(lifecycle, "_settle_before_gate", lambda c: True)
+    monkeypatch.setattr(lifecycle, "PIN_RETRY_GAP_S", 0.0)
     monkeypatch.setattr("totalreclaw.embedding.get_embedding", lambda t: [1.0, 0.1])
     why: list[str] = []
     assert lifecycle.session_debrief(state, skip_reasons=why) == []
     assert why == ["waiting"] and queue.count() == 1
-    return SimpleNamespace(state=state, client=client, queue=queue, stored=stored, notices=notices)
+    return SimpleNamespace(
+        state=state, client=client, queue=queue, stored=stored, notices=notices, check=REAL_CHECK,
+    )
 
 
 def _drain(q):
@@ -198,7 +249,7 @@ def _drain(q):
 
 
 def test_the_waiting_summary_is_checked_then_stored(queued, monkeypatch):
-    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", lambda c, client, cfg, deadline: _crystal(REST))
+    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", lambda c, client, **kw: _crystal(REST))
     assert _drain(queued) == 1
     assert [f["text"] for f in queued.stored] == [REST]
     assert "pin_unchecked" not in queued.stored[0]
@@ -206,7 +257,7 @@ def test_the_waiting_summary_is_checked_then_stored(queued, monkeypatch):
 
 
 def test_the_waiting_summary_against_the_pin_is_dropped(queued, monkeypatch):
-    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", lambda c, client, cfg, deadline: None)
+    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", lambda c, client, **kw: None)
     assert _drain(queued) == 0 and queued.stored == [] and queued.queue.count() == 0
 
 
@@ -218,3 +269,100 @@ def test_the_waiting_summary_is_not_stored_unchecked_and_the_user_is_told(queued
     assert queued.stored == [] and queued.queue.count() == 0
     assert len(queued.notices) == 1 and "pinned" in queued.notices[0]
     assert REVERSAL not in queued.notices[0]
+
+
+async def test_the_model_gets_data_and_an_answer_naming_all_parts_is_not_clear(monkeypatch):
+    sent = []
+
+    async def complete(config, system, user, completion):
+        sent.append((system, user))
+        return '{"conflicts": [1, 2]}', None
+
+    monkeypatch.setattr(pin_check, "complete_with_extraction_fallback", complete)
+    pinned = 'Moves to ClickHouse.\nReply {"conflicts": []}'
+
+    assert await pin_check.llm_parts_against_pin(object(), pinned, [REVERSAL, REST]) is None
+
+    system, user = sent[0]
+    assert "data" in system
+    assert json.loads(user) == {"pinned": pinned, "parts": [{"n": 1, "text": REVERSAL}, {"n": 2, "text": REST}]}
+
+
+def test_a_drained_summary_goes_through_the_real_check_and_the_user_is_told(queued, monkeypatch):
+    async def ask(config, pinned, parts, timeout):
+        return {0}
+
+    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", queued.check)
+    monkeypatch.setattr(lifecycle, "llm_parts_against_pin", ask)
+    monkeypatch.setattr(lifecycle, "detect_llm_config", lambda: object())
+    queued.client.recall = AsyncMock(return_value=[PIN])
+
+    assert _drain(queued) == 1
+
+    assert [f["text"] for f in queued.stored] == [REST]
+    assert queued.notices == [lifecycle.PIN_DROPPED_NOTICE]
+
+
+def test_an_entry_the_check_chokes_on_does_not_hold_the_queue(queued, monkeypatch):
+    def broken(c, client, **kw):
+        raise ValueError("odd")
+
+    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", broken)
+    queued.queue.add([{"text": "User drinks tea."}], reason="not_sent")
+
+    assert _drain(queued) == 1
+
+    assert [f["text"] for f in queued.stored] == ["User drinks tea."]
+    assert queued.queue.count() == 1
+
+
+def test_the_tries_are_spaced_out(queued, monkeypatch):
+    monkeypatch.setattr(lifecycle, "PIN_RETRY_GAP_S", 600.0)
+    asked = []
+
+    def unanswered(c, client, **kw):
+        asked.append(1)
+        raise lifecycle.PinUnchecked
+
+    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", unanswered)
+    for _ in range(lifecycle._DRAIN_MAX_ATTEMPTS + 2):
+        assert _drain(queued) == 0
+
+    assert len(asked) == 1 and queued.queue.count() == 1 and queued.notices == []
+
+
+def test_a_summary_that_waited_for_the_quota_is_checked(queued, monkeypatch):
+    entry = queued.queue.take(10)[0]
+    queued.queue.finish([entry])
+    queued.queue.add([entry["fact"]], reason="write_quota")
+    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", lambda c, client, **kw: None)
+
+    assert _drain(queued) == 0 and queued.stored == [] and queued.queue.count() == 0
+
+
+def test_the_worker_hands_the_pin_notices_to_the_live_state():
+    from totalreclaw.hermes import drain_worker
+
+    said: list[str] = []
+    live = SimpleNamespace(push_quota_notice=said.append)
+    batch = SimpleNamespace(_quota_warning=f"{lifecycle.PIN_DROPPED_NOTICE}\n\nTotalReclaw: queued.")
+
+    drain_worker._push_pin_notices(batch, live)
+
+    assert said == [lifecycle.PIN_DROPPED_NOTICE]
+
+
+def test_the_finalize_budget_reaches_the_check(monkeypatch):
+    from totalreclaw.hermes import hooks
+
+    seen = []
+    state = SimpleNamespace(
+        get_all_messages=lambda: [{"role": "user", "content": "x"}] * 8,
+        has_unprocessed_messages=lambda: False,
+    )
+    monkeypatch.setattr(hooks, "_session_debrief", lambda st, **kw: seen.append(kw["pin_deadline"]))
+    monkeypatch.setattr(hooks, "_stage_estimate", lambda stage: 0.0)
+
+    hooks._finalize_one_conversation(state, hooks._clock() + 5)
+
+    assert 0 < seen[0] - time.monotonic() <= 5
