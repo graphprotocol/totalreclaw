@@ -20,7 +20,7 @@ export TOTALRECLAW_RECOVERY_PHRASE="your twelve word recovery phrase here"
 ```
 
 **Default:** none.
-**When to override:** MCP server setup, or a headless install.
+**When to override:** MCP server setup.
 **Security:** treat this like a seed phrase. Losing it means losing access to every memory you have ever stored.
 
 ### `TOTALRECLAW_EXTRACTION_MODEL`

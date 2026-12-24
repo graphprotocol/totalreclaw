@@ -85,7 +85,7 @@ If some memories were already imported previously:
 
 - **Mem0's extraction is lossy.** Mem0 uses its own LLM to extract facts from your conversations. Not every message produces a memory — only what Mem0's model deemed important. The import brings over exactly what Mem0 stored, not the original conversations.
 - **Mem0 API key is used once.** The key is only used during the import to fetch your data. It is not stored by TotalReclaw.
-- **File-based import.** If you have a Mem0 JSON export file (from their data export feature), you can also import it directly without an API key. In Hermes and MCP, ask: "Import my Mem0 memories from this file: [paste JSON or provide path]." On OpenClaw, use `--file <path>`.
+- **File-based import.** If you have a Mem0 JSON export file (from their data export feature), you can also import it directly without an API key. In Hermes and MCP, ask: "Import my Mem0 memories from this file: [paste JSON or provide path]." On OpenClaw, use `--content "$(cat export.json)"`: the Mem0 import does not read `--file`.
 
 ---
 
@@ -97,7 +97,7 @@ If some memories were already imported previously:
 
 ### Usage
 
-Ask your agent:
+On OpenClaw, run `openclaw totalreclaw import from mcp-memory --file ~/.mcp-memory/memory.jsonl`. In Hermes and MCP, ask your agent:
 
 > "Import my memories from MCP Memory Server at ~/.mcp-memory/memory.jsonl"
 
@@ -138,7 +138,7 @@ There is no distinction between "imported" and "native" memories after import. T
 
 | Platform | Available | Notes |
 |----------|-----------|-------|
-| **OpenClaw plugin** | Yes | Terminal command `openclaw totalreclaw import from <source>` (also `import status` / `import abort`); not an agent tool |
+| **OpenClaw plugin** | Yes | Terminal command `openclaw totalreclaw import from <source>` (also `import status` / `import abort <importId>`); not an agent tool |
 | **MCP server** (Claude Desktop, Codex, Claude Code, Cursor, Windsurf) | Self-hosted server only | `totalreclaw_import_from` refuses on the managed service |
 | **Hermes Agent** | Yes | `totalreclaw_import_from` tool; native Python adapters + import engine |
 | **ZeroClaw** | No | Not implemented |

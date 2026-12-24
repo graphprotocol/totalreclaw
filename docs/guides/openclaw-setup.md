@@ -135,7 +135,7 @@ openclaw plugins enable totalreclaw
 
 Run it after every install. On a clean install it does nothing. On a reinstall over old config the memory slot can stay at `memory-core`, `openclaw plugins inspect totalreclaw` shows `Status: disabled`, `openclaw totalreclaw status` says `unknown command`, and pairing fails with a 502. This command fixes it.
 
-On load the plugin writes two host settings if they are unset (`plugins.entries.totalreclaw.hooks.allowConversationAccess = true` and `channels.telegram.streaming.mode = "off"`) and asks the gateway to restart (not with `commands.restart: false`, and at most once in 10 minutes). If it does not ask, restart the gateway yourself. A `false` that you set stays, and OpenClaw may then block automatic recall and extraction.
+On load the plugin writes two host settings if they are unset (`plugins.entries.totalreclaw.hooks.allowConversationAccess = true` and `channels.telegram.streaming.mode = "off"`) and asks the gateway to restart (not with `commands.restart: false`, and at most once in 10 minutes). If it does not ask, ask the user to restart the gateway. A `false` that you set stays, and OpenClaw may then block automatic recall and extraction.
 
 Notes:
 - For an RC build, replace the first command with `openclaw plugins install @totalreclaw/totalreclaw@rc` (latest release candidate) or pin a version like `openclaw plugins install @totalreclaw/totalreclaw@<rc-version>` (find it with `npm view @totalreclaw/totalreclaw dist-tags`).
@@ -296,8 +296,8 @@ Ask the agent naturally; the plugin picks the right tool.
 | **Pin / Unpin** | "Pin that -- it's important" / "Unpin the note about my old editor" |
 | **Retype** | "That should be a preference, not a fact" (types: `claim`, `preference`, `directive`, `commitment`, `episode`, `summary`) |
 | **Set scope** | "File that under work" (scopes: `work`, `personal`, `health`, `family`, `creative`, `finance`, `misc`) |
-| **Export** | "Export all my TotalReclaw memories as plain text" |
-| **Status** | "What's my TotalReclaw status?" — surfaces tier, monthly memories used / limit, reset date, upgrade URL |
+| **Export** | A command that only you run, in your own terminal: see below |
+| **Status** | "Is TotalReclaw set up?" — version and pairing state |
 | **Import** (Pro on the managed service) | "Import my Gemini history": a terminal command, see [Importing](#importing-from-other-tools) |
 | **Account setup** | "Set up TotalReclaw for me" — returns URL + PIN |
 
@@ -348,6 +348,14 @@ Everybody in an allowed group who can talk to the agent can read, change and add
 
 The settings are in `~/.totalreclaw/groups.json`, the list in `~/.totalreclaw/groups-seen.json` (names and dates, no message text). Hermes on the same machine uses the same two files, once it has this rule too. If `groups.json` cannot be read, no group is allowed, and no command changes the file: rename it, then allow your groups again.
 
+## Export
+
+Export does not run in the agent's shell. In your own terminal:
+
+```bash
+node "$(ls -d ~/.openclaw/npm/projects/*totalreclaw*/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js | head -1)" export --format markdown
+```
+
 ## Importing from other tools
 
 TotalReclaw can import from Mem0, MCP Memory Server, ChatGPT, Claude, and Gemini:
@@ -355,10 +363,10 @@ TotalReclaw can import from Mem0, MCP Memory Server, ChatGPT, Claude, and Gemini
 ```bash
 openclaw totalreclaw import from <mcp-memory|chatgpt|claude|gemini> --file <path> --dry-run   # preview, stores nothing
 openclaw totalreclaw import from <mcp-memory|chatgpt|claude|gemini> --file <path>
-openclaw totalreclaw import from mem0 --api-key <key>                                          # or --file <export>
+openclaw totalreclaw import from mem0 --api-key <key>                                          # or --content "$(cat export.json)"
 ```
 
-Type a Mem0 key only in your terminal, never into the chat. The command says which provider gets the text and asks before it starts. Before an agent runs it, it tells you that the conversations go in plain text to your LLM provider and gets your yes; then it adds `--yes`. See [Importing Memories](importing-memories.md).
+The command reads one file, not a zip or a folder. Type a Mem0 key only in your terminal, never into the chat. The command says which provider gets the text and asks before it starts. Before an agent runs it, it tells you that the conversations go in plain text to your LLM provider and gets your yes; then it adds `--yes`. See [Importing Memories](importing-memories.md).
 
 ---
 
@@ -367,7 +375,7 @@ Type a Mem0 key only in your terminal, never into the chat. The command says whi
 - **Free tier** — 250 memories/month on Gnosis mainnet. Permanent storage, E2E encrypted, no credit card.
 - **Pro tier** — 3,000 memories/month, import from other tools, and a custom extraction interval. Upgrade with `openclaw totalreclaw upgrade` or at <https://totalreclaw.xyz/pricing>.
 
-The plugin warns you at 80% of the monthly limit. Ask *"what's my TotalReclaw status?"* to see tier, usage and reset date.
+The plugin warns you at 80% of the monthly limit.
 
 ---
 

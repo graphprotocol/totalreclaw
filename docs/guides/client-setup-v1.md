@@ -37,6 +37,7 @@ Or via terminal:
 
 ```bash
 openclaw plugins install @totalreclaw/totalreclaw
+openclaw plugins enable totalreclaw
 ```
 
 ### Configure

@@ -40,7 +40,7 @@ Ask your agent:
 
 Or, in Hermes, just drag the HTML file into the chat — drag-and-drop is the preferred input path.
 
-In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "gemini"` and the file path. On OpenClaw, run `openclaw totalreclaw import from gemini --file <path>`.
+In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "gemini"` and the file path. On OpenClaw, the command reads one file, not a zip or a folder: unzip the export first and run `openclaw totalreclaw import from gemini --file <path to My Activity.html or MyActivity.json>`.
 
 The flow:
 

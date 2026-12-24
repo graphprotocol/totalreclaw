@@ -66,7 +66,7 @@ Tell your agent:
 
 The zip works as-is: TotalReclaw reads the conversation files inside it directly (recent exports split them across `conversations-000.json`, `conversations-001.json`, ...). An unpacked export folder or a single `conversations.json` works too. Small exports can also be pasted as JSON content, but for anything sizeable the file path is recommended (drag-and-drop is the preferred path in Hermes).
 
-In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "chatgpt"` and the file path or content. On OpenClaw, run `openclaw totalreclaw import from chatgpt --file <path>`.
+In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "chatgpt"` and the file path or content. On OpenClaw, the command reads one file, not a zip or a folder: unzip the export first and run `openclaw totalreclaw import from chatgpt --file <path to conversations.json>`, once for each `conversations-NNN.json` if the export is split.
 
 ### How extraction works
 
