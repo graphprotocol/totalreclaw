@@ -108,42 +108,38 @@ function activeRuntimeConfig(): EmbedderRuntimeConfig {
 /** The start of the line in the log that says why the model did not load. */
 export const LOAD_FAILED_PREFIX = '[TotalReclaw] embedding model not loaded:';
 let loadFailed = false;
+let loggedReason = '';
 
 /** True after the model or its bundle did not load and until the model does (#1181). */
 export function embeddingLoadFailed(): boolean {
-  return loadFailed;
+  return loadFailed && !activeModel;
 }
 
-/** Logs the first failure since the model last loaded. */
+/** Logs a failure when its reason is not the one of the last line. */
 function noteLoadFailure(error: unknown): void {
-  if (!loadFailed) console.error(`${LOAD_FAILED_PREFIX} ${error instanceof Error ? error.message : String(error)}`);
+  const reason = error instanceof Error ? error.message : String(error);
+  // LOAD_FAILED_PREFIX in full: the log allow list reads the line as it stands here.
+  if (reason !== loggedReason) console.error(`[TotalReclaw] embedding model not loaded: ${reason}`);
+  loggedReason = reason;
   loadFailed = true;
 }
 
-/** Set when an older release's bundle is on disk and does not load: it is not used again. */
+/** Set when an older release's bundle did not load: ask for the new one before the next try. */
 let wantUpdate = false;
 let updating: ReturnType<typeof loadEmbedder> | null = null;
 
 /** This release's bundle, fetched beside an older one. One download at a time. */
 function updateBundle(log?: (msg: string) => void): ReturnType<typeof loadEmbedder> {
+  // Without the new one the next try uses the old one again: it may load by now.
   updating ??= loadEmbedder({ ...activeRuntimeConfig(), update: true, log })
-    .then((loaded) => {
-      if (!loaded.outdated) wantUpdate = false;
-      return loaded;
-    })
-    .finally(() => { updating = null; });
+    .finally(() => { updating = null; wantUpdate = false; });
   return updating;
 }
 
 /** The bundle on disk, downloaded first when there is none. One run for every caller. */
 const fetchBundle = retryingOnce(async () => {
   try {
-    if (!wantUpdate) return await loadEmbedder(activeRuntimeConfig());
-    const loaded = await updateBundle();
-    if (loaded.outdated) {
-      throw new Error('the embedder bundle on disk does not load, and the one of this release could not be fetched');
-    }
-    return loaded;
+    return await (wantUpdate ? updateBundle() : loadEmbedder(activeRuntimeConfig()));
   } catch (error) {
     noteLoadFailure(error);
     throw error;
@@ -381,6 +377,7 @@ export async function generateEmbedding(
     }
     });
     loadFailed = false;
+    loggedReason = '';
   }
 
   const model = activeModel!;
