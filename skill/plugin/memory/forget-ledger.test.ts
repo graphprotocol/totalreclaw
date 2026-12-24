@@ -7,14 +7,14 @@ import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SharedForgottenList } from './forget-ledger.js';
+import { SharedForgottenList } from '../forget/ledger.js';
 import { deriveKeys } from '../crypto/crypto.js';
 
 const core = createRequire(import.meta.url)('@totalreclaw/core');
 const EOA = `0x${'Ab'.repeat(20)}`;
 const KEY = Buffer.alloc(32, 7);
 const dir = () => mkdtempSync(join(tmpdir(), 'ledger-'));
-const open = (d: string) => new SharedForgottenList(d, EOA, KEY);
+const open = (d: string) => new SharedForgottenList(d, EOA, KEY, () => core);
 const file = (d: string) => join(d, `forget-ledger-${EOA.toLowerCase()}.sealed`);
 const lock = (d: string) => `${file(d)}.node-lock`;
 
@@ -151,7 +151,7 @@ const tests: Array<[string, () => void]> = [
     const address = core.deriveEoa(phrase).address.toLowerCase();
     const d = dir();
     writeFileSync(join(d, `forget-ledger-${address}.sealed`), readFileSync(new URL('forget-ledger-python.sealed', fixtures)));
-    const l = new SharedForgottenList(d, address, encryptionKey);
+    const l = new SharedForgottenList(d, address, encryptionKey, () => core);
     assert.deepEqual(l.entries().map((e) => [e.id, e.text, e.embedding]), [
       ['py-0', 'User wants to get a scuba diving certification', [0.25, -0.5, 1]],
       ['py-1', 'O utilizador vive em Lisb\u00f4a \u{1F40B}', undefined],

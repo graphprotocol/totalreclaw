@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const FILES = {
   'guard.ts': 'mcp/src/forget/guard.ts',
+  'ledger.ts': 'mcp/src/forget/ledger.ts',
   'sweep.ts': 'mcp/src/forget/sweep.ts',
   'submit-outcome.ts': 'mcp/src/forget/submit-outcome.ts',
   'recent-writes.ts': 'mcp/src/subgraph/recent-writes.ts',
