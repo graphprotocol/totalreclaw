@@ -23,7 +23,7 @@ The self-hosted path is the MCP server in HTTP mode â†’ `@totalreclaw/client` â†
 | `blind_indices`: SHA-256 of LSH bucket ids | `client/src/index.ts:238-244` | Which memories are semantically similar. Not the content: the hyperplanes come from the user's secret LSH seed. |
 | Search trapdoors | same functions, at query time | **The words of every search query**, the same way. |
 | `decay_score` | `schema.sql:49` | The importance score of each memory, in clear. |
-| `source`, `agent_id` | `schema.sql:52,58` | Which capture path wrote each memory, and which agent. |
+| `source`, `agent_id` | `schema.sql:52,58` | Nothing today: the server has the columns, but `@totalreclaw/client` does not send them (`client/src/api/protobuf.ts`, `serializeStoreRequest`). |
 | `is_active`, `version`, `created_at`, `updated_at`, `sequence_id` | `schema.sql:50-51,53-54,56` | When memories are written, changed and deleted. |
 | `content_fp` | `schema.sql:57`; the server accepts it (`server/src/handlers/store.py:38`) | Nothing today. `@totalreclaw/client` never computes or sends it, so the column stays `NULL` (known gap #784 in CLAUDE.md). If a later client release sends it (HMAC-SHA256 under `dedupKey`), the server learns only which memories are exactly equal. |
 | `encrypted_blob` | `schema.sql:47`; XChaCha20-Poly1305 | Nothing beyond length. |
@@ -78,7 +78,7 @@ Add a Known Gaps row:
 
 | Gap | Severity | Description |
 |---|---|---|
-| Self-hosted server can read keywords | MEDIUM | `@totalreclaw/client` writes unkeyed SHA-256 word and stem tags and cleartext importance, source and agent id to `server/`. The operator can recover keywords from tags and query trapdoors. Documented in `docs/guides/self-hosted-deployment.md`. Keyed tags for self-hosted mode are later work ([#927](https://github.com/graphprotocol/totalreclaw/issues/927)). |
+| Self-hosted server can read keywords | MEDIUM | `@totalreclaw/client` writes unkeyed SHA-256 word and stem tags and cleartext importance to `server/`. The operator can recover keywords from tags and query trapdoors. Documented in `docs/guides/self-hosted-deployment.md`. Keyed tags for self-hosted mode are later work ([#927](https://github.com/graphprotocol/totalreclaw/issues/927)). |
 
 ## 5. Tests
 

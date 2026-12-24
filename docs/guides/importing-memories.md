@@ -149,7 +149,7 @@ There is no distinction between "imported" and "native" memories after import. T
 | **Hermes Agent** | Yes | `totalreclaw_import_from` tool; native Python adapters + import engine |
 | **ZeroClaw** | No | Not implemented |
 
-**Storage mode support:** On the **managed service**, import works in OpenClaw and Hermes and is a Pro feature; each imported memory is written on-chain via the relay and counts toward your monthly allowance. Self-hosted mode does not work at present: the MCP client and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
+**Storage mode support:** On the **managed service**, import works in OpenClaw and Hermes and is a Pro feature; each imported memory is written on-chain via the relay and counts toward your monthly allowance. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 **Which files (Hermes):** import tools do not read files from the TotalReclaw folder (`~/.totalreclaw`, or the state folder or credentials file you configured), and they read normal files only (for ChatGPT, also an unpacked export folder). Keep your export somewhere else. Downloads use http and https only.
 

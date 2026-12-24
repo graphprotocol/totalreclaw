@@ -2,7 +2,7 @@
 
 End-to-end encrypted memory + knowledge graph for AI agents.
 
-Store, search, and recall memories across any AI agent with zero-knowledge encryption. Your data is encrypted on-device before it leaves -- the server never sees plaintext.
+Store, search, and recall memories across any AI agent with end-to-end encryption. Your memory text is encrypted on-device before it leaves -- the server cannot decrypt it. Search tags are not keyed yet, so keywords can be recovered from them ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
 
 As of **2.4.6**, the client uses **Memory Taxonomy v1** (6 canonical types: `claim | preference | directive | commitment | episode | summary`) and **Retrieval v2 Tier 1** source-weighted reranking (user-sourced facts rank higher than assistant-sourced facts on tied BM25 + cosine scores). See the [memory types guide](https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/memory-types-guide.md). Existing pre-v1 vault entries decrypt transparently.
 
@@ -110,7 +110,7 @@ Plaintext → XChaCha20-Poly1305 encrypt → Blind indices (SHA-256) → LSH buc
 Query → Blind trapdoors → GraphQL search → Decrypt candidates → BM25+Cosine+RRF rerank → Top 8
 ```
 
-All encryption happens client-side. The relay server and on-chain storage never see plaintext.
+All encryption happens client-side. The relay server and on-chain storage hold memory text only as ciphertext, next to hashed search tags.
 
 ## Cross-Language Parity
 

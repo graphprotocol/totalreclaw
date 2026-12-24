@@ -189,7 +189,7 @@ The result also says whether the forget is complete. It is not complete when ano
 - Another device that is running can write the content again.
 - The check compares words. Similar words can match by mistake, it works for English only, and in a language written without spaces between words a forget is never reported as complete.
 
-Self-hosted mode does not work at present: the MCP client and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
+Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 #### What a forget removes on Hermes
 
@@ -231,7 +231,7 @@ If you want to write something into memory without a natural conversation, you c
 
 ## Where the settings live
 
-Every one of these fields lives **inside the encrypted memory blob**. The server sees only ciphertext; the type, source, scope, and volatility are all readable to you (locally, after decryption) but invisible to the server.
+Every one of these fields lives **inside the encrypted memory blob**. The server cannot decrypt them: the type, source, scope, and volatility are readable to you (locally, after decryption). Search tags are a separate [limit](../SECURITY.md#what-the-search-tags-reveal).
 
 This is the same privacy model TotalReclaw has always had — v1 adds more fields but keeps them all end-to-end encrypted.
 

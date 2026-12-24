@@ -270,7 +270,7 @@ The following are the architectural targets the system is designed around. Imple
 | Trapdoor generation + GIN lookup | < 15 ms |
 | Recall@8 on real-user corpora | ≥ 95% (validated 98.1% on benchmark) |
 | Plugin tarball size | ~5–10 MB |
-| Embedder download (first-turn lazy fetch) | ~325 MB |
+| Embedder download (first-turn lazy fetch) | about 230 MB model, plus the runtime |
 | On-chain write visibility (subgraph lag) | 5–30 s typical |
 | Smart-account derivation determinism | 100% — same mnemonic → same address, every client |
 

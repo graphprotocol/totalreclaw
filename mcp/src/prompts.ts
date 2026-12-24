@@ -99,7 +99,7 @@ Billing status is cached for up to 2 hours. If Pro features are not active after
 
 ## Imports
 Import is not available through this server on the managed service yet. Hermes and the OpenClaw plugin import with a Pro plan: https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/importing-memories.md
-On a self-hosted server only, totalreclaw_import_from imports from Mem0, MCP Memory Server or another AI memory tool: run it with dry_run=true first, show the preview, then confirm before importing. API keys the user provides are used only for the import and are never stored.
+totalreclaw_import_from and totalreclaw_import are not available yet through this server.
 
 ## Editing memories
 **Forget.** MUST call totalreclaw_forget ONLY when the user asks to forget, delete or remove a memory. When the user corrects or contradicts a stored memory (a new car, a new city), NEVER forget the old one: call totalreclaw_remember with replaces=<old fact id>, which keeps the history, or leave it to auto-extraction. If you are unsure whether the user wants a memory removed, ask first.
@@ -150,7 +150,7 @@ WHEN NOT TO USE:
 PARAMS: memory_id = fact_id from a recall result.
 AFTER: tell the user user_note. Do not save a note about this request, and do not repeat what was removed.`;
 
-export const EXPORT_TOOL_DESCRIPTION = `Export decrypted vault — one-click backup. Self-hosted only (refused on the managed service).
+export const EXPORT_TOOL_DESCRIPTION = `Export decrypted vault. Not available yet here: use the web vault (app.totalreclaw.xyz, Settings).
 INVOKE WHEN USER SAYS:
 - "show everything you know about me" / "what do you have on me?"
 - "export / back up / download my memories"
@@ -183,7 +183,7 @@ WHEN NOT TO USE:
 - user already Pro (check totalreclaw_status)
 - unrelated — don't volunteer upgrades`;
 
-export const IMPORT_FROM_TOOL_DESCRIPTION = `Import from Mem0, MCP Memory, ChatGPT, Claude, Gemini, JSON/CSV. Self-hosted only (managed service refuses it, even dry_run).
+export const IMPORT_FROM_TOOL_DESCRIPTION = `Import from Mem0, MCP Memory, ChatGPT, Claude, Gemini, JSON/CSV. Not available yet through this server: Hermes and OpenClaw import (Pro).
 INVOKE WHEN USER SAYS:
 - "migrate memory from [Mem0/ChatGPT/Claude]"
 - "import my ChatGPT memories" / "here's my Mem0 export"
@@ -192,7 +192,7 @@ WHEN NOT TO USE: TotalReclaw backup → totalreclaw_import. Single fact → tota
 DOES: adapter parses+stores (unless dry_run).
 ALWAYS dry_run=true first.`;
 
-export const IMPORT_TOOL_DESCRIPTION = `Restore from totalreclaw_export backup (JSON/Markdown). Self-hosted only (managed service refuses it).
+export const IMPORT_TOOL_DESCRIPTION = `Restore from totalreclaw_export backup (JSON/Markdown). Not available yet.
 INVOKE WHEN USER SAYS:
 - "restore memories from this backup" / "import this JSON"
 - "I exported from another TotalReclaw account"

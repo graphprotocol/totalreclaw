@@ -126,7 +126,7 @@ View and curate your memories at [app.totalreclaw.xyz](https://app.totalreclaw.x
 
 ## Self-Hosting
 
-Self-hosted mode does not work at present: the MCP client and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
+Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 Once it works, you run the open-source server with PostgreSQL, with no dependency on totalreclaw.xyz:
 
@@ -134,7 +134,7 @@ Once it works, you run the open-source server with PostgreSQL, with no dependenc
 cd server && cp .env.example .env && docker-compose up -d
 ```
 
-Set `TOTALRECLAW_SELF_HOSTED=true` and `TOTALRECLAW_SERVER_URL=http://localhost:8080` on the client. Both modes encrypt identically — the difference is where the encrypted blobs are stored.
+Set `TOTALRECLAW_SELF_HOSTED=true`, `TOTALRECLAW_SERVER_URL=http://localhost:8080` and `TOTALRECLAW_RECOVERY_PHRASE` on the client (without the phrase the keys come from a fixed default password, [#943](https://github.com/graphprotocol/totalreclaw/issues/943)). Both modes encrypt identically — the difference is where the encrypted blobs are stored.
 
 ## Repository Structure
 

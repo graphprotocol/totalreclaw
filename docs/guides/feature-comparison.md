@@ -27,13 +27,13 @@ Current stable versions (2026-12-16): OpenClaw plugin `@totalreclaw/totalreclaw`
 | Mirror the host's built-in memory | -- | -- | Yes (`USER.md` / `MEMORY.md`) | -- |
 | **Actions** | | | | |
 | Remember / Recall | Yes | Yes | Yes | Yes |
-| Forget / Export | Yes (CLI) | Forget: Yes. Export: self-hosted only | Yes | Yes |
+| Forget / Export | Yes (CLI) | Forget: Yes. Export: not yet (web vault) | Yes | Yes |
 | Status (billing and usage) | Yes (CLI) | Yes | Yes | Yes |
 | Pin / Unpin | Yes | Managed service only | Yes | -- |
 | Retype / Set scope | Yes | Managed service only | Yes | -- |
-| Import from Mem0 / ChatGPT / Claude / Gemini | Yes (CLI) | Self-hosted only | Yes | -- |
+| Import from Mem0 / ChatGPT / Claude / Gemini | Yes (CLI) | Not yet | Yes | -- |
 | Upgrade to Pro | Yes (CLI) | Yes | Yes | Yes |
-| Consolidate (bulk dedup) | -- | Self-hosted only | -- | -- |
+| Consolidate (bulk dedup) | -- | Not yet | -- | -- |
 | **Dedup and safety** | | | | |
 | Exact-match fingerprint | Yes | Yes (managed service) | Yes | Yes |
 | Near-duplicate check (cosine) | Yes | Yes | Yes | Yes |
@@ -47,13 +47,13 @@ Current stable versions (2026-12-16): OpenClaw plugin `@totalreclaw/totalreclaw`
 | Hot cache (skip remote on repeat) | Yes | -- | -- | Yes |
 | **Storage** | | | | |
 | Managed service | Yes | Yes | Yes | Yes |
-| Self-hosted server ([guide](self-hosted-deployment.md)) | Not recently validated | Yes | -- | -- |
+| Self-hosted server ([guide](self-hosted-deployment.md)) | Not recently validated | Not working ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | -- | -- |
 
 "CLI" means the action is a terminal command (`node .../tr-cli.js <command>` or `openclaw totalreclaw <command>`), not an agent tool.
 
-> **Search tags are not keyed yet.** On the managed and the self-hosted service, the server can recover keywords from them. It cannot decrypt memory text. See [self-hosted](self-hosted-deployment.md#what-your-server-can-see) and [security](../SECURITY.md#what-the-search-tags-reveal).
+> **Search tags are not keyed yet.** On the managed and the self-hosted service, the server can recover keywords from them. It cannot decrypt memory text (a self-hosted server: only with `TOTALRECLAW_RECOVERY_PHRASE` set, [#943](https://github.com/graphprotocol/totalreclaw/issues/943)). See [self-hosted](self-hosted-deployment.md#what-your-server-can-see) and [security](../SECURITY.md#what-the-search-tags-reveal).
 
-> **Import is a Pro feature on the managed service.** Hermes and OpenClaw check your plan before an import starts; a dry run works on every plan. On the MCP server, import works only with a self-hosted server.
+> **Import is a Pro feature on the managed service.** Hermes and OpenClaw check your plan before an import starts; a dry run works on every plan. The MCP server cannot import yet.
 
 ---
 
@@ -89,9 +89,9 @@ Not sure which one? Start at [install.md](install.md).
 
 ## Storage Modes
 
-There are two storage modes. The encryption is identical; the difference is where the encrypted data is stored. Every client supports the managed service. Only the MCP server supports a self-hosted server today (see the matrix above and [self-hosted-deployment.md](self-hosted-deployment.md)).
+There are two storage modes. The encryption is identical; the difference is where the encrypted data is stored. Every client supports the managed service. Only the MCP server is meant to support a self-hosted server (see the matrix above and [self-hosted-deployment.md](self-hosted-deployment.md)).
 
-Self-hosted mode does not work at present: the MCP client and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). What the tables say about it describes the intended design.
+Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). What the tables say about it describes the intended design.
 
 | | Managed Service (default) | Self-Hosted |
 |---|---|---|

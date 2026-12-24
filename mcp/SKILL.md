@@ -131,11 +131,11 @@ The MCP server exposes these tools (the MCP host prefixes them with `totalreclaw
 | `totalreclaw_unpin` | Remove pin status |
 | `totalreclaw_retype` | Change a memory's type (claim/preference/directive/etc.) |
 | `totalreclaw_set_scope` | Change a memory's scope (work, personal, health, ...) |
-| `totalreclaw_export` | Export all memories (not on the managed service yet: use the web vault at app.totalreclaw.xyz) |
-| `totalreclaw_import` | Restore from a TotalReclaw export (not on the managed service yet) |
-| `totalreclaw_import_from` | Import from another memory tool (not on the managed service yet) |
-| `totalreclaw_import_batch` | Large imports in parts (not on the managed service yet) |
-| `totalreclaw_consolidate` | Merge near-duplicates (self-hosted only) |
+| `totalreclaw_export` | Export all memories (not available yet: use the web vault at app.totalreclaw.xyz) |
+| `totalreclaw_import` | Restore from a TotalReclaw export (not available yet) |
+| `totalreclaw_import_from` | Import from another memory tool (not available yet: use Hermes or the OpenClaw plugin, Pro) |
+| `totalreclaw_import_batch` | Large imports in parts (not available yet) |
+| `totalreclaw_consolidate` | Merge near-duplicates (not available yet) |
 | `totalreclaw_debrief` | Summarize a conversation into stored facts |
 | `totalreclaw_status` | Check onboarding state, version, billing tier |
 | `totalreclaw_account` | Show account, tier and usage |

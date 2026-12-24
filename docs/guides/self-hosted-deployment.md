@@ -1,11 +1,11 @@
 # Self-hosted deployment
 
-> **Self-hosted mode does not work at present:** the MCP client and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Use the managed service until that is fixed. The rest of this guide describes how the mode is meant to work.
+> **Self-hosted mode does not work at present:** `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Use the managed service until that is fixed. The rest of this guide describes how the mode is meant to work.
 
 **Applies to:** TotalReclaw v1.
 **Last updated:** 2026-12-22.
 
-TotalReclaw's default is the **managed service** (on-chain via Gnosis + The Graph, accessed through our relay). The alternative documented here is **self-hosted mode**: you run the open-source `server/` (FastAPI + PostgreSQL) yourself, and clients talk to it over plain HTTP. Memory text is encrypted on the client in both modes, and your server cannot decrypt it. **Your server can, however, learn most of the words in your memories and in your searches.** Self-hosted mode still uses unkeyed search tags (SHA-256 of each word), and a word list reverses them. See [What your server can see](#what-your-server-can-see). The managed service is moving to keyed tags; self-hosted mode will follow.
+TotalReclaw's default is the **managed service** (on-chain via Gnosis + The Graph, accessed through our relay). The alternative documented here is **self-hosted mode**: you run the open-source `server/` (FastAPI + PostgreSQL) yourself, and clients talk to it over plain HTTP. Memory text is encrypted on the client in both modes, and your server cannot decrypt it. In self-hosted mode this holds only when `TOTALRECLAW_RECOVERY_PHRASE` is set ([#943](https://github.com/graphprotocol/totalreclaw/issues/943)). **Your server can, however, learn most of the words in your memories and in your searches.** Self-hosted mode still uses unkeyed search tags (SHA-256 of each word), and a word list reverses them. See [What your server can see](#what-your-server-can-see). The managed service is moving to keyed tags; self-hosted mode will follow.
 
 > **TL;DR (the intended setup, not working today, [#951](https://github.com/graphprotocol/totalreclaw/issues/951)):** run `server/` with Docker Compose, point a supported client at it with `TOTALRECLAW_SELF_HOSTED=true` + `TOTALRECLAW_SERVER_URL`, and tune knobs with client env vars. No relay, no blockchain, no billing, no quota.
 
@@ -100,7 +100,7 @@ Registration is automatic on first use — no account creation step, no credit c
 
 ## What your server can see
 
-Your server cannot decrypt memory text. It can learn this:
+Your server cannot decrypt memory text. This holds only when `TOTALRECLAW_RECOVERY_PHRASE` is set for the MCP server: without it, the server uses a fixed default password, and the operator can derive the key ([#943](https://github.com/graphprotocol/totalreclaw/issues/943)). It can learn this:
 
 | What the server gets | What it tells the operator |
 |---|---|
@@ -112,7 +112,7 @@ Your server cannot decrypt memory text. It can learn this:
 | Version, active flag, timestamps, sequence number | When memories are written, changed and deleted. |
 | Content fingerprint | Nothing today: the client does not send it. If a later release does, the server learns which memories are exact copies. |
 | Encrypted memory and embedding | Only the length. |
-| User record (auth-key hash and salt) | No memory content. |
+| User record (auth-key hash and salt) | No memory content, and only with `TOTALRECLAW_RECOVERY_PHRASE` set. Without it, the salt is enough to derive the key ([#943](https://github.com/graphprotocol/totalreclaw/issues/943)). |
 
 If you run the server on hardware you control, this is your own data. If someone else operates it for you, they can read the keywords of your memories and searches.
 
@@ -154,7 +154,7 @@ Additionally, self-hosted search accepts a per-request `max_candidates` paramete
 - Quota warnings, Pro features delivered via billing flags, Stripe upgrade flow — all absent; clients skip them silently.
 - Hermes and ZeroClaw as clients (see the support matrix above).
 
-**Shared by both modes:** encryption on your device (XChaCha20-Poly1305), local embeddings (Harrier ONNX 640d) and unkeyed search tags. Neither server can decrypt memory text. In **both** modes the server operator can currently recover keywords from the search tags; see [What your server can see](#what-your-server-can-see).
+**Shared by both modes:** encryption on your device (XChaCha20-Poly1305), local embeddings (Harrier ONNX 640d) and unkeyed search tags. Neither server can decrypt memory text (self-hosted: only with `TOTALRECLAW_RECOVERY_PHRASE` set, [#943](https://github.com/graphprotocol/totalreclaw/issues/943)). In **both** modes the server operator can currently recover keywords from the search tags; see [What your server can see](#what-your-server-can-see).
 
 ---
 

@@ -151,7 +151,7 @@ The server offers 18 tools. Your agent picks them from what you say: *"pin that"
 | `totalreclaw_import` | Re-import previously exported memories (not on the managed service yet) |
 | `totalreclaw_import_from` | Import from Mem0, MCP Memory Server, ChatGPT, Claude, Gemini or JSON/CSV (not on the managed service yet) |
 | `totalreclaw_import_batch` | Large imports in parts (not on the managed service yet) |
-| `totalreclaw_consolidate` | Merge duplicates (self-hosted only) |
+| `totalreclaw_consolidate` | Merge duplicates (not available yet) |
 | `totalreclaw_debrief` | End-of-conversation summary to capture broader context |
 | `totalreclaw_upgrade` | Get a link to upgrade to Pro |
 | `totalreclaw_account` | View account details (wallet, tier, quota, credential kind) |
@@ -168,7 +168,7 @@ Every memory has one of six types (claim, preference, directive, commitment, epi
 |----------|-------------|---------|
 | `TOTALRECLAW_RECOVERY_PHRASE` | 12-word BIP-39 recovery phrase. Deprecated in favour of a `derived-bundle-v1` bundle in `credentials.json` — see "Credential Material" below | Not needed after pairing |
 | `TOTALRECLAW_SERVER_URL` | Relay URL (leave unset for the managed service) | `https://api.totalreclaw.xyz` |
-| `TOTALRECLAW_SELF_HOSTED` | Use a self-hosted server. Self-hosted mode does not work at present: the MCP client and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). | `false` |
+| `TOTALRECLAW_SELF_HOSTED` | Use a self-hosted server. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). | `false` |
 | `TOTALRECLAW_CREDENTIALS_PATH` | Override credentials file location | `~/.totalreclaw/credentials.json` |
 | `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location | `~/.totalreclaw/cache.enc` |
 
