@@ -140,7 +140,7 @@ function sink(): { stream: Writable; text: () => string } {
   return { stream: new Writable({ write(c, _e, cb) { t += c.toString(); cb(); } }), text: () => t };
 }
 
-async function runCli(p: string, relayUrl: string, replace: boolean) {
+async function runCli(p: string, relayUrl: string, replace: boolean, outputMode: 'human' | 'url-pin' = 'url-pin') {
   const out = sink(); const err = sink();
   const outcome = await runRelayPairCli('import', {
     relayBaseUrl: relayUrl,
@@ -151,10 +151,10 @@ async function runCli(p: string, relayUrl: string, replace: boolean) {
     logger: { info() {}, warn() {}, error() {} },
     renderQr: (_u, cb) => cb(''),
     io: { stdout: out.stream, stderr: err.stream, onInterrupt: () => () => {} },
-    outputMode: 'url-pin',
+    outputMode,
     replace,
   });
-  return { outcome, err: err.text() };
+  return { outcome, err: err.text(), out: out.text() };
 }
 
 (async () => {
@@ -175,7 +175,8 @@ async function runCli(p: string, relayUrl: string, replace: boolean) {
     const relay = await startRelay({ echoReplace: true, confirm: true });
     const p = freshPath();
     writeCredentialsJson(p, { ...OLD, serverUrl: 'keep-me' } as never);
-    const { outcome } = await runCli(p, relay.url, true);
+    const { outcome, out } = await runCli(p, relay.url, true, 'human');
+    ok('after a replace: the running gateway needs a restart', /openclaw gateway restart/.test(out) && !/Account is active/.test(out));
     const now = JSON.parse(fs.readFileSync(p, 'utf-8'));
     const copies = fs.readdirSync(path.dirname(p)).filter((f) => f.includes('.replaced-'));
     ok('replace completes', outcome.status === 'completed');
@@ -210,7 +211,8 @@ async function runCli(p: string, relayUrl: string, replace: boolean) {
   {
     const relay = await startRelay({ echoReplace: false, confirm: false });
     const p = freshPath();
-    const { outcome } = await runCli(p, relay.url, false);
+    const { outcome, out } = await runCli(p, relay.url, false, 'human');
+    ok('a first pairing asks for no restart', /Account is active/.test(out) && !/restart/.test(out));
     ok('fresh pairing still works', outcome.status === 'completed' && JSON.parse(fs.readFileSync(p, 'utf-8')).mnemonic === PHRASE);
     relay.close();
   }

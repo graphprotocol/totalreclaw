@@ -83,6 +83,16 @@ export interface BillingCache {
    */
   data_edge_address?: string;
   checked_at: number;
+  /** The account the answer is for. Set on write. */
+  account?: string;
+}
+
+/** The account of this process, when it is known. */
+let currentAccount: () => string | null = () => null;
+
+/** An answer for another account (a replaced pairing) counts as no cache. */
+export function setBillingCacheAccount(account: () => string | null): void {
+  currentAccount = account;
 }
 
 // ---------------------------------------------------------------------------
@@ -153,7 +163,9 @@ export function resolveRecallTopK(
 function readCacheFile(): BillingCache | null {
   try {
     if (!fs.existsSync(BILLING_CACHE_PATH)) return null;
-    return JSON.parse(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8')) as BillingCache;
+    const cache = JSON.parse(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8')) as BillingCache;
+    const account = currentAccount();
+    return account && cache.account !== account ? null : cache;
   } catch {
     return null;
   }
@@ -233,7 +245,7 @@ export function writeBillingCache(cache: BillingCache): void {
     try {
       const dir = path.dirname(BILLING_CACHE_PATH);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify(next));
+      fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify({ ...next, account: currentAccount() ?? next.account }));
     } catch {
       // Best-effort — don't block on cache write failure.
     }

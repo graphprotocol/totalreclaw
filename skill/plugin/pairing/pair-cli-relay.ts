@@ -418,7 +418,10 @@ export async function runRelayPairCli(
       return { status: 'canceled', sid: session.token };
     }
     if (completion.state === 'active') {
-      emitStatus('\nPairing complete. Account is active.\n');
+      // A running gateway has loaded the old account and keeps it until it restarts.
+      emitStatus(replace
+        ? '\nPairing complete. Restart the gateway to use this account (`openclaw gateway restart`): until then it keeps the previous one.\n'
+        : '\nPairing complete. Account is active.\n');
       return { status: 'completed', sid: session.token };
     }
     emitStatus(`\nPairing failed: ${completion.error ?? 'unknown_error'}\n`);

@@ -321,6 +321,23 @@ interface Marks {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
+/**
+ * A change of the marks file. The plugin and the MCP reader both make them, and
+ * each takes milliseconds: a lock that is held is waited for, one second at most.
+ */
+function withMarks<T>(dir: string, work: () => T): T {
+  const file = path.join(dir, MARKS_FILE);
+  for (const end = Date.now() + 1000; ; ) {
+    try {
+      return withLock(file, work);
+    } catch (err) {
+      const held = (err as NodeJS.ErrnoException).code === 'EEXIST';
+      if (!held || Date.now() > end) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+}
+
 /** No file: empty. A file that cannot be read throws, so memory is off. */
 function readMarksFile(dir: string): Marks {
   let text: string;
@@ -341,6 +358,10 @@ function readMarksFile(dir: string): Marks {
  * Throws when the file cannot be read or written at all.
  */
 export function replaceBrokenMarks(dir: string): boolean {
+  return withMarks(dir, () => replaceBrokenMarksHeld(dir));
+}
+
+function replaceBrokenMarksHeld(dir: string): boolean {
   const file = path.join(dir, MARKS_FILE);
   try {
     readMarksFile(dir);
@@ -362,6 +383,10 @@ export const readMarks = (dir: string): Record<string, string[]> => readMarksFil
  * because another reader can create it. True when it was recorded now.
  */
 export function startMarks(dir: string): boolean {
+  return withMarks(dir, () => startMarksHeld(dir));
+}
+
+function startMarksHeld(dir: string): boolean {
   const data = readMarksFile(dir);
   if (typeof data.gateSince === 'number') return false;
   const now = Date.now();
@@ -375,6 +400,10 @@ export function startMarks(dir: string): boolean {
  * its own first start, which can be later. True when it was recorded now.
  */
 export function startReaderMarks(dir: string): boolean {
+  return withMarks(dir, () => startReaderMarksHeld(dir));
+}
+
+function startReaderMarksHeld(dir: string): boolean {
   const data = readMarksFile(dir);
   if (typeof data.readerSince === 'number' || typeof data.gateSince === 'number') return false;
   const now = Date.now();
@@ -383,6 +412,10 @@ export function startReaderMarks(dir: string): boolean {
 }
 
 export function addMark(dir: string, sessionKey: string, gid: string): void {
+  withMarks(dir, () => putMark(dir, sessionKey, gid));
+}
+
+function putMark(dir: string, sessionKey: string, gid: string): void {
   const data = readMarksFile(dir);
   const groups = data.marks[sessionKey] ?? [];
   if (groups.includes(gid)) return;
@@ -395,8 +428,10 @@ export function readClosed(dir: string, sessionKey: string): { ranges: Range[]; 
 }
 
 export function setClosed(dir: string, sessionKey: string, ranges: Range[]): void {
-  const data = readMarksFile(dir);
-  writeJson(path.join(dir, MARKS_FILE), { ...data, closed: { ...data.closed, [sessionKey]: ranges } });
+  withMarks(dir, () => {
+    const data = readMarksFile(dir);
+    writeJson(path.join(dir, MARKS_FILE), { ...data, closed: { ...data.closed, [sessionKey]: ranges } });
+  });
 }
 
 /**
@@ -404,8 +439,10 @@ export function setClosed(dir: string, sessionKey: string, ranges: Range[]): voi
  * mark. What was closed stays closed: old text can still be read from files.
  */
 export function clearMark(dir: string, sessionKey: string): void {
-  const data = readMarksFile(dir);
-  if (!(sessionKey in data.marks)) return;
-  delete data.marks[sessionKey];
-  writeJson(path.join(dir, MARKS_FILE), data);
+  withMarks(dir, () => {
+    const data = readMarksFile(dir);
+    if (!(sessionKey in data.marks)) return;
+    delete data.marks[sessionKey];
+    writeJson(path.join(dir, MARKS_FILE), data);
+  });
 }

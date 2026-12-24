@@ -191,6 +191,7 @@ import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
 import {
+  setBillingCacheAccount,
   readBillingCache,
   setBillingCacheReadOnly,
   invalidateBillingCache,
@@ -265,7 +266,6 @@ import {
   handleImportAbort,
   configureImportRuntime,
   isImportInProgress,
-  setImportInProgress,
   getSmartImportWasm,
 } from './import/import-runtime.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
@@ -366,6 +366,8 @@ let importWaits = false;
 function memoryUnreachable(): boolean {
   return !needsSetup && isSubgraphMode() && !subgraphOwner;
 }
+
+setBillingCacheAccount(() => subgraphOwner);
 
 /** The owner of records and queries. Never the relay's user id in managed mode. */
 function accountOwner(): string {
@@ -4755,14 +4757,6 @@ const plugin = {
           // our extraction fails below.
           ensureMemoryHeader(api.logger);
 
-          // BUG-2 fix: skip extraction if an import was in progress this turn.
-          // Import failures were retriggering agent_end → extraction → import loops.
-          if (isImportInProgress()) {
-            setImportInProgress(false); // auto-reset for next turn
-            api.logger.info('agent_end: skipping extraction (import was in progress)');
-            return { memoryHandled: true };
-          }
-
           let evt = event as { messages?: unknown[]; success?: boolean } | undefined;
           // Nothing of a turn without memory is read, now or later. A turn that
           // is off by itself (a job) leaves the older unread turns for the next one.
@@ -4779,6 +4773,12 @@ const plugin = {
             } catch {
               api.logger.warn('agent_end: the group notice could not be marked as given');
             }
+          }
+          // BUG-2 fix: no extraction while an import runs (failed imports retriggered
+          // it in a loop). The import clears the mark itself when it ends.
+          if (isImportInProgress()) {
+            api.logger.info('agent_end: skipping extraction (import in progress)');
+            return { memoryHandled: true };
           }
           if (!evt?.messages || evt.messages.length < 2) {
             api.logger.info('agent_end: skipping extraction (no messages)');
