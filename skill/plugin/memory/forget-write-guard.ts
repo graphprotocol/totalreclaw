@@ -76,7 +76,7 @@ export function hiddenRows(
 
 /** A V2 subgraph returns `<owner>:<payload id>`; removals are listed by payload id. */
 export const justRemoved = (owner: string, id: string, writes: RecentWrites): boolean =>
-  writes.hides(owner, toPayloadId(owner, id));
+  writes.gone(owner, toPayloadId(owner, id));
 
 /** For the write gate: a row that was removed here is no proof that a memory is stored. */
 export const mayBeRemoved = (owner: string, id: string, writes: RecentWrites): boolean =>
@@ -278,6 +278,8 @@ export async function sendGuarded<R extends {
   payloads: unknown[];
   kinds: unknown[];
   written: RecentWriteInput[];
+  /** The removals among `payloads`, so that they are noted as sent or refused. */
+  removals?: Array<{ payload: unknown; record: RecentWriteInput }>;
   submit: (beforeSend: () => void) => Promise<R>;
 }): Promise<R | null> {
   const { guard, cache, owner, payloads, kinds, written } = opts;
@@ -301,12 +303,15 @@ export async function sendGuarded<R extends {
           ? null
           : whole({ success: true, batchSize: 0, errors: [], groupResults: [] } as unknown as R);
       }
-      const records = [...written];
+      const going = (sent: unknown[]) => (opts.removals ?? [])
+        .filter((r) => sent.includes(r.payload)).map((r) => r.record);
+      const records = [...written, ...going(payloads)];
       let sends = 0;
       let stopped = false;
+      const rowsSent = [...written];
       const unsure = () => {
-        for (const record of records) cache.recordPending(owner, record);
-        cache.settlePending(owner, records.map((r) => r.id));
+        for (const record of rowsSent) cache.recordPending(owner, record);
+        cache.settlePending(owner, rowsSent.map((r) => r.id));
       };
       try {
         const result = await submitTracked({
@@ -338,7 +343,7 @@ export async function sendGuarded<R extends {
         if (!result.success && stopped && result.stored?.length
           && result.errors?.every((e) => e.includes(stoppedMessage))) {
           const part = guard.settle(payloads, kinds, written, new Set(result.stored));
-          recordSubmittedPayloads(cache, owner, part.records, { success: true });
+          recordSubmittedPayloads(cache, owner, [...part.records, ...going(part.payloads)], { success: true });
           done.payloads.push(...part.payloads);
           done.kinds.push(...part.kinds);
           done.records.push(...part.records);

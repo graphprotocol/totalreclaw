@@ -59,27 +59,27 @@ export function readForgetPage(
 }
 
 /**
- * Which of these payload ids the index lists as removed. An id it does not know
- * yet is not one of them. Throws on every failed read.
+ * Which of these payload ids the index knows, and whether each is active.
+ * Throws on every failed read.
  */
-export async function readInactiveIds(
+export async function readKnownIds(
   owner: string,
   authKeyHex: string,
   payloadIds: string[],
-): Promise<Set<string>> {
-  const gone = new Set<string>();
+): Promise<Map<string, boolean>> {
+  const known = new Map<string, boolean>();
   for (let at = 0; at < payloadIds.length; at += 100) {
     const ids = payloadIds.slice(at, at + 100).flatMap((id) => lookupIds(owner, id));
     const facts = await query(
       authKeyHex,
-      `query RemovedRows($ids: [ID!]!, $owner: Bytes!, $first: Int!) {
-        facts(where: { id_in: $ids, owner: $owner, isActive: false }, first: $first) { id isActive }
+      `query KnownRows($ids: [ID!]!, $owner: Bytes!, $first: Int!) {
+        facts(where: { id_in: $ids, owner: $owner }, first: $first) { id isActive }
       }`,
       { ids, owner: owner.toLowerCase(), first: ids.length },
     );
-    for (const fact of facts) if (fact.isActive === false) gone.add(toPayloadId(owner, fact.id));
+    for (const fact of facts) known.set(toPayloadId(owner, fact.id), fact.isActive !== false);
   }
-  return gone;
+  return known;
 }
 
 /** The row by payload id, active or not; `null` when the account has none. */

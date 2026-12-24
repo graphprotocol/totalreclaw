@@ -63,6 +63,8 @@ let sends = 0;
 /** Another computer removed what is asked about. */
 let removedElsewhere = false;
 let refuseWrites = false;
+/** The calldata of every send that went through. */
+const sent: string[] = [];
 
 globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -89,7 +91,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
         paymasterVerificationGasLimit: '0x1', paymasterPostOpGasLimit: '0x1',
       });
     }
-    if (body.method === 'eth_sendUserOperation') { sends++; return rpc(`0x${'1'.repeat(64)}`); }
+    if (body.method === 'eth_sendUserOperation') { sends++; sent.push(body.params[0].callData); return rpc(`0x${'1'.repeat(64)}`); }
     return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
   }
   const query = String(body.query ?? '');
@@ -98,14 +100,15 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
     return json({ data: { blindIndexes: live.map((r) => ({ id: r.id, fact: { id: r.id } })) } });
   }
   const ids: string[] | undefined = body.variables?.ids;
-  if (query.includes('isActive: false')) {
+  if (query.includes('KnownRows')) {
     return json({ data: { facts: removedElsewhere ? ids!.map((id) => ({ id, isActive: false })) : [] } });
   }
   return json({ data: { facts: ids ? live.filter((r) => ids.includes(r.id)) : live, globalStates: [] } });
 }) as typeof fetch;
 
 const { deriveKeys } = await import('../crypto/crypto.js');
-const { encryptToHex } = await import('../runtime/format-helpers.js');
+const { encryptToHex, decryptFromHex } = await import('../runtime/format-helpers.js');
+const { readClaimFromBlob } = await import('../extraction/claims-helper.js');
 const { accountAddress, forgottenListFor } = await import('./forget-write-guard.js');
 const { default: plugin } = await import('../index.js');
 
@@ -145,6 +148,42 @@ const row = (n: number, text: string) => ({
     schema_version: '1.0', created_at: '2026-01-01T00:00:00Z',
   }), encryptionKey),
 });
+/** The protobuf records in some calldata: the id and the encrypted blob of each. */
+function records(callData: string): Array<{ id: string; blob: Buffer }> {
+  const data = Buffer.from(callData.slice(2), 'hex');
+  const out: Array<{ id: string; blob: Buffer }> = [];
+  for (let at = data.indexOf('\n$'); at >= 0; at = data.indexOf('\n$', at + 1)) {
+    const id = data.subarray(at + 2, at + 38).toString();
+    if (!/^[0-9a-f-]{36}$/.test(id)) continue;
+    let i = at + 38;
+    const varint = () => { let n = 0; let by = 1; let b: number; do { b = data[i++]; n += (b & 127) * by; by *= 128; } while (b & 128); return n; };
+    let blob = Buffer.alloc(0);
+    for (let tag = varint(); tag >> 3 > 1 && tag >> 3 <= 4; tag = varint()) {
+      if ((tag & 7) === 0) { varint(); continue; }
+      const length = varint();
+      if (tag >> 3 === 4) blob = data.subarray(i, i + length);
+      i += length;
+    }
+    out.push({ id, blob });
+  }
+  return out;
+}
+/** What the chain holds after the sends since `from`: the rows of the index, then every write. */
+function live(from: number): string[] {
+  const vault = new Map<string, string>();
+  const put = (id: string, hex: string) => {
+    try {
+      const doc = readClaimFromBlob(decryptFromHex(hex, encryptionKey));
+      vault.set(id, doc.text);
+    } catch {
+      vault.delete(id); // a removal
+    }
+  };
+  for (const r of rows) put(r.id, r.encryptedBlob);
+  for (const callData of sent.slice(from)) for (const r of records(callData)) put(r.id, r.blob.toString('hex'));
+  return [...vault.values()].sort();
+}
+
 const list = () => forgottenListFor(home, accountAddress(phrase), encryptionKey);
 
 /** Save; when asked for a yes, the user answers in a later message and it is saved again. */
@@ -195,12 +234,14 @@ await check('another client stored it again: the yes takes it off the forgotten 
 await check('corrected with replaces and back again: the first text is stored', async () => {
   const rex = row(4, "User's dog is called Rex");
   rows = [rex];
-  let before = sends;
-  await call('memory_save', { text: "User's dog is called Max", replaces: rex.id });
-  assert.equal(sends, before + 1);
-  before = sends;
-  const out = (await call('memory_save', { text: "User's dog is called Rex" })).text as string;
-  assert.equal(sends, before + 1, out);
+  const from = sent.length;
+  const first = (await call('memory_save', { text: "User's dog is called Max", replaces: rex.id })).text as string;
+  const max = /"(?:fact_id|memory_id)":\s*"([0-9a-f-]{36})"/.exec(first)?.[1];
+  assert.deepEqual(live(from), ["User's dog is called Max"], first);
+  // Back again, naming the row that the index does not show yet.
+  const newId = max ?? records(sent.at(-1)!).find((r) => r.id !== rex.id)!.id;
+  const out = (await call('memory_save', { text: "User's dog is called Rex", replaces: newId })).text as string;
+  assert.deepEqual(live(from), ["User's dog is called Rex"], out);
 });
 
 await check('replaced, then extracted again by automatic extraction: stored', async () => {
@@ -231,6 +272,7 @@ await check('pinned, then the same text saved or captured while the index is lat
   rows = [seat];
   await pin(seat.id);
   const before = sends;
+  const from = sent.length - 1; // the pin
   const out = (await call('memory_save', { text: 'User prefers aisle seats on planes' })).text as string;
   extracted = [{ text: 'User prefers aisle seats on planes', type: 'preference', importance: 8, action: 'ADD', confidence: 0.9 }];
   await hooks.get('message_received')!({ content: 'x' }, session);
@@ -243,6 +285,7 @@ await check('pinned, then the same text saved or captured while the index is lat
   }, session);
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(sends, before, out);
+  assert.deepEqual(live(from), ['User prefers aisle seats on planes']);
 });
 
 await check('pinned, then removed by another computer: saving it again stores it', async () => {
@@ -275,6 +318,26 @@ await check('forgotten by another program here, then the yes: stored', async () 
   const before = sends;
   const out = await saveWithYes('User grows figs on the balcony');
   assert.equal(sends, before + 1, out);
+});
+
+await check('control: an untouched memory is still "already stored"', async () => {
+  const row10 = row(10, 'User reads on the night train');
+  rows = [row10];
+  const before = sends;
+  const out = (await call('memory_save', { text: 'User reads on the night train' })).text as string;
+  assert.match(out, /already_stored/);
+  assert.equal(sends, before);
+});
+
+await check('a refused correction, then the first text again: one row', async () => {
+  const cat = row(11, "User's cat is called Tom");
+  rows = [cat];
+  const from = sent.length;
+  refuseWrites = true;
+  await call('memory_save', { text: "User's cat is called Sam", replaces: cat.id });
+  refuseWrites = false;
+  const out = (await call('memory_save', { text: "User's cat is called Tom" })).text as string;
+  assert.deepEqual(live(from), ["User's cat is called Tom"], out);
 });
 
 process.exit(failed ? 1 : 0);
