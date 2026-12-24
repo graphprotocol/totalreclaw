@@ -580,3 +580,119 @@ describe('two real processes', () => {
     expect(fs.existsSync(lockFile)).toBe(false);
   }, 60_000);
 });
+
+/** A poller that stores nothing while `fail`; `over` replaces parts of the server. */
+function reader(over: Partial<TrajectoryPollerDeps> = {}, pollIntervalMs = 3_600_000) {
+  const seen = { read: [] as string[], warns: [] as string[] };
+  const handle = startTrajectoryPoller(
+    {
+      logger: { info: () => {}, warn: (m: string) => seen.warns.push(m), error: () => {} },
+      ensureInitialized: async () => {},
+      isPairingPending: () => false,
+      isImportActive: () => false,
+      getExtractInterval: () => 1,
+      getMaxFactsPerExtraction: () => 10,
+      isDedupEnabled: () => false,
+      getDedupCandidates: async () => [],
+      runExtraction: async (messages) => {
+        seen.read.push(...messages.filter((m) => m.role === 'user').map((m) => m.content));
+        return [{ text: 'likes tea', type: 'preference', importance: 8, action: 'ADD' }] as never;
+      },
+      filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+      persistFacts: async (facts) => facts.length,
+      isStored: async () => false,
+      ...over,
+    },
+    { pollIntervalMs, stateFile },
+  );
+  return { handle, ...seen };
+}
+const markOf = (id: string) => {
+  const marks = JSON.parse(fs.readFileSync(stateFile, 'utf-8')) as Record<string, { offset: number }>;
+  return Object.entries(marks).find(([file]) => file.endsWith(`${id}.trajectory.jsonl`))?.[1];
+};
+
+it('a chat that begins during a long poll is not lost when the program is killed in that poll', async () => {
+  const real = Date.now.bind(Date);
+  // The first program started ten minutes ago.
+  const clock = jest.spyOn(Date, 'now').mockImplementation(() => real() - 10 * 60_000);
+  let answer: () => void = () => {};
+  const first = reader(
+    { runExtraction: () => new Promise((resolve) => (answer = () => resolve([]))) },
+    20,
+  );
+  clock.mockRestore();
+  let second: ReturnType<typeof reader> | undefined;
+  try {
+    chat('first', 1, 1);
+    const poll = first.handle.pollOnce();
+    await sleep(30);
+    const during = chat('during', 1, 2, 8 * 60_000);
+    await sleep(100); // ticks of the poll timer
+    expect(markOf('during')).toMatchObject({ offset: 0 });
+    // Killed: the lock stays, last renewed 4 minutes ago.
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: NO_PID, token: 'gone', since: 0 }));
+    const then = new Date(Date.now() - 4 * 60_000);
+    fs.utimesSync(lockFile, then, then);
+    second = reader();
+    await second.handle.pollOnce();
+    await second.handle.pollOnce();
+    expect(second.read).toEqual(expect.arrayContaining(during));
+    answer();
+    await poll;
+  } finally {
+    first.handle.stop();
+    second?.handle.stop();
+  }
+});
+
+it('marks that are not saved keep the lock until a save works', async () => {
+  let model = true;
+  const r = reader({ hasModel: () => model });
+  try {
+    await r.handle.pollOnce();
+    fs.rmSync(stateFile, { force: true });
+    fs.mkdirSync(stateFile, { recursive: true }); // nothing can be renamed over a folder
+    await sleep(5);
+    chat('a', 1, 2);
+    await r.handle.pollOnce();
+    model = false;
+    await r.handle.pollOnce();
+    expect(fs.existsSync(lockFile)).toBe(true);
+    fs.rmdirSync(stateFile);
+    await r.handle.pollOnce();
+    expect(markOf('a')).toMatchObject({ offset: 0 });
+    expect(fs.existsSync(lockFile)).toBe(false);
+  } finally {
+    r.handle.stop();
+  }
+});
+
+it.each(['not paired', 'an import runs'])('facts that wait are given up after 24 hours also while %s', async (why) => {
+  let now = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+  let away = false;
+  const r = reader({
+    isPairingPending: () => away && why === 'not paired',
+    isImportActive: () => away && why === 'an import runs',
+    persistFacts: async () => {
+      throw new Error('relay down');
+    },
+  });
+  try {
+    await r.handle.pollOnce();
+    now += 5;
+    chat('a', 1, 1);
+    await r.handle.pollOnce();
+    away = true;
+    await r.handle.pollOnce();
+    expect(fs.existsSync(lockFile)).toBe(true);
+    now += 25 * 60 * 60_000;
+    await r.handle.pollOnce();
+    expect(r.warns.join('\n')).toContain('gave up on 1 waiting facts (after 24 hours)');
+    expect(fs.existsSync(lockFile)).toBe(false);
+  } finally {
+    r.handle.stop();
+    clock.mockRestore();
+  }
+});

@@ -332,6 +332,8 @@ export function startTrajectoryPoller(
   // A program that cannot capture lets another one do it, but not while it
   // holds facts: the other one would give them up.
   const standAside = (): void => {
+    // Marks that are not on disk are only here: the lock stays until they are.
+    if (marks && unsaved && !save()) return;
     marks = undefined;
     if (held.size === 0) lock.release();
   };
@@ -339,6 +341,14 @@ export function startTrajectoryPoller(
   const save = (): boolean => {
     if (marks) unsaved = !saveState(stateFile, marks, deps.logger, lock.isMine);
     return !unsaved;
+  };
+
+  // During a long poll: a chat that began meanwhile gets its mark before the
+  // lock is renewed, because a takeover counts from the renewal.
+  const markNew = (): void => {
+    if (!marks || blocked || !lock.isMine()) return;
+    const known = marks;
+    if (updateMarks(known, findTrajectoryFiles().filter((file) => !known[file]), since)) save();
   };
 
   // A normal stop: a chat that appeared since the last poll gets its mark, so
@@ -370,14 +380,15 @@ export function startTrajectoryPoller(
         standAside();
         throw err;
       }
-      // Without a model nothing is read and no new mark is made (#1061). Facts
-      // that are already read wait only for their write, which needs no model:
-      // they alone are still tried, and the lock is kept only for them.
-      const closed = deps.hasModel ? !deps.hasModel() : false;
+      // Without a model (#1061), before the pairing and during an import nothing
+      // is read and no new mark is made. The lock is kept only for facts that
+      // are already read: they are given up after 24 hours, and without a
+      // model they are still written, which needs none.
       const away = deps.isPairingPending() || deps.isImportActive();
+      const closed = away || (deps.hasModel ? !deps.hasModel() : false);
       // What is said meanwhile stays out, also before the first read.
-      if (away || closed) blocked = true;
-      if (away || (closed && held.size === 0)) {
+      if (closed) blocked = true;
+      if (closed && held.size === 0) {
         standAside();
         return;
       }
@@ -553,7 +564,7 @@ export function startTrajectoryPoller(
         if (!stillMine() || unsaved) return;
         // An error in one file does not stop the files after it.
         try {
-          if (closed && !held.has(file)) continue;
+          if (closed && (away || !held.has(file))) continue;
           // Stale-file skip: trajectory files untouched for STALE_TRAJECTORY_AGE_MS
           // are likely abandoned sessions (old test runs, dead chats). Skip them
           // entirely — don't burn LLM budget on extraction from stale content
@@ -742,7 +753,10 @@ export function startTrajectoryPoller(
 
   const timer = setInterval(() => {
     // Also during a long poll, so the lock does not look abandoned; not for one that hangs.
-    if (!polling || Date.now() - pollStartedAt < POLL_HUNG_MS) lock.renew();
+    if (!polling || Date.now() - pollStartedAt < POLL_HUNG_MS) {
+      if (polling) markNew();
+      lock.renew();
+    }
     void pollAndExtract();
   }, pollIntervalMs);
   if (typeof timer.unref === 'function') timer.unref();
