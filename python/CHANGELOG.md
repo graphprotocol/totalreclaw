@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Conversations and facts wait when the model or the relay cannot be used, and are saved later. A background worker does the waiting work, and its notices reach you.
 - A refused or failed save no longer holds up the others. You are told when something is given up.
 - Two chats at the same time keep every turn, and each memory keeps its conversation.
+- A chat that goes on after its end gets a summary of the later part too.
 - A correction removes the old memory only after the new one is saved.
 - Fewer duplicates, also on a second device. A guess no longer replaces what you said.
 - A session summary no longer goes against a pinned memory.
