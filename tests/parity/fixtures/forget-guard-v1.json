@@ -3033,6 +3033,66 @@
       "text": "User is not sure about that tea shop",
       "embedding": null,
       "expected": null
+    },
+    {
+      "name": "keep_note_write_down_es",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "El usuario trabaja de noche en el hospital"
+        }
+      ],
+      "text": "El usuario pidió no anotar que trabaja de noche en el hospital",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_write_down_fr",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur joue du violoncelle"
+        }
+      ],
+      "text": "L'utilisateur ne veut plus qu'on le note : il joue du violoncelle",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_non_fr",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur joue du violoncelle"
+        }
+      ],
+      "text": "À la question de retenir qu'il joue du violoncelle, l'utilisateur a dit non, ne rien mettre en mémoire",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_memory_noun_fr",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur joue du violoncelle"
+        }
+      ],
+      "text": "Le violoncelle de l'utilisateur ne sera pas gardé en mémoire",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
     }
   ]
 }
