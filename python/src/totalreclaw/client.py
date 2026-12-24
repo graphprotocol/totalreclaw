@@ -59,6 +59,7 @@ from .operations import (
     pin_fact,
     unpin_fact,
     get_fact_pin_status,
+    get_fact_source,
     get_fact_state,
     fact_removed,
     find_existing_content_fps,
@@ -1984,6 +1985,21 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         return await get_fact_pin_status(
+            fact_id=fact_id,
+            keys=self._keys,
+            owner=self._wallet_address,
+            relay=self._relay,
+        )
+
+    async def get_fact_source(self, fact_id: str) -> str:
+        """Where the stored fact ``fact_id`` comes from (internal#928).
+
+        Delegates to :func:`totalreclaw.operations.get_fact_source`.
+        Raises when the source cannot be read -- callers fail closed.
+        """
+        await self._ensure_address()
+        await self._ensure_registered()
+        return await get_fact_source(
             fact_id=fact_id,
             keys=self._keys,
             owner=self._wallet_address,
