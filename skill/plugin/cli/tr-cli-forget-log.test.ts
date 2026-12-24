@@ -26,7 +26,8 @@ const { buildNativeForget } = await import('../memory/forget-runtime.js');
 const { deriveKeys, encrypt } = await import('../crypto/vault-crypto.js');
 
 const keys = deriveKeys(MNEMONIC);
-const SMART_ACCOUNT = '0x' + 'a1'.repeat(20);
+/** The Smart Account of the test phrase's key. */
+const SMART_ACCOUNT = '0xa3abdc7f6334cd3ee466a115f30522377787c024';
 const LOG = path.join(TMP, 'decisions.jsonl');
 const id = (n: number): string => `0b9f2c1e-1111-4222-8333-4444555566${String(n).padStart(2, '0')}`;
 
@@ -72,7 +73,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   const req = JSON.parse(String(init?.body ?? '{}'));
   const reply = (result: unknown) => json({ jsonrpc: '2.0', id: req.id ?? 1, result });
-  if (req.params?.[0]?.data?.startsWith('0x8cb84e18')) return reply('0x' + '0'.repeat(24) + SMART_ACCOUNT.slice(2));
   if (req.method === 'pimlico_getUserOperationGasPrice') return reply({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
   if (req.method === 'eth_getCode') return reply('0x1234');
   if (req.method === 'eth_call') return reply('0x0');

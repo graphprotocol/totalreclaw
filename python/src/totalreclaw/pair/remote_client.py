@@ -130,11 +130,23 @@ async def _await_wallet(task: "Optional[asyncio.Task]", deadline: float) -> Opti
         return None
 
 
+def _wallet_of_key(bundle) -> Optional[str]:
+    """The Smart Account of the bundle's signing key, or ``None``."""
+    try:
+        from eth_account import Account
+
+        from totalreclaw.client import smart_account_of_owner
+
+        if bundle.signing.kind != "owner-eoa":
+            return None
+        return smart_account_of_owner(Account.from_key(bundle.signing.private_key).address)
+    except Exception:  # noqa: BLE001 — the plain ack then
+        return None
+
+
 async def resolve_paired_smart_account(phrase: str) -> Optional[str]:
     """Default ``resolve_wallet_address`` for call sites: the CREATE2 Smart
-    Account for ``phrase`` via the factory ``eth_call``, or ``None`` on any
-    failure (never the EOA fallback ``client._derive_smart_account_address``
-    uses)."""
+    Account for ``phrase``, computed, or ``None`` on any failure."""
     from totalreclaw.client import derive_smart_account_address_strict
 
     return await derive_smart_account_address_strict(phrase)
@@ -427,7 +439,7 @@ async def await_phrase_upload(
     ``wallet_address`` only when the completion returned
     ``state == "active"``. It MUST return ``None`` rather than a fallback
     (never the EOA). Any failure or timeout just sends the plain ack. The
-    bundle path needs no resolver: the address is ``bundle.account.smart_account``.
+    bundle path needs no resolver: the address is computed from the bundle's signing key.
 
     **Note on today's relay:** as of Phase 2's P2-0 pre-flight, the relay
     does not yet forward a ``payload_type`` field on the pair envelope at
@@ -601,9 +613,7 @@ async def await_phrase_upload(
                 "call site has no complete_pairing_bundle handler"
             )
 
-        bundle_wallet = _clean_wallet(bundle.account.smart_account)
-        if bundle_wallet and bundle_wallet == _clean_wallet(bundle.signing.address):
-            bundle_wallet = None  # the EOA is never reported as the Smart Account
+        bundle_wallet = _wallet_of_key(bundle)  # computed, not read from the bundle
         try:
             result = await complete_pairing_bundle(bundle)
         except Exception as err:

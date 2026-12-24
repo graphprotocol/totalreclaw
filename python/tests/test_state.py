@@ -221,6 +221,25 @@ def test_v2_keychain_wrapped_credentials_unwrap_and_configure(
     assert client._keys.encryption_key == bundle.vault.encryption_key
 
 
+def test_v2_keychain_wrapped_file_that_names_the_keys_own_address(
+    isolated_home: Path, fake_keychain
+) -> None:
+    """A file of an older version: the keychain entry is found under the named
+    address, and the client uses the computed one and says so."""
+    bundle = _canonical_bundle()
+    eoa = bundle.signing.address
+    creds = _headless_v2_creds()
+    assert cw.wrap_bundle(eoa, json.dumps({"vault": creds["vault"], "signing": creds["signing"]}))
+    metadata = _keychain_wrapped_v2_discovery_metadata()
+    metadata["account"]["smart_account"] = eoa
+    _write_creds(isolated_home, metadata)
+
+    client = AgentState().get_client()
+
+    assert client.wallet_address == TEST_SMART_ACCOUNT.lower()
+    assert "names the signing key's own address" in client.account_note
+
+
 def test_v2_keychain_wrapped_missing_entry_stays_unconfigured(isolated_home: Path, fake_keychain) -> None:
     """Entry never wrapped (or gone/locked) — same graceful-skip shape as
     the legacy v1 KeychainEntryMissing path, not a raise."""

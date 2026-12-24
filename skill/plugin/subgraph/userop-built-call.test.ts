@@ -19,7 +19,10 @@ const core = await import('@totalreclaw/core');
 
 // Public BIP-39 test vector.
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
-const SENDER = '0x1111111111111111111111111111111111111111';
+// The Smart Account of PHRASE's key (account-address-v1.json, first row).
+const SENDER = '0x2c0cf74b2b76110708ca431796367779e3738250';
+// A caller's address names the account in the relay header, never the sender.
+const OTHER_WALLET = '0x1111111111111111111111111111111111111111';
 const DATA_EDGE = '0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6';
 const ENTRY_POINT = core.getEntryPointAddress();
 const eoa = core.deriveEoa(PHRASE) as { private_key: string; address: string };
@@ -112,7 +115,7 @@ async function write(
       dataEdgeAddress: DATA_EDGE,
       entryPointAddress: ENTRY_POINT,
       rpcUrl: 'http://rpc.invalid',
-      walletAddress: SENDER,
+      walletAddress: OTHER_WALLET,
       receiptLimitMs: opts.receiptLimitMs,
     };
     const stop = opts.beforeSend;
@@ -127,8 +130,22 @@ async function write(
 }
 
 const hex = (b: Uint8Array) => `0x${Buffer.from(b).toString('hex')}`;
-const ONE = [Buffer.from('fact-one')];
-const TWO = [Buffer.from('fact-one'), Buffer.from('fact-two')];
+/** An encoded record: its owner (field 3) and a blob (field 4) that tells records apart. */
+const record = (name: string, owner = SENDER) => Buffer.concat([
+  Buffer.from([0x1a, owner.length]), Buffer.from(owner), Buffer.from([0x22, name.length]), Buffer.from(name),
+]);
+const ONE = [record('fact-one')];
+const TWO = [record('fact-one'), record('fact-two')];
+
+// A record that names another account than the key's is never sent: the owner
+// that a gateway still holds after the recovery phrase changed.
+for (const [path, payloads] of [['single', [record('a', OTHER_WALLET)]], ['batch', [record('a'), record('b', OTHER_WALLET)]]] as const) {
+  const sent: any[] = [];
+  const methods: string[] = [];
+  const error = await write([...payloads], true, false, { sent, methods }).then(() => undefined, (e) => e as Error & { userOpNotSent?: boolean });
+  check(/Restart the gateway/.test(error?.message ?? '') && error?.userOpNotSent === true, `${path}: another owner is refused, marked not sent`);
+  check(sent.length === 0 && methods.length === 0, `${path}: nothing is asked or sent`);
+}
 
 // A forget can stop a write until the moment it is sent (#934).
 for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
@@ -337,7 +354,7 @@ async function forgetAfterRefusal(rows: number, answers: string[], victim: strin
     return Array.prototype.push.apply(methods, seen);
   };
   const written = Array.from({ length: rows }, (_, i) => ({ id: `row${i}`, encryptedBlob: 'aa', decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' }));
-  const payloads = written.map((row) => Buffer.from(row.id));
+  const payloads = written.map((row) => record(row.id));
   const guard: any = {
     recheck: (p: any[], k: any[], w: any[], stopped: (id: string) => boolean) => {
       for (let i = w.length - 1; i >= 0; i--) if (stopped(w[i].id)) { w.splice(i, 1); p.splice(i, 1); k.splice(i, 1); }
@@ -353,7 +370,7 @@ async function forgetAfterRefusal(rows: number, answers: string[], victim: strin
       .then(() => ({ success: true, batchSize: payloads.length, txHash: '0xabc' })),
   });
   RETRY_WAIT.ms = 1;
-  return { blocked: !!blocked?.has(victim), sends: sends(), stored: payloads.map(String) };
+  return { blocked: !!blocked?.has(victim), sends: sends(), stored: payloads.map((p) => p.subarray(SENDER.length + 4).toString()) };
 }
 
 {
@@ -382,7 +399,7 @@ for (const [name, rows, sendAnswers] of [
     unmarkSent(owner, ids);
   };
   const written = Array.from({ length: rows }, (_, i) => ({ id: `row${i}`, encryptedBlob: 'aa', decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' }));
-  const payloads = written.map((row) => Buffer.from(row.id));
+  const payloads = written.map((row) => record(row.id));
   const results: any[] = [];
   await sendGuarded({
     guard: { recheck: () => {}, stale: () => false, settle: () => ({ payloads: [], kinds: [], records: [] }) } as any,

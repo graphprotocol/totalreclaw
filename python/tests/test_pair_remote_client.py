@@ -31,10 +31,7 @@ from totalreclaw.pair.remote_client import (
     open_remote_pair_session,
     resolve_paired_smart_account,
 )
-# Bound at import time — conftest's autouse fixture stubs the module attribute
-# so no test reaches the real RPC; the strict-helper tests below need the
-# original function (with httpx patched instead).
-from totalreclaw.client import derive_smart_account_address_strict as _strict_original
+from totalreclaw.client import derive_smart_account_address_strict
 
 
 TEST_PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
@@ -474,50 +471,16 @@ async def test_completion_raising_cancels_resolver_and_nacks():
 
 
 @pytest.mark.asyncio
-async def test_default_call_site_resolver_is_stubbed_in_tests():
-    """Guards the conftest fixture: the shared resolver never hits the RPC."""
-    assert await resolve_paired_smart_account(TEST_PHRASE) is None
+async def test_default_call_site_resolver_computes_the_account():
+    assert await resolve_paired_smart_account(TEST_PHRASE) == (
+        "0x2c0cf74b2b76110708ca431796367779e3738250"
+    )
 
 
-class _FakeResp:
-    def __init__(self, payload):
-        self._payload = payload
-
-    def json(self):
-        return self._payload
-
-
-class _FakeAsyncClient:
-    answer: object = None
-
-    def __init__(self, *a, **k):
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def post(self, url, json):
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return _FakeResp(self.answer)
-
-
-@pytest.mark.parametrize(
-    "answer, expected",
-    [
-        ({"result": "0x" + "0" * 24 + SA[2:]}, SA.lower()),
-        ({"result": "0x"}, None),  # empty — the lenient helper would return the EOA
-        ({"error": {"code": -32000}}, None),
-        (ConnectionError("rpc unreachable"), None),
-    ],
-)
 @pytest.mark.asyncio
-async def test_strict_derivation_never_falls_back_to_eoa(monkeypatch, answer, expected):
-    import httpx
+async def test_strict_derivation_computes_the_account_or_nothing():
+    from totalreclaw.client import _get_eoa_address, smart_account_of_owner
 
-    monkeypatch.setattr(_FakeAsyncClient, "answer", answer)
-    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
-    assert await _strict_original(TEST_PHRASE) == expected
+    expected = smart_account_of_owner(_get_eoa_address(TEST_PHRASE))
+    assert await derive_smart_account_address_strict(TEST_PHRASE) == expected
+    assert await derive_smart_account_address_strict("not a phrase") is None

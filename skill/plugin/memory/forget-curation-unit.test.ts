@@ -20,7 +20,7 @@ const { executePinOperation } = await import('./pin.js') as any;
 setRecoveryPhraseOverride(PHRASE);
 const { createRequire } = await import('node:module');
 const ledgerCore = () => createRequire(import.meta.url)('@totalreclaw/core');
-const keys = deriveKeys(PHRASE), OWNER = '0x' + 'a1'.repeat(20);
+const keys = deriveKeys(PHRASE), OWNER = '0xa3abdc7f6334cd3ee466a115f30522377787c024'; // PHRASE's Smart Account: records name it
 const realTimeout = globalThis.setTimeout; (globalThis as any).setTimeout = (f: any, ms: number, ...a: any[]) => realTimeout(f, ms >= 60_000 ? ms : Math.min(ms, 1), ...a);
 const wait = (ms: number) => new Promise((r) => realTimeout(r, ms));
 console.error = () => {};

@@ -87,7 +87,7 @@ dependencies = [
     # queued turns stay in memory only.
     # >=2.9.0rc4: the floor of this release candidate; its ranking no longer
     # lowers a memory for a repeated word (#1069).
-    "totalreclaw-core>=2.9.0rc4,<3.0.0",
+    "totalreclaw-core>=2.9.0rc5,<3.0.0",
     # <1: httpx 1.0 (pre-releases on PyPI since 2026-08-31, e.g. 1.0.dev6) is a
     # rewrite with no `httpx.HTTPStatusError`, which `relay.py` subclasses at
     # import time (`RelayReadError`, #662). Any `pip install --pre totalreclaw`
