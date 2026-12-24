@@ -2714,11 +2714,17 @@ function sessionFilesNotice(): { session_files: 'none' | 'old'; reason: string }
 function withCaptureNotice(result: ToolResponse): ToolResponse {
   if (!subgraphState || !captureState || !fs.existsSync(path.join(os.homedir(), '.openclaw', 'agents'))) return result;
   const state = sessionFilesNotice() ?? captureState();
-  const { skippedGroups, jobsNotSaved } = require('./capture/chat-gate.js') as typeof import('./capture/chat-gate.js');
+  const gate = require('./capture/chat-gate.js') as typeof import('./capture/chat-gate.js');
   const dir = path.join(os.homedir(), '.totalreclaw');
-  const skipped = skippedGroups(dir);
-  const jobsOff = jobsNotSaved(dir);
-  if (state === null && skipped.length === 0 && !jobsOff) return result;
+  const skipped = gate.skippedGroups(dir);
+  // What of the capture is not saved, and why.
+  const notSaved = gate.marksNotUsable()
+    ? 'Nothing is captured: groups-marks.json in ~/.totalreclaw cannot be read or written. Check that file and its folder.'
+    : gate.jobsNotSaved(dir)
+      ? 'Scheduled jobs, heartbeats and turns that name no source are not saved. To allow them, the owner runs ' +
+        '`npx @totalreclaw/mcp-server groups allow jobs` in their own terminal.'
+      : null;
+  if (state === null && skipped.length === 0 && notSaved === null) return result;
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
@@ -2736,10 +2742,7 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
           : `on. Last failure: ${state.last_failure}`;
     parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
   }
-  if (jobsOff) {
-    const notSaved =
-      'Scheduled jobs, heartbeats and turns that name no source are not saved. To allow them, the owner runs ' +
-      '`npx @totalreclaw/mcp-server groups allow jobs` in their own terminal.';
+  if (notSaved !== null) {
     parsed.automatic_capture = { ...(state ?? { enabled: true }), not_saved: notSaved };
     if (typeof parsed.formatted === 'string') parsed.formatted += `\n${notSaved}`;
   }
@@ -2796,6 +2799,10 @@ function unsupportedInSubgraph(message: string): ToolResponse {
   return { content: [{ type: 'text', text: JSON.stringify({ error: message }) }], isError: true };
 }
 
+const IMPORT_ELSEWHERE =
+  'Import is not available through this server on the managed service yet. Hermes and the OpenClaw plugin import with a Pro plan: ' +
+  'https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/importing-memories.md';
+
 function subgraphBundle(state: SubgraphState): HandlerBundle {
   return {
     totalreclaw_remember: async (args) => withForgottenCheck(await handleRememberSubgraph(state, args), forgottenOf(state).list),
@@ -2807,13 +2814,13 @@ function subgraphBundle(state: SubgraphState): HandlerBundle {
     totalreclaw_retype: (args) => handleRetypeWithDeps(args, buildMetadataOpDepsFromState(state)),
     totalreclaw_set_scope: (args) => handleSetScopeWithDeps(args, buildMetadataOpDepsFromState(state)),
     totalreclaw_export: async () =>
-      unsupportedInSubgraph('Export is not yet supported with the managed service. Use self-hosted mode for export.'),
+      unsupportedInSubgraph('Export is not available through this server on the managed service yet. The web vault exports all memories: https://app.totalreclaw.xyz (Settings).'),
     totalreclaw_import: async () =>
-      unsupportedInSubgraph('Import is not yet supported with the managed service. Use self-hosted mode for import.'),
+      unsupportedInSubgraph('Restoring a TotalReclaw export is not available on the managed service yet. Memories that are already in your account need no import.'),
     totalreclaw_import_from: async () =>
-      unsupportedInSubgraph('Import from external sources is not yet supported with the managed service. Use self-hosted mode for import.'),
+      unsupportedInSubgraph(IMPORT_ELSEWHERE),
     totalreclaw_import_batch: async () =>
-      unsupportedInSubgraph('Batch import is not yet supported with the managed service. Use self-hosted mode for import.'),
+      unsupportedInSubgraph(IMPORT_ELSEWHERE),
     totalreclaw_consolidate: async () =>
       unsupportedInSubgraph('Consolidation is not supported with the managed service. On-chain facts require tombstone-based dedup which is handled automatically at store time.'),
   };
