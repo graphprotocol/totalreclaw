@@ -58,6 +58,9 @@ from totalreclaw.agent.pending_drain import (
     take_dropped_notice,
     count_refusal,
     mark_refused,
+    count_reread,
+    MAX_REREADS,
+    REREAD_NOTICE,
     take_refused_notice,
     REFUSALS,
     REFUSED_IN_A_ROW,
@@ -949,6 +952,7 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
     answered = False  # a model answered for another batch
     in_a_row = 0
     _set_flag(state, "_extraction_refused", refused)
+    later: list = []  # to be read again: claimed until the pass is over
     while True:
         idx += 1
         if idx > 0 and deadline - _clock() < _stage_estimate("extract"):
@@ -1003,6 +1007,7 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
             state._requeue_in_memory = False
             state._extraction_drain = True
             state._extraction_give_back = None
+            state._extraction_late_dropped = False
         except Exception:
             pass
         drained_texts: list[str] = []
@@ -1065,6 +1070,18 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         if getattr(state, "_extraction_llm_cut_off", False) is True:
             requeued = True
 
+        # A fact was dropped by the last check before the send and nothing was
+        # marked as read: the batch stays queued and is read again, before its
+        # Crystal is written.
+        if getattr(state, "_extraction_late_dropped", False) is True and not requeued:
+            if count_reread(tokens[idx], vault=_local_vault(state)) <= MAX_REREADS:
+                _set_flag(state, "_extraction_requeued", True)  # the worker waits first
+                later.append(tokens[idx])
+                if isolate:
+                    state.clear_messages()
+                continue
+            state.push_quota_notice(REREAD_NOTICE)
+
         # A finalize that ran out of time deferred this segment's Crystal too.
         # Its length gate was decided then, so do not re-run it on this
         # (deduplicated, possibly empty) fact list.
@@ -1106,6 +1123,8 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         for token in countable:
             count_refusal(token, vault=_local_vault(state))
 
+    for token in later:  # behind the others, for the next pass
+        release_record(token, vault=_local_vault(state), to_back=True)
     return total
 
 
@@ -1268,12 +1287,20 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     if group_notice:
         context_parts.append(group_notice)
 
+    # Notices about the account are for the owner: in a group they wait, unless
+    # there was no direct chat for a day.
+    chat = chat_gate.decide(platform=kwargs.get("platform"))
+    if chat.kind == chat_gate.DIRECT and not chat.job:
+        state._direct_turn_at = time.time()
+    seen = getattr(state, "_direct_turn_at", None)
+    hold = chat.kind == chat_gate.GROUP and isinstance(seen, float) and time.time() - seen < 86400
+
     # Inject quota warning (once per session)
     try:
         queue = getattr(state.get_client(), "pending_store", None)
     except Exception:
         queue = None
-    if isinstance(queue, PendingStoreQueue):
+    if isinstance(queue, PendingStoreQueue) and not hold:
         # One at a time: a notice is gone once taken, so it is queued before
         # the next one can fail.
         for take in (queue.take_unsaved_notice, queue.take_given_up_notice):
@@ -1284,7 +1311,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             except Exception as e:
                 logger.debug("pending store notice failed (%s)", type(e).__name__)
     try:
-        owners = _owner_addresses(state)
+        owners = [] if hold else _owner_addresses(state)
         dropped = take_refused_notice(owners, vault=_local_vault(state)) if owners else None
         if dropped:
             state.push_quota_notice(dropped)
@@ -1292,7 +1319,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
         logger.debug("dropped-conversation notice failed (%s)", type(e).__name__)
 
     quota_warning = state.get_quota_warning()
-    if quota_warning:
+    if quota_warning and not hold:
         context_parts.append(quota_warning)
         state.clear_quota_warning()
 
@@ -1323,7 +1350,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
         injected = getattr(state, "_import_announce_turns", None)
         if not isinstance(injected, dict):
             injected = state._import_announce_turns = {}
-        for done in read_completed_unannounced_imports():
+        for done in [] if hold else read_completed_unannounced_imports():
             try:
                 completed_at = datetime.fromisoformat(
                     done.last_updated.replace("Z", "+00:00")

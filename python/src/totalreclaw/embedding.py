@@ -27,6 +27,8 @@ _session = None
 _tokenizer = None
 
 MODEL_ID = "onnx-community/harrier-oss-v1-270m-ONNX"
+#: The one commit of the model repo that is loaded; the same in every client (tests/parity).
+MODEL_REVISION = "d59c919d0159aea2c19ed7d04288fcdd048d0f9c"
 EMBEDDING_DIMS = 640
 
 # 2.3.1rc2 — approximate download size for the Harrier model + tokenizer.
@@ -130,17 +132,19 @@ def _load_locked():
     model_path = hf_hub_download(
         repo_id=MODEL_ID,
         filename="onnx/model_q4.onnx",
+        revision=MODEL_REVISION,
     )
     # q4 models store weights in a companion file that must also be present
     hf_hub_download(
         repo_id=MODEL_ID,
         filename="onnx/model_q4.onnx_data",
+        revision=MODEL_REVISION,
     )
 
     sess_options = ort.SessionOptions()
     sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     session = ort.InferenceSession(model_path, sess_options)
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, add_eos_token=True)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, revision=MODEL_REVISION, add_eos_token=True)
     # Publish the pair only once both exist (is_model_loaded never sees half).
     _tokenizer = tokenizer
     _session = session
@@ -170,7 +174,7 @@ def model_files_cached() -> bool:
     try:
         from huggingface_hub import try_to_load_from_cache
 
-        return all(isinstance(try_to_load_from_cache(MODEL_ID, name), str) for name in _MODEL_FILES)
+        return all(isinstance(try_to_load_from_cache(MODEL_ID, name, revision=MODEL_REVISION), str) for name in _MODEL_FILES)
     except Exception:
         return False
 
