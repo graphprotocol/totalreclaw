@@ -1300,6 +1300,7 @@ def test_the_review_after_a_direct_chat_is_copied(host, notes):
 
 @pytest.mark.parametrize("chat, on", [
     ({}, True),  # a task whose chat Hermes does not name: no memory there, but the note is not lost
+    ({"key": "20261223_1"}, True),  # a conversation of the app without the platform it is from
     ({"platform": "telegram", "chat_id": "55"}, False),  # a chat the owner can allow like a group
     ({"platform": "slack", "chat_type": "group"}, False),
 ])
@@ -1411,6 +1412,32 @@ def test_another_chat_without_a_key_is_not_marked(host, state, notes, work, monk
     hooks.pre_llm_call(state, user_message="hi", session_id="other", is_first_turn=False)
     notes.write("likes tea", session="other")
     assert notes.copy() == ["likes tea"]
+    notes.write("the helper likes gold", session="s")
+    assert notes.copy() == 1
+
+
+def test_a_compaction_without_another_agent_marks_nothing(host, state, notes, work):
+    host.chat(DIRECT, key="k1")
+    for session, first in (("s", True), ("s2", False)):
+        hooks.pre_llm_call(state, user_message="hi", session_id=session, is_first_turn=first)
+    notes.write("likes tea", session="s2")
+    assert notes.copy() == ["likes tea"]
+
+
+def test_the_mark_of_another_agent_holds_when_the_file_fails(host, state, notes, work, monkeypatch):
+    from totalreclaw.hermes import group_notes
+
+    host.chat(DIRECT, key="k1")
+    direct = chat_gate.decide()
+    assert group_notes.fate(direct, "s") == "copy"
+    with monkeypatch.context() as m:
+        m.setattr(group_notes, "_load", MagicMock(side_effect=OSError))
+        assert group_notes.fate(direct, "s") == "never"
+    _from_gateway(monkeypatch, HELPER)
+    with monkeypatch.context() as m:
+        m.setattr(group_notes, "_write_json", MagicMock(side_effect=OSError))
+        hooks.pre_llm_call(state, user_message="hi", session_id="s", is_first_turn=True)
+    assert group_notes.fate(direct, "s") == "never"
 
 
 def test_an_agent_that_only_the_provider_knows(host, state, notes, work, monkeypatch):
