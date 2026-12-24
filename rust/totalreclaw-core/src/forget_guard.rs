@@ -1289,9 +1289,9 @@ pub fn is_forgotten_note(text: &str, entries: &[ForgottenEntry]) -> bool {
 /// Portuguese, Spanish and French, matched on [`fold_for_patterns`] text.
 const KEEPING_PATTERNS: [&str; 3] = [
     // store, save, remember, record, keep
-    r"\b(?:stor(?:e|es|ed|ing|age)|(?:re-?)?sav(?:e|es|ed|ing)|remember(?:s|ed|ing)?|memori[sz]\w*|record(?:s|ed|ing)?|keep(?:s|ing)?|kept|retain(?:s|ed|ing)?|(?:ab)?speicher\w*|(?:ab)?gespeichert\w*|merk(?:e|st|t|en)?|gemerkt\w*|aufschreiben|aufgeschrieben|written? down|writing down|anot(?:a|ar|e|en|ado|ada)|apunt(?:a|ar|e|en|ado|ada)|noter|notee?s?|behalt\w*|aufbewahr\w*|festhalt\w*|festgehalten|notiert?|notieren|guard(?:a|ar|e|em|en|ado|ada|ados|adas|ando)|salv(?:a|ar|e|em|ado|ada|ados|adas|ando)|armazen\w*|almacen\w*|lembr(?:a|ar|e|em|ado|ada)|record(?:a|ar|e|en|ado|ada)|recuerd(?:a|e|en|o)|regist(?:a|ar|e|em|ado|ada)|registr\w*|grav(?:ar|ado|ada)|enregistr\w*|sauvegard\w*|retenir|retenue?s?|retienne\w*|conserv\w*|stocke\w*|souvienne\w*|souvenir|garde[erz]?s?)\b",
+    r"\b(?:stor(?:e|es|ed|ing|age)|(?:re-?)?sav(?:e|es|ed|ing)|remember(?:s|ed|ing)?|memori[sz]\w*|record(?:s|ed|ing)?|keep(?:s|ing)?|kept|retain(?:s|ed|ing)?|(?:ab)?speicher\w*|(?:ab)?gespeichert\w*|merk(?:e|st|t|en)?|gemerkt\w*|aufschreiben|aufgeschrieben|written? down|writing down|anot(?:a|ar|e|en|ado|ada)|apunt(?:a|ar|e|en|ado|ada)|noter|notee?s?|log(?:s|ged|ging)?|fil(?:e|es|ed|ing)|jot(?:s|ted|ting)?|ablegen|abgelegt|sichern|gesichert|vermerk\w*|erfass\w*|escrev\w*|escrit[oa]|reter|retid[oa]|conservar|escrib\w*|apuntad[oa]|ecri(?:re|t|te|ts|ve|vent)|inscri\w*|consign\w*|behalt\w*|aufbewahr\w*|festhalt\w*|festgehalten|notiert?|notieren|guard(?:a|ar|e|em|en|ado|ada|ados|adas|ando)|salv(?:a|ar|e|em|ado|ada|ados|adas|ando)|armazen\w*|almacen\w*|lembr(?:a|ar|e|em|ado|ada)|record(?:a|ar|e|en|ado|ada)|recuerd(?:a|e|en|o)|regist(?:a|ar|e|em|ado|ada)|registr\w*|grav(?:ar|ado|ada)|enregistr\w*|sauvegard\w*|retenir|retenue?s?|retienne\w*|conserv\w*|stocke\w*|souvienne\w*|souvenir|garde[erz]?s?)\b",
     // not, never, declined, refused
-    r"n['’]t\b|\b(?:not|never|no|cannot|declin\w*|refus\w*|reject\w*|forbid\w*|forbade|opt(?:s|ed)? out|turn(?:s|ed)? down|left out|nicht|kein\w*|nie|niemals|abgelehnt|ablehn\w*|lehnte?|verweiger\w*|untersag\w*|verbot\w*|nao|non|nunca|jamais|jamas|recus\w*|rejeit\w*|rechaz\w*|nego|nega|negou|niega\w*|prohib\w*|ne|n['’]|pas|aucune?|rejet\w*|interdi\w*)\b|\bn['’]",
+    r"n['’]t\b|\b(?:not|never|no|cannot|declin\w*|refus\w*|reject\w*|forbid\w*|forbade|opt(?:s|ed)? out|turn(?:s|ed)? down|left out|nicht|kein\w*|nie|niemals|abgelehnt|ablehn\w*|lehnte?|verneint|verweiger\w*|untersag\w*|verbot\w*|nao|non|nunca|jamais|jamas|recus\w*|rejeit\w*|rechaz\w*|nego|nega|negou|niega\w*|prohib\w*|ne|n['’]|pas|aucune?|rejet\w*|interdi\w*)\b|\bn['’]",
     // the preference, again, that, it
     r"\b(?:preferenc\w*|preferenz\w*|praferenz\w*|vorliebe\w*|memory|memories|memoire|memoria|gedachtnis\w*|erinnerung\w*|information|again|anymore|that|this|it|dass|das|es|wieder|erneut|nochmals?|que|qu['’]|novamente|de novo|outra vez|de nuevo|otra vez|nuevamente|de nouveau|a nouveau)",
 ];
@@ -1317,9 +1317,45 @@ fn declined_entry(units: &[&str], entries: &[ForgottenEntry]) -> Option<String> 
     }
     entries
         .iter()
-        .map(needle)
-        .find(|n| units.iter().any(|u| u.mentions(n)))
+        .map(|e| content_needle(needle(e)))
+        .find(|n| units.iter().any(|u| u.mentions(n) || mentions_by_stem(n, u)))
         .map(|n| n.id.to_string())
+}
+
+/// The word for the person and common short words of the other languages,
+/// sorted. [`STOPWORDS`] is English, so without this list "Der Nutzer" alone
+/// would mention every German fact.
+const SUBJECT_WORDS: &[&str] = &[
+    "con", "das", "dass", "del", "dem", "den", "der", "des", "die", "ein", "eine", "las", "les",
+    "los", "mit", "nutzer", "para", "por", "que", "und", "une", "usuario", "utilisateur",
+    "utilizador",
+];
+
+/// `needle` without the [`SUBJECT_WORDS`].
+fn content_needle(mut needle: Needle<'_>) -> Needle<'_> {
+    needle
+        .tokens
+        .retain(|w| SUBJECT_WORDS.binary_search(&w.as_str()).is_err());
+    needle.forms = forms(&needle.tokens);
+    needle
+}
+
+/// Letters two words must share at their start to count as one word here.
+const STEM_CHARS: usize = 6;
+
+/// The mention test with another form of a word counted too ("vaccinated" and
+/// "vaccination"). Only for a sentence that says something is not to be kept.
+fn mentions_by_stem(needle: &Needle<'_>, hay: &Haystack<'_>) -> bool {
+    let same = |a: &str, b: &str| {
+        a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count() >= STEM_CHARS
+    };
+    let total = needle.tokens.len();
+    let shared = needle
+        .tokens
+        .iter()
+        .filter(|w| hay.has(w) || hay.tokens.iter().any(|h| same(w, h)))
+        .count();
+    total > 0 && (shared == total || (shared >= 2 && shared * 2 >= total))
 }
 
 /// Why a new write would bring forgotten content back.

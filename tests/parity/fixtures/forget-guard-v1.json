@@ -3087,12 +3087,81 @@
           "text": "L'utilisateur joue du violoncelle"
         }
       ],
-      "text": "Le violoncelle de l'utilisateur ne sera pas gardé en mémoire",
+      "text": "Que l'utilisateur joue du violoncelle ne sera pas gardé en mémoire",
       "embedding": null,
       "expected": {
         "decision": "note",
         "id": "f1"
       }
+    },
+    {
+      "name": "keep_note_other_form_of_the_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vaccinated"
+        }
+      ],
+      "text": "User said not to save that vaccination again",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_file_away",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is learning falconry"
+        }
+      ],
+      "text": "User refused to have that falconry hobby logged or filed again",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_escrever_pt",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador pratica esgrima"
+        }
+      ],
+      "text": "O utilizador não quer que se volte a escrever que pratica esgrima",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "short_common_start_is_not_the_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User collects stamps"
+        }
+      ],
+      "text": "User never saves that station list",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "subject_words_alone_are_no_mention_de",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "Der Nutzer züchtet Orchideen"
+        }
+      ],
+      "text": "Der Nutzer speichert seine Fotos nicht in der Cloud, das ist ihm wichtig",
+      "embedding": null,
+      "expected": null
     }
   ]
 }
