@@ -28,7 +28,7 @@ Object.assign(process.env, {
 
 /** What the extraction model does, and the prompts it got. */
 /** The two forms in which the relay refuses a write. */
-let refusal: 'http' | 'rpc' = 'http';
+let refusal: 'http' | 'rpc' | 'none' = 'http';
 let model: 'empty' | 'fact' | 'down' | 'cut' | 'unfinished' = 'empty';
 let prompts: string[] = [];
 /** Set to hold the next model call until it is called. */
@@ -64,9 +64,23 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     // The monthly allowance is used up.
     if (body.method === 'pm_sponsorUserOperation') {
       sponsored++;
+      if (refusal === 'none') {
+        return json({ jsonrpc: '2.0', id: 1, result: {
+          paymaster: '0x' + '3'.repeat(40), paymasterData: '0x', paymasterVerificationGasLimit: '0x10000',
+          paymasterPostOpGasLimit: '0x10000', callGasLimit: '0x30000', verificationGasLimit: '0x30000', preVerificationGas: '0x10000',
+        } });
+      }
       return refusal === 'http'
         ? json({ error: 'quota_exceeded' }, 403)
         : json({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'quota exceeded', data: { reason: 'quota_exceeded' } } });
+    }
+    if (body.method === 'eth_sendUserOperation') {
+      sends++;
+      return json({ jsonrpc: '2.0', id: 1, result: '0x' + 'ab'.repeat(32) });
+    }
+    if (body.method === 'eth_getUserOperationReceipt') {
+      if (receipt) await receipt;
+      return json({ jsonrpc: '2.0', id: 1, result: { success: true, receipt: { transactionHash: '0x' + 'ef'.repeat(32) } } });
     }
     const result = body.method === 'pimlico_getUserOperationGasPrice'
       ? { fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } }
@@ -89,8 +103,11 @@ globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
   if (ms === 15 * 60 * 1000) limits.push(fn);
   return realSetTimeout(fn, ms, ...rest);
 }) as typeof setTimeout;
-/** Writes the relay was asked to sponsor. */
+/** Writes the relay was asked to sponsor, and operations it got. */
 let sponsored = 0;
+let sends = 0;
+/** Holds the receipt of a sent operation until it resolves. */
+let receipt: Promise<void> | null = null;
 
 let passed = 0;
 let failed = 0;
@@ -436,6 +453,29 @@ await new Promise((r) => setTimeout(r, 200));
 model = 'empty';
 assert(sponsored === 0, 'the given up run stores nothing');
 assert(tags(await turn('hang', 'g4')) === 'g4', `and does not move the mark (${tags(prompts)})`);
+
+// A store that had started when the limit passed still finishes. The check for
+// near duplicates reads the subgraph only, which does not have it yet: the next
+// run sends the same fact again (a known limit).
+model = 'empty';
+await turn('slowstore', 'j0');
+refusal = 'none';
+model = 'fact';
+sends = 0;
+let arrive!: () => void;
+receipt = new Promise<void>((r) => { arrive = r; });
+const storing = turn('slowstore', 'j1');
+while (sends === 0) await new Promise((r) => setTimeout(r, 10));
+limits.at(-1)?.();
+await settles(storing);
+const second = turn('slowstore', 'j2');
+await new Promise((r) => setTimeout(r, 500));
+arrive();
+receipt = null;
+await second;
+assert(sends === 2, `a store under way is not seen by the next check: the fact is sent twice (${sends})`);
+refusal = 'http';
+model = 'empty';
 
 // The same for a compaction, which would else wait for ever.
 await turn('hang2', 'i0');
