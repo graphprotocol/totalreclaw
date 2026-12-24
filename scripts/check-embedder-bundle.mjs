@@ -63,5 +63,8 @@ try {
   loaded.cacheRequire('onnxruntime-node');
   console.log(`check-embedder-bundle: OK (${loaded.manifest.files.length} files, ${vectors.length} texts embedded, ${process.platform} ${process.arch})`);
 } finally {
-  fs.rmSync(cacheRoot, { recursive: true, force: true });
+  // Windows does not delete a library that this process still holds.
+  try { fs.rmSync(cacheRoot, { recursive: true, force: true }); } catch (e) {
+    console.log(`check-embedder-bundle: left ${cacheRoot} (${e.code})`);
+  }
 }
