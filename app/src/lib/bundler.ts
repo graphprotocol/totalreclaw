@@ -36,6 +36,8 @@ export interface SponsorResult {
   callGasLimit?: string;
   verificationGasLimit?: string;
   preVerificationGas?: string;
+  maxFeePerGas?: string;
+  maxPriorityFeePerGas?: string;
   [k: string]: unknown;
 }
 

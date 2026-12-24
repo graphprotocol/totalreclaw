@@ -38,6 +38,7 @@ export interface AccountStateView {
   credentialKind: 'mnemonic' | 'bundle';
   smartAccountAddress: string;
   authKey: Uint8Array;
+  accountNote?: string;
 }
 
 /**
@@ -77,6 +78,7 @@ export function accountContextFromState(
     walletAddress: state.smartAccountAddress,
     credentialStatus: credentialStatus(state.credentialKind),
     getFactCount: opts.getFactCount,
+    ...(state.accountNote ? { accountNote: state.accountNote } : {}),
   };
 }
 
@@ -159,6 +161,7 @@ export async function handleAccount(
         total_facts_stored: factCount,
         features: billing.features ?? {},
         credential: credentialStatus,
+        ...(ctx.accountNote ? { note: ctx.accountNote } : {}),
       }),
     }],
   };
