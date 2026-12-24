@@ -75,6 +75,7 @@ import { createFailureCounter, CUT_OFF_TRIES, MAX_TRIES, readBatch } from '../ex
 import { fileURLToPath } from 'node:url';
 import {
   captureLock,
+  takeNewerMarks,
   lockPathFor,
   LOCK_STALE_MS,
   POLL_HUNG_MS,
@@ -84,6 +85,7 @@ import {
   writeCaptureState,
   type CaptureMark,
 } from '../forget/capture-state.js';
+import { isReadable, type Range } from '../chat-groups/closed.js';
 
 // ---------------------------------------------------------------------------
 // Public surface
@@ -170,7 +172,7 @@ export type ExtractedFactLike = {
  * trajectory files; values are last byte-offset processed and the
  * accumulated turn count since the last extraction pass.
  */
-export type PollerState = Record<string, CaptureMark>;
+export type PollerState = Record<string, CaptureMark & { off?: Range[] }>;
 
 export interface TrajectoryPollerHandle {
   /** Stop the poller. Idempotent. */
@@ -305,7 +307,20 @@ export function startTrajectoryPoller(
   // One program at a time reads the session files: the MCP server can run on
   // the same machine (#1035).
   const lock = captureLock(lockPathFor(stateFile));
+  /** The file whose window is being read. */
+  let inFlight: string | undefined;
+  // A program without the lock (an older release) writes the same state file:
+  // take its newer positions, so that its turns are not read again.
+  // Times that another reader judged without memory (`off` of a position).
+  const off = new Map<string, Range[]>();
+  const takeNewer = (state: PollerState): void => {
+    takeNewerMarks(state, stateFile, deps.logger, (file) => file === inFlight);
+    for (const [file, mark] of Object.entries(state)) if (Array.isArray(mark.off)) off.set(file, mark.off);
+  };
   const save = (state: PollerState): boolean => {
+    takeNewer(state);
+    // A position that is written anew keeps them.
+    for (const [file, ranges] of off) if (state[file]) state[file].off = ranges;
     unsaved = !saveState(stateFile, state, deps.logger, lock.isMine);
     return !unsaved;
   };
@@ -407,17 +422,20 @@ export function startTrajectoryPoller(
       blocked = false;
       replacedAt = undefined;
 
+      // Read now, so no program that uses the lock holds facts of a partly stored window.
+      const fresh = !marks;
       marks ??= loadState(stateFile, deps.logger) ?? null;
       if (!marks) return;
       readBefore = true;
       const state = marks;
+      takeNewer(state);
       const files = findTrajectoryFiles();
       if (!markFiles(state, files, since)) return;
       // Facts another reader holds are given up after 24 hours. A window it
       // stored in part is not extracted again: what is left was only in its memory.
       let dropped = 0;
       for (const [file, entry] of Object.entries(state)) {
-        if (!entry.waiting || (!entry.waiting.partly && Date.now() - entry.waiting.since < HELD_MAX_MS)) continue;
+        if (!entry.waiting || (!(fresh && entry.waiting.partly) && Date.now() - entry.waiting.since < HELD_MAX_MS)) continue;
         state[file] = { offset: entry.waiting.end, seq: entry.waiting.endSeq, turnsAccum: 0 };
         dropped += entry.waiting.count;
       }
@@ -481,7 +499,9 @@ export function startTrajectoryPoller(
         let ready = false;
         while (extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL && !stopped && !unsaved) {
           // Again just before the read: OpenClaw may have cut the file (#1035).
+          takeNewer(state);
           if (updateMarks(state, [file], since, true) && !save(state)) break;
+          inFlight = file;
           const lastEntry = state[file];
           const parsed = parseNewMessages(file, lastEntry.offset);
           const { newOffset } = parsed;
@@ -495,7 +515,8 @@ export function startTrajectoryPoller(
           // And only what was said while it was on.
           const at = new Map([...may.keys()].map((key) => [key, deps.readableAt?.(key)]));
           const keep = parsed.keys.map(
-            (key, i) => !!key && may.get(key) === true && (at.get(key)?.(parsed.times[i]) ?? true),
+            (key, i) => !!key && may.get(key) === true && (at.get(key)?.(parsed.times[i]) ?? true) &&
+              isReadable(parsed.times[i], off.get(file) ?? [], 0),
           );
           const messages = parsed.messages.filter((_, i) => keep[i]);
           const ends = parsed.ends.filter((_, i) => keep[i]);
@@ -571,11 +592,14 @@ export function startTrajectoryPoller(
             failures.clear(file);
           }
           state[file] = done;
+          inFlight = undefined; // a position further than ours wins again
           save(state);
         }
         } catch (err) {
           // One session file must not stop the others.
           deps.logger.warn(`extractd: ${path.basename(file)}: ${failureLabel(err)}`);
+        } finally {
+          inFlight = undefined;
         }
       }
 

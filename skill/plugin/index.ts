@@ -3258,6 +3258,9 @@ const plugin = {
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        // Before anything is read: without the list of sessions without memory
+        // (a first start), what waits from before is not read.
+        chatGate.start();
         // Older releases had OpenClaw write readable flush files (#1025). They
         // are kept, made private, and named once in the gateway log.
         try {

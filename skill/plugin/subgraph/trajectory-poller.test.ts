@@ -954,11 +954,60 @@ async function runTests(): Promise<void> {
       await tick();
       writeTrajectoryFile(home, 'sess-older', [['user 1', 'a'], ['user 2', 'b']]);
       const size = fs.statSync(file).size;
-      saveState(stateFile, { [file]: { offset: size, turnsAccum: 0 } }, silentLogger);
+      fs.writeFileSync(stateFile, JSON.stringify({ [file]: { offset: size, turnsAccum: 0 } })); // another program
       await h.pollOnce();
       assertEq(calls.extraction, 0, 'turns another program has read are not read again');
       assertEq(loadState(stateFile, silentLogger)?.[file]?.offset, size, 'its position is kept');
     });
+  }
+
+  // Beside a writer without the lock: what it stores meanwhile is not put back or given up.
+  {
+    const home = path.join(TMP, 'home-beside');
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    const one = writeTrajectoryFile(home, 'sess-one', [['user 1', 'a'], ['user 2', 'b']]);
+    const two = writeTrajectoryFile(home, 'sess-two', [['user 3', 'c']]);
+    const size = fs.statSync(two).size;
+    saveState(stateFile, { [one]: { offset: 0, turnsAccum: 0 }, [two]: { offset: 0, turnsAccum: 0 } }, silentLogger);
+    await withPoller(home, {
+      runExtraction: async () => {
+        const other = loadState(stateFile, silentLogger)!;
+        fs.writeFileSync(stateFile, JSON.stringify({ ...other, [two]: { offset: size, turnsAccum: 0 } }));
+        return [];
+      },
+    }, async (h) => {
+      await h.pollOnce();
+      assertEq(loadState(stateFile, silentLogger)?.[two]?.offset, size, 'its position is not put back by our save');
+      await tick();
+      writeTrajectoryFile(home, 'sess-two', [['user 3', 'c'], ['user 4', 'd']]);
+      const waiting = { since: Date.now(), end: fs.statSync(two).size, count: 1, partly: true };
+      const other = loadState(stateFile, silentLogger)!;
+      fs.writeFileSync(stateFile, JSON.stringify({ ...other, [two]: { offset: fs.statSync(two).size, turnsAccum: 0, waiting } }));
+      await h.pollOnce();
+      assert(!!loadState(stateFile, silentLogger)?.[two]?.waiting, 'a partly stored window of a running writer is not dropped');
+    });
+  }
+
+  // Times that another reader saved as off stay off, and stay saved.
+  {
+    const home = path.join(TMP, 'home-off');
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    const sessions = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
+    fs.mkdirSync(sessions, { recursive: true });
+    const file = path.join(sessions, 'sess-off.trajectory.jsonl');
+    const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const line = (ts: string, type: string, data: unknown) => JSON.stringify({ type, ts, sessionKey: 'agent:main:main', data }) + '\n';
+    const turn = (ts: string, text: string) => line(ts, 'prompt.submitted', { prompt: text }) + line(ts, 'model.completed', { assistantTexts: ['ok ' + text] });
+    fs.writeFileSync(file, turn(at(30), 'OFF one') + turn(at(10), 'two') + turn(at(5), 'three'));
+    const off = [[Date.now() - 31 * 60_000, Date.now() - 29 * 60_000]];
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    fs.writeFileSync(stateFile, JSON.stringify({ [file]: { offset: 0, turnsAccum: 0, off } }));
+    const seen: string[] = [];
+    await withPoller(home, { runExtraction: async (m) => { seen.push(...m.map((x) => x.content)); return []; } }, async (h) => {
+      await h.pollOnce();
+    });
+    assert(seen.length > 0 && !seen.some((t) => t.includes('OFF')), 'off: the message is not read');
+    assertEq(JSON.parse(fs.readFileSync(stateFile, 'utf8'))[file]?.off, off, 'off: kept when the position is written anew');
   }
 
   // A success clears the failure count.
