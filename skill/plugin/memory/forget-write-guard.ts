@@ -9,9 +9,10 @@ import {
   checkWrite, cleanNewSummary, copiesForgotten, ForgottenGate, mustDrop, type ForgottenEntry, type ForgottenList, type GuardCore,
 } from '../forget/guard.js';
 import { MemoryBeingForgottenError, recordSubmittedPayloads, submitTracked, type RecentWriteInput, type RecentWrites } from '../forget/recent-writes.js';
+import type { BeforeSend } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { isDigestBlob } from '../extraction/claims-helper.js';
-import { sharedForgottenList, type SharedForgottenList } from './forget-ledger.js';
+import { sharedForgottenList, type LocalFileCore, type SharedForgottenList } from '../forget/ledger.js';
 import { pinConfirmations } from './pin-confirm.js';
 import { toPayloadId } from '../subgraph/fact-ids.js';
 import type { TrMemorySaveFn } from './memory-runtime.js';
@@ -26,7 +27,7 @@ export const accountAddress = (phrase: string): string =>
 
 /** The account's saved list. Hermes on the same machine uses the same file. */
 export const forgottenListFor = (dir: string, account: string, encryptionKey: Buffer): SharedForgottenList =>
-  sharedForgottenList(dir, account, encryptionKey);
+  sharedForgottenList(dir, account, encryptionKey, () => guardCore() as unknown as LocalFileCore);
 
 /** Without the vectors, for checks that compare no vector: far cheaper for core to read. */
 const words = (entries: ForgottenEntry[]) => entries.map(({ embedding: _, ...e }) => e);
@@ -310,15 +311,23 @@ export async function sendGuarded<R extends {
           records,
           outcome: submitOutcome,
           blocked: () => guard.stale(),
-          submit: (beforeSend) => opts.submit(() => {
-            try {
-              beforeSend();
-            } catch (err) {
-              stopped = true;
-              throw err;
-            }
-            sends++;
-          }),
+          submit: (beforeSend: BeforeSend) => {
+            const go: BeforeSend = () => {
+              try {
+                beforeSend();
+              } catch (err) {
+                stopped = true;
+                throw err;
+              }
+              sends++;
+            };
+            // Without this a refused send stays marked as sent (#1060).
+            go.refused = () => {
+              sends--;
+              beforeSend.refused?.();
+            };
+            return opts.submit(go);
+          },
         });
         // A forget stopped the later UserOps: send the unsent rest again. Only
         // when nothing else failed, or a row could be stored twice.
@@ -386,7 +395,7 @@ export function guardedStore(
   const save: TrMemorySaveFn = async (input) => {
     await account.ensureInit(); // before this, there is no list to read
     const forgotten = list();
-    if (forgotten && (forgotten as Partial<SharedForgottenList>).unreadable) {
+    if (forgotten && (forgotten as Partial<SharedForgottenList>).cannotRead) {
       const result = await ask(forgotten, input);
       return { ...result, details: { ...result.details, forgotten_check: CHECK_OFF } };
     }

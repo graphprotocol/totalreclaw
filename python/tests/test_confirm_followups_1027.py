@@ -75,14 +75,10 @@ def test_a_yes_to_the_request_question_answers_no_other(env):  # noqa: F811
     assert Answers(token).redeem(confirmations, CATEGORY, "a\x001\x00f1") == "category_mismatch"
 
 
-@pytest.mark.parametrize("why", ["possible_duplicate", "suppressed"])
-def test_a_result_that_stores_nothing_keeps_the_yes(env, why, monkeypatch):  # noqa: F811
+def test_a_result_that_stores_nothing_keeps_the_yes(env):  # noqa: F811
     state, client, vault = env
     # Sensitive text is never "already pending": that case needs another yes.
     text, args = SECRET_FACT, ARGS
-    if why == "suppressed":
-        text, args = SCUBA, {}
-        client.forget_ledger.record("s1", SCUBA, fake_embedding(SCUBA))
     _, first = _ask(state, None, args, text)
 
     async def similar(client_, text, emb, mode="explicit", exclude_ids=(), **kw):
@@ -91,12 +87,9 @@ def test_a_result_that_stores_nothing_keeps_the_yes(env, why, monkeypatch):  # n
         return GateDecision(
             action="confirm", match=GateMatch("m1", "Other", "near_duplicate", 0.9, False))
 
-    if why == "suppressed":
-        monkeypatch.setattr(state, "manual_remember_is_dup_of_pending", lambda t: True)
-        state._extraction_works = True
     with patch("totalreclaw.write_gate.check_store", new=similar):
         _, second = _ask(state, first["confirm_token"], args, text)
-        assert second.get(why), second
+        assert second.get("possible_duplicate"), second
         assert ("allow_sensitive" in second["reason"]) is bool(args) and _stored(vault) == []
         question, out = _ask(state, second["confirm_token"], {**args, "force": True}, text)
     assert question is None and out["stored"] is True, out
@@ -139,3 +132,39 @@ def test_a_note_is_still_told_when_the_file_is_there(forgot, tmp_path):  # noqa:
         _drain(client, state, queue)
     assert "q1" in queue.take_given_up_notice()
     assert queue.take_given_up_notice() is None and SCUBA not in str(queue._load())
+
+
+def test_a_yes_to_the_request_question_is_never_left_to_auto_extraction(env, monkeypatch):  # noqa: F811
+    state, client, vault = env
+    monkeypatch.setattr(state, "manual_remember_is_dup_of_pending", lambda t: True)
+    state._extraction_works = True
+    monkeypatch.setattr(
+        "totalreclaw.forget_write.core_check", lambda *a: {"decision": "request", "id": "f1"})
+    _, first = _ask(state, None, {}, SCUBA)
+    _, second = _ask(state, first["confirm_token"], {}, SCUBA)
+    assert not second.get("suppressed"), second
+
+
+def test_a_note_told_while_waiting_for_the_lock_is_not_told_again(forgot, tmp_path):  # noqa: F811
+    from contextlib import contextmanager
+
+    from totalreclaw.agent import pending_store
+
+    client, state, vault = forgot
+    queue = _queued_on_chain(client, vault, tmp_path)
+    client.fact_removed = AsyncMock(return_value=False)
+    client.forget = AsyncMock(return_value=ForgetResult(success=False, fact_id="q1"))
+    for _ in range(5):
+        _drain(client, state, queue)
+    real = queue._file.lock
+    notes = {pending_store._note_key(e) for e in queue._load() if pending_store._given_up(e)}
+    assert notes
+
+    @contextmanager
+    def told_by_another_turn():
+        with real():
+            pending_store._TOLD[str(queue.path)] = notes
+            yield
+
+    queue._file.lock = told_by_another_turn
+    assert queue.take_given_up_notice() is None

@@ -30,7 +30,7 @@ const wiring: Array<[string, string, RegExp]> = [
   ['the digest is not used after a forget', index, /forgottenAt: forgottenList\(\)\?\.changedAt,/],
   ['the digest is compiled without forgotten rows', index, /forgotten: forgottenRows\(forgottenList\(\)\),/],
   ['automatic recall leaves forgotten and just removed rows out', index, /justRemoved\([^\n]*recentWrites\)\) continue;[\s\S]*?\(id\) => recallBlobs\.get\(id\) \?\? ''/],
-  ['the existing-memories block hides them', index, /hiddenRows\(subgraphOwner \|\| userId, rows, forgottenList\(\), recentWrites\)/],
+  ['the existing-memories block hides them', index, /hiddenRows\(accountOwner\(\), rows, forgottenList\(\), recentWrites\)/],
   ['search hides them', index, /justRemoved\([^\n]*recentWrites\)\) continue;[\s\S]*?\(id\) => blobs\.get\(id\) \?\? ''/],
   ['get hides it', index, /hiddenRows\(subgraphOwner, \[row\], forgottenList\(\), recentWrites\)/],
   ['pin and retype see the saved list', index, /\}, recentWrites, forgottenList\(\)\);/],
@@ -41,8 +41,8 @@ const wiring: Array<[string, string, RegExp]> = [
   ['a forgotten reason is left out before the blob is built', index, /guard\.withoutForgottenReason\(/],
   ['the curate tool passes the note on', tools, /message \+= ` \$\{result\.forgotten_check\}`/],
   ['the tr commands print the note', cli, /if \(result\.forgotten_check\) log\(result\.forgotten_check\)/],
-  ['tr remember says when the list cannot be read', cli, /const checkOff = ctx\.forgotten\.unreadable \? CHECK_OFF : undefined/],
-  ['an unsaved list is not complete', deps, /listSaved: \(\) => !a\.list \|\| \(a\.list\.flush\(\) && !a\.list\.unreadable\),/],
+  ['tr remember says when the list cannot be read', cli, /const checkOff = ctx\.forgotten\.cannotRead \? CHECK_OFF : undefined/],
+  ['an unsaved list is not complete', deps, /listSaved: \(\) => !a\.list \|\| \(a\.list\.flush\(\) && !a\.list\.blockedNow\),/],
 ];
 
 let failed = 0;
