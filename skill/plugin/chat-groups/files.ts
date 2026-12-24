@@ -6,7 +6,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
 import { normalizeId } from './decide.js';
 import type { Range } from './closed.js';
@@ -25,11 +25,6 @@ export interface SeenGroup {
   date: string;
   /** The number the owner types. It stays with the group and is not used again. */
   n?: number;
-}
-
-/** The short name of a group in commands. A position in a list can change. */
-export function groupCode(gid: string): string {
-  return createHash('sha256').update(gid).digest('hex').slice(0, 6);
 }
 
 /** A group's name is shown as one short line, without markup or links. */
@@ -239,10 +234,26 @@ export function removeSeen(dir: string, gid: string): void {
   });
 }
 
-/** Was the owner told about the rule, by this client or another one? */
+/** How often the notice is put into a turn without an answer that carries it. */
+const NOTICE_TRIES = 3;
+
+/** Was the owner told about the rule, or asked often enough? Also by another client. */
 export function noticeGiven(dir: string): boolean {
   try {
-    return !!readFile(path.join(dir, SEEN_FILE), 'seen').data.notice;
+    const { data } = readFile(path.join(dir, SEEN_FILE), 'seen');
+    return !!data.notice || Number(data.notice_tries) >= NOTICE_TRIES;
+  } catch {
+    return false;
+  }
+}
+
+/** Count one turn that asks for the notice. False: it cannot be counted, so do not ask. */
+export function countNoticeTry(dir: string): boolean {
+  try {
+    withSeen(dir, (file, data, seen) => {
+      writeSeen(file, { ...data, notice_tries: (Number(data.notice_tries) || 0) + 1 }, seen);
+    });
+    return true;
   } catch {
     return false;
   }

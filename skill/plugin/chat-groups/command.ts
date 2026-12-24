@@ -9,6 +9,7 @@ import type { SessionEntry } from './decide.js';
 import {
   GROUPS_FILE,
   cleanName,
+  countNoticeTry,
   listSeen,
   noticeGiven,
   readAllowed,
@@ -16,6 +17,7 @@ import {
   seenGroups,
   setAllowed,
   setJobs,
+  setNoticeGiven,
 } from './files.js';
 import type { SeenGroup } from './files.js';
 
@@ -30,15 +32,56 @@ const NOTICE_START = 'New: I no longer use memory in group chats.';
 /** Surfaces of the machine or account itself. */
 const LOCAL = new Set(['webchat', 'cli', 'tui', 'desktop', 'local']);
 
+/** The part of the OpenClaw config that names the owner. */
+export interface OwnerConfig {
+  commands?: { ownerAllowFrom?: unknown };
+}
+
 /** What the host tells a command handler. */
 export interface CommandContext {
   channel?: string;
   from?: string;
   to?: string;
   sessionKey?: string;
+  senderId?: string;
   senderIsOwner?: boolean;
   gatewayClientScopes?: string[];
-  config?: { commands?: { ownerAllowFrom?: unknown } };
+  config?: OwnerConfig;
+}
+
+/**
+ * The entries of `commands.ownerAllowFrom` that can name one person. An entry
+ * with a wildcard names everybody, so it names no owner.
+ */
+function ownerEntries(...configs: (OwnerConfig | undefined)[]): string[] {
+  const list = configs.map((c) => c?.commands?.ownerAllowFrom).find((l) => l !== undefined);
+  return (Array.isArray(list) ? list : [])
+    .map((e) => String(e ?? '').trim().toLowerCase())
+    .filter((e) => e && !e.includes('*'));
+}
+
+/**
+ * Is exactly this sender named, for this channel? The host's owner flag alone
+ * is not enough for this command.
+ */
+function isNamed(entries: string[], channel: string, senderId: unknown): boolean {
+  const id = String(senderId ?? '').trim().toLowerCase();
+  if (!id) return false;
+  const prefixes = channel === 'telegram' ? ['telegram', 'tg'] : [channel];
+  return entries.some((entry) => {
+    const prefix = prefixes.find((p) => entry.startsWith(`${p}:`));
+    return (prefix ? entry.slice(prefix.length + 1).replace(/^user:/, '').trim() : entry) === id;
+  });
+}
+
+/**
+ * The owner's own chat, as far as a hook can tell: a surface of the machine, or
+ * a sender that the config names. The caller has checked that it is direct.
+ */
+export function isOwnersChat(ctx: unknown, config: OwnerConfig | undefined): boolean {
+  const c = (ctx ?? {}) as { messageProvider?: string; senderId?: string };
+  const channel = String(c.messageProvider ?? '').trim().toLowerCase();
+  return LOCAL.has(channel) || isNamed(ownerEntries(config), channel, c.senderId);
 }
 
 /**
@@ -48,6 +91,7 @@ export interface CommandContext {
 export async function refusal(
   ctx: CommandContext,
   entry: (sessionKey: string) => Promise<SessionEntry | undefined>,
+  pluginConfig?: OwnerConfig,
 ): Promise<string | undefined> {
   const channel = String(ctx.channel ?? '').trim().toLowerCase();
   const addresses = [ctx.from, ctx.to].filter((a): a is string => typeof a === 'string');
@@ -59,9 +103,9 @@ export async function refusal(
   const owner = ctx.senderIsOwner === true || !!ctx.gatewayClientScopes?.includes('operator.admin');
   if (LOCAL.has(channel)) return owner ? undefined : NOT_OWNER;
 
-  const owners = ctx.config?.commands?.ownerAllowFrom;
-  if (!Array.isArray(owners) || owners.length === 0 || owners.includes('*')) return NO_OWNER;
-  if (ctx.senderIsOwner !== true) return NOT_OWNER;
+  const entries = ownerEntries(ctx.config, pluginConfig);
+  if (!entries.length) return NO_OWNER;
+  if (ctx.senderIsOwner !== true || !isNamed(entries, channel, ctx.senderId)) return NOT_OWNER;
 
   // A direct chat: the address says so, or the stored session does.
   if (kindOfAddress(channel, ctx.from) === 'direct') return undefined;
@@ -76,19 +120,20 @@ export async function refusal(
 /** The chat part of an id, without anything a chat app would act on. */
 const shownId = (id: string): string => id.replace(/[\p{C}\s]/gu, '');
 
-function label(gid: string, seen?: SeenGroup): string {
+/** One group on one line. The name is last: a group admin chooses it. */
+function line(gid: string, state: string, seen?: SeenGroup): string {
   const [platform, ...chat] = shownId(gid).split(':');
   const name = seen && typeof seen.name === 'string' ? cleanName(seen.name) : '';
-  const since = typeof seen?.first === 'string' ? `, first seen ${cleanName(seen.first)}` : '';
-  return `${name || 'Group'} (${platform} ${chat.join(':')}${since})`;
+  const since = typeof seen?.first === 'string' ? ` (first seen ${cleanName(seen.first)})` : '';
+  return `${platform} ${chat.join(':')}${since}: ${state}${name ? ` Name: ${name}` : ''}`;
 }
 
 function list(dir: string): string {
   const { allowed, jobs, broken } = readAllowed(dir);
   const seen = listSeen(dir);
   const known = new Set(seen.map((e) => normalizeId(e.id)));
-  const lines = seen.map((e) => `${e.n}. ${label(e.id, e)}: ${allowed.has(normalizeId(e.id)) ? 'on' : 'off'}.`);
-  for (const gid of [...allowed].sort()) if (!known.has(gid)) lines.push(`${label(gid)}: on.`);
+  const lines = seen.map((e) => `${e.n}. ${line(e.id, allowed.has(normalizeId(e.id)) ? 'on.' : 'off.', e)}`);
+  for (const gid of [...allowed].sort()) if (!known.has(gid)) lines.push(line(gid, 'on.'));
   const out = [HEAD];
   if (broken) out.push(`${GROUPS_FILE} cannot be read, so no group is allowed.`);
   if (!lines.length) out.push('I have not seen a group yet. Write to me in the group once, then try again.');
@@ -99,8 +144,18 @@ function list(dir: string): string {
 
 export { inAgentShell };
 
+/** The owner knows the rule now. */
+function knows(dir: string): void {
+  try {
+    if (!noticeGiven(dir)) setNoticeGiven(dir);
+  } catch {
+    // Only the notice would be repeated.
+  }
+}
+
 /** `args` is what follows the command. The caller has checked who is asking. */
-export function groupsCommand(dir: string, args: string, blocked: () => void = () => {}): string {
+export function groupsCommand(dir: string, args: string): string {
+  knows(dir);
   const [action = 'list', ...rest] = args.trim().split(/\s+/).filter(Boolean);
   const verb = action.toLowerCase();
   const target = rest.join(' ').trim().toLowerCase().replace(/\.$/, '');
@@ -111,26 +166,31 @@ export function groupsCommand(dir: string, args: string, blocked: () => void = (
     }
     if (target === 'jobs' && verb !== 'remove') {
       setJobs(dir, verb === 'allow');
-      if (verb !== 'allow') blocked();
       return verb === 'allow'
         ? 'Scheduled jobs and heartbeats: on. This also covers jobs that somebody made in a group.'
         : 'Scheduled jobs and heartbeats: off.';
     }
-    const entry = listSeen(dir).find((e) => String(e.n) === target || normalizeId(e.id) === normalizeId(target));
-    // A full id works too, also for a group that is not on the list.
+    // A full id works without the list, also for a group that is not on it: a
+    // block must not fail because the list cannot be read. The list gives the name.
     const at = target.indexOf(':');
-    const gid = entry ? normalizeId(entry.id) : at > 0 ? groupId(target.slice(0, at), target.slice(at + 1)) : undefined;
+    const byId = at > 0 ? groupId(target.slice(0, at), target.slice(at + 1)) : undefined;
+    const entry = byId
+      ? seenGroups(dir).find((e) => normalizeId(e.id) === byId)
+      : listSeen(dir).find((e) => String(e.n) === target);
+    const gid = byId ?? (entry ? normalizeId(entry.id) : undefined);
     if (!gid) return `There is no group with this number.\n${list(dir)}`;
-    const shown = label(gid, entry);
     setAllowed(dir, gid, verb === 'allow');
-    if (verb !== 'allow') blocked();
     if (verb === 'remove') {
-      removeSeen(dir, gid);
-      return `${shown}: off and removed from the list.`;
+      try {
+        removeSeen(dir, gid);
+      } catch {
+        return line(gid, 'off, but it could not be taken off the list.', entry);
+      }
+      return line(gid, 'off and removed from the list.', entry);
     }
     return verb === 'allow'
-      ? `${shown}: on. Everybody in this group who can talk to me can now read, change and add to your memory.`
-      : `${shown}: off. I no longer use memory there. What is already stored stays.`;
+      ? line(gid, 'on. Everybody in this group who can talk to me can now read, change and add to your memory.', entry)
+      : line(gid, 'off. I no longer use memory there. What is already stored stays.', entry);
   } catch {
     return 'Nothing was changed: the group files in ~/.totalreclaw cannot be read or written.';
   }
@@ -148,6 +208,8 @@ export function pendingNotice(dir: string): string | undefined {
 /** What to put into the context of a direct turn so that the owner gets it. */
 export const noticeContext = (sentence: string): string =>
   `## TotalReclaw notice\nStart your answer with this sentence, word for word: "${sentence}"`;
+
+export { countNoticeTry };
 
 /** Did an answer to the owner carry the notice? Only then it counts as given. */
 export function carriesNotice(answer: string): boolean {

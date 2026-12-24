@@ -7,4 +7,4 @@
 
 ### Added
 
-- **`/totalreclaw-groups`** (owner only, in a direct chat or the web chat) and **`openclaw totalreclaw groups`** (in your own terminal) list the groups the agent has seen and allow, block or remove them, and switch memory for scheduled jobs. The agent tells the owner about the rule once. See the setup guide, "Group chats".
+- **`/totalreclaw-groups`** (owner only, in a direct chat or the web chat) and **`openclaw totalreclaw groups`** (in your own terminal) list the groups the agent has seen and allow, block or remove them, and switch memory for scheduled jobs. The owner is named in `commands.ownerAllowFrom` for the channel used. The agent tells the owner about the rule in the owner's direct chat. See the setup guide, "Group chats".

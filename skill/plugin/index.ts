@@ -3864,9 +3864,11 @@ const plugin = {
         requiredScopes: ['operator.admin'],
         handler: async (ctx) => ({
           text:
-            (await chatGroups.refusal(ctx as chatGroups.CommandContext, sessionEntryReader(api))) ??
-            // Turns kept for a compaction go at once when something is blocked.
-            chatGroups.groupsCommand(groupDir, ctx.args ?? '', () => sessionMarks.dropHeld()),
+            (await chatGroups.refusal(
+              ctx as chatGroups.CommandContext,
+              sessionEntryReader(api),
+              api.config as chatGroups.OwnerConfig | undefined,
+            )) ?? chatGroups.groupsCommand(groupDir, ctx.args ?? ''),
         }),
       });
 
@@ -4592,6 +4594,9 @@ const plugin = {
         }
     };
 
+    /** Sessions whose running turn was asked for the group notice, with the run. */
+    const noticeAsked = new Map<string, string | undefined>();
+
     api.on(
       'before_prompt_build',
       async (event: unknown, ctx: unknown) => {
@@ -4607,13 +4612,20 @@ const plugin = {
           );
           return withDigest(found, digest);
         });
-        // The one-time notice about groups: in a direct chat that a person reads.
-        const c = ctx as { trigger?: string; sessionKey?: string } | undefined;
-        const personReads =
+        // The one-time notice about groups: only in the owner's own direct chat.
+        const c = ctx as { trigger?: string; sessionKey?: string; runId?: string } | undefined;
+        const ownerReads =
           decision.kind === 'direct' && (!c?.trigger || c.trigger === 'user') &&
-          !/:subagent:/.test(c?.sessionKey ?? '');
-        const notice = personReads ? chatGroups.pendingNotice(groupDir) : undefined;
-        if (!notice) return built;
+          !/:subagent:/.test(c?.sessionKey ?? '') &&
+          chatGroups.isOwnersChat(ctx, api.config as chatGroups.OwnerConfig | undefined);
+        const key = c?.sessionKey;
+        const notice = ownerReads && key ? chatGroups.pendingNotice(groupDir) : undefined;
+        if (!notice || !key) return built;
+        // A turn that is built again counts once. It counts before it is asked for.
+        if (!c?.runId || noticeAsked.get(key) !== c.runId) {
+          if (!chatGroups.countNoticeTry(groupDir)) return built;
+          noticeAsked.set(key, c?.runId);
+        }
         return {
           ...built,
           prependContext: [chatGroups.noticeContext(notice), built?.prependContext].filter(Boolean).join('\n\n'),
@@ -4654,9 +4666,9 @@ const plugin = {
             if (end.groupOff) await skipHistory(ctx, evt?.messages);
             return { memoryHandled: true };
           }
-          // The notice counts as given only when an answer carries it.
+          // The notice counts as given only when an answer to the owner carries it.
           const answer = [...(evt?.messages ?? [])].reverse().map(messageToText).find((m) => m?.role === 'assistant');
-          if (answer && chatGroups.carriesNotice(answer.content)) {
+          if (noticeAsked.delete((ctx as { sessionKey?: string }).sessionKey ?? '') && answer && chatGroups.carriesNotice(answer.content)) {
             try {
               setNoticeGiven(groupDir);
             } catch {

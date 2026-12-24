@@ -13,7 +13,7 @@ import type { Range } from './closed.js';
 import { kindOfAddress, memoryAllowed, parseSessionKey } from './decide.js';
 import { carriesNotice, groupsCommand, pendingNotice, refusal } from './command.js';
 import type { CommandContext } from './command.js';
-import { cleanName, groupCode, noteSeen, readAllowed, seenGroups, setAllowed, setJobs, setNoticeGiven } from './files.js';
+import { cleanName, countNoticeTry, noteSeen, readAllowed, seenGroups, setAllowed, setJobs } from './files.js';
 
 let passed = 0;
 let failed = 0;
@@ -55,7 +55,6 @@ for (const c of table.openclaw_sessions) {
   });
   eq([d.on, d.kind, d.groupId ?? null], [c.on, c.kind, c.group_id ?? null], `session: ${c.name}`);
 }
-for (const c of table.codes) eq(groupCode(c.group_id), c.code, `code: ${c.group_id}`);
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-groups-'));
 const file = (n: string) => path.join(dir, n);
@@ -141,16 +140,22 @@ fs.writeFileSync(file('groups-seen.json'), '{"seen": [');
 noteSeen(dir, 'telegram:-5', 'Family', new Date('2026-12-01T10:00:00Z'));
 eq([seenGroups(dir).map((e) => e.n), fs.readdirSync(dir).some((f) => f.startsWith('groups-seen.json.broken-'))], [[1], true], 'a broken list is kept aside and a new one starts');
 noteSeen(dir, 'telegram:-6', 'Family', new Date('2026-12-02T10:00:00Z'));
+eq(pendingNotice(dir), 'New: I no longer use memory in group chats. You use me in 2 groups. To allow one, send /totalreclaw-groups.', 'the notice');
+setAllowed(dir, 'telegram:-5', true);
+eq(pendingNotice(dir)?.includes('in 1 group.'), true, 'an allowed group is not counted');
+setAllowed(dir, 'telegram:-5', false);
+eq([countNoticeTry(dir), countNoticeTry(dir), pendingNotice(dir) !== undefined], [true, true, true], 'asked twice: still open');
+eq([countNoticeTry(dir), pendingNotice(dir)], [true, undefined], 'it stops after three tries');
+fs.writeFileSync(file('groups-seen.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(file('groups-seen.json'), 'utf-8')), notice_tries: 0 }));
 const listed = groupsCommand(dir, '');
+eq(pendingNotice(dir), undefined, 'the owner ran the command: no notice any more');
 eq(
-  [listed.includes('1. Family (telegram -5, first seen 2026-12-01): off.'), listed.includes('2. Family (telegram -6, first seen 2026-12-02): off.'), listed.includes('Scheduled jobs and heartbeats: off.')],
+  [listed.includes('1. telegram -5 (first seen 2026-12-01): off. Name: Family'), listed.includes('2. telegram -6 (first seen 2026-12-02): off. Name: Family'), listed.includes('Scheduled jobs and heartbeats: off.')],
   [true, true, true],
   'the list tells two groups of the same name apart',
 );
-eq(pendingNotice(dir), 'New: I no longer use memory in group chats. You use me in 2 groups. To allow one, send /totalreclaw-groups.', 'the notice');
-eq(groupsCommand(dir, 'allow 1').endsWith('Everybody in this group who can talk to me can now read, change and add to your memory.'), true, 'allow by number');
+eq(groupsCommand(dir, 'allow 1'), 'telegram -5 (first seen 2026-12-01): on. Everybody in this group who can talk to me can now read, change and add to your memory. Name: Family', 'allow by number');
 eq([...readAllowed(dir).allowed], ['telegram:-5'], 'it is allowed');
-eq(pendingNotice(dir)?.includes('in 1 group.'), true, 'an allowed group is not counted');
 groupsCommand(dir, 'block telegram:-5');
 eq([...readAllowed(dir).allowed], [], 'block by id');
 groupsCommand(dir, 'allow slack:C999');
@@ -170,24 +175,58 @@ eq([groupsCommand(dir, 'allow 2').startsWith('Nothing was changed'), groupsComma
 
 eq(carriesNotice('Sure.'), false, 'an answer without the notice');
 eq(carriesNotice('New: I no longer use memory in group chats. You use me in 1 group. To allow one, send `/totalreclaw-groups`. Sure.'), true, 'an answer with it');
-setNoticeGiven(dir);
-eq(pendingNotice(dir), undefined, 'the notice is given once');
+
+// The list is locked: a change by full id still works, the list is only for the name.
+fs.rmSync(file('groups.json'), { force: true });
+setAllowed(dir, 'telegram:-6', true);
+fs.writeFileSync(file('groups-seen.json.lock'), '');
+eq(groupsCommand(dir, 'block telegram:-6').startsWith('telegram -6'), true, 'block by id while the list is locked');
+eq([...readAllowed(dir).allowed], [], 'it is blocked');
+eq(countNoticeTry(dir), false, 'a try that cannot be counted');
+setAllowed(dir, 'telegram:-6', true);
+const half = groupsCommand(dir, 'remove telegram:-6');
+eq([half.includes(': off'), half.includes('could not be taken off the list'), [...readAllowed(dir).allowed]], [true, true, []], 'remove: blocked, but still listed');
+fs.rmSync(file('groups-seen.json.lock'));
 
 // Who may run the command.
 const entries: Record<string, { chatType: string; channel: string }> = {
   'agent:main:main': { chatType: 'direct', channel: 'discord' },
 };
 const ask = (ctx: CommandContext) => refusal(ctx, async (key) => entries[key]);
-const config = { commands: { ownerAllowFrom: ['telegram:111'] } };
-const owner = { senderIsOwner: true, config };
+// Recorded from real hosts.
+const recorded = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/command-context.json'), 'utf-8'));
+const real = (name: string) => ({ ...recorded[name].ctx, config: { commands: { ownerAllowFrom: recorded[name].owners } } }) as CommandContext;
+eq(await ask(real('owner_direct')), undefined, 'recorded: the owner in a direct chat');
+eq((await ask(real('owner_in_group')))?.includes('direct chat'), true, 'recorded: the owner in a group');
+eq((await ask(real('second_person')))?.includes('in the terminal'), true, 'recorded: a second person, only a wildcard in the list');
+eq((await ask({ ...real('second_person'), config: { commands: { ownerAllowFrom: ['telegram:111'] } } }))?.includes('Only the owner'), true, 'recorded: the second person, owner named');
+
+const config = { commands: { ownerAllowFrom: ['telegram:111', 'discord:user:5'] } };
+const owner = { senderIsOwner: true, senderId: '111', config };
+const onDiscord = { senderIsOwner: true, senderId: '5', config };
 eq(await ask({ channel: 'telegram', from: 'telegram:111', ...owner }), undefined, 'owner, direct chat');
-eq(await ask({ channel: 'discord', from: 'discord:user:5', sessionKey: 'agent:main:main', ...owner }), undefined, 'direct chat known by the session');
-eq((await ask({ channel: 'discord', from: 'discord:user:5', ...owner }))?.includes('direct chat'), true, 'a chat that cannot be told');
+eq(await ask({ channel: 'discord', from: 'discord:user:5', sessionKey: 'agent:main:main', ...onDiscord }), undefined, 'direct chat known by the session');
+eq((await ask({ channel: 'discord', from: 'discord:user:5', ...onDiscord }))?.includes('direct chat'), true, 'a chat that cannot be told');
 eq((await ask({ channel: 'telegram', from: 'telegram:group:-100', ...owner }))?.includes('direct chat'), true, 'owner in a group');
-eq((await ask({ channel: 'discord', from: 'discord:channel:9', to: 'channel:9', ...owner }))?.includes('direct chat'), true, 'owner in a channel');
-eq((await ask({ channel: 'telegram', from: 'telegram:111', senderIsOwner: false, config }))?.includes('Only the owner'), true, 'somebody else in a direct chat');
-eq((await ask({ channel: 'telegram', from: 'telegram:111', senderIsOwner: true, config: {} }))?.includes('in the terminal'), true, 'no owner named');
-eq((await ask({ channel: 'telegram', from: 'telegram:111', senderIsOwner: true, config: { commands: { ownerAllowFrom: ['*'] } } }))?.includes('in the terminal'), true, 'everybody named as owner');
+eq((await ask({ channel: 'discord', from: 'discord:channel:9', to: 'channel:9', ...onDiscord }))?.includes('direct chat'), true, 'owner in a channel');
+eq((await ask({ channel: 'telegram', from: 'telegram:111', ...owner, senderIsOwner: false }))?.includes('Only the owner'), true, 'the host says: not the owner');
+// Only a sender that the list names, for this channel, is accepted.
+const second = (ownerAllowFrom: unknown) =>
+  ask({ channel: 'telegram', from: 'telegram:222', senderId: '222', senderIsOwner: true, config: { commands: { ownerAllowFrom } } });
+for (const list of [['telegram:111'], ['111'], ['discord:222'], ['slack:U1']]) {
+  eq((await second(list))?.includes('Only the owner'), true, `a second person, list ${JSON.stringify(list)}`);
+}
+for (const list of [['*'], ['telegram:*'], [' * '], [''], [], 'telegram:222']) {
+  eq((await second(list))?.includes('in the terminal'), true, `no owner named, list ${JSON.stringify(list)}`);
+}
+eq((await second(['*', 'telegram:111']))?.includes('Only the owner'), true, 'a wildcard beside the owner names nobody more');
+eq((await ask({ channel: 'discord', from: 'discord:user:5', sessionKey: 'agent:main:main', ...onDiscord, config: { commands: { ownerAllowFrom: ['telegram:5'] } } }))?.includes('Only the owner'), true, 'named for another channel only');
+for (const list of [['tg:111'], ['TELEGRAM:111'], [' 111 '], [111]]) {
+  eq(await ask({ channel: 'telegram', from: 'telegram:111', ...owner, config: { commands: { ownerAllowFrom: list } } }), undefined, `the owner, list ${JSON.stringify(list)}`);
+}
+eq((await ask({ channel: 'telegram', from: 'telegram:111', ...owner, senderId: undefined }))?.includes('Only the owner'), true, 'a sender without an id');
+// The host gives the command no list: the plugin's own config is read.
+eq(await refusal({ channel: 'telegram', from: 'telegram:111', senderIsOwner: true, senderId: '111' }, async () => undefined, config), undefined, "the plugin's config");
 eq(await ask({ channel: 'webchat', gatewayClientScopes: ['operator.admin'] }), undefined, 'web chat of the operator');
 eq((await ask({ channel: 'webchat', gatewayClientScopes: ['operator.read'] }))?.includes('Only the owner'), true, 'web chat without the right');
 fs.rmSync(dir, { recursive: true, force: true });

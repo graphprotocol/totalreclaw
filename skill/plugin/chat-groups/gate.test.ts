@@ -81,6 +81,7 @@ plugin.register({
   logger: { info: log, warn: log, error: log, debug: noop },
   config: {
     agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
+    commands: { ownerAllowFrom: ['telegram:55'] },
     models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
   },
   pluginConfig: {},
@@ -123,7 +124,7 @@ assert(services.join() === 'totalreclaw', `the services (${services})`);
 assert(commands.sort().join() === 'totalreclaw,totalreclaw-groups,totalreclaw-restart', `the commands (${commands})`);
 // The group command: only the owner in a direct chat or on their own surface.
 {
-  const run = async (extra: object) => (await groupsHandler!({ args: '', config: { commands: { ownerAllowFrom: ['telegram:55'] } }, ...extra })).text;
+  const run = async (extra: object) => (await groupsHandler!({ args: '', senderId: '55', config: { commands: { ownerAllowFrom: ['telegram:55'] } }, ...extra })).text;
   const inGroup = await run({ channel: 'telegram', from: 'telegram:group:-100', senderIsOwner: true, sessionKey: GROUP });
   assert(inGroup.includes('direct chat') && !inGroup.includes('-100'), 'in a group: one line, no names');
   assert((await run({ channel: 'telegram', from: 'telegram:55', senderIsOwner: true, sessionKey: DIRECT })).includes('Groups need to be allowed'), 'the owner gets the list');
@@ -147,7 +148,7 @@ assert(calls.length === 0, 'and no relay call');
 
 // A compaction or reset that brings no messages reads the turns kept from
 // `agent_end` (#1056). Nothing of a chat without memory is kept there, and
-// blocking a group drops what was.
+// the kept turns of a group that is blocked are dropped.
 {
   const turn = (text: string) => [{ role: 'user', content: text, timestamp: Date.now() }, { role: 'assistant', content: 'ok', timestamp: Date.now() }];
   const allowed = (groups: string[]) => fs.writeFileSync(path.join(dir, 'groups.json'), JSON.stringify({ allowed: groups }));
@@ -170,18 +171,22 @@ assert(calls.length === 0, 'and no relay call');
     assert(prompts.length === 0, `${name}: blocking the group dropped the kept turns`);
     allowed([]);
   }
-  // Blocked with the command and allowed again, with nothing in between.
-  allowed(['telegram:-100']);
+  // The command throws away no kept turns of a chat where memory stays on.
   reply = 'not an answer';
-  await hooks.get('agent_end')!({ messages: turn('rr kept while allowed'), success: true }, hookCtx(GROUP));
+  await hooks.get('agent_end')!({ messages: turn('rr kept in a direct chat'), success: true }, hookCtx('agent:main:telegram:direct:77'));
   reply = '{"topics":[],"facts":[]}';
-  const command = { channel: 'telegram', from: 'telegram:55', senderIsOwner: true, sessionKey: DIRECT, config: { commands: { ownerAllowFrom: ['telegram:55'] } } };
-  await groupsHandler!({ ...command, args: 'block telegram:-100' });
-  await groupsHandler!({ ...command, args: 'allow telegram:-100' });
+  const command = { channel: 'telegram', from: 'telegram:55', senderId: '55', senderIsOwner: true, sessionKey: DIRECT };
+  for (const args of ['block telegram:-100', 'block jobs']) await groupsHandler!({ ...command, args });
   prompts = [];
-  await hooks.get('before_compaction')!({ messageCount: 2 }, hookCtx(GROUP));
-  assert(prompts.length === 0, 'block with the command drops the kept turns');
-  allowed([]);
+  await hooks.get('before_compaction')!({ messageCount: 2 }, hookCtx('agent:main:telegram:direct:77'));
+  assert(prompts.join().includes('rr kept'), "a block keeps the direct chat's kept turns");
+
+  // A turn that says it is a heartbeat is one, also when its start was not seen.
+  const beat = 'agent:main:telegram:direct:44';
+  await hooks.get('before_prompt_build')!({ prompt: 'hello', messages: [] }, hookCtx(beat, { trigger: 'user' }));
+  prompts = [];
+  await hooks.get('agent_end')!({ messages: turn('hb said by a heartbeat'), success: true }, hookCtx(beat, { trigger: 'heartbeat' }));
+  assert(prompts.length === 0, 'a heartbeat without a start hook is not read');
 
   // Without a session key the chat is not known: kept turns are not read.
   reply = 'not an answer';
@@ -228,26 +233,42 @@ assert(calls.length === 0, 'and no relay call');
   prompts = [];
 }
 
-// The one-time notice: asked for in a direct turn, given only when an answer
-// carries it.
+// The one-time notice: asked for in the owner's own direct turn, given only when
+// an answer to the owner carries it, and not more than three times.
 {
+  const fresh = () => fs.writeFileSync(path.join(dir, 'groups-seen.json'), JSON.stringify({ seen: [{ id: 'telegram:-100', name: 'Family', date: '2026-12-01', n: 1 }], next: 2 }));
   const build = async (key: string, run: string, extra = {}) =>
-    (await hooks.get('before_prompt_build')!({ prompt: 'hello', messages: [] }, hookCtx(key, { runId: run, ...extra })))?.prependContext ?? '';
-  // A message from a group puts it on the owner's list.
-  await hooks.get('message_received')!(
-    { from: 'telegram:group:-100', content: 'hello' },
-    { channelId: 'telegram', conversationId: 'telegram:-100', sessionKey: GROUP },
-  );
-  assert((await build(GROUP, 'n1')).includes('New: I no longer') === false, 'never in a group');
-  const NOTICE = 'agent:main:telegram:direct:99';
-  assert((await build(NOTICE, 'n2', { trigger: 'heartbeat' })).includes('New: I no longer') === false, 'never in a heartbeat');
+    (await hooks.get('before_prompt_build')!({ prompt: 'hello', messages: [] }, hookCtx(key, { runId: run, senderId: '55', ...extra })))?.prependContext ?? '';
+  const end = (key: string, text: string, extra = {}) =>
+    hooks.get('agent_end')!({ messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: text }], success: true }, hookCtx(key, { senderId: '55', ...extra }));
+  const NEW = 'New: I no longer';
+  const NOTICE = 'agent:main:telegram:direct:55';
+  fresh();
+  assert(!(await build(GROUP, 'n1')).includes(NEW), 'never in a group');
+  assert(!(await build(NOTICE, 'n2', { trigger: 'heartbeat' })).includes(NEW), 'never in a heartbeat');
+  const other = 'agent:main:telegram:direct:99';
+  assert(!(await build(other, 'o1', { senderId: '99' })).includes(NEW), "never in another person's direct chat");
   const asked = await build(NOTICE, 'n3');
-  assert(asked.includes('New: I no longer use memory in group chats. You use me in 1 group.'), 'in a direct turn');
-  await hooks.get('agent_end')!({ messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'Hi.' }], success: true }, hookCtx(NOTICE));
-  assert((await build(NOTICE, 'n4')).includes('New: I no longer'), 'asked again when the answer did not carry it');
+  assert(asked.includes('New: I no longer use memory in group chats. You use me in 1 group.'), "in the owner's direct turn");
+  assert((await build(NOTICE, 'n3')).includes(NEW), 'the same turn built again');
   const said = /word for word: "([^"]+)"/.exec(asked)![1];
-  await hooks.get('agent_end')!({ messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: `${said} Hi.` }], success: true }, hookCtx(NOTICE));
-  assert((await build(NOTICE, 'n5')).includes('New: I no longer') === false, 'once');
+  // Another person's answer that repeats the sentence uses nothing up.
+  await end(other, `${said} Hi.`, { senderId: '99' });
+  await end(NOTICE, 'Hi.');
+  assert((await build(NOTICE, 'n4')).includes(NEW), 'asked again when the answer did not carry it');
+  await end(NOTICE, `${said} Hi.`);
+  assert(!(await build(NOTICE, 'n5')).includes(NEW), 'once');
+
+  fresh();
+  for (const run of ['t1', 't2', 't3']) {
+    assert((await build(NOTICE, run)).includes(NEW), `try ${run}`);
+    await end(NOTICE, 'Hi.');
+  }
+  assert(!(await build(NOTICE, 't4')).includes(NEW), 'not a fourth time');
+
+  fresh();
+  await groupsHandler!({ args: '', channel: 'telegram', from: 'telegram:55', senderId: '55', senderIsOwner: true, sessionKey: NOTICE });
+  assert(!(await build(NOTICE, 'c1')).includes(NEW), 'the owner ran the command: no notice any more');
   calls = [];
   prompts = [];
 }

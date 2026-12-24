@@ -385,12 +385,12 @@ Memory works in direct chats. Groups need to be allowed by the owner.
 To allow a group:
 
 1. Write to the agent once in the group.
-2. In your direct chat with the agent, send `/totalreclaw-groups`. It lists the groups with their name, chat id and the day they were first seen: `1. Family (telegram -1001234567890, first seen 2026-12-23): off.` Check the chat id: a group admin chooses the name.
+2. In your direct chat with the agent, send `/totalreclaw-groups`. It lists the groups with their chat id, the day they were first seen and their name: `1. telegram -1001234567890 (first seen 2026-12-23): off. Name: Family`. Check the chat id: a group admin chooses the name.
 3. Send `/totalreclaw-groups allow 1`. To block the group again, send `/totalreclaw-groups block 1`. `remove 1` blocks it and takes it off the list. A number is not used again; the full id (`allow telegram:-1001234567890`) works too.
 
 After you allow a group, memory starts with what is said from then on; what was said there before is not read.
 
-No restart is needed. The command works for the owner only, in a direct chat or on the web chat, and it is not a tool that the agent can call. In a direct chat it needs `commands.ownerAllowFrom` in your OpenClaw config to name you (not `"*"`). Without that, use your own terminal (the command refuses the agent's shell):
+No restart is needed. The command works for the owner only, in a direct chat or on the web chat, and it is not a tool that the agent can call. In a direct chat it needs `commands.ownerAllowFrom` in your OpenClaw config to name you, for the channel that you use (for example `"telegram:123456789"`). `"*"`, `"telegram:*"` and other wildcards do not count, and an entry for another channel does not count. Without that, use your own terminal (the command refuses the agent's shell):
 
 ```
 openclaw totalreclaw groups
@@ -398,15 +398,15 @@ openclaw totalreclaw groups allow 1
 openclaw totalreclaw groups block 1
 ```
 
-After the agent has seen a group that is not allowed, it tells you about this rule once in a direct chat.
+After the agent has seen a group that is not allowed, it tells you about this rule in your own direct chat (the same test as for the command). It does this once; if its answer leaves the sentence out, it tries at most three times. It stops when you use the command.
 
 Everybody in an allowed group who can talk to the agent can read, change and add to your memory. The list holds 20 groups; remove one to make room. One id covers all topics of a Telegram group and all threads of a Slack channel. A Discord thread has its own id. There is no value for "all groups".
 
 **Scheduled jobs and heartbeats** have no memory unless you send `/totalreclaw-groups allow jobs` (`block jobs` turns it off again). OpenClaw does not say where a job was made, so this also covers jobs that somebody made in a group.
 
-**Merged sessions:** If you merge groups and direct chats into one session, allow the group or keep the sessions apart. A group message can join an answer that is already running. What the model already got at the start of that answer cannot be taken back. After a group message, the session has no memory until it is reset (`/new`) or the group is allowed.
+**Merged sessions:** If you merge groups and direct chats into one session, allow the group or keep the sessions apart. A group message can join an answer that is already running. What the model already got at the start of that answer cannot be taken back. After a group message, the session has no memory until it is reset (`/new`) or the group is allowed. In a merged session, what you send to and get from `/totalreclaw-groups` stays in the shared transcript.
 
-**An agent with a shell:** this setting covers TotalReclaw's own tools and automatic memory. An agent that has a shell or file tool in a group can still run `tr export` or read `~/.totalreclaw`. Take those tools away in groups with OpenClaw's tool rules per group or a sandbox (`sandbox.mode: "non-main"`), and keep `tools.sessions.visibility` at `"self"` or `"tree"` so that a group session cannot read your direct chats.
+**An agent with a shell:** An agent that can run commands or read files on your computer is not limited by this rule. It can also change `~/.totalreclaw/groups.json`. This setting covers TotalReclaw's own tools and automatic memory. An agent that has a shell or file tool in a group can still run `tr export` or read `~/.totalreclaw`. Take those tools away in groups with OpenClaw's tool rules per group or a sandbox (`sandbox.mode: "non-main"`), and keep `tools.sessions.visibility` at `"self"` or `"tree"` so that a group session cannot read your direct chats.
 
 **Also good to know:**
 
@@ -414,7 +414,7 @@ Everybody in an allowed group who can talk to the agent can read, change and add
 - A Telegram group that becomes a supergroup gets a new chat id. Allow it again.
 - OpenClaw 2026.6.11 and 2026.12.18 store different things about a session. The rule is the same on both; a session that was used by a group can stay without memory longer on 2026.6.11.
 
-The settings are in `~/.totalreclaw/groups.json`, the list in `~/.totalreclaw/groups-seen.json` (names and dates, no message text). Hermes on the same machine uses the same two files. If `groups.json` cannot be read, no group is allowed.
+The settings are in `~/.totalreclaw/groups.json`, the list in `~/.totalreclaw/groups-seen.json` (names and dates, no message text). Hermes on the same machine uses the same two files, once it has this rule too. If `groups.json` cannot be read, no group is allowed, and no command changes the file: rename it, then allow your groups again.
 
 ## Importing from other tools
 
