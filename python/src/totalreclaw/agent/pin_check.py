@@ -136,6 +136,9 @@ def _parse_parts(resp: object, count: int) -> Optional[set[int]]:
     """0-based indexes from ``{"conflicts": [1, 3]}``; ``None`` for any other reply."""
     if not isinstance(resp, str):
         return None
+    from ..same_fact_judge import _strip_think  # a draft in the thinking part is no answer
+
+    resp = _strip_think(resp)
     start = resp.find("{")  # the first object; a model may talk around it
     if start < 0:
         return None

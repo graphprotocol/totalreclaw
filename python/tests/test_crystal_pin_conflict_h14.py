@@ -152,6 +152,11 @@ def test_the_log_holds_no_memory_text(run, caplog):
         assert text not in caplog.text
 
 
+def test_a_draft_in_the_thinking_part_is_no_answer():
+    reply = '<think>{"conflicts": []}</think>\n{"conflicts": [1]}'
+    assert pin_check._parse_parts(reply, 3) == {0}
+
+
 @pytest.mark.parametrize("reply, want", [
     ('{"conflicts": [1, 3]}', {0, 2}),
     ('{"conflicts": ["2"]}', {1}),
