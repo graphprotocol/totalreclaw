@@ -177,8 +177,7 @@ import { type MemoryTypeV1, type MemoryScope } from './v1-types.js';
 import { validateMnemonic, generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { gnosis } from 'viem/chains';
-import { privateKeyToAccount } from 'viem/accounts';
-import { deriveSmartAccountAddress, isAccountAddress, lookupAccountAddress } from './smart-account-address.js';
+import { deriveSmartAccountAddress, fileAddressNote, smartAccountAddressOfKey } from './smart-account-address.js';
 import crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -457,6 +456,8 @@ interface SubgraphState {
   mnemonic?: string;
   /** Fixed codes about the stored phrase, for `totalreclaw_status` (#926). Never derived from its words. */
   phraseWarnings?: PhraseWarning[];
+  /** Set when the bundle file names another account than its key gives (status and account say it). */
+  accountNote?: string;
   /** Bundle-mode signing key — `bundle.signing.private_key`, hex, no `0x`. */
   ownerPrivateKeyHex?: string;
   authKey: Buffer;
@@ -714,11 +715,9 @@ async function initSubgraphState(
  *   1. No mnemonic anywhere — the four vault keys come directly from
  *      `bundle.vault` (already validated by `parseBundleV1`'s §4.7 checks),
  *      never re-derived.
- *   2. `wallet_address` (`smartAccountAddress`) resolves from
- *      `bundle.account.smart_account` VERBATIM — no CREATE2 RPC round-trip,
- *      no `mnemonicToAccount`/`toSimpleSmartAccount` call. Point 3 of the
- *      consumption contract: never re-derive, because the owner EOA may be
- *      absent under a future `session-key` bundle.
+ *   2. `wallet_address` (`smartAccountAddress`) is computed from the signing
+ *      key, never read from the file. Only `owner-eoa` bundles get this far; a
+ *      future `session-key` bundle has no owner key and will need another rule.
  *   3. `registerWithServer` is NEVER called — the normative rule in
  *      derived-bundle-v1.md §4.5: the provisioning origin, which holds the
  *      root, is the only party able to register correctly.
@@ -771,15 +770,11 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
   const dims = getEmbeddingDims();
   const lshHasher = new LSHHasher(vault.lshSeed, dims);
 
-  // account.smart_account is already resolved — no RPC round-trip, no
-  // mnemonic-derived owner. See the docstring above, point 2. Except when it
-  // cannot be an account: zero, or the signing key's own address (which some
-  // Hermes versions wrote there). Then it is looked up.
-  const signer = privateKeyToAccount(`0x${bundle.signing.private_key.replace(/^0x/, '')}`);
-  let smartAccountAddress = bundle.account.smart_account.toLowerCase();
-  if (!isAccountAddress(smartAccountAddress, signer.address)) {
-    smartAccountAddress = await lookupAccountAddress(signer);
-  }
+  // The account of the signing key, computed. The file's account.smart_account
+  // is not used (some Hermes versions wrote the key's own address there).
+  const smartAccountAddress = smartAccountAddressOfKey(bundle.signing.private_key);
+  const accountNote = fileAddressNote(bundle.account.smart_account, bundle.signing.address, smartAccountAddress);
+  if (accountNote) console.error(`TotalReclaw: ${accountNote}`);
 
   // See the docstring above, point 4 — the load-bearing fix. #689: retried
   // with backoff like mnemonic mode; bundle mode still fails closed below if
@@ -833,6 +828,7 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
     lshHasher,
     serverUrl: SERVER_URL,
     smartAccountAddress,
+    ...(accountNote ? { accountNote } : {}),
     chainId,
     dataEdgeAddress,
     // assertDataEdgeResolvable above guarantees billing succeeded or an env override is set.
@@ -2607,20 +2603,39 @@ function authHintResponse(): ToolResponse {
 // These talk to the relay directly and behave identically in both storage
 // modes. `subgraphState` supplies the auth key + wallet when present.
 
+/** With an account, a tool asks about that account, never about a typed address. */
+function withOwnAccount(args: unknown): Record<string, unknown> {
+  const own = subgraphState?.smartAccountAddress;
+  return { ...(args as Record<string, unknown>), ...(own ? { wallet_address: own } : {}) };
+}
+
+/**
+ * A self-hosted server has no plan and no own account to ask about: status and
+ * upgrade send nothing there, never a typed address. `null` otherwise.
+ */
+function noPlanResponse(): ToolResponse | null {
+  if (process.env.TOTALRECLAW_SELF_HOSTED !== 'true') return null;
+  return {
+    content: [{ type: 'text', text: JSON.stringify({ error: 'A self-hosted server has no paid plan.' }) }],
+    isError: true,
+  };
+}
+
 async function statusHandler(args: unknown): Promise<ToolResponse> {
+  const noPlan = noPlanResponse();
+  if (noPlan) return noPlan;
   const generation = accountGeneration;
   const authKeyHex = subgraphState
     ? Buffer.from(subgraphState.authKey).toString('hex')
     : '';
-  const enrichedArgs = {
-    ...(args as Record<string, unknown>),
-    wallet_address:
-      (args as Record<string, unknown>)?.wallet_address ||
-      subgraphState?.smartAccountAddress,
-  };
   const statusResult = await handleStatus(
-    { serverUrl: SERVER_URL, authKeyHex, phraseWarnings: subgraphState?.phraseWarnings },
-    enrichedArgs,
+    {
+      serverUrl: SERVER_URL,
+      authKeyHex,
+      phraseWarnings: subgraphState?.phraseWarnings,
+      accountNote: subgraphState?.accountNote,
+    },
+    withOwnAccount(args),
   );
 
   // Cache billing features for candidate-pool sizing. handleStatus stores the
@@ -2748,10 +2763,12 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
 }
 
 async function upgradeHandler(args: unknown): Promise<ToolResponse> {
+  const noPlan = noPlanResponse();
+  if (noPlan) return noPlan;
   const authKeyHex = subgraphState
     ? Buffer.from(subgraphState.authKey).toString('hex')
     : '';
-  return handleUpgrade({ serverUrl: SERVER_URL, authKeyHex }, args);
+  return handleUpgrade({ serverUrl: SERVER_URL, authKeyHex }, withOwnAccount(args));
 }
 
 async function accountHandler(args: unknown): Promise<ToolResponse> {

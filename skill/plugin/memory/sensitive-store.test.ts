@@ -321,6 +321,23 @@ await check('another sender does not give the yes, and an entity role is checked
   assert.equal(sends, before);
 });
 
+await check('through the guarded memory_save, only the chat that asked gives the yes', async () => {
+  const before = sends;
+  const card = { text: 'My card is 5555 5555 5555 4444' };
+  pinConfirmations.noteUserTurn('web\n', 'agent:main:main');
+  const asked = await save_(card);
+  const yes = { ...card, allow_sensitive: true, confirm_token: asked.confirm_token };
+  pinConfirmations.noteUserTurn('web\n', 'agent:main:other');
+  skew += 6000;
+  const elsewhere = await save_(yes);
+  assert.equal(elsewhere.action, 'confirmation_required');
+  assert.equal(sends, before);
+  pinConfirmations.noteUserTurn('web\n', 'agent:main:main');
+  skew += 6000;
+  await save_({ ...yes, confirm_token: elsewhere.confirm_token });
+  assert.equal(sends, before + 1);
+});
+
 await check('a yes for sensitive data holds through the pinned-memory question', async () => {
   const { screenedStore } = await import('./sensitive.js');
   const { pinReplaceConfirmation } = await import('./pin-confirm.js');

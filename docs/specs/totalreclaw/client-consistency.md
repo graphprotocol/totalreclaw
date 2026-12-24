@@ -151,8 +151,14 @@ tool gives a fixed message, and only a confirmed replace pairing changes the fil
 **Behavioural requirements for a bundle-configured client:**
 
 1. No code path may require, request, or attempt to reconstruct a mnemonic.
-2. `wallet_address` resolves from `account.smart_account` directly — it MUST NOT be
-   re-derived, because the owner EOA may be absent under `session-key`.
+2. With `signing.kind == "owner-eoa"` the account address is computed from the signing
+   key (core `smartAccountAddress`, CREATE2), with no request to any server.
+   `account.smart_account` is advisory: a value that differs is not used, and the client
+   says so where the user asks for status. Some Hermes versions wrote the key's own
+   address there; the text for that case is its own, and says that memories saved under
+   that address may not be shown (DataEdge V1 takes a record's owner from the record).
+   Under `session-key` (not shipped) the owner key is absent, so
+   the address is `account.smart_account`, checked against `grant.account`.
 3. `POST /v1/register` MUST NOT be called. The vault is registered by the provisioning
    origin, which holds the root and is the only party able to register correctly.
    Provisioning a bundle for a never-registered vault is a provisioning-origin bug.
