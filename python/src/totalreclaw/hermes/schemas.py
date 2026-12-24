@@ -478,6 +478,13 @@ IMPORT_FROM = {
                     "response."
                 ),
             },
+            "include_given_up": {
+                "type": "boolean",
+                "description": (
+                    "Set true only when the user asks to try again the parts an "
+                    "earlier import of this file gave up."
+                ),
+            },
             "disclosure_token": {
                 "type": "string",
                 "description": (
@@ -626,6 +633,13 @@ IMPORT_BATCH = {
             "batch_size": {
                 "type": "integer",
                 "description": "Number of chunks to process in this batch (default: 25)",
+            },
+            "include_given_up": {
+                "type": "boolean",
+                "description": (
+                    "Set true only when the user asks to try again the parts an "
+                    "earlier import of this file gave up."
+                ),
             },
         },
         "required": ["source"],

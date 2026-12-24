@@ -35,6 +35,8 @@ export interface ImportState {
   dups_skipped: number;
   errors: string[];
   file_path?: string;
+  /** A short hash of the conversations read: a resume takes no other file. */
+  file_hash?: string;
   /** Chunks (from 0) that no model has read yet. A resume reads these only. */
   unread_chunks?: number[];
   /** Per chunk not read to its end: how many of its messages are stored. */

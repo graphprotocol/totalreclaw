@@ -13,6 +13,8 @@ import path from 'node:path';
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-start-owner-'));
 const dir = path.join(home, '.totalreclaw');
 fs.mkdirSync(dir);
+// An install that has run before, so that what was said here is read.
+fs.writeFileSync(path.join(dir, 'groups-marks.json'), JSON.stringify({ marks: {}, before: 0, gateSince: 1 }));
 const SA = '0x' + 'a1'.repeat(20);
 // Public BIP-39 test vector. The saved address is not this phrase's: it must not be used.
 fs.writeFileSync(path.join(dir, 'credentials.json'), JSON.stringify({
