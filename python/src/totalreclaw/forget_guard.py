@@ -699,7 +699,8 @@ class ForgetLedger:
                 except FileChanged:
                     continue
                 self._entries = entries
-                self._stamp = self._file.stamp()
+                # The next read looks at the file again: it may be another's already.
+                self._stamp = None
                 ids = {e.get("id") for e in entries}
                 with _UNWRITTEN_LOCK:
                     for fact_id, entry in included.items():

@@ -12,6 +12,7 @@ import pytest
 
 from totalreclaw import forget_op
 from totalreclaw.agent.loop_runner import run_sync
+from totalreclaw.agent.recall import _run_daemon
 
 from .test_complete_forget_934 import SCUBA, _forget, env, fake_embedding  # noqa: F401
 
@@ -119,3 +120,53 @@ def test_a_half_downloaded_model_is_not_cached(monkeypatch, tmp_path):
         lambda repo, name: None if name.endswith("onnx_data") else str(tmp_path / name),
     )
     assert embedding.model_files_cached() is False
+
+
+def test_a_young_model_call_is_waited_for(env):
+    """A slow first load is not a hanging model: the next forget gets its vector."""
+    state, client, vault = env
+    target = vault.add(SCUBA, embedding=False)
+    release = threading.Event()
+    threading.Timer(0.3, release.set).start()
+    forget_op._embed_call = forget_op._Call(
+        _run_daemon(release.wait, 10), time.monotonic(),
+    )
+
+    with _model(True):
+        out = _forget(state, target)
+
+    assert out["deleted"] is True, out
+    assert _listed(client, target) == pytest.approx(fake_embedding(SCUBA), abs=1e-3)
+
+
+def test_a_summary_rewrite_does_not_start_a_download(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    vault.crystal(f"Planned a trip. {SCUBA}. Packed the bags.")
+
+    with _model(False), patch(
+        "totalreclaw.embedding.get_embedding", side_effect=AssertionError("would download"),
+    ) as embed:
+        out = _forget(state, target)
+
+    assert out["complete"] is True, out
+    assert not embed.called
+    assert any("Packed the bags" in t for t in vault.active_texts())
+
+
+def test_a_summary_rewrite_does_not_wait_for_a_hanging_model(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    vault.crystal(f"Planned a trip. {SCUBA}. Packed the bags.")
+    release = threading.Event()
+
+    with _model(True), patch(
+        "totalreclaw.embedding.get_embedding", new=lambda text: release.wait(10),
+    ), patch("totalreclaw.forget_op._EMBED_TIMEOUT_S", 0.05):
+        started = time.monotonic()
+        out = _forget(state, target)
+        took = time.monotonic() - started
+    release.set()
+
+    assert out["complete"] is True, out
+    assert took < 5

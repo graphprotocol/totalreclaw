@@ -100,3 +100,23 @@ def test_a_file_that_keeps_changing_is_not_overwritten(tmp_path, monkeypatch):
     monkeypatch.setattr(local_files, "write_atomic", real)
     assert {"chess", "go", "other1"} <= set(_ids(path)) | {e["id"] for e in ledger.entries()}
     assert not ledger.unsaved
+
+
+def test_a_save_right_after_ours_is_seen(tmp_path, monkeypatch):
+    """Another program replaces the file between our rename and our next look."""
+    path = tmp_path / "forget-ledger.sealed"
+    ledger = _ledger(path)
+    assert ledger.record("chess", "User plays chess")
+    real = local_files.write_atomic
+    todo = [1]
+
+    def write(target, data, *args):
+        real(target, data, *args)
+        if todo and todo.pop():
+            _other_process(path, "add", "polo")
+
+    monkeypatch.setattr(local_files, "write_atomic", write)
+
+    assert ledger.record("go", "User plays go")
+
+    assert "polo" in [e["id"] for e in ledger.entries()]
