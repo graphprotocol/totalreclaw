@@ -51,10 +51,12 @@ def test_batches_of_another_home_are_counted_and_told_once(tmp_path, monkeypatch
     assert P.take_other_homes_notice("0xabc") is None
 
 
-def test_an_old_plaintext_batch_gets_the_home_of_the_import(tmp_path, monkeypatch):
+def test_an_old_plaintext_batch_belongs_to_the_default_home(tmp_path, monkeypatch):
     vault = P.LocalVault(eoa="0x" + "1" * 40, key=b"k" * 32)
     pending = tmp_path / "queue.jsonl"
     old = {"owner": vault.eoa, "queued_at": "2026-01-01T00:00:00Z", "messages": TURNS}
     pending.write_text(json.dumps(old) + "\n")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "work"))
+    assert not P.has_pending(vault.eoa, path=pending, vault=vault)
+    monkeypatch.delenv("HERMES_HOME")
     assert P.has_pending(vault.eoa, path=pending, vault=vault)
-    assert P.other_homes(vault.eoa, path=pending, vault=vault) == {}

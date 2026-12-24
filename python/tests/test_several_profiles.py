@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import types
 
@@ -22,6 +23,7 @@ def several(monkeypatch):
     monkeypatch.setitem(sys.modules, "agent.secret_scope", scope)
     constants = types.ModuleType("hermes_constants")
     constants.get_hermes_home_override = lambda: None
+    monkeypatch.setattr(L, "_served_another", False)
     monkeypatch.setitem(sys.modules, "hermes_constants", constants)
     return constants
 
@@ -81,7 +83,7 @@ def test_the_group_rule_is_the_same(monkeypatch, several, chat, expected):
 def test_its_own_code(several):
     answer = json.loads(chat_gate.refusal(chat_gate.decide(explicit=True)))
     assert answer["error"] == "memory_off_several_profiles"
-    assert "one Hermes process for each profile" in answer["user_note"]
+    assert "gateway.standalone: true" in answer["user_note"]
 
 
 def test_the_drain_worker_does_not_start(several, monkeypatch):
@@ -115,3 +117,46 @@ def test_installed_hermes_says_when_it_serves_several(monkeypatch):
         assert L.several_profiles()
     finally:
         scope.set_multiplex_active(False)
+
+
+def test_a_turn_of_another_profile_counts_until_the_process_ends(monkeypatch):
+    scope = types.ModuleType("agent.secret_scope")
+    scope.is_multiplex_active = lambda: False
+    routed = [True, False]
+    scope.serves_routed_profile = lambda: routed.pop(0) if routed else False
+    monkeypatch.setitem(sys.modules, "agent.secret_scope", scope)
+    monkeypatch.setattr(L, "_served_another", False)
+    assert L.several_profiles() and L.several_profiles()
+
+
+@pytest.mark.parametrize("main,other,allowed", [
+    ("", "", True),
+    ("", "TOTALRECLAW_CREDENTIALS_PATH=/b\n", False),
+    ("TOTALRECLAW_STATE_DIR=/a\n", "", False),
+    ("TOTALRECLAW_STATE_DIR=/a\n", "TOTALRECLAW_STATE_DIR=/a\n", True),
+])
+def test_a_tool_call_needs_the_vault_settings_of_the_process(
+    several, tmp_path, monkeypatch, main, other, allowed
+):
+    for name, text in (("main", main), ("work", other)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / ".env").write_text(text)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "main"))
+    monkeypatch.delenv("TOTALRECLAW_CREDENTIALS_PATH", raising=False)
+    if main:
+        monkeypatch.setenv("TOTALRECLAW_STATE_DIR", "/a")
+    several.get_hermes_home_override = lambda: str(tmp_path / "work")
+    assert chat_gate.decide(explicit=True).allowed is allowed
+
+
+def test_the_notice_comes_once_a_day_in_a_direct_chat(several, tmp_path, monkeypatch):
+    monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(chat_gate, "_noticed_at", 0.0)
+    group = chat_gate.Decision(False, chat_gate.PROFILES, "g", from_group=True)
+    direct = chat_gate.Decision(False, chat_gate.PROFILES, direct=True)
+    assert chat_gate.profiles_notice(group) is None
+    assert "second Hermes profile" in chat_gate.profiles_notice(direct)
+    monkeypatch.setattr(chat_gate, "_noticed_at", 0.0)  # a restart
+    assert chat_gate.profiles_notice(direct) is None
+    os.utime(tmp_path / "profiles_notice", (0, 0))
+    assert chat_gate.profiles_notice(direct)

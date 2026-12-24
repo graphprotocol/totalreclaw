@@ -414,10 +414,8 @@ def _import_staged(
     mine, others, bad = _split_old(raw, accept)
     # A crash after the sealed write and before the removal below leaves the
     # batches in both files: skip the ones already moved.
-    moved = {_identity({**r, "home": None}) for r in records}
-    added = [r for r in mine if _identity({**r, "home": None}) not in moved]
-    # A batch of an older version names no home: this process's.
-    added = [{**r, "home": r.get("home") or _home_of_now()} for r in added]
+    moved = {_identity(r) for r in records}
+    added = [r for r in mine if _identity(r) not in moved]
     if added:
         records = _cap(sorted(records + added, key=_queued_at))
         _sealed(vault, pending).write_verified(_dump(records))

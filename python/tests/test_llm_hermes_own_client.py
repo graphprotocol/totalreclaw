@@ -518,12 +518,12 @@ def test_the_address_variable_differs_from_the_config(home, monkeypatch):
     assert "KIMI_BASE_URL" in L.llm_unavailable_reason()
 
 
-def test_a_sign_in_without_an_address_is_not_a_second_one(home, monkeypatch):
+def test_a_sign_in_with_an_address_and_one_without_is_no_call(home, monkeypatch):
     stand_in(monkeypatch)
     rows = [{"access_token": "k-one", "priority": 0, "base_url": "https://one.example"},
             {"access_token": "k-two", "priority": 1}]
     hermes(home, monkeypatch, cfg("nous"), auth={"credential_pool": {"nous": rows}})
-    assert L.detect_llm_config() is not None
+    assert L.detect_llm_config() is None
 
 
 def test_only_the_first_store_names_the_addresses(home, monkeypatch):

@@ -1202,7 +1202,9 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     if not chat.allowed:
         chat_gate.turn_was_off(kwargs.get("session_id"))
         if chat.kind == chat_gate.PROFILES:
-            return None  # a tool call can still be allowed; the status says why
+            # A tool call can still be allowed.
+            notice = chat_gate.profiles_notice(chat)
+            return {"context": notice} if notice else None
         return {"context": chat_gate.turn_context(chat)}
 
     # Before recall: roll into a fresh session if this turn resumes after a

@@ -660,6 +660,7 @@ SEVERAL_PROFILES_REASON = (
 
 
 _told_no_multiplex_check = False
+_served_another = False
 
 
 def several_profiles() -> bool:
@@ -668,7 +669,7 @@ def several_profiles() -> bool:
     Threads and process variables then do not say which profile they work for,
     so nothing runs by itself. A failure of Hermes' own check counts as yes.
     """
-    global _told_no_multiplex_check
+    global _told_no_multiplex_check, _served_another
     scope = _sys.modules.get("agent.secret_scope")
     active = getattr(scope, "is_multiplex_active", None)
     if scope is not None and active is None and not _told_no_multiplex_check:
@@ -678,7 +679,11 @@ def several_profiles() -> bool:
             "(agent.secret_scope.is_multiplex_active is missing); it is taken to serve one."
         )
     try:
-        return bool(active and active())
+        # A turn of another profile was here: its text can still wait in this
+        # process, so a yes stays until the process ends.
+        routed = getattr(scope, "serves_routed_profile", None)
+        _served_another = _served_another or bool(routed and routed())
+        return _served_another or bool(active and active())
     except Exception:  # noqa: BLE001
         return True
 
@@ -836,9 +841,10 @@ def _pool_credentials(home: Path) -> dict[str, _PoolEntry]:
 
 
 def _stored_addresses(home: Path, provider: str) -> set[str]:
-    """The addresses that the usable stored sign-ins of ``provider`` name, from
-    the first store that has one (as :func:`_pool_credentials`). Hermes moves on
-    to the next sign-in when a key is refused."""
+    """The addresses of the usable stored sign-ins of ``provider``, ``""`` for
+    one that names none, from the first store that has one (as
+    :func:`_pool_credentials`). Hermes moves on to the next sign-in when a key
+    is refused."""
     found: set[str] = set()
     for auth in _auth_stores(home):
         pool = auth.get("credential_pool")
@@ -850,8 +856,7 @@ def _stored_addresses(home: Path, provider: str) -> set[str]:
         ]
         for row in usable:
             url = row.get("base_url")
-            if isinstance(url, str) and url:
-                found.add(url.rstrip("/"))
+            found.add(url.rstrip("/") if isinstance(url, str) else "")
         if usable:
             break
     return found
@@ -1056,7 +1061,7 @@ _HERMES_FORMAT = "hermes"
 
 #: Never through Hermes: for these names it can pick a provider by itself.
 #: Address variables that Hermes does not name after the provider.
-_HERMES_URL_VARS = {"kimi-coding": "KIMI_BASE_URL", "openai-codex": "HERMES_CODEX_BASE_URL"}
+_HERMES_URL_VARS = {"huggingface": "HF_BASE_URL", "kimi-coding": "KIMI_BASE_URL", "openai-codex": "HERMES_CODEX_BASE_URL"}
 
 _NOT_THROUGH_HERMES = frozenset({"", "auto", "main", "moa", "custom", "openrouter", "or"})
 
