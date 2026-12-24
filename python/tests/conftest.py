@@ -361,6 +361,16 @@ def _reset_memory_queue():
     clear_memory_queue()
 
 
+@pytest.fixture(autouse=True)
+def _no_messages_told_yet():
+    """Whether the host tells the messages of its chats is process-level state."""
+    from totalreclaw import pii
+
+    for store in (pii.confirmations, *pii._extra_stores):
+        store._said.clear()
+        store._unwritten.clear()
+
+
 @pytest.fixture
 def queue_vault(monkeypatch):
     """Fake clients have no key: give the hooks a test vault, so their batches

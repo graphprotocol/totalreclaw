@@ -13,6 +13,8 @@
 import type { SubgraphSearchFact } from './search.js';
 import { markNotSent } from '../forget/submit-outcome.js';
 
+/** A row the index did not know is asked about again after this, not for every fact of a batch. */
+const ASK_AGAIN_MS = 30_000;
 export const RECENT_WRITES_TTL_MS = 900_000; // 15 min, same as Hermes write_gate
 /** The blob pin / retype / forget / remember write for a tombstone. */
 export const TOMBSTONE_BLOB_HEX = Buffer.from('tombstone').toString('hex');
@@ -22,6 +24,7 @@ export interface RecentWriteInput {
   encryptedBlob: string;
   decayScore: number | string;
   timestamp: string;
+  encryptedEmbedding?: string | null;
 }
 
 /** A batch that copies the content of `replaces` into a new row. */
@@ -42,6 +45,11 @@ export class RecentWrites {
   private readonly now: () => number;
   private entries = new Map<string, Stamped<SubgraphSearchFact>>();
   private tombstones = new Map<string, Stamped<true>>();
+  /** Rows a removal was queued or sent for. It may still be on its way, or have failed. */
+  private removals = new Map<string, Stamped<true>>();
+  /** Rows a search has returned: the copy here is not compared any more. */
+  private indexed = new Map<string, Stamped<true>>();
+  private asked = new Map<string, Stamped<true>>();
   /** Rows being sent, or sent with an unknown outcome: they may be stored. */
   private pending = new Map<string, Stamped<SubgraphSearchFact>>();
   /** Pending rows that wait or are being sent: never dropped. */
@@ -68,7 +76,7 @@ export class RecentWrites {
       if (v.at >= cutoff) break; // insertion order == age order
       if (!this.underWay.has(k)) this.pending.delete(k);
     }
-    for (const m of [this.entries, this.tombstones] as Array<Map<string, Stamped<unknown>>>) {
+    for (const m of [this.entries, this.tombstones, this.removals, this.indexed, this.asked] as Array<Map<string, Stamped<unknown>>>) {
       for (const [k, v] of m) {
         if (v.at < cutoff) m.delete(k);
         else break; // insertion order == age order
@@ -82,7 +90,7 @@ export class RecentWrites {
     return {
       id: input.id,
       encryptedBlob: input.encryptedBlob.startsWith('0x') ? input.encryptedBlob.slice(2) : input.encryptedBlob,
-      encryptedEmbedding: null,
+      encryptedEmbedding: input.encryptedEmbedding ?? null,
       decayScore: String(input.decayScore),
       timestamp: String(seconds),
       isActive: true,
@@ -93,6 +101,7 @@ export class RecentWrites {
     this.prune();
     const k = this.key(owner, input.id);
     this.tombstones.delete(k);
+    this.removals.delete(k);
     this.pending.delete(k);
     this.sent.delete(k);
     this.underWay.delete(k);
@@ -177,6 +186,70 @@ export class RecentWrites {
     return this.removing.has(this.key(owner, factId));
   }
 
+  /** Returns how to take the note back, for a removal that was certainly refused. */
+  noteRemoval(owner: string, factId: string): () => void {
+    this.prune();
+    const k = this.key(owner, factId);
+    const earlier = this.removals.has(k);
+    const mine: Stamped<true> = { at: this.now(), value: true };
+    this.removals.delete(k);
+    this.removals.set(k, mine);
+    return () => {
+      // A note from another removal stays.
+      if (!earlier && this.removals.get(k) === mine) this.removals.delete(k);
+    };
+  }
+
+  /**
+   * True for a row this process removed or is removing. The index may still
+   * list it, so it is not proof that a memory is stored.
+   */
+  mayBeRemoved(owner: string, factId: string): boolean {
+    this.prune();
+    const k = this.key(owner, factId);
+    return this.removals.has(k) || this.tombstones.has(k);
+  }
+
+  /**
+   * The rows a save is compared against: what the search returned, without
+   * removed rows, and the rows written here that no search has returned yet.
+   * The index is asked about those, to drop the ones removed by someone else;
+   * when it cannot be asked, they do not count, and the fact is stored. A row
+   * that another computer removed can count for up to ASK_AGAIN_MS.
+   */
+  async candidates<R extends { id: string }>(owner: string, found: R[], opts: {
+    payloadId: (id: string) => string;
+    /** Ids on the forgotten list: removed, also by another program or before a restart. */
+    forgotten: string[];
+    /** Which of these ids the index knows, and whether each is active. Throws when unread. */
+    known: (ids: string[]) => Promise<Map<string, boolean>>;
+    failed: (error: unknown) => void;
+  }): Promise<Array<R | SubgraphSearchFact>> {
+    this.prune();
+    const listed = new Set(opts.forgotten.map(opts.payloadId));
+    const removed = (id: string) => listed.has(id) || this.mayBeRemoved(owner, id);
+    const stamp = (m: Map<string, Stamped<true>>, k: string) => {
+      m.delete(k);
+      m.set(k, { at: this.now(), value: true });
+    };
+    for (const row of found) stamp(this.indexed, this.key(owner, opts.payloadId(row.id)));
+    let mine = this.entriesFor(owner)
+      .filter((r) => !this.indexed.has(this.key(owner, r.id)) && !removed(r.id));
+    const ask = mine.filter((r) => this.now() - (this.asked.get(this.key(owner, r.id))?.at ?? -Infinity) >= ASK_AGAIN_MS);
+    if (ask.length > 0) {
+      for (const { id } of ask) stamp(this.asked, this.key(owner, id));
+      try {
+        const known = await opts.known(ask.map((r) => r.id));
+        for (const { id } of ask) if (known.get(id) === false) this.recordTombstone(owner, id);
+      } catch (error) {
+        opts.failed(error);
+        mine = mine.filter((r) => !ask.includes(r));
+      }
+    }
+    // Filtered again: a removal may have ended during the read.
+    return [...mine.filter((r) => !removed(r.id)), ...found.filter((r) => !removed(opts.payloadId(r.id)))];
+  }
+
   recordTombstone(owner: string, factId: string): void {
     this.prune();
     const k = this.key(owner, factId);
@@ -236,6 +309,9 @@ export class RecentWrites {
   clear(): void {
     this.entries.clear();
     this.tombstones.clear();
+    this.removals.clear();
+    this.indexed.clear();
+    this.asked.clear();
     this.pending.clear();
     this.removing.clear();
     this.sent.clear();
@@ -315,7 +391,7 @@ export type BeforeSend = (() => void) & { refused?: () => void };
  * being forgotten or was just removed, a row a forget blocked, and a batch
  * that `blocked` now refuses.
  */
-export async function submitTracked<R extends { success: boolean }>(opts: {
+export async function submitTracked<R extends { success: boolean; txHash?: string; stored?: unknown[] }>(opts: {
   cache: RecentWrites;
   owner: string;
   records: RecentWriteInput[];
@@ -325,6 +401,8 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
   replaces?: string;
   /** True when something in this batch was forgotten since it was checked. */
   blocked?: () => boolean;
+  /** For a batch stored only in part: the ids whose removal did land. */
+  landed?: (result: R) => string[];
 }): Promise<R> {
   const { cache, owner, records, replaces, blocked } = opts;
   const fresh = records.filter((p) => p.encryptedBlob !== TOMBSTONE_BLOB_HEX);
@@ -340,16 +418,24 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
   let left = false;
   // Sends not refused. A save can be more than one UserOp.
   let out = 0;
+  // Removals noted at the send, taken back when it was certainly refused.
+  const notes: Array<{ id: string; undo: () => void }> = [];
+  const unnote = (keep: string[] = []) => notes.splice(0).reverse()
+    .forEach((n) => { if (!keep.includes(n.id)) n.undo(); });
   const beforeSend: BeforeSend = () => {
     check();
     out++;
     left = true;
+    for (const p of records) {
+      if (p.encryptedBlob === TOMBSTONE_BLOB_HEX) notes.push({ id: p.id, undo: cache.noteRemoval(owner, p.id) });
+    }
     cache.markSent(owner, fresh.map((p) => p.id));
   };
   beforeSend.refused = () => {
     // An earlier one may have landed: then nothing is released.
     if (--out > 0) return;
     left = false;
+    unnote();
     cache.unmarkSent(owner, fresh.map((p) => p.id));
   };
   const drop = () => fresh.forEach((p) => cache.dropPending(owner, p.id));
@@ -359,12 +445,21 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
   } catch (err) {
     const stopped = err instanceof MemoryBeingForgottenError;
     if (!left && !stopped) markNotSent(err);
-    if (stopped || !left || opts.outcome(err) === 'refused') drop();
+    if (stopped || !left || opts.outcome(err) === 'refused') {
+      drop();
+      if (!stopped) unnote();
+    }
     throw err;
   } finally {
     cache.settlePending(owner, fresh.map((p) => p.id));
   }
   if (result.success === true) recordSubmittedPayloads(cache, owner, records, result);
-  else drop();
+  else {
+    drop();
+    // A split batch says what landed. A reverted one landed nothing. Without
+    // either the outcome is unknown, and the notes stay.
+    if (result.stored && opts.landed) unnote(opts.landed(result));
+    else if (result.txHash && !result.stored?.length) unnote();
+  }
   return result;
 }
