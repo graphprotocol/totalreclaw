@@ -474,6 +474,16 @@ When a memory depends on a date, TotalReclaw saves the calendar date: "the denti
 
 TotalReclaw extracts memories with the LLM provider Hermes already uses (same key), and picks the model automatically: a tested default per provider (on z.ai: `glm-5.3-flash` on the Coding Plan, `glm-4.5-flash` on the Standard/PAYG endpoint). If that model isn't available on the user's plan, it moves to the next candidate and finally to the chat model. There is nothing to configure. Extraction calls go to the z.ai endpoint Hermes is configured for (`model.base_url` in `config.yaml`, or `GLM_BASE_URL` / `ZAI_BASE_URL` in `.env`); a configured endpoint is never switched, so Coding-plan calls stay on the Coding endpoint.
 
+The extraction uses only the model provider that you chose.
+
+- **Provider:** `model.provider` in the Hermes `config.yaml` (of `HERMES_HOME` or the active profile). If the config names none: `HERMES_INFERENCE_PROVIDER`, else an OpenRouter key, else your only key for OpenAI, Gemini, z.ai, Anthropic, DeepSeek or xAI, else `active_provider` in `auth.json`.
+- **Key:** that provider's own key, from `auth.json` or the Hermes `.env`, in the order Hermes takes them. A `custom` server on this computer also works without a key.
+- **Address:** the one Hermes uses. A stored sign-in keeps its own address. Else `model.base_url`, else that provider's variable, else its default. For z.ai, `ZAI_BASE_URL` can pick one of z.ai's two addresses.
+- **No call when the address is not certain**, for example when `model.base_url` and the provider's variable differ, or when the provider is `openai` and `model.base_url` is set (Hermes does not use it: set `custom` or `openai-api`).
+- **Queued chats** are processed only under the Hermes home they came from.
+- **`/model` in one session** is not followed: the extraction reads `config.yaml`.
+- **If this cannot be resolved:** automatic memory is off. `totalreclaw_status` and `totalreclaw extraction-model` say why and what to set. `totalreclaw_remember` and `totalreclaw_recall` still work.
+
 If the user asks for a specific model to extract or store memories, call `totalreclaw_set_extraction_model` with that model id (`default` goes back to automatic). It applies from the next turn: no `.env` edit, no restart. `totalreclaw_status` reports the model in use and why (`extraction_model.source`). An operator-set `TOTALRECLAW_EXTRACTION_MODEL` takes precedence over the user's choice.
 
 ---

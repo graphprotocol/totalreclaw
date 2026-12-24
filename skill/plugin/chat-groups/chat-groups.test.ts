@@ -78,7 +78,7 @@ eq([readAllowed(dir).jobs, [...readAllowed(dir).allowed]], [true, ['telegram:-10
 fs.writeFileSync(file('groups.json'), '{"allowed": [], "jobs": true, "later": 1}');
 setAllowed(dir, 'telegram:-1002', true);
 {
-  const { since, ...rest } = JSON.parse(fs.readFileSync(file('groups.json'), 'utf-8'));
+  const { since, jobsSince, ...rest } = JSON.parse(fs.readFileSync(file('groups.json'), 'utf-8'));
   eq(rest, { allowed: ['telegram:-1002'], jobs: true, later: 1 }, 'unknown fields stay');
   eq(typeof since['telegram:-1002'], 'number', 'the time of the allow is saved');
   setAllowed(dir, 'telegram:-1002', true);

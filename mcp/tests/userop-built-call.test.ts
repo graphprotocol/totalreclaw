@@ -14,11 +14,13 @@ import { submitOutcome } from '../src/forget/submit-outcome';
 import { RecentWrites, submitTracked } from '../src/subgraph/recent-writes';
 import { DEPLOY_WAIT, deployRefusal, resetDeployState } from '../src/subgraph/deploy-state';
 import { isQuotaExceededError, shortErrorMessage } from '../src/tools/write-errors';
+import { accountAddressOf } from '../src/smart-account-address';
 
 // Public BIP-39 test vector.
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const DATA_EDGE = '0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6';
-const SENDER = '0x1111111111111111111111111111111111111111';
+/** The account of `PHRASE`'s key (core's fixture). */
+const SENDER = '0x2c0cf74b2b76110708ca431796367779e3738250';
 const FACTORY = '0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985';
 const PAYMASTER = '0x2222222222222222222222222222222222222222';
 
@@ -88,11 +90,12 @@ function relayFetch(relay: Relay) {
       case 'eth_getCode':
         return relay.deployed ? '0x6001' : '0x';
       case 'eth_call':
-        // No `to`: the sender-address helper. With `to`: EntryPoint.getNonce.
+        // No `to`: the sender-address helper, which must not be asked: it
+        // answers another account here. With `to`: EntryPoint.getNonce.
         // A new key has sequence 0. Key 0 has a used one that a late node still counts.
         return params[0].to
           ? toHex(nonceAnswer(BigInt(`0x${params[0].data.slice(-64)}`)), { size: 32 })
-          : encodeAbiParameters([{ type: 'address' }], [SENDER]);
+          : encodeAbiParameters([{ type: 'address' }], [OTHER_VALUES.sender as `0x${string}`]);
       case 'pimlico_getUserOperationGasPrice': return { slow: price, standard: price, fast: price };
       case 'pm_getPaymasterStubData':
         if (relay.final) return { ...paymaster, ...gas, isFinal: true };
@@ -487,7 +490,7 @@ describe('the second write of a new account', () => {
     global.fetch = relayFetch(relay) as unknown as typeof fetch;
     return relay;
   }
-  const submit = (payloads: Buffer[] = ONE, extra: { mnemonic?: string; beforeSend?: () => void } = {}) => {
+  const submit = (payloads: Buffer[] = ONE, extra: { mnemonic?: string; ownerPrivateKeyHex?: string; beforeSend?: () => void } = {}) => {
     const config = {
       ...getSubgraphConfig(),
       relayUrl: 'http://relay.invalid',
@@ -532,10 +535,17 @@ describe('the second write of a new account', () => {
     await expectOwnCall(relay.sent[1], ONE, true);
   });
 
+  test('with the signing key of a bundle, the same account sends', async () => {
+    const relay = fake();
+    const key = Buffer.from(mnemonicToAccount(PHRASE).getHdKey().privateKey!).toString('hex');
+    await submit(ONE, { mnemonic: undefined, ownerPrivateKeyHex: key });
+    await expectOwnCall(relay.sent[0], ONE, false);
+  });
+
   test('another account is not taken to exist', async () => {
     const relay = fake();
     await submit();
-    await submit(ONE, { mnemonic: OTHER });
+    await submit([record('fact-one', accountAddressOf(mnemonicToAccount(OTHER).address))], { mnemonic: OTHER });
     expect(relay.sent[1].factory).toBe(FACTORY);
   });
 

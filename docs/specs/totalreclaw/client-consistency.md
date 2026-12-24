@@ -151,8 +151,14 @@ tool gives a fixed message, and only a confirmed replace pairing changes the fil
 **Behavioural requirements for a bundle-configured client:**
 
 1. No code path may require, request, or attempt to reconstruct a mnemonic.
-2. `wallet_address` resolves from `account.smart_account` directly — it MUST NOT be
-   re-derived, because the owner EOA may be absent under `session-key`.
+2. With `signing.kind == "owner-eoa"` the account address is computed from the signing
+   key (core `smartAccountAddress`, CREATE2), with no request to any server.
+   `account.smart_account` is advisory: a value that differs is not used, and the client
+   says so where the user asks for status. Some Hermes versions wrote the key's own
+   address there; the text for that case is its own, and says that memories saved under
+   that address may not be shown (DataEdge V1 takes a record's owner from the record).
+   Under `session-key` (not shipped) the owner key is absent, so
+   the address is `account.smart_account`, checked against `grant.account`.
 3. `POST /v1/register` MUST NOT be called. The vault is registered by the provisioning
    origin, which holds the root and is the only party able to register correctly.
    Provisioning a bundle for a never-registered vault is a provisioning-origin bug.
@@ -285,6 +291,10 @@ Only one program at a time reads the OpenClaw session files. The code is `mcp/sr
 **Hosts.** OpenClaw 2026.9.2 and later keep their events in SQLite and write no session files. There this reader has nothing to do.
 
 Known limits: after a crash, another program takes over after 3 minutes, or after 10 minutes when the process id is in use again or the holder ran in another container. When none takes over within 12 minutes of the last renewal, the chats born in between stay out. A chat reached under two paths (two containers, a linked home) has two marks. A save that failed, followed by a restart, stores the last window twice. Beside a program without the lock, a window that both read at the same time is stored twice, and that program can put older marks back. While a program keeps the lock only for facts that wait, no other program reads the chats that begin then: they stay out, for up to 24 hours.
+
+**Group chats.** Memory works in direct chats. Groups need to be allowed by the owner. The reader asks the plugin's own decision for each message (`skill/plugin/chat-groups/decide.ts`, copied to `mcp/src/chat-groups/`), with the `sessionKey` of its line and the trigger and channel of its run, the session entry from `sessions.json` beside the chat, and `groups.json` in the TotalReclaw folder. A line without a session key is not read. An answer is judged as its own question; without that question in the text being read, it is not read. So a question at the end of a file, without its answer, is left for the next poll, until the next message comes or the file has not changed for 30 minutes. A `chat_id` is at most 128 characters of letters, digits and `@.:_+=!#/;~-`; anything else, and anything with `//`, is not one. A message that was judged without memory stays so: its time is kept with the mark of its file (`off`), whatever the owner allows later. A sub-agent counts from when the groups of its parent sessions were allowed. Only the host's own line names the chat: the "Conversation info" block at the start of the prompt (after at most a time stamp and the host's delivery hint). The same words anywhere else can only turn memory off, and name nothing. A turn whose recorded prompt names a group chat (`is_group_chat`, or a group's `chat_id` in that block) needs that group to be allowed, whatever the session says later; where the block names neither, a shared session must be a direct chat for sure. A session whose entry ever said group counts as a group. A question from another session and its answer are not read. Text is read only when memory was on at the time of its line: after the group was allowed (`groups.json` `since`), for a job after jobs were allowed (`jobsSince`), outside the closed times that the plugin records, and after the first start of the rule (`groups-marks.json` `before`; the plugin records its start in `gateSince`, a reader of session files in `readerSince`, and never in the plugin's field): text that already waits at an update is not read. The rule is asked again after the model has answered, before the facts are stored. What is not read is passed over: the mark moves. While `sessions.json` cannot be read, the chat waits. A damaged `groups-marks.json` is moved aside, and nothing said before then is read. When a job, a heartbeat or a turn without a source was left out, `totalreclaw_status` says so under `automatic_capture`. A skipped group is noted in `groups-seen.json`; the log gives its id once, and `totalreclaw_status` lists id and name. The owner's command on a host without the plugin is `npx @totalreclaw/mcp-server groups` (not a tool): the same words and list as the plugin's (`skill/plugin/chat-groups/owner-list.ts`, copied to `mcp/src/chat-groups/`); every change needs the user's own terminal, the same check as `setup` and `show-phrase`.
+
+Known limit of this reader: turns without a known source are not captured. Web chats with the Codex runtime are such turns, so they are not captured automatically.
 
 ### Session Debrief
 
