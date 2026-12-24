@@ -203,12 +203,13 @@ _SLOT_FIELDS = (
     "_extraction_outage_streak",
     "_extraction_cut_off_streak",
     "_extraction_worked",
+    "_turn_home",
 )
 
 # Fields added after the slot layout shipped: a slot captured without them
 # restores to these defaults instead of raising KeyError.
 _SLOT_DEFAULTS = {"_explicit_saves": [], "_extraction_deferred": False, "_extraction_outage_streak": 0,
-                  "_extraction_cut_off_streak": 0, "_last_turn_at": 0.0, "_extraction_worked": None}
+                  "_extraction_cut_off_streak": 0, "_last_turn_at": 0.0, "_extraction_worked": None, "_turn_home": None}
 
 
 # What one extraction run notes for its caller. Two runs can go on at once, so
@@ -1065,6 +1066,7 @@ class AgentState:
         self._extraction_outage_streak = 0
         self._extraction_cut_off_streak = 0
         self._extraction_worked = None
+        self._turn_home = None  # the Hermes home of its last turn
 
     def _chat_fields(self, key: Optional[str]) -> Optional[dict]:
         """Where the fields of the chat *key* are now, ``None`` if it has none."""

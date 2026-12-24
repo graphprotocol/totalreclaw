@@ -630,7 +630,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         try:
             from .hooks import keep_open_turns
 
-            keep_open_turns(self._state, self._chat_id)
+            keep_open_turns(self._state, self._chat_id, allowed=self._memory_allowed())
         except Exception as exc:  # noqa: BLE001 - a stop goes on
             logger.warning("TotalReclaw: open turns not kept for a restart (%s)", type(exc).__name__)
 

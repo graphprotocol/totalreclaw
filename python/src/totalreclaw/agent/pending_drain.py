@@ -92,11 +92,17 @@ import contextlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import ContextManager, Iterable, Optional, Union
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 
 from ..local_files import (
     STALE_TEMP_S,
@@ -136,14 +142,72 @@ _write_retry_at = 0.0
 _MEMORY: list[dict] = []
 _MEMORY_LOCK = threading.RLock()
 
-#: Tokens of batches that are a copy of a chat this process still has, for the
-#: next start. This process does not drain them.
-_FOR_NEXT_START: set = set()
+#: Names the process that wrote a copy of a chat it still has (``copy=True``).
+#: That process holds a lock on a file of its own until it ends, however it
+#: ends. While it lives nobody reads the copy; after that it is a batch like any
+#: other. Where files cannot be locked, only the writer itself leaves it alone.
+WRITER_KEY = "writer"
+_WRITER_ID = re.compile(r"[0-9a-f]{32}")
+#: directory -> (id of this process there, its locked file)
+_writers: dict[Path, tuple[str, int]] = {}
 
 
-def for_next_start(token: str) -> None:
-    """Call it before the batch is queued under *token*."""
-    _FOR_NEXT_START.add(token)
+def _writer_file(directory: Path, writer: str) -> Path:
+    return directory / f".pending_extract.writer-{writer}.lock"
+
+
+def _lives(path: Path) -> bool:
+    """Is the process that locked *path* still there?"""
+    if fcntl is None:
+        return False
+    try:
+        fd = open_regular(path, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared: readers do not see each other
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _this_writer(directory: Path) -> str:
+    """The id of this process. The caller holds the lock of the queue."""
+    if directory not in _writers:
+        for old in directory.glob(".pending_extract.writer-*.lock"):
+            if not _lives(old):
+                old.unlink(missing_ok=True)
+        writer = uuid.uuid4().hex
+        fd = open_regular(_writer_file(directory, writer), os.O_RDWR | os.O_CREAT)
+        with contextlib.suppress(OSError, AttributeError):  # no file locks here
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _writers[directory] = (writer, fd)
+    return _writers[directory][0]
+
+
+def _forget_writers() -> None:
+    """In a forked child: these files are the parent's."""
+    for _, fd in _writers.values():
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    _writers.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_writers)
+
+
+def _live_writers(records: list[dict], directory: Path) -> set:
+    named = {r.get(WRITER_KEY) for r in records} - {None}
+    mine = _writers.get(directory, ("",))[0]
+    return {
+        w for w in named
+        if isinstance(w, str) and _WRITER_ID.fullmatch(w) and (w == mine or _lives(_writer_file(directory, w)))
+    }
 
 
 def _pending_path() -> Path:
@@ -337,17 +401,24 @@ def take_dropped_notice() -> Optional[str]:
     )
 
 
-def _cap(records: list[dict]) -> list[dict]:
-    """Drop the oldest batches over the limits; the newest one always stays."""
+def _cap(records: list[dict], live: Iterable[str] = ()) -> list[dict]:
+    """Drop batches over the limits: first the copies of chats that a process
+    in *live* still has (nothing is lost by that now), then the oldest. The
+    last one always stays."""
     sizes = [len(json.dumps(r, ensure_ascii=False).encode("utf-8")) + 1 for r in records]
-    total, start = sum(sizes), 0
-    while len(records) - start > 1 and (len(records) - start > MAX_RECORDS or total > MAX_BYTES):
-        total -= sizes[start]
-        start += 1
-    if start:
-        logger.warning("TotalReclaw: pending queue full; dropping the %d oldest batch(es)", start)
-        _dropped.append(start)
-    return records[start:]
+    copies = [i for i, r in enumerate(records) if r.get(WRITER_KEY) in live]
+    total, gone = sum(sizes), set()
+    for i in copies + [i for i in range(len(records)) if i not in copies]:
+        left = len(records) - len(gone)
+        if left <= 1 or (left <= MAX_RECORDS and total <= MAX_BYTES):
+            break
+        total -= sizes[i]
+        gone.add(i)
+    lost = len(gone.difference(copies))
+    if lost:
+        logger.warning("TotalReclaw: pending queue full; dropping the %d oldest batch(es)", lost)
+        _dropped.append(lost)
+    return [r for i, r in enumerate(records) if i not in gone]
 
 
 def _staged(pending: Path) -> Path:
@@ -499,12 +570,12 @@ def _matching(
             logger.warning("TotalReclaw: failed to read pending queue: %s", type(exc).__name__)
     with _MEMORY_LOCK:
         records = records + list(_MEMORY)
-    now, home = time.time(), _home_of_now()
+    now, home, live = time.time(), _home_of_now(), _live_writers(records, pending.parent)
     return [
         r for r in records
         if str(r.get("owner") or "").lower() in accept and not _claimed(r, now) and not _stuck(r)
         and _own_home(r, home)
-        and not r.get(DROPPED_KEY) and r.get("token") not in _FOR_NEXT_START
+        and not r.get(DROPPED_KEY) and r.get(WRITER_KEY) not in live
     ]
 
 
@@ -518,6 +589,8 @@ def enqueue_messages(
     crystal: bool = False,
     source_at: Optional[str] = None,
     vault: Optional[LocalVault] = None,
+    copy: bool = False,
+    home: Optional[str] = None,
 ) -> Optional[str]:
     """Append a batch of unprocessed messages to the pending queue.
 
@@ -546,18 +619,23 @@ def enqueue_messages(
     first journal write passes the time of the last turn, a caller that queues a
     batch again the original value. Without one it is now.
 
+    ``copy``: this process still has the chat. The batch is read after this
+    process ended (:data:`WRITER_KEY`), and is kept on disk or not at all.
+    ``home`` is the Hermes home of the messages; without one, that of this call.
+
     Empty ``messages`` is a no-op (returns ``"disk"``: nothing to save).
     """
     if not messages:
         return "disk"
 
+    _retry_discards()
     try:
         record = {
             "owner": owner or "",
             "queued_at": _now_iso(),
             "source_at": source_at if isinstance(source_at, str) and source_at else _now_iso(),
             "session_id": session_id or "",
-            "home": _home_of_now(),
+            "home": home or _home_of_now(),
             "messages": messages,
         }
         if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 0:
@@ -575,19 +653,26 @@ def enqueue_messages(
                     accept = _normalize_owners(owner)
                     records = _load(vault, pending, accept)
                     if records is not None:
+                        if copy:
+                            record[WRITER_KEY] = _this_writer(pending.parent)
                         with _MEMORY_LOCK:
                             held = _in_memory(accept | {vault.eoa.lower()})
                             if held:
                                 records = sorted(records + held, key=_queued_at)
-                            _save(vault, pending, _cap(records + [record]))
+                            records = _cap(records + [record], _live_writers(records + [record], pending.parent))
+                            _save(vault, pending, records)
                             _drop_from_memory(held)
                         _note_write(True)
-                        return "disk"
+                        return "disk" if records[-1] is record else None  # a copy can be over the limit
             except OSError as exc:
+                if copy:
+                    return None  # the caller says it
                 logger.warning(
                     "TotalReclaw: cannot write the pending queue (%s); %d message(s) are kept in "
                     "memory only and lost when this process exits.", type(exc).__name__, len(messages),
                 )
+        if copy:
+            return None
         with _MEMORY_LOCK:
             _MEMORY[:] = _cap(_MEMORY + [record])
         return "memory"
@@ -624,11 +709,12 @@ def _take(
     now, home = time.time(), _home_of_now()
 
     def pick(records: list[dict], room: Optional[int]) -> list[dict]:
+        live = _live_writers(records, pending.parent)
         found = [
             r for r in records
             if str(r.get("owner") or "").lower() in accept and not _claimed(r, now)
             and not _stuck(r) and not r.get(DROPPED_KEY) and r.get("token") not in skip
-            and r.get("token") not in _FOR_NEXT_START
+            and r.get(WRITER_KEY) not in live
             and _own_home(r, home)
             and (remove or not _refused_lately(r, now))
         ]
@@ -640,6 +726,7 @@ def _take(
         batches = []
         for r in chosen:
             batch = _as_batch(r)
+            r.pop(WRITER_KEY, None)  # its writer is gone
             if not remove:
                 # A void claim is taken over under a new token: its first
                 # owner can no longer finish or release it.
@@ -672,7 +759,7 @@ def _take(
                                 if remove:
                                     gone = {id(r) for r in chosen}
                                     records = [r for r in records if id(r) not in gone]
-                                _save(vault, pending, _cap(records) if held else records)
+                                _save(vault, pending, _cap(records, _live_writers(records, pending.parent)) if held else records)
                                 _drop_from_memory(held)
                                 _note_write(True)
                                 taken = batches
@@ -715,6 +802,7 @@ def claim_pending(
     for token, args in list(_unreleased.items()):
         del _unreleased[token]
         release_record(token, *args)
+    _retry_discards()
     return _take(owner, path, limit, vault, remove=False, skip=skip)
 
 
@@ -791,10 +879,29 @@ def discard_record(
     """Remove the record(s) tagged ``token`` from the queue: its work is done.
 
     Returns ``True`` when something was removed. Never raises: a failure to
-    rewrite leaves the record in place, which costs a harmless re-extraction
+    rewrite leaves the record in place and is tried again at the next use of
+    the queue. A process that ends before that costs a harmless re-extraction
     (the store-time dedup absorbs it) rather than a lost fact.
     """
-    return _change(token, path, vault, lambda r: None)
+    _retry_discards()
+    failed: list = []
+    done = _change(token, path, vault, lambda r: None, failed=failed)
+    if failed:
+        _undiscarded[token] = (path, vault)
+    return done
+
+
+#: token -> arguments of a discard that the stored queue did not take.
+_undiscarded: dict[str, tuple] = {}
+
+
+def _retry_discards() -> None:
+    for token, (path, vault) in list(_undiscarded.items()):
+        failed: list = []
+        _change(token, path, vault, lambda r: None, failed=failed)
+        if failed:
+            return
+        _undiscarded.pop(token, None)
 
 
 #: Answers that can be about one conversation: the drain goes on with the next

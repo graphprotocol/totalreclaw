@@ -50,7 +50,7 @@ from totalreclaw.agent.pending_store import PendingStoreQueue
 from totalreclaw.agent.pending_drain import (
     claim_pending,
     discard_record as _discard_pending_record,
-    for_next_start as _for_next_start,
+    _home_of_now,
     enqueue_messages as _enqueue_messages,
     count_pending,
     has_pending,
@@ -880,8 +880,7 @@ def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
 # Original sessions whose deferred Crystal this process already wrote. Queue
 # delivery is at-least-once (a kill between the Crystal store and the journal
 # discard replays the batch), so a replay in the same process must not store a
-# second copy. Records without a session id are keyed on a hash of their
-# messages. Across processes a replay can still duplicate one Crystal.
+# second copy. The key is the session id and a hash of the messages. Across processes a replay can still duplicate one Crystal.
 _deferred_crystals_done: set[str] = set()
 
 
@@ -1085,7 +1084,8 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         # Its length gate was decided then, so do not re-run it on this
         # (deduplicated, possibly empty) fact list.
         if want_crystal and not requeued:
-            crystal_key = session_id or hashlib.sha256(
+            # The messages too: a chat that went on after a restart has another part.
+            crystal_key = (session_id or "") + hashlib.sha256(
                 json.dumps(msgs, sort_keys=True, default=str).encode("utf-8")
             ).hexdigest()
             if crystal_key in _deferred_crystals_done:
@@ -1700,8 +1700,9 @@ def ingest_turn(
             state.note_activity()
         due = state.is_configured() and state.turn_count % state.get_extraction_interval() == 0
         chat = _chat_copy(state, read=True) if due else None
+        state._turn_home = _home_of_now()
+        key = getattr(state, "active_conversation_key", None)
 
-    _drop_kept(state, getattr(state, "active_conversation_key", None) if not session_id else session_id)
     try:
         _crystallize_idle_active(state, earlier)
         if due:
@@ -1716,6 +1717,10 @@ def ingest_turn(
     finally:
         if due:
             _hand_back(state, chat)
+            # What was not read is in the chat again: then its copy stays too.
+            left = state.copy_of(key) if key in _kept(state) else None
+            if left is None or not _unread(left):
+                _drop_kept(state, key)
 
     # Every turn: crystallize any OTHER conversation that's gone quiet, so each
     # topic mints its own Crystal minutes after it goes silent — without waiting
@@ -1834,10 +1839,10 @@ def _journal_messages(
     fallback_sid: bool = True,
     source_at: Optional[str] = None,
     saved_only: bool = False,
-    next_start: bool = False,
+    copy: bool = False,
 ) -> Optional[str]:
     """Persist ``messages`` to the pending queue under a fresh token.
-    With ``next_start`` this process does not drain them.
+    ``copy``: they stay with this process, see ``enqueue_messages``.
     ``None`` when there was nothing to write or the write failed. With
     ``saved_only`` also ``None`` when they could not be put on disk.
 
@@ -1857,12 +1862,12 @@ def _journal_messages(
         sid = getattr(state, "session_id", None)
         session_id = sid if isinstance(sid, str) else None
     token = uuid.uuid4().hex
-    if next_start:
-        _for_next_start(token)
+    of_copy = {"copy": True, "home": getattr(state, "_turn_home", None)} if copy else {}
     try:
         where = _enqueue_messages(
             owner, _mark_saves(state, messages), session_id=session_id, token=token, crystal=crystal,
             attempts=attempts, source_at=source_at, vault=_local_vault(state),
+            **of_copy,
         )
     except Exception as exc:
         logger.warning("TotalReclaw: pending-queue journal failed: %s", exc)
@@ -1882,31 +1887,45 @@ def _discard_journal(state: "PluginState", token: Optional[str]) -> None:
             logger.debug("journal discard failed: %s", exc)
 
 
-def keep_open_turns(state: "PluginState", session_id: Optional[str]) -> None:
+def keep_open_turns(state: "PluginState", session_id: Optional[str], allowed: bool = True) -> None:
     """Hermes closed the agent of this chat, maybe because the gateway stops.
-    Queue a copy of its open turns, without a model call. The next start reads
-    it. When the chat goes on or ends here, :func:`_drop_kept` removes it."""
+    Queue a copy of its open turns, without a model call. It is read after this
+    process ended. When the chat is read or ends here, the copy goes away.
+    *allowed*: memory is on in this chat."""
     if not state.is_configured() or not hasattr(state, "copy_of"):
         return
     chat = state.copy_of(session_id)
-    if chat is None:
+    if chat is None or not (allowed or _held(chat)):
         return
-    messages = _held(chat) or chat.get_all_messages()
-    eligible = crystal_gate_passes(len(messages), 0)  # then the summary is open too
-    if not eligible:
-        messages = _held(chat, unprocessed=True) or chat.get_unprocessed_messages()
+    everything = _held(chat) or chat.get_all_messages()
+    eligible = crystal_gate_passes(len(everything), 0)  # then the summary is open too
+    messages = everything if eligible else _unread(chat)
+    if not messages:
+        return
     token = _journal_messages(
-        chat, messages, crystal=eligible, saved_only=True, next_start=True, source_at=_last_message_time(chat),
+        chat, messages, crystal=eligible, saved_only=True, copy=True, source_at=_last_message_time(chat),
     )
     if token is None:
-        if messages:
-            logger.warning("TotalReclaw: %d open message(s) could not be kept for a restart", len(messages))
+        logger.warning("TotalReclaw: %d open message(s) could not be kept for a restart", len(messages))
         return
     key = chat.active_conversation_key
     with _chat_lock(state):
         before = _kept(state).pop(key, None)
-        _kept(state)[key] = token
-    _discard_journal(state, before)
+        # Read or ended while this was written? Then nobody would remove it.
+        now = state.copy_of(session_id)
+        found = [] if now is None else _held(now) or now.get_all_messages()
+        same = (
+            [id(m) for m in found[:len(everything)]] == [id(m) for m in everything]
+            and now._last_processed_idx == chat._last_processed_idx
+        )
+        if same:
+            _kept(state)[key] = token
+    for old in (before, None if same else token):
+        _discard_journal(state, old)
+
+
+def _unread(chat) -> list:
+    return _held(chat, unprocessed=True) or chat.get_unprocessed_messages()
 
 
 def _kept(state) -> dict:
@@ -1918,7 +1937,7 @@ def _kept(state) -> dict:
 
 
 def _drop_kept(state, *keys) -> None:
-    """These conversations went on or ended here: remove their copies."""
+    """Remove the copies of these conversations."""
     with _chat_lock(state):
         tokens = [_kept(state).pop(key, None) for key in keys]
     for token in tokens:
@@ -2090,10 +2109,10 @@ def on_session_finalize(state: "PluginState", **kwargs) -> None:
     try:
         for chat in chats or ():
             eligible = _finalize_one_conversation(chat, deadline)
-            _drop_kept(state, chat.active_conversation_key)
             key = chat.active_conversation_key or host_session_id
             if not eligible and key and chat.get_all_messages():
                 carried[key] = chat.capture_live_conversation()
+            _drop_kept(state, chat.active_conversation_key)  # what was not read is queued again
         if chats is None:
             # Legacy state subclass / test mock without slot support.
             _finalize_one_conversation(state, deadline)
