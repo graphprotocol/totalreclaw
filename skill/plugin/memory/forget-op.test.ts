@@ -135,7 +135,7 @@ const tests: Array<[string, () => Promise<void>]> = [
 
 tests.push(['the sweep is sent as one operation, never split', async () => {
   const source = readFileSync(new URL('./forget-deps.ts', import.meta.url), 'utf8');
-  assert.match(source, /\{ atomic: true \}/);
+  assert.match(source, /\{ atomic: true, beforeSend \}/);
 }]);
 
 tests.push(['what one account forgot is not listed for another', async () => {

@@ -83,7 +83,7 @@ function parseJsonContent(content: string): { facts: ParsedFact[]; errors: strin
   try {
     const parsedJson = JSON.parse(content);
 
-    const factArray = Array.isArray(parsedJson) ? parsedJson : parsedJson.facts;
+    const factArray = Array.isArray(parsedJson) ? parsedJson : parsedJson?.facts;
     if (!Array.isArray(factArray)) {
       errors.push('JSON must contain a facts array');
       return { facts, errors };
@@ -91,7 +91,7 @@ function parseJsonContent(content: string): { facts: ParsedFact[]; errors: strin
 
     for (let i = 0; i < factArray.length; i++) {
       const item = factArray[i];
-      if (!item.text || typeof item.text !== 'string') {
+      if (!item?.text || typeof item.text !== 'string') {
         errors.push(`Fact ${i}: missing or invalid text field`);
         continue;
       }
@@ -104,8 +104,9 @@ function parseJsonContent(content: string): { facts: ParsedFact[]; errors: strin
         id: item.id,
       });
     }
-  } catch (e) {
-    errors.push(`JSON parse error: ${e instanceof Error ? e.message : 'Unknown error'}`);
+  } catch {
+    // A parser message quotes the content, so it is not passed on.
+    errors.push('JSON parse error: the content is not valid JSON');
   }
 
   return { facts, errors };
@@ -279,7 +280,8 @@ export async function handleImport(
   }
 
   const result: ImportOutput = {
-    success: true,
+    // False when there were errors and nothing was stored.
+    success: factsImported > 0 || errors.length === 0,
     facts_imported: factsImported,
     facts_skipped: factsSkipped,
     facts_merged: factsMerged,
