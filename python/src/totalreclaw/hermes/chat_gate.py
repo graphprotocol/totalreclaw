@@ -105,6 +105,7 @@ _ENV = {
     # Who wrote the message of this turn, in Hermes that tells it apart from
     # the user of the session.
     "actor_id": "HERMES_SESSION_ACTOR_ID",
+    "user_id_alt": "HERMES_SESSION_USER_ID_ALT",
     "profile": "HERMES_SESSION_PROFILE",
     "session_key": "HERMES_SESSION_KEY",
     "cron": "HERMES_CRON_SESSION",
@@ -599,16 +600,25 @@ NO_SENDER_NOTE = (
 )
 
 
-def _asker() -> str:
-    """Who wrote the message of this turn, or ``""`` when Hermes does not say."""
+def _asker(shared: bool) -> str:
+    """Who wrote the message of this turn, or ``""`` when Hermes does not say.
+    *shared*: the chat is not a direct one."""
     try:
         host, _ = _host_session()
         sender, _ = _sender(host)
         if sender:
             return sender.group_id
         names = getattr(sys.modules.get("gateway.session_context"), "_VAR_MAP", {})
-        # The actor is empty when the message of another person joined the turn.
-        who = host["actor_id" if _ENV["actor_id"] in names else "user_id"].strip()
+        if _ENV["actor_id"] in names:
+            # Empty when the message of another person joined the turn.
+            who = host["actor_id"].strip()
+        else:
+            # The user of the session. In a session that members share, a
+            # message of another one can run or join under this name.
+            who = host["user_id"].strip()
+            own = {who, host["user_id_alt"].strip()} - {""}
+            if shared and host["session_key"].split(":")[-1] not in own:
+                who = ""
         return f"{host['platform']}:{who}" if who else ""
     except Exception as exc:  # noqa: BLE001 - not known
         logger.debug("TotalReclaw: sender not known (%s)", type(exc).__name__)
@@ -618,7 +628,8 @@ def _asker() -> str:
 def as_asker(chat: Decision, handler: Callable[..., Any], args: Any, kwargs: dict) -> Callable[[], Any]:
     """The tool call, to be awaited, with the sender of this turn noted for its
     confirmations. Call it in the host's own context."""
-    who, shared = _asker(), bool(chat.groups)
+    shared = bool(chat.groups)
+    who = _asker(shared)
 
     async def run() -> Any:
         with asking(who, shared):

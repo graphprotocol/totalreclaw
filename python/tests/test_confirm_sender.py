@@ -16,8 +16,19 @@ from .test_hermes_chat_gate import DIRECT, GID, GROUP, allow, host  # noqa: F401
 from .test_pinned_confirm_778 import OPS, _setup
 
 PLAIN = "User likes jazz"
-ANN = {"user_id": "1"}
-BEN = {"user_id": "2"}
+
+
+def _own_key(user_id):
+    return f"agent:main:telegram:group:-1001:{user_id}"
+
+
+def _member(user_id):
+    """A member of the group, with a session of their own."""
+    return {"user_id": user_id, "key": _own_key(user_id)}
+
+
+ANN = _member("1")
+BEN = _member("2")
 
 
 def _call(fn, state, args):
@@ -99,7 +110,7 @@ def test_a_yes_carried_to_the_next_question(env, group):  # noqa: F811
     assert _stored(vault) == [SECRET_FACT]
 
 
-@pytest.mark.parametrize("who", [{}, ANN])
+@pytest.mark.parametrize("who", [{}, {"user_id": "1"}])
 def test_a_direct_chat_without_a_later_sender_name(host, who):  # noqa: F811
     host.chat(DIRECT, **who)
     fn, _client, mutator, state, args, done_key = _setup("forget")
@@ -117,6 +128,15 @@ def test_a_group_where_hermes_gives_no_sender(group):
     assert "direct chat or in the terminal" in out["next_step"]
 
 
+@pytest.mark.parametrize("key", [{"key": "agent:main:telegram:group:-1001"}, {}])
+def test_a_shared_session_on_a_hermes_without_an_actor(group, key):
+    group.chat(GROUP, user_id="1", **key)
+    fn, _client, mutator, state, args, done_key = _setup("forget")
+    out = _call(fn, state, args)
+    assert out[done_key] is False and "confirm_token" not in out
+    assert out["next_step"] == chat_gate.NO_SENDER_NOTE
+
+
 def test_the_sender_is_gone_when_the_yes_comes(group):
     fn, _client, mutator, state, args, done_key = _setup("forget")
     args["confirm_token"] = _call(fn, state, args)["confirm_token"]
@@ -128,7 +148,7 @@ def test_the_sender_is_gone_when_the_yes_comes(group):
 
 def test_a_message_from_another_agent_is_not_the_yes(host, tmp_path, monkeypatch):  # noqa: F811
     allow(tmp_path, "bot:helper")
-    host.chat(DIRECT, **ANN)
+    host.chat(DIRECT, user_id="1")
     fn, _client, mutator, state, args, done_key = _setup("forget")
     args["confirm_token"] = _call(fn, state, args)["confirm_token"]
     chat_gate.turn_author("bot:helper", "helper", True)
@@ -154,7 +174,7 @@ def test_with_the_session_classes_of_hermes(monkeypatch, tmp_path):
 
     def turn(user_id):
         note_turn_completed("s")
-        ctx.set_session_vars(**GROUP, user_id=user_id)
+        ctx.set_session_vars(**GROUP, user_id=user_id, session_key=_own_key(user_id))
 
     try:
         turn("1")
