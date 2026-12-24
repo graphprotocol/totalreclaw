@@ -9,7 +9,7 @@
 import { decodeFunctionData, encodeAbiParameters, parseAbi, recoverAddress, toHex, type Hex } from 'viem';
 import { entryPoint07Address, getUserOperationHash } from 'viem/account-abstraction';
 import { mnemonicToAccount } from 'viem/accounts';
-import { submitFactBatchOnChain, submitFactOnChain, getSubgraphConfig } from '../src/subgraph/store';
+import { encodeFactProtobuf, submitFactBatchOnChain, submitFactOnChain, getSubgraphConfig } from '../src/subgraph/store';
 import { submitOutcome } from '../src/forget/submit-outcome';
 import { RecentWrites, submitTracked } from '../src/subgraph/recent-writes';
 import { DEPLOY_WAIT, deployRefusal, resetDeployState } from '../src/subgraph/deploy-state';
@@ -229,8 +229,29 @@ async function expectOwnCall(op: any, payloads: Buffer[], deployed: boolean) {
   );
 }
 
-const ONE = [Buffer.from('fact-one')];
-const TWO = [Buffer.from('fact-one'), Buffer.from('fact-two')];
+/** A record that names `owner`; the client sends only records that name its own account. */
+const record = (id: string, owner: string = SENDER) =>
+  encodeFactProtobuf({
+    id, timestamp: '2026-01-01T00:00:00.000Z', owner, encryptedBlob: 'ab', blindIndices: [],
+    decayScore: 0.5, source: 's', contentFp: '', agentId: 'a',
+  });
+const ONE = [record('fact-one')];
+const TWO = [record('fact-one'), record('fact-two')];
+
+test.each([
+  ['single', [record('fact-one', OTHER_VALUES.sender)]],
+  ['single, no owner to read', [Buffer.from('fact-one')]],
+  ['batch with one other owner', [record('fact-one'), record('fact-two', mnemonicToAccount(PHRASE).address)]],
+])('a record that does not name the sender is not sent (%s)', async (_name, payloads) => {
+  const sent: any[] = [];
+  const error = await write(payloads, { deployed: true, extra: false, sent }).then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect((error as Error).name).toBe('RecordOwnerError');
+  expect(submitOutcome(error)).toBe('refused');
+  expect(sent).toHaveLength(0);
+});
 
 describe.each([
   ['single, first write', ONE, false],
