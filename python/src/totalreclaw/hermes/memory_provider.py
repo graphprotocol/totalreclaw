@@ -834,16 +834,15 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
     # ------------------------------------------------------------------
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs: Any) -> None:
-        """Per-user-turn tick — intentionally a counting no-op (§5.3).
+        """Per-user-turn tick: note who wrote the message. Counts nothing (§5.3).
 
         Turn counting is owned solely by ``sync_turn`` (via ``ingest_turn``),
         which Hermes drives every turn through ``memory_manager.sync_all`` —
         reliable, unlike ``on_turn_start`` (upstream NousResearch/hermes-agent
         #7193 doesn't fire it for some configs). Incrementing here too would
-        double-count against ``sync_turn``. Kept as a no-op so the ABC hook
-        stays satisfied without touching the turn counter.
+        double-count against ``sync_turn``.
         """
-        return
+        chat_gate.turn_author(kwargs.get("author_id"), kwargs.get("author_name"), kwargs.get("author_is_bot"))
 
     def on_pre_compress(self, messages: Optional[List[Dict[str, Any]]] = None, **kwargs: Any) -> str:
         """Hermes compaction hook — extract facts before context discard."""

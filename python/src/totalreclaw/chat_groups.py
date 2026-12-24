@@ -226,7 +226,8 @@ def jobs_allowed() -> bool:
 
 
 def is_allowed(gid: Optional[str]) -> bool:
-    return bool(gid) and gid in allowed_groups()
+    """``<platform>:?`` is a sender without an id: nobody can allow it."""
+    return bool(gid) and not gid.endswith(":?") and gid in allowed_groups()
 
 
 # --- text that waits ---------------------------------------------------------
@@ -285,7 +286,8 @@ def groups_of(messages: Iterable[Any]) -> dict:
     for m in messages:
         groups = m.get("groups") if isinstance(m, dict) else None
         for g, at in (groups if isinstance(groups, dict) else {}).items():
-            out[g] = at if g not in out else None if None in (at, out[g]) else min(at, out[g])
+            both = (at, out.get(g, at))  # 0 (memory was off) beats "not known"
+            out[g] = 0 if 0 in both else None if None in both else min(both)
     return out
 
 

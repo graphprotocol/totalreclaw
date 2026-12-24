@@ -184,6 +184,8 @@ def test_the_earliest_time_counts():
         assert cg.groups_of(order) == {"a:1": 5, "a:2": 9}
         assert cg.groups_of([{"groups": {"a:1": None}}, *order])["a:1"] is None
         assert cg.groups_of([*order, {"groups": {"a:1": None}}])["a:1"] is None
+        off = [{"groups": {"a:1": 0}}, {"groups": {"a:1": None}}, *order]  # said while memory was off
+        assert cg.groups_of(off)["a:1"] == cg.groups_of(off[::-1])["a:1"] == 0
 
 
 def test_a_broken_file_is_logged_once(folder, caplog):
@@ -203,3 +205,9 @@ def test_a_broken_file_is_logged_once(folder, caplog):
 def test_a_key_without_a_chat_names_none():
     for word in ("main", "detached", "subagent", "cron"):
         assert cg.chat_of_key(f"agent:main:{word}:s1") is None
+
+
+def test_a_sender_without_an_id_can_never_be_allowed(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+    (tmp_path / "groups.json").write_text('{"allowed": ["a2a:?", "bot:helper"]}')
+    assert cg.is_allowed("bot:helper") and not cg.is_allowed("a2a:?")
