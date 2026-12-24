@@ -8,7 +8,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SharedForgottenList } from './forget-ledger.js';
+import { SharedForgottenList } from '../forget/ledger.js';
 import { digestStop, forgottenRows, guardedStore, hiddenRows, sendGuarded, writeGuard } from './forget-write-guard.js';
 import { groupAndStoreAdaptive } from '../subgraph/batch-sizing.js';
 import { RecentWrites } from '../forget/recent-writes.js';
@@ -20,7 +20,7 @@ import type { ExtractedFact } from '../extraction/extractor.js';
 const SCUBA = 'User wants to get a scuba diving certification';
 const PIZZA = "User's favourite pizza topping is mushroom";
 const list = (...texts: string[]) => {
-  const l = new SharedForgottenList(mkdtempSync(join(tmpdir(), 'guard-')), `0x${'ab'.repeat(20)}`, Buffer.alloc(32, 1));
+  const l = new SharedForgottenList(mkdtempSync(join(tmpdir(), 'guard-')), `0x${'ab'.repeat(20)}`, Buffer.alloc(32, 1), () => createRequire(import.meta.url)('@totalreclaw/core'));
   texts.forEach((text, i) => l.add({ id: `f${i}`, text }));
   return l;
 };
@@ -306,7 +306,7 @@ tests.push(['a core error hides the row and stops nothing', () => {
 tests.push(['memory_save says so when the list cannot be read', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'guard-'));
   writeFileSync(join(dir, `forget-ledger-0x${'ab'.repeat(20)}.sealed`), 'broken');
-  const l = new SharedForgottenList(dir, `0x${'ab'.repeat(20)}`, Buffer.alloc(32, 1));
+  const l = new SharedForgottenList(dir, `0x${'ab'.repeat(20)}`, Buffer.alloc(32, 1), () => createRequire(import.meta.url)('@totalreclaw/core'));
   const out = await guardedStore(async () => ({ ok: true, stored: 1 }), () => l)({ text: PIZZA });
   assert.match(String((out.details as { forgotten_check?: string })?.forgotten_check), /cannot be read/);
 }]);
