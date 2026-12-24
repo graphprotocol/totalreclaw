@@ -30,7 +30,7 @@ const wiring: Array<[string, string, RegExp]> = [
   ['the digest is not used after a forget', index, /forgottenAt: forgottenList\(\)\?\.changedAt,/],
   ['the digest is compiled without forgotten rows', index, /forgotten: forgottenRows\(forgottenList\(\)\),/],
   ['automatic recall leaves forgotten and just removed rows out', index, /justRemoved\([^\n]*recentWrites\)\) continue;[\s\S]*?\(id\) => recallBlobs\.get\(id\) \?\? ''/],
-  ['the existing-memories block hides them', index, /hiddenRows\(subgraphOwner \|\| userId, rows, forgottenList\(\), recentWrites\)/],
+  ['the existing-memories block hides them', index, /hiddenRows\(accountOwner\(\), rows, forgottenList\(\), recentWrites\)/],
   ['search hides them', index, /justRemoved\([^\n]*recentWrites\)\) continue;[\s\S]*?\(id\) => blobs\.get\(id\) \?\? ''/],
   ['get hides it', index, /hiddenRows\(subgraphOwner, \[row\], forgottenList\(\), recentWrites\)/],
   ['pin and retype see the saved list', index, /\}, recentWrites, forgottenList\(\)\);/],
