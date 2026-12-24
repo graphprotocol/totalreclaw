@@ -301,3 +301,20 @@ def test_relative_clauses_give_no_fact(sentence):
 )
 def test_clause_start_lead_ins_still_match(sentence, expected):
     assert _texts(sentence) == expected
+
+
+def test_hermes_without_a_model_keeps_the_turns_unread(tmp_path):
+    """With a Hermes install, no usable provider means no extraction at all."""
+    (tmp_path / ".hermes").mkdir()
+    (tmp_path / ".hermes" / "config.yaml").write_text("model:\n  provider: openai-codex\n")
+
+    async def unavailable(messages, *a, outcome=None, **k):
+        outcome["llm"] = "unavailable"
+        return []
+
+    state, _ = _make_state()
+    heuristic = MagicMock(return_value=[])
+    with patch.dict(os.environ, {"HOME": str(tmp_path)}, clear=True):
+        _run(state, llm=unavailable, heuristic=heuristic, llm_config=None)
+    heuristic.assert_not_called()
+    assert state.get_unprocessed_messages()
