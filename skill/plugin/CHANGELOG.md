@@ -33,6 +33,7 @@ If you use the plugin and the MCP server on one computer, update both.
 - **Automatic memory is more reliable** (#929, #1056, #1104): it reads everything since its last run; the last turns before a compaction or reset are saved; a failed extraction is logged and tried again, up to 5 times; a hung one is given up after 15 minutes; the plugin and the MCP server no longer capture the same turns; the whole conversation is no longer read again on OpenClaw 2026.6.11.
 - Current Claude models and OpenAI reasoning models work for extraction (#917). A slow or failing cheap model that the plugin picked is replaced by your main model for a while.
 - **An import reads all of each conversation in parts**, says which parts it could not read and reads them with `--resume`. It only adds memories. It refuses a binary or UTF-16 file. `import status` no longer starts a second copy of a running import (#970).
+- A memory that you save again after you removed it is stored, also right after the removal.
 - Pin, unpin, retype and set_scope keep what the memory had and no longer remove it without storing the new one (#954).
 - The account address is computed on your computer. Nothing is saved or searched until it is known. A new account's first save and registration are tried again.
 - Fact ids work on both versions of the on-chain contract, and a contract switch no longer breaks writes for hours.
