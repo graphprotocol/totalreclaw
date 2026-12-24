@@ -30,7 +30,12 @@ let whileReading: (() => void) | undefined;
 const origHomedir = os.homedir;
 
 const store = (entries: unknown) => fs.writeFileSync(path.join(sessions, 'sessions.json'), JSON.stringify(entries));
-const groups = (body: unknown) => fs.writeFileSync(path.join(home, '.totalreclaw', 'groups.json'), JSON.stringify(body));
+/** The owner's file; each group allowed a moment ago unless `since` says else. */
+const groups = (body: { allowed: string[]; jobs?: boolean; since?: Record<string, number> }) =>
+  fs.writeFileSync(
+    path.join(home, '.totalreclaw', 'groups.json'),
+    JSON.stringify({ since: Object.fromEntries(body.allowed.map((id) => [id, Date.now() - 5])), ...body }),
+  );
 const stored = (file: string) => JSON.parse(fs.readFileSync(stateFile, 'utf-8'))[file];
 
 /** Append one line of the run `runId`. */
@@ -269,4 +274,29 @@ it('nothing is stored when the group is blocked while the model reads', async ()
   expect(read).toEqual(['blocked meanwhile']);
   expect(written).toEqual([]);
   expect(stored(file).offset).toBe(fs.statSync(file).size);
+});
+
+it('what a group said before it was allowed is not read, also when no poll came between', async () => {
+  turn('group', GROUP, 'said before the allow');
+  groups({ allowed: ['telegram:-100'], since: { 'telegram:-100': Date.now() + 1 } });
+  await polls();
+  expect(extracted).toEqual([]);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  turn('group', GROUP, 'said after it');
+  await polls();
+  expect(extracted).toEqual(['said after it', 'ok']);
+});
+
+it('what the plugin closed is not read', async () => {
+  const from = Date.now() - 1000;
+  turn('direct', DIRECT, 'in a turn without memory');
+  const to = Date.now();
+  fs.writeFileSync(
+    path.join(home, '.totalreclaw', 'groups-marks.json'),
+    JSON.stringify({ marks: {}, closed: { [DIRECT]: [[from, to]] } }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  turn('direct', DIRECT, 'later');
+  await polls();
+  expect(extracted).toEqual(['later', 'ok']);
 });

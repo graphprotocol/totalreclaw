@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 
 import { normalizeId } from './decide.js';
+import type { Range } from './closed.js';
 
 export const GROUPS_FILE = 'groups.json';
 export const SEEN_FILE = 'groups-seen.json';
@@ -125,17 +126,38 @@ function withLock<T>(file: string, work: () => T): T {
 /**
  * Change `groups.json` under a lock. Only the owner's command gets here. Throws
  * when another writer holds the lock, or when the file is broken (never
- * overwritten).
+ * overwritten). `since`: when each group was allowed.
  */
 function change(dir: string, edit: (now: { allowed: string[]; jobs: boolean }) => void): void {
   const file = path.join(dir, GROUPS_FILE);
   withLock(file, () => {
     const { data, list } = readFile(file, 'allowed');
     const next = { allowed: cleanIds(list), jobs: data.jobs === true };
+    const before = new Set(next.allowed);
+    const known = isRecord(data.since) ? (data.since as Record<string, number>) : {};
+    const old = mtime(file);
     edit(next);
+    const since: Record<string, number> = {};
+    for (const gid of next.allowed) since[gid] = known[gid] ?? (before.has(gid) ? old : Date.now());
     // Fields this version does not know stay.
-    writeJson(file, { ...data, ...next });
+    writeJson(file, { ...data, ...next, since });
   });
+}
+
+const mtime = (file: string): number => Math.ceil(fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+
+/**
+ * Since when `gid` is allowed. Not saved (an edit by hand): since the last
+ * change of the file, which is not earlier.
+ */
+export function allowedSince(dir: string, gid: string): number {
+  const file = path.join(dir, GROUPS_FILE);
+  try {
+    const at = (readFile(file, 'allowed').data.since as Record<string, unknown> | undefined)?.[gid];
+    return typeof at === 'number' ? at : mtime(file);
+  } catch {
+    return Date.now();
+  }
 }
 
 /** Allow or block one group. */
@@ -197,33 +219,76 @@ export function noteSeen(dir: string, gid: string | undefined, name?: unknown, n
 
 export const MARKS_FILE = 'groups-marks.json';
 
-/**
- * Sessions that a group message reached since their last reset, with the
- * groups. No file: none. A file that cannot be read throws, so memory is off.
- */
-export function readMarks(dir: string): Record<string, string[]> {
+interface Marks {
+  /** Sessions that a group message reached since their last reset, with the groups. */
+  marks: Record<string, string[]>;
+  /** Per session: what was said without memory, never read again. */
+  closed?: Record<string, Range[]>;
+  /** Nothing up to then is read in any session: the file had to be replaced. */
+  before?: number;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** No file: empty. A file that cannot be read throws, so memory is off. */
+function readMarksFile(dir: string): Marks {
   let text: string;
   try {
     text = fs.readFileSync(path.join(dir, MARKS_FILE), 'utf-8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { marks: {} };
     throw err;
   }
-  const marks = (JSON.parse(text) as { marks?: unknown })?.marks;
-  if (!marks || typeof marks !== 'object' || Array.isArray(marks)) throw new Error('no marks');
-  return marks as Record<string, string[]>;
+  const data = JSON.parse(text) as Marks;
+  if (!isRecord(data?.marks) || (data.closed !== undefined && !isRecord(data.closed))) throw new Error('no marks');
+  return data;
 }
+
+/**
+ * A marks file that is there but holds no marks is moved aside, and a new one
+ * starts that lets nothing from before now be read. True when that was done.
+ * Throws when the file cannot be read or written at all.
+ */
+export function replaceBrokenMarks(dir: string): boolean {
+  const file = path.join(dir, MARKS_FILE);
+  try {
+    readMarksFile(dir);
+    return false;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code) throw err;
+    // A copy first: there is no moment without a marks file, also on a full disk.
+    fs.copyFileSync(file, `${file}.broken`);
+    writeJson(file, { marks: {}, before: Date.now() });
+    return true;
+  }
+}
+
+export const readMarks = (dir: string): Record<string, string[]> => readMarksFile(dir).marks;
 
 export function addMark(dir: string, sessionKey: string, gid: string): void {
-  const marks = readMarks(dir);
-  const groups = marks[sessionKey] ?? [];
+  const data = readMarksFile(dir);
+  const groups = data.marks[sessionKey] ?? [];
   if (groups.includes(gid)) return;
-  writeJson(path.join(dir, MARKS_FILE), { marks: { ...marks, [sessionKey]: [...groups, gid] } });
+  writeJson(path.join(dir, MARKS_FILE), { ...data, marks: { ...data.marks, [sessionKey]: [...groups, gid] } });
 }
 
+export function readClosed(dir: string, sessionKey: string): { ranges: Range[]; before: number } {
+  const data = readMarksFile(dir);
+  return { ranges: data.closed?.[sessionKey] ?? [], before: data.before ?? 0 };
+}
+
+export function setClosed(dir: string, sessionKey: string, ranges: Range[]): void {
+  const data = readMarksFile(dir);
+  writeJson(path.join(dir, MARKS_FILE), { ...data, closed: { ...data.closed, [sessionKey]: ranges } });
+}
+
+/**
+ * A reset: the next history of this session starts empty. A sub-agent keeps its
+ * mark. What was closed stays closed: old text can still be read from files.
+ */
 export function clearMark(dir: string, sessionKey: string): void {
-  const marks = readMarks(dir);
-  if (!(sessionKey in marks)) return;
-  delete marks[sessionKey];
-  writeJson(path.join(dir, MARKS_FILE), { marks });
+  const data = readMarksFile(dir);
+  if (!(sessionKey in data.marks)) return;
+  delete data.marks[sessionKey];
+  writeJson(path.join(dir, MARKS_FILE), data);
 }

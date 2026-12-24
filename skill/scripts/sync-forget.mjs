@@ -25,6 +25,7 @@ const FILES = {
   'capture-state.ts': 'mcp/src/capture/capture-state.ts',
 };
 const TO_MCP = {
+  'mcp/src/chat-groups/closed.ts': 'skill/plugin/chat-groups/closed.ts',
   'mcp/src/chat-groups/decide.ts': 'skill/plugin/chat-groups/decide.ts',
   'mcp/src/chat-groups/files.ts': 'skill/plugin/chat-groups/files.ts',
 };

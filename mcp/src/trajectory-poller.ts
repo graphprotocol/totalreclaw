@@ -457,17 +457,12 @@ export function startTrajectoryPoller(
       if (files.length === 0) return;
 
       const extractInterval = deps.getExtractInterval();
-      // One answer per message; each different turn is asked once.
+      // One answer per message.
       const verdicts = async (turns: Array<ReaderTurn | undefined>) => {
         const mayRead = chatGate(path.dirname(stateFile));
-        const asked = new Map<string, Awaited<ReturnType<typeof mayRead>>>();
         const answers: Array<Awaited<ReturnType<typeof mayRead>>> = [];
-        for (const turn of turns) {
-          const id = JSON.stringify(turn ?? null);
-          // No session key: nothing says where it was said.
-          if (!asked.has(id)) asked.set(id, turn ? await mayRead(turn) : 'no');
-          answers.push(asked.get(id)!);
-        }
+        // No session key: nothing says where it was said.
+        for (const turn of turns) answers.push(turn ? await mayRead(turn) : 'no');
         return answers;
       };
       let stateChanged = false;
@@ -976,7 +971,7 @@ export function parseNewMessages(
           messages.push({ role: 'assistant', content });
           const asked = runOf(id).asked;
           // No question, or one of another chat: nothing says where it was said.
-          said = asked && asked.sessionKey === evt.sessionKey ? asked : undefined;
+          said = asked && asked.sessionKey === evt.sessionKey ? { ...asked, at: [...(asked.at ?? []), evt.ts] } : undefined;
         }
       }
     } catch {
@@ -992,6 +987,7 @@ export function parseNewMessages(
 
 interface TrajectoryLine {
   type?: string;
+  ts?: string;
   sessionKey?: string;
   runId?: string;
   data?: { prompt?: unknown; assistantTexts?: string[]; trigger?: string; messageProvider?: string };
@@ -1019,7 +1015,7 @@ function noteLine(evt: TrajectoryLine, run: Run): void {
     run.asked = undefined;
     return;
   }
-  const asked: ReaderTurn = { ...run.started, sessionKey };
+  const asked: ReaderTurn = { ...run.started, sessionKey, at: [evt.ts] };
   // Another session asks: its text may come from a group, and the answer goes back.
   if (prompt.includes('[Inter-session message')) asked.inputProvenance = { kind: 'inter_session' };
   // The host's own words about the chat, before the text of the turn.
