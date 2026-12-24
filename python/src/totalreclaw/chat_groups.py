@@ -225,8 +225,12 @@ def jobs_allowed() -> bool:
     return (_settings() or {}).get("jobs") is True
 
 
+#: ``<platform>:?`` is a sender without an id: nobody can allow it.
+NO_ID = ":?"
+
+
 def is_allowed(gid: Optional[str]) -> bool:
-    return bool(gid) and gid in allowed_groups()
+    return bool(gid) and not gid.endswith(NO_ID) and gid in allowed_groups()
 
 
 #: The owner's command in a direct chat.
@@ -313,7 +317,8 @@ def groups_of(messages: Iterable[Any]) -> dict:
     for m in messages:
         groups = m.get("groups") if isinstance(m, dict) else None
         for g, at in (groups if isinstance(groups, dict) else {}).items():
-            out[g] = at if g not in out else None if None in (at, out[g]) else min(at, out[g])
+            both = (at, out.get(g, at))  # 0 (memory was off) beats "not known"
+            out[g] = 0 if 0 in both else None if None in both else min(both)
     return out
 
 
@@ -537,7 +542,7 @@ def _open_notice() -> int:
     allowed = allowed_groups()
     if data.get("notice") or _notice_turns(data) + _uncounted_turns >= MAX_NOTICE_TURNS:
         return 0
-    return sum(e["id"] not in allowed for e in data["seen"])
+    return sum(e["id"] not in allowed and not e["id"].endswith(NO_ID) for e in data["seen"])
 
 
 def notice() -> Optional[str]:
@@ -576,6 +581,12 @@ def _shown(gid: str) -> str:
     return "".join(ch if ch.isprintable() else "?" for ch in gid)
 
 
+def _state(gid: str, on: bool) -> str:
+    if gid.endswith(NO_ID):
+        return "off. This sender gives no id, so I cannot allow it"
+    return "on" if on else "off"
+
+
 def _name(entry: dict) -> str:
     """The group chooses its name, so it always comes last."""
     return f" Name: {entry['name']}." if entry.get("name") else ""
@@ -598,10 +609,10 @@ def _list_text() -> str:
             lines.append("I have not seen a group yet. Write to me in the group once, then try again.")
     lines += [
         f"{e['n']}. {_shown(e['id'])} (first seen {str(e.get('first') or e.get('date') or 'before')[:10]}): "
-        f"{'on' if e['id'] in allowed else 'off'}.{_name(e)}"
+        f"{_state(e['id'], e['id'] in allowed)}.{_name(e)}"
         for e in seen
     ]
-    lines += [f"{gid}: on." for gid in sorted(allowed - {e["id"] for e in seen})]
+    lines += [f"{gid}: {_state(gid, True)}." for gid in sorted(allowed - {e["id"] for e in seen})]
     lines.append(f"Scheduled jobs: {'on' if jobs_allowed() else 'off'}.")
     if len(seen) >= MAX_SEEN:
         lines.append("The list is full. To make room: remove <number>.")
@@ -645,7 +656,10 @@ def _run_command(args: Any) -> str:
         return _HELP
     on = action == "allow"
     if target == "jobs" and action != "remove":
-        return _saved(lambda data: data.update(jobs=on)) or (
+        failed = _saved(lambda data: data.update(jobs=on))
+        if not failed and jobs_allowed() != on:
+            failed = f"Scheduled jobs: still {'off' if on else 'on'}. Please try again."
+        return failed or (
             "Scheduled jobs: on. A job or a worker of the task board can now use your memory, also when I "
             "cannot tell who made it. Groups stay off unless you allow them."
             if on else "Scheduled jobs: off. A job uses memory only between direct chats."
@@ -661,6 +675,8 @@ def _run_command(args: Any) -> str:
             "There is no group with this number.")
         return f"{problem}\n{_list_text()}"
     label, name = _shown(gid), _name(entry or {})
+    if on and gid.endswith(NO_ID):
+        return f"{label}: {_state(gid, on)}.{name}"
 
     def change(data: dict) -> None:
         data["allowed"] = [e for e in data["allowed"] if not (isinstance(e, str) and _clean(e) == gid)]
@@ -670,6 +686,8 @@ def _run_command(args: Any) -> str:
     failed = _saved(change)
     if failed:
         return failed
+    if is_allowed(gid) != on:  # somebody else wrote the file, or it cannot be read
+        return f"{label}: still {'off' if on else 'on'}. Please try again.{name}"
     if on:
         return (
             f"{label}: on. Everybody in this group who can talk to me can now read, change "

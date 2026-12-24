@@ -474,6 +474,8 @@ def test_the_earliest_time_counts():
         assert cg.groups_of(order) == {"a:1": 5, "a:2": 9}
         assert cg.groups_of([{"groups": {"a:1": None}}, *order])["a:1"] is None
         assert cg.groups_of([*order, {"groups": {"a:1": None}}])["a:1"] is None
+        off = [{"groups": {"a:1": 0}}, {"groups": {"a:1": None}}, *order]  # said while memory was off
+        assert cg.groups_of(off)["a:1"] == cg.groups_of(off[::-1])["a:1"] == 0
 
 
 def test_a_broken_file_is_logged_once(folder, caplog):
@@ -493,3 +495,35 @@ def test_a_broken_file_is_logged_once(folder, caplog):
 def test_a_key_without_a_chat_names_none():
     for word in ("main", "detached", "subagent", "cron"):
         assert cg.chat_of_key(f"agent:main:{word}:s1") is None
+
+
+def test_a_sender_without_an_id_can_never_be_allowed(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+    (tmp_path / "groups.json").write_text('{"allowed": ["a2a:?", "bot:helper"]}')
+    assert cg.is_allowed("bot:helper") and not cg.is_allowed("a2a:?")
+
+
+def test_a_sender_without_an_id_on_the_list(folder):
+    cg.note_seen("a2a:?", "Somebody")
+    assert cg.notice() is None  # there is nothing to allow
+    off = "a2a:?: off. This sender gives no id, so I cannot allow it. Name: Somebody."
+    assert cg.owner_command("allow 1") == cg.owner_command("allow a2a:?") == off
+    assert not cg.groups_path().exists()
+    cg.groups_path().write_text('{"allowed": ["a2a:?", "b:?"]}')  # by hand
+    text = cg.owner_command()
+    assert "1. a2a:? (first seen" in text and "): off. This sender gives no id" in text
+    assert "b:?: off. This sender gives no id, so I cannot allow it." in text
+    assert "a2a:?: off. I no longer" in cg.owner_command("block 1")
+
+
+@pytest.mark.parametrize("command, before, answer", [
+    ("allow a:1", {"allowed": []}, "a:1: still off. Please try again."),
+    ("block a:1", {"allowed": ["a:1"]}, "a:1: still on. Please try again."),
+    ("allow jobs", {"allowed": []}, "Scheduled jobs: still off. Please try again."),
+    ("block jobs", {"allowed": [], "jobs": True}, "Scheduled jobs: still on. Please try again."),
+])
+def test_the_answer_comes_from_the_state_after_the_change(folder, monkeypatch, command, before, answer):
+    """Another program puts its own state back right after the change."""
+    write = cg._write_json
+    monkeypatch.setattr(cg, "_write_json", lambda path, data: write(path, before))
+    assert cg.owner_command(command) == answer

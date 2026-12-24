@@ -197,6 +197,7 @@ _SLOT_FIELDS = (
     "_last_activity",
     "_last_turn_at",
     "_pending_extract_buffer",
+    "_explicit_saves",
     "_extraction_deferred",
     "_extraction_outage_streak",
     "_extraction_cut_off_streak",
@@ -204,7 +205,7 @@ _SLOT_FIELDS = (
 
 # Fields added after the slot layout shipped: a slot captured without them
 # restores to these defaults instead of raising KeyError.
-_SLOT_DEFAULTS = {"_extraction_deferred": False, "_extraction_outage_streak": 0,
+_SLOT_DEFAULTS = {"_explicit_saves": [], "_extraction_deferred": False, "_extraction_outage_streak": 0,
                   "_extraction_cut_off_streak": 0, "_last_turn_at": 0.0}
 
 
@@ -418,6 +419,8 @@ class AgentState:
         # buffer to suppress duplicates of content the next auto-
         # extraction batch will capture. Bounded to last 10 entries.
         self._pending_extract_buffer: list[dict] = []
+        #: Normalized user messages a ``totalreclaw_remember`` was left to (#1098).
+        self._explicit_saves: list[str] = []
         self._suppressed_manual_writes: int = 0
         # #662 — latch for the relay read-pause (episode, kind) last
         # announced in full to the user (via auto-recall or a tool
@@ -1040,6 +1043,7 @@ class AgentState:
         self._last_processed_idx = 0
         self._turn_count = 0
         self._pending_extract_buffer = []
+        self._explicit_saves = []
         self._session_id = None
         self._session_id_from_host = False
         self._last_activity = 0.0
@@ -1384,8 +1388,15 @@ class AgentState:
             # Either direction of containment counts. Catches agent
             # paraphrase-shortening AND verbatim echo.
             if norm in other or other in norm:
+                saves = getattr(self, "_explicit_saves", [])
+                self._explicit_saves = [*saves, other][-20:]
                 return True
         return False
+
+    def holds_explicit_save(self, content) -> bool:
+        """Is *content* a message a save the user asked for was left to?"""
+        saves = getattr(self, "_explicit_saves", None)
+        return bool(saves) and isinstance(content, str) and _normalize_for_dedup(content) in saves
 
     def increment_suppressed_writes(self) -> None:
         """Increment the suppressed-manual-writes counter (F7)."""

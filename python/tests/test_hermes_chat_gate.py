@@ -76,6 +76,8 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     monkeypatch.setattr(chat_gate, "_said_at", type(chat_gate._said_at)())
+    monkeypatch.setattr(chat_gate, "_author", contextvars.ContextVar("author", default=None))
+    monkeypatch.setattr(chat_gate, "_STARTED_BY", "")
     return Host(monkeypatch)
 
 
@@ -314,9 +316,8 @@ def test_the_owners_switch_for_jobs(host, tmp_path):
     (tmp_path / "groups.json").write_text(json.dumps({"allowed": [], "jobs": True}))
     host.cron(None)
     assert chat_gate.decide().allowed
-    host.cron({"platform": "a2a", "chat_id": "c1"}, [DIRECT])
-    assert chat_gate.decide().allowed
-    for origin, targets in ((GROUP, [GROUP]), (GROUP, []), (None, [GROUP]), (DIRECT, [{"platform": "discord", "chat_id": "9"}])):
+    for origin, targets in ((GROUP, [GROUP]), (GROUP, []), (None, [GROUP]), (DIRECT, [{"platform": "discord", "chat_id": "9"}]),
+                            ({"platform": "a2a", "chat_id": "c1"}, [DIRECT])):
         host.cron(origin, targets)  # the switch never allows a group or an unknown target
         assert not chat_gate.decide().allowed
     (tmp_path / "groups.json").write_text(json.dumps({"allowed": [], "jobs": "yes"}))
@@ -535,8 +536,9 @@ def test_every_provider_tool_is_off_in_a_group(host, monkeypatch, state):
 def test_the_answer_says_why(host, monkeypatch):
     host.chat(GROUP)
     seen = [chat_gate.decide()]
-    host.chat({"platform": "a2a", "chat_type": "dm", "chat_id": "c1"})
-    seen.append(chat_gate.decide())
+    for platform in ("ntfy", "a2a"):
+        host.chat({"platform": platform, "chat_type": "dm", "chat_id": "c1"})
+        seen.append(chat_gate.decide())
     host.vars = {}
     seen.append(chat_gate.decide())
     host.cron(None)
@@ -546,7 +548,8 @@ def test_the_answer_says_why(host, monkeypatch):
     seen.append(chat_gate.decide())
     notes = [json.loads(chat_gate.refusal(c))["user_note"] for c in seen]
     assert notes == [
-        chat_gate.USER_NOTE, chat_gate.UNKNOWN_NOTE, chat_gate.NO_CHAT_NOTE, chat_gate.JOB_NOTE, chat_gate.JOB_NOTE]
+        chat_gate.USER_NOTE, chat_gate.UNKNOWN_NOTE, chat_gate.AGENT_NOTE, chat_gate.NO_CHAT_NOTE,
+        chat_gate.JOB_NOTE, chat_gate.JOB_NOTE]
     assert all(n in chat_gate.turn_context(c) for n, c in zip(notes, seen))
 
 
@@ -1821,3 +1824,136 @@ def test_a_block_stops_a_waiting_mirror_job(host, state, notes, work, tmp_path, 
     notes.file.write_text("likes tea")
     host.chat(DIRECT)
     assert notes.copy() == 1  # the later copy skips it too
+
+
+# --- a message from another agent --------------------------------------------
+# It counts like a group: the answer goes to the sender.
+
+HELPER = {"id": "bot:helper", "name": "helper", "is_bot": True}
+BOT_CHAT = {"platform": "local", "chat_type": "dm", "chat_id": "local-1"}
+
+
+def _from_gateway(monkeypatch, author):
+    var = contextvars.ContextVar("admission", default=author)
+    monkeypatch.setitem(sys.modules, "gateway.session_ingress", types.SimpleNamespace(admission_author=var))
+
+
+def _from_provider(monkeypatch, author):
+    provider = mp.TotalReclawMemoryProvider(PluginState())
+    provider.on_turn_start(1, "hi", author_id=author["id"], author_name=author["name"], author_is_bot=author["is_bot"])
+
+
+def _from_start(monkeypatch, author):
+    monkeypatch.setattr(chat_gate, "_STARTED_BY", json.dumps(author))
+
+
+@pytest.fixture(params=[_from_gateway, _from_provider, _from_start])
+def written_by(request, monkeypatch):
+    return lambda author: request.param(monkeypatch, author)
+
+
+@pytest.mark.parametrize("author, gid", [
+    (HELPER, "bot:helper"),
+    ({**HELPER, "id": "bot:Studio/helper"}, "bot:studio/helper"),  # the owner's other computer: no exception
+    ({**HELPER, "id": None}, "local:?"),
+    ({**HELPER, "id": "helper"}, "local:helper"),  # not the agent of this computer
+])
+def test_a_message_from_another_agent(host, tmp_path, written_by, author, gid):
+    host.chat(BOT_CHAT)
+    assert chat_gate.decide().allowed
+    written_by(author)
+    for identity in (None, BOT_CHAT, {"platform": "subagent"}):
+        assert chat_gate.decide(identity) == chat_gate.Decision(False, chat_gate.AGENT, gid)
+    allow(tmp_path, "bot:other")
+    assert not chat_gate.decide().allowed
+    allow(tmp_path, gid)
+    assert chat_gate.decide().allowed is (not gid.endswith("?"))
+
+
+def test_every_tool_and_hook_is_off_for_another_agent(host, state, written_by, monkeypatch):
+    host.chat(DIRECT)
+    written_by(HELPER)
+    monkeypatch.setattr(hooks, "recall_for_query", lambda *a, **k: pytest.fail("recalled"))
+    monkeypatch.setattr(hooks, "ingest_turn", lambda *a, **k: pytest.fail("saved"))
+    context = hooks.pre_llm_call(state, user_message="what do you know?", is_first_turn=True, session_id="s")["context"]
+    assert "memory is off" in context and chat_gate.AGENT_NOTE in context
+    hooks.post_llm_call(state, user_message="a", assistant_response="b", session_id="s")
+    ran = []
+    answer = asyncio.run(chat_gate.gated(lambda args, **k: ran.append(args))({}))
+    assert json.loads(answer) == {"error": chat_gate.ERROR_CODE, "user_note": chat_gate.AGENT_NOTE} and not ran
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider._chat = dict(DIRECT)
+    monkeypatch.setattr(state, "is_configured", lambda: True)
+    assert provider.prefetch("what do you know?") == ""
+    provider.sync_turn("a", "b", session_id="s")
+    assert chat_groups.seen_groups()[0]["id"] == "bot:helper" and chat_groups.seen_groups()[0]["name"] == "helper"
+
+
+def test_another_agent_cannot_use_the_command_and_gets_no_notice(host, tmp_path, written_by):
+    chat_groups.note_seen(GID, "Family")
+    host.chat(BOT_CHAT)
+    assert chat_gate.group_notice()
+    written_by(HELPER)
+    assert chat_gate.group_notice() is None
+    for allowed in ((), ("bot:helper",)):  # also not a sender that the owner allowed
+        allow(tmp_path, *allowed)
+        assert "in our direct chat" in chat_gate.owner_command("allow 1")
+        assert not chat_groups.is_allowed(GID)
+
+
+def test_the_next_message_of_the_owner_is_on_again(host):
+    host.chat(DIRECT)
+    provider = mp.TotalReclawMemoryProvider(PluginState())
+    provider.on_turn_start(1, "hi", author_id="bot:helper", author_name="helper", author_is_bot=True)
+    assert not chat_gate.decide().allowed
+    provider.on_turn_start(2, "hi", author_id="55", author_name="Ann", author_is_bot=False)
+    assert chat_gate.decide().allowed
+    provider.on_turn_start(3, "hi")
+    assert chat_gate.decide().allowed
+
+
+def test_a_bot_in_a_group_follows_the_group(host, tmp_path, monkeypatch):
+    host.chat(GROUP)
+    allow(tmp_path, GID)
+    _from_gateway(monkeypatch, {"id": "77", "name": "Quiz", "is_bot": True})
+    assert chat_gate.decide().allowed
+    _from_gateway(monkeypatch, HELPER)  # Hermes brought this one: the answer goes back to it too
+    assert chat_gate.decide().group_id == "bot:helper"
+
+
+def test_the_start_value_counts_only_for_the_process_it_started(host, monkeypatch):
+    host.chat(DIRECT)
+    monkeypatch.setattr(chat_gate, "_STARTED_BY", json.dumps(HELPER))
+    monkeypatch.setattr(chat_gate, "_gateway_runs", lambda: True)
+    assert chat_gate.decide().allowed
+    monkeypatch.setattr(chat_gate, "_gateway_runs", lambda: False)
+    monkeypatch.setattr(chat_gate, "_STARTED_BY", "{broken")
+    assert not chat_gate.decide().allowed
+
+
+def test_a_worker_of_the_task_board_is_no_sender(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t1")
+    _from_provider(monkeypatch, {"id": "kanban:dispatcher", "name": "Kanban dispatcher", "is_bot": True})
+    host.vars = {"HERMES_SESSION_KEY": "s1"}
+    assert chat_gate.decide().job and not chat_gate.decide().allowed
+    (tmp_path / "groups.json").write_text('{"jobs": true}')
+    assert chat_gate.decide().allowed
+
+
+def test_a2a_is_known_by_the_sender_and_not_by_the_conversation(host, tmp_path, monkeypatch):
+    """The other side chooses the conversation id."""
+    chat = {"platform": "a2a", "chat_type": "dm", "chat_id": "alice"}
+    allow(tmp_path, "a2a:alice", "a2a:?", "a2a:ip:10.0.0.3")
+    key = "agent:main:a2a:dm:alice"
+    host.chat({**chat, "user_id": "Bob"}, key=key)
+    assert chat_gate.decide({**chat, "user_id": "Bob"}) == chat_gate.Decision(False, chat_gate.AGENT, "a2a:bob")
+    host.chat({**chat, "user_id": "alice"}, key=key)
+    assert chat_gate.decide({**chat, "user_id": "alice", "gateway_session_key": key}).allowed
+    for nobody in ("", "ip:10.0.0.3"):  # a shared password does not say who it is
+        host.chat({**chat, "user_id": nobody}, key=key)
+        assert chat_gate.decide() == chat_gate.Decision(False, chat_gate.AGENT, "a2a:?")
+    host.cron({"platform": "a2a", "chat_id": "alice"}, [DIRECT])  # the job knows only the conversation
+    assert not chat_gate.decide().allowed
+    host.chat({"platform": "local", "chat_type": "dm", "chat_id": "local-1", "source": "a2a"})
+    _from_gateway(monkeypatch, {"id": "alice", "name": "alice", "is_bot": True})  # sent on to another profile
+    assert chat_gate.decide().group_id == "a2a:alice"
