@@ -166,7 +166,7 @@ Run this right after the install commands, always. On a **clean** install OpenCl
 
 > **Setup is a user-initiated pair (native memory integration).** The plugin does **not** auto-pair on load. When no `~/.totalreclaw/credentials.json` exists, the agent triggers pairing via the plugin's in-process HTTP route (`GET http://localhost:18789/plugin/totalreclaw/pair/init`, 3.3.12+) — which opens the relay pair WebSocket directly in the gateway process (a CLI process can be stopped before pairing ends, which gives a relay 502; the route does not have that problem) — or falls back to `node "$TR_CLI" pair --json` via `setsid -f` (Step 4). Either path surfaces the returned `url` + `pin` verbatim, and you complete the flow in your browser (generate/import your 12-word recovery phrase browser-side — it is encrypted client-side and never enters the chat or the agent's context). On completion `credentials.json` is written and `memory_search`/`memory_get` work immediately — no manual gateway restart (the plugin self-applies its config + signals `SIGUSR1` to reload; if the memory tools don't bind, the agent issues `/totalreclaw-restart` autonomously). Recall is native (`memory_search`/`memory_get`) and facts are captured automatically in the background — you don't call a remember tool per fact.
 
-> **Auto-extraction safety net.** Even when the `agent_end` hook is gated by an upstream policy, the plugin runs a filesystem-polling backup that watches `~/.openclaw/agents/<agent>/sessions/*.trajectory.jsonl` every 60 s and runs the same extraction pipeline (NOT a hook event, so it's never gated). The hook fires alongside the poller; offset-based dedup prevents double-extraction.
+> **Auto-extraction safety net.** Even when the `agent_end` hook is gated by an upstream policy, the plugin runs a filesystem-polling backup that watches `~/.openclaw/agents/<agent>/sessions/*.trajectory.jsonl` every 60 s and runs the same extraction pipeline (NOT a hook event, so it's never gated). Once the hook fires, the poller stops reading the session files, so that a turn is not captured twice. It reads them when the hook does not fire.
 
 > **If the plugin lands `Status: disabled` (memory slot stuck at `memory-core`).** This is the reinstall failure mode the Step 1 `openclaw plugins enable totalreclaw` step prevents. If you skipped it, or `openclaw plugins inspect totalreclaw` shows `Status: disabled` / `Error: memory slot set to "memory-core"`, run `openclaw plugins enable totalreclaw` once — it re-runs OpenClaw's exclusive slot-selection and flips the slot to `totalreclaw`. The plugin is already on disk; only the slot binding needs fixing. Symptom if left unfixed: `openclaw totalreclaw status` reports `unknown command`, the boot log shows only 2 plugins (no totalreclaw), and pairing fails with a 502 because the plugin's pair HTTP routes never registered.
 
@@ -373,6 +373,49 @@ Your recovery phrase is the only key to your memories. Store it somewhere durabl
 
 ---
 
+## Group chats
+
+Memory works in direct chats. Groups need to be allowed by the owner.
+
+- Direct chats, the web chat, the command line and the terminal UI work as described in this guide.
+- In a group, a channel or a thread, TotalReclaw does not recall, save or summarize, and every TotalReclaw tool answers `memory_off_in_group`. Nothing said there is kept for later.
+- A sub-agent follows the session it was started from, and a request from another session follows that session.
+- If OpenClaw does not say what kind of chat it is, memory is off in that chat.
+
+To allow a group:
+
+1. Write to the agent once in the group.
+2. In your direct chat with the agent, send `/totalreclaw-groups`. It lists the groups with their chat id, the day they were first seen and their name: `1. telegram -1001234567890 (first seen 2026-12-23): off. Name: Family`. Check the chat id: a group admin chooses the name.
+3. Send `/totalreclaw-groups allow 1`. To block the group again, send `/totalreclaw-groups block 1`. `remove 1` blocks it and takes it off the list. A number is not used again; the full id (`allow telegram:-1001234567890`) works too.
+
+After you allow a group, memory starts with what is said from then on; what was said there before is not read.
+
+No restart is needed. The command works for the owner only, in a direct chat or on the web chat, and it is not a tool that the agent can call. In a direct chat it needs `commands.ownerAllowFrom` in your OpenClaw config to name you, for the channel that you use (for example `"telegram:123456789"`). `"*"`, `"telegram:*"` and other wildcards do not count, and an entry for another channel does not count. Without that, use your own terminal (the command refuses the agent's shell):
+
+```
+openclaw totalreclaw groups
+openclaw totalreclaw groups allow 1
+openclaw totalreclaw groups block 1
+```
+
+After the agent has seen a group that is not allowed, it tells you about this rule in your own direct chat (the same test as for the command). It does this once; if its answer leaves the sentence out, it tries at most three times. It stops when you use the command.
+
+Everybody in an allowed group who can talk to the agent can read, change and add to your memory. The list holds 20 groups; remove one to make room. One id covers all topics of a Telegram group and all threads of a Slack channel. A Discord thread has its own id. There is no value for "all groups".
+
+**Scheduled jobs and heartbeats** have no memory unless you send `/totalreclaw-groups allow jobs` (`block jobs` turns it off again). OpenClaw does not say where a job was made, so this also covers jobs that somebody made in a group.
+
+**Merged sessions:** If you merge groups and direct chats into one session, allow the group or keep the sessions apart. A group message can join an answer that is already running. What the model already got at the start of that answer cannot be taken back. After a group message, the session has no memory until it is reset (`/new`) or the group is allowed. In a merged session, what you send to and get from `/totalreclaw-groups` stays in the shared transcript.
+
+**An agent with a shell:** An agent that can run commands or read files on your computer is not limited by this rule. It can also change `~/.totalreclaw/groups.json`. This setting covers TotalReclaw's own tools and automatic memory. Take shell and file tools away in groups with OpenClaw's tool rules per group or a sandbox (`sandbox.mode: "non-main"`), and keep `tools.sessions.visibility` at `"self"` or `"tree"` so that a group session cannot read your direct chats.
+
+**Also good to know:**
+
+- Voice: memory is off where OpenClaw does not say who is on the other side. For Discord voice, set `voice.agentSession.target` to your user (`user:<id>`). Phone calls have no memory.
+- A Telegram group that becomes a supergroup gets a new chat id. Allow it again.
+- OpenClaw 2026.6.11 and 2026.12.18 store different things about a session. The rule is the same on both; a session that was used by a group can stay without memory longer on 2026.6.11.
+
+The settings are in `~/.totalreclaw/groups.json`, the list in `~/.totalreclaw/groups-seen.json` (names and dates, no message text). Hermes on the same machine uses the same two files, once it has this rule too. If `groups.json` cannot be read, no group is allowed, and no command changes the file: rename it, then allow your groups again.
+
 ## Importing from other tools
 
 TotalReclaw can import from Mem0, MCP Memory Server, ChatGPT, Claude, and Gemini:
@@ -404,6 +447,8 @@ Upgrade: *"Upgrade my TotalReclaw subscription."*
 - **Account-setup URL returns 404**: check that `~/.totalreclaw/credentials.json` isn't locked by a previous process and that the gateway is running.
 - **Browser fails to POST the encrypted phrase**: check the account-setup page's Content-Security-Policy — older browsers without WebCrypto x25519 (pre-Safari 17.2 / Chromium 133) cannot run the AEAD crypto.
 - **Tool calls return "onboarding required"**: paste one of the **Install prompts** again so the agent re-runs the Step 4 pair path.
+- **"The memory service cannot be reached now"**: the plugin could not get the address of your vault from the chain RPC. Nothing was saved, and nothing was searched. It tries again every 30 seconds on the next use; no restart is needed.
+- **A credentials file of another account**: when `TOTALRECLAW_RECOVERY_PHRASE` is set, the plugin leaves a `credentials.json` of another account as it is. In that case it keeps the phrase of the variable in memory only. When there is no file, it saves the phrase in `credentials.json`.
 - **"Not authenticated" / 401**: check your phrase — exact words, exact order, lowercase, single spaces.
 - **Agent narrating internals during install** ("Let me check that…", "Plugin loaded. Let me verify…", "I'll now…", "Quick fix…", "However, I don't see…", "I need to use…", "let me find…", "in parallel…", "manifest detected…"): the agent missed the silence rule in §"Agent instructions". Reply *"Don't narrate the install internals — just tell me when it's installed and when to set up my account."* and the next session should silence. On transports like Telegram, these intermediate lines visibly edit the bot's message live as tool calls progress, which is what makes them disruptive.
 - **Agent says "Should I /totalreclaw-restart?" or stalls instead of restarting**: the agent missed the restart-imperative rule in §"Restart is agent-driven, never user-manual". Reply *"Issue /totalreclaw-restart yourself — don't ask"* and the next session should act autonomously. If it persists across sessions, the published RC's SKILL.md is stale — file an issue.

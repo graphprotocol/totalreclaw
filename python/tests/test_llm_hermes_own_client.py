@@ -6,12 +6,14 @@ and 0.23.4. Made-up names and keys, no network.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import logging
 import os
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -94,8 +96,26 @@ def stand_in(monkeypatch, *answers):
 
 
 def install(monkeypatch, function, **extra):
+    """Hermes' modules as far as we use them. ``runtime`` records the main
+    model bound during a call."""
     module = types.ModuleType("agent.auxiliary_client")
     module.async_call_llm = function
+    module.runtime = []
+
+    @contextlib.contextmanager
+    def scoped_runtime_main(main_runtime):
+        module.runtime.append(main_runtime)
+        yield
+
+    def resolve_provider_client(provider, model=None, async_mode=False, explicit_base_url=None):
+        return SimpleNamespace(base_url=explicit_base_url or "https://default.example/v1"), model
+
+    module.scoped_runtime_main = scoped_runtime_main
+    module.resolve_provider_client = resolve_provider_client
+    constants = types.ModuleType("hermes_constants")
+    constants.get_hermes_home = lambda: Path(os.environ["HOME"]) / ".hermes"
+    constants.get_hermes_home_override = lambda: None
+    monkeypatch.setitem(sys.modules, "hermes_constants", constants)
     for name, value in extra.items():
         setattr(module, name, value)
     monkeypatch.setitem(sys.modules, "agent.auxiliary_client", module)
@@ -127,9 +147,11 @@ def test_stand_in_has_hermes_signature(monkeypatch):
     assert tuple(inspect.signature(function).parameters) == HERMES_PARAMS
 
 
-def test_installed_hermes_has_the_same_signature():
-    module = pytest.importorskip("agent.auxiliary_client")
-    assert tuple(inspect.signature(module.async_call_llm).parameters) == HERMES_PARAMS
+def test_installed_hermes_passes_the_check(monkeypatch):
+    pytest.importorskip("agent.auxiliary_client")
+    constants = pytest.importorskip("hermes_constants")
+    monkeypatch.setitem(sys.modules, "hermes_constants", constants)
+    assert L._hermes_llm_call("nous", Path(constants.get_hermes_home())) is not None
 
 
 @pytest.mark.parametrize("provider", ["nous", "openai-codex", "kimi-coding", "minimax"])
@@ -141,6 +163,7 @@ def test_calls_hermes_with_the_named_provider(home, monkeypatch, provider):
     (call,) = calls
     assert (call["provider"], call["model"]) == (provider, "hermes-4")
     assert (call["api_key"], call["base_url"], call["task"]) == (None, None, None)
+    assert sys.modules["agent.auxiliary_client"].runtime == [{"provider": "auto", "model": "auto"}]
     assert call["timeout"] == L._LLM_TIMEOUT
     assert call["messages"][1] == {"role": "user", "content": CHAT}
 
@@ -173,17 +196,15 @@ def test_an_alias_that_hermes_reads_as_openrouter(home, monkeypatch):
     assert nous(home, monkeypatch) is None
 
 
-def test_active_provider_is_not_a_name_in_the_config(home, monkeypatch):
+def test_active_provider_is_a_choice(home, monkeypatch):
     stand_in(monkeypatch)
     hermes(home, monkeypatch, cfg(None), auth={"active_provider": "nous"})
-    assert L.detect_llm_config() is None
+    assert L.detect_llm_config().hermes_provider == "nous"
 
 
 def test_another_home_than_hermes_uses(home, monkeypatch):
     stand_in(monkeypatch)
-    constants = types.ModuleType("hermes_constants")
-    constants.get_hermes_home = lambda: home / "elsewhere"
-    monkeypatch.setitem(sys.modules, "hermes_constants", constants)
+    sys.modules["hermes_constants"].get_hermes_home = lambda: home / "elsewhere"
     hermes(home, monkeypatch, cfg("nous"), env={"HERMES_HOME": str(home / ".hermes")})
     assert L.detect_llm_config() is None
 
@@ -299,3 +320,114 @@ def test_import_disclosure_names_the_provider(home, monkeypatch):
     from totalreclaw.hermes import import_tools
 
     assert import_tools._extraction_provider_label() == "nous — model hermes-4"
+
+
+# -- the user's own address, or no call ----------------------------------
+
+OWN = "https://own.example/v1"
+
+
+def own(home, monkeypatch, address=OWN, auth=None):
+    config = cfg("kimi-coding", "k-model")
+    if address:
+        config["model"]["base_url"] = address
+    hermes(home, monkeypatch, config, dotenv=O, auth=auth)
+    return L.detect_llm_config()
+
+
+def pool(url):
+    return {"credential_pool": {"kimi-coding": [{"access_token": SECRET, "base_url": url, "priority": 0}]}}
+
+
+@pytest.mark.parametrize("address,auth", [(OWN, None), (None, pool(OWN))])
+def test_the_own_address_is_passed_to_hermes(home, monkeypatch, address, auth):
+    calls = stand_in(monkeypatch)
+    ask(own(home, monkeypatch, address, auth))
+    assert calls[0]["base_url"] == OWN
+
+
+def test_two_different_own_addresses(home, monkeypatch):
+    stand_in(monkeypatch)
+    assert own(home, monkeypatch, OWN, pool("https://pool.example/v1")) is None
+    assert "two addresses" in L.llm_unavailable_reason()
+
+
+def test_hermes_would_go_elsewhere(home, monkeypatch):
+    calls = stand_in(monkeypatch)
+    module = sys.modules["agent.auxiliary_client"]
+    module.resolve_provider_client = lambda provider, model=None, async_mode=False, explicit_base_url=None: (
+        SimpleNamespace(base_url="https://default.example/v1"), model)
+    assert own(home, monkeypatch) is None
+    assert "check model.base_url" in L.llm_unavailable_reason()
+    assert calls == []
+
+
+def test_the_address_is_checked_again_at_the_call(home, monkeypatch):
+    calls = stand_in(monkeypatch)
+    config = own(home, monkeypatch)
+    sys.modules["agent.auxiliary_client"].resolve_provider_client = (
+        lambda provider, model=None, async_mode=False, explicit_base_url=None: (None, None))
+    with pytest.raises(L.LLMUpstreamOutageError):
+        ask(config)
+    assert calls == []
+
+
+def test_the_home_is_checked_again_at_the_call(home, monkeypatch):
+    calls = stand_in(monkeypatch)
+    config = nous(home, monkeypatch)
+    sys.modules["hermes_constants"].get_hermes_home = lambda: home / "elsewhere"
+    with pytest.raises(L.LLMUpstreamOutageError):
+        ask(config)
+    assert calls == []
+
+
+@pytest.mark.parametrize("missing", ["scoped_runtime_main", "resolve_provider_client"])
+def test_a_hermes_that_cannot_keep_to_one_provider(home, monkeypatch, missing):
+    stand_in(monkeypatch)
+    delattr(sys.modules["agent.auxiliary_client"], missing)
+    assert nous(home, monkeypatch) is None
+
+
+def test_outside_hermes_there_is_no_call(home, monkeypatch):
+    stand_in(monkeypatch)
+    monkeypatch.delitem(sys.modules, "hermes_constants")
+    assert nous(home, monkeypatch) is None
+
+
+class _Balance(Exception):
+    status_code = 400
+
+
+def test_an_account_error_is_marked(home, monkeypatch):
+    stand_in(monkeypatch, _Balance(f"insufficient balance for {SECRET}"))
+    with pytest.raises(httpx.HTTPStatusError) as error:
+        ask(nous(home, monkeypatch))
+    assert error.value.response.text == "billing"
+    assert SECRET not in str(error.value)
+
+
+def test_replies_without_an_answer_show_in_the_status(home, monkeypatch):
+    stand_in(monkeypatch, SimpleNamespace(choices=None))
+    config = nous(home, monkeypatch)
+    for _ in range(3):
+        with pytest.raises(L.LLMUpstreamOutageError):
+            ask(config)
+    info = L.describe_extraction_model(config)
+    assert (info["provider"], info["through"]) == ("nous", "Hermes")
+    assert "no answer" in info["reason"]
+
+
+@pytest.mark.parametrize("address", ["http://[bad", "http://user:pw@[bad"])
+def test_an_address_that_cannot_be_read(home, monkeypatch, address):
+    hermes(home, monkeypatch, {"model": {"provider": "anthropic", "default": "m", "base_url": address}},
+           dotenv={"ANTHROPIC_API_KEY": "k-anthropic"})
+    assert L.detect_llm_config() is None
+    reason = L.llm_unavailable_reason()
+    assert "cannot be read" in reason and "bad" not in reason
+
+
+def test_a_dead_stored_key_is_not_taken(home, monkeypatch):
+    rows = [{"access_token": "k-dead", "priority": 0, "last_status": "dead"},
+            {"access_token": "k-good", "priority": 1}]
+    hermes(home, monkeypatch, cfg("anthropic"), auth={"credential_pool": {"anthropic": rows}})
+    assert L.detect_llm_config().api_key == "k-good"

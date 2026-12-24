@@ -256,6 +256,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Wallet derivation
     m.add_function(wrap_pyfunction!(py_derive_eoa, m)?)?;
     m.add_function(wrap_pyfunction!(py_derive_eoa_address, m)?)?;
+    m.add_function(wrap_pyfunction!(py_smart_account_address, m)?)?;
 
     // Store pipeline
     m.add_function(wrap_pyfunction!(py_prepare_fact, m)?)?;

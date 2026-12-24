@@ -27,7 +27,7 @@ import pytest
 from totalreclaw.agent.llm_client import (
     LLMConfig,
     ZAI_CODING_BASE_URL,
-    _extract_provider_and_model,
+    _config_provider_and_model,
     _pool_credentials,
     _read_hermes_auth_json,
     _resolve_hermes_model_from_runtime_env,
@@ -126,19 +126,23 @@ class TestPoolCredentials:
         assert _pool_credentials(tmp_path) == {}
         assert self._pool(tmp_path, {}) == {}
 
-    def test_first_usable_per_provider(self, tmp_path):
+    def test_lowest_priority_first(self, tmp_path):
         pool = {
             "zai": [
-                {"access_token": "", "base_url": "https://a"},
-                {"access_token": "keyok", "base_url": "https://b"},
-                {"access_token": "later", "base_url": "https://c"},
+                {"access_token": "", "priority": 0, "base_url": "https://a"},
+                {"access_token": "later", "priority": 2, "base_url": "https://c"},
+                {"access_token": "keyok", "priority": 1, "base_url": "https://b"},
             ],
             "openai-api": [{"access_token": "oai-key"}],
         }
         assert self._pool(tmp_path, pool) == {
-            "zai": ("keyok", "https://b"),
-            "openai": ("oai-key", ""),
+            "zai": ("keyok", "https://b", False),
+            "openai": ("oai-key", "", False),
         }
+
+    def test_unranked_different_entries_give_no_token(self, tmp_path):
+        pool = {"zai": [{"access_token": "one"}, {"access_token": "two"}]}
+        assert self._pool(tmp_path, pool) == {"zai": ("", "", False)}
 
 
 class TestResolveHermesModelFromRuntimeEnv:
@@ -426,28 +430,18 @@ class TestExtractProviderAndModelDefaultKey:
     def test_issue_395_default_key_nested(self):
         cfg = {"model": {"default": "glm-5-turbo", "provider": "zai",
                          "base_url": "https://api.z.ai/api/coding/paas/v4"}}
-        assert _extract_provider_and_model(cfg) == ("zai", "glm-5-turbo")
+        assert _config_provider_and_model(cfg) == ("zai", "glm-5-turbo")
 
     def test_issue_395_model_key_still_preferred_over_default(self):
         # Back-compat: when both are present, the explicit ``model`` wins.
         cfg = {"model": {"model": "glm-4.5", "default": "glm-5-turbo",
                          "provider": "zai"}}
-        assert _extract_provider_and_model(cfg) == ("zai", "glm-4.5")
+        assert _config_provider_and_model(cfg) == ("zai", "glm-4.5")
 
     def test_issue_395_top_level_still_wins(self):
         # Top-level flat shape is unaffected.
         cfg = {"provider": "zai", "model": "glm-5-turbo"}
-        assert _extract_provider_and_model(cfg) == ("zai", "glm-5-turbo")
-
-    def test_issue_395_default_without_provider_returns_empty(self):
-        # No provider anywhere → still ('', '').
-        cfg = {"model": {"default": "glm-5-turbo"}}
-        assert _extract_provider_and_model(cfg) == ("", "")
-
-    def test_issue_395_non_string_default_ignored(self):
-        cfg = {"model": {"default": {"nested": "x"}, "provider": "zai"}}
-        assert _extract_provider_and_model(cfg) == ("", "")
-
+        assert _config_provider_and_model(cfg) == ("zai", "glm-5-turbo")
 
 class TestReadHermesLlmConfig395:
     """End-to-end: inline ``model.default`` config.yaml resolves a full

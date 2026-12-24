@@ -28,15 +28,14 @@
  *
  * Tier order (highest priority first):
  *   1. `commands.ownerAllowFrom` explicitly lists invoker → allow
- *   2. `channels.<provider>.allowFrom` explicitly lists invoker → allow
+ *   2. `channels.<provider>.allowFrom`, or the list of the message's account,
+ *      explicitly lists invoker → allow. A `*` there does not count when a
+ *      list of 1 is set
+ *      (with any of these lists configured, everyone else is refused here)
  *   3. Invoker is the same identity this channel session is bound to → allow
  *   4. `credentials.json` exists AND was paired via this same channel → allow
- *   5. BOTH allow-from configs are unset (default) AND only one user
- *      has ever messaged this gateway → allow (lone-user heuristic)
- *
- * Rejection ONLY when explicit config exists and excludes the invoker
- * (i.e. tier 1 or tier 2 was configured but did not match), and no
- * later tier matched.
+ *   5. Only one user has ever messaged this gateway → allow (lone-user
+ *      heuristic)
  *
  * Intentionally pure (no fs/process side effects) so the matrix can be
  * exhaustively tested in `restart-auth.test.ts`. Filesystem / process
@@ -54,6 +53,7 @@ export interface RestartAuthConfig {
     string,
     {
       allowFrom?: ReadonlyArray<string | number>;
+      accounts?: Record<string, { allowFrom?: ReadonlyArray<string | number> } | undefined>;
     } | undefined
   >;
 }
@@ -125,6 +125,8 @@ export interface RestartAuthInput {
   senderId: string | undefined | null;
   /** Channel slug (e.g. `telegram`, `discord`, `slack`). May be undefined for in-process / CLI invocations. */
   channel: string | undefined | null;
+  /** The channel account the message came in on. */
+  accountId?: string | null;
   /** OpenClaw config object (the plugin command handler receives this). */
   config: RestartAuthConfig | undefined | null;
 }
@@ -178,13 +180,30 @@ export function resolveRestartAuth(
   }
 
   // ---------------------------------------------------------------
-  // Tier 2: channels.<provider>.allowFrom explicitly lists invoker.
+  // Tier 2: the channel's allowFrom explicitly lists invoker.
+  // An account's list replaces the channel's, as in OpenClaw.
   // ---------------------------------------------------------------
-  const channelAllowFrom = channel ? cfg.channels?.[channel]?.allowFrom : undefined;
-  const channelListConfigured = Array.isArray(channelAllowFrom) && channelAllowFrom.length > 0;
-  if (channelListConfigured && senderId && entryMatches(channelAllowFrom!, senderId)) {
+  const commandListConfigured = ownerListConfigured || cmdAllowFromConfigured;
+  const channelCfg = channel ? cfg.channels?.[channel] : undefined;
+  const accounts = Object.entries(channelCfg?.accounts ?? {});
+  const accountId = (input.accountId ?? '').toString().trim().toLowerCase() || 'default';
+  const account = accounts.find(([name]) => name.toLowerCase() === accountId)?.[1];
+  const channelAllowFrom = account?.allowFrom ?? channelCfg?.allowFrom;
+  // With a command list set, a chat `*` (who may write) names nobody who may restart.
+  const named = Array.isArray(channelAllowFrom)
+    ? channelAllowFrom.filter((e) => !commandListConfigured || normalizeEntry(e) !== '*')
+    : [];
+  if (entryMatches(named, senderId)) {
     return { allow: true, reason: 'tier2-channel-allow-from' };
   }
+  // A list on any account: this channel is not open to everyone.
+  const channelListConfigured = [channelCfg, ...accounts.map(([, a]) => a)]
+    .some((e) => Array.isArray(e?.allowFrom) && e.allowFrom.length > 0);
+
+  // A configured list is the answer: the tiers below are for a gateway with
+  // no list, and never widen one.
+  if (commandListConfigured) return { allow: false, reason: 'explicit-deny-owner' };
+  if (channelListConfigured) return { allow: false, reason: 'explicit-deny-channel' };
 
   // ---------------------------------------------------------------
   // Tier 3: session-bound identity match.
@@ -226,20 +245,13 @@ export function resolveRestartAuth(
   }
 
   // ---------------------------------------------------------------
-  // Tier 5: lone-user heuristic (default config + single inbound user).
-  // Only applies when NEITHER explicit allow-from is set anywhere AND
-  // exactly one user has messaged this gateway on this channel.
+  // Tier 5: lone-user heuristic (exactly one user has messaged this
+  // gateway on this channel).
   // ---------------------------------------------------------------
-  const anyExplicitConfig = ownerListConfigured || cmdAllowFromConfigured || channelListConfigured;
-  if (!anyExplicitConfig && channel && deps.getDistinctInboundUserCount(channel) === 1) {
+  if (channel && deps.getDistinctInboundUserCount(channel) === 1) {
     return { allow: true, reason: 'tier5-lone-user' };
   }
 
-  // ---------------------------------------------------------------
-  // No tier matched — decide WHICH rejection reason to return.
-  // ---------------------------------------------------------------
-  if (ownerListConfigured || cmdAllowFromConfigured) return { allow: false, reason: 'explicit-deny-owner' };
-  if (channelListConfigured) return { allow: false, reason: 'explicit-deny-channel' };
   return { allow: false, reason: 'no-tier-matched' };
 }
 

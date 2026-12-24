@@ -8,9 +8,9 @@
  * asking the user. A token is single use, bound to the fact id AND the new
  * text (a token for text A is refused for text B, as MCP binds
  * `${replacesId}|${newText}`), expires after
- * 30 minutes and cannot be redeemed sooner than 5 seconds after issue (a model
- * retrying inside its own tool loop is rejected, a user answering is not; a
- * weaker guard than a turn counter, as in MCP).
+ * 30 minutes and cannot be redeemed sooner than 5 seconds after issue. It
+ * counts only after a new message of the one who was asked, so a model
+ * retrying inside its own tool loop is rejected.
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -26,6 +26,8 @@ export class ConfirmationStore {
   private tokens = new Map<string, {
     category: string; issuedAt: number; turn: number; speaker: string | null; valueHash: Buffer;
   }>();
+  /** Values the user confirmed that are not stored yet, with their end of life. */
+  private answered = new Map<string, number>();
   private turns = 0;
   private speaker: string | null = null;
   private lastTurn = new Map<string, number>();
@@ -36,6 +38,30 @@ export class ConfirmationStore {
   private hash(text: string | undefined): Buffer {
     const normalized = String(text ?? '').normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
     return createHmac('sha256', this.salt).update(normalized, 'utf8').digest();
+  }
+
+  /**
+   * A yes stays until the value is stored, so that a second question on the same
+   * call cannot make the two ask for ever (#1095). Returns how to keep it.
+   */
+  putBack(subject: string, until = this.clock() + CONFIRM_TOKEN_TTL_MS): () => void {
+    return () => {
+      this.answered.set(this.hash(subject).toString('hex'), until);
+      while (this.answered.size > CONFIRM_TOKEN_MAX_LIVE) {
+        this.answered.delete(this.answered.keys().next().value as string);
+      }
+    };
+  }
+
+  /**
+   * Take the yes out while a call uses it, so that no second call passes on it.
+   * Returns how to put it back.
+   */
+  take(subject: string): (() => void) | undefined {
+    const key = this.hash(subject).toString('hex');
+    const until = this.answered.get(key) ?? 0;
+    this.answered.delete(key);
+    return until > this.clock() ? this.putBack(subject, until) : undefined;
   }
 
   issue(category: string, subject: string, speaker: string | null = this.speaker): string {
@@ -114,20 +140,29 @@ export interface PinConfirmationFields {
 
 /**
  * `null` when the replace may proceed (a valid token at least the minimum age
- * old), else the fields to return. Call only once the target is known pinned.
+ * old, after a new user turn), else the fields to return. Call only once the
+ * target is known pinned. `speaker` is who the call came from.
  */
 export function pinReplaceConfirmation(
   factId: string,
   newText: string,
   token: unknown,
   store: ConfirmationStore = pinConfirmations,
+  speaker: string | null = store.currentSpeaker,
 ): PinConfirmationFields | null {
   const subject = `${factId}|${newText}`;
-  if (typeof token === 'string' && token !== '' && store.redeem(token, CATEGORY, subject) === null) return null;
+  const earlier = store.speakerOf(token);
+  if (
+    typeof token === 'string' && token !== '' && !store.sameTurn(token)
+    && store.redeem(token, CATEGORY, subject) === null
+  ) {
+    return null;
+  }
   return {
     confirmation_required: CATEGORY,
     message: PIN_REPLACE_MESSAGE,
-    confirm_token: store.issue(CATEGORY, subject),
+    // Asked again: it stays the question of the one who was asked first.
+    confirm_token: store.issue(CATEGORY, subject, earlier === undefined ? speaker : earlier),
     next_step:
       'Relay message to the user and wait for their answer. Only if they confirm in a later message, ' +
       'call memory_save again with the same arguments and this confirm_token.',

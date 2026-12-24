@@ -17,6 +17,8 @@ const PATTERNS = [
   new RegExp(HEADER + String.raw`\x60\x60\x60json\n[\s\S]*?\n\x60\x60\x60[ \t]*\n*`, 'gm'),
   new RegExp(HEADER + String.raw`(?!\x60\x60\x60)(?:.+(?:\n|$))+\n*`, 'gm'),
   // Our own recall and digest (core's wrapper, which escapes its own tags inside).
+  // Our one line of a turn in which memory could not be reached.
+  /^TotalReclaw cannot reach the memory service now; do not say that there are no memories\.\n*/gm,
   /<memories source="totalreclaw"[\s\S]*?<\/memories>\n?(?:If the user shared new durable facts, call memory_save\.)?/g,
 ];
 const TIMESTAMP = /^\s*\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]]*\] */;
