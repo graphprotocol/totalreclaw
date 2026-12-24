@@ -243,7 +243,8 @@ async def remember(
     no agent to confirm) only skips exact duplicates. ``gate_exclude_ids``
     leaves out facts the caller is about to replace. The optional ``replaces``
     argument names one stored memory to update: the new text is stored, then the
-    old memory is tombstoned (a pinned one needs the user's confirmation first).
+    old memory is tombstoned (a pinned one needs the user's confirmation first,
+    and the new memory then carries the pin).
     """
     from totalreclaw.agent.extraction import (
         VALID_MEMORY_TYPES,
@@ -326,6 +327,8 @@ async def remember(
     # memory in a single call. Validate before anything is embedded or written.
     gate_exclude_ids = list(gate_exclude_ids or ())
     replaces_id: Optional[str] = None
+    # The fact to replace is pinned: past the question below, the user said yes.
+    pinned_replace = False
     raw_replaces = args.get("replaces")
     if raw_replaces is not None and raw_replaces != "":
         if not isinstance(raw_replaces, str) or not raw_replaces.strip():
@@ -356,6 +359,7 @@ async def remember(
             )
             if pin_notice is not None:
                 return _ask(pin_notice)
+            pinned_replace = True
         # An update is usually a near duplicate of the fact it replaces: leave
         # that fact out of the gate, or the host would loop on possible_duplicate.
         gate_exclude_ids.append(replaces_id)
@@ -533,13 +537,19 @@ async def remember(
                     ),
                 })
             _record_curated(own, "replaces")
+            if pinned_replace:
+                already["pinned"] = True
             already["reason"] = "This memory is already stored."
             await _forget_replaced(client, replaces_id, already)
             return json.dumps(already)
 
         mode = gate_mode or ("exact_only" if force_write else "explicit")
+        # The user confirmed exactly this text in place of the pinned memory, so
+        # a close unpinned one (mostly the note automatic extraction stored
+        # meanwhile) does not stop it. It stays: close is not the same fact.
+        gate_kw = {"pinned_only": True} if pinned_replace else {}
         decision = await check_store(
-            client, text, embedding, mode=mode, exclude_ids=gate_exclude_ids,
+            client, text, embedding, mode=mode, exclude_ids=gate_exclude_ids, **gate_kw,
         )
         # internal#778: a near duplicate of a PINNED memory is a change to the
         # user's pin, so storing it needs the user's confirmation. A forced
@@ -553,7 +563,7 @@ async def remember(
         ):
             probe = await check_store(
                 client, text, embedding, mode="explicit", exclude_ids=gate_exclude_ids,
-                log_decision=False,
+                log_decision=False, **gate_kw,
             )
             if probe.action == "confirm" and probe.match is not None:
                 if probe.match.pinned:
@@ -627,6 +637,8 @@ async def remember(
         # the gate): an old fact is removed after this write, so wait for it.
         if replaces_id is not None or (kwargs.get("_from_mirror") and gate_exclude_ids):
             write_kw["confirm"] = REPLACEMENT_CONFIRM
+        if pinned_replace:
+            write_kw["pinned"] = True
         collect = kwargs.get("_collect")
         # Automatic writes (a copy of a Hermes built-in memory write, or an
         # internal bookkeeping note) never re-create a forgotten fact (#605,
@@ -685,7 +697,7 @@ async def remember(
             **write_kw,
         )
         answers.spend()
-        record_write(client, fact_id, text, embedding)
+        record_write(client, fact_id, text, embedding, pinned=pinned_replace)
         if replaced_ids:
             ledger_for(client).note_copy(replaced_ids, text, fact_id)
         if replaces_id is not None:
@@ -697,6 +709,8 @@ async def remember(
             "scope": scope,
             "importance": importance_val,
         }
+        if pinned_replace:
+            result["pinned"] = True
         if replaces_id is not None:
             # Store first, then tombstone the old fact.
             await _forget_replaced(client, replaces_id, result)
@@ -733,7 +747,7 @@ async def remember(
             from totalreclaw.write_gate import record_write as _record_write
 
             for fid in e.fact_ids:
-                _record_write(client, fid, text, embedding)
+                _record_write(client, fid, text, embedding, pinned=pinned_replace)
                 if replaced_ids:
                     ledger_for(client).note_copy(replaced_ids, text, fid)
             logger.warning("totalreclaw_remember sent but not yet confirmed: %s", e)
