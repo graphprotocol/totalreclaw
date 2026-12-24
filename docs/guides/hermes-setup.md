@@ -467,6 +467,7 @@ Everybody in an allowed group who can talk to the agent can read, change and add
 **Known limits:**
 
 - A group conversation that you continue in Hermes' app after `/new` has no memory. The same is true for a direct one, because Hermes does not say which it was.
+- With `plugins.isolation: host` in Hermes' settings, the plugin runs in a process of its own that never knows the chat. Memory is off there in every chat. The default is `in_process`.
 - When a message in an allowed group quotes an older one, the quote is part of the message.
 
 **An agent with a shell:** this setting covers TotalReclaw's own tools and automatic memory. An agent that has a shell or file tool in a group can still run the `totalreclaw` command or read the TotalReclaw folder. Use Hermes' tool settings or a sandbox to take those tools away in groups.
