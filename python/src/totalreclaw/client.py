@@ -518,12 +518,16 @@ class BatchStoreError(RuntimeError):
         unsent: Optional[list[int]] = None,
         maybe_ops: Optional[list[dict]] = None,
         not_stored: Optional[list[int]] = None,
+        refused: Optional[list[int]] = None,
     ):
         super().__init__(message)
         #: Positions whose group failed with proof that nothing was stored
         #: (the op reverted or was dropped). Unlike ``unsent``, sending again
         #: counts as a try (#1063).
         self.not_stored: list[int] = list(not_stored or [])
+        #: The part of ``unsent`` where every build of the group was refused:
+        #: the cause can be one of its facts, not the account or the network.
+        self.refused: list[int] = list(refused or [])
         self.batch_results: list[Optional[str]] = list(batch_results)
         self.unsent: list[int] = list(unsent or [])
         self.maybe_ops: list[dict] = [dict(m) for m in (maybe_ops or [])]
@@ -1654,6 +1658,7 @@ class TotalReclaw:
         unsent: list[int] = []
         maybe_ops: list[dict] = []
         not_stored: list[int] = []
+        refused: list[int] = []
         if on_lost is None:
             on_lost = self._release_lost_writes
 
@@ -1663,6 +1668,7 @@ class TotalReclaw:
             mine = {position[id(f)] for f in group if id(f) in position}
             unsent[:] = [i for i in unsent if i not in mine]
             not_stored[:] = [i for i in not_stored if i not in mine]
+            refused[:] = [i for i in refused if i not in mine]
             try:
                 stored, group_ids = await store_unblocked(ledger_for(self), group, lambda g: store_fact_batch(
                     facts=g,
@@ -1693,6 +1699,7 @@ class TotalReclaw:
                 mine_now = [position[id(f)] for f in group if id(f) in position]
                 if getattr(e, "nothing_sent", False) is True:
                     unsent.extend(mine_now)  # every build was refused
+                    refused.extend(mine_now)
                 elif isinstance(e, (UserOpDroppedError, UserOpRevertedError)):
                     not_stored.extend(position[id(f)] for f in group if id(f) in position)
                 raise
@@ -1721,6 +1728,7 @@ class TotalReclaw:
                 unsent=sorted(set(unsent)),
                 maybe_ops=maybe_ops,
                 not_stored=sorted(set(not_stored)),
+                refused=sorted(set(refused)),
             )
         return BatchIds(ids, results)
 

@@ -1882,8 +1882,13 @@ _DEBRIEF_SKIPPED = {
     "write_failed": "Nothing was stored: saving the summary failed.",
     "deferred": "Nothing was stored: Hermes was shutting down.",
     "failed": "Nothing was stored: writing the summary failed.",
-    "model": "Nothing was stored: the model could not be reached to write the summary.",
+    "model": "Nothing was stored. No model answered. It may not be set up, or the call failed.",
     "cut_off": "Nothing was stored: the model reply was cut off.",
+    "unreadable": "Nothing was stored: the model reply could not be read.",
+    "unknown": (
+        "The summary may or may not be stored: it was sent but not confirmed, "
+        "and it could not be kept for a later check."
+    ),
     "nothing": "Nothing was stored: the model found nothing to summarise.",
     "too_short": "Nothing was stored: the session is too short for a summary.",
     "sensitive": "Nothing was stored: the summary held sensitive data.",

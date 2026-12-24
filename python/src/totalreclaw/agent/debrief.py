@@ -331,7 +331,8 @@ async def generate_crystal(
             pending queue, #657), where ``stored_fact_texts`` only holds the
             facts that survived store-time dedup. The 4-message floor stays.
         failures: gets ``"model"`` when no model could be asked (none set, the
-            call failed or the answer was empty).
+            call failed or the answer was empty), ``"cut_off"`` or
+            ``"unreadable"`` (a reply that holds no summary).
         said_at: ISO 8601 time the messages were said (now when not given).
 
     Returns:
@@ -378,7 +379,15 @@ async def generate_crystal(
             if failures is not None:
                 failures.append("model")
             return None
-        return parse_crystal_response(response, host_type=host_type)
+        crystal = parse_crystal_response(response, host_type=host_type)
+        # "null" is the model's "nothing to summarise"; any other reply without
+        # a summary could not be read.
+        answer = response.strip().strip("`").strip()
+        if answer.startswith("json"):
+            answer = answer[4:].strip()
+        if crystal is None and failures is not None and answer.lower() not in ("null", "none", ""):
+            failures.append("unreadable")
+        return crystal
     except LLMTruncatedError:
         logger.warning("Crystal generation failed: the model reply was cut off")
         if failures is not None:

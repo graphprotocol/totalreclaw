@@ -91,7 +91,7 @@ def test_debrief_says_the_model_could_not_be_reached(llm):
          patch("totalreclaw.agent.debrief.chat_completion", new=chat), \
          patch.object(lifecycle, "_last_message_time", return_value=None):
         out = json.loads(asyncio.run(tools.debrief({}, state)))
-    assert "could not be reached" in out["message"] and out["stored"] == 0
+    assert "No model answered" in out["message"] and out["stored"] == 0
 
 
 def test_a_proof_counts_only_for_its_own_attempt():
@@ -106,7 +106,7 @@ def test_a_proof_counts_only_for_its_own_attempt():
         raise RuntimeError("lost the connection")
 
     err = _batch_of(store)
-    assert len(calls) > 1 and err.not_stored == []
+    assert len(calls) > 1 and err.not_stored == [] and err.unsent == [] == err.refused
 
 
 @pytest.mark.parametrize("error, status, arrived", [
