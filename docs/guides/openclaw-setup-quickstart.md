@@ -57,7 +57,9 @@ Memory works in direct chats. Groups need to be allowed by the owner: send `/tot
 
 ## Privacy and decentralization
 
-TotalReclaw is end-to-end encrypted. The TotalReclaw relay only forwards encrypted bundles between your device and the blockchain — it never sees plaintext, can't read your memories, and could be replaced by any compatible relay without losing data. Storage lives on Gnosis mainnet, indexed by The Graph. No single company controls or can read your memories.
+TotalReclaw is end-to-end encrypted. The TotalReclaw relay only forwards encrypted bundles between your device and the blockchain — it cannot decrypt your memories, and could be replaced by any compatible relay without losing data. Storage lives on Gnosis mainnet, indexed by The Graph. No single company controls your memories or can decrypt them.
+
+One limit: the hashed search tags are not keyed yet, so keywords in your memories and searches can be recovered from them. See [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal).
 
 ## Troubleshooting
 

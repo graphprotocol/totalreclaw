@@ -5,7 +5,7 @@ description: End-to-end encrypted memory across conversations. Use at the start 
 
 # TotalReclaw memory
 
-TotalReclaw is the user's private, end-to-end encrypted memory. Memories are encrypted on the user's computer with a key derived from their recovery phrase, and stored across a decentralized network. The relay only forwards ciphertext and never sees plaintext. Use the `totalreclaw_*` tools; do not keep user memories in local files such as `MEMORY.md`.
+TotalReclaw is the user's private, end-to-end encrypted memory. Memories are encrypted on the user's computer with a key derived from their recovery phrase, and stored across a decentralized network. The relay cannot decrypt them. Search tags are not keyed yet, so keywords can be recovered from them; say so if the user asks about privacy. Use the `totalreclaw_*` tools; do not keep user memories in local files such as `MEMORY.md`.
 
 ## Recall
 

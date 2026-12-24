@@ -174,7 +174,7 @@ initLLMClient({
   primaryModel: 'openai/gpt-big',
   openclawProviders: { zai: { apiKey: 'test-key', models: [{ id: CHEAP }] } },
 });
-assert(resolveLLMConfig()?.model === CHEAP && resolveLLMConfig()?.fallbackModel === undefined, 'no fallback from another provider');
+assert(resolveLLMConfig() === null, 'another provider with a key is not used');
 
 init();
 reply = () => ({ status: 429, retryAfter: '3600' });

@@ -171,24 +171,24 @@ MCP clients (Claude Desktop, Cursor, Windsurf) do not have a `before_prompt_buil
 
 ---
 
-## Server-blindness recap
+## What the server sees
 
 The server sees, at the HTTP level:
 
 - A POST to `/v1/subgraph` with a GraphQL query and a JSON body
-- The blind-index trapdoors (random-looking 64-char hex strings)
+- The blind-index trapdoors (64-char hex strings; the word tags are unkeyed SHA-256, so keywords can be recovered from them)
 - The Smart Account address (used for filtering + auth)
 - Response metadata (count, timestamps, contentFp hashes)
 
 The server never sees:
 
-- The query text
+- The query text as written
 - The candidate fact text (blobs are ciphertext)
 - The embedding vector (encrypted)
 - The reranker scores
 - Which of the returned candidates the client actually used
 
-This means the server can operate a full candidate-pool search with quota enforcement and still be unable to reconstruct a single memory. The expensive step — decrypting and reranking N candidates per query — happens on the client; that is also why the candidate pool is capped by the relay on behalf of the tier. Pro users get a bigger pool because they can afford the client-side compute and because they pay for the relay's added work.
+This means the server can operate a full candidate-pool search with quota enforcement and still be unable to decrypt a memory. The expensive step — decrypting and reranking N candidates per query — happens on the client; that is also why the candidate pool is capped by the relay on behalf of the tier. Pro users get a bigger pool because they can afford the client-side compute and because they pay for the relay's added work.
 
 ---
 

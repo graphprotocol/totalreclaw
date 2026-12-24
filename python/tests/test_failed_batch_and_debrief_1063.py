@@ -85,6 +85,7 @@ def test_debrief_says_the_model_could_not_be_reached(llm):
 
     state = MagicMock()
     state.get_all_messages.return_value = [{"role": "user", "content": "I moved to Porto last week."}] * 8
+    state.copy_of.return_value = state
     state.is_configured.return_value = True
     chat = AsyncMock(side_effect=llm) if isinstance(llm, Exception) else AsyncMock(return_value=llm)
     with patch("totalreclaw.agent.debrief.detect_llm_config", return_value=None if llm is None else object()), \

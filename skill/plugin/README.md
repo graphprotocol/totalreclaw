@@ -1,6 +1,6 @@
 # TotalReclaw for OpenClaw
 
-End-to-end encrypted memory for [OpenClaw](https://github.com/openclaw/openclaw) agents. Memories are encrypted on your machine with a key from your 12-word recovery phrase; the server never sees plain text.
+End-to-end encrypted memory for [OpenClaw](https://github.com/openclaw/openclaw) agents. Memories are encrypted on your machine with a key from your 12-word recovery phrase; the server cannot decrypt them. Search tags are not keyed yet, so keywords can be recovered from them ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
 
 ## Install
 

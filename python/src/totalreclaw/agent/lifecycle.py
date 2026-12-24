@@ -835,6 +835,15 @@ def _mark_saves(state, messages: list[dict]) -> list[dict]:
     ]
 
 
+def _source_session(state, relay) -> Optional[str]:
+    """The conversation id to keep with queued messages. A drained batch that
+    came without one gets none: the live chat's id is not its own."""
+    session_id = _FACT_SESSION_STAMP.get() or getattr(relay, "_session_id", None)
+    if not session_id and getattr(state, "_extraction_drain", False) is not True:
+        session_id = getattr(state, "session_id", None)
+    return session_id if isinstance(session_id, str) else None
+
+
 def _enqueue_unprocessed(
     state: "AgentState", client, messages: list[dict], attempts: int = 0,
     crystal: Optional[bool] = None, last_resort: bool = False,
@@ -855,9 +864,7 @@ def _enqueue_unprocessed(
     if not owner:
         return None
     relay = getattr(client, "_relay", None)
-    session_id = getattr(relay, "_session_id", None) if relay is not None else None
-    if not isinstance(session_id, str):
-        session_id = None
+    session_id = _source_session(state, relay)
     token = uuid.uuid4().hex
     messages = _mark_saves(state, messages)
     try:
@@ -1245,7 +1252,7 @@ def auto_extract(
         if session_id_override is not None:
             source_session_id = session_id_override or None
         else:
-            source_session_id = getattr(relay, "_session_id", None) if relay is not None else None
+            source_session_id = _source_session(state, relay)
         if owner:
             where = enqueue_messages(
                 owner, _mark_saves(state, messages), session_id=source_session_id,

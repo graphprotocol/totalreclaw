@@ -74,10 +74,7 @@ class TestSessionSlots:
         assert s.turn_count == 2
 
         # Sweep the rest: B holds only B's message.
-        s.stash_active_conversation()
-        found = {}
-        while s.pop_next_conversation():
-            found[s._active_conversation_key] = _texts(s)
+        found = {chat._active_conversation_key: _texts(chat) for chat in s.take_all_chats()}
         assert found["A"] == ["A1", "A2"]
         assert found["B"] == ["B1"]
 
@@ -89,10 +86,7 @@ class TestSessionSlots:
         s.increment_turn(); s.add_message("user", "one")
         s.increment_turn(); s.add_message("user", "two")
         # Finalize sweep yields exactly one slot (the default), unchanged content.
-        s.stash_active_conversation()
-        slots = []
-        while s.pop_next_conversation():
-            slots.append((s._active_conversation_key, s.session_id, _texts(s)))
+        slots = [(c._active_conversation_key, c.session_id, _texts(c)) for c in s.take_all_chats()]
         assert len(slots) == 1
         key, sid, msgs = slots[0]
         assert key is None  # default slot restores to the legacy (None) key

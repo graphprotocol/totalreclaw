@@ -56,6 +56,7 @@ from totalreclaw.agent.pending_drain import (
     holding as _holding_claim,
     release_record,
     take_dropped_notice,
+    take_other_homes_notice,
     count_refusal,
     mark_refused,
     count_reread,
@@ -67,6 +68,7 @@ from totalreclaw.agent.pending_drain import (
 )
 from totalreclaw.agent.recall import auto_recall
 from totalreclaw.pii import note_turn_completed as _pii_note_turn_completed
+from totalreclaw.pii import note_turn_started as _pii_note_turn_started
 from totalreclaw.agent.extraction import extract_facts_llm, extract_facts_heuristic
 from totalreclaw.agent.state import _session_idle_seconds
 from totalreclaw.relay import _default_relay_url, BillingStatus
@@ -540,7 +542,28 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
     if not chat_gate.decide(platform=kwargs.get("platform")).allowed:
         return
 
-    state.reset_turn_counter()
+    # Switch to this conversation first: what follows is for it, not for the
+    # chat before. One that goes on (#630: carried over by its last finalize)
+    # keeps its messages, counters and clock.
+    with _chat_lock(state):
+        if session_id and hasattr(state, "activate_conversation"):
+            state.activate_conversation(session_id)
+        if not (session_id and getattr(state, "_messages", None)):
+            state.reset_turn_counter()
+            # 2.4.4rc2 (F7) — reset the pending-auto-extract buffer + the
+            # suppressed-writes counter at session boundaries. A previous
+            # session's pending entries are stale + would suppress legitimate
+            # writes in the new session. Defensive: tolerate legacy state
+            # subclasses / test mocks that don't expose the method.
+            if hasattr(state, "clear_pending_extract_buffer"):
+                state.clear_pending_extract_buffer()
+            # memq-3 — assign a session id to AgentState so per-session artefacts
+            # (extraction → Crystal → debrief) can be keyed by it. Honor the host's
+            # session_id when present (issue: parallel Telegram conversations otherwise
+            # collapse into one id) — if Hermes distinguishes conversations, we inherit
+            # that boundary; otherwise a fresh UUIDv7 is minted. Runs before the
+            # unconfigured-state early-return so log-only sessions still get an id.
+            state.start_session(external_id=(session_id or None))
     # internal#645 — drop stale plaintext export dumps once per process.
     try:
         from totalreclaw.hermes.tools import prune_exports_once_per_process
@@ -548,13 +571,6 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
         prune_exports_once_per_process()
     except Exception:  # noqa: BLE001 — housekeeping must never break session start
         logger.debug("export prune at session start failed", exc_info=True)
-    # 2.4.4rc2 (F7) — reset the pending-auto-extract buffer + the
-    # suppressed-writes counter at session boundaries. A previous
-    # session's pending entries are stale + would suppress legitimate
-    # writes in the new session. Defensive: tolerate legacy state
-    # subclasses / test mocks that don't expose the method.
-    if hasattr(state, "clear_pending_extract_buffer"):
-        state.clear_pending_extract_buffer()
     # 2.4.4rc2 (F6) — reset the debrief-nudge latch so each new
     # session can independently nudge the agent if the user requests
     # a debrief.
@@ -562,18 +578,6 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
         state._totalreclaw_debrief_nudge_turn = -1
     if hasattr(state, "_totalreclaw_debrief_skip_count"):
         state._totalreclaw_debrief_skip_count = 0
-    # memq-3 — assign a session id to AgentState so per-session artefacts
-    # (extraction → Crystal → debrief) can be keyed by it. Honor the host's
-    # session_id when present (issue: parallel Telegram conversations otherwise
-    # collapse into one id) — if Hermes distinguishes conversations, we inherit
-    # that boundary; otherwise a fresh UUIDv7 is minted. Runs before the
-    # unconfigured-state early-return so log-only sessions still get an id.
-    state.start_session(external_id=(session_id or None))
-    # #630 — a resumed conversation picks up the segment its last finalize
-    # carried over (hosts that pass the id per turn also restore it through
-    # ``activate_conversation``).
-    if hasattr(state, "resume_conversation"):
-        state.resume_conversation(session_id or None)
 
     # 2.3.7rc3 — reset the setup-nudge latch so each new session gets
     # one proactive nudge. Without this, an unconfigured user who
@@ -633,6 +637,8 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
         owners = _owner_addresses(state)
         outage = read_backoff.current() if owners else None
         vault = _local_vault(state)
+        if owners and (stray := take_other_homes_notice(owners, vault=vault)):
+            state.push_quota_notice(stray)
         if owners and has_pending(owners, vault=vault):
             if outage is not None:
                 # Relay reads are failing (5xx / network): the worker leaves the
@@ -643,6 +649,7 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
                 # drain inline, one claimed batch at a time.
                 waiting = count_pending(owners, vault=vault)
                 batches = claim_pending(owners, limit=1, vault=vault)
+                drain = _chat_copy(state, blank=True)
 
                 def _next_batches(limit: int) -> list:
                     # Only the batches that were waiting: a batch queued again
@@ -650,13 +657,13 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
                     nonlocal waiting
                     got = claim_pending(
                         owners, limit=min(limit, waiting), vault=vault,
-                        skip=getattr(state, "_extraction_refused", None) or (),
+                        skip=getattr(drain, "_extraction_refused", None) or (),
                     ) if waiting else []
                     waiting -= len(got)
                     return got
 
                 waiting -= len(batches)
-                recovered_count = _drain_into_state(state, batches, more=_next_batches)
+                recovered_count = _drain_into_state(drain, batches, more=_next_batches)
                 if recovered_count > 0:
                     logger.info(
                         "TotalReclaw: drained %d message(s) from prior interpreter-shutdown race.",
@@ -795,6 +802,17 @@ def _start_drain_worker(state) -> bool:
     except Exception as exc:  # noqa: BLE001 - never break a hook
         logger.debug("pending-extract: worker start failed: %s", exc)
         return False
+
+
+def _wake_drain(state) -> None:
+    """Start the worker when batches are queued: a session that never ends
+    would otherwise keep them after a sign-in was made."""
+    try:
+        owners = _owner_addresses(state)
+        if owners and has_pending(owners, vault=_local_vault(state)):
+            _start_drain_worker(state)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("pending-extract: worker start skipped: %s", exc)
 
 
 def _auto_extract_queueing(state, **kwargs):
@@ -1122,6 +1140,28 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
     return total
 
 
+def _chat_lock(state):
+    """The lock of the chats, or nothing for a state without one."""
+    return getattr(state, "_chat_lock", None) or contextlib.nullcontext()
+
+
+def _chat_copy(state, **how):
+    """The live chat, to work on while other chats go on (``chat_copy``)."""
+    return state.chat_copy(**how) if hasattr(state, "chat_copy") else state
+
+
+def _hand_back(state, chat) -> None:
+    """After a reading: what could not be read goes back to its chat, or to the
+    queue when that chat has ended meanwhile."""
+    if chat is state or state.hand_back(chat):
+        return
+    left = _held(chat, unprocessed=True) or chat.get_unprocessed_messages()
+    if not left or _enqueue_unprocessed(chat, state.get_client(), left, last_resort=True):
+        return
+    if not state.hand_back(chat, read_after=True):
+        logger.warning("TotalReclaw: %d message(s) of an ended chat could not be queued", len(left))
+
+
 def _maybe_roll_idle_session(state: "PluginState") -> None:
     """Roll into a fresh session when the previous turn was long ago.
 
@@ -1137,29 +1177,32 @@ def _maybe_roll_idle_session(state: "PluginState") -> None:
         # Tolerate legacy state subclasses / test mocks without the new API.
         if not hasattr(state, "should_roll_idle_session"):
             return
-        if not state.should_roll_idle_session(_session_idle_seconds()):
-            return
-        if not state.is_configured():
-            state.start_session()
+        with _chat_lock(state):
+            if not state.should_roll_idle_session(_session_idle_seconds()):
+                return
+            configured = state.is_configured()
+            chat = _chat_copy(state)
+            if configured:
+                state.clear_messages()
+                state.clear_pending_extract_buffer()  # nobody reads those any more
+            state.start_session()  # fresh id for the resumed conversation
             state.reset_turn_counter()
+        if not configured:
             return
         logger.info("TotalReclaw: rolling idle session before new turn")
-        _queue_held(state)
+        _queue_held(chat)
         stored: list[str] = []
-        if state.has_unprocessed_messages():
+        if chat.has_unprocessed_messages():
             try:
                 stored = _auto_extract_queueing(
-                    state, mode="full", llm_config=_get_hermes_llm_config(),
+                    chat, mode="full", llm_config=_get_hermes_llm_config(),
                 )
             except Exception as e:
                 logger.warning("TotalReclaw idle-roll flush failed: %s", e)
         try:
-            _session_debrief(state, stored_fact_texts=stored)
+            _session_debrief(chat, stored_fact_texts=stored)
         except Exception as e:
             logger.warning("TotalReclaw idle-roll debrief failed: %s", e)
-        state.clear_messages()
-        state.start_session()  # fresh id for the resumed conversation
-        state.reset_turn_counter()
     except Exception as e:  # pragma: no cover - defensive
         logger.warning("TotalReclaw idle-roll check failed: %s", e)
 
@@ -1187,7 +1230,13 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     chat = chat_gate.decide(platform=kwargs.get("platform"))
     if not chat.allowed:
         chat_gate.turn_was_off(kwargs.get("session_id"))
+        if chat.kind == chat_gate.PROFILES:
+            # A tool call can still be allowed.
+            notice = chat_gate.profiles_notice(chat)
+            return {"context": notice} if notice else None
         return {"context": chat_gate.turn_context(chat)}
+    _pii_note_turn_started(
+        kwargs.get("session_id"), chat_gate.user_message(kwargs.get("conversation_history"), kwargs.get("turn_id")))
 
     # Before recall: roll into a fresh session if this turn resumes after a
     # long idle gap (guards against parallel conversations interleaving).
@@ -1514,15 +1563,14 @@ def _maybe_crystallize_idle_slots(state: "PluginState") -> None:
     Piggybacks on the turn cadence of whatever conversation is currently active:
     a busy chat B drains the idle Crystal for quiet chat A on one of B's turns.
     Threshold: ``TOTALRECLAW_SESSION_IDLE_MINUTES`` (default 60; ``0`` disables).
-    The live conversation is saved + restored around the sweep, so the in-flight
-    turn is untouched. Best-effort — never raises into the turn.
+    The live conversation is untouched. Best-effort — never raises into the turn.
     """
     try:
         if not (hasattr(state, "sweep_idle_slots") and state.is_configured()):
             return
         swept = state.sweep_idle_slots(
             _session_idle_seconds(),
-            lambda: _finalize_one_conversation(state),
+            lambda chat: _finalize_one_conversation(chat),
         )
         if swept:
             logger.info(
@@ -1533,9 +1581,10 @@ def _maybe_crystallize_idle_slots(state: "PluginState") -> None:
         logger.warning("TotalReclaw idle-slot crystallize sweep failed: %s", e)
 
 
-def _maybe_crystallize_idle_active(state: "PluginState") -> None:
-    """Crystallize the LIVE conversation's earlier burst when the incoming turn
-    arrives after the idle timeout, keeping its session id (#630).
+def _take_idle_active(state: "PluginState"):
+    """Take out the LIVE conversation's earlier burst when the incoming turn
+    arrives after the idle timeout, keeping its session id (#630). The caller
+    crystallizes it once the turn is noted. ``None`` when there is none.
 
     Hermes 0.22 no longer rotates gateway conversations on timers, so a Telegram
     chat is one endless session and ``on_session_finalize`` rarely fires. The
@@ -1544,17 +1593,30 @@ def _maybe_crystallize_idle_active(state: "PluginState") -> None:
     60; ``0`` disables). Best-effort — never raises into the turn.
     """
     try:
-        if not (hasattr(state, "is_idle") and state.is_configured()):
-            return
+        if not (hasattr(state, "chat_copy") and state.is_configured()):
+            return None
         if state.is_idle(_session_idle_seconds()) is not True:
-            return
+            return None
         logger.info(
             "TotalReclaw: conversation idle > %d min; crystallizing its earlier part",
             _session_idle_seconds() // 60,
         )
-        _finalize_one_conversation(state)
+        chat = state.chat_copy()
         state.clear_messages()
         state.reset_turn_counter()
+        state.clear_pending_extract_buffer()  # nobody reads those any more
+        return chat
+    except Exception as e:  # pragma: no cover - defensive
+        logger.warning("TotalReclaw idle-conversation check failed: %s", e)
+        return None
+
+
+def _crystallize_idle_active(state: "PluginState", chat) -> None:
+    """Crystallize what ``_take_idle_active`` took. A part that is too short for
+    it goes back in front of the chat. Never raises into the turn."""
+    try:
+        if chat is not None and not _finalize_one_conversation(chat) and chat.get_all_messages():
+            state.carry_conversations({chat.active_conversation_key: chat.capture_live_conversation()})
     except Exception as e:  # pragma: no cover - defensive
         logger.warning("TotalReclaw idle-conversation crystallize failed: %s", e)
 
@@ -1629,37 +1691,50 @@ def ingest_turn(
             int(_TURN_DEDUP_WINDOW_S),
         )
         return
-    # Route this turn to its conversation's slot BEFORE any bookkeeping, so the
-    # turn counter + message buffer + session id all belong to the right chat.
-    if session_id and hasattr(state, "activate_conversation"):
-        state.activate_conversation(session_id)
-    # A turn after a long silence starts a new burst: crystallize the earlier
-    # part of THIS conversation first (#630). Must run before ``note_activity``.
-    _maybe_crystallize_idle_active(state)
-    # Always track turns and messages (client may be configured mid-session).
-    state.increment_turn()
-    _pii_note_turn_completed(session_id or None)  # S35: sensitive-write confirmation needs a later turn
-    of_group = {"groups": groups} if groups else {}
-    state.add_message("user", user_message, **of_group)
-    state.add_message("assistant", assistant_response, **of_group)
-    # 2.4.4rc2 (F7) — pending-extract buffer so later manual
-    # `totalreclaw_remember` calls can suppress duplicates. Idempotent on "".
-    state.track_pending_extract(user_message)
-    # Refresh THIS conversation's activity clock every turn, so a sibling slot's
-    # idle time is measured from ITS own last turn (feeds the idle-Crystal sweep
-    # below). hasattr-guarded for legacy state subclasses / mocks.
-    if hasattr(state, "note_activity"):
-        state.note_activity()
+    # Other chats have turns at the same time. The lock is for the bookkeeping
+    # only; the model then works on a copy of this chat.
+    with _chat_lock(state):
+        # Route this turn to its conversation's slot BEFORE any bookkeeping, so the
+        # turn counter + message buffer + session id all belong to the right chat.
+        if session_id and hasattr(state, "activate_conversation"):
+            state.activate_conversation(session_id)
+        # A turn after a long silence starts a new burst: take the earlier part
+        # of THIS conversation out first (#630). Must run before ``note_activity``.
+        earlier = _take_idle_active(state)
+        # Always track turns and messages (client may be configured mid-session).
+        state.increment_turn()
+        _pii_note_turn_completed(session_id or None)  # S35: sensitive-write confirmation needs a later turn
+        of_group = {"groups": groups} if groups else {}
+        state.add_message("user", user_message, **of_group)
+        state.add_message("assistant", assistant_response, **of_group)
+        # 2.4.4rc2 (F7) — pending-extract buffer so later manual
+        # `totalreclaw_remember` calls can suppress duplicates. Idempotent on "".
+        state.track_pending_extract(user_message)
+        # Refresh THIS conversation's activity clock every turn, so a sibling slot's
+        # idle time is measured from ITS own last turn (feeds the idle-Crystal sweep
+        # below). hasattr-guarded for legacy state subclasses / mocks.
+        if hasattr(state, "note_activity"):
+            state.note_activity()
+        due = state.is_configured() and state.turn_count % state.get_extraction_interval() == 0
+        chat = _chat_copy(state, read=True) if due else None
 
-    if state.is_configured() and state.turn_count % state.get_extraction_interval() == 0:
-        llm_config = _resolve_extraction_llm_config(state)
-        # llm_config may be None — ``_auto_extract`` logs the silent-skip path
-        # itself; callers that mock ``extract_facts_llm`` directly still exercise
-        # the wiring.
-        try:
-            _auto_extract(state, mode="turn", llm_config=llm_config)
-        except Exception as e:
-            logger.warning("TotalReclaw post_llm_call extraction failed: %s", e)
+    try:
+        _crystallize_idle_active(state, earlier)
+        if due:
+            llm_config = _resolve_extraction_llm_config(state)
+            # llm_config may be None — ``_auto_extract`` logs the silent-skip path
+            # itself; callers that mock ``extract_facts_llm`` directly still exercise
+            # the wiring.
+            try:
+                _auto_extract(chat, mode="turn", llm_config=llm_config)
+            except Exception as e:
+                logger.warning("TotalReclaw post_llm_call extraction failed: %s", e)
+    finally:
+        if due:
+            _hand_back(state, chat)
+    # The chat's copy knows whether the model answered.
+    if due and getattr(chat, "_extraction_works", None) is True:
+        _wake_drain(state)
 
     # Every turn: crystallize any OTHER conversation that's gone quiet, so each
     # topic mints its own Crystal minutes after it goes silent — without waiting
@@ -1980,44 +2055,40 @@ def on_session_finalize(state: "PluginState", **kwargs) -> None:
     carried: dict = {}
     host_session_id = kwargs.get("session_id") or None
     deadline = _clock() + _finalize_budget_s()
+    # Take every conversation out, then crystallize each on its own. This also
+    # clears the live session id (memq-3), so the next on_session_start gets a
+    # fresh one. A turn that comes in from now on is not part of this end.
+    chats = state.take_all_chats() if hasattr(state, "take_all_chats") else None
     try:
-        if hasattr(state, "stash_active_conversation") and hasattr(state, "pop_next_conversation"):
-            # Stash the live conversation, then crystallize each stashed
-            # conversation on its own. Legacy single-session case stashes ONE
-            # slot and loops exactly once → byte-identical to the old behavior.
-            state.stash_active_conversation()
-            while state.pop_next_conversation():
-                eligible = _finalize_one_conversation(state, deadline)
-                key = state.active_conversation_key or host_session_id
-                if not eligible and key and state.get_all_messages():
-                    carried[key] = state.capture_live_conversation()
-        else:
+        for chat in chats or ():
+            eligible = _finalize_one_conversation(chat, deadline)
+            key = chat.active_conversation_key or host_session_id
+            if not eligible and key and chat.get_all_messages():
+                carried[key] = chat.capture_live_conversation()
+        if chats is None:
             # Legacy state subclass / test mock without slot support.
             _finalize_one_conversation(state, deadline)
     finally:
-        state.clear_messages()
-        # memq-3 — clear session id alongside the message buffer so the
-        # next on_session_start gets a fresh id.
-        state.end_session()
-        if hasattr(state, "reset_conversations"):
-            state.reset_conversations()
+        if chats is None:
+            state.clear_messages()
+            state.end_session()
         if carried:
             state.carry_conversations(carried)
     # A finalize that ran out of time journaled its batch: let the worker take
     # it now instead of waiting for the next session start (#835).
-    try:
-        owners = _owner_addresses(state)
-        if owners and has_pending(owners, vault=_local_vault(state)):
-            _start_drain_worker(state)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("pending-extract: post-finalize worker start skipped: %s", exc)
+    _wake_drain(state)
 
 
 def on_session_reset(state: "PluginState", **kwargs) -> None:
     """User-initiated reset (``/reset``). Clean slate without the expensive
     debrief — a finalize would have fired first if the conversation was
-    meant to be persisted.
+    meant to be persisted. With the id of the conversation, only that one is
+    dropped: the others go on.
     """
+    ids = {i for i in (kwargs.get("session_id"), kwargs.get("old_session_id")) if i}
+    if ids and hasattr(state, "reset_chats"):
+        state.reset_chats(ids)
+        return
     state.clear_messages()
     state.reset_turn_counter()
     # Drop any stashed parallel-conversation slots too — a reset is a clean
