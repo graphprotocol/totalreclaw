@@ -14,6 +14,11 @@ export interface OwnRowContent {
   embedding: number[] | null;
 }
 
+export interface Incoming extends OwnRowContent {
+  /** The write gate's cosine threshold, which a setting can put below the floor. */
+  threshold?: number;
+}
+
 /** Looser than core's exact match: nothing it calls equal is told apart here. */
 const loose = (text: string): string => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
@@ -43,9 +48,11 @@ function dot(a: Float32Array, b: Float32Array): number {
  */
 export function createOwnRowFilter<R extends { encryptedBlob: string }>(read: (row: R) => OwnRowContent | null) {
   let kept = new Map<string, { text: string; vector: Float32Array | null } | null>();
-  return (own: R[], incoming: OwnRowContent): R[] => {
+  const near = (own: R[], incoming: Incoming): R[] => {
     const text = loose(incoming.text);
     const vector = unit(incoming.embedding);
+    // A little under the threshold: these vectors are single precision.
+    const floor = Math.min(MAY_MATCH_COSINE, (incoming.threshold ?? 1) - 0.001);
     const next: typeof kept = new Map();
     const out = own.filter((row) => {
       let entry = kept.get(row.encryptedBlob);
@@ -57,9 +64,12 @@ export function createOwnRowFilter<R extends { encryptedBlob: string }>(read: (r
       if (!entry) return false;
       if (entry.text === text) return true;
       if (!vector || entry.vector?.length !== vector.length) return false;
-      return dot(vector, entry.vector) >= MAY_MATCH_COSINE;
+      return dot(vector, entry.vector) >= floor;
     });
     kept = next; // rows that are gone or indexed are dropped
     return out;
   };
+  /** Nothing decoded is kept after a forget, or for another account. */
+  near.clear = () => kept.clear();
+  return near;
 }

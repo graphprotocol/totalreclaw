@@ -1014,6 +1014,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   const keys = deriveKeys(masterPassword, existingSalt);
   authKeyHex = keys.authKey.toString('hex');
   encryptionKey = keys.encryptionKey;
+  ownRowsNear.clear(); // decoded rows of the account before
   dedupKey = keys.dedupKey;
   // Rows an older release left readable in the decision log (#1020).
   sealDecisionLog(encryptionKey, (line) => logger.warn(line));
@@ -1444,7 +1445,9 @@ async function loadWriteCandidates(
       failed: (err) => logger.warn(`Store-time gate: could not check the latest writes (${err instanceof Error ? err.name : typeof err})`),
     });
     const found = new Set<unknown>(results);
-    const near = incoming && new Set<unknown>(ownRowsNear(rows.filter((r) => !found.has(r)) as SubgraphSearchFact[], incoming));
+    const near = incoming && new Set<unknown>(ownRowsNear(rows.filter((r) => !found.has(r)) as SubgraphSearchFact[], {
+      ...incoming, threshold: getStoreDedupThreshold(),
+    }));
     const compared = near ? rows.filter((r) => found.has(r) || near.has(r)) : rows;
     const plain = compared.map((r) => {
       try {
@@ -3013,7 +3016,9 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         ? { ok: false, op: input.op, fact_id: input.factId, error: UNREACHABLE_WRITE }
         : curate(input),
     forget: async (memoryId, confirmToken) =>
-      (await unreachable()) ? { deleted: false, error: UNREACHABLE_WRITE } : forget(memoryId, confirmToken),
+      (await unreachable())
+        ? { deleted: false, error: UNREACHABLE_WRITE }
+        : forget(memoryId, confirmToken).finally(() => ownRowsNear.clear()), // no forgotten text is kept
     quota,
     pinned,
   };

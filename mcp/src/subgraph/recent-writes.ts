@@ -213,9 +213,10 @@ export class RecentWrites {
   /**
    * The rows a save is compared against: what the search returned, without
    * removed rows, and the rows written here that no search has returned yet.
-   * The index is asked about those, to drop the ones removed by someone else;
-   * when it cannot be asked, they do not count, and the fact is stored. A row
-   * that another computer removed can count for up to ASK_AGAIN_MS.
+   * The index is asked about those, to drop the ones removed by someone else,
+   * each at most once per ASK_AGAIN_MS. When that read fails, the rows asked
+   * about do not count for this save; until they are asked about again they do.
+   * So a row that another computer removed can count for up to ASK_AGAIN_MS.
    */
   async candidates<R extends { id: string }>(owner: string, found: R[], opts: {
     payloadId: (id: string) => string;

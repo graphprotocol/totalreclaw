@@ -14,7 +14,7 @@
 // Lazy-load WASM via createRequire — the shipped bundle is ESM-only and
 // the bare `require` global is undefined there (issue #124). Same pattern
 // as crypto / lsh / claims-helper / consolidation / digest-sync.
-import { markNotSent, markUserOpSent, type SentUserOpError } from '../forget/submit-outcome.js';
+import { markNotSent, markUserOpSent, submitOutcome, type SentUserOpError } from '../forget/submit-outcome.js';
 import { factOwner } from '../forget/fact-owner.js';
 import type { BeforeSend } from '../forget/recent-writes.js';
 import { createRequire } from 'node:module';
@@ -863,6 +863,8 @@ async function submitFactOnChainLocked(
 export interface BatchSubmitResult {
   /** The payloads that were stored; only for a batch that was split. */
   stored?: Buffer[];
+  /** The payloads of a split batch whose answer was lost: they may be stored. */
+  unsure?: Buffer[];
   txHash: string;
   userOpHash: string;
   success: boolean;
@@ -936,11 +938,17 @@ export async function submitFactBatchOnChain(
       return { ...r, errors, groupResults: [r] };
     }
     const stored: Buffer[] = []; // for a caller that sends the rest again (#934)
+    const unsure: Buffer[] = [];
     const storeFn = async (group: Buffer[]) => {
       const r = await runWithDataEdgeRetry(
         holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender, opts.beforeSend),
-      );
+      ).catch((err: unknown) => {
+        if (submitOutcome(err) === 'unknown') unsure.push(...group);
+        throw err;
+      });
       if (!r.success) {
+        // No receipt is no revert.
+        if (!r.txHash) unsure.push(...group);
         // Mined-but-reverted receipt — NOT a sim-time size revert (isSimRevertError
         // returns false on this message), so it surfaces as an error, not a halve.
         throw new Error(
@@ -971,6 +979,7 @@ export async function submitFactBatchOnChain(
       errors,
       groupResults: results,
       stored,
+      unsure,
     };
   });
 }
