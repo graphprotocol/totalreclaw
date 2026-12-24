@@ -1,6 +1,6 @@
 # TotalReclaw for OpenClaw
 
-TotalReclaw gives your OpenClaw agent encrypted, persistent memory. The fastest path is a single chat message — your agent fetches this guide, you and your agent install the plugin together, and the agent walks you through setting up your TotalReclaw account.
+TotalReclaw gives your OpenClaw agent encrypted, persistent memory. The fastest path is a single chat message — your agent fetches this guide, you and your agent install the plugin together, and the agent walks you through setting up your TotalReclaw account. For a short version, see the [quickstart](./openclaw-setup-quickstart.md).
 
 > **Wrong runtime?** This guide is for **OpenClaw** only. If you are a **Hermes** agent, follow [`hermes-setup.md`](./hermes-setup.md); if you are **Claude Desktop**, follow [`claude-desktop-setup.md`](./claude-desktop-setup.md); if you are **Claude Code / Cursor / Windsurf / another MCP coding tool**, follow [`claude-code-setup.md`](./claude-code-setup.md); if you are unsure which runtime you are, follow the universal dispatcher [`install.md`](./install.md) instead.
 
@@ -133,9 +133,9 @@ If the install dies with `requires capability consent` or stops at the npm-sourc
 openclaw plugins enable totalreclaw
 ```
 
-Run it after every install. On a clean install it does nothing. On a reinstall over old config the memory slot can stay at `memory-core`, the plugin shows `Status: disabled`, `openclaw totalreclaw status` says `unknown command`, and pairing fails with a 502. This command fixes it.
+Run it after every install. On a clean install it does nothing. On a reinstall over old config the memory slot can stay at `memory-core`, `openclaw plugins inspect totalreclaw` shows `Status: disabled`, `openclaw totalreclaw status` says `unknown command`, and pairing fails with a 502. This command fixes it.
 
-On load the plugin writes two host settings if they are unset (`plugins.entries.totalreclaw.hooks.allowConversationAccess = true` and `channels.telegram.streaming.mode = "off"`) and asks the gateway to restart (not with `commands.restart: false`, and at most once in 10 minutes). A `false` that you set stays, and OpenClaw may then block automatic recall and extraction.
+On load the plugin writes two host settings if they are unset (`plugins.entries.totalreclaw.hooks.allowConversationAccess = true` and `channels.telegram.streaming.mode = "off"`) and asks the gateway to restart (not with `commands.restart: false`, and at most once in 10 minutes). If it does not ask, restart the gateway yourself. A `false` that you set stays, and OpenClaw may then block automatic recall and extraction.
 
 Notes:
 - For an RC build, replace the first command with `openclaw plugins install @totalreclaw/totalreclaw@rc` (latest release candidate) or pin a version like `openclaw plugins install @totalreclaw/totalreclaw@<rc-version>` (find it with `npm view @totalreclaw/totalreclaw dist-tags`).
@@ -227,9 +227,9 @@ NEVER echo, generate, or ask the user to paste a recovery phrase in chat. NEVER 
 
 ## What's happening (for the human reader)
 
-The plugin is installed from npm with its skill file. Your agent then gets a link and a PIN from the gateway. In your browser you create a new 12-word phrase or enter your own; the browser encrypts it (x25519, AES-256-GCM) and sends it to your gateway, which writes `~/.totalreclaw/credentials.json` (mode `0600`). The phrase never enters the chat or the agent's context. In your own terminal you can use `openclaw totalreclaw pair` or `openclaw totalreclaw onboard` instead.
+The plugin is installed from npm with its skill file. Your agent then gets a link and a PIN from the gateway. In your browser you create a new 12-word phrase or enter your own; the browser encrypts it (x25519, AES-256-GCM) and sends it to your gateway, which writes `~/.totalreclaw/credentials.json` (mode `0600`). The phrase never enters the chat or the agent's context. `openclaw totalreclaw pair` and `openclaw totalreclaw onboard` also set up an account. Only you run these, in a terminal the agent does not drive.
 
-The first use downloads the embedding model and its runtime (several hundred MB, once). Until then, search matches words only.
+The first use downloads the embedding model (about 230 MB) and its runtime, once. Until then, search matches words only.
 
 ---
 
@@ -353,10 +353,12 @@ The settings are in `~/.totalreclaw/groups.json`, the list in `~/.totalreclaw/gr
 TotalReclaw can import from Mem0, MCP Memory Server, ChatGPT, Claude, and Gemini:
 
 ```bash
-openclaw totalreclaw import from <mem0|mcp-memory|chatgpt|claude|gemini> --file <path>
+openclaw totalreclaw import from <mcp-memory|chatgpt|claude|gemini> --file <path> --dry-run   # preview, stores nothing
+openclaw totalreclaw import from <mcp-memory|chatgpt|claude|gemini> --file <path>
+openclaw totalreclaw import from mem0 --api-key <key>                                          # or --file <export>
 ```
 
-The command says which provider gets the text and asks before it starts (`--yes` skips the question). See [Importing Memories](importing-memories.md).
+Type a Mem0 key only in your terminal, never into the chat. The command says which provider gets the text and asks before it starts. Before an agent runs it, it tells you that the conversations go in plain text to your LLM provider and gets your yes; then it adds `--yes`. See [Importing Memories](importing-memories.md).
 
 ---
 

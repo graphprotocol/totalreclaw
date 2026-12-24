@@ -28,7 +28,7 @@ Gemini's [**Saved info**](https://gemini.google.com/saved-info) page (the person
 
 > "Import these into TotalReclaw as Gemini saved info: «paste the bullets»"
 
-The agent passes the pasted text to `totalreclaw_import_from` with `source: "gemini"`; the adapter recognises a plain-text bullet list and treats each line as a memory.
+In Hermes and MCP, the agent passes the pasted text to `totalreclaw_import_from` with `source: "gemini"`; the adapter recognises a plain-text bullet list and treats each line as a memory. On OpenClaw, save the text to a file and run `openclaw totalreclaw import from gemini --file <path>`.
 
 ---
 
@@ -38,9 +38,9 @@ Ask your agent:
 
 > "Import my Gemini conversation history from ~/Downloads/Takeout/My Activity/Gemini Apps/My Activity.html"
 
-Or, on OpenClaw + Hermes, just drag the HTML file into the chat — drag-and-drop is the preferred input path.
+Or, in Hermes, just drag the HTML file into the chat — drag-and-drop is the preferred input path.
 
-The agent calls `totalreclaw_import_from` with `source: "gemini"` and the file path.
+In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "gemini"` and the file path. On OpenClaw, run `openclaw totalreclaw import from gemini --file <path>`.
 
 The flow:
 
@@ -71,7 +71,7 @@ TotalReclaw uses **LLM extraction** to identify facts from your Gemini conversat
 
 ## Privacy disclosure
 
-LLM extraction sends your Gemini conversation content **in cleartext** to your LLM provider. Before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. The LLM provider set up for extraction receives the conversations in cleartext and can read them.
+LLM extraction sends your Gemini conversation content **in cleartext** to your LLM provider. In Hermes and MCP, before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. The LLM provider set up for extraction receives the conversations in cleartext and can read them.
 
 On OpenClaw, import is a terminal command (`openclaw totalreclaw import from gemini --file <path>`), not an agent tool. The command says which provider gets the text and asks before it starts; a script or agent shell passes `--yes`.
 
@@ -109,6 +109,8 @@ This is the same trade-off that applies to the `conversations.json` path for Cha
 Always preview before importing:
 
 > "Import my Gemini history with dry run first"
+
+On OpenClaw, add `--dry-run` to the command: `openclaw totalreclaw import from gemini --file <path> --dry-run`.
 
 This parses the export and shows the estimate without storing anything. Review and confirm before running the actual import.
 

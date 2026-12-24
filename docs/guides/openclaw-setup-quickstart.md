@@ -19,6 +19,7 @@ For release-candidate builds (newer features, may be unstable), append `@rc` to 
 
 ```bash
 openclaw plugins install @totalreclaw/totalreclaw@rc
+openclaw plugins enable totalreclaw
 ```
 
 > **OpenClaw 2026.9.x consent prompts.** Newer OpenClaw releases gate a fresh npm install behind two consent checks (npm-source trust, then per-plugin capabilities) and you confirm each when asked. If you install from a script or other non-interactive shell — where there is no prompt to answer — pass the CLI's own flags instead: `openclaw plugins install --force --accept-capabilities @totalreclaw/totalreclaw`. That `--force` answers the source-trust gate on a fresh install only; the separate never-`--force`-a-reinstall rule in [`openclaw-setup.md`](./openclaw-setup.md) is unchanged.

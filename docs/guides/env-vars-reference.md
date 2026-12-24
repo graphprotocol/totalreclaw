@@ -13,14 +13,14 @@ If you had one of the removed vars set (see bottom of this page), you can delete
 
 ### `TOTALRECLAW_RECOVERY_PHRASE`
 
-**Required.** Your 12-word BIP-39 recovery phrase. All encryption keys are derived from this. Never sent to any server.
+Your 12-word BIP-39 recovery phrase. **Required** for the MCP server when it has no credentials file. OpenClaw and Hermes are set up by pairing and do not need it; never paste it into a chat. All encryption keys are derived from this. Never sent to any server.
 
 ```bash
 export TOTALRECLAW_RECOVERY_PHRASE="your twelve word recovery phrase here"
 ```
 
-**Default:** none — you must set this.
-**When to override:** always set it once during setup.
+**Default:** none.
+**When to override:** MCP server setup, or a headless install.
 **Security:** treat this like a seed phrase. Losing it means losing access to every memory you have ever stored.
 
 ### `TOTALRECLAW_EXTRACTION_MODEL`

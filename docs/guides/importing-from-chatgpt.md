@@ -37,7 +37,7 @@ Then paste the copied text when asked. Or provide it directly:
 
 > "Import these ChatGPT memories: [paste text]"
 
-The agent calls `totalreclaw_import_from` with `source: "chatgpt"` and your pasted content. Each line is run through an LLM extraction pass that classifies it and normalises it into an atomic fact, then encrypted into your TotalReclaw vault.
+In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "chatgpt"` and your pasted content. On OpenClaw, save the text to a file and run `openclaw totalreclaw import from chatgpt --file <path>`. Each line is run through an LLM extraction pass that classifies it and normalises it into an atomic fact, then encrypted into your TotalReclaw vault.
 
 ### What to expect
 
@@ -64,9 +64,9 @@ Tell your agent:
 
 > "Import my ChatGPT export from /path/to/chatgpt-export.zip"
 
-The zip works as-is: TotalReclaw reads the conversation files inside it directly (recent exports split them across `conversations-000.json`, `conversations-001.json`, ...). An unpacked export folder or a single `conversations.json` works too. Small exports can also be pasted as JSON content, but for anything sizeable the file path is recommended (drag-and-drop is the preferred path on OpenClaw + Hermes).
+The zip works as-is: TotalReclaw reads the conversation files inside it directly (recent exports split them across `conversations-000.json`, `conversations-001.json`, ...). An unpacked export folder or a single `conversations.json` works too. Small exports can also be pasted as JSON content, but for anything sizeable the file path is recommended (drag-and-drop is the preferred path in Hermes).
 
-The agent calls `totalreclaw_import_from` with `source: "chatgpt"` and the file path or content.
+In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "chatgpt"` and the file path or content. On OpenClaw, run `openclaw totalreclaw import from chatgpt --file <path>`.
 
 ### How extraction works
 
@@ -90,7 +90,7 @@ The import runs in the **background** on OpenClaw + Hermes — you can keep chat
 
 ### Privacy disclosure
 
-LLM extraction sends your conversation content **in cleartext** to your LLM provider. Before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. The LLM provider set up for extraction receives the conversations in cleartext and can read them.
+LLM extraction sends your conversation content **in cleartext** to your LLM provider. In Hermes and MCP, before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. The LLM provider set up for extraction receives the conversations in cleartext and can read them.
 
 On OpenClaw, import is a terminal command (`openclaw totalreclaw import from chatgpt --file <path>`), not an agent tool. The command says which provider gets the text and asks before it starts; a script or agent shell passes `--yes`.
 
@@ -103,6 +103,8 @@ If you don't want to expose conversation content to your LLM, use **Method 1 (Ch
 Always preview before importing:
 
 > "Import my ChatGPT memories with dry run first"
+
+On OpenClaw, add `--dry-run` to the command: `openclaw totalreclaw import from chatgpt --file <path> --dry-run`.
 
 This parses your data and shows an estimate: the number of parts, the memories and the minutes. Review and confirm before running the actual import.
 

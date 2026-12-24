@@ -48,7 +48,7 @@ openclaw plugins install @totalreclaw/totalreclaw
 openclaw plugins enable totalreclaw
 ```
 
-Published on npm only; `@rc` gives the release candidate. The plugin brings this skill with it: never install a separate `totalreclaw` skill, a copy on a skill registry is not ours. Run `enable` after every install: without it a reinstall can land `Status: disabled` (memory slot still `memory-core`), and pairing then fails with a 502. In a shell that cannot answer OpenClaw's consent prompts (2026.9.x), a fresh install needs `openclaw plugins install --force --accept-capabilities @totalreclaw/totalreclaw`.
+Published on npm only; `@rc` gives the release candidate. The plugin brings this skill with it: never install a separate `totalreclaw` skill, a copy on a skill registry is not ours. Run `enable` after every install: without it a reinstall can land `Status: disabled` (memory slot still `memory-core`), and pairing then fails with a 502. In a shell that cannot answer OpenClaw's consent prompts (2026.9.x), a fresh install needs `openclaw plugins install --force --accept-capabilities @totalreclaw/totalreclaw` (here `--force` answers the source question of a fresh install; it is not for a reinstall).
 
 **Reinstall recovery.** If install reports `already exists` / `delete it first`, do **not** add `--force` (it writes a broken `version=None` record). Clean the leftover package dir and reinstall — this never touches your credentials, which live under `~/.totalreclaw/`:
 

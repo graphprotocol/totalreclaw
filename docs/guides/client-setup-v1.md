@@ -41,13 +41,7 @@ openclaw plugins install @totalreclaw/totalreclaw
 
 ### Configure
 
-Set one env var:
-
-```bash
-export TOTALRECLAW_RECOVERY_PHRASE="your twelve word recovery phrase here"
-```
-
-If you don't already have a recovery phrase, the plugin will generate one on first run and print it once.
+Ask your agent to *"set up TotalReclaw"*. It gives you a link and a PIN; you create or enter the recovery phrase in your browser, never in the chat.
 
 That's it. v1 taxonomy, source-weighted reranking, and the new pin / retype / set_scope tools are all on by default.
 
