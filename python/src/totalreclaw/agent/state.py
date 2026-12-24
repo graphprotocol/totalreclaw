@@ -1084,6 +1084,25 @@ class AgentState:
                         _extraction_deferred=False, _extraction_outage_streak=0, _extraction_cut_off_streak=0)
         return _ChatCopy(self, self.active_conversation_key, slot)
 
+    def _named_chat(self, external_id: Optional[str]) -> Optional[dict]:
+        """The fields of the chat a caller names. The live chat without an id, or
+        when the host names no chat per turn. ``None``: no finished turn yet."""
+        self._ensure_slot_store()
+        live = self._active_conversation_key
+        chat = self._chat_fields(external_id or live)
+        return self.__dict__ if chat is None and live is None else chat
+
+    @_locked
+    def copy_of(self, external_id: Optional[str], read: bool = False) -> Optional["AgentState"]:
+        """``chat_copy`` of the chat that asks (``_named_chat``)."""
+        chat = self._named_chat(external_id)
+        if chat is None or chat is self.__dict__:
+            return None if chat is None else self.chat_copy(read=read)
+        copy = _ChatCopy(self, external_id, chat)
+        if read:
+            chat["_last_processed_idx"] = len(chat["_messages"])
+        return copy
+
     @_locked
     def hand_back(self, copy: "AgentState") -> bool:
         """Give the messages that *copy* (made with ``read``) could not read back
@@ -1397,10 +1416,12 @@ class AgentState:
         if len(self._pending_extract_buffer) > 10:
             self._pending_extract_buffer = self._pending_extract_buffer[-10:]
 
+    @_locked
     def manual_remember_is_dup_of_pending(
         self,
         text: str,
         lookback_turns: int = 3,
+        conversation: Optional[str] = None,
     ) -> bool:
         """Return True if `text` is a near-duplicate of a recent user
         message that auto-extraction will capture. Used by
@@ -1413,16 +1434,18 @@ class AgentState:
         accurate but adds latency to every manual write; the
         substring check catches the common case (agent paraphrases
         the user's just-spoken sentence).
+
+        ``conversation`` is the host's id of the chat that asks; without
+        it the live chat counts.
         """
         if not text or not text.strip():
             return False
         norm = _normalize_for_dedup(text)
         if not norm:
             return False
-        if not hasattr(self, "_pending_extract_buffer"):
-            return False
-        cutoff = getattr(self, "_turn_count", 0) - lookback_turns
-        for entry in self._pending_extract_buffer:
+        chat = self._named_chat(conversation) or {}
+        cutoff = chat.get("_turn_count", 0) - lookback_turns
+        for entry in chat.get("_pending_extract_buffer", ()):
             if entry["turn"] < cutoff:
                 continue
             other = entry["text_normalized"]

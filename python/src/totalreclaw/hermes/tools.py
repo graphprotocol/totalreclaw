@@ -443,7 +443,7 @@ async def remember(
         # forget list, so only this write would store it.
         and not (decision in ("request", "note") or confirmed_forgotten_ids)
         and getattr(state, "_extraction_works", False) is True
-        and state.manual_remember_is_dup_of_pending(text)
+        and state.manual_remember_is_dup_of_pending(text, conversation=kwargs.get("session_id"))
     ):
         if not embedding_ready:
             embedding, embedding_ready = _embed_for_remember(text), True
@@ -1953,7 +1953,9 @@ async def debrief(args: dict, state: "PluginState", **kwargs) -> str:
     # will crystallize a short 2-3 turn session when it produced >= 2 stored
     # facts, but the explicit tool has no stored-fact context to judge that, so
     # it keeps the simple length floor and tells the user to keep chatting.
-    all_messages = state.get_all_messages() if hasattr(state, "get_all_messages") else []
+    # The chat that asks: the live one can be another chat.
+    chat = state.copy_of(kwargs.get("session_id"))
+    all_messages = chat.get_all_messages() if chat is not None else []
     if len(all_messages) < 8:
         return json.dumps({
             "stored": 0,
@@ -1976,7 +1978,7 @@ async def debrief(args: dict, state: "PluginState", **kwargs) -> str:
         from totalreclaw.agent.lifecycle import session_debrief
         outcome: list[str] = []
         fact_ids: list[str] = await loop.run_in_executor(
-            None, functools.partial(session_debrief, state, None, outcome=outcome)
+            None, functools.partial(session_debrief, chat, None, outcome=outcome)
         ) or []
         return json.dumps({
             "stored": len(fact_ids),
