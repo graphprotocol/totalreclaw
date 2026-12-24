@@ -22,6 +22,7 @@ import logging
 import math
 import os
 import re
+import threading
 import sys as _sys
 import time as _time
 from dataclasses import dataclass, replace as _dc_replace
@@ -984,22 +985,42 @@ def _on_this_machine(url: str) -> bool:
     return host in ("localhost", "::1", "0.0.0.0") or re.fullmatch(r"127(\.\d{1,3}){3}", host) is not None
 
 
+#: For each local server: when it was asked, and the answer.
+_local_models: dict[tuple[str, str], tuple[float, str]] = {}
+_LOCAL_LIMIT_S = 3.0  # for the whole request: a turn can wait on it
+_LOCAL_KEPT_S = 60.0
+
+
 def _only_local_model(url: str, api_key: str) -> str:
     """The one model of the server on this machine at ``url``, or ``""``. As
-    Hermes, for a config that names none. Asks only that address."""
+    Hermes, for a config that names none. Asks only that address, and keeps the
+    answer for a minute."""
     base = url.rstrip("/")
-    try:
-        response = httpx.get(
-            (base if base.endswith("/v1") else base + "/v1") + "/models",
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=3.0,
-            trust_env=False,  # never through a proxy
-        )
-        models = response.json().get("data", []) if response.is_success else []
-        return str(models[0].get("id") or "") if len(models) == 1 else ""
-    except Exception as e:  # its text can hold the address
-        logger.debug("local model list not read (%s)", type(e).__name__)
-        return ""
+    kept = _local_models.get((base, api_key))
+    if kept and _time.monotonic() - kept[0] < _LOCAL_KEPT_S:
+        return kept[1]
+    found: list[str] = []
+
+    def ask() -> None:
+        try:
+            response = httpx.get(
+                (base if base.endswith("/v1") else base + "/v1") + "/models",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=_LOCAL_LIMIT_S,
+                trust_env=False,  # never through a proxy
+            )
+            models = response.json().get("data", []) if response.is_success else []
+            found.append(str(models[0].get("id") or "") if len(models) == 1 else "")
+        except Exception as e:  # its text can hold the address
+            logger.debug("local model list not read (%s)", type(e).__name__)
+
+    # httpx limits each read, not the request: the wait here is the limit.
+    asking = threading.Thread(target=ask, daemon=True, name="totalreclaw-local-model")
+    asking.start()
+    asking.join(_LOCAL_LIMIT_S)
+    answer = found[0] if found else ""
+    _local_models[(base, api_key)] = (_time.monotonic(), answer)
+    return answer
 
 
 def _shown_url(url: str) -> str:

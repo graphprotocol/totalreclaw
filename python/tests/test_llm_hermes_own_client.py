@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -544,6 +545,7 @@ def test_a_custom_server_on_this_machine_without_a_model_name(home, monkeypatch,
         return httpx.Response(200, json={"data": [{"id": m} for m in models]})
 
     monkeypatch.setattr(L.httpx, "get", get)
+    monkeypatch.setattr(L, "_local_models", {})
     config = {"model": {"provider": "custom", "base_url": "http://127.0.0.1:11434/v1", "api_key": "k-made-up"}}
     hermes(home, monkeypatch, config)
     got = L.detect_llm_config()
@@ -557,3 +559,22 @@ def test_no_model_list_is_asked_of_another_machine(home, monkeypatch):
     hermes(home, monkeypatch, config)
     assert L.detect_llm_config() is None
     assert "no model for provider custom" in L.llm_unavailable_reason()
+
+
+def test_a_slow_local_server_is_waited_for_once_and_not_long(monkeypatch):
+    asked, release = [], threading.Event()
+
+    def get(url, **kwargs):
+        asked.append(url)
+        release.wait(5)
+        return httpx.Response(200, json={"data": [{"id": "late"}]})
+
+    monkeypatch.setattr(L.httpx, "get", get)
+    monkeypatch.setattr(L, "_local_models", {})
+    monkeypatch.setattr(L, "_LOCAL_LIMIT_S", 0.05)
+    try:
+        assert L._only_local_model("http://127.0.0.1:1/v1", "k") == ""
+        assert L._only_local_model("http://127.0.0.1:1/v1", "k") == ""
+    finally:
+        release.set()
+    assert len(asked) == 1

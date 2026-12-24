@@ -10,3 +10,4 @@
 - Queued conversations of an older version are added only under the default Hermes folder. `totalreclaw_status` counts the ones that wait for another folder, and you get one notice.
 - A sign-in that you make during a long session now starts the queued work after the next extraction.
 - A `custom` provider on this computer with no model name in the config now works when the server has one model, as in Hermes.
+- The request for the model list of a local server takes 3 seconds at most, and the answer is kept for a minute.
