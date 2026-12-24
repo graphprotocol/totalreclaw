@@ -132,6 +132,13 @@ def test_the_vault_is_not_read_without_time(run):
     assert not recall.called
 
 
+@pytest.fixture(autouse=True)
+def _no_made_vectors():
+    lifecycle._PIN_VECTORS.clear()
+    yield
+    lifecycle._PIN_VECTORS.clear()
+
+
 def _blind(i, text):
     return SimpleNamespace(id=f"b{i}", text=text, pinned=True, embedding=None)
 
@@ -144,7 +151,6 @@ def _check(monkeypatch, pins, vector, seconds=60):
         asked.append(pinned)
         return set()
 
-    lifecycle._PIN_VECTORS.clear()
     monkeypatch.setattr(lifecycle, "llm_parts_against_pin", ask)
     monkeypatch.setattr("totalreclaw.embedding.get_embedding", vector)
     client = SimpleNamespace(recall=AsyncMock(return_value=list(pins)))
@@ -167,24 +173,60 @@ def test_without_a_model_the_pins_that_share_most_words_are_asked(monkeypatch):
     assert close.text in _check(monkeypatch, [*others, close], broken)
 
 
-def test_vectors_made_before_the_time_ran_out_are_kept(monkeypatch):
+def test_a_reversal_in_other_words_is_asked_about_with_its_new_vector(monkeypatch):
+    pin = _blind(1, "Warehouse goes columnar.")  # no word of the summary
+    assert _check(monkeypatch, [pin], lambda t: [1.0, 0.0]) == [pin.text]
+
+
+def test_when_the_vector_time_ends_the_rest_goes_by_shared_words(monkeypatch):
+    monkeypatch.setattr(lifecycle, "PIN_CHECK_TIMEOUT_S", 1.0)
     pins = [_blind(i, f"Pinned decision {i}.") for i in range(20)]
+    shares = _blind(99, "Analytics moves to ClickHouse.")
     made = []
 
     def slow(text):
         made.append(text)
         time.sleep(0.1)
-        return [1.0, 0.0]
+        return [0.0, 1.0] if text.startswith("Pinned") else [1.0, 0.0]
 
-    with pytest.raises(lifecycle.PinUnchecked):
-        _check(monkeypatch, pins, slow, seconds=1.5)
+    started = time.monotonic()
+    assert _check(monkeypatch, [*pins, shares], slow, seconds=2.0) == [shares.text]
     first = [t for t in made if t.startswith("Pinned")]
     assert 0 < len(first) < len(pins)
+    assert time.monotonic() - started < 1.5  # the question keeps its time
 
     made.clear()
-    client = SimpleNamespace(recall=AsyncMock(return_value=pins))
-    assert lifecycle._drop_pin_conflicts(_crystal(), client, object(), time.monotonic() + 30) is not None
-    assert not set(first) & set(made)
+    _check(monkeypatch, [*pins, shares], slow, seconds=30)
+    assert not set(first) & set(made)  # made once per process
+
+
+def test_with_no_time_for_vectors_none_is_made(monkeypatch):
+    made = []
+
+    def vector(text):
+        made.append(text)
+        return [1.0, 0.0]
+
+    pin = _blind(1, "Analytics moves to ClickHouse.")
+    assert _check(monkeypatch, [pin], vector, seconds=3) == [pin.text]
+    assert pin.text not in made
+
+
+def test_a_pin_whose_vector_cannot_be_made_goes_by_shared_words(monkeypatch):
+    def vector(text):
+        if text.startswith("Analytics moves"):
+            raise OSError("too long for the model")
+        return [1.0, 0.0]
+
+    shares = _blind(1, "Analytics moves to ClickHouse.")
+    assert _check(monkeypatch, [shares], vector) == [shares.text]
+
+
+def test_without_a_model_a_pin_that_shares_no_word_is_not_asked(monkeypatch):
+    def broken(text):
+        raise OSError("no model")
+
+    assert _check(monkeypatch, [_blind(1, "Vegetarian dinners only.")], broken) == []
 
 
 def test_no_question_after_the_time_limit(run):
@@ -342,6 +384,26 @@ def test_a_vault_that_does_not_answer_costs_no_try(queued, monkeypatch):
 
     queued.client.recall = AsyncMock(return_value=[])
     assert _drain(queued) == 1
+
+
+def test_a_waiting_summary_with_many_blind_pins_is_done_in_one_try(queued, monkeypatch):
+    async def ask(config, pinned, parts, timeout):
+        return set()
+
+    def slow(text):
+        time.sleep(0.05)
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", queued.check)
+    monkeypatch.setattr(lifecycle, "llm_parts_against_pin", ask)
+    monkeypatch.setattr(lifecycle, "detect_llm_config", lambda: object())
+    monkeypatch.setattr("totalreclaw.embedding.get_embedding", slow)
+    monkeypatch.setattr(lifecycle, "PIN_CHECK_CYCLE_BUDGET_S", 1.5)
+    monkeypatch.setattr(lifecycle, "PIN_CHECK_TIMEOUT_S", 0.8)
+    queued.client.recall = AsyncMock(return_value=[_blind(i, f"Pinned decision {i}.") for i in range(100)])
+
+    assert _drain(queued) == 1
+    assert queued.queue.count() == 0 and queued.notices == []
 
 
 async def test_the_model_gets_data_and_an_answer_naming_all_parts_is_not_clear(monkeypatch):

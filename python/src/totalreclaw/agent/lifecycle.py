@@ -3262,8 +3262,7 @@ PIN_GIVEN_UP_NOTICE = (
 class PinUnchecked(Exception):
     """A session Crystal could not be checked against the pinned facts."""
 
-    #: Not the summary's fault (the vault gave no answer, or vectors are still
-    #: being made): the queue counts no try.
+    #: Not the summary's fault (the vault gave no answer): the queue counts no try.
     no_try = False
 
 
@@ -3300,11 +3299,11 @@ def _drop_pin_conflicts(
 
 
 def _words(text: str) -> set[str]:
-    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 3} - {"user", "users"}
+    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 3}
 
 
-#: Vectors made here for pins that have none, so that a later try goes on where
-#: this one stopped. Keyed by a hash of the pin's text.
+#: Vectors made here for pins that have none, once per process. Keyed by a hash
+#: of the pin's text.
 _PIN_VECTORS: dict[str, list[float]] = {}
 
 
@@ -3349,7 +3348,8 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
     def _closeness(pin) -> float:
         if embedding is None:  # no model here: the pins that share the largest part of their words
             words = _words(pin.text)
-            return CRYSTAL_PIN_MIN_COSINE + len(words & said) / max(1, len(words))
+            share = len(words & said) / max(1, len(words))
+            return CRYSTAL_PIN_MIN_COSINE + share if share else 0.0
 
         def best(vector) -> Optional[float]:
             return max((c for c in (_cosine_or_none(v, vector) for v in vectors) if c is not None), default=None)
@@ -3358,11 +3358,8 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
         if score is None:  # pinned where no vector was made: it is made here
             key = _pin_key(pin.text)
             vector = _PIN_VECTORS.get(key)
-            if vector is None:
-                if time.monotonic() >= until:
-                    out_of_time = PinUnchecked()
-                    out_of_time.no_try = True  # the next try has the vectors made so far
-                    raise out_of_time
+            # No new vector once the question needs the time: shared words then.
+            if vector is None and until - time.monotonic() >= PIN_CHECK_TIMEOUT_S:
                 vector = _vector(pin.text)
                 if vector is not None:
                     _PIN_VECTORS[key] = vector
