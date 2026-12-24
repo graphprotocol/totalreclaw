@@ -304,7 +304,7 @@ it('nothing is stored when the group is blocked while the model reads', async ()
 
 it('what a group said before it was allowed is not read, also when no poll came between', async () => {
   turn('group', GROUP, 'said before the allow');
-  groups({ allowed: ['telegram:-100'], since: { 'telegram:-100': Date.now() + 1 } });
+  groups({ allowed: ['telegram:-100'], since: { 'telegram:-100': lastTime + 1 } }); // after the last line
   await polls();
   expect(extracted).toEqual([]);
   await new Promise((resolve) => setTimeout(resolve, 5));
@@ -367,7 +367,7 @@ it('a sub-agent of a group: what it said before the group was allowed is not rea
   const SUB = 'agent:main:subagent:x';
   store({ [SUB]: { spawnedBy: GROUP } });
   turn('sub', SUB, 'said by the sub-agent');
-  groups({ allowed: ['telegram:-100'], since: { 'telegram:-100': Date.now() + 1 } });
+  groups({ allowed: ['telegram:-100'], since: { 'telegram:-100': lastTime + 1 } }); // after the last line
   await polls();
   expect(extracted).toEqual([]);
 });
