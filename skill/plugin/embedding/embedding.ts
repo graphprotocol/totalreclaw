@@ -32,7 +32,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadEmbedder } from './embedder-loader.js';
-import { listLayouts, quickCacheProbe } from './embedder-cache.js';
+import { listLayouts, pruneLayouts, quickCacheProbe } from './embedder-cache.js';
 import { retryingOnce } from './retry-once.js';
 import { readPluginVersion } from '../fs-helpers.js';
 
@@ -287,6 +287,7 @@ export async function generateEmbedding(
     }
     console.error('[TotalReclaw] Embedding model ready. Future calls are in-memory.');
     activeModel = model; // only now: a model that failed to load is not there
+    pruneLayouts(activeRuntimeConfig().cacheRoot, loaded.layout.versionRoot);
     });
   }
 
