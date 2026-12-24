@@ -9,15 +9,28 @@
  * client-side implementation rather than growing a second one.
  */
 import { mnemonicToAccount } from 'viem/accounts';
-import { createPublicClient, http, type Address } from 'viem';
+import { createPublicClient, http, type Address, type LocalAccount } from 'viem';
 import { baseSepolia } from 'viem/chains';
 import { toSimpleSmartAccount } from 'permissionless/accounts';
 import { entryPoint07Address } from 'viem/account-abstraction';
 
-/** Lowercased Smart Account address for `mnemonic`. Throws on RPC failure. */
-export async function deriveSmartAccountAddress(mnemonic: string): Promise<string> {
+/** The address of the account could not be had. Worth another try later. */
+export class AccountAddressUnavailableError extends Error {
+  constructor(reason: string) {
+    super(`Smart Account lookup failed: ${reason}`);
+    this.name = 'AccountAddressUnavailableError';
+  }
+}
+
+/** A 20-byte address that is neither zero nor the owner key's own address. */
+export function isAccountAddress(address: string, ownerAddress: string): boolean {
+  const account = address.toLowerCase();
+  return /^0x[0-9a-f]{40}$/.test(account) && !/^0x0{40}$/.test(account) && account !== ownerAddress.toLowerCase();
+}
+
+/** Lowercased Smart Account address of `owner`. Throws `AccountAddressUnavailableError`. */
+export async function lookupAccountAddress(owner: LocalAccount): Promise<string> {
   const entryPointAddr = (process.env.TOTALRECLAW_ENTRYPOINT_ADDRESS || entryPoint07Address) as Address;
-  const ownerAccount = mnemonicToAccount(mnemonic);
 
   // Smart Account address is deterministic via CREATE2 — use Base Sepolia for derivation
   // (same address regardless of chain).
@@ -26,17 +39,31 @@ export async function deriveSmartAccountAddress(mnemonic: string): Promise<strin
     transport: http(),
   });
 
-  const smartAccount = await toSimpleSmartAccount({
-    // @ts-ignore - viem/permissionless type intersection conflict
-    client: publicClient,
-    owner: ownerAccount,
-    entryPoint: {
-      address: entryPointAddr,
-      version: '0.7',
-    },
-  });
+  let address: string;
+  try {
+    const smartAccount = await toSimpleSmartAccount({
+      // @ts-ignore - viem/permissionless type intersection conflict
+      client: publicClient,
+      owner,
+      entryPoint: {
+        address: entryPointAddr,
+        version: '0.7',
+      },
+    });
+    address = smartAccount.address.toLowerCase();
+  } catch (err) {
+    const why = err instanceof Error ? err.message.split('\n')[0] : String(err);
+    throw new AccountAddressUnavailableError(`the network endpoint did not answer (${why})`);
+  }
+  if (!isAccountAddress(address, owner.address)) {
+    throw new AccountAddressUnavailableError('the network endpoint answered with an address that cannot be the account');
+  }
+  return address;
+}
 
-  return smartAccount.address.toLowerCase();
+/** Lowercased Smart Account address for `mnemonic`. Throws `AccountAddressUnavailableError`. */
+export async function deriveSmartAccountAddress(mnemonic: string): Promise<string> {
+  return lookupAccountAddress(mnemonicToAccount(mnemonic));
 }
 
 /**

@@ -8,6 +8,8 @@
  *
  *   - `activate('startup')`: what `main()` always did. A credential that fails
  *     validation is FATAL (the error is rethrown, the process exits loudly).
+ *     A failed account address lookup is not: the server starts without an
+ *     account, says why, and Trigger B tries again.
  *   - Trigger A, `reloadAfterPair()`: `totalreclaw_pair` wrote the file in this
  *     process. Re-resolves from disk and, on a confirmed replace, swaps the
  *     running server to the new account.
@@ -30,6 +32,7 @@ import * as fs from 'node:fs';
 
 import { UnsupportedCredentialsError, type ResolvedCredential } from './subgraph/credentials.js';
 import type { PhraseWarning } from './subgraph/phrase.js';
+import { AccountAddressUnavailableError } from './smart-account-address.js';
 import type { UnusableCredentials } from './dispatch.js';
 
 export type ActivationPhase = 'startup' | 'reload';
@@ -89,6 +92,11 @@ const INVALID_CREDENTIALS_MESSAGE =
 const ACTIVATION_FAILED_MESSAGE =
   'TotalReclaw found a credentials file but could not start with it just now (the reason is in the ' +
   'MCP server log). Nothing is stored or read until it works. Calling any TotalReclaw tool again ' +
+  'after about 10 seconds retries; so does restarting the app.';
+
+const ADDRESS_LOOKUP_FAILED_MESSAGE =
+  'TotalReclaw has an account to use, but could not look up its address just now (the reason is in ' +
+  'the MCP server log). Nothing is stored or read until it works. Calling any TotalReclaw tool again ' +
   'after about 10 seconds retries; so does restarting the app.';
 
 type FileSignature = string;
@@ -192,13 +200,21 @@ export function createCredentialActivator<S>(deps: ActivatorDeps<S>): Credential
         );
       }
     } catch (err) {
-      if (phase === 'startup') throw err;
+      const lookupFailed = err instanceof AccountAddressUnavailableError;
+      if (phase === 'startup' && !lookupFailed) throw err;
       const msg = err instanceof Error ? err.message : String(err);
-      deps.setUnusable({ reason: 'activation_failed', message: ACTIVATION_FAILED_MESSAGE });
+      deps.setUnusable({
+        reason: 'activation_failed',
+        message: lookupFailed ? ADDRESS_LOOKUP_FAILED_MESSAGE : ACTIVATION_FAILED_MESSAGE,
+      });
       drop();
       // Possibly transient (network): Trigger B retries after the cooldown.
       lastFailureAt = now();
-      log(`TotalReclaw MCP: credentials reload could not start the account, staying unconfigured: ${msg}`);
+      log(
+        phase === 'startup'
+          ? `TotalReclaw MCP server started (unconfigured, will retry): ${msg}`
+          : `TotalReclaw MCP: credentials reload could not start the account, staying unconfigured: ${msg}`,
+      );
     }
   }
 
@@ -245,7 +261,9 @@ export function createCredentialActivator<S>(deps: ActivatorDeps<S>): Credential
       // Trigger B never swaps a configured server.
       if (deps.getState() !== null) return;
       const sig = fileSignature(deps.credentialsPath);
-      if (sig === 'absent') {
+      // A phrase from the environment has no file: a failed start is still retried.
+      const failedWithoutFile = lastFailureAt !== undefined && lastSignature === 'absent';
+      if (sig === 'absent' && !failedWithoutFile) {
         // The file is gone: a stored reason or failure no longer applies.
         // Report plain not_configured. A reason that came from the env var is
         // still true without a file (#926).
