@@ -504,6 +504,8 @@ async function extractUnread(
   memoryOn: () => Promise<boolean>,
   /** The group rule: empties what was said where memory was off. */
   readable: (messages: unknown[]) => unknown[],
+  /** The same for the kept turns, also when the event brought no messages. */
+  readableKept: (messages: unknown[]) => unknown[],
 ): Promise<string[]> {
   // The host hands over its live array and does not wait: what arrives while
   // this runs must not count as read.
@@ -519,6 +521,10 @@ async function extractUnread(
   let at = 0;
   /** How many of `unread` are kept turns that the history no longer holds. */
   let older = 0;
+  /** Memory was found off during the run: nothing of it is kept for later. */
+  let off = false;
+  /** Returns the kept turns that the background read did not reach. */
+  let giveBack: ((unread: unknown[]) => void) | undefined;
   /** Reads parts until `limit` in all. True: stopped there, with messages left. */
   const readParts = async (limit: number, mark: boolean, lease?: RunLease): Promise<boolean> => {
     while (at < unread.length) {
@@ -543,7 +549,10 @@ async function extractUnread(
             logger.info(`${hook}: the answer came after the run limit; nothing stored`);
             return false;
           }
-          if (!on) return false;
+          if (!on) {
+            off = true;
+            return false;
+          }
           if (facts.length > 0) {
             const write = () => storeExtractedFacts(facts, logger);
             const end = at + read;
@@ -576,10 +585,12 @@ async function extractUnread(
   await extractionGate.exclusive(session, async (lease) => {
     // `pending` first: it may find that kept turns are gone from this history.
     const rest = readable(sessionMarks.pending(session, history));
-    const kept = sessionMarks.lost(session);
+    const kept = sessionMarks.lost(session, readableKept);
     older = kept.length;
     unread = [...kept, ...rest];
     more = await readParts(MAX_HOOK_PARTS, true, lease);
+    // A later run must not read them while the background does.
+    if (more && hook === 'before_reset') giveBack = sessionMarks.lend(session, unread.slice(at, older));
   });
   if (!more) return texts;
   if (hook === 'before_compaction') {
@@ -600,6 +611,7 @@ async function extractUnread(
     } catch (err) {
       logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
     }
+    giveBack?.(off ? [] : unread.slice(at, older));
   });
   return hookTexts;
 }
@@ -5011,6 +5023,7 @@ const plugin = {
             api.logger,
             async () => (await chatGate.chat(ctx)).on,
             readable,
+            readableFor(ctx),
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on compaction.
 
@@ -5097,6 +5110,7 @@ const plugin = {
             api.logger,
             async () => (await chatGate.chat(ctx)).on,
             readable,
+            readableFor(ctx),
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
 

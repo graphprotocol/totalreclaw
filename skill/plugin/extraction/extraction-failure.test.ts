@@ -536,6 +536,42 @@ assert(
   'index.ts: a new session gets its mark while the allowance is used up',
 );
 
+// Kept turns are stored once (#1104).
+{
+  const marks = createSessionMarks(messageToText);
+  const user = (content: string, timestamp?: number) => ({ role: 'user', content, timestamp });
+  const contents = (t: unknown[]) => (t as Array<{ content: string }>).map((m) => m.content).join();
+  const cutOff = (key: string) => {
+    const start = [user('first', 1), user('read', 2), user('bread', 3), user('cheese', 4)];
+    marks.done(key, start, 2);
+    marks.hold(key, start);
+    marks.hold(key, [user('a summary', 5)]);
+    return start;
+  };
+  const start = cutOff('s');
+  marks.done('s', start, 3);
+  assert(contents(marks.lost('s')) === 'cheese', `what a run that began before the cut has read is not kept (${contents(marks.lost('s'))})`);
+
+  cutOff('t');
+  let giveBack = marks.lend('t', marks.lost('t'));
+  assert(marks.lost('t').length === 0, 'turns that a read in the background has are not read by another');
+  giveBack([{ role: 'user', content: 'cheese' }]);
+  assert(contents(marks.lost('t')) === 'cheese', 'what it did not reach comes back');
+  giveBack = marks.lend('t', marks.lost('t'));
+  marks.dropLost('t');
+  giveBack([{ role: 'user', content: 'cheese' }]);
+  assert(marks.lost('t').length === 0, 'not when memory was switched off meanwhile');
+  cutOff('u');
+  giveBack = marks.lend('u', marks.lost('u'));
+  marks.dropHeld();
+  giveBack([{ role: 'user', content: 'cheese' }]);
+  assert(marks.lost('u').length === 0, 'nor after a repair of the rights');
+
+  cutOff('v');
+  const after3 = (messages: unknown[]) => messages.map((x) => ((x as { timestamp: number }).timestamp > 3 ? x : {}));
+  assert(contents(marks.lost('v', after3)) === 'cheese' && contents(marks.lost('v')) === 'cheese', `kept turns follow the group rule (${contents(marks.lost('v'))})`);
+}
+
 {
   const lines: string[] = [];
   const marks = createSessionMarks(messageToText, (l) => lines.push(l));
