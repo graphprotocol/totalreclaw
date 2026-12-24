@@ -1001,7 +1001,31 @@ class TestConfirmTokenBinding:
         client.remember.assert_not_called()
 
 
-def test_evicted_conversation_counter_falls_back_to_global(monkeypatch) -> None:
+def test_a_confirmation_needs_a_new_message_of_the_user() -> None:
+    """The end of a turn can be noted late, and other chats go on meanwhile."""
+    s = pii.ConfirmationStore(clock=_Clock())
+    s.note_turn_started("A")  # first turn of a new chat
+    t = s.issue("payment_card", CARD_TEXT, "A")
+    s.note_turn_started("B")
+    s.note_turn_completed("B")
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A") == "same_turn"
+    s.note_turn_started("A")
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A") is None
+    t = s.issue("payment_card", CARD_TEXT, "A")
+    s.note_turn_completed("A")  # of the turn before
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A") == "same_turn"
+
+
+def test_turn_start_without_an_id_counts_nothing() -> None:
+    s = pii.ConfirmationStore(clock=_Clock())
+    t = s.issue("payment_card", CARD_TEXT, "A")
+    s.note_turn_started(None)
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A") == "same_turn"
+    s.note_turn_completed(None)
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A") is None
+
+
+def test_evicted_conversation_counter_asks_again(monkeypatch) -> None:
     monkeypatch.setattr(pii, "_MAX_TRACKED_CONVERSATIONS", 2)
     s = pii.ConfirmationStore(clock=_Clock())
     s.note_turn_completed("A")
@@ -1010,4 +1034,6 @@ def test_evicted_conversation_counter_falls_back_to_global(monkeypatch) -> None:
     s.note_turn_completed("B")
     s.note_turn_completed("C")  # evicts A's counter
     assert "A" not in s._conv_turns
-    assert s.redeem(t, "payment_card", CARD_TEXT, "A") is None  # global advanced
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A") == "same_turn"
+    s.note_turn_started("A")
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A") is None

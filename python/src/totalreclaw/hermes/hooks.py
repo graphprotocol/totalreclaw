@@ -67,6 +67,7 @@ from totalreclaw.agent.pending_drain import (
 )
 from totalreclaw.agent.recall import auto_recall
 from totalreclaw.pii import note_turn_completed as _pii_note_turn_completed
+from totalreclaw.pii import note_turn_started as _pii_note_turn_started
 from totalreclaw.agent.extraction import extract_facts_llm, extract_facts_heuristic
 from totalreclaw.agent.state import _session_idle_seconds
 from totalreclaw.relay import _default_relay_url, BillingStatus
@@ -1213,6 +1214,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     if not chat.allowed:
         chat_gate.turn_was_off(kwargs.get("session_id"))
         return {"context": chat_gate.turn_context(chat)}
+    _pii_note_turn_started(kwargs.get("session_id"))
 
     # Before recall: roll into a fresh session if this turn resumes after a
     # long idle gap (guards against parallel conversations interleaving).

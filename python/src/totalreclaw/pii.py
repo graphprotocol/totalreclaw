@@ -248,26 +248,31 @@ class ConfirmationStore:
 
     A token is issued with a block and records the category, a keyed hash of
     the normalized text it was issued for, the conversation id (when the host
-    gave one) and the completed turn count at issue time. :meth:`redeem`
-    accepts it only if it is known, unexpired, the category and the value hash
-    match, the conversation matches, and at least one turn completed since
-    issue (:meth:`note_turn_completed`), so the user had a chance to answer.
+    gave one) and the turn count at issue time. :meth:`redeem` accepts it only
+    if it is known, unexpired, the category and the value hash match, the
+    conversation matches, and a new turn began since issue, so the user had a
+    chance to answer. A host that does not tell when a turn begins
+    (:meth:`note_turn_started`) is counted by :meth:`note_turn_completed`.
 
     The plaintext value is never stored: only an HMAC-SHA256 under a random
     per-process salt. When a conversation id is known, the turn counter that
     must advance is that conversation's own, so another chat finishing a turn
-    cannot release this chat's token. Without an id the process-wide counter
-    is used. The clock is injectable for tests.
+    cannot release this chat's token. The process-wide counter is used only
+    when the host gave no id for the turn. The clock is injectable for tests.
     """
 
     def __init__(self, clock=time.time) -> None:
         self._clock = clock
-        # token -> (category, issued_at, issued_global_turn, issued_conv_turn,
-        #           value_hash, conversation_id)
+        # token -> (category, issued_at, issued_global_turn, issued_conv_turn
+        #           (0: no turn known), value_hash, conversation_id)
         self._tokens: "OrderedDict[str, tuple[str, float, int, int, bytes, Optional[str]]]" = OrderedDict()
         self._carried: dict = {}  # token -> (earlier answers, conversation)
         self._turns = 0
+        # conversation -> number of its last turn. One sequence for all, so a
+        # conversation that was dropped here never gets an old number again.
         self._conv_turns: "OrderedDict[str, int]" = OrderedDict()
+        self._conv_seq = 0
+        self._told_start: set = set()  # conversations counted at the turn start
         self._salt = secrets.token_bytes(32)
         self._lock = threading.Lock()
 
@@ -282,10 +287,23 @@ class ConfirmationStore:
     def note_turn_completed(self, conversation_id: Optional[str] = None) -> None:
         with self._lock:
             self._turns += 1
-            if conversation_id:
-                self._conv_turns[conversation_id] = self._conv_turns.pop(conversation_id, 0) + 1
-                while len(self._conv_turns) > _MAX_TRACKED_CONVERSATIONS:
-                    self._conv_turns.popitem(last=False)
+            if conversation_id and conversation_id not in self._told_start:
+                self._count(conversation_id)
+
+    def note_turn_started(self, conversation_id: Optional[str]) -> None:
+        """The user wrote in this conversation. From now on the end of its turns
+        does not count: it can come late, when the next turn already asks."""
+        if conversation_id:
+            with self._lock:
+                self._told_start.add(conversation_id)
+                self._count(conversation_id)
+
+    def _count(self, conversation_id: str) -> None:
+        self._conv_seq += 1
+        self._conv_turns[conversation_id] = self._conv_seq
+        self._conv_turns.move_to_end(conversation_id)
+        while len(self._conv_turns) > _MAX_TRACKED_CONVERSATIONS:
+            self._told_start.discard(self._conv_turns.popitem(last=False)[0])
 
     def issue(
         self,
@@ -375,13 +393,12 @@ class ConfirmationStore:
             # issued without an id is redeemable with or without one.
             if tok_conv is not None and tok_conv != conv:
                 return "conversation_mismatch"
-            # Per-conversation counter only if ingest_turn has recorded a turn
-            # for this conversation id in this process and it was not reset; otherwise the
+            # The conversation's own counter when a turn of it was ever noted
+            # (one that was dropped since reads 0: ask again); otherwise the
             # process-wide counter (the host may not pass the same id to tools
-            # and to ingest_turn).
-            if tok_conv is not None and self._conv_turns.get(tok_conv, -1) >= issued_conv_turn:
-                # (a reset or evicted counter reads below the issue-time value)
-                counter, issued, used = self._conv_turns[tok_conv], issued_conv_turn, "conversation"
+            # and to the turn hooks).
+            if tok_conv is not None and (issued_conv_turn or tok_conv in self._conv_turns):
+                counter, issued, used = self._conv_turns.get(tok_conv, 0), issued_conv_turn, "conversation"
             else:
                 counter, issued, used = self._turns, issued_turn, "global"
             if turn_seq is not None:
@@ -469,6 +486,12 @@ class Answers:
         """Call once something was stored, or may have been."""
         for store in [confirmations, *_extra_stores]:
             store.spend(self.given)
+
+
+def note_turn_started(conversation_id: Optional[str]) -> None:
+    """Record a new message of the user (called before the model runs)."""
+    for store in [confirmations, *_extra_stores]:
+        store.note_turn_started(conversation_id)
 
 
 def note_turn_completed(conversation_id: Optional[str] = None) -> None:
