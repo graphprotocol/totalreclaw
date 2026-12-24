@@ -544,6 +544,10 @@ assert(
   /start: \(\) => \{(?:(?!stop:)[\s\S])*startTrajectoryPoller\(\{(?:(?!stop:)[\s\S])*isQuotaUsedUp: quotaUsedUp/.test(index),
   'index.ts: the poller that start() runs knows when the quota is used up',
 );
+assert(
+  /hookCaughtUp: \(\) => \{ if \(agentEndCaptures\) hookWord\.caughtUp\(\); \}/.test(index),
+  'index.ts: before the first agent_end the poller cannot say that it has caught up',
+);
 
 const agentEnd = index.slice(index.indexOf("'agent_end',"));
 assert(

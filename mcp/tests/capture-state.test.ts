@@ -544,6 +544,17 @@ describe('two real processes', () => {
 describe('the marker of the agent_end hook', () => {
   const marker = () => path.join(path.dirname(stateFile), 'extract-hook.active');
 
+  test('the marker is replaced in one step: an empty file means captures, so none may show while it is written', () => {
+    const hook = hookSays(stateFile);
+    hook.say(true);
+    const first = fs.statSync(marker()).ino;
+    // Held open, so that the number cannot be given to the new file.
+    const fd = fs.openSync(marker(), 'r');
+    hook.say(true);
+    expect(fs.statSync(marker()).ino).not.toBe(first);
+    fs.closeSync(fd);
+  });
+
   test('only an empty marker says that the hook captures', () => {
     fs.mkdirSync(path.dirname(marker()), { recursive: true });
     fs.writeFileSync(marker(), 'later word');

@@ -943,6 +943,33 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // The same wired as index.ts wires it: polls come before the first agent_end of a run.
+  {
+    const home = path.join(TMP, 'home-catch-up-before-hook');
+    writeTrajectoryFile(home, 'sess-early', [['held before the restart', 'a']]);
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    hookSays(stateFile).say(true);
+    const word = hookSays(stateFile);
+    let agentEndCaptures = false;
+    const seen: string[] = [];
+    await withPoller(home, {
+      hookCaptures: () => agentEndCaptures && word.moves(),
+      hookLeft: () => agentEndCaptures && !word.moves(),
+      hookCaughtUp: () => { if (agentEndCaptures) word.caughtUp(); },
+      hookSay: (stuck) => word.say(stuck),
+      getExtractInterval: () => 3,
+      runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+    }, async (h) => {
+      await h.pollOnce();
+      await tick();
+      await h.pollOnce();
+      assertEq(word.moves(), false, 'no agent_end yet: a short chat passed over is not caught up');
+      agentEndCaptures = true;
+      await h.pollOnce();
+      assertEq(seen, ['held before the restart'], 'after the first agent_end the short chat is read');
+    });
+  }
+
   // After a holder that crashed a moment ago, a session that began just then is read from its start.
   {
     const home = path.join(TMP, 'home-takeover');

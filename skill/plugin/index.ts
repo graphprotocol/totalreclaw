@@ -3335,7 +3335,8 @@ const plugin = {
           hookHolds: () => agentEndCaptures && hookStuck(),
           hookLeft: () => agentEndCaptures && !hookWord.moves(),
           hookSay: (stuck) => hookWord.say(stuck),
-          hookCaughtUp: () => hookWord.caughtUp(),
+          // Before the first agent_end it reads with the threshold: short chats are still unread.
+          hookCaughtUp: () => { if (agentEndCaptures) hookWord.caughtUp(); },
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup || memoryUnreachable(),

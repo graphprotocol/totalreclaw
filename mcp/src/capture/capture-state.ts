@@ -236,9 +236,8 @@ export function hookSays(stateFile = defaultStateFile()) {
         fs.mkdirSync(path.dirname(marker), { recursive: true });
         // 'read': only the hook is stuck (its model); another reader may still store.
         const word = !stuck ? (waitingForLeft() ? 'left' : '') : ownTrouble && !allowanceOut ? 'read' : 'hold';
-        fs.writeFileSync(marker, word, { mode: 0o600 });
-        const now = new Date();
-        fs.utimesSync(marker, now, now); // writing nothing need not change the time
+        // In one step: a reader must never see an empty marker while 'hold' is written.
+        writePrivateFile(marker, word, () => true);
       } catch {
         // Without the marker a turn may be captured twice; nothing is lost.
       }
