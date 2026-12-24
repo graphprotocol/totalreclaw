@@ -434,6 +434,8 @@ let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn'
 
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
+/** The agent_end hook fires in this process, so it captures the turns (#929). */
+let agentEndCaptures = false;
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate((err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`));
 /** Where each session was last extracted (#929). */
@@ -1107,7 +1109,7 @@ async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Pro
   const activeImport = readMostRecentActiveImport();
   if (activeImport && activeImport.status === 'running' && !isImportStale(activeImport)) {
     logger.info(
-      `Import ${activeImport.import_id}: resuming background task (${activeImport.total_chunks} chunks, read again from the first)`,
+      `Import ${activeImport.import_id}: resuming background task (${activeImport.total_chunks} chunks, what is not read yet)`,
     );
     // The import file path is needed for re-parse. If not present we can't resume automatically.
     if (importFileGone(activeImport)) {
@@ -1126,9 +1128,10 @@ async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Pro
           return;
         }
         // Import plan gate (#911). Not Pro: stop resuming this import on every
-        // start. Plan unknown: may be temporary, keep it resumable.
+        // start. Plan unknown: may be temporary, keep it resumable. Another
+        // file: a resume can never work.
         logger.warn(`Import ${activeImport.import_id}: auto-resume blocked (${String(result.reason)}): ${String(result.error)}`);
-        if (result.reason === 'import_is_pro_only') {
+        if (result.reason === 'import_is_pro_only' || result.reason === 'other_file') {
           failImportUnlessRunning(activeImport.import_id, String(result.error));
         }
       }).catch((err: unknown) => {
@@ -2312,7 +2315,7 @@ async function storeExtractedFacts(
   // call will fetch the same on-chain nonce and hit AA25 ("invalid account nonce").
   // Throwing forces all callers (import loops, chunk handlers) to stop submitting.
   if (batchError) {
-    throw new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`);
+    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`), { stored });
   }
   if (stored === 0 && failedFacts > 0) {
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
@@ -2986,30 +2989,15 @@ const plugin = {
       // `generateEmbedding()` call knows where to cache the bundle and
       // which RC's GitHub Release to fetch from.
       //
-      // 3.3.4-rc.1 — when readPluginVersion() returns null (rare, but
-      // possible if package.json is unreadable inside the OpenClaw
-      // sandbox), we previously passed the literal `'0.0.0-dev'` which
-      // resolves to a 404 GitHub Release URL. Now we let `embedding.ts`
-      // fall back to its `LAST_KNOWN_GOOD_RC_TAG` constant by SKIPPING
-      // the configure call entirely in the null case — the
-      // `activeRuntimeConfig()` helper picks the constant up. This way
-      // the constant lives in one place (embedding.ts) and the orch-
-      // estrator just doesn't fight it.
-      if (pluginVersion) {
-        try {
-          configureEmbedder({
-            cacheRoot: CONFIG.embedderCachePath,
-            rcTag: pluginVersion,
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`TotalReclaw: configureEmbedder failed (will use defaults): ${msg}`);
-        }
-      } else {
-        api.logger.warn(
-          'TotalReclaw: pluginVersion unresolved — embedder will fall back to LAST_KNOWN_GOOD_RC_TAG. ' +
-            'Investigate package.json resolution; see fs-helpers.readPluginVersion docs.',
-        );
+      // Without a readable version the embedder says so when it has to download.
+      try {
+        configureEmbedder({
+          cacheRoot: CONFIG.embedderCachePath,
+          rcTag: pluginVersion ?? '',
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        api.logger.warn(`TotalReclaw: configureEmbedder failed (will use defaults): ${msg}`);
       }
 
       // 3.3.3-rc.1 (issue #187 — ONNX decouple): kick off a non-blocking
@@ -3256,6 +3244,9 @@ const plugin = {
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        // Before anything is read: without the list of sessions without memory
+        // (a first start), what waits from before is not read.
+        chatGate.start();
         // Older releases had OpenClaw write readable flush files (#1025). They
         // are kept, made private, and named once in the gateway log.
         try {
@@ -3281,6 +3272,7 @@ const plugin = {
           }
         }, 250);
         poller = startTrajectoryPoller({
+          hookCaptures: () => agentEndCaptures,
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup || memoryUnreachable(),
@@ -4798,6 +4790,7 @@ const plugin = {
           // timeouts / importance-filter-drops-everything scenarios left no
           // trace whatsoever in the gateway log. See the investigation report
           // in CHANGELOG for the full failure chain we uncovered.
+          agentEndCaptures = true; // the trajectory poller stands back
           turnsSinceLastExtraction++;
           const extractInterval = getExtractInterval();
           api.logger.info(
