@@ -71,8 +71,7 @@ import {
   writeCaptureState,
   type CaptureLockTimes,
 } from './capture/capture-state.js';
-import { chatGate } from './capture/chat-gate.js';
-import type { TurnContext } from './chat-groups/decide.js';
+import { chatGate, type ReaderTurn } from './capture/chat-gate.js';
 
 // ---------------------------------------------------------------------------
 // Public surface
@@ -298,7 +297,7 @@ export function startTrajectoryPoller(
     facts: ExtractedFactLike[];
     unconfirmed: Map<ExtractedFactLike, string>;
     /** Where the window was said: asked again before a later write. */
-    turns: TurnContext[];
+    turns: ReaderTurn[];
   }
   const held = new Map<string, Held>();
   const lock = captureLock(lockPathFor(stateFile), opts.lockTimes);
@@ -447,9 +446,9 @@ export function startTrajectoryPoller(
       if (files.length === 0) return;
 
       const extractInterval = deps.getExtractInterval();
-      const mayRead = chatGate(path.dirname(stateFile));
       // One answer per message; each different turn is asked once.
-      const verdicts = async (turns: Array<TurnContext | undefined>) => {
+      const verdicts = async (turns: Array<ReaderTurn | undefined>) => {
+        const mayRead = chatGate(path.dirname(stateFile));
         const asked = new Map<string, Awaited<ReturnType<typeof mayRead>>>();
         const answers: Array<Awaited<ReturnType<typeof mayRead>>> = [];
         for (const turn of turns) {
@@ -481,7 +480,7 @@ export function startTrajectoryPoller(
         facts: ExtractedFactLike[],
         offset: number,
         batchEnd: number,
-        turns: TurnContext[],
+        turns: ReaderTurn[],
       ) => {
         stateChanged = true;
         // The numbers of this window: a retry has no fresh read to take them from.
@@ -609,7 +608,7 @@ export function startTrajectoryPoller(
             if (now.includes('unknown')) continue;
             if (now.includes('no')) {
               held.delete(file);
-              state[file] = { offset: waiting.batchEnd, turnsAccum: 0 };
+              state[file] = { offset: waiting.batchEnd, seq: state[file]?.waiting?.endSeq, turnsAccum: 0 };
               stateChanged = true;
               continue;
             }
@@ -627,8 +626,8 @@ export function startTrajectoryPoller(
           if (newOffset === lastEntry.offset) continue; // nothing unconsumed
 
           // Only what was said where memory is on.
-          const answers = await verdicts(parsed.turns);
-          if (answers.includes('unknown')) {
+          const rule = await verdicts(parsed.turns);
+          if (rule.includes('unknown')) {
             if (!saidUnknown.has(file)) {
               deps.logger.warn(
                 `extractd: ${path.basename(file)}: the kind of chat cannot be read (sessions.json); not read yet`,
@@ -637,10 +636,10 @@ export function startTrajectoryPoller(
             saidUnknown.add(file);
             continue;
           }
-          const keep = answers.map((answer) => answer === 'yes');
+          const keep = rule.map((verdict) => verdict === 'yes');
           const messages = parsed.messages.filter((_, i) => keep[i]);
           const endOffsets = parsed.endOffsets.filter((_, i) => keep[i]);
-          const keptTurns = parsed.turns.filter((_, i) => keep[i]) as TurnContext[];
+          const keptTurns = parsed.turns.filter((_, i) => keep[i]) as ReaderTurn[];
           if (messages.length < parsed.messages.length && !saidSkipped.has(file)) {
             saidSkipped.add(file);
             deps.logger.info(`extractd: ${path.basename(file)}: memory is off for this chat or a turn of it; not saved`);
@@ -767,6 +766,18 @@ export function startTrajectoryPoller(
           // token may store a sensitive value.
           const facts = filterForAutoExtraction(kept.slice(0, maxFacts)).kept;
           if (facts.length > 0) {
+            // The owner may have changed the rule while the model read.
+            const again = await verdicts(keptTurns.slice(0, sliceLen));
+            if (again.includes('unknown')) {
+              inFlight = null;
+              continue;
+            }
+            if (again.includes('no')) {
+              state[file] = { offset: batchEnd, turnsAccum: 0 };
+              stateChanged = true;
+              inFlight = null;
+              continue;
+            }
             await store(file, facts, lastEntry.offset, batchEnd, keptTurns.slice(0, sliceLen));
           } else {
             deps.logger.info('extractd: 0 storable facts after filter');
@@ -884,7 +895,7 @@ export function parseNewMessages(
   /** Byte offset just past the line that produced each message (same order). */
   endOffsets: number[];
   /** Where each message was said; undefined when its line names no session. */
-  turns: Array<TurnContext | undefined>;
+  turns: Array<ReaderTurn | undefined>;
 } {
   const stat = fs.statSync(file);
   if (stat.size <= lastOffset) {
@@ -906,30 +917,41 @@ export function parseNewMessages(
 
   const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   const endOffsets: number[] = [];
-  const turns: Array<TurnContext | undefined> = [];
-  // What the lines of one run say about it.
-  const runs = new Map<string, Omit<TurnContext, 'sessionKey'>>();
+  const turns: Array<ReaderTurn | undefined> = [];
+  // What the lines of one run say about it. An answer takes what its own
+  // question says, also one that stands before the mark.
+  let earlier: Map<string, Run> | undefined;
+  const runs = new Map<string, Run>();
+  const runOf = (id: string): Run => {
+    let run = runs.get(id);
+    if (!run) {
+      earlier ??= runsBefore(file, lastOffset);
+      run = earlier.get(id) ?? {};
+      runs.set(id, run);
+    }
+    return run;
+  };
   let lineStart = lastOffset;
   for (const line of completeText.split('\n')) {
     const lineEnd = lineStart + Buffer.byteLength(line, 'utf-8') + 1;
     lineStart = lineEnd;
     if (!line.trim()) continue;
     const before = messages.length;
+    let said: ReaderTurn | undefined;
     try {
-      const evt = JSON.parse(line) as {
-        type?: string;
-        sessionKey?: string;
-        runId?: string;
-        data?: { prompt?: string; assistantTexts?: string[]; trigger?: string; messageProvider?: string };
-      };
-      const run = evt.runId ?? '';
+      const evt = JSON.parse(line) as TrajectoryLine;
+      const id = evt.runId ?? '';
       if (evt.type === 'session.started') {
-        runs.set(run, { trigger: evt.data?.trigger, provider: evt.data?.messageProvider });
-      } else if (evt.type === 'prompt.submitted' && typeof evt.data?.prompt === 'string') {
-        // Another session asks: its text may come from a group, and the answer goes back.
-        const asked = evt.data.prompt.includes('[Inter-session message');
-        runs.set(run, { ...runs.get(run), inputProvenance: asked ? { kind: 'inter_session' } : undefined });
-        messages.push({ role: 'user', content: evt.data.prompt });
+        const run = runs.get(id) ?? {};
+        noteLine(evt, run);
+        runs.set(id, run);
+      } else if (evt.type === 'prompt.submitted') {
+        const run = runOf(id);
+        noteLine(evt, run);
+        if (typeof evt.data?.prompt === 'string') {
+          messages.push({ role: 'user', content: evt.data.prompt });
+          said = run.asked;
+        }
       } else if (
         evt.type === 'model.completed' &&
         Array.isArray(evt.data?.assistantTexts) &&
@@ -938,6 +960,9 @@ export function parseNewMessages(
         const content = evt.data.assistantTexts.filter((t) => typeof t === 'string').join('\n\n');
         if (content.trim().length > 0) {
           messages.push({ role: 'assistant', content });
+          const asked = runOf(id).asked;
+          // No question, or one of another chat: nothing says where it was said.
+          said = asked && asked.sessionKey === evt.sessionKey ? asked : undefined;
         }
       }
     } catch {
@@ -945,15 +970,68 @@ export function parseNewMessages(
     }
     if (messages.length > before) {
       endOffsets.push(lineEnd);
-      turns.push(turnOf(line, runs));
+      turns.push(said);
     }
   }
   return { messages, newOffset, endOffsets, turns };
 }
 
-function turnOf(line: string, runs: Map<string, Omit<TurnContext, 'sessionKey'>>): TurnContext | undefined {
-  const { sessionKey, runId } = JSON.parse(line) as { sessionKey?: unknown; runId?: string };
-  return typeof sessionKey === 'string' && sessionKey ? { ...runs.get(runId ?? ''), sessionKey } : undefined;
+interface TrajectoryLine {
+  type?: string;
+  sessionKey?: string;
+  runId?: string;
+  data?: { prompt?: unknown; assistantTexts?: string[]; trigger?: string; messageProvider?: string };
+}
+
+interface Run {
+  /** From its `session.started` line. */
+  started?: { trigger?: string; provider?: string };
+  /** Where its question was asked; unset when it cannot be read. */
+  asked?: ReaderTurn;
+}
+
+/** Take up what a `session.started` or `prompt.submitted` line says about its run. */
+function noteLine(evt: TrajectoryLine, run: Run): void {
+  if (evt.type === 'session.started') {
+    run.started = { trigger: evt.data?.trigger, provider: evt.data?.messageProvider };
+    run.asked = undefined;
+    return;
+  }
+  if (evt.type !== 'prompt.submitted') return;
+  const prompt = evt.data?.prompt;
+  const sessionKey = evt.sessionKey;
+  // A question that is not there to read (too long for the file) says nothing.
+  if (typeof prompt !== 'string' || typeof sessionKey !== 'string' || !sessionKey) {
+    run.asked = undefined;
+    return;
+  }
+  const asked: ReaderTurn = { ...run.started, sessionKey };
+  // Another session asks: its text may come from a group, and the answer goes back.
+  if (prompt.includes('[Inter-session message')) asked.inputProvenance = { kind: 'inter_session' };
+  // The host's own words about the chat, before the text of the turn.
+  if (/"is_group_chat"\s*:\s*true/.test(prompt)) {
+    asked.groupChat = true;
+    asked.chatId = /"chat_id"\s*:\s*"([^"\\]+)"/.exec(prompt)?.[1];
+  }
+  if (!asked.trigger && !asked.provider && !/^Conversation info\b/m.test(prompt)) asked.unnamedSource = true;
+  run.asked = asked;
+}
+
+/** The runs named by the lines before `end`. */
+function runsBefore(file: string, end: number): Map<string, Run> {
+  const runs = new Map<string, Run>();
+  for (const line of fs.readFileSync(file).subarray(0, end).toString('utf-8').split('\n')) {
+    try {
+      const evt = JSON.parse(line) as TrajectoryLine;
+      const id = evt.runId ?? '';
+      const run = runs.get(id) ?? {};
+      noteLine(evt, run);
+      runs.set(id, run);
+    } catch {
+      // Not a whole line.
+    }
+  }
+  return runs;
 }
 
 /**

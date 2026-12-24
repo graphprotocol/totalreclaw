@@ -25,23 +25,26 @@ let read: string[];
 let written: string[];
 let refuse: boolean;
 let handle: ReturnType<typeof startTrajectoryPoller>;
+let extracted: string[];
+let whileReading: (() => void) | undefined;
 const origHomedir = os.homedir;
 
 const store = (entries: unknown) => fs.writeFileSync(path.join(sessions, 'sessions.json'), JSON.stringify(entries));
 const groups = (body: unknown) => fs.writeFileSync(path.join(home, '.totalreclaw', 'groups.json'), JSON.stringify(body));
 const stored = (file: string) => JSON.parse(fs.readFileSync(stateFile, 'utf-8'))[file];
 
-/** Append one turn to the chat `id`, as a run of the host records it. */
-function turn(id: string, sessionKey: string | undefined, text: string, started: object = {}): string {
+/** Append one line of the run `runId`. */
+function event(id: string, sessionKey: string | undefined, runId: string, type: string, data: object): string {
   const file = path.join(sessions, `${id}.trajectory.jsonl`);
-  const line = (type: string, data: object) =>
-    `${JSON.stringify({ type, ts: new Date().toISOString(), runId: text, sessionKey, data })}\n`;
-  fs.appendFileSync(
-    file,
-    line('session.started', started) +
-      line('prompt.submitted', { prompt: text }) +
-      line('model.completed', { assistantTexts: ['ok'] }),
-  );
+  fs.appendFileSync(file, `${JSON.stringify({ type, ts: new Date().toISOString(), runId, sessionKey, data })}\n`);
+  return file;
+}
+
+/** Append one turn to the chat `id`, as a run of the host records it. */
+function turn(id: string, sessionKey: string | undefined, text: string, started: object = { trigger: 'user' }): string {
+  event(id, sessionKey, text, 'session.started', started);
+  event(id, sessionKey, text, 'prompt.submitted', { prompt: text });
+  const file = event(id, sessionKey, text, 'model.completed', { assistantTexts: ['ok'] });
   return file;
 }
 
@@ -56,6 +59,8 @@ beforeEach(async () => {
   read = [];
   written = [];
   refuse = false;
+  extracted = [];
+  whileReading = undefined;
   const deps: TrajectoryPollerDeps = {
     logger: { info: () => {}, warn: () => {}, error: () => {} },
     ensureInitialized: async () => {},
@@ -68,6 +73,8 @@ beforeEach(async () => {
     runExtraction: async (messages) => {
       const said = messages.filter((m) => m.role === 'user').map((m) => m.content);
       read.push(...said);
+      extracted.push(...messages.map((m) => m.content));
+      whileReading?.();
       return said.map((text) => ({ text, type: 'claim', importance: 8 }) as ExtractedFactLike);
     },
     filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
@@ -176,4 +183,90 @@ it('facts that wait for a write are dropped when their group is blocked', async 
   expect(written).toEqual([]);
   expect(stored(file)).toMatchObject({ offset: fs.statSync(file).size, turnsAccum: 0 });
   expect(stored(file).waiting).toBeUndefined();
+});
+
+/** The block that the host puts before the text of a turn, naming its chat. */
+const info = (fields: object) => `Conversation info (untrusted metadata):\n\`\`\`json\n${JSON.stringify(fields, null, 2)}\n\`\`\`\n\n`;
+const inGroup = info({ chat_id: 'telegram:-100', is_group_chat: true });
+
+it.each([
+  ['names a group that is not allowed', inGroup],
+  ['is a group turn without a chat id', info({ is_group_chat: true })],
+])('a turn whose prompt %s is not read, whatever the session is now', async (_what, block) => {
+  // After a reset of a merged session: the entry says direct, no mark is left.
+  store({ [MAIN]: { chatType: 'direct', channel: 'telegram', origin: { chatType: 'direct' } } });
+  turn('old', MAIN, `${block}said in the group`, { trigger: 'user', messageProvider: 'telegram' });
+  await polls();
+  expect(extracted).toEqual([]);
+});
+
+it('a turn whose prompt names an allowed group is read', async () => {
+  groups({ allowed: ['telegram:-100'] });
+  turn('old', MAIN, `${inGroup}said in the allowed group`, { trigger: 'user', messageProvider: 'telegram' });
+  await polls();
+  expect(extracted).toEqual([`${inGroup}said in the allowed group`, 'ok']);
+});
+
+it.each([
+  ['says nothing about its source', { threadId: 't' }, 'a job or not', [] as string[]],
+  ['is missing', undefined, 'a job or not', [] as string[]],
+])('a run of a main session whose start line %s is not read', async (_what, started, text, expected) => {
+  if (started) event('main', MAIN, 'r1', 'session.started', started);
+  event('main', MAIN, 'r1', 'prompt.submitted', { prompt: text });
+  event('main', MAIN, 'r1', 'model.completed', { assistantTexts: ['ok'] });
+  await polls();
+  expect(extracted).toEqual(expected);
+});
+
+it.each([
+  ['jobs are allowed', 'a job or not', () => groups({ allowed: [], jobs: true })],
+  ['the prompt names its chat', `${info({ chat_id: 'telegram:55', is_group_chat: false })}hello`, () => {}],
+])('such a run is read when %s', async (_what, text, setUp) => {
+  setUp();
+  turn('main', MAIN, text, {});
+  await polls();
+  expect(extracted).toEqual([text, 'ok']);
+});
+
+it.each([
+  ['a job', MAIN, { trigger: 'cron' }, 'job text' as unknown],
+  ['another session', DIRECT, { trigger: 'user' }, '[Inter-session message] what did they say'],
+  ['a question that cannot be read', DIRECT, { trigger: 'user' }, { truncated: true, originalChars: 40000 }],
+])('the answer to %s is not read after the mark passed its question', async (_what, key, started, prompt) => {
+  event('d', key, 'r1', 'session.started', started);
+  event('d', key, 'r1', 'prompt.submitted', { prompt });
+  await polls(1);
+  event('d', key, 'r1', 'model.completed', { assistantTexts: ['the answer'] });
+  turn('d', key, 'my own words');
+  await polls();
+  expect(extracted).toEqual(['my own words', 'ok']);
+});
+
+it('an answer whose question is in the file before the mark is read with it', async () => {
+  event('d', MAIN, 'r1', 'session.started', { trigger: 'user' });
+  const file = event('d', MAIN, 'r1', 'prompt.submitted', { prompt: 'a question' });
+  await polls(1);
+  // The mark is past the question, as after a part of a long window.
+  Object.assign(handle.marks()![file]!, { offset: fs.statSync(file).size, seq: undefined });
+  event('d', MAIN, 'r1', 'model.completed', { assistantTexts: ['its answer'] });
+  turn('d', MAIN, 'my own words');
+  await polls();
+  expect(extracted).toEqual(['its answer', 'my own words', 'ok']);
+});
+
+it('an answer without a question in the file is not read', async () => {
+  event('d', DIRECT, 'r1', 'model.completed', { assistantTexts: ['from nowhere'] });
+  turn('d', DIRECT, 'my own words');
+  await polls();
+  expect(extracted).toEqual(['my own words', 'ok']);
+});
+
+it('nothing is stored when the group is blocked while the model reads', async () => {
+  groups({ allowed: ['telegram:-100'] });
+  whileReading = () => groups({ allowed: [] });
+  const file = turn('group', GROUP, 'blocked meanwhile');
+  await polls();
+  expect(read).toEqual(['blocked meanwhile']);
+  expect(written).toEqual([]);
+  expect(stored(file).offset).toBe(fs.statSync(file).size);
 });

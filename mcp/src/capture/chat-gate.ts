@@ -7,12 +7,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { memoryAllowed, type SessionEntry, type TurnContext } from '../chat-groups/decide.js';
+import {
+  groupId,
+  memoryAllowed,
+  normalizeId,
+  parseSessionKey,
+  type SessionEntry,
+  type TurnContext,
+} from '../chat-groups/decide.js';
 import { readAllowed, readMarks } from '../chat-groups/files.js';
 
 /** In the marks of a session: a job or heartbeat started it. */
 const JOB_MARK = 'job:';
 const GROUP_TYPES = new Set(['group', 'channel', 'thread']);
+
+/** What the lines of a run say, more than the plugin's hooks are told. */
+export interface ReaderTurn extends TurnContext {
+  /** The recorded prompt says a group, whatever the session entry says now. */
+  groupChat?: boolean;
+  /** Neither its start line nor its prompt says what started the run. */
+  unnamedSource?: boolean;
+}
 
 /** `unknown`: what kind of chat it is cannot be read now. */
 export type MayRead = 'yes' | 'no' | 'unknown';
@@ -21,7 +36,7 @@ export type MayRead = 'yes' | 'no' | 'unknown';
  * One per poll: `sessions.json` of each agent is read once.
  * `dir` is the TotalReclaw folder.
  */
-export function chatGate(dir: string): (turn: TurnContext) => Promise<MayRead> {
+export function chatGate(dir: string): (turn: ReaderTurn) => Promise<MayRead> {
   const stores = new Map<string, Record<string, SessionEntry>>();
 
   const entry = (sessionKey: string): SessionEntry | undefined => {
@@ -46,6 +61,17 @@ export function chatGate(dir: string): (turn: TurnContext) => Promise<MayRead> {
   return async (turn) => {
     const { allowed, jobs } = readAllowed(dir);
     const marked = (key: string): string[] => readMarks(dir)[key] ?? [];
+    const key = parseSessionKey(turn.sessionKey ?? '');
+    // It may be a job or a heartbeat in the main session.
+    if (turn.unnamedSource && key.form === 'main' && !jobs) return 'no';
+    // A session is reset or shared; the prompt of the turn keeps its chat.
+    if (turn.groupChat) {
+      const chat = turn.chatId?.toLowerCase() ?? '';
+      const platform = turn.provider || key.platform;
+      const ids = chat ? [platform && groupId(platform, chat), chat.includes(':') && normalizeId(chat)] : [];
+      // Without a usable id it cannot be an allowed one.
+      if (!ids.some((id) => id && allowed.has(id))) return 'no';
+    }
     const decision = await memoryAllowed(turn, {
       entry,
       allowed,
