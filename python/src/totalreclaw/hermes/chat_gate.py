@@ -41,6 +41,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from totalreclaw.agent.llm_client import _read_hermes_env_file, several_profiles
 from totalreclaw.forget_guard import _state_dir
+from totalreclaw.pii import asking
 from totalreclaw.chat_groups import (
     COMMAND,
     DIRECT,
@@ -101,6 +102,9 @@ _ENV = {
     "chat_id": "HERMES_SESSION_CHAT_ID",
     "chat_name": "HERMES_SESSION_CHAT_NAME",
     "user_id": "HERMES_SESSION_USER_ID",
+    # Who wrote the message of this turn, in Hermes that tells it apart from
+    # the user of the session.
+    "actor_id": "HERMES_SESSION_ACTOR_ID",
     "profile": "HERMES_SESSION_PROFILE",
     "session_key": "HERMES_SESSION_KEY",
     "cron": "HERMES_CRON_SESSION",
@@ -588,6 +592,53 @@ def refusal(chat: Decision) -> str:
     return json.dumps({"error": code, "user_note": user_note(chat)})
 
 
+NO_SENDER_NOTE = (
+    "Nothing was changed. Hermes does not say who wrote this message, so a yes "
+    "cannot be taken in this group. Tell the user that the owner can do this in "
+    "a direct chat or in the terminal."
+)
+
+
+def _asker() -> str:
+    """Who wrote the message of this turn, or ``""`` when Hermes does not say."""
+    try:
+        host, _ = _host_session()
+        sender, _ = _sender(host)
+        if sender:
+            return sender.group_id
+        names = getattr(sys.modules.get("gateway.session_context"), "_VAR_MAP", {})
+        # The actor is empty when the message of another person joined the turn.
+        who = host["actor_id" if _ENV["actor_id"] in names else "user_id"].strip()
+        return f"{host['platform']}:{who}" if who else ""
+    except Exception as exc:  # noqa: BLE001 - not known
+        logger.debug("TotalReclaw: sender not known (%s)", type(exc).__name__)
+        return ""
+
+
+def as_asker(chat: Decision, handler: Callable[..., Any], args: Any, kwargs: dict) -> Callable[[], Any]:
+    """The tool call, to be awaited, with the sender of this turn noted for its
+    confirmations. Call it in the host's own context."""
+    who, shared = _asker(), bool(chat.groups)
+
+    async def run() -> Any:
+        with asking(who, shared):
+            result = await handler(args, **kwargs)
+        return _no_yes_here(result) if shared and not who else result
+
+    return run
+
+
+def _no_yes_here(result: Any) -> Any:
+    """A question that no later message could answer: say so instead."""
+    try:
+        out = json.loads(result)
+        if not out.pop("confirm_token", None):
+            return result
+    except (TypeError, ValueError, AttributeError):
+        return result
+    return json.dumps({**out, "next_step": NO_SENDER_NOTE})
+
+
 def gated(handler: Callable[..., Any]) -> Callable[..., Any]:
     """*handler* (an async tool) behind the gate. The gate is asked when the
     host makes the call, in the host's own context."""
@@ -597,7 +648,7 @@ def gated(handler: Callable[..., Any]) -> Callable[..., Any]:
 
     def call(args: Any, **kwargs: Any) -> Any:
         chat = decide(explicit=True)
-        return handler(args, **kwargs) if chat.allowed else _refuse(chat)
+        return as_asker(chat, handler, args, kwargs)() if chat.allowed else _refuse(chat)
 
     return call
 
