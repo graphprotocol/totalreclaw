@@ -738,11 +738,19 @@ jobs:
         run: |
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) node scripts/build-embedder-bundle.mjs --out-dir dist/embedder
           ls -la dist/embedder/
+          # A release that runs again must give the same files.
+          if [ "${{ inputs.dry-run }}" = "true" ]; then
+            SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) node scripts/build-embedder-bundle.mjs --out-dir dist/embedder-again
+            cmp dist/embedder/embedder-v1.tar.gz dist/embedder-again/embedder-v1.tar.gz
+            cmp dist/embedder/embedder-v1.manifest.json dist/embedder-again/embedder-v1.manifest.json
+          fi
           PIN=$(sha256sum dist/embedder/embedder-v1.manifest.json | cut -d' ' -f1)
           sed -i "s/^export const BUNDLE_MANIFEST_SHA256 = '';\$/export const BUNDLE_MANIFEST_SHA256 = '${PIN}';/" skill/plugin/embedding/bundle-pin.ts
           node skill/scripts/check-bundle-pin.mjs
           (cd skill/plugin && npm run build)
-          node scripts/check-embedder-bundle.mjs dist/embedder
+          # The bundle's code runs here; it gets no way to the publish token.
+          env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+            node scripts/check-embedder-bundle.mjs dist/embedder
 
       - name: Check that the packed package carries the pin
         run: |
@@ -845,7 +853,8 @@ jobs:
           # `gh release view` exits non-zero if the release doesn't exist.
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             echo "Creating GitHub Release for tag $TAG"
-            FLAGS=""
+            # Not "latest" before npm has the package (a later step marks it).
+            FLAGS="--latest=false"
             if [ "${{ inputs.release-type }}" = "rc" ]; then
               FLAGS="--prerelease"
             fi
@@ -930,6 +939,12 @@ jobs:
           # asserts the right URL invariant for the release type. NOT a publish
           # auth token — OIDC publish is tokenless (no NODE_AUTH_TOKEN).
           TOTALRECLAW_RELEASE_TYPE: ${{ inputs.release-type }}
+
+      - name: Mark the stable release as latest
+        if: inputs.dry-run == false && inputs.release-type != 'rc'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "v$(node -p "require('./skill/plugin/package.json').version")" --latest
 
       - name: Report version
         id: report

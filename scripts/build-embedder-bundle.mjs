@@ -128,6 +128,8 @@ function walkFiles(root, base = root) {
   const out = [];
   let entries;
   try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return out; }
+  // The order of the files is part of the archive's hash.
+  entries.sort((a, b) => (a.name < b.name ? -1 : 1));
   for (const e of entries) {
     const full = path.join(root, e.name);
     if (e.isDirectory()) {
