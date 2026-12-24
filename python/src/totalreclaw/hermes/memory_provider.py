@@ -619,13 +619,20 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
             _queue_reconcile(self._state)
 
     def shutdown(self) -> None:
-        """Best-effort flush at agent exit.
+        """Keep the open turns of this chat for the next start.
 
-        Session-end flush/debrief is delegated to the plugin's
-        ``on_session_finalize`` hook (single-driver §5.3) — calling it here too
-        would double the debrief. No-op beyond that.
+        For a chat where nobody writes, this is the only call when a gateway
+        stops. Hermes also calls it for ``/new`` and for an idle chat, so the
+        chat here stays as it is. Session-end flush/debrief is delegated to the
+        plugin's ``on_session_finalize`` hook (single-driver §5.3) — calling it
+        here too would double the debrief.
         """
-        return
+        try:
+            from .hooks import keep_open_turns
+
+            keep_open_turns(self._state, self._chat_id)
+        except Exception as exc:  # noqa: BLE001 - a stop goes on
+            logger.warning("TotalReclaw: open turns not kept for a restart (%s)", type(exc).__name__)
 
     # ------------------------------------------------------------------
     # Tool surface

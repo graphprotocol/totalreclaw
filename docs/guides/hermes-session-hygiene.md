@@ -92,10 +92,14 @@ Two consequences of the current design worth being aware of:
      extracts the turns that were not extracted yet, or puts them in an
      encrypted queue and saves them after the restart. `hermes chat` does the
      same when it exits.
-   - **The gateway stops while no chat is being answered, or it crashes:** Hermes
-     does not tell the plugin. The turns since the last extraction (normally at
-     most two, with the default interval of 3) and the Crystal of the open conversations
-     are not saved. Memories that were already extracted are safe.
+   - **The gateway stops while no chat is being answered:** the turns that were
+     not extracted yet go to the same encrypted queue, without a model call, and
+     are read after the restart. A conversation that is long enough for a Crystal
+     gets one for that part then.
+   - **The gateway crashes or is killed:** the turns since the last extraction
+     (normally at most two, with the default interval of 3) and the Crystal of
+     the open conversations are not saved. The same is true when the queue cannot
+     be written to disk. Memories that were already extracted are safe.
 
 2. **The idle Crystal sweep is turn-driven.** It piggybacks on *some* turn to
    fire, so a topic only crystallizes when the bot processes a subsequent turn
