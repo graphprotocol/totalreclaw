@@ -72,6 +72,8 @@ let home: string;
 beforeAll(async () => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-multi-op-'));
   process.env.HOME = home;
+  // os.homedir() does not follow HOME inside jest: the saved lists go here.
+  process.env.TOTALRECLAW_STATE_DIR = home;
   process.env.TOTALRECLAW_SERVER_URL = 'http://relay.invalid';
   // The public BIP-39 test vector.
   process.env.TOTALRECLAW_RECOVERY_PHRASE = `${'abandon '.repeat(11)}about`;

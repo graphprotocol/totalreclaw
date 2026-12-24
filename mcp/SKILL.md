@@ -60,7 +60,6 @@ The user runs ONE shell command in their terminal — you do not run this:
 
 ```bash
 openclaw mcp set totalreclaw '{"command":"npx","args":["-y","@totalreclaw/mcp-server"]}'
-openclaw skills install totalreclaw
 ```
 
 After the user installs, restart any agent session so the new MCP server is loaded. Tools appear under the `totalreclaw__` namespace prefix (the MCP host adds the prefix).

@@ -1225,13 +1225,16 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             read_completed_unannounced_imports,
             mark_import_announced,
         )
+        from totalreclaw.imports.state import is_incomplete
+        from totalreclaw.imports.engine import not_finished_message
         from datetime import datetime, timezone
         now_utc = datetime.now(timezone.utc)
-        # Dedup state on the shared plugin state (per-process). We track the
-        # last-injected import id + the turn it was injected on so we re-inject
-        # at most every _IMPORT_ANNOUNCE_TURN_INTERVAL turns, not every turn.
-        last_injected_id = getattr(state, "_import_announce_last_id", None)
-        last_injected_turn = getattr(state, "_import_announce_last_turn", -1)
+        # Dedup state on the shared plugin state (per-process): the turn each
+        # import was last injected on, so each one is re-injected at most every
+        # _IMPORT_ANNOUNCE_TURN_INTERVAL turns, not every turn.
+        injected = getattr(state, "_import_announce_turns", None)
+        if not isinstance(injected, dict):
+            injected = state._import_announce_turns = {}
         for done in read_completed_unannounced_imports():
             try:
                 completed_at = datetime.fromisoformat(
@@ -1251,8 +1254,8 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             # Re-inject only when the turn interval has elapsed (the agent may
             # have skipped the earlier nudge; this retries without spamming).
             if (
-                done.import_id == last_injected_id
-                and (state.turn_count - last_injected_turn)
+                done.import_id in injected
+                and state.turn_count - injected[done.import_id]
                 < _IMPORT_ANNOUNCE_TURN_INTERVAL
             ):
                 continue
@@ -1264,19 +1267,33 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             # Surface batch progress + duration so the agent can give a useful
             # "finished after X batches / Y memories" line in one shot.
             batches = f"{done.batch_done}/{done.batch_total} batches" if done.batch_total else ""
+            if is_incomplete(done):
+                # Counts and fixed words only, never the text of an error.
+                how = not_finished_message(done.chunks_open, done.facts_not_stored, []) or (
+                    f"It stopped after {done.batch_done} of {done.batch_total} batches. "
+                    "Run the same import again to continue. Parts already imported "
+                    "are skipped."
+                )
+                context_parts.append(
+                    f"[totalreclaw] The background import from {done.source} is NOT "
+                    f"complete: {done.facts_stored} memories stored. {how} Tell the "
+                    "user. You can call totalreclaw_import_status with import_id "
+                    f"{done.import_id} to stop this reminder."
+                )
+                injected[done.import_id] = state.turn_count
+                continue
             context_parts.append(
                 f"[totalreclaw] The background import from {done.source} just "
                 f"finished: {done.facts_stored} memories stored{dups}"
                 f"{(' (' + batches + ')') if batches else ''}. Proactively "
                 "tell the user the import is done and briefly what was imported. "
                 "If the user acknowledges (or you already reported it), you can "
-                "call totalreclaw_import_status with this import's id to stop "
-                "this reminder."
+                f"call totalreclaw_import_status with import_id {done.import_id} "
+                "to stop this reminder."
             )
             # Record the injection for the dedup guard. Do NOT latch
             # ``announced`` here — persistence is the point (#401).
-            state._import_announce_last_id = done.import_id
-            state._import_announce_last_turn = state.turn_count
+            injected[done.import_id] = state.turn_count
     except Exception as e:  # never let notification break the turn
         logger.debug("import-completion injection skipped: %s", e)
 
