@@ -130,6 +130,7 @@ import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js'
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { guardCuration, recentWrites } from './memory/forget-op.js';
 import { submitAsOne } from './memory/forget-deps.js';
+import { hookSays } from './forget/capture-state.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import { createChatGate, offLine, sessionEntryReader } from './chat-groups/gate.js';
 import * as chatGroups from './chat-groups/command.js';
@@ -418,8 +419,19 @@ let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn'
 let turnsSinceLastExtraction = 0;
 /** The agent_end hook fires in this process, so it captures the turns (#929). */
 let agentEndCaptures = false;
+/** What the hook tells the readers of the session files. */
+const hookWord = hookSays();
+/** The hook cannot store now; what it was given stays for a reader. */
+/** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
+const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
+const hookStuck = () => hookWord.holds(quotaUsedUp(), memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
 /** One `agent_end` extraction at a time per session (#929). */
-const extractionGate = createSessionGate((err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`));
+const extractionGate = createSessionGate(
+  (err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`),
+  undefined,
+  // A run that hit the limit is a failed try: the hook cannot store then, and its marks are held (#929).
+  (session) => extractionFailures.failed(session),
+);
 /** Where each session was last extracted (#929). */
 let markLogger: OpenClawPluginApi['logger'] | undefined;
 let lastUnnamed = '';
@@ -568,6 +580,9 @@ async function extractUnread(
       at += read;
       if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
     }
+    // Nothing is left unread: an earlier failure of this session is over.
+    extractionFailures.clear(session);
+    readWorked();
     return false;
   };
   // The session's one extraction: it waits for a running one, and an
@@ -604,6 +619,7 @@ async function extractUnread(
         }
       });
     } catch (err) {
+      if ((err as Error).name === 'ExtractionRunLimit') extractionFailures.failed(session);
       logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
     }
     // Also what only the old history holds: no later run sees it.
@@ -1930,6 +1946,7 @@ async function storeExtractedFacts(
   // In subgraph mode, collect all protobuf payloads (tombstones + new facts)
   // and submit them in a single batched UserOp for gas efficiency.
   let stored = 0;
+  const refusedBefore = quotaRefusedAt;
   let superseded = 0;
   let skipped = 0;
   let failedFacts = 0;
@@ -2356,6 +2373,15 @@ async function storeExtractedFacts(
   }
   if (stored === 0 && failedFacts > 0) {
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
+  }
+
+  // A write that worked ends a hold, on every path, unless a part of this one
+  // was refused. All of it there already is no write: the allowance stays.
+  if (stored > 0 && quotaRefusedAt === refusedBefore) {
+    quotaRefusedAt = 0;
+    hookWord.stored();
+  } else if (facts.length > 0 && skipped === facts.length) {
+    readWorked();
   }
 
   return stored;
@@ -3333,7 +3359,12 @@ const plugin = {
           }
         }, 250);
         poller = startTrajectoryPoller({
-          hookCaptures: () => agentEndCaptures,
+          hookCaptures: () => agentEndCaptures && hookWord.moves(),
+          hookHolds: () => agentEndCaptures && hookStuck(),
+          hookLeft: () => agentEndCaptures && !hookWord.moves(),
+          hookSay: (stuck) => hookWord.say(stuck),
+          // Before the first agent_end it reads with the threshold: short chats are still unread.
+          hookCaughtUp: () => { if (agentEndCaptures) hookWord.caughtUp(); },
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup || memoryUnreachable(),
@@ -4866,6 +4897,8 @@ const plugin = {
           // trace whatsoever in the gateway log. See the investigation report
           // in CHANGELOG for the full failure chain we uncovered.
           agentEndCaptures = true; // the trajectory poller stands back
+          // So does the MCP server's reader, and it waits while the hook cannot store.
+          hookWord.say(hookStuck());
           turnsSinceLastExtraction++;
           const extractInterval = getExtractInterval();
           api.logger.info(
@@ -4984,6 +5017,7 @@ const plugin = {
                 if (lease.expired()) return;
                 extractionFailures.clear(session);
                 sessionMarks.done(session, history, upTo, start);
+                readWorked();
               } catch (err) {
                 if (lease.expired()) {
                   api.logger.info(`agent_end: ${failureLabel(err)} after the run limit; the turns are read again`);
