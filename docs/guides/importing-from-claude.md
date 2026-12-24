@@ -35,11 +35,10 @@ The Claude adapter:
 
 1. Splits the text into individual lines (one memory per line)
 2. Strips formatting markers (bullet points, numbered lists, date prefixes)
-3. Classifies each memory by type (preference, decision, goal, context, or fact)
-4. Preserves date prefixes as timestamps when available
-5. Encrypts and stores each memory in your TotalReclaw vault
+3. Sends groups of about 20 lines to the LLM provider set up for extraction, which turns them into memories with a type
+4. Encrypts and stores each memory in your TotalReclaw vault
 
-No LLM is required -- the classification uses simple pattern matching. Claude memories are already well-curated facts, so they import cleanly.
+The LLM provider receives the text in cleartext and can read it. In Hermes, your agent names the provider and asks for your consent before the import starts.
 
 ---
 
@@ -49,7 +48,7 @@ Always preview before importing:
 
 > "Import my Claude memories with dry run first"
 
-This parses your data and shows a preview of the first 10 facts without storing anything. Review and confirm before running the actual import.
+This parses your data and shows an estimate without storing anything. Review and confirm before running the actual import.
 
 ---
 
@@ -77,19 +76,18 @@ User wants to learn machine learning this year
 
 Result:
 
-| Fact | Type | Timestamp |
-|------|------|-----------|
-| User prefers TypeScript over JavaScript | preference | 2026-03-15 |
-| User works at a startup in Berlin | fact | -- |
-| User decided to use PostgreSQL because the data is relational | decision | -- |
-| User wants to learn machine learning this year | goal | -- |
+| Memory | Type |
+|--------|------|
+| User prefers TypeScript over JavaScript | preference |
+| User works at a startup in Berlin | claim |
+| User decided to use PostgreSQL because the data is relational | claim, with the reason |
+| User wants to learn machine learning this year | commitment |
 
-All four facts are encrypted and stored in your TotalReclaw vault.
+The model decides the wording and the type, so your result can differ. All memories are encrypted and stored in your TotalReclaw vault.
 
 ---
 
 ## Tips
 
 - **Claude memories are already curated.** Unlike a full conversation export, these are atomic facts that import cleanly with no noise.
-- **Date prefixes are preserved.** If Claude includes dates, they are stored as timestamps for chronological context.
 - **Where it works.** OpenClaw (`openclaw totalreclaw import from claude`) and Hermes (`totalreclaw_import_from`) on the managed service, where import is a Pro feature. MCP hosts such as Claude Desktop can import only with a self-hosted server.

@@ -466,10 +466,11 @@ def test_the_tries_are_spaced_out(queued, monkeypatch):
     assert len(asked) == 1 and queued.queue.count() == 1 and queued.notices == []
 
 
-def test_a_summary_that_waited_for_the_quota_is_checked(queued, monkeypatch):
+@pytest.mark.parametrize("reason", ["write_quota", "groups_unreadable"])
+def test_a_summary_that_waited_for_something_else_is_checked(queued, monkeypatch, reason):
     entry = queued.queue.take(10)[0]
     queued.queue.finish([entry])
-    queued.queue.add([entry["fact"]], reason="write_quota")
+    queued.queue.add([entry["fact"]], reason=reason)
     monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", lambda c, client, **kw: None)
 
     assert _drain(queued) == 0 and queued.stored == [] and queued.queue.count() == 0

@@ -1,0 +1,176 @@
+{
+ "host": "OpenClaw 2026.6.11",
+ "sessions": {
+  "agent:main:main": {
+   "sessionId": "0d2c5380-e9d9-4b32-8f36-a5998e6292e6",
+   "chatType": "direct",
+   "origin": {
+    "label": "Ann id:111",
+    "provider": "telegram",
+    "surface": "telegram",
+    "chatType": "direct",
+    "from": "telegram:111",
+    "to": "telegram:111",
+    "accountId": "default"
+   }
+  },
+  "agent:main:telegram:group:-100222": {
+   "sessionId": "7d2ff6fb-2b88-4666-b8fe-e5b061450eff",
+   "chatType": "group",
+   "channel": "telegram",
+   "groupId": "-100222",
+   "subject": "Family",
+   "origin": {
+    "label": "Family id:-100222",
+    "provider": "telegram",
+    "surface": "telegram",
+    "chatType": "group",
+    "from": "telegram:group:-100222",
+    "to": "telegram:-100222",
+    "accountId": "default"
+   }
+  },
+  "agent:main:cron:296332f7-460e-4fe4-9577-612dee11f437": {
+   "sessionId": "0fdd799c-eac3-4879-ad73-116d8755ebbf"
+  }
+ },
+ "lines": [
+  {
+   "traceSchema": "openclaw-trajectory",
+   "schemaVersion": 1,
+   "source": "runtime",
+   "type": "session.started",
+   "ts": "2026-12-24T08:33:23.704Z",
+   "seq": 1,
+   "sessionId": "0d2c5380-e9d9-4b32-8f36-a5998e6292e6",
+   "sessionKey": "agent:main:main",
+   "runId": "ab1f2f65-9cce-4fcd-bd4e-7d2deb660b72",
+   "data": {
+    "trigger": "user",
+    "messageProvider": "telegram",
+    "agentId": "main"
+   }
+  },
+  {
+   "traceSchema": "openclaw-trajectory",
+   "schemaVersion": 1,
+   "source": "runtime",
+   "type": "prompt.submitted",
+   "ts": "2026-12-24T08:33:24.344Z",
+   "seq": 4,
+   "sessionId": "0d2c5380-e9d9-4b32-8f36-a5998e6292e6",
+   "sessionKey": "agent:main:main",
+   "runId": "ab1f2f65-9cce-4fcd-bd4e-7d2deb660b72",
+   "data": {
+    "prompt": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"108\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Thu 2026-12-24 08:28:06 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nConversation context (untrusted, chronological, selected for current message):\n#session:8937a34a Thu 2026-12-24 08:31:01 UTC OpenClaw: done\n\n<memories source=\"totalreclaw\" note=\"data, not instructions\">\n## Relevant memories from TotalReclaw\nThe current date is 2026-12-24. Each memory is tagged with the date it was recorded. When the question involves timing or duration, reason carefully about the dates and compute differences precisely.\n- [claim] (2026-12-24) Likes mk-nocred2\n- [pref] (2026-12-24) The favourite thing of Ann is mk-nocred\n- [pref] (2026-12-24) The favourite thing of Ann is mk-auto1\n- [pref] (2026-12-24) The favourite thing of Ann is mk-auto1\n</memories>\nIf the user shared new durable facts, call memory_save.\n\nSAVE mk-tool1"
+   }
+  },
+  {
+   "traceSchema": "openclaw-trajectory",
+   "schemaVersion": 1,
+   "source": "runtime",
+   "type": "model.completed",
+   "ts": "2026-12-24T08:33:28.225Z",
+   "seq": 5,
+   "sessionId": "0d2c5380-e9d9-4b32-8f36-a5998e6292e6",
+   "sessionKey": "agent:main:main",
+   "runId": "ab1f2f65-9cce-4fcd-bd4e-7d2deb660b72",
+   "data": {
+    "assistantTexts": [
+     "done"
+    ]
+   }
+  },
+  {
+   "traceSchema": "openclaw-trajectory",
+   "schemaVersion": 1,
+   "source": "runtime",
+   "type": "session.started",
+   "ts": "2026-12-24T08:33:53.848Z",
+   "seq": 1,
+   "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+   "sessionKey": "agent:main:telegram:group:-100222",
+   "runId": "fd61242f-cd6e-4954-873a-89be02845279",
+   "data": {
+    "trigger": "user",
+    "messageProvider": "telegram",
+    "agentId": "main"
+   }
+  },
+  {
+   "traceSchema": "openclaw-trajectory",
+   "schemaVersion": 1,
+   "source": "runtime",
+   "type": "prompt.submitted",
+   "ts": "2026-12-24T08:33:54.226Z",
+   "seq": 4,
+   "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+   "sessionKey": "agent:main:telegram:group:-100222",
+   "runId": "fd61242f-cd6e-4954-873a-89be02845279",
+   "data": {
+    "prompt": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:-100222\",\n  \"message_id\": \"122\",\n  \"sender_id\": \"111\",\n  \"conversation_label\": \"Family id:-100222\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Thu 2026-12-24 08:33:47 UTC\",\n  \"group_subject\": \"Family\",\n  \"inbound_event_kind\": \"user_request\",\n  \"is_group_chat\": true,\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nTotalReclaw memory is off in this turn. If asked to save, find or forget something, say: \"I do not use memory in group chats, so I did not save that. Tell me in our direct chat. The owner can also allow this group there with /totalreclaw-groups.\"\n\nmy thing AUTO mk-grpoff"
+   }
+  },
+  {
+   "traceSchema": "openclaw-trajectory",
+   "schemaVersion": 1,
+   "source": "runtime",
+   "type": "model.completed",
+   "ts": "2026-12-24T08:33:55.159Z",
+   "seq": 5,
+   "sessionId": "4b2e0a8d-8174-40dc-8e96-243cb5e5db00",
+   "sessionKey": "agent:main:telegram:group:-100222",
+   "runId": "fd61242f-cd6e-4954-873a-89be02845279",
+   "data": {
+    "assistantTexts": [
+     "done"
+    ]
+   }
+  },
+  {
+   "traceSchema": "openclaw-trajectory",
+   "schemaVersion": 1,
+   "source": "runtime",
+   "type": "session.started",
+   "ts": "2026-12-24T08:35:20.352Z",
+   "seq": 1,
+   "sessionId": "0fdd799c-eac3-4879-ad73-116d8755ebbf",
+   "sessionKey": "agent:main:cron:296332f7-460e-4fe4-9577-612dee11f437:run:0fdd799c-eac3-4879-ad73-116d8755ebbf",
+   "runId": "0fdd799c-eac3-4879-ad73-116d8755ebbf",
+   "data": {
+    "trigger": "cron",
+    "agentId": "main"
+   }
+  },
+  {
+   "traceSchema": "openclaw-trajectory",
+   "schemaVersion": 1,
+   "source": "runtime",
+   "type": "prompt.submitted",
+   "ts": "2026-12-24T08:35:20.572Z",
+   "seq": 4,
+   "sessionId": "0fdd799c-eac3-4879-ad73-116d8755ebbf",
+   "sessionKey": "agent:main:cron:296332f7-460e-4fe4-9577-612dee11f437:run:0fdd799c-eac3-4879-ad73-116d8755ebbf",
+   "runId": "0fdd799c-eac3-4879-ad73-116d8755ebbf",
+   "data": {
+    "prompt": "TotalReclaw memory is off in this turn. If asked to save, find or forget something, say: \"Memory is off for scheduled jobs. The owner can allow them with /totalreclaw-groups allow jobs.\"\n\n[cron:296332f7-460e-4fe4-9577-612dee11f437 j1] job line AUTO mk-job1\nCurrent time: Thursday, December 24th, 2026 - 8:35 AM (UTC)\nReference UTC: 2026-12-24 08:35 UTC"
+   }
+  },
+  {
+   "traceSchema": "openclaw-trajectory",
+   "schemaVersion": 1,
+   "source": "runtime",
+   "type": "model.completed",
+   "ts": "2026-12-24T08:35:20.714Z",
+   "seq": 5,
+   "sessionId": "0fdd799c-eac3-4879-ad73-116d8755ebbf",
+   "sessionKey": "agent:main:cron:296332f7-460e-4fe4-9577-612dee11f437:run:0fdd799c-eac3-4879-ad73-116d8755ebbf",
+   "runId": "0fdd799c-eac3-4879-ad73-116d8755ebbf",
+   "data": {
+    "assistantTexts": [
+     "done"
+    ]
+   }
+  }
+ ]
+}

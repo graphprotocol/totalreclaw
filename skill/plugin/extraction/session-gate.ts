@@ -21,28 +21,100 @@ export const CUT_OFF_TRIES = 2;
 const FIRST_RUN_MESSAGES = 6;
 /** How many read messages make up a session's mark. */
 const MARK_MESSAGES = 3;
+/** A run that shows no progress for this long no longer holds its session (#1104). Tests shorten it. */
+export const RUN_LIMIT = { ms: 15 * 60 * 1000 };
 /** A compaction or reset hook reads at most this many parts. */
 export const MAX_HOOK_PARTS = 5;
 /** After a reset the rest is read in the background: this many parts in all. */
 export const MAX_RESET_PARTS = 20;
 
 /**
- * One run at a time per session. A call that arrives while one is running
- * returns false; the latest such call runs once when that one ends well.
+ * What a run holds of its session. `expired()`: the gate gave up on it, so it
+ * must not start to store or move the mark any more. `progress()` starts the
+ * limit anew. `store()` runs a write that the session's next run waits for when
+ * it outlives the limit; `landed` moves the mark then, if the write succeeded.
  */
-export function createSessionGate(onQueuedError?: (err: unknown) => void) {
-  const running = new Map<string, (() => Promise<void>) | undefined>();
+export interface RunLease {
+  expired(): boolean;
+  progress(): void;
+  store(write: () => Promise<unknown>, landed?: () => void): Promise<void>;
+}
+type Run = (lease: RunLease) => Promise<void>;
+/** A write under way: whether it succeeded, and what then marks its part as read. */
+type Write = { ok: Promise<boolean>; landed?: () => void };
+
+/** Settles as `run` does, or rejects after `limitMs` without progress. */
+export function withLimit(run: Run, limitMs: number = RUN_LIMIT.ms, keep: (write: Write | null) => void = () => {}): Promise<void> {
+  let expired = false;
+  return new Promise<void>((done, failed) => {
+    const expire = () => {
+      expired = true;
+      const err = new Error(`extraction run gave no result for ${Math.round(limitMs / 60_000)} minutes`);
+      err.name = 'ExtractionRunLimit'; // the logs show the name only
+      failed(err);
+    };
+    let timer: ReturnType<typeof setTimeout>;
+    const lease: RunLease = {
+      expired: () => expired,
+      progress: () => {
+        if (expired) return;
+        clearTimeout(timer);
+        timer = setTimeout(expire, limitMs);
+        timer.unref?.();
+      },
+      store: async (write, landed) => {
+        lease.progress();
+        const under = write();
+        keep({ ok: under.then(() => true, () => false), landed });
+        try {
+          await under;
+        } finally {
+          // In time, the run marks its part itself.
+          if (!expired) keep(null);
+        }
+      },
+    };
+    lease.progress();
+    run(lease).then(done, failed).finally(() => clearTimeout(timer));
+  });
+}
+
+/**
+ * One run at a time per session. A call that arrives while one is running
+ * returns false; the latest such call runs once when that one ends well. A run
+ * that exceeds the limit counts as failed. The run after it first waits for a
+ * write that it left under way.
+ */
+export function createSessionGate(onQueuedError?: (err: unknown) => void, limitMs?: number) {
+  const running = new Map<string, Run | undefined>();
   const waiters = new Map<string, Array<() => void>>();
-  const gate = async (key: string, run: () => Promise<void>): Promise<boolean> => {
+  const writes = new Map<string, Write>();
+  const limited = (key: string, run: Run) => withLimit(
+    async (lease) => {
+      const left = writes.get(key);
+      if (left) {
+        // Within this run's limit: a write that never ends keeps the runs waiting, not stacking.
+        const ok = await left.ok;
+        if (lease.expired()) return;
+        writes.delete(key);
+        if (ok) left.landed?.();
+        lease.progress();
+      }
+      await run(lease);
+    },
+    limitMs ?? RUN_LIMIT.ms,
+    (write) => { if (write) writes.set(key, write); else writes.delete(key); },
+  );
+  const gate = async (key: string, run: Run): Promise<boolean> => {
     if (running.has(key)) {
       running.set(key, run);
       return false;
     }
     running.set(key, undefined);
     try {
-      let next: (() => Promise<void>) | undefined = run;
+      let next: Run | undefined = run;
       while (next) {
-        await next();
+        await limited(key, next);
         next = running.get(key);
         running.set(key, undefined);
       }
@@ -59,24 +131,30 @@ export function createSessionGate(onQueuedError?: (err: unknown) => void) {
       ? new Promise((wake) => { waiters.set(key, [...(waiters.get(key) ?? []), wake]); })
       : Promise.resolve();
   /** Runs `run` as this session's extraction, after the one that is going. */
-  const exclusive = async (key: string, run: () => Promise<void>): Promise<void> => {
+  const exclusive = async (key: string, run: Run): Promise<void> => {
     while (running.has(key)) await idle(key);
     // Only its own run: what waits behind it neither holds nor fails this caller.
     await new Promise<void>((done, failed) => {
       let own = true;
-      gate(key, async () => {
+      gate(key, async (lease) => {
         try {
-          await run();
+          await run(lease);
           own = false;
           done();
         } catch (err) {
           failed(err);
           throw err;
         }
-      }).catch((err) => { if (!own) onQueuedError?.(err); });
+      // `own`: also the limit, which never reaches the `catch` above.
+      }).catch((err) => { if (own) failed(err); else onQueuedError?.(err); });
     });
   };
-  return Object.assign(gate, { idle, exclusive });
+  /** The history is not to be marked from a write left under way (group rule). */
+  const forget = (key: string): void => {
+    const left = writes.get(key);
+    if (left) left.landed = undefined;
+  };
+  return Object.assign(gate, { idle, exclusive, forget });
 }
 
 /** Returns true when the session unused longest was dropped to make room. */
@@ -155,6 +233,8 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     replies: string;
   };
   const marks = new Map<string, Mark>();
+  /** Marks for which a lost place was already logged. */
+  const told = new WeakSet<Mark>();
   /** The last three messages with text before `end`: one "ok" is not enough to find a place. */
   const tail = (texts: unknown[], end: number) => {
     const last: unknown[] = [];
@@ -206,8 +286,13 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
       if (unchanged && found(mark.count - mark.since)) return mark.count;
       for (let at = 0; at < texts.length; at++) if (found(at)) return at + mark.since;
     }
-    log?.('the history changed since it was last read; reading only the newest messages');
-    return newestPart(texts);
+    const from = newestPart(texts);
+    // Asked twice for the same mark in one run; said once.
+    if (!told.has(mark)) {
+      told.add(mark);
+      log?.(`the history changed since it was last read; reading only the newest messages (${from} earlier ones left out)`);
+    }
+    return from;
   };
   const held = new Map<string, unknown[]>();
   const marked = {

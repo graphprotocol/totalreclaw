@@ -1,5 +1,10 @@
 ### Fixed
 
 - Before each save, the server checks that the record names the account that sends it.
-- At the start, the account address must be a real account address. When the credentials file holds the signing key's own address there, the server looks the account up.
-- When the address cannot be looked up, the server now starts without an account, says why and tries again, instead of exiting.
+- The account address is computed on your computer from your key. It is no longer looked up on the network at start, or taken from the credentials file; `totalreclaw_status` and `totalreclaw_account` say when the file names another address.
+- `totalreclaw_status` and `totalreclaw_upgrade` use the address of your account, not one passed to the tool.
+- With a self-hosted server, `totalreclaw_status` and `totalreclaw_upgrade` answer that there is no paid plan, and ask no server.
+
+### Changed
+
+- Uses core 2.9.0-rc.5.

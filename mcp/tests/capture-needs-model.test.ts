@@ -46,8 +46,8 @@ afterEach(() => {
 });
 
 const turn = (i: number): string =>
-  `${JSON.stringify({ type: 'prompt.submitted', data: { prompt: `fact ${i}` } })}\n` +
-  `${JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
+  `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: `fact ${i}` } })}\n` +
+  `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
 
 /**
  * A home with one chat of four turns and a state file that another reader wrote.
@@ -57,11 +57,14 @@ function makeHome(state: (chat: string) => unknown): { home: string; chat: strin
   const home = fs.mkdtempSync(path.join(root, 'home-'));
   const sessions = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
   fs.mkdirSync(sessions, { recursive: true });
+  fs.writeFileSync(path.join(sessions, 'sessions.json'), '{}');
   const chat = path.join(sessions, 's.trajectory.jsonl');
   fs.writeFileSync(chat, [1, 2, 3, 4].map(turn).join(''));
   fs.mkdirSync(path.join(home, '.totalreclaw'), { recursive: true });
   const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
   fs.writeFileSync(stateFile, JSON.stringify({ [chat]: { offset: 0, turnsAccum: 0 }, ...(state(chat) as object) }));
+  // The group rule has run here before: the waiting chat is not from before it.
+  fs.writeFileSync(path.join(home, '.totalreclaw', 'groups-marks.json'), JSON.stringify({ marks: {}, gateSince: 0 }));
   return { home, chat, stateFile };
 }
 
@@ -336,6 +339,8 @@ async function startServer(relayUrl: string, env: Record<string, string> = {}) {
     stderr: () => stderr,
     status: async () =>
       JSON.parse((await request('tools/call', { name: 'totalreclaw_status', arguments: {} })).result.content[0].text),
+    tool: async (name: string, args: object = {}) =>
+      JSON.parse((await request('tools/call', { name, arguments: args })).result.content[0].text),
     /** The first poll runs 5 s after the start. */
     waitFor: async (pattern: RegExp, seconds = 30) => {
       for (let i = 0; i < seconds * 10 && !pattern.test(stderr); i++) await new Promise((r) => setTimeout(r, 100));
@@ -446,3 +451,61 @@ test.each<[string, number | string]>([['HTTP 401', 401], ['HTTP 402', 402], ['HT
   },
   90_000,
 );
+
+test('the status names skipped groups and says that jobs are not saved', async () => {
+  const relay = await listen(relayHandler);
+  const server = await startServer(relay.url, { ZAI_API_KEY: 'test-key-not-real', ZAI_BASE_URL: 'http://127.0.0.1:1' });
+  try {
+    const started = { sessionKey: 'agent:main:telegram:direct:1', type: 'session.started', data: { trigger: 'cron' } };
+    fs.writeFileSync(server.chat, `${JSON.stringify(started)}\n${fs.readFileSync(server.chat, 'utf-8')}`);
+    fs.writeFileSync(
+      path.join(server.home, '.totalreclaw', 'groups-seen.json'),
+      JSON.stringify({ seen: [{ id: 'telegram:-100', name: 'Family', n: 1 }], next: 2 }),
+    );
+    await server.waitFor(/memory is off for this chat/);
+    const status = await server.status();
+    expect(status.groups_not_saved).toEqual([{ id: 'telegram:-100', name: 'Family' }]);
+    expect(status.automatic_capture).toMatchObject({ enabled: true, not_saved: expect.stringContaining('groups allow jobs') });
+    expect(status.formatted).toContain('are not saved');
+  } finally {
+    server.stop();
+    relay.close();
+  }
+}, 60_000);
+
+test('the status says when the marks file of the group rule cannot be used', async () => {
+  const relay = await listen(relayHandler);
+  const server = await startServer(relay.url, { ZAI_API_KEY: 'test-key-not-real', ZAI_BASE_URL: 'http://127.0.0.1:1' });
+  try {
+    // A folder where the file should be: it can neither be read nor written.
+    const marks = path.join(server.home, '.totalreclaw', 'groups-marks.json');
+    fs.rmSync(marks);
+    fs.mkdirSync(marks);
+    await server.waitFor(/groups-marks\.json cannot be read or written/);
+    const status = await server.status();
+    expect(status.automatic_capture.not_saved).toContain('groups-marks.json');
+    expect(status.formatted).toContain('Nothing is captured');
+    expect(fs.readFileSync(server.stateFile).equals(server.bytes)).toBe(true);
+  } finally {
+    server.stop();
+    relay.close();
+  }
+}, 60_000);
+
+test('export and import on the managed service name what works, not self-hosted mode', async () => {
+  const relay = await listen(relayHandler);
+  const server = await startServer(relay.url);
+  try {
+    const said = async (name: string, args: object) => String((await server.tool(name, args)).error);
+    expect(await said('totalreclaw_export', {})).toContain('https://app.totalreclaw.xyz');
+    const imported = await said('totalreclaw_import_from', { source: 'mem0' });
+    expect(imported).toContain('Hermes and the OpenClaw plugin import with a Pro plan');
+    expect(await said('totalreclaw_import_batch', { source: 'gemini' })).toBe(imported);
+    const restored = await said('totalreclaw_import', { content: '[]' });
+    expect(restored).toContain('Restoring a TotalReclaw export is not available');
+    for (const text of [imported, restored]) expect(text).not.toMatch(/self-hosted/i);
+  } finally {
+    server.stop();
+    relay.close();
+  }
+}, 60_000);

@@ -32,7 +32,9 @@ import json
 import logging
 import math
 import time
+import uuid
 from dataclasses import asdict
+from datetime import datetime, timezone
 from typing import Callable, Awaitable, Optional
 
 from .adapters import (
@@ -43,6 +45,7 @@ from .adapters import (
     NormalizedFact,
     ConversationChunk,
 )
+from .state import MAX_PART_TRIES
 from .smart import (
     SmartImportContext,
     chunk_skip_reason,
@@ -97,6 +100,7 @@ def _import_concurrency() -> int:
 from totalreclaw import forget_write  # noqa: E402
 from totalreclaw.agent.llm_client import LLMTruncatedError  # noqa: E402
 from totalreclaw.relay import RelayWriteQuotaExceeded  # noqa: E402
+from totalreclaw.userop import UserOpAmbiguousError  # noqa: E402
 from totalreclaw.write_gate import ledger_for, register_writes, store_unblocked  # noqa: E402
 from totalreclaw.operations import (  # noqa: E402,F401  (re-exports used by tests)
     estimate_payload_bytes as _estimate_payload_bytes,
@@ -156,6 +160,12 @@ class EmptyExtractionAnswer(ExtractionFailed):
     reason = "the model gave an empty answer"
 
 
+class ModelErrorAnswer(ExtractionFailed):
+    """An error object in place of an answer, such as "overloaded"."""
+
+    reason = "the model answered with an error"
+
+
 class UnreadableExtractionAnswer(ExtractionFailed):
     reason = "the model's reply could not be read (another model may help)"
 
@@ -185,6 +195,52 @@ def left_out_message(categories: dict) -> str:
         f"{sum(categories.values())} extracted memories were left out because they "
         f"look sensitive ({kinds}). They were not stored."
     )
+
+
+_NOTE_STARTS = (
+    "Conversations without a summary: ",
+    "Summaries that may not be stored (write not confirmed): ",
+    "Given up after ",
+)
+
+
+def _date_title(chunk) -> tuple[str, str]:
+    date = str(getattr(chunk, "timestamp", None) or "")[:10]
+    return date, str(getattr(chunk, "title", "") or "")
+
+
+def _conversation_name(date: str, title: str) -> str:
+    return f"{date or 'no date'}: {title or 'no title'}"
+
+
+def _given_up_dates(given_up: list[tuple[str, str]]) -> str:
+    """The dates of the given-up conversations. No titles: the note is stored."""
+    dates = sorted({date for date, _title in given_up if date})
+    if not dates:
+        return "conversations without a date"
+    shown = ", ".join(dates[:5]) + (f" and {len(dates) - 5} more dates" if len(dates) > 5 else "")
+    return f"conversations of {shown}"
+
+
+def import_note(no_summary: int, unsure: int = 0, given_up: Optional[list] = None) -> str:
+    """One line about what an import leaves out for good."""
+    bits = []
+    if no_summary:
+        bits.append(f"{_NOTE_STARTS[0]}{no_summary}. Their memories are stored.")
+    if unsure:
+        bits.append(f"{_NOTE_STARTS[1]}{unsure}.")
+    if given_up:
+        bits.append(
+            f"{_NOTE_STARTS[2]}{MAX_PART_TRIES} unusable answers: parts of "
+            f"{_given_up_dates(given_up)}. Nothing was stored from those parts, and those "
+            "conversations have no summary. To try them again, import the same file again "
+            "and ask to include what was given up."
+        )
+    return " ".join(bits)
+
+
+def is_import_note(line: str) -> bool:
+    return line.startswith(_NOTE_STARTS)
 
 
 def not_finished_message(
@@ -218,6 +274,28 @@ def _uuid7() -> str:
 
     unix_ms = int(time.time() * 1000) & ((1 << 48) - 1)
     b = bytearray(unix_ms.to_bytes(6, "big") + os.urandom(10))
+    b[6] = (b[6] & 0x0F) | 0x70  # version 7
+    b[8] = (b[8] & 0x3F) | 0x80  # RFC-4122 variant
+    return str(uuid.UUID(bytes=bytes(b)))
+
+
+def _session_id_for(sess_i: int, chunks: list, part_keys: list[str]) -> str:
+    """The id of one session of an export: the same in every run over the same
+    export, so that an import that goes on keeps its sessions together. UUIDv7
+    layout, with the time of the session's first chunk; a time without a zone
+    is read as UTC. ``sess_i`` tells sessions apart that share one straddling
+    chunk."""
+    try:
+        stamp = str(chunks[0].timestamp).replace("Z", "+00:00")
+        when = datetime.fromisoformat(stamp)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        # To the day only: the id is shown with recalled memories.
+        unix_ms = max(0, int(when.timestamp()) // 86400 * 86_400_000)
+    except (IndexError, ValueError, TypeError, OverflowError):
+        unix_ms = 0
+    digest = hashlib.sha256(json.dumps([sess_i, part_keys]).encode()).digest()
+    b = bytearray((unix_ms & ((1 << 48) - 1)).to_bytes(6, "big") + digest[:10])
     b[6] = (b[6] & 0x0F) | 0x70  # version 7
     b[8] = (b[8] & 0x3F) | 0x80  # RFC-4122 variant
     return str(uuid.UUID(bytes=bytes(b)))
@@ -368,6 +446,24 @@ class ImportEngine:
         self._session_facts_accum: dict[str, list[dict]] = {}
         #: session_ids whose Crystal has already been emitted (emit-once guard):
         self._crystallized_session_ids: set[str] = set()
+        #: parts whose facts this engine holds, and sessions it asked the
+        #: model about in this pass (a summary is tried once per run).
+        self._parts_in_memory: set[str] = set()
+        self._summaries_asked: set[str] = set()
+        #: over all batches: summaries with a write of unknown fate, and parts
+        #: given up after :data:`MAX_PART_TRIES` unusable answers.
+        self._summaries_unsure: set[str] = set()
+        self._given_up: set[str] = set()
+        #: part key -> (date, title) of its conversation, for the user.
+        self._given_up_names: dict[str, tuple[str, str]] = {}
+        #: the user asked to read given-up parts again.
+        self.retry_given_up = False
+        #: the model gave a usable answer in this pass over the export.
+        self._model_answered = False
+        #: set by a background run: an aborted import writes no more.
+        self.should_stop: Optional[Callable[[], bool]] = None
+        #: sessions of the last store call with a write of unknown fate.
+        self._may_be_stored: set[str] = set()
         #: #436 — conversation_ids this engine run has already recorded into
         #: the per-source imported-conversation registry. Prevents re-writing
         #: the registry for a conversation on every subsequent batch once it
@@ -634,7 +730,15 @@ class ImportEngine:
         # session straddling a batch boundary would get a different id per batch
         # and its facts would never group together. Same applies to turn counts.
         turn_counts = self._session_turn_counts or []
-        session_ids = self._session_ids or []
+        # Ids that depend on the export and not on the run (#1099).
+        all_keys = [_part_key(self._client, source, c) for c in parsed.chunks]
+        session_ids = []
+        for sess_i, indices in enumerate(session_assignments):
+            inside = [i for i in indices if i < len(parsed.chunks)]
+            session_ids.append(_session_id_for(
+                sess_i, [parsed.chunks[i] for i in inside], [all_keys[i] for i in inside],
+            ))
+        self._session_ids = session_ids
         session_is_singleton: dict[int, bool] = {}  # chunk_index -> bool
         session_id_map: dict[int, str] = {}  # chunk_index -> session_id (shared)
         # chunk_index -> session index (into session_assignments), for accum keys
@@ -688,9 +792,13 @@ class ImportEngine:
         from .state import (
             load_imported_conversations,
             load_imported_parts,
+            load_part_tries,
+            record_part_tries,
             old_conversation_list_undecided,
             record_imported_conversations,
+            load_summary_sessions,
             record_imported_parts,
+            record_summary_sessions,
             start_conversation_list,
         )
         # The list of imported conversations belongs to one account.
@@ -733,6 +841,10 @@ class ImportEngine:
         # #1064: parts an earlier run finished, also inside a conversation that
         # is still open. Extracting them again would store a second wording.
         imported_parts = load_imported_parts(source) if source else set()
+        tries = load_part_tries(source) if source else {}
+        if offset == 0:  # a new pass over the export
+            self._given_up.clear()
+            self._given_up_names.clear()
         part_keys: dict[int, str] = {}
         chunks_already_imported = 0
         skipped_conv_ids: set[str] = set()
@@ -754,10 +866,13 @@ class ImportEngine:
                 chunks_already_imported += 1
                 self._done_chunks.add(global_index)
                 continue
-            part_keys[global_index] = _part_key(self._client, source, chunk)
+            part_keys[global_index] = all_keys[global_index]
             if part_keys[global_index] in imported_parts:
                 chunks_already_imported += 1
                 self._done_chunks.add(global_index)
+                continue
+            if not self.retry_given_up and tries.get(part_keys[global_index], 0) >= MAX_PART_TRIES:
+                self._give_up(part_keys.pop(global_index), chunk)  # not finished
                 continue
             if smart_ctx is not None:
                 if chunk_skip_reason(global_index, smart_ctx.decisions) is not None:
@@ -819,9 +934,12 @@ class ImportEngine:
         # #1064: a part is all or nothing. When one slice of a straddling chunk
         # failed, the others are dropped and the whole part runs again later.
         failed_parts: dict[int, str] = {}
+        unusable: set[int] = set()  # the model answered, and not usably
         for (global_index, _, _, _), res in zip(to_extract, raw_results):
             if isinstance(res, BaseException):
                 extraction_failures += 1
+                if isinstance(res, (UnreadableExtractionAnswer, LLMTruncatedError)):
+                    unusable.add(global_index)
                 failed_parts[global_index] = (
                     res.reason if isinstance(res, ExtractionFailed)
                     else CUT_OFF_ANSWER if isinstance(res, LLMTruncatedError)
@@ -883,88 +1001,181 @@ class ImportEngine:
             all_extracted.extend(extracted)
 
 
+        self._parts_in_memory.update(
+            all_keys[gi] for gi, _, _, _ in to_extract if gi not in failed_parts
+        )
+        if offset == 0:
+            self._summaries_asked.clear()  # a new pass over the export
+            self._model_answered = False
+        turn_counts = self._session_turn_counts or []
+        #: session ids that get a summary: multi-turn sessions, by index.
+        summary_sessions = {
+            sess_i: session_ids[sess_i]
+            for sess_i, indices in enumerate(session_assignments)
+            if sess_i < len(session_ids)
+            and (turn_counts[sess_i] if sess_i < len(turn_counts) else len(indices)) >= 2
+        }
+
+        def _mark_open(parts: list[int]) -> bool:
+            """"A summary is due", on disk no later than the part itself, so
+            that a stop cannot hide that it is missing."""
+            return not source or record_summary_sessions("open", source, account, [
+                sid for sess_i, sid in summary_sessions.items()
+                if self._session_facts_accum.get(sid)
+                and set(parts) & set(session_assignments[sess_i])
+            ])
+
+        batch_parts = range(offset, offset + chunks_processed)
+        # An answer that cannot be used counts against a part only when the
+        # model answered usably for another one: else it is the model that fails.
+        # (A part with almost no text is not sent to the model.)
+        if any(
+            gi not in failed_parts and sum(len(m.get("text") or "") for m in c.messages) >= 20
+            for gi, c, _, _ in to_extract
+        ):
+            self._model_answered = True
+        if not self._model_answered:
+            unusable.clear()
+        if source:
+            record_part_tries(source, {
+                all_keys[gi]: tries.get(all_keys[gi], 0) + 1 for gi in unusable
+            })
+        for gi in unusable:
+            if tries.get(all_keys[gi], 0) + 1 >= MAX_PART_TRIES:
+                self._give_up(all_keys[gi], parsed.chunks[gi])
+        extracted_parts = {gi for gi, _, _, _ in to_extract}
+        recorded: set[int] = set()
+
+        def _record_finished(not_stored: list[dict]) -> None:
+            """A part is recorded as soon as all of it is stored, so that a
+            stopped import does not extract it again (#1099). Triage-skipped
+            parts are not recorded: nothing was extracted."""
+            unfinished = set(failed_parts) | {f.get(_IMPORT_PART_KEY) for f in not_stored}
+            now = [
+                i for i in part_keys
+                if i in batch_parts and i not in unfinished and i not in recorded
+            ]
+            if not _mark_open(now):
+                return  # the parts stay open
+            recorded.update(now)
+            self._done_chunks.update(now)
+            if source:
+                record_imported_parts(
+                    source, [part_keys[i] for i in now if i in extracted_parts],
+                )
+
+        _record_finished(all_extracted)  # parts with nothing to store
+
         # Store the facts first: what is finished depends on the result.
-        facts_stored, store_errors, dups_skipped, _ = await self._store_facts_chunked(all_extracted)
+        facts_stored, store_errors, dups_skipped, _ = await self._store_facts_chunked(
+            all_extracted, on_write=_record_finished,
+        )
         errors.extend(store_errors)
         quota_refused = self._quota_refused
-        not_stored_parts = {f.get(_IMPORT_PART_KEY) for f in self._not_stored}
         facts_not_stored = len(self._not_stored)
         sensitive = dict(self._sensitive)
 
-        batch_parts = range(offset, offset + chunks_processed)
-        unfinished = set(failed_parts) | not_stored_parts
-        finished_now = [i for i in part_keys if i in batch_parts and i not in unfinished]
-        self._done_chunks.update(finished_now)
-        if source:
-            # Triage-skipped parts are not recorded: nothing was extracted.
-            extracted_parts = {gi for gi, _, _, _ in to_extract}
-            record_imported_parts(
-                source, [part_keys[i] for i in finished_now if i in extracted_parts],
-            )
-        chunks_open = sum(1 for i in batch_parts if i not in self._done_chunks)
+        _record_finished(self._not_stored)  # also when nothing was written
+        chunks_open = sum(
+            1 for i in batch_parts
+            if i not in self._done_chunks and all_keys[i] not in self._given_up
+        )
 
         # ── Crystal emission (cross-batch complete) ───────────────────────────
         # Emit ONE Crystal per multi-turn session, exactly once, on whichever
         # batch finishes the session (all of its chunks extracted and stored).
         # An open session gets its Crystal from the run that finishes it, so a
         # second run does not add a second one.
-        turn_counts = self._session_turn_counts or []
+        recorded_parts = load_imported_parts(source) if source else set()
+        if source:
+            self._crystallized_session_ids |= load_summary_sessions("done", source, account)
+
+        def _skipped(idx: int) -> bool:
+            return smart_ctx is not None and chunk_skip_reason(idx, smart_ctx.decisions) is not None
+
+        def _finished(idx: int) -> bool:
+            return (
+                idx in self._done_chunks or all_keys[idx] in recorded_parts or _skipped(idx)
+                or getattr(parsed.chunks[idx], "conversation_id", None) in imported_convs
+            )
+
+        complete = {
+            sess_i: sid for sess_i, sid in summary_sessions.items()
+            if all(_finished(i) for i in session_assignments[sess_i] if i < len(all_keys))
+        }
         crystals_to_emit: list[dict] = []
-        for sess_i, sess_chunk_indices in enumerate(session_assignments):
-            # Singleton check uses TURN count (not chunk count): a session with
-            # 1 chunk but 2+ turns (merged Gemini entries) is NOT a singleton.
-            sess_turn_count = turn_counts[sess_i] if sess_i < len(turn_counts) else len(sess_chunk_indices)
-            if sess_turn_count < 2:
-                continue  # singleton — no Crystal
-
-            # Use the session's OWN stable id (by session index), NOT
-            # session_id_map[first_chunk] — a straddling chunk appears under
-            # multiple sessions, so the chunk->sid map would return the same
-            # (first) session's id for every session sharing that chunk and
-            # collapse their Crystals into one (#368 Part 2).
-            sid = session_ids[sess_i] if sess_i < len(session_ids) else None
-            if sid is None or sid in self._crystallized_session_ids:
-                continue  # no id, or already crystallized on an earlier batch
-
-            # Complete = all of this session's chunks processed (any batch).
-            if not all(idx in self._done_chunks for idx in sess_chunk_indices):
-                continue  # still waiting on chunks in a later batch
+        nothing_to_write: list[str] = []
+        for sess_i, sid in complete.items():
+            if quota_refused or self._stopped():
+                break  # no write gets through, so the model is not asked either
+            if sid in self._crystallized_session_ids or sid in self._summaries_asked:
+                continue
+            indices = [i for i in session_assignments[sess_i] if i < len(all_keys)]
+            # A summary of only a part of the session is not written: the facts
+            # of an earlier run are not here.
+            if not all(all_keys[i] in self._parts_in_memory or _skipped(i) for i in indices):
+                continue
 
             sess_facts = self._session_facts_accum.get(sid, [])
             if not sess_facts:
                 # Session complete but produced no facts (all extractions empty
-                # or skipped). Mark crystallized so we don't retry it forever.
-                self._crystallized_session_ids.add(sid)
+                # or skipped): no summary is due.
+                nothing_to_write.append(sid)
                 continue
 
-            # Gather all chunks for this session for the Crystal prompt context.
-            sess_chunks = [parsed.chunks[idx] for idx in sess_chunk_indices
-                           if idx < len(parsed.chunks)]
+            # Use the session's OWN stable id (by session index), NOT
+            # session_id_map[first_chunk] — a straddling chunk appears under
+            # multiple sessions (#368 Part 2).
+            self._summaries_asked.add(sid)
             try:
-                crystal = await self._make_crystal(sess_chunks, sess_facts, sid, source)
+                crystal = await self._make_crystal(
+                    [parsed.chunks[i] for i in indices], sess_facts, sid, source,
+                )
                 if crystal is not None:
                     crystals_to_emit.append(crystal)
+                else:
+                    nothing_to_write.append(sid)
             except Exception as e:
                 logger.debug("Crystal emission failed for session %s: %s", sid, e)
-            finally:
-                # Emit-once guard: mark crystallized whether or not _make_crystal
-                # produced output, so we never double-emit on a later batch.
-                self._crystallized_session_ids.add(sid)
 
+        def _mark_done(ids) -> None:
+            self._crystallized_session_ids.update(ids)
+            if source:
+                record_summary_sessions("done", source, account, ids)
+
+        _mark_done(nothing_to_write)
         crystals_stored = 0
-        if crystals_to_emit and not quota_refused:
-            crystals_stored, crystal_errors, crystal_dups, _ = await self._store_facts_chunked(
-                crystals_to_emit
-            )
+        if crystals_to_emit:
+            emitted = {c["extra_metadata"]["session_id"] for c in crystals_to_emit}
+            try:
+                crystals_stored, crystal_errors, crystal_dups, _ = (
+                    await self._store_facts_chunked(crystals_to_emit)
+                )
+            except asyncio.CancelledError:
+                _mark_done(emitted)  # sent or about to be: never a second one
+                raise
             errors.extend(crystal_errors)
             dups_skipped += crystal_dups
             for cat, n in self._sensitive.items():
                 sensitive[cat] = sensitive.get(cat, 0) + n
             quota_refused = self._quota_refused
             facts_stored += crystals_stored
-        if quota_refused and crystals_stored < len(crystals_to_emit):
-            # The memories themselves are stored; this does not keep them open.
-            errors.append(f"A session summary was not stored: {ALLOWANCE_USED_UP}.")
+            # A summary is marked when it is in the vault, or may be (a second
+            # one must not be written), or is left out.
+            self._summaries_unsure |= emitted & self._may_be_stored
+            _mark_done(
+                emitted
+                - ({f["extra_metadata"]["session_id"] for f in self._not_stored}
+                   - self._may_be_stored)
+            )
+        # The memories themselves are stored; this does not keep them open.
+        due = load_summary_sessions("open", source, account) if source else set()
+        summary_note = import_note(sum(
+            1 for sid in complete.values()
+            if sid in due and sid not in self._crystallized_session_ids
+        ), len(self._summaries_unsure), list(self._given_up_names.values()))
+        if summary_note:
+            errors.append(summary_note)
 
         # Record conversations whose every chunk is finished.
         if source:
@@ -1028,6 +1239,14 @@ class ImportEngine:
             sensitive_left_out=sum(sensitive.values()),
             sensitive_categories=sensitive,
             left_out_note=left_out_message(sensitive),
+            summary_note=summary_note,
+            given_up_conversations=list(dict.fromkeys(
+                _conversation_name(*name) for name in self._given_up_names.values()
+            )),
+            open_conversations=list(dict.fromkeys(
+                _conversation_name(*_date_title(parsed.chunks[i])) for i in batch_parts
+                if i not in self._done_chunks and all_keys[i] not in self._given_up
+            ))[:20],
             batch_offset=offset,
             batch_size=batch_size,
             chunks_processed=chunks_processed,
@@ -1837,7 +2056,16 @@ class ImportEngine:
             provenance=payload.get("provenance", "user"),
             fact_type=payload.get("fact_type", "claim"),
             extra_metadata=payload.get("extra_metadata"),
+            # A part is recorded from this answer: wait for the op itself.
+            confirm="receipt",
         )
+
+    def _give_up(self, key: str, chunk) -> None:
+        self._given_up.add(key)
+        self._given_up_names[key] = _date_title(chunk)
+
+    def _stopped(self) -> bool:
+        return self.should_stop is not None and self.should_stop()
 
     async def _resolve_chain_id_safely(self) -> Optional[int]:
         """Resolve ``client.chain_id`` defensively.
@@ -1855,8 +2083,12 @@ class ImportEngine:
     async def _store_facts_chunked(
         self,
         facts: list[dict],
+        on_write: Optional[Callable[[list[dict]], None]] = None,
     ) -> tuple[int, list[str], int, set[str]]:
-        """Store ``facts`` via chunked batched UserOps when the client is on
+        """``on_write`` is called after each write with the facts that are not
+        in the vault (yet).
+
+        Store ``facts`` via chunked batched UserOps when the client is on
         Gnosis (chain 100); otherwise via per-fact ``client.remember`` calls.
 
         Per spec ``docs/specs/imp/281-gnosis-batching-chain-gate.md`` §5 +
@@ -1897,10 +2129,23 @@ class ImportEngine:
         numbered = list(facts)
         settled: set[int] = set()
         twins: dict[int, int] = {}  # in-call duplicate -> the fact kept for it
+        unconfirmed: set[int] = set()  # sent, and may be in the vault
+
+        def _open_facts() -> list[dict]:
+            settled.update(d for d, kept_no in twins.items() if kept_no in settled)
+            return [f for f in numbered if f[_IMPORT_NO_KEY] not in settled]
+
+        def _written() -> None:
+            if on_write is not None:
+                on_write(_open_facts())
 
         def _finish(stored: int, errs: list[str], skipped: int):
-            settled.update(d for d, kept_no in twins.items() if kept_no in settled)
-            self._not_stored = [f for f in numbered if f[_IMPORT_NO_KEY] not in settled]
+            self._not_stored = _open_facts()
+            self._may_be_stored = {
+                sid for f in numbered
+                if f[_IMPORT_NO_KEY] in unconfirmed
+                and (sid := (f.get("extra_metadata") or {}).get("session_id"))
+            }
             return stored, errs, skipped, stored_conv_ids
 
         dups_skipped = 0
@@ -1943,6 +2188,13 @@ class ImportEngine:
             if callable(find_dups):
                 flags = await find_dups([f.get("text", "") for f in facts])
                 if flags and len(flags) == len(facts):
+                    # A summary's title can be the text of one of its facts (the
+                    # model is down): it is not a duplicate of that fact.
+                    flags = [
+                        dup and (f.get("extra_metadata") or {}).get("subtype")
+                        != _METADATA_SUBTYPE_SESSION_CRYSTAL
+                        for f, dup in zip(facts, flags)
+                    ]
                     kept = [f for f, dup in zip(facts, flags) if not dup]
                     for f, dup in zip(facts, flags):
                         # internal#473: a duplicate already exists on-chain →
@@ -2048,9 +2300,12 @@ class ImportEngine:
                 except Exception as e:
                     if is_duplicate_rejection(str(e)):  # already in the vault
                         settled.update(p[_IMPORT_NO_KEY] for p in group)
+                    elif isinstance(e, UserOpAmbiguousError):
+                        unconfirmed.update(p[_IMPORT_NO_KEY] for p in group)
                     raise
                 forgotten.update(id(p) for p in group if p not in stored)
                 settled.update(p[_IMPORT_NO_KEY] for p in group)
+                _written()
                 # internal#473: store_fact_batch returns (one id per input
                 # fact, in order) only on full success — a raise propagates
                 # out of this closure before we reach here, so reaching this
@@ -2068,6 +2323,11 @@ class ImportEngine:
             bins = _pack_by_part(facts, all_payloads)
             ids: list[str] = []
             for i, group in enumerate(bins):
+                if self._stopped():
+                    for unsent in bins[i:]:
+                        for p in unsent:
+                            ledger_for(client).record_blob(p["_write_id"], None)
+                    break
                 got, errs = await group_and_store_adaptive(
                     _store_group, group, IMPORT_MAX_BATCH_SIZE, _MAX_BATCH_BYTES,
                 )
@@ -2088,6 +2348,8 @@ class ImportEngine:
 
         # Per-fact fallback: free-tier / non-Gnosis / chain probe failed.
         for fact in facts:
+            if self._stopped():
+                break
             kept, _ = forget_write.screen_writes([fact], forget_write.ledger_entries(self._client))
             if not kept:
                 settled.add(fact[_IMPORT_NO_KEY])
@@ -2098,6 +2360,7 @@ class ImportEngine:
                 await self._store_fact(fact)
                 facts_stored += 1
                 settled.add(fact[_IMPORT_NO_KEY])
+                _written()
                 # internal#473: this fact durably stored → its conversation too.
                 _record_stored_conv(stored_conv_ids, fact)
             except RelayWriteQuotaExceeded:
@@ -2111,6 +2374,8 @@ class ImportEngine:
                     _record_stored_conv(stored_conv_ids, fact)
                     settled.add(fact[_IMPORT_NO_KEY])
                 else:
+                    if isinstance(e, UserOpAmbiguousError):
+                        unconfirmed.add(fact[_IMPORT_NO_KEY])
                     errors.append(f"Store failed: {msg}")
                     if len(errors) >= 20:
                         errors.append(
