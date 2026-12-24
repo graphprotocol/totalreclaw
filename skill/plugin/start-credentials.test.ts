@@ -27,6 +27,10 @@ Object.assign(process.env, {
 });
 
 const relay: string[] = [];
+let registerFails = 0;
+const realNow = Date.now;
+let ahead = 0;
+Date.now = () => realNow() + ahead;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
@@ -36,6 +40,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   relay.push(`${url} ${init?.body ?? ''}`);
   if (url.includes('/v1/billing/status')) return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100 });
+  if (url.includes('/v1/register') && registerFails-- > 0) return json({}, 503);
   if (url.includes('/v1/register')) return json({ user_id: 'u-new', success: true });
   return json({ data: { facts: [], blindIndexes: [] } });
 }) as typeof fetch;
@@ -99,9 +104,19 @@ for (const [name, content] of Object.entries(others)) {
 
 await start(null);
 assert(JSON.parse(fs.readFileSync(file, 'utf8')).userId === 'u-new', 'no file: it is written');
-await start(JSON.stringify({ mnemonic: VARIABLE, scope_address: '0xkept' }));
+await start(JSON.stringify({ mnemonic: VARIABLE, someOtherField: 'kept' }));
 const own = JSON.parse(fs.readFileSync(file, 'utf8'));
-assert(own.userId === 'u-new' && own.mnemonic === VARIABLE && own.scope_address === '0xkept', 'the same phrase: the user id is added, the rest stays');
+assert(own.userId === 'u-new' && own.mnemonic === VARIABLE && own.someOtherField === 'kept', 'the same phrase: the user id is added, the rest stays');
+
+// A first registration that fails is tried again, after a short pause.
+registerFails = 1;
+const registrations = (): number => relay.filter((r) => r.includes('/v1/register')).length;
+assert((await start(null)).includes('unavailable\\":true'), 'a failed registration: search says unavailable');
+await searchTool.execute('c', { query: 'tea' });
+assert(registrations() === 1, `no second try within the pause (${registrations()})`);
+ahead += 11_000;
+const again = JSON.stringify(await searchTool.execute('c', { query: 'tea' }));
+assert(!again.includes('unavailable\\":true') && registrations() === 2, `then it works, without a restart (${again.slice(0, 160)})`);
 
 console.log(`# ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

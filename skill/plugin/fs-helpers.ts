@@ -66,6 +66,8 @@ export interface CredentialsFile {
    * Format: lowercase 0x-prefixed 40-hex-char address. Public, non-secret.
    */
   scope_address?: string;
+  /** Key address of the phrase `scope_address` was looked up for. */
+  scope_address_eoa?: string;
   firstRunAnnouncementShown?: boolean;
   [extra: string]: unknown;
 }
@@ -329,12 +331,27 @@ export function isOtherCredentialsFile(credentialsPath: string, phrase: string):
   return !creds.userId && hasExistingAccount(credentialsPath);
 }
 
+/** The saved Smart Account address, when it was saved for the key address `eoa`. */
+export function savedScopeAddress(credentialsPath: string, eoa: string): string | null {
+  const creds = loadCredentialsJson(credentialsPath);
+  const address = creds?.scope_address;
+  return eoa && creds?.scope_address_eoa === eoa && /^0x[0-9a-f]{40}$/i.test(address ?? '') ? address! : null;
+}
+
+/** Keeps a looked-up address for the next start, in the file of this phrase only. */
+export function saveScopeAddress(credentialsPath: string, phrase: string, eoa: string, address: string): void {
+  const creds = loadCredentialsJson(credentialsPath);
+  if (!creds || !eoa || isOtherCredentialsFile(credentialsPath, phrase)) return;
+  if (creds.scope_address === address && creds.scope_address_eoa === eoa) return;
+  writeCredentialsJson(credentialsPath, { ...creds, scope_address: address, scope_address_eoa: eoa });
+}
+
 /** Fields that identify an account. A replace drops all of them so nothing
  *  from the outgoing account (e.g. its `userId`) lands next to the new phrase. */
 export function stripAccountFields(creds: CredentialsFile): CredentialsFile {
   const rest: Record<string, unknown> = { ...(creds as Record<string, unknown>) };
   for (const k of [
-    'mnemonic', 'recovery_phrase', 'userId', 'salt', 'scope_address',
+    'mnemonic', 'recovery_phrase', 'userId', 'salt', 'scope_address', 'scope_address_eoa',
     'account', 'vault', 'signing', 'schema', 'version', 'keychain_wrapped',
     'provisioned_at', 'provisioned_by',
   ]) {

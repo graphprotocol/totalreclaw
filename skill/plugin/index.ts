@@ -205,6 +205,8 @@ import {
   loadCredentialsJson,
   writeCredentialsJson,
   isOtherCredentialsFile,
+  savedScopeAddress,
+  saveScopeAddress,
   type CredentialsFile,
   deleteCredentialsFile,
   isRunningInDocker,
@@ -338,6 +340,9 @@ let userId: string | null = null;
 let subgraphOwner: string | null = null; // Smart Account address for subgraph queries
 let apiClient: ReturnType<typeof createApiClient> | null = null;
 let initPromise: Promise<void> | null = null;
+const INIT_RETRY_MS = 10_000;
+/** The last failed start: handed on until the pause is over. */
+let initFailure: { at: number; error: unknown } | null = null;
 
 /** The credentials file is not of the phrase in use: it is left as it is. */
 let credentialsFileLeft = false;
@@ -362,6 +367,15 @@ function accountOwner(): string {
   return owner;
 }
 
+/** The key address of a phrase; empty when it cannot be derived. */
+function eoaOf(phrase: string): string {
+  try {
+    return accountAddress(phrase);
+  } catch {
+    return '';
+  }
+}
+
 /** Looks the address up again: one call at a time, not more often than every 30 s. */
 async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> {
   if (!ownerLookup) {
@@ -373,6 +387,7 @@ async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> 
         (address) => {
           if (ownerLookup !== lookup) return; // reset meanwhile
           subgraphOwner = address;
+          if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), address);
           logger.info(`Subgraph owner (Smart Account): ${address}`);
         },
         (err) => {
@@ -956,7 +971,11 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 
   // The Smart Account address: the on-chain owner of every record. Without it
   // nothing is saved or searched; `ensureInitialized` tries again later.
-  if (isSubgraphMode()) await resolveOwner(logger);
+  if (isSubgraphMode()) {
+    // A saved address counts only when it was saved for this phrase.
+    if (!credentialsFileLeft) subgraphOwner = savedScopeAddress(CREDENTIALS_PATH, eoaOf(masterPassword));
+    if (!subgraphOwner) await resolveOwner(logger);
+  }
 
   // One-time billing check for returning users (imported recovery phrase).
   // If they already have an active Pro subscription, inform them on next conversation start.
@@ -1080,6 +1099,16 @@ function buildSetupErrorMsg(): string {
 
 const SETUP_ERROR_MSG = buildSetupErrorMsg();
 
+/** A failed start is not kept: after a short pause the next call tries again. */
+function startInit(logger: OpenClawPluginApi['logger']): Promise<void> {
+  if (initFailure && Date.now() - initFailure.at < INIT_RETRY_MS) return Promise.reject(initFailure.error);
+  return (initPromise = initialize(logger).catch((error: unknown) => {
+    initPromise = null;
+    initFailure = { at: Date.now(), error };
+    throw error;
+  }));
+}
+
 /**
  * Ensure `initialize()` has completed (runs at most once).
  *
@@ -1089,10 +1118,7 @@ const SETUP_ERROR_MSG = buildSetupErrorMsg();
  * `completePairing`) or the `tr pair` CLI on another process.
  */
 async function ensureInitialized(logger: OpenClawPluginApi['logger']): Promise<void> {
-  if (!initPromise) {
-    initPromise = initialize(logger);
-  }
-  await initPromise;
+  await (initPromise ?? startInit(logger));
 
   // Hot-reload: if setup is still needed, check if credentials.json
   // now has a mnemonic (written by the pair HTTP route / `tr pair` CLI).
@@ -1132,8 +1158,8 @@ async function attemptHotReload(logger: OpenClawPluginApi['logger']): Promise<vo
 
     // Re-run initialization with the newly available mnemonic.
     needsSetup = false;
-    initPromise = initialize(logger);
-    await initPromise;
+    initFailure = null; // new credentials
+    await startInit(logger);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn(`Hot-reload from credentials.json failed: ${msg}`);
@@ -1190,8 +1216,8 @@ async function forceReinitialization(mnemonic: string, logger: OpenClawPluginApi
   firstRunAfterInit = true;
 
   // Re-run initialization — will register fresh and persist new credentials.
-  initPromise = initialize(logger);
-  await initPromise;
+  initFailure = null;
+  await startInit(logger);
 }
 
 /**
@@ -3713,11 +3739,16 @@ const plugin = {
               `pair: scope_address derivation failed (will retry lazily): ${err instanceof Error ? err.message : String(err)}`,
             );
           }
+          // Again, right before the write: another pairing may have finished
+          // during the address lookup.
+          if (existingAccountGuard(CREDENTIALS_PATH, { replace: false })) {
+            return { state: 'error', error: 'existing_account' };
+          }
           const creds = loadCredentialsJson(CREDENTIALS_PATH) ?? {};
           // Fresh slate for account fields: nothing of an older account
           // (salt, address) may be inherited by the new phrase.
           const next: typeof creds = { ...stripAccountFields(creds), mnemonic };
-          if (scopeAddress) next.scope_address = scopeAddress;
+          if (scopeAddress) Object.assign(next, { scope_address: scopeAddress, scope_address_eoa: eoaOf(mnemonic) });
           if (!writeCredentialsJson(CREDENTIALS_PATH, next)) {
             return { state: 'error', error: 'credentials_write_failed' };
           }
@@ -5014,6 +5045,7 @@ export function __resetForTesting(): void {
   credentialsFileLeft = false;
   apiClient = null;
   initPromise = null;
+  initFailure = null;
   lshHasher = null;
   lshInitFailed = false;
   masterPasswordCache = null;

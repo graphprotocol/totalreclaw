@@ -177,5 +177,19 @@ prompts = [];
 await hooks.get('agent_end')!({ messages: [...history], success: true }, session);
 assert(prompts.join().includes('a1 is what') && prompts.join().includes('a2 is what'), 'the turn from the outage is read later');
 
+// --- The address found once is kept with the phrase it belongs to ---
+const file = path.join(dir, 'credentials.json');
+const bound = JSON.parse(fs.readFileSync(file, 'utf8'));
+assert(bound.scope_address === SA && bound.scope_address_eoa === '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266', 'the address is saved with the phrase it belongs to');
+__resetForTesting();
+rpc = 'down';
+ahead += 31_000;
+let lookups = addressCalls;
+assert(!(await call('memory_search', { query: 'tea' })).includes(UNREACHABLE) && addressCalls === lookups, 'the saved address is used at once');
+__resetForTesting();
+fs.writeFileSync(file, JSON.stringify({ ...bound, scope_address_eoa: '0x' + 'c3'.repeat(20) }));
+lookups = addressCalls;
+assert((await call('memory_search', { query: 'tea' })).includes(UNREACHABLE) && addressCalls === lookups + 1, 'an address of another phrase is not');
+
 console.log(`# ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

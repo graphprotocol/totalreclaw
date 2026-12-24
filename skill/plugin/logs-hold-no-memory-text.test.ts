@@ -221,7 +221,7 @@ const ALLOWED = new Set([
   "import/import-runtime.ts: Import *: background task failed: *",
   "import/import-runtime.ts: Import failed: *",
   "index.ts: Failed to fetch fact count (using *): *",
-  "index.ts: Smart Account derivation failed: * \u2014 subgraph reads/writes will be skipped this session ",
+  "index.ts: Smart Account derivation failed: *. Nothing is saved or searched until it works.",
   "index.ts: Import *: *",
   "index.ts: Import *: auto-resume failed: *",
   "index.ts: Hot-reload from credentials.json failed: *",
