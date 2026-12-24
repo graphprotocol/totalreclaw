@@ -728,6 +728,23 @@ jobs:
           npm install -g npm@11
           npm --version
 
+      # The plugin downloads the embedder bundle from the GitHub release. The
+      # package carries the hash of its manifest, so the bundle is built here,
+      # before the publish (`prepack` rebuilds dist with the hash), and the
+      # later job uploads these same files.
+      - name: Build embedder bundle and pin its manifest
+        run: |
+          mkdir -p dist/embedder
+          node scripts/build-embedder-bundle.mjs --out-dir dist/embedder
+          SHA=$(sha256sum dist/embedder/embedder-v1.manifest.json | cut -d' ' -f1)
+          sed -i "s/BUNDLE_MANIFEST_SHA256 = ''/BUNDLE_MANIFEST_SHA256 = '$SHA'/" skill/plugin/embedding/bundle-pin.ts
+          grep -q "BUNDLE_MANIFEST_SHA256 = '$SHA'" skill/plugin/embedding/bundle-pin.ts
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: embedder-bundle
+          path: dist/embedder/
+
       - name: Publish
         if: inputs.dry-run == false
         # OIDC trusted publishing — mirrors publish-core / publish-mcp-server.
@@ -837,11 +854,10 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "plugin-version=$PLUGIN_VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Build embedder bundle
-        run: |
-          mkdir -p dist/embedder
-          node scripts/build-embedder-bundle.mjs --out-dir dist/embedder
-          ls -la dist/embedder/
+      - uses: actions/download-artifact@v7
+        with:
+          name: embedder-bundle
+          path: dist/embedder/
 
       # Pulls release notes from CHANGELOG-public.md so the Releases tab
       # (a prominent visitor surface) says something real instead of the

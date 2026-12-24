@@ -41,6 +41,7 @@ import {
   DEFAULT_BUNDLE_URL_TEMPLATE,
   DEFAULT_MANIFEST_URL_TEMPLATE,
 } from './embedder-network.js';
+import { BUNDLE_MANIFEST_SHA256 } from './bundle-pin.js';
 
 export interface LoadEmbedderOptions {
   /** Top-level cache directory (e.g. `~/.totalreclaw/embedder/`). */
@@ -55,6 +56,8 @@ export interface LoadEmbedderOptions {
   fetchImpl?: typeof globalThis.fetch;
   /** Optional logger. */
   log?: (msg: string) => void;
+  /** Override of the release's manifest hash (test injection). */
+  manifestSha256?: string;
   /** Optional per-attempt timeout for the bundle download (ms). */
   bundleTimeoutMs?: number;
   /** Optional per-attempt timeout for the manifest pull (ms). */
@@ -131,6 +134,7 @@ export async function loadEmbedder(opts: LoadEmbedderOptions): Promise<LoadedEmb
     fetchImpl: opts.fetchImpl,
     log,
     timeoutMs: opts.manifestTimeoutMs ?? 60_000,
+    expectedSha256: opts.manifestSha256 ?? BUNDLE_MANIFEST_SHA256,
   });
   if (!isValidManifestShape(rawManifest)) {
     throw new Error(`embedder manifest at ${manifestUrl} failed shape validation`);
@@ -146,6 +150,7 @@ export async function loadEmbedder(opts: LoadEmbedderOptions): Promise<LoadedEmb
     fetchImpl: opts.fetchImpl,
     log,
     timeoutMs: opts.bundleTimeoutMs ?? 600_000,
+    named: new Set(manifest.files.map((f) => f.path)),
   });
 
   // Persist the verified manifest alongside the extracted tree so the

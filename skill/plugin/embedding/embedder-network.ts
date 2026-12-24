@@ -61,6 +61,10 @@ export interface DownloadOptions {
   log?: (msg: string) => void;
   /** Per-attempt timeout in ms. */
   timeoutMs?: number;
+  /** Manifest fetch: the only manifest to take, by its SHA-256. */
+  expectedSha256?: string;
+  /** Extraction: the only files the archive may hold. */
+  named?: ReadonlySet<string>;
 }
 
 /**
@@ -190,7 +194,11 @@ function parseHeader(block: Buffer, longNameOverride: string | null): TarEntry |
  * name to the next entry where applicable. Refuses any path that
  * escapes `destDir` (path-traversal guard).
  */
-export function untarBuffer(buf: Buffer, destDir: string): { files: number; dirs: number } {
+export function untarBuffer(
+  buf: Buffer,
+  destDir: string,
+  named?: ReadonlySet<string>,
+): { files: number; dirs: number } {
   fs.mkdirSync(destDir, { recursive: true });
   let offset = 0;
   let files = 0;
@@ -242,6 +250,9 @@ export function untarBuffer(buf: Buffer, destDir: string): { files: number; dirs
       fs.mkdirSync(target, { recursive: true });
       dirs++;
     } else if (entry.typeflag === '' || entry.typeflag === '0' || entry.typeflag === ' ') {
+      if (named && !named.has(cleanName)) {
+        throw new Error(`embedder bundle holds a file that the manifest does not name: ${cleanName}`);
+      }
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, body);
       files++;
@@ -311,7 +322,7 @@ export async function downloadAndExtractTarGz(
     );
   }
   const buf = await gunzipTarFile(stagingTarball);
-  const result = untarBuffer(buf, destDir);
+  const result = untarBuffer(buf, destDir, opts.named);
   try { fs.unlinkSync(stagingTarball); } catch { /* ignore */ }
   return { ...result, bytes: downloadResult.bytes };
 }
@@ -346,5 +357,8 @@ export async function fetchManifestJson(
   }
   log(`[TotalReclaw] embedder: fetched manifest from ${url}`);
   const text = await res.text();
+  if (opts.expectedSha256 && crypto.createHash('sha256').update(text).digest('hex') !== opts.expectedSha256) {
+    throw new Error(`embedder manifest at ${url} is not the one of this release`);
+  }
   return JSON.parse(text) as unknown;
 }

@@ -650,5 +650,35 @@ function expectedManifestUrl(): string {
   }
 }
 
+// The publish step pins the manifest's hash in the package.
+{
+  const root = mkTmpRoot();
+  try {
+    const { tarGz, manifest } = buildSyntheticBundle();
+    const raw = JSON.stringify(manifest);
+    const load = async (cache: string, body: string, pin: string, counter = { count: 0 }) =>
+      loadEmbedder({
+        cacheRoot: path.join(root, cache),
+        rcTag: RC_TAG,
+        bundleUrlTemplate: BUNDLE_URL_TEMPLATE,
+        manifestUrlTemplate: MANIFEST_URL_TEMPLATE,
+        fetchImpl: makeFetchMock(new Map<string, Buffer | string>([[expectedManifestUrl(), body], [expectedBundleUrl(), tarGz]]), counter),
+        manifestSha256: pin,
+        log: () => undefined,
+      }).then(() => '', (e: Error) => e.message);
+
+    const counter = { count: 0 };
+    assert(/not the one of this release/.test(await load('other', raw, sha256(Buffer.from('x')), counter)), 'another manifest is refused');
+    assert(counter.count === 1, 'and its bundle is not downloaded');
+    assert((await load('same', raw, sha256(Buffer.from(raw)))) === '', 'the manifest of the release is taken');
+
+    const fewer = JSON.stringify({ ...manifest, files: manifest.files.slice(1) });
+    assert(/does not name/.test(await load('extra', fewer, '')), 'a file that the manifest does not name is refused');
+    assert(!fs.existsSync(path.join(root, 'extra', 'v1', manifest.files[0].path)), 'and it is not written');
+  } finally {
+    rmrf(root);
+  }
+}
+
 console.log(`\n${passed}/${passed + failed} passed`);
 if (failed > 0) process.exit(1);

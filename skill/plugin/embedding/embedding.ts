@@ -188,6 +188,22 @@ export function shouldDeferColdEmbedderLoad(options?: { isQuery?: boolean }): bo
   return Boolean(options?.isQuery) && !isEmbedderReady();
 }
 
+const LOAD_RETRY_MS = 30_000;
+let loading: Promise<void> | null = null;
+let loadFailure: { error: unknown; at: number } | null = null;
+
+/** One load at a time. After a failure: the same error for a short time, then a new try. */
+function loadOnce(load: () => Promise<void>): Promise<void> {
+  if (loadFailure && Date.now() - loadFailure.at < LOAD_RETRY_MS) return Promise.reject(loadFailure.error);
+  loading ??= load()
+    .catch((error: unknown) => {
+      loadFailure = { error, at: Date.now() };
+      throw error;
+    })
+    .finally(() => { loading = null; });
+  return loading;
+}
+
 /**
  * Generate an embedding vector for the given text.
  *
@@ -209,25 +225,26 @@ export async function generateEmbedding(
     if (shouldDeferColdEmbedderLoad(options)) {
       throw new EmbedderNotReadyError();
     }
-    activeModel = getModelConfig();
+    await loadOnce(async () => {
+    const model = getModelConfig();
     const cfg = activeRuntimeConfig();
     console.error(
-      `[TotalReclaw] Embedding model first-call: fetching bundle ${activeModel.size} from GitHub Releases for v${cfg.rcTag} (cached at ${cfg.cacheRoot}).`,
+      `[TotalReclaw] Embedding model first-call: fetching bundle ${model.size} from GitHub Releases for v${cfg.rcTag} (cached at ${cfg.cacheRoot}).`,
     );
 
     const loaded = await loadEmbedder({
       cacheRoot: cfg.cacheRoot,
       rcTag: cfg.rcTag,
     });
-    if (loaded.manifest.dimension !== activeModel.dims) {
+    if (loaded.manifest.dimension !== model.dims) {
       throw new Error(
-        `embedder bundle dimension ${loaded.manifest.dimension} does not match plugin-expected ${activeModel.dims}. ` +
+        `embedder bundle dimension ${loaded.manifest.dimension} does not match plugin-expected ${model.dims}. ` +
           `Refusing to use mismatched embedder — vector space drift would corrupt cosine search.`,
       );
     }
-    if (loaded.manifest.model_id !== activeModel.semanticId) {
+    if (loaded.manifest.model_id !== model.semanticId) {
       console.error(
-        `[TotalReclaw] WARNING: bundled model_id "${loaded.manifest.model_id}" != plugin-expected "${activeModel.semanticId}". Continuing — distillation forward-compat path.`,
+        `[TotalReclaw] WARNING: bundled model_id "${loaded.manifest.model_id}" != plugin-expected "${model.semanticId}". Continuing — distillation forward-compat path.`,
       );
     }
 
@@ -277,17 +294,19 @@ export async function generateEmbedding(
       );
     }
 
-    if (activeModel.pooling === 'sentence_embedding') {
-      autoTokenizer = await AutoTokenizer.from_pretrained(activeModel.hfId);
-      autoModel = await AutoModel.from_pretrained(activeModel.hfId, {
-        dtype: activeModel.dtype as any,
+    if (model.pooling === 'sentence_embedding') {
+      autoTokenizer = await AutoTokenizer.from_pretrained(model.hfId);
+      autoModel = await AutoModel.from_pretrained(model.hfId, {
+        dtype: model.dtype as any,
       });
     } else {
-      pipelineExtractor = await pipeline('feature-extraction', activeModel.hfId, {
-        dtype: activeModel.dtype as any,
+      pipelineExtractor = await pipeline('feature-extraction', model.hfId, {
+        dtype: model.dtype as any,
       });
     }
     console.error('[TotalReclaw] Embedding model ready. Future calls are in-memory.');
+    activeModel = model; // only now: a model that failed to load is not there
+    });
   }
 
   const model = activeModel!;
