@@ -8,6 +8,7 @@ import type {
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { readImportText } from './import-path.js';
 
 /**
  * MCP Memory Server entity record.
@@ -82,7 +83,7 @@ export class MCPMemoryAdapter extends BaseImportAdapter {
           );
           return { facts: [], chunks: [], totalMessages: 0, warnings, errors };
         }
-        content = fs.readFileSync(resolvedPath, 'utf-8');
+        content = readImportText(resolvedPath);
       } catch (e) {
         errors.push(`Failed to read file: ${e instanceof Error ? e.message : 'Unknown error'}`);
         return { facts: [], chunks: [], totalMessages: 0, warnings, errors };
@@ -91,9 +92,13 @@ export class MCPMemoryAdapter extends BaseImportAdapter {
       // Try default MCP memory path
       const defaultPath = path.join(os.homedir(), '.mcp-memory', 'memory.jsonl');
       try {
-        content = fs.readFileSync(defaultPath, 'utf-8');
+        content = readImportText(defaultPath);
         warnings.push(`Using default MCP memory path: ${defaultPath}`);
-      } catch {
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+          errors.push(`Failed to read file: ${e instanceof Error ? e.message : 'Unknown error'}`);
+          return { facts: [], chunks: [], totalMessages: 0, warnings, errors };
+        }
         errors.push(
           'No content, file_path, or file at default path (~/.mcp-memory/memory.jsonl). ' +
           'Provide the memory.jsonl content or file path.',
