@@ -3007,30 +3007,15 @@ const plugin = {
       // `generateEmbedding()` call knows where to cache the bundle and
       // which RC's GitHub Release to fetch from.
       //
-      // 3.3.4-rc.1 — when readPluginVersion() returns null (rare, but
-      // possible if package.json is unreadable inside the OpenClaw
-      // sandbox), we previously passed the literal `'0.0.0-dev'` which
-      // resolves to a 404 GitHub Release URL. Now we let `embedding.ts`
-      // fall back to its `LAST_KNOWN_GOOD_RC_TAG` constant by SKIPPING
-      // the configure call entirely in the null case — the
-      // `activeRuntimeConfig()` helper picks the constant up. This way
-      // the constant lives in one place (embedding.ts) and the orch-
-      // estrator just doesn't fight it.
-      if (pluginVersion) {
-        try {
-          configureEmbedder({
-            cacheRoot: CONFIG.embedderCachePath,
-            rcTag: pluginVersion,
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`TotalReclaw: configureEmbedder failed (will use defaults): ${msg}`);
-        }
-      } else {
-        api.logger.warn(
-          'TotalReclaw: pluginVersion unresolved — embedder will fall back to LAST_KNOWN_GOOD_RC_TAG. ' +
-            'Investigate package.json resolution; see fs-helpers.readPluginVersion docs.',
-        );
+      // Without a readable version the embedder says so when it has to download.
+      try {
+        configureEmbedder({
+          cacheRoot: CONFIG.embedderCachePath,
+          rcTag: pluginVersion ?? '',
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        api.logger.warn(`TotalReclaw: configureEmbedder failed (will use defaults): ${msg}`);
       }
 
       // 3.3.3-rc.1 (issue #187 — ONNX decouple): kick off a non-blocking
