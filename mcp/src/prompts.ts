@@ -172,7 +172,7 @@ WHEN NOT TO USE:
 - billing history/invoices → dashboard/support
 - wants to upgrade → totalreclaw_upgrade`;
 
-export const UPGRADE_TOOL_DESCRIPTION = `Stripe checkout URL for Pro (a higher monthly write limit, import in Hermes and OpenClaw, custom extraction interval).
+export const UPGRADE_TOOL_DESCRIPTION = `Stripe checkout URL for Pro (higher write limit, import in Hermes and OpenClaw, custom extraction interval).
 INVOKE WHEN USER SAYS:
 - "how do I upgrade?" / "I want to go pro"
 - "how much does it cost?" (share pricing from checkout, don't hardcode)
