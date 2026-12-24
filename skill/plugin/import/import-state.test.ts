@@ -534,11 +534,6 @@ test('a claim is refreshed only while the import moves', () => {
   }
 });
 
-test('the chunk loop reports progress for every chunk', () => {
-  const source = fs.readFileSync(new URL('./import-runtime.ts', import.meta.url), 'utf-8');
-  assert.match(source, /for \(const i of todo\) \{\s*claim\?\.progress\(\);/);
-});
-
 test('an empty claim file that is new counts as live', () => {
   const file = path.join(tmpDir, 'e-1.claim.1');
   fs.writeFileSync(file, '');

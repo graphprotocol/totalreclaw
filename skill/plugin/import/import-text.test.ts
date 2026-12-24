@@ -13,7 +13,7 @@ import path from 'node:path';
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-import-text-'));
 process.env.HOME = HOME;
 
-const { configureImportRuntime, handleImportStatus, handlePluginImportFrom, isImportInProgress } =
+const { configureImportRuntime, handleImportAbort, handleImportStatus, handlePluginImportFrom, isImportInProgress } =
   await import('./import-runtime.js');
 const { initLLMClient } = await import('../llm/llm-client.js');
 const { readImportState, setImportStateDirForTests } = await import('./import-state-manager.js');
@@ -26,10 +26,14 @@ const check = (ok: boolean, name: string) => {
 };
 const log = { info() {}, warn() {}, error() {}, debug() {} } as never;
 let got: Array<{ action: string; existingFactId?: string }> = [];
+let storeFails = false;
+let cutOff = false;
+let onExtraction: () => void = () => {};
 let leftOut = 0;
 let answer = '{"topics":[],"facts":[]}';
 configureImportRuntime({
   storeExtractedFacts: (async (f: typeof got, _l: unknown, _s: unknown, opts?: { onLeftOut?: (n: number) => void }) => {
+    if (storeFails) throw new Error('quota used up');
     got.push(...f);
     if (leftOut) opts?.onLeftOut?.(leftOut);
     return f.length;
@@ -46,10 +50,11 @@ const server = http.createServer((q, r) => {
     const extraction = body.includes('Extract ALL valuable');
     const ok = extraction && !(refuse && body.includes(refuse));
     if (ok) read += body;
+    if (extraction) onExtraction();
     r.statusCode = ok ? 200 : 400;
     r.setHeader('content-type', 'application/json');
     r.end(JSON.stringify(ok
-      ? { choices: [{ message: { content: answer }, finish_reason: 'stop' }] }
+      ? { choices: [{ message: { content: cutOff ? '{"topics":[],"facts":[{"te' : answer }, finish_reason: cutOff ? 'length' : 'stop' }] }
       : { error: { message: 'refused' } }));
   });
 });
@@ -72,7 +77,7 @@ async function run(conversations: unknown[], more: Record<string, unknown> = {})
   read = '';
   const result = await handlePluginImportFrom({ source: 'chatgpt', file_path: file, ...more }, log);
   const id = result.import_id as string;
-  for (let i = 0; i < 400 && readImportState(id)?.status === 'running'; i++) await new Promise((ok) => setTimeout(ok, 25));
+  for (let i = 0; i < 400 && (readImportState(id)?.status === 'running' || isImportInProgress()); i++) await new Promise((ok) => setTimeout(ok, 25));
   return { result, id, state: readImportState(id) };
 }
 
@@ -130,6 +135,63 @@ initLLMClient({ pluginConfig: { extraction: { llm: { provider: 'openai', apiKey:
   check(state?.status === 'completed' && state.errors.includes(sentence), 'the status says how many texts were left out');
   leftOut = 0;
   answer = '{"topics":[],"facts":[]}';
+}
+const statePath = (id: string) => path.join(HOME, 'state', `${id}.json`);
+const parts = [conversation('a', [11000, 100, 11000, 100, 11000]), conversation('b', [100, 100])];
+// A resume, also after a crash, sends no part again that was stored.
+{
+  refuse = 'a-4-';
+  const { id, state } = await run(parts);
+  check(state?.status === 'failed' && state.part_offsets?.['0'] === 4, 'the next part of a chunk is kept');
+  check(state.errors.join().includes(`--file "${file}" --resume ${id}`), 'the command names the stored file');
+  refuse = '';
+  // As after a crash: the state is still `running`.
+  fs.writeFileSync(statePath(id), JSON.stringify({ ...state, status: 'running', errors: [] }));
+  const again = await run(parts, { resume_id: id });
+  check(read.includes('a-4- ') && !read.includes('a-0- ') && !read.includes('a-2- '), 'a resume sends no stored part again');
+  check(again.state?.status === 'completed' && again.state.batch_done === again.state.batch_total, 'and completes');
+  const done = await run(parts, { resume_id: id });
+  check(done.result.reason === 'already_finished' && read === '', 'a finished import is not read again');
+}
+{
+  cutOff = true;
+  const { state } = await run([conversation('a', [100, 100])]);
+  check(state?.status === 'failed' && state.unread_chunks?.join() === '0', 'a cut-off answer: not completed');
+  cutOff = false;
+}
+{
+  answer = JSON.stringify({ topics: [], facts: [{ text: 'the user likes green tea', type: 'claim', source: 'user', importance: 8, action: 'ADD' }] });
+  storeFails = true;
+  const { state } = await run(parts);
+  check(state?.status === 'failed' && state.unread_chunks?.join() === '0,1' && !state.part_offsets?.['0'], 'a failed store: the part stays to be read');
+  storeFails = false;
+  answer = '{"topics":[],"facts":[]}';
+}
+{
+  let id = '';
+  onExtraction = () => {
+    onExtraction = () => {};
+    id = JSON.parse(fs.readFileSync(statePath(fs.readdirSync(path.join(HOME, 'state')).map((f) => f.replace('.json', '')).find((f) => readImportState(f)?.status === 'running')!), 'utf8')).import_id;
+    void handleImportAbort({ import_id: id }, log);
+  };
+  const { state } = await run(parts);
+  check(state?.status === 'aborted' && state.part_offsets?.['0'] === 2 && state.unread_chunks?.join() === '0,1', 'an abort stops between the parts of a chunk');
+}
+{
+  refuse = 'b-0-';
+  const { id } = await run(parts);
+  const out = await handleImportAbort({ import_id: id }, log);
+  check(out.aborted === true && String(out.message).includes('1 of 2 parts'), 'abort of a failed import says what was not read');
+  check((await handleImportStatus({}, log)).import_id !== id, 'and the status no longer returns it');
+  refuse = '';
+  const again = await run(parts, { resume_id: id });
+  check(again.result.reason === 'already_finished' && read === '', 'and it is not resumed');
+}
+{
+  const dry = await handlePluginImportFrom({ source: 'chatgpt', content: JSON.stringify([conversation('a', [100, 3000])]), dry_run: true }, log);
+  check(String(dry.note).includes('Long replies of the assistant are shortened.'), 'the preview says that long replies are shortened');
+  const { state } = await run([conversation('a', [100, 3000])]);
+  check(!!state?.errors.includes('Long replies of the assistant are shortened.'), 'and so does the status');
 }
 {
   await handlePluginImportFrom({ source: 'mem0', content: '[{"id":"1","memory":"likes tea"}]', dry_run: true }, log);
