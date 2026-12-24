@@ -25,6 +25,11 @@ M2 = (
 )
 
 
+def _files(directory):
+    """What is in *directory*, without the credentials lock file (#1065)."""
+    return [f.name for f in directory.iterdir() if f.name != ".credentials.json.lock"]
+
+
 @pytest.fixture()
 def creds_path(tmp_path, monkeypatch):
     d = tmp_path / "tr"
@@ -44,7 +49,7 @@ def test_save_is_atomic_mode_0600_and_leaves_no_temp(creds_path):
     assert provider.save({"mnemonic": "new"})
     assert json.loads(creds_path.read_text()) == {"mnemonic": "new"}
     assert stat.S_IMODE(creds_path.stat().st_mode) == 0o600
-    assert [f.name for f in creds_path.parent.iterdir()] == ["credentials.json"]
+    assert _files(creds_path.parent) == ["credentials.json"]
 
 
 @pytest.mark.parametrize("fail_at", ["fsync", "replace"])
@@ -60,7 +65,7 @@ def test_simulated_crash_leaves_valid_old_file(creds_path, monkeypatch, fail_at)
         assert provider.save({"mnemonic": "new"}) is False
     # Old file intact and parseable; temp cleaned up.
     assert json.loads(creds_path.read_text()) == {"mnemonic": "old"}
-    assert [f.name for f in creds_path.parent.iterdir()] == ["credentials.json"]
+    assert _files(creds_path.parent) == ["credentials.json"]
 
 
 def test_save_replaces_symlink_instead_of_writing_through(creds_path, tmp_path):

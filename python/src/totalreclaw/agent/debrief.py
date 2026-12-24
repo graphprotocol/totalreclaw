@@ -318,6 +318,7 @@ async def generate_crystal(
     host_type: str = "chat",
     skip_depth_gate: bool = False,
     said_at: Optional[str] = None,
+    failures: Optional[list] = None,
 ) -> Optional[Crystal]:
     """Generate a Crystal session summary using LLM.
 
@@ -329,6 +330,8 @@ async def generate_crystal(
             the gate was decided earlier (a deferred Crystal replayed from the
             pending queue, #657), where ``stored_fact_texts`` only holds the
             facts that survived store-time dedup. The 4-message floor stays.
+        failures: gets ``"model"`` when no model could be asked (none set, the
+            call failed or the answer was empty).
         said_at: ISO 8601 time the messages were said (now when not given).
 
     Returns:
@@ -337,6 +340,8 @@ async def generate_crystal(
     """
     config = detect_llm_config()
     if not config:
+        if failures is not None:
+            failures.append("model")
         return None
 
     # Content-aware length gate (matches session_debrief). Hard floor of 2 turns
@@ -370,8 +375,12 @@ async def generate_crystal(
             f"Crystallise this session:\n\n{conversation_date_note(said_at)}{conversation_text}",
         )
         if not response:
+            if failures is not None:
+                failures.append("model")
             return None
         return parse_crystal_response(response, host_type=host_type)
     except Exception as e:
         logger.warning("Crystal generation failed: %s", e)
+        if failures is not None:
+            failures.append("model")
         return None
