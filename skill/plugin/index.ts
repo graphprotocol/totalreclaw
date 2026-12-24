@@ -440,7 +440,7 @@ let agentEndCaptures = false;
 /** What the hook tells the readers of the session files. */
 const hookWord = hookSays();
 /** The hook cannot store now; what it was given stays for a reader. */
-const hookStuck = () => hookWord.holds(quotaUsedUp(), !resolveLLMConfig() || extractionFailures.any());
+const hookStuck = () => hookWord.holds(quotaUsedUp(), memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate(
   (err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`),
@@ -552,7 +552,9 @@ async function extractUnread(
           }
           if (!on) return false;
           if (facts.length > 0) {
-            const write = () => storeExtractedFacts(facts, logger);
+            const write = async () => {
+              await storeExtractedFacts(facts, logger);
+            };
             const end = at + read;
             if (lease) await lease.store(write, mark ? () => sessionMarks.done(session, history, history.length - unread.length + end) : undefined);
             else await write();
@@ -568,6 +570,8 @@ async function extractUnread(
       at += read;
       if (mark) sessionMarks.done(session, history, history.length - unread.length + at);
     }
+    // Nothing is left unread: an earlier failure of this session is over.
+    extractionFailures.clear(session);
     return false;
   };
   // The session's one extraction: it waits for a running one, and an
@@ -2348,6 +2352,12 @@ async function storeExtractedFacts(
   }
   if (stored === 0 && failedFacts > 0) {
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
+  }
+
+  // A write worked, or all of it is there already: a hold is over, on every path.
+  if (stored > 0 || (facts.length > 0 && skipped === facts.length)) {
+    quotaRefusedAt = 0;
+    hookWord.stored();
   }
 
   return stored;
@@ -4922,7 +4932,7 @@ const plugin = {
               if (facts.length > 0) {
                 await lease.store(
                   async () => {
-                    if ((await storeExtractedFacts(facts, api.logger)) > 0) hookWord.stored();
+                    await storeExtractedFacts(facts, api.logger);
                   },
                   () => sessionMarks.done(session, history, upTo),
                 );

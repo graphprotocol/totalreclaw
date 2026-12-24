@@ -503,6 +503,16 @@ for (const n of ['k1', 'k2']) await (await hang(() => turn('hang4', n))).done;
 lines.length = 0;
 assert((await turn('hang4', 'k3')).length === 0 && lines.some((l) => l.includes('waiting after a failed extraction')), 'two runs in a row hit the limit: the next one waits');
 
+// A reset that reads all that is left ends the chat's failures.
+await turn('rs1', 'r0');
+model = 'down';
+for (const n of ['r1', 'r2']) await turn('rs1', n);
+model = 'empty';
+await hooks.get('before_reset')!({ messages: [...history.get('rs1')!] }, { sessionKey: 'rs1' });
+lines.length = 0;
+await turn('rs1', 'r3');
+assert(!lines.some((l) => l.includes('waiting after a failed extraction')), 'after a full read at a reset nothing waits for the chat');
+
 // The same for a compaction, which would else wait for ever.
 for (const [hook, session] of [['before_compaction', 'hang2'], ['before_reset', 'hang3']] as const) {
   await turn(session, 'i0');
@@ -588,6 +598,34 @@ await hooks.get('before_compaction')!({ messages: [...history.get('nomodel')!] }
 assert(prompts.length === 0 && lines.some((l) => l.includes('agent_end: no model')) && lines.some((l) => l.includes('before_compaction: no model')), 'no model: nothing is read');
 initLLMClient({ primaryModel: 'zai/glm-5.1', openclawProviders: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } } as Parameters<typeof initLLMClient>[0]);
 assert(tags(await turn('nomodel', 'f2')) === 'f1,f2', `what came without a model is read with one (${tags(prompts)})`);
+Date.now = realNow;
+
+// The hold ends with any write that succeeds, and an old failure holds no one.
+const marker = () => fs.readFileSync(path.join(dir, 'extract-hook.active'), 'utf8');
+const hoursOn = (hours: number) => { Date.now = () => realNow() + hours * 61 * 60 * 1000; };
+// First end what the tests above left: a write that works.
+model = 'fact';
+refusal = 'none';
+hoursOn(198);
+await turn('pre', 'g1');
+model = 'down';
+hoursOn(200);
+await turn('gone', 'h1');
+model = 'empty';
+hoursOn(202);
+await turn('qh', 'i1');
+assert(marker() === '', `a session that failed an hour ago and never came back holds nothing (${marker()})`);
+model = 'fact';
+refusal = 'http';
+await turn('qh', 'i2');
+await turn('qh', 'i3');
+assert(marker() === 'hold', 'a refused write holds');
+refusal = 'none';
+hoursOn(204);
+await hooks.get('before_compaction')!({ messages: [{ role: 'user', content: 'j1 is what I tell you now' }, { role: 'assistant', content: 'Noted.' }] }, { sessionKey: 'qc' });
+model = 'empty';
+await turn('qh2', 'k1');
+assert(marker() === '', `a write by another path ends the hold (${marker()})`);
 Date.now = realNow;
 
 fs.rmSync(home, { recursive: true, force: true });

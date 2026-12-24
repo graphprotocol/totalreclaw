@@ -473,6 +473,21 @@ test('the status names skipped groups and says that jobs are not saved', async (
   }
 }, 60_000);
 
+test('the status says how many captured memories wait, and until when', async () => {
+  const relay = await listen(relayHandler);
+  const server = await startServer(relay.url, { ZAI_API_KEY: 'test-key-not-real', ZAI_BASE_URL: 'http://127.0.0.1:1' });
+  try {
+    const since = Date.parse('2030-01-01T00:00:00.000Z');
+    fs.writeFileSync(server.stateFile, JSON.stringify({ '/nowhere': { offset: 0, waiting: { since, end: 1, count: 3 } } }));
+    const status = await server.status();
+    expect(status.automatic_capture.not_saved).toContain('3 captured memories wait');
+    expect(status.automatic_capture.not_saved).toContain('2030-01-02T00:00:00.000Z');
+  } finally {
+    server.stop();
+    relay.close();
+  }
+}, 60_000);
+
 test('the status says when the marks file of the group rule cannot be used', async () => {
   const relay = await listen(relayHandler);
   const server = await startServer(relay.url, { ZAI_API_KEY: 'test-key-not-real', ZAI_BASE_URL: 'http://127.0.0.1:1' });

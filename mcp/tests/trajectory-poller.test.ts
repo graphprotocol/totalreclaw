@@ -388,6 +388,29 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
       });
     }
 
+    // Facts that waited when the server stopped: only their window is read again;
+    // what the hook has had since is not.
+    {
+      const home = path.join(TMP, 'home-hooked-waiting');
+      const stateDir = path.join(home, '.totalreclaw');
+      const file = writeTrajectoryFile(home, 'sess-wait', [['waited', 'a']]);
+      const end = fs.statSync(file).size;
+      const line = (type: string, data: unknown) => `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type, data })}\n`;
+      fs.appendFileSync(file, line('prompt.submitted', { prompt: 'by hook' }) + line('model.completed', { assistantTexts: ['ok'] }));
+      const stateFile = path.join(stateDir, 'extract-state.json');
+      saveState(stateFile, { [file]: { offset: 0, turnsAccum: 0, waiting: { since: Date.now(), end, count: 1 } } }, silentLogger);
+      fs.writeFileSync(path.join(stateDir, 'extract-hook.active'), '');
+      const seen: string[] = [];
+      await withPoller(home, {
+        getExtractInterval: () => 1,
+        runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+      }, async (h) => {
+        await h.pollOnce();
+        await h.pollOnce();
+        assertEq(seen, ['waited'], 'after a restart: the waiting window only, then the hook has the rest');
+      });
+    }
+
     // The hook starts while the reader's model call runs: nothing of that window is stored.
     {
       const home = path.join(TMP, 'home-hooked-late');

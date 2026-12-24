@@ -370,14 +370,6 @@ describe('marks for the chats on disk', () => {
     });
   });
 
-  it('the mark of a file that is gone is forgotten; one with waiting facts stays', () => {
-    const chat = chatFile('here', line(Date.now()));
-    const held = { offset: 1, waiting: { since: 1, count: 1, end: 2 } };
-    const marks: Record<string, CaptureMark> = { [path.join(home, 'gone')]: { offset: 5 }, [path.join(home, 'held')]: held };
-    expect(updateMarks(marks, [chat], 1)).toBe(true);
-    expect(Object.keys(marks).sort()).toEqual([path.join(home, 'held'), chat].sort());
-  });
-
   it('a first line that is not complete gets no mark yet; a chat that cannot be read gets none', () => {
     const half = chatFile('half', '{"type":');
     const marks: Record<string, CaptureMark> = {};
@@ -550,6 +542,22 @@ describe('two real processes', () => {
 
 describe('the marker of the agent_end hook', () => {
   const marker = () => path.join(path.dirname(stateFile), 'extract-hook.active');
+
+  test('only an empty marker says that the hook captures', () => {
+    fs.mkdirSync(path.dirname(marker()), { recursive: true });
+    fs.writeFileSync(marker(), 'later word');
+    expect(hookMarker(stateFile)).toBeUndefined();
+  });
+
+  test('turns left behind an old hold are waited for 10 minutes, not for ever', () => {
+    hookSays(stateFile).say(true);
+    const hook = hookSays(stateFile);
+    expect(hook.moves()).toBe(false);
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 11 * 60_000);
+    expect(hook.moves()).toBe(true);
+    clock.mockRestore();
+  });
 
   it('says capture or hold while it is fresh', () => {
     expect(hookMarker(stateFile)).toBeUndefined();

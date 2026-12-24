@@ -736,15 +736,19 @@ export function startTrajectoryPoller(
           const unanswered =
             parsed.messages[last]?.role === 'user' && rule[last] === 'yes' && Date.now() - mtimeMs < ANSWER_WAIT_MS;
           const size = unanswered ? last : parsed.messages.length;
-          if (size === 0) continue;
-          const keep = rule.map((verdict, i) => i < size && verdict === 'yes');
+          // Facts that waited when the server stopped: read their window again and
+          // no further. What came after it is read once the marker is asked.
+          const end = lastEntry.waiting?.end;
+          const window = end === undefined ? size : Math.min(size, parsed.endOffsets.filter((o) => o <= end).length);
+          if (window === 0) continue;
+          const keep = rule.map((verdict, i) => i < window && verdict === 'yes');
           const messages = parsed.messages.filter((_, i) => keep[i]);
           const endOffsets = parsed.endOffsets.filter((_, i) => keep[i]);
           const keptTurns = parsed.turns.filter((_, i) => keep[i]) as ReaderTurn[];
           // The mark stops behind the last message: the lines after it can
           // belong to the next turn.
-          const readEnd = parsed.endOffsets[size - 1]!;
-          if (messages.length < size && !saidSkipped.has(file)) {
+          const readEnd = parsed.endOffsets[window - 1]!;
+          if (messages.length < window && !saidSkipped.has(file)) {
             saidSkipped.add(file);
             deps.logger.info(`extractd: ${path.basename(file)}: memory is off for this chat or a turn of it; not saved`);
           }

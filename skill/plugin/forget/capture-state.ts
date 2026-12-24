@@ -161,14 +161,17 @@ export function captureLock(lockFile: string, times: CaptureLockTimes = {}): Cap
 // reader in another program that holds the lock. The plugin keeps a marker file
 // fresh; while it is fresh, a reader moves its marks on without reading.
 
+/** How long turns left behind an old 'hold' are waited for: a reader in another program has read them by then. */
+const LEFT_MS = 10 * 60 * 1000;
+
 /** A marker older than this says that the hook does not capture any more. */
 export const HOOK_FRESH_MS = LOCK_GONE_MS;
 
 const hookMarkFor = (stateFile: string) => path.join(path.dirname(stateFile), 'extract-hook.active');
 
-// It is empty while the hook captures, and says 'hold' while the hook cannot
-// store (allowance, no model, a failed extraction): then no reader reads or
-// moves, so that those turns stay unread.
+// It is empty while the hook captures. 'hold' (allowance used up): no reader
+// reads or moves, so that those turns stay unread. 'read' (only the hook cannot
+// store): a reader in another program goes on.
 
 const defaultStateFile = () => path.join(os.homedir(), '.totalreclaw', 'extract-state.json');
 
@@ -178,7 +181,8 @@ export function hookMarker(stateFile = defaultStateFile()): 'capture' | 'hold' |
     const marker = hookMarkFor(stateFile);
     if (Math.abs(Date.now() - fs.statSync(marker).mtimeMs) > HOOK_FRESH_MS) return undefined;
     const word = fs.readFileSync(marker, 'utf-8');
-    return word === 'read' ? undefined : word === 'hold' ? 'hold' : 'capture';
+    // Another word, of a later version, is not taken to mean that the hook captures.
+    return word === '' ? 'capture' : word === 'hold' ? 'hold' : undefined;
   } catch {
     return undefined;
   }
@@ -192,6 +196,9 @@ export function hookMarker(stateFile = defaultStateFile()): 'capture' | 'hold' |
 export function hookSays(stateFile = defaultStateFile()) {
   const marker = hookMarkFor(stateFile);
   let left = false;
+  const since = Date.now();
+  /** Another program may hold the lock, so this one's reader cannot say when it has caught up. */
+  const waitingForLeft = () => left && Date.now() - since < LEFT_MS;
   try {
     left = ['hold', 'read'].includes(fs.readFileSync(marker, 'utf-8'));
   } catch {
@@ -210,14 +217,14 @@ export function hookSays(stateFile = defaultStateFile()) {
       allowanceOut = ownTrouble = false;
     },
     /** False when the readers must go on reading although the hook captures. */
-    moves: () => !left,
+    moves: () => !waitingForLeft(),
     /** A reader has read all there was: nothing is left behind the old 'hold'. */
     caughtUp(): void {
       left = false;
     },
     say(stuck: boolean): void {
       try {
-        if (!stuck && left) {
+        if (!stuck && waitingForLeft()) {
           fs.rmSync(marker, { force: true });
           return;
         }
@@ -568,16 +575,6 @@ function follow(chat: string, mark: CaptureMark): boolean {
 /** The size of each file at the last look: only a smaller one can have been cut unnoticed. */
 const sizes = new Map<string, number>();
 
-/** Only a file that is surely not there; one that cannot be looked at stays. */
-function isGone(file: string): boolean {
-  try {
-    fs.statSync(file);
-    return false;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ENOENT';
-  }
-}
-
 /**
  * Bring the marks up to the chats on disk. A chat without a mark gets position
  * 0 only when it began after `since`, the time this program started to read;
@@ -594,15 +591,6 @@ export function updateMarks(
   reading = false,
 ): boolean {
   let changed = false;
-  if (!reading) {
-    for (const chat of new Set([...Object.keys(state), ...sizes.keys(), ...readPlaces.keys()])) {
-      if (chats.includes(chat) || state[chat]?.waiting || !isGone(chat)) continue;
-      sizes.delete(chat);
-      readPlaces.delete(chat);
-      // Not a change of its own: the next save leaves it out.
-      delete state[chat];
-    }
-  }
   for (const chat of chats) {
     try {
       const stat = fs.statSync(chat);
