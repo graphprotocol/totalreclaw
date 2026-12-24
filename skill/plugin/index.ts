@@ -5108,6 +5108,7 @@ export function __resetForTesting(): void {
   subgraphOwner = null;
   ownerLookup = null;
   ownerLookupAt = 0;
+  importWaits = false;
   credentialsFileLeft = false;
   apiClient = null;
   initPromise = null;
