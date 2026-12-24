@@ -53,7 +53,9 @@
  *   node scripts/build-embedder-bundle.mjs                      # default
  *   node scripts/build-embedder-bundle.mjs --out-dir dist/embedder
  *   node scripts/build-embedder-bundle.mjs --include-model      # bake ONNX
- *   node scripts/build-embedder-bundle.mjs --transformers-version 4.0.1
+ *
+ * The packages and their versions are fixed by scripts/embedder-bundle/
+ * (package.json + package-lock.json); change them there.
  *
  * Pipeline integration (rc.22+):
  *   The `npm-publish.yml` plugin job calls this script after the plugin
@@ -91,8 +93,10 @@ const OUT_DIR = path.resolve(REPO_ROOT, getArg('out-dir', 'dist/embedder'));
 const BUNDLE_VERSION = 'v1';
 const MODEL_ID = 'harrier-oss-270m-q4';
 const MODEL_DIMENSION = 640;
-const TRANSFORMERS_VERSION = getArg('transformers-version', '^4.0.1');
-const ONNXRUNTIME_VERSION = getArg('onnxruntime-version', '^1.24.0');
+const PACKAGES_DIR = path.join(__dirname, 'embedder-bundle');
+const { dependencies: DEPENDENCIES } = JSON.parse(fs.readFileSync(path.join(PACKAGES_DIR, 'package.json'), 'utf8'));
+const TRANSFORMERS_VERSION = DEPENDENCIES['@huggingface/transformers'];
+const ONNXRUNTIME_VERSION = DEPENDENCIES['onnxruntime-node'];
 const INCLUDE_MODEL = hasFlag('include-model');
 
 // ---------------------------------------------------------------------------
@@ -124,6 +128,8 @@ function walkFiles(root, base = root) {
   const out = [];
   let entries;
   try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return out; }
+  // The order of the files is part of the archive's hash.
+  entries.sort((a, b) => (a.name < b.name ? -1 : 1));
   for (const e of entries) {
     const full = path.join(root, e.name);
     if (e.isDirectory()) {
@@ -136,7 +142,11 @@ function walkFiles(root, base = root) {
 }
 
 // Minimal USTAR tar writer (matches embedder-fetch.ts reader).
-function tarHeader(name, size, mode = 0o644, type = '0', mtime = Math.floor(Date.now() / 1000)) {
+// Set by the publish workflow, so that the same commit and the same packages
+// give the same files: a release step that runs again finds what it uploaded.
+const BUILD_TIME = Number(process.env.SOURCE_DATE_EPOCH) || Math.floor(Date.now() / 1000);
+
+function tarHeader(name, size, mode = 0o644, type = '0', mtime = BUILD_TIME) {
   const header = Buffer.alloc(512, 0);
   if (name.length > 100) {
     // Long-name extension (GNU 'L' typeflag) — write a separate header
@@ -208,30 +218,21 @@ async function main() {
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
 
-  // Step 1: Stage a temp directory and `npm install` the heavy deps there.
+  // Step 1: Stage a temp directory and `npm ci` the locked deps there.
   const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-embedder-build-'));
   log(`Staging in ${stageRoot}`);
 
   try {
-    fs.writeFileSync(
-      path.join(stageRoot, 'package.json'),
-      JSON.stringify({
-        name: '@totalreclaw/embedder-bundle-stage',
-        version: '0.0.0',
-        private: true,
-        dependencies: {
-          '@huggingface/transformers': TRANSFORMERS_VERSION,
-          'onnxruntime-node': ONNXRUNTIME_VERSION,
-        },
-      }, null, 2),
-    );
-    log('Running npm install...');
-    const npmRes = spawnSync('npm', ['install', '--no-audit', '--no-fund', '--no-save', '--legacy-peer-deps'], {
+    for (const name of ['package.json', 'package-lock.json']) {
+      fs.copyFileSync(path.join(PACKAGES_DIR, name), path.join(stageRoot, name));
+    }
+    log('Running npm ci...');
+    const npmRes = spawnSync('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--legacy-peer-deps'], {
       cwd: stageRoot,
       stdio: ['ignore', 'inherit', 'inherit'],
     });
     if (npmRes.status !== 0) {
-      throw new Error(`npm install failed with exit ${npmRes.status}`);
+      throw new Error(`npm ci failed with exit ${npmRes.status}`);
     }
 
     // Step 2 (optional): pre-warm the ONNX model into the bundle.
@@ -314,7 +315,7 @@ async function main() {
       // Diagnostic — not consumed by the plugin's verifyCache, but useful
       // for ops debugging and air-gapped mirror auditing.
       _meta: {
-        built_at: new Date().toISOString(),
+        built_at: new Date(BUILD_TIME * 1000).toISOString(),
         transformers_version: TRANSFORMERS_VERSION,
         onnxruntime_version: ONNXRUNTIME_VERSION,
         include_model_weights: INCLUDE_MODEL,
