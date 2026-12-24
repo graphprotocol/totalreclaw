@@ -132,28 +132,28 @@ export interface ActiveRow {
 const PAGE_READ_TIMEOUT_MS = 30_000;
 
 /**
- * Which of these payload ids the index lists as removed. An id it does not know
- * yet is not one of them. Throws on every failed read.
+ * Which of these payload ids the index knows, and whether each is active.
+ * Throws on every failed read.
  */
-export async function readInactiveIds(
+export async function readKnownIds(
   owner: string,
   payloadIds: string[],
   relayUrl?: string,
   authKeyHex?: string,
-): Promise<Set<string>> {
+): Promise<Map<string, boolean>> {
   const paused = getReadBlock(owner);
   if (paused) throw paused.error;
   const endpoint =
     process.env.TOTALRECLAW_SUBGRAPH_URL || `${relayUrl ?? getSubgraphConfig().relayUrl}/v1/subgraph`;
-  const gone = new Set<string>();
+  const known = new Map<string, boolean>();
   for (let at = 0; at < payloadIds.length; at += 100) {
     const ids = payloadIds.slice(at, at + 100).flatMap((id) => lookupIds(owner, id));
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
       body: JSON.stringify({
-        query: `query RemovedRows($ids: [ID!]!, $owner: Bytes!, $first: Int!) {
-          facts(where: { id_in: $ids, owner: $owner, isActive: false }, first: $first) { id isActive }
+        query: `query KnownRows($ids: [ID!]!, $owner: Bytes!, $first: Int!) {
+          facts(where: { id_in: $ids, owner: $owner }, first: $first) { id isActive }
         }`,
         variables: { ids, owner: owner.toLowerCase(), first: ids.length },
       }),
@@ -162,9 +162,9 @@ export async function readInactiveIds(
     if (!response.ok) throw new Error(`subgraph query failed: HTTP ${response.status}`);
     const json = await response.json() as { data?: { facts?: Array<{ id: string; isActive?: boolean }> }; errors?: unknown[] };
     if (json.errors || !Array.isArray(json.data?.facts)) throw new Error('subgraph query failed');
-    for (const fact of json.data.facts) if (fact.isActive === false) gone.add(toPayloadId(owner, fact.id));
+    for (const fact of json.data.facts) known.set(toPayloadId(owner, fact.id), fact.isActive !== false);
   }
-  return gone;
+  return known;
 }
 
 /**

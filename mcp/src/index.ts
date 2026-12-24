@@ -94,7 +94,7 @@ import {
 } from './subgraph/credentials.js';
 import type { UnusableCredentials } from './dispatch.js';
 import { bundleVaultToBuffers, redactedBundleSummary, type DerivedBundleV1 } from './subgraph/bundle.js';
-import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, fetchFactForForget, readActiveRowsPage, readInactiveIds } from './subgraph/search.js';
+import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
 import { RelayReadBlocked, readBlockToolResult, withReadPauseNotice } from './subgraph/read-block.js';
 import { liveDecayScore } from './subgraph/decay.js';
 import {
@@ -978,30 +978,6 @@ function mayBeRemoved(state: SubgraphState, id: string): boolean {
 }
 
 /**
- * What this process wrote and the index does not show yet (the new row of a
- * pin, say). Without a read that says they are not removed they do not count:
- * the fact is stored.
- */
-async function unindexedRows(state: SubgraphState, indexed: Set<string>) {
-  const rows = recentWrites.entriesFor(state.smartAccountAddress)
-    .filter((r) => !indexed.has(r.id) && !mayBeRemoved(state, r.id));
-  if (rows.length === 0) return rows;
-  try {
-    const gone = await readInactiveIds(
-      state.smartAccountAddress,
-      rows.map((r) => r.id),
-      state.serverUrl,
-      Buffer.from(state.authKey).toString('hex'),
-    );
-    for (const id of gone) recentWrites.recordTombstone(state.smartAccountAddress, id);
-    return rows.filter((r) => !gone.has(r.id));
-  } catch (error) {
-    console.error(`Store-time gate: could not check the latest writes (${shortErrorMessage(error)})`);
-    return [];
-  }
-}
-
-/**
  * Decrypt the subgraph hits for a new fact into dedup candidates (text,
  * embedding, pin state). Undecryptable and digest blobs are skipped.
  */
@@ -1016,13 +992,16 @@ async function loadDedupCandidates(
     state.serverUrl,
     Buffer.from(state.authKey).toString('hex'),
   );
-  const own = (id: string) => toPayloadId(state.smartAccountAddress, id);
-  const indexed = new Set(candidates.map((c) => own(c.id)));
-  const forgotten = new Set(forgottenOf(state).list.entries().map((e) => own(e.id)));
+  const rows = await recentWrites.candidates(state.smartAccountAddress, candidates, {
+    payloadId: (id) => toPayloadId(state.smartAccountAddress, id),
+    forgotten: forgottenOf(state).list.entries().map((e) => e.id),
+    known: (ids) => readKnownIds(
+      state.smartAccountAddress, ids, state.serverUrl, Buffer.from(state.authKey).toString('hex'),
+    ),
+    failed: (error) => console.error(`Store-time gate: could not check the latest writes (${shortErrorMessage(error)})`),
+  });
   const decryptedCandidates: DecryptedCandidate[] = [];
-  for (const c of [...await unindexedRows(state, indexed), ...candidates]) {
-    // The index is late, or another program on this computer forgot the row.
-    if (mayBeRemoved(state, c.id) || forgotten.has(own(c.id))) continue;
+  for (const c of rows) {
     try {
       const blobHex = c.encryptedBlob.startsWith('0x') ? c.encryptedBlob.slice(2) : c.encryptedBlob;
       const blobBase64 = Buffer.from(blobHex, 'hex').toString('base64');
@@ -2096,6 +2075,11 @@ async function handleRecallSubgraph(
       if (broadenedErr instanceof RelayReadBlocked) throw broadenedErr;
       // Non-fatal — trapdoor results still work
     }
+
+    // Rows removed here a moment ago; the index may still list them.
+    candidates = candidates.filter(
+      (c) => !recentWrites.gone(state.smartAccountAddress, toPayloadId(state.smartAccountAddress, c.id)),
+    );
 
     timer.mark('broadened_search');
     candidateCount = candidates.length;

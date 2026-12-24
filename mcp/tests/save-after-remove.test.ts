@@ -15,6 +15,9 @@ const mockCaptured: { server?: Server; poller?: Poller } = {};
 let mockSends = 0;
 /** Another computer removed what is asked about. */
 let mockRemovedElsewhere = false;
+let mockRefuse = false;
+/** Every record that went through. */
+const mockSent: Buffer[] = [];
 const mockRows = new Map<string, Record<string, unknown>>();
 
 jest.mock('../src/server-setup', () => ({
@@ -30,9 +33,12 @@ jest.mock('../src/smart-account-address', () => ({
 }));
 jest.mock('../src/subgraph/store', () => ({
   ...jest.requireActual('../src/subgraph/store'),
-  submitFactBatchOnChain: async (_payloads: unknown, config: { beforeSend?: () => void }) => {
+  submitFactBatchOnChain: async (payloads: Buffer[], config: { beforeSend?: () => void }) => {
     config.beforeSend?.();
+    // Reverted: a transaction, and nothing of it stored.
+    if (mockRefuse) return { txHash: '0xabcdef0123456789', success: false };
     mockSends++;
+    mockSent.push(...payloads);
     return { txHash: '0xabcdef0123456789', success: true };
   },
 }));
@@ -52,7 +58,7 @@ jest.mock('../src/subgraph/search', () => ({
   searchSubgraph: async () => [...mockRows.values()],
   fetchFactForForget: async (_owner: string, id: string) => mockRows.get(id) ?? null,
   readActiveRowsPage: async () => [...mockRows.values()],
-  readInactiveIds: async (_owner: string, ids: string[]) => new Set(mockRemovedElsewhere ? ids : []),
+  readKnownIds: async (_owner: string, ids: string[]) => new Map(mockRemovedElsewhere ? ids.map((id) => [id, false]) : []),
   lookupFactById: async (_owner: string, id: string) =>
     mockRows.has(id) ? { state: 'active', fact: mockRows.get(id) } : { state: 'absent' },
   searchSubgraphBroadened: async () => [...mockRows.values()],
@@ -83,6 +89,39 @@ function index(n: number, text: string): string {
     encryptedEmbedding: null, createdAt: '1780000000', timestamp: '1780000000', isActive: true,
   });
   return id;
+}
+
+/** The id and the encrypted blob (hex) of one protobuf record. */
+function record(data: Buffer): { id: string; blob: string } {
+  let i = 0;
+  const varint = () => { let n = 0; let by = 1; let b: number; do { b = data[i++]; n += (b & 127) * by; by *= 128; } while (b & 128); return n; };
+  const out = { id: '', blob: '' };
+  while (i < data.length) {
+    const tag = varint();
+    if ((tag & 7) === 0) { varint(); continue; }
+    const length = (tag & 7) === 1 ? 8 : varint();
+    if (tag >> 3 === 1) out.id = data.subarray(i, i + length).toString();
+    if (tag >> 3 === 4) out.blob = data.subarray(i, i + length).toString('hex');
+    i += length;
+  }
+  return out;
+}
+
+/** What the chain holds after the writes since `from`: the rows of the index, then every write. */
+function live(from: number): string[] {
+  const { deriveKeys, decrypt } = require('../src/subgraph/crypto');
+  const { readClaimFromBlob } = require('../src/claims-helper');
+  const key = deriveKeys(PHRASE).encryptionKey;
+  const vault = new Map<string, string>();
+  const rows = [...mockRows.values()].map((r) => ({ id: r.id as string, blob: r.encryptedBlob as string }));
+  for (const { id, blob } of [...rows, ...mockSent.slice(from).map(record)]) {
+    try {
+      vault.set(id, readClaimFromBlob(decrypt(Buffer.from(blob, 'hex').toString('base64'), key)).text);
+    } catch {
+      vault.delete(id); // a removal
+    }
+  }
+  return [...vault.values()].sort();
 }
 
 /** Remember; when asked for a yes, the user answers a moment later. */
@@ -154,12 +193,13 @@ test('another client stored it again: the yes takes it off the forgotten list', 
 
 test('corrected with replaces and back again: the first text is stored', async () => {
   const rex = index(4, "User's dog is called Rex");
-  let before = mockSends;
-  await call('totalreclaw_remember', { fact: "User's dog is called Max", replaces: rex });
-  expect(mockSends - before).toBe(1);
-  before = mockSends;
-  const out = await call('totalreclaw_remember', { fact: "User's dog is called Rex" });
-  expect([mockSends - before, out]).toEqual([1, expect.anything()]);
+  const from0 = mockSent.length;
+  const first = await call('totalreclaw_remember', { fact: "User's dog is called Max", replaces: rex });
+  expect(live(from0)).toEqual(["User's dog is called Max"]);
+  // Back again, naming the row that the index does not show yet.
+  const max = mockSent.slice(from0).map(record).find((r) => r.id !== rex)!.id;
+  await call('totalreclaw_remember', { fact: "User's dog is called Rex", replaces: max });
+  expect([live(from0), first]).toEqual([["User's dog is called Rex"], expect.anything()]);
 });
 
 test('replaced, then captured again automatically: stored', async () => {
@@ -202,4 +242,31 @@ test('forgotten by another program here, then the yes: stored', async () => {
   const before = mockSends;
   await rememberWithYes('User grows figs on the balcony');
   expect(mockSends - before).toBe(1);
+});
+
+test('control: an untouched memory is still "already stored"', async () => {
+  index(9, 'User reads on the night train');
+  const before = mockSends;
+  const out = await call('totalreclaw_remember', { fact: 'User reads on the night train' });
+  expect([mockSends - before, JSON.stringify(out)]).toEqual([0, expect.stringContaining('already')]);
+});
+
+test('a refused correction, then the first text again: one row', async () => {
+  const cat = index(10, "User's cat is called Tom");
+  const from = mockSent.length;
+  mockRefuse = true;
+  await call('totalreclaw_remember', { fact: "User's cat is called Sam", replaces: cat });
+  mockRefuse = false;
+  await call('totalreclaw_remember', { fact: "User's cat is called Tom" });
+  expect(live(from)).toEqual(["User's cat is called Tom"]);
+});
+
+test('a refused forget leaves the memory: saving it again stores no copy', async () => {
+  const kite = index(11, 'User flies a red kite');
+  const from = mockSent.length;
+  mockRefuse = true;
+  await call('totalreclaw_forget', { fact_id: kite });
+  mockRefuse = false;
+  await call('totalreclaw_remember', { fact: 'User flies a red kite' });
+  expect(live(from)).toEqual(['User flies a red kite']);
 });

@@ -13,6 +13,8 @@
 import type { SubgraphSearchFact } from './search.js';
 import { markNotSent } from '../forget/submit-outcome.js';
 
+/** A row the index did not know is asked about again after this, not for every fact of a batch. */
+const ASK_AGAIN_MS = 30_000;
 export const RECENT_WRITES_TTL_MS = 900_000; // 15 min, same as Hermes write_gate
 /** The blob pin / retype / forget / remember write for a tombstone. */
 export const TOMBSTONE_BLOB_HEX = Buffer.from('tombstone').toString('hex');
@@ -45,6 +47,9 @@ export class RecentWrites {
   private tombstones = new Map<string, Stamped<true>>();
   /** Rows a removal was queued or sent for. It may still be on its way, or have failed. */
   private removals = new Map<string, Stamped<true>>();
+  /** Rows the index has listed: the copy here is not compared any more. */
+  private indexed = new Set<string>();
+  private askedAt = new Map<string, number>();
   /** Rows being sent, or sent with an unknown outcome: they may be stored. */
   private pending = new Map<string, Stamped<SubgraphSearchFact>>();
   /** Pending rows that wait or are being sent: never dropped. */
@@ -205,6 +210,50 @@ export class RecentWrites {
     return this.removals.has(k) || this.tombstones.has(k);
   }
 
+  /** Removed here, or being removed, and no write of the row is under way. */
+  gone(owner: string, factId: string): boolean {
+    return this.mayBeRemoved(owner, factId) && !this.pending.has(this.key(owner, factId));
+  }
+
+  /**
+   * The rows a save is compared against: what the index lists, without removed
+   * rows, and the rows written here that the index does not know yet. When that
+   * cannot be asked, those do not count: the fact is stored.
+   */
+  async candidates<R extends { id: string }>(owner: string, found: R[], opts: {
+    payloadId: (id: string) => string;
+    /** Ids on the forgotten list: removed, also by another program or before a restart. */
+    forgotten: string[];
+    /** Which of these ids the index knows, and whether each is active. Throws when unread. */
+    known: (ids: string[]) => Promise<Map<string, boolean>>;
+    failed: (error: unknown) => void;
+  }): Promise<Array<R | SubgraphSearchFact>> {
+    const listed = new Set(opts.forgotten.map(opts.payloadId));
+    const removed = (id: string) => listed.has(id) || this.mayBeRemoved(owner, id);
+    for (const row of found) this.indexed.add(this.key(owner, opts.payloadId(row.id)));
+    let mine = this.entriesFor(owner)
+      .filter((r) => !this.indexed.has(this.key(owner, r.id)) && !removed(r.id));
+    const ask = mine.filter((r) => this.now() - (this.askedAt.get(this.key(owner, r.id)) ?? -Infinity) >= ASK_AGAIN_MS);
+    if (ask.length > 0) {
+      try {
+        const known = await opts.known(ask.map((r) => r.id));
+        for (const { id } of ask) {
+          const active = known.get(id);
+          if (active === undefined) this.askedAt.set(this.key(owner, id), this.now());
+          else {
+            this.indexed.add(this.key(owner, id));
+            if (!active) this.recordTombstone(owner, id);
+          }
+        }
+        mine = mine.filter((r) => !this.indexed.has(this.key(owner, r.id)));
+      } catch (error) {
+        opts.failed(error);
+        mine = mine.filter((r) => !ask.includes(r));
+      }
+    }
+    return [...mine, ...found.filter((r) => !removed(opts.payloadId(r.id)))];
+  }
+
   recordTombstone(owner: string, factId: string): void {
     this.prune();
     const k = this.key(owner, factId);
@@ -265,6 +314,8 @@ export class RecentWrites {
     this.entries.clear();
     this.tombstones.clear();
     this.removals.clear();
+    this.indexed.clear();
+    this.askedAt.clear();
     this.pending.clear();
     this.removing.clear();
     this.sent.clear();
@@ -344,7 +395,7 @@ export type BeforeSend = (() => void) & { refused?: () => void };
  * being forgotten or was just removed, a row a forget blocked, and a batch
  * that `blocked` now refuses.
  */
-export async function submitTracked<R extends { success: boolean }>(opts: {
+export async function submitTracked<R extends { success: boolean; txHash?: string; stored?: unknown[] }>(opts: {
   cache: RecentWrites;
   owner: string;
   records: RecentWriteInput[];
@@ -406,7 +457,8 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
   if (result.success === true) recordSubmittedPayloads(cache, owner, records, result);
   else {
     drop();
-    unnote(); // reverted
+    // Reverted, with nothing of it stored. Without a receipt the outcome is unknown.
+    if (result.txHash && !result.stored?.length) unnote();
   }
   return result;
 }
