@@ -3,9 +3,10 @@
  * Code that the OpenClaw plugin and the MCP server must share is written once
  * and copied by this script:
  *
- * - forget (#934) and the capture lock (#1035): MCP holds the source, the copy
- *   goes into skill/plugin/forget/. Only the imports change: everything the
- *   files take from MCP comes from the plugin's `shims.ts`.
+ * - forget (#934), the check for sensitive data (#1095) and the capture lock
+ *   (#1035): MCP holds the source, the copy goes into skill/plugin/forget/.
+ *   Only the imports change: everything the files take from MCP comes from the
+ *   plugin's `shims.ts`.
  * - the group rule: the plugin holds the source, an unchanged copy goes into
  *   mcp/src/chat-groups/.
  *
@@ -24,6 +25,7 @@ const FILES = {
   'submit-outcome.ts': 'mcp/src/forget/submit-outcome.ts',
   'recent-writes.ts': 'mcp/src/subgraph/recent-writes.ts',
   'capture-state.ts': 'mcp/src/capture/capture-state.ts',
+  'pii-check.ts': 'mcp/src/pii-check.ts',
 };
 const TO_MCP = {
   'mcp/src/chat-groups/closed.ts': 'skill/plugin/chat-groups/closed.ts',
