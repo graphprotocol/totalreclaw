@@ -33,6 +33,7 @@ import {
   readManifest,
   verifyCache,
   quickCacheProbe,
+  unfinishedFolder,
   BUNDLE_FORMAT_VERSION,
   type BundleManifest,
 } from './embedder-cache.js';
@@ -267,6 +268,25 @@ function fakeBundleOnDisk(versionRoot: string): { manifest: BundleManifest } {
   } finally {
     rmrf(root);
   }
+}
+
+// Download folders that were left behind (#1144)
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-embedder-left-'));
+  const layout = resolveCacheLayout(root);
+  // The process id of a leftover can belong to another program after a restart.
+  const leftover = `${layout.versionRoot}.tmp-${process.ppid}`;
+  const file = path.join(leftover, '.embedder-download-x.tar.gz');
+  const longAgo = new Date(Date.now() - 2 * 3_600_000);
+  fs.mkdirSync(leftover, { recursive: true });
+  fs.writeFileSync(file, 'x');
+  fs.utimesSync(leftover, longAgo, longAgo);
+  unfinishedFolder(layout);
+  assert(fs.existsSync(leftover), 'a download that still grows stays');
+  fs.utimesSync(file, longAgo, longAgo);
+  unfinishedFolder(layout);
+  assert(!fs.existsSync(leftover), 'one with no activity for hours is removed, whatever the process id');
+  fs.rmSync(root, { recursive: true, force: true });
 }
 
 console.log(`\n${passed}/${passed + failed} passed`);

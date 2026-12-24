@@ -14,7 +14,9 @@
  *   - Lazy initialization: first call ~5-10s, subsequent ~100ms
  */
 
-import { AutoTokenizer, AutoModel } from '@huggingface/transformers';
+import { AutoTokenizer, AutoModel, env } from '@huggingface/transformers';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { TotalReclawError, TotalReclawErrorCode } from '../types';
 
 /** Expected embedding dimension */
@@ -22,6 +24,43 @@ const EMBEDDING_DIM = 640;
 
 /** Model ID on HuggingFace Hub */
 const MODEL_ID = 'onnx-community/harrier-oss-v1-270m-ONNX';
+/** The one commit of the model repo that is loaded; the same in every client (tests/parity). */
+const MODEL_REVISION = 'd59c919d0159aea2c19ed7d04288fcdd048d0f9c';
+
+/**
+ * On a first load the model file is downloaded alone. transformers 4.3.2 awaits
+ * the data file before the model file: when the model file fails in that time,
+ * the rejection is unhandled and Node ends.
+ */
+async function downloadModelFileFirst(AutoModel: any, env: any): Promise<void> {
+  if (!env?.cacheDir) return;
+  const modelFile = join(env.cacheDir, MODEL_ID, 'onnx', 'model_q4.onnx');
+  if (existsSync(modelFile)) return;
+  try {
+    // Without the data file: downloads the model file only.
+    const session = await AutoModel.from_pretrained(MODEL_ID, { dtype: 'q4', use_external_data_format: false });
+    await session.dispose?.();
+  } catch (error) {
+    // With the file there, only the missing data file was the problem.
+    if (!existsSync(modelFile)) throw error;
+  }
+}
+
+/**
+ * Downloads of this model come from the pinned commit. Only the address is
+ * changed: a `revision` option would move the cache, and transformers 4.x asks
+ * for `tokenizer_config.json` without it, which fails offline.
+ */
+function pinModelDownloads(env: any): void {
+  const download = env?.fetch;
+  if (typeof download !== 'function' || download.pinned) return; // once
+  const pinned = (url: unknown, init?: unknown) => {
+    const asked = String(url);
+    const ours = asked.startsWith(String(env.remoteHost).replace(/\/*$/, '/')) && asked.includes(`/${MODEL_ID}/resolve/main/`);
+    return download(ours ? asked.replace('/resolve/main/', `/resolve/${MODEL_REVISION}/`) : url, init);
+  };
+  env.fetch = Object.assign(pinned, { pinned: true });
+}
 
 /**
  * Embedding model using @huggingface/transformers + ONNX Runtime
@@ -43,7 +82,9 @@ export class EmbeddingModel {
   async load(_modelPath?: string): Promise<void> {
     try {
       console.error('[TotalReclaw] Downloading embedding model (~344MB, first run only)...');
+      pinModelDownloads(env);
       this.tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID);
+      await downloadModelFileFirst(AutoModel, env);
       this.model = await AutoModel.from_pretrained(MODEL_ID, { dtype: 'q4' });
       console.error('[TotalReclaw] Embedding model ready.');
       this.isLoaded = true;

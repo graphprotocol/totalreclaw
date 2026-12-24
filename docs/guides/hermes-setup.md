@@ -18,7 +18,7 @@ This document describes how the agent installs and sets up TotalReclaw on Hermes
 
 <!-- LATEST_RC -->_Most recent RC published: `2.7.0rc8`._<!-- /LATEST_RC --> <sub>(display only — auto-bumped by `publish-python-client.yml` on each RC cut; the install commands above are version-agnostic, so this number never affects an install.)</sub>
 
-**Both rows are version-agnostic by design — neither pins a number, so this table never goes stale when an RC is cut.** `pip install totalreclaw` always lands the newest *final*; `pip install --pre --upgrade totalreclaw` always lands the newest *pre-release*. To install a SPECIFIC version, pin it: `pip install --pre totalreclaw==<version>`. `pip index versions totalreclaw` shows exactly what's live on PyPI.
+To install a specific version, pin it: `pip install --pre totalreclaw==<version>`. `pip index versions totalreclaw` shows exactly what's live on PyPI.
 
 ---
 
@@ -40,7 +40,7 @@ The agent installs the stable channel from the table above and proceeds to setup
 Install TotalReclaw RC <version>. See https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/hermes-setup.md
 ```
 
-`<version>` is a PEP 440 RC string the user picks (e.g. `2.4.4rc9`). When the user omits `<version>` and writes only `Install TotalReclaw RC`, the agent installs the **newest pre-release** via `pip install --pre --upgrade totalreclaw` (no pin — always the latest cut, so this never needs the doc to be bumped).
+`<version>` is a PEP 440 RC string the user picks (e.g. `2.4.4rc9`). When the user omits `<version>` and writes only `Install TotalReclaw RC`, the agent installs the **newest pre-release** via `pip install --pre --upgrade totalreclaw`.
 
 ### RC against the staging relay (QA only)
 
@@ -79,7 +79,7 @@ It fires at most once per 24h across sessions, and only ever when a newer **fina
 
 ## Keeping the chat short
 
-The user asked for this install by pasting the prompt, so there is no need to ask permission step by step. Most of the work below is shell commands that mean nothing to the user: interpreter paths, pip output, verification probes. Installs that narrated them filled the chat with dozens of lines (QA, 2026-06). So:
+The user asked for this install by pasting the prompt, so there is no need to ask permission step by step. Most of the work below is shell commands that mean nothing to the user: interpreter paths, pip output, verification probes. So:
 
 - Run the commands with your tools and tell the user outcomes, not mechanics. A fresh install plus account setup usually takes about six short messages: the installed version, the restart request, the pairing link, the post-setup summary and the second restart.
 - The quoted lines in each step are suggested wording. They are short and tell the user exactly what to do next. Adapt them if your surface needs it, but keep versions, URLs, PINs and account numbers exactly as your tools returned them, and never invent them.
@@ -119,7 +119,7 @@ After the procedure completes (the user replies *"Done — continue setting up T
    fi
    ```
    **Hermes can switch to a new managed environment during the install (seen on 0.23.2 through 0.23.4).** Installing a package makes Hermes re-resolve its dependencies into a new venv under `~/.hermes/installs/…/environments/<id>/venv`, and the gateway runs whichever environment is active after the restart. So the environment resolved here may not be the one the gateway ends up using, and a `✓ Installed` from step 2 only proves the environment at that moment. Step 5 therefore re-runs this resolve and the import check after the restart. If you are not sure which environment the gateway uses, do not trust a pre-restart check alone.
-2. **(One message, after (c) verifies: `✓ Installed totalreclaw <version>`.) Install the package into that environment — with its dependencies — and VERIFY the runtime version actually landed there.** Use pip's `--python` option so the install lands in `$HERMES_PYTHON`'s environment even when that venv has no pip. Do **not** use a bare `pip`/`pip3`, `pip --user`, or the system Python: the package then lands where Hermes never looks, or an older copy shadows it (rc6 QA). Do **not** pass `--no-deps`. Do **not** use `uv pip install` on Hermes 0.22+: Hermes' uv refuses packages published in the last few days.
+2. **(One message, after (c) verifies: `✓ Installed totalreclaw <version>`.) Install the package into that environment — with its dependencies — and VERIFY the runtime version actually landed there.** Use pip's `--python` option so the install lands in `$HERMES_PYTHON`'s environment even when that venv has no pip. Do **not** use a bare `pip`/`pip3`, `pip --user`, or the system Python: the package then lands where Hermes never looks, or an older copy shadows it. Do **not** pass `--no-deps`. Do **not** use `uv pip install` on Hermes 0.22+: Hermes' uv refuses packages published in the last few days.
    ```bash
    # Stable (default): PIN="totalreclaw" and no --pre.
    # Latest RC (user gave NO version): PIN="totalreclaw" plus PRE="--pre" — resolves the newest pre-release.
@@ -135,7 +135,7 @@ After the procedure completes (the user replies *"Done — continue setting up T
    #     Run from a neutral cwd: from $HOME a stray checkout can mask a failure.
    ( cd /tmp && "$HERMES_PYTHON" -c "import totalreclaw as t, websockets as w; print('RUNTIME', t.__version__, t.__file__, 'websockets', w.__version__)" )
    ```
-   The printed `RUNTIME` `__file__` MUST be under `$HERMES_PYTHON`'s own site-packages (on Hermes 0.22+, under `~/.hermes/installs/…/venv/`; NOT `~/.local/...` and NOT the bundled `~/.hermes/tools/python-*/` tree), and — for an explicit `==` pin — the version MUST equal it. (For the unpinned latest-RC path, just confirm the version is a pre-release, i.e. contains `rc`.) `websockets` must still be the version Hermes shipped (15.x on Hermes 0.22); TotalReclaw no longer caps it. If `websockets` is missing, older or newer than that (e.g. 13.x left by a TotalReclaw version before 2.5.3, or 17.x when Hermes' copy was already gone), run `hermes pm repair` to restore Hermes' own dependencies, then repeat this step: the repair also removes TotalReclaw from Hermes' environment. If `__file__` points elsewhere or the version is an OLDER build than expected, the package landed in the wrong site — re-run (a) with `--force-reinstall`, or remove the stale copy, until `RUNTIME` loads from the Hermes environment. **Do NOT proceed to setup on a shadow / version mismatch** — the whole flow silently runs old code (the rc6 NO-GO root cause).
+   The printed `RUNTIME` `__file__` MUST be under `$HERMES_PYTHON`'s own site-packages (on Hermes 0.22+, under `~/.hermes/installs/…/venv/`; NOT `~/.local/...` and NOT the bundled `~/.hermes/tools/python-*/` tree), and — for an explicit `==` pin — the version MUST equal it. (For the unpinned latest-RC path, just confirm the version is a pre-release, i.e. contains `rc`.) `websockets` must still be the version Hermes shipped (15.x on Hermes 0.22); TotalReclaw no longer caps it. If `websockets` is missing, older or newer than that (e.g. 13.x left by a TotalReclaw version before 2.5.3, or 17.x when Hermes' copy was already gone), run `hermes pm repair` to restore Hermes' own dependencies, then repeat this step: the repair also removes TotalReclaw from Hermes' environment. If `__file__` points elsewhere or the version is an OLDER build than expected, the package landed in the wrong site — re-run (a) with `--force-reinstall`, or remove the stale copy, until `RUNTIME` loads from the Hermes environment. **Do NOT proceed to setup on a shadow / version mismatch** — the whole flow silently runs old code.
 3. **(Background step.) Enable the plugin.** On Hermes 0.22+ plugins are opt-in: the package's `hermes_agent.plugins` entry point is discovered automatically, but its tools only load once the plugin is in `plugins.enabled`. `hermes plugins list` shows `totalreclaw … not enabled … entrypoint` until then.
    ```bash
    hermes plugins enable totalreclaw 2>/dev/null || true
@@ -157,7 +157,7 @@ After the procedure completes (the user replies *"Done — continue setting up T
    # /proc/1/cgroup names docker only on cgroup v1; the marker files cover cgroup v2 hosts and podman.
    IN_DOCKER=$( { [ -f /.dockerenv ] || [ -f /run/.containerenv ] || grep -q -E 'docker|containerd' /proc/1/cgroup 2>/dev/null; } && echo yes || echo no)
    HAS_MSG_BOT="$(printenv | grep -E '^HERMES_(TELEGRAM|DISCORD|SLACK|MATRIX|FEISHU|WHATSAPP)_(BOT_TOKEN|HOMESERVER|APP_ID|PHONE_NUMBER_ID)=' | head -1)"
-   # Fallback (#390): some Hermes gateway deployments expose only
+   # Fallback: some Hermes gateway deployments expose only
    # HERMES_SESSION_PLATFORM=<telegram|discord|slack|matrix|feishu|whatsapp> —
    # the bot-token vars live in a separate secret store the agent shell can't see.
    # Without this fallback the probe falls into the "Detection fails / ambiguous"
@@ -169,7 +169,7 @@ After the procedure completes (the user replies *"Done — continue setting up T
    HAS_LAUNCHCTL=$(command -v launchctl >/dev/null 2>&1 && echo yes || echo no)
    ```
 
-   Send ONE line from the matrix below. **In every case the user is asked to reply with an unambiguous continuation phrase** — bare `done` is insufficient because, after a restart, chat history is gone and the agent needs both a system-injected nudge (rc.27+ ships this automatically when credentials are absent) AND an explicit user message to reliably resume the setup flow.
+   Send ONE line from the matrix below. **In every case the user is asked to reply with an unambiguous continuation phrase** — bare `done` is insufficient because, after a restart, chat history is gone and the agent needs both a system-injected nudge (automatic while no account is set up) AND an explicit user message to reliably resume the setup flow.
 
    | Surface | Detected by | Line to send |
    |---|---|---|
@@ -183,16 +183,16 @@ After the procedure completes (the user replies *"Done — continue setting up T
 
    Substitute the actual container name in the docker line — usually visible via `docker ps --format '{{.Names}}'`; if the agent runs that probe and finds exactly one container, splice the name in. Fall back to `<container-name>` placeholder otherwise.
 
-   **Standalone `hermes chat` CLI (no separate gateway daemon) — rc6 QA F11/#379.** The `hermes gateway restart` rows above apply only when a long-running `hermes gateway` daemon is serving the chat. If the user is just running `hermes chat` directly (the common laptop case — each invocation spawns its own short-lived process and exits after the turn), there is no gateway to restart and `/restart` is inert. Tell them instead: **exit and re-run `hermes chat`** — the freshly-installed plugin is discovered at the new process's boot (plugin discovery runs once per process start, so a fresh invocation picks it up). No `/restart`, no `hermes gateway restart`.
+   **Standalone `hermes chat` CLI (no separate gateway daemon).** The `hermes gateway restart` rows above apply only when a long-running `hermes gateway` daemon is serving the chat. If the user is just running `hermes chat` directly (the common laptop case — each invocation spawns its own short-lived process and exits after the turn), there is no gateway to restart and `/restart` is inert. Tell them instead: **exit and re-run `hermes chat`** — the freshly-installed plugin is discovered at the new process's boot (plugin discovery runs once per process start, so a fresh invocation picks it up). No `/restart`, no `hermes gateway restart`.
 
    Wait for the user's reply containing "continue" / "set up" / similar resumption language. Do NOT proceed to Account setup until the user confirms. Do NOT issue any restart yourself.
 
-5. **(Background step; message only if another restart is needed or it fails.) Verify the plugin tools bound after restart (#390).** First, re-run the step-1 resolve block (the install may have moved Hermes to a new managed environment) and check the import against the environment it now returns. `hermes tools list` reflects the gateway's current environment only after a restart; a one-shot `hermes chat` can look fine because it discovers plugins per process.
+5. **(Background step; message only if another restart is needed or it fails.) Verify the plugin tools bound after restart.** First, re-run the step-1 resolve block (the install may have moved Hermes to a new managed environment) and check the import against the environment it now returns. `hermes tools list` reflects the gateway's current environment only after a restart; a one-shot `hermes chat` can look fine because it discovers plugins per process.
    ```bash
    ( cd /tmp && "$HERMES_PYTHON" -c "import totalreclaw, totalreclaw_core; print('RUNTIME', totalreclaw.__version__, totalreclaw.__file__)" ) \
      || NEEDS_REINSTALL=yes   # package missing from the active environment: re-run step 2 against it, then restart again
    ```
-   Then the tool-binding probe: With the plugin enabled (step 3), entry-point discovery is usually fine. On Hermes 0.22+ `hermes tools list` shows `✓ enabled  totalreclaw` once it is. A small fraction of Hermes deployments don't re-scan entry points on a single restart, leaving `totalreclaw_pair` and the rest unregistered — and the agent then can't proceed because *every* Account-setup step routes through plugin-registered tools. Probe + auto-fallback to the manual manifest install:
+   Then the tool-binding probe. With the plugin enabled (step 3), entry-point discovery is usually fine. On Hermes 0.22+ `hermes tools list` shows `✓ enabled  totalreclaw` once it is. A small fraction of Hermes deployments don't re-scan entry points on a single restart, leaving `totalreclaw_pair` and the rest unregistered — and the agent then can't proceed because *every* Account-setup step routes through plugin-registered tools. Probe + auto-fallback to the manual manifest install:
    ```bash
    if ! ( hermes tools list 2>/dev/null | grep -q '\btotalreclaw' \
           || "$(dirname "$HERMES_PYTHON")/hermes" tools list 2>/dev/null | grep -q '\btotalreclaw' ); then
@@ -209,7 +209,7 @@ After the procedure completes (the user replies *"Done — continue setting up T
 
 The install procedure ends here. Pairing (Account setup) makes TotalReclaw Hermes' memory provider, and Account setup step 5 checks it.
 
-> **Do NOT run `hermes tools disable memory`** (older versions of this guide had it as step 7). On Hermes 0.22+ it also gates off the memory provider's tools and its system-prompt block, so the agent stops seeing TotalReclaw and writes to local memory files instead. Hermes' built-in memory is meant to stay on beside TotalReclaw (see [Compatibility](#compatibility-with-hermes-built-in-memory)).
+> Do **not** run `hermes tools disable memory`: see [Compatibility](#compatibility-with-hermes-built-in-memory).
 
 ---
 
@@ -219,7 +219,7 @@ The agent never generates the recovery phrase. Only the user's browser does, via
 
 **This section starts AUTOMATICALLY after the user confirms `done` to the install-procedure step 4 `/restart` request.** Do not ask "want me to set up your account?". The user already consented by sending the install prompt.
 
-> **Precondition (#390):** `totalreclaw_pair` is a *plugin-registered tool*, not a CLI subcommand — it only resolves once the plugin has bound after gateway restart. Install-procedure step 5 (`Verify the plugin tools bound after restart`) is the gate; do NOT skip it. If step 5 reported a fallback restart was needed, only enter this section after the SECOND restart and after the verify probe returned `totalreclaw` present in `hermes tools list`.
+> **Precondition:** `totalreclaw_pair` is a *plugin-registered tool*, not a CLI subcommand — it only resolves once the plugin has bound after gateway restart. Install-procedure step 5 (`Verify the plugin tools bound after restart`) is the gate; do NOT skip it. If step 5 reported a fallback restart was needed, only enter this section after the SECOND restart and after the verify probe returned `totalreclaw` present in `hermes tools list`.
 
 1. Check whether credentials already exist:
    ```bash
@@ -227,19 +227,13 @@ The agent never generates the recovery phrase. Only the user's browser does, via
    ```
    If present, run step 5 below, then send `✓ TotalReclaw is already set up.` and skip to the Post-setup section below.
 
-   > **cred-2 (keychain wrap):** on a desktop with an OS keychain, the `mnemonic` /
-   > `recovery_phrase` field in `credentials.json` holds a non-secret marker
-   > (`__keychain__:v1:0x<eoa>`), NOT the phrase — the phrase lives in the OS
-   > keychain. On headless/container hosts (or with `TOTALRECLAW_NO_KEYCHAIN=1`)
-   > the field holds the plaintext phrase as before. Either way the existence
-   > check above is unchanged, and the agent must never read, echo, or pipe that
-   > field — see the phrase-safety rules below.
-2. Call the `totalreclaw_pair` tool. **Inputs: none required.** The tool defaults to `mode=either` — the browser pair page will render BOTH "Generate new" and "Import existing" tabs so the user picks at pair time. Do NOT pass `mode=generate` or `mode=import` explicitly unless the user has specifically asked for one path (e.g. *"restore my account"* → `mode=import`). The tool returns a JSON object: `{url, pin, expires_at_ms}`.
+   Check only that the file exists. It can hold the phrase or signing keys: never read, echo or pipe it (see [Phrase safety](#phrase-safety)).
+2. Call the `totalreclaw_pair` tool. **Inputs: none required.** The tool defaults to `mode=either` — the browser pair page will render BOTH "Generate new" and "Import existing" tabs so the user picks at pair time. Do NOT pass `mode=generate` or `mode=import` explicitly unless the user has specifically asked for one path (e.g. *"restore my account"* → `mode=import`). The tool returns `url`, `pin` and `expires_at` (UTC), among others.
 3. Send ONE message with the URL and PIN exactly as the tool returned them. **This is required** (see [Keeping the chat short](#keeping-the-chat-short)): the browser page is the only place the phrase is created or pasted, so the user needs the real link and PIN, and nothing else. Suggested wording:
 
-   > Open `<url>` in your browser. Enter PIN `<pin>`. On the page, choose **Generate new** (creates a fresh 12-word recovery phrase) OR **Import existing** (paste a phrase you already have). This link expires in 10 minutes (at `<HH:MM UTC>` — from the tool's `expires_at_ms`). Reply `done` once the page says it's sealed.
+   > Open `<url>` in your browser. Enter PIN `<pin>`. On the page, choose **Generate new** (creates a fresh 12-word recovery phrase) OR **Import existing** (paste a phrase you already have). This link expires in 10 minutes (at `<HH:MM UTC>` — from the tool's `expires_at`). Reply `done` once the page says you're all set.
 
-   Do not alter the URL or PIN. If the tool fails, report its error and stop; do not invent values. One message is enough: it names every step and ends with what to reply, so skip numbered restatements, "what's done so far" recaps and "standing by…" lines (auto-QA #340 / #342).
+   Do not alter the URL or PIN. If the tool fails, report its error and stop; do not invent values. One message is enough: it names every step and ends with what to reply, so skip restatements and recaps.
 4. After the user replies `done`, re-check `~/.totalreclaw/credentials.json`. Present → continue to step 5. Absent → the PIN expired; call `totalreclaw_pair` again and resend step 3 once.
 5. **(Background step; the only message is the question in the table below, when it applies.) Check that TotalReclaw is Hermes' memory provider.** Pairing activates it on its own when no other provider is configured, and leaves another provider in place for the user to decide; that activation is best-effort, so confirm it here. Without the provider, Hermes' native per-turn recall and the mirroring of its built-in memory writes don't route through TotalReclaw (the plugin's own hooks still save and recall, so nothing is lost). Hermes runs exactly **one** external memory provider at a time, always next to its own built-in memory. Probe what's active:
 
@@ -262,51 +256,6 @@ The agent never generates the recovery phrase. Only the user's browser does, via
    Check it took: `"$TR_CLI" memory-status --hermes-home "${HERMES_HOME:-$HOME/.hermes}"` → `{"provider": "totalreclaw"}`. The new provider loads at the next gateway start, which is why the Post-setup block ends with a restart line.
 
 ---
-
-### Recovery phrase checks
-
-A recovery phrase must be generated, never invented. TotalReclaw checks the
-BIP-39 checksum:
-
-| What it finds | What happens |
-|---|---|
-| Wrong checksum | The phrase is refused. Check it against your written copy, or create a new one. |
-| Extra spaces, tabs or line breaks between the words of a stored phrase | Refused. Keep an exact copy of the old text first, then write the words with single spaces, or pair again. |
-| Other unusual characters that still work (for example a no-break space) | The vault opens as before. `totalreclaw doctor` shows a warning. Keep the stored text as it is. |
-
-A phrase you type or pair is put into standard form before it is checked.
-
-A stored phrase with an unknown word, in upper case or with the wrong number of
-words, and a damaged key bundle, are handled the same way: the plugin loads,
-says why, and you can pair again with `replace`.
-
-Stored credentials are never treated as "no account". If Hermes cannot load them
-(a refused phrase, or a locked or missing keychain entry), pairing needs
-`replace` and your confirmation on the pairing page. Pairing and `hermes setup`
-keep a copy of the old file before they write over it
-(`credentials.json.replaced-<time>`, readable only by you). Delete the copy only
-when you have the old account's recovery phrase written down, or no longer want
-that account.
-
-When a stored phrase is refused, the plugin still loads, and every memory tool
-says why. Your account and its file are left as they are.
-
-- Phrase in `credentials.json`: correct it there, or ask your agent to pair a
-  different account (`totalreclaw_pair` with `replace`). The pairing page asks
-  you to confirm, and the old file is kept.
-- Phrase in `TOTALRECLAW_RECOVERY_PHRASE`: remove or correct the variable and
-  restart Hermes. Pairing and setup refuse until then.
-
-### A credentials file that cannot be read
-
-`credentials.json` can be the only copy of your recovery phrase. If it is not
-UTF-8 text or not a JSON object, TotalReclaw copies it to
-`credentials.json.unreadable-<time>` (mode 0600, same folder) before setup or
-pairing writes over it. The log names the copy, and `hermes setup` prints its
-path. If the copy cannot be made, nothing is written. With
-`TOTALRECLAW_RECOVERY_PHRASE` set, the session still starts from the variable
-and the file stays as it is. The copy can hold your phrase in plain text:
-delete it only when you have that phrase written down.
 
 ## Post-setup
 
@@ -339,7 +288,7 @@ Suggested wording:
 
 Never tell a chat-app user to run shell commands for this, and never tell a docker or CLI user to send `/restart`.
 
-**Send this block on the `done` turn.** Keep the backup reminder and the restart line. The numbers must be the ones `totalreclaw_status` returned: never render `<limit>` as "50,000 writes", "unlimited" or any figure it didn't return (on staging, quote what it returns). Skip preambles ("All green. Here's the summary:") and recaps, and don't run extra checks (`hermes doctor`, `hermes plugins list`, a second `totalreclaw_status`) on this turn: Account setup steps 4 and 5 already verified everything (auto-QA #340 / #342).
+**Send this block on the `done` turn.** Keep the backup reminder and the restart line. The numbers must be the ones `totalreclaw_status` returned: never render `<limit>` as "50,000 writes", "unlimited" or any figure it didn't return (on staging, quote what it returns). Skip preambles ("All green. Here's the summary:") and recaps, and don't run extra checks (`hermes doctor`, `hermes plugins list`, a second `totalreclaw_status`) on this turn: Account setup steps 4 and 5 already verified everything.
 
 This block ships on first successful pair completion. On subsequent install runs where credentials already exist (early-exit in Account setup step 1), instead send just:
 
@@ -353,7 +302,7 @@ If step 5 changed anything on this run (the provider wasn't `totalreclaw` before
 
 **For any user query that asks about prior facts about themselves** — "what do you know about me", "what are my preferences for X", "did I tell you about Y", etc. — the agent MUST call `totalreclaw_recall` even if it appears to have the answer in its current context.
 
-Rationale: Hermes's built-in memory layer auto-loads a local `~/.hermes/memories/USER.md` cache into the agent's system context at session start. That cache may contain answers from prior sessions, but it is NOT the canonical cross-session store. TotalReclaw on chain IS. Always querying through `totalreclaw_recall` ensures the integration is exercised + that the on-chain memory is the source the user is recovering against.
+Hermes loads a local copy (`~/.hermes/memories/USER.md`) at session start. It can hold an answer, but it can be old. TotalReclaw is the canonical store.
 
 If `totalreclaw_recall` returns matching facts: use those as the answer.
 If it returns nothing: say so honestly, do not fabricate from context.
@@ -369,57 +318,70 @@ These are hard rules. The phrase unlocks the user's whole encrypted vault, and a
 1. The recovery phrase is generated only in the user's browser via `totalreclaw_pair`. The agent never sees it.
 2. The agent does not run `totalreclaw setup` from its shell. The CLI refuses to run from an agent runtime (exit code 3 with a stderr redirect to `totalreclaw_pair`). The agent does not bypass the gate with `--allow-non-tty`.
 3. The agent does not `cat ~/.totalreclaw/credentials.json` or read the `mnemonic` / `recovery_phrase` field from any file at any time.
-4. The agent does not echo, paraphrase, or ask the user to paste a recovery phrase in chat. If the user pastes one, the agent tells the user the phrase is compromised and calls `totalreclaw_pair` with `mode=generate` to mint a fresh wallet.
+4. The agent does not echo, paraphrase, or ask the user to paste a recovery phrase in chat. If the user pastes one, the agent tells the user the phrase is compromised and calls `totalreclaw_pair` with `mode=generate` for a new account (with `replace=true` if an account is already set up; the user confirms on the pairing page).
 5. The agent does not pass the recovery phrase to any shell command, log line, model prompt, or tool argument.
 
 ---
 
-## Local phrase migration (Option E Phase 2)
+### Recovery phrase checks
 
-The first time the plugin loads after upgrading, a host that holds the recovery
-phrase in `~/.totalreclaw/credentials.json` (plaintext or OS-keychain-wrapped) is
-**automatically migrated** to a `derived-bundle-v1` credential: the phrase is
-replaced with derived vault keys and a signing key, and is no longer stored on that
-host. This is transparent — no user action required, no re-pairing — and it prints
-a one-time notice to stdout the moment it happens:
+A recovery phrase must be generated, never invented. TotalReclaw checks the
+BIP-39 checksum:
 
-> Your recovery phrase has been replaced on this machine with derived vault
-> credentials, and is no longer stored here. Your phrase is still your only
-> recovery path — make sure you have your written copy. A backup of the
-> previous credentials file is at ~/.totalreclaw/credentials.json.bak; delete
-> it once you have confirmed your phrase backup.
+| What it finds | What happens |
+|---|---|
+| Wrong checksum, an unknown word, upper case or the wrong number of words in a stored phrase | Refused. Check it against your written copy, or create a new one. |
+| Extra spaces, tabs or line breaks between the words of a stored phrase | Refused. Keep an exact copy of the old text first, then write the words with single spaces, or pair again. |
+| Other unusual characters that still work (for example a no-break space) | The vault opens as before. `totalreclaw doctor` shows a warning. Keep the stored text as it is. |
 
-**What changes:**
+A phrase you type or pair is put into standard form before it is checked.
 
-- `~/.totalreclaw/credentials.json` moves to `~/.totalreclaw/credentials.json.bak`
-  (mode `0600`), and a fresh `version: 2` file takes its place.
-- Remember, recall, forget, export, pin/unpin, retype, and set-scope all keep
-  working identically — they use the same derived vault keys, byte-for-byte,
-  whether the host holds the phrase or the bundle.
-- **After migration, the phrase can no longer be recovered from this host.** The
-  `jq -r .mnemonic credentials.json` trick (or reading it from the OS keychain)
-  stops working — there is nothing phrase-shaped left to read. Your own written or
-  otherwise-backed-up copy of the phrase is your only recovery path going forward.
+When a stored phrase or key bundle is refused, the plugin still loads, every
+memory tool says why, and your account and its file are left as they are. A
+refused phrase, or a keychain entry that is locked or missing, is never treated
+as "no account":
 
-**The `.bak` file:** kept for one release cycle as a safety net for exactly the
-"oops, I didn't actually have my phrase backed up" case — restoring it (plus
-downgrading the package to the pre-migration version) gets you back to the
-phrase-on-host state. It is chmod `0600` but is still a plaintext copy of your root
-key sitting on disk; **delete it once you've confirmed your own phrase backup**:
+- Phrase in `credentials.json` or the keychain: correct it there, or ask your
+  agent to pair again (`totalreclaw_pair` with `replace`). The pairing page asks
+  you to confirm.
+- Phrase in `TOTALRECLAW_RECOVERY_PHRASE`: remove or correct the variable and
+  restart Hermes. Pairing and setup refuse until then.
 
-```bash
-rm ~/.totalreclaw/credentials.json.bak
-```
+Pairing and `hermes setup` keep a copy of the old file before they write over it
+(`credentials.json.replaced-<time>`, readable only by you). Delete the copy only
+when you have the old account's recovery phrase written down, or no longer want
+that account.
 
-A future release removes `.bak` retention entirely (immediate destruction, no
-recovery window) — that switch is a deliberate, evidence-gated decision, not
-something this guide's current instructions assume.
+### A credentials file that cannot be read
 
-**Opting out:** set `TOTALRECLAW_NO_AUTO_MIGRATE=1` to keep the phrase on this host
-indefinitely (see [env-vars-reference.md](env-vars-reference.md)). You might do this
-if you have tooling that depends on reading the phrase from `credentials.json` — but
-note this means the phrase stays exposed to anything that can read this host's
-filesystem.
+`credentials.json` can be the only copy of your recovery phrase. If it is not
+UTF-8 text or not a JSON object, TotalReclaw copies it to
+`credentials.json.unreadable-<time>` (mode 0600, same folder) before setup or
+pairing writes over it. The log names the copy, and `hermes setup` prints its
+path. If the copy cannot be made, nothing is written. With
+`TOTALRECLAW_RECOVERY_PHRASE` set, the session still starts from the variable
+and the file stays as it is. The copy can hold your phrase in plain text:
+delete it only when you have that phrase written down.
+
+---
+
+## Local phrase migration
+
+When the plugin loads and the recovery phrase is in
+`~/.totalreclaw/credentials.json` or the OS keychain, TotalReclaw replaces it
+with derived vault keys and a signing key. You do nothing and you do not pair
+again. It prints a notice once. All memory tools work as before.
+
+- The old file is kept as `~/.totalreclaw/credentials.json.bak` (mode `0600`). It
+  can hold your phrase in plain text. If the phrase was in the OS keychain, the
+  entry stays there and the `.bak` file does not hold the phrase.
+- **Your own copy of the phrase is the only long-term way back to your vault.**
+  Check that you have it, then delete the backup:
+  `rm ~/.totalreclaw/credentials.json.bak`
+
+To keep the phrase on this host, set `TOTALRECLAW_NO_AUTO_MIGRATE=1` (see
+[env-vars-reference.md](env-vars-reference.md)). Anything that can read this
+host's files can then read the phrase.
 
 ---
 
@@ -427,17 +389,19 @@ filesystem.
 
 | Tool | Purpose |
 |---|---|
-| `totalreclaw_pair` | Open a browser-side pairing session. Returns `{url, pin, expires_at_ms}`. Sole agent-facilitated path for account setup. |
-| `totalreclaw_remember` | Store a memory. |
-| `totalreclaw_recall` | Retrieve memories. Always called for user-facing recall queries (see Recall behaviour above). |
-| `totalreclaw_forget` | Tombstone a memory. |
-| `totalreclaw_pin` | Pin a memory so it's surfaced in every recall. |
-| `totalreclaw_status` | Report account tier + memory counts. |
-| `totalreclaw_set_extraction_model` | Change the model that extracts memories, only when the user asks for a specific one (`default` resets). Applies next turn, no restart. |
-| `totalreclaw_top_up` | Buy a **one-time top-up pack** of extra memories (`1000` / `5000` / `10000`) — returns a Stripe checkout URL. **Route here whenever the user asks to buy extra memories, a top-up pack, or one-time credits (e.g. before a big import, or when over/near quota).** This is DISTINCT from the Pro subscription upgrade — never substitute the upgrade flow when the user asked for a pack; offer the upgrade only as an additional option. |
+| `totalreclaw_pair` | Open a browser-side pairing session. Returns `url`, `pin` and `expires_at`. The only way for an agent to set up an account. |
+| `totalreclaw_remember` | Store a memory, or correct one with `replaces`. |
+| `totalreclaw_recall` | Retrieve memories (see [Recall behaviour](#recall-behaviour)). |
+| `totalreclaw_forget` | Remove a memory, only when the user asks for it. |
+| `totalreclaw_pin` / `_unpin` | Protect a memory from automatic changes, or end that. A pinned memory ranks higher when it matches; it is not added to every recall. |
+| `totalreclaw_retype` / `_set_scope` | Change the type or the scope (work, health, ...) of one memory. |
 | `totalreclaw_export` | Export the full vault. |
-| `totalreclaw_set_scope` | Switch active scope. |
-| `totalreclaw_retype` | Change a memory's taxonomy type. |
+| `totalreclaw_status` | Report tier, usage and the extraction model. |
+| `totalreclaw_debrief` | Save a summary of the conversation when the user asks for a recap. Otherwise automatic. |
+| `totalreclaw_import_from` / `_import_batch` / `_import_status` / `_import_abort` | Import from ChatGPT, Gemini, Claude, Mem0 or MCP Memory (Pro). See [importing-memories.md](importing-memories.md). |
+| `totalreclaw_upgrade` | Open the checkout for the Pro subscription. |
+| `totalreclaw_top_up` | Buy a **one-time pack** of extra memories (`1000` / `5000` / `10000`). When the user asks for a pack, use this and not the upgrade. |
+| `totalreclaw_set_extraction_model` | Change the model that extracts memories, only when the user asks for a specific one (`default` resets). |
 
 ---
 
@@ -528,17 +492,15 @@ If the user asks for a specific model to extract or store memories, call `totalr
 ## Diagnostics
 
 - Plugin not loaded after the restart: `hermes tools list` should show `totalreclaw` as enabled. If absent, check `hermes plugins list`: `not enabled` means step 3 was skipped (run `hermes plugins enable totalreclaw` and restart). Otherwise re-check that step 2 actually installed into the Hermes environment (not user-site, not the bundled Python's own site-packages) and that step 4 restarted the gateway process; as a last resort, run the step 3 git-plugin fallback.
-- **Auto-extraction in single-shot `hermes chat -q` (rc6 QA F9/#377):** a one-shot CLI invocation exits as soon as the turn completes, so the extraction hook can't drain synchronously at interpreter shutdown (the async runtime is already torn down). This is not a bug — the client persists the unprocessed messages and drains them at the **next** session start. For real-time extraction guarantees, run a long-lived `hermes gateway` (daemon) rather than per-turn `hermes chat -q`.
-- **`totalreclaw_debrief` in single-shot `hermes chat -q` (#361):** a one-shot invocation is a single turn, so the debrief reports the session as too short: there is nothing yet to summarise. This is expected, not a bug. Debrief needs a longer conversation.
+- **Auto-extraction in single-shot `hermes chat -q`:** the process exits as soon as the turn completes, so its messages are kept on disk and extracted at the **next** session start. To have memories extracted at once, run a long-lived `hermes gateway`.
+- **`totalreclaw_debrief` says the session is too short:** it needs at least 4 turns. A single-shot `hermes chat -q` is one turn.
 - **When the session summary (Session Crystal) is written:** when a conversation ends with at least 4 turns, or when the next message arrives after `TOTALRECLAW_SESSION_IDLE_MINUTES` of silence (default 60), which covers gateway chats such as Telegram that Hermes never ends. Shorter stretches are kept and added to until one qualifies. `Session Crystal stored` in `agent.log` confirms one.
 - `totalreclaw_pair` returns a URL that 404s on the browser: the relay is unreachable — check `TOTALRECLAW_SERVER_URL` env var matches the user's intended channel (prod default, or staging from the QA prompt).
 - `totalreclaw_pair` returns a 5xx: ask the user to retry; report the error code verbatim.
-- Tool not bound after install: enable the plugin (step 3) and restart once per Install procedure step 4. If still missing, the package install hit the wrong Python; re-resolve `HERMES_PYTHON` (step 1) and re-install.
-- **The agent tries to issue `/restart` itself / says "I'll restart now":** it can't. Hermes only executes slash commands typed by the **user** — agent output is never parsed for commands, on any surface. The agent's job is to emit the right per-surface restart instruction (Install-procedure step 4 matrix) and then wait for the user's continuation reply.
 - **`hermes gateway restart` from inside a docker container returns "no running gateway" or fails silently:** the container has no systemd / launchd service supervisor to respawn the gateway after a self-exit. The correct restart for docker is `docker restart <container-name>` from the **host** shell, not from inside the container.
 - **`/restart` returns "not authorized" / "command not found", or the surface has no supervisor to respawn the gateway:** the user restarts the gateway out-of-band — `hermes gateway restart` (native) or `docker restart <container-name>` (docker, from the host). **Do NOT suggest `/new` as a shortcut** — a new session reuses the gateway's boot-time tool registry and will NOT pick up the freshly-installed plugin (Hermes discovers plugins once, at gateway startup).
-- **After restart, agent doesn't continue setup:** if the user replied only `done` without a continuation phrase, the agent may not infer it should resume. The rc.27+ proactive setup nudge fires on the first turn of every unconfigured session, so re-engaging the conversation with anything (even another bare message) should trigger the new-vs-restore question. If it doesn't, ask the user to type "Continue setting up TotalReclaw" verbatim.
-- **All TotalReclaw tools/hooks vanished silently after a Hermes update or `hermes pm repair` (issue #638):** a Hermes update or `hermes pm repair` can replace the environment Hermes imports from (on Hermes 0.22+, a new generation of the managed venv under `~/.hermes/installs/…`; on older Hermes, a regenerated `hermes-agent/venv`), and the new one does **not** carry pip-installed packages outside Hermes' own dependency set. Verify from a **neutral cwd** (running it from `$HOME` or the checkout's parent masks the failure via a namespace-package pickup), with `HERMES_PYTHON` resolved by Install-procedure step 1:
+- **After restart, agent doesn't continue setup:** if the user replied only `done` without a continuation phrase, the agent may not infer it should resume. A proactive setup nudge fires on the first turn of every unconfigured session, so any new message should trigger the new-or-restore question. If it doesn't, ask the user to type "Continue setting up TotalReclaw" verbatim.
+- **All TotalReclaw tools/hooks vanished silently after a Hermes update or `hermes pm repair`:** a Hermes update or `hermes pm repair` can replace the environment Hermes imports from (on Hermes 0.22+, a new generation of the managed venv under `~/.hermes/installs/…`; on older Hermes, a regenerated `hermes-agent/venv`), and the new one does **not** carry pip-installed packages outside Hermes' own dependency set. Verify from a **neutral cwd** (running it from `$HOME` or the checkout's parent masks the failure via a namespace-package pickup), with `HERMES_PYTHON` resolved by Install-procedure step 1:
   ```bash
   ( cd /tmp && "$HERMES_PYTHON" -c "import totalreclaw" )
   ```
@@ -594,7 +556,7 @@ Two TotalReclaw paths exist into Hermes; they coexist but serve different surfac
 | **Active provider** | Generic plugin tools + lifecycle hooks **+** `MemoryProvider` hooks (`on_pre_compress`, `on_memory_write`, `on_session_end`, `on_turn_start`). `on_memory_write` copies the built-in memory tool's new and edited entries into TotalReclaw (removals are kept). | The user has no other memory provider configured, or wants TR to be the canonical cross-session store. Default for fresh installs. | `totalreclaw activate-memory-provider` |
 | **Tools-only** | Generic plugin tools + lifecycle hooks only. No `MemoryProvider` hooks — they fire on the user's other active provider (Honcho / Byterover / OpenViking / ...). | The user already has another provider configured and wants to keep using it alongside TR's chat tools. | `totalreclaw install-memory-provider` (no `--activate`) |
 
-The two install commands are idempotent. Re-running on an already-installed sidecar overwrites with the current shim content (catches package upgrades) without disturbing the rest of the install. The sidecar refuses to clobber a hand-edited file unless `--force` is passed.
+You can run both commands again at any time, for example after an upgrade. They do not write over a file that you edited, unless you pass `--force`.
 
 Switching providers manually (post-install):
 
@@ -603,7 +565,7 @@ Switching providers manually (post-install):
 totalreclaw activate-memory-provider
 
 # Switch BACK to another provider (after a `switch` choice the user regrets)
-hermes memory set-provider <name>   # upstream Hermes CLI
+hermes memory setup <name>
 ```
 
 Switching deactivates the previous provider — its memories remain on disk but the agent stops querying them until you switch back. New memories go through whichever provider is active at write time.
@@ -614,7 +576,7 @@ Status check:
 totalreclaw memory-status              # JSON: {"provider": "totalreclaw"|"honcho"|"none"|...}
 ```
 
-This grep-reads `~/.hermes/config.yaml` (or `$HERMES_HOME/config.yaml`) and does not depend on an upstream `hermes memory status --json` command (which is not yet released as of 2026-05-15 — see Path B spec §"Open questions for upstream").
+It reads `~/.hermes/config.yaml` (or `$HERMES_HOME/config.yaml`).
 
 ---
 
@@ -627,16 +589,10 @@ This grep-reads `~/.hermes/config.yaml` (or `$HERMES_HOME/config.yaml`) and does
 - **New and edited built-in entries are copied into TotalReclaw; removals are not.** When the agent uses Hermes' `memory` tool, an add is stored and an edit (replace or patch) stores the new text. The old memory is forgotten only when the edit is clearly the same fact reworded (for example "prefers tea" → "prefers green tea") and it clearly matches one memory in the vault; when entries are merged into one, or the text changes a lot, the old memories are kept. **A removal never deletes anything from TotalReclaw:** the built-in stores are size-capped (about 2,200 and 1,375 characters), and Hermes removes or merges entries to make room, so a removal usually means "evicted from the short profile", not "forget this".
 - **To forget something, the agent calls `totalreclaw_forget`** (after `totalreclaw_recall` to find it), and also removes it from the built-in memory if it's there. Its system-prompt block says so.
 - **Changes Hermes doesn't report are caught at session start and end.** Hermes (0.22.5) doesn't pass writes from its background memory review, or hand edits, to memory providers. So TotalReclaw also compares `USER.md` / `MEMORY.md` with the entries it last saw, when a session starts and ends, and applies the same rules: new entries are stored, a same-fact edit replaces the old memory (only after the new one is confirmed, and never a pinned one), a merge keeps the old memories, and a removed entry stays in TotalReclaw. The first time, it saves every existing entry once. It does at most 50 changes per run (the rest follow next time), skips entries Hermes flags as unsafe, and masks secrets the way Hermes does before anything leaves the machine. What it last saw is kept in `~/.totalreclaw/hermes-memory-snapshot-<id>.json` (readable only by you). `TOTALRECLAW_HERMES_MEMORY_RECONCILE=0` in the gateway's environment turns this off.
-- **For any user-facing recall query, the agent calls `totalreclaw_recall`** even when USER.md may already contain a relevant fact in context (see Recall behaviour). This forces the answer through the canonical TotalReclaw read path.
+- **For any user-facing recall query, the agent calls `totalreclaw_recall`** even when USER.md may already contain a relevant fact in context (see Recall behaviour).
 
 **To make TotalReclaw the only memory**, run `activate-memory-provider --exclusive` and restart. It also sets `memory.memory_enabled: false` and `memory.user_profile_enabled: false`, and Hermes then stops loading and writing `USER.md` / `MEMORY.md` (`hermes memory status` shows both as disabled). That also drops the always-loaded profile and the background review's memory writes. A later plain `activate-memory-provider` keeps this choice. TotalReclaw versions before 2.5.3rc4 did this on every activation. The first gateway start on 2.5.3rc4 or later turns those stores back on, once per Hermes home (gateway log: `turned Hermes' built-in memory back on … Takes effect at the next gateway restart`); running `activate-memory-provider` does the same.
 
 Do **not** also run `hermes tools disable memory`, in either mode: on Hermes 0.22+ it gates off the memory provider's tools and system-prompt block too, so the agent loses sight of TotalReclaw.
 
 Feedback on how the two memories work together: <https://github.com/graphprotocol/totalreclaw/issues>. Changes to the built-in memory itself belong upstream at <https://github.com/NousResearch/hermes-agent/issues>.
-
----
-
-## Out of scope for this guide
-
-User-facing topics (how the user records their recovery phrase, what to do on a lost phrase, pricing tiers, billing) live in a separate user guide that will be linked here when it ships.
