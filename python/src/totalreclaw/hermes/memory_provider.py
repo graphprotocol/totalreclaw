@@ -543,6 +543,8 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
             state = get_shared_state()
         self._state = state
         self._session_id: Optional[str] = None
+        #: The host's id of this conversation, as its last turn gave it.
+        self._chat_id: Optional[str] = None
         #: What ``initialize`` said about this conversation's chat.
         self._chat: Dict[str, Any] = {}
         # Short random id so QA can tell provider instances apart in the log
@@ -600,7 +602,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         run on Hermes (entry-point plugin) and are well-tested. So this no longer
         calls ``on_session_start`` itself — doing so would double it.
         """
-        self._session_id = session_id
+        self._session_id = self._chat_id = session_id
         self._chat = dict(kwargs)
         logger.info(
             "TotalReclaw MemoryProvider initialize (instance=%s, session=%s)",
@@ -819,6 +821,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
             # conversations route to separate slots (parallel-chat fix). Hermes
             # passes its per-conversation ``self.agent.session_id`` here every
             # turn; ignoring it is what collapsed every chat into one Crystal.
+            self._chat_id = session_id or self._chat_id
             ingest_turn(
                 self._state,
                 user_content,
@@ -848,30 +851,34 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
 
     def on_pre_compress(self, messages: Optional[List[Dict[str, Any]]] = None, **kwargs: Any) -> str:
         """Hermes compaction hook — extract facts before context discard."""
-        # The answer goes into this conversation's summary, and the live buffer
-        # can be another conversation's: never in a group that is not allowed.
+        # The answer goes into this conversation's summary, so it is about this
+        # conversation only: never in a group that is not allowed.
         if not self._state.is_configured() or not self._memory_allowed():
-            return ""
-
-        if not self._state.has_unprocessed_messages():
             return ""
 
         from totalreclaw.agent.lifecycle import auto_extract as _auto_extract
         from totalreclaw.agent.lifecycle import on_paused_policy
-        from .hooks import _get_hermes_llm_config
+        from .hooks import _get_hermes_llm_config, _hand_back
 
+        chat = self._state.copy_of(self._chat_id, read=True)
+        if chat is None:
+            return ""
         try:
+            if not chat.has_unprocessed_messages():
+                return ""
             # Compaction may discard the messages: extract now even when reads
             # are paused (WARNING logged), never wait.
             with on_paused_policy("blind"):
                 stored = _auto_extract(
-                    self._state,
+                    chat,
                     mode="full",
                     llm_config=_get_hermes_llm_config(),
                 )
         except Exception as exc:
             logger.warning("TotalReclaw on_pre_compress extraction failed: %s", exc)
             return ""
+        finally:
+            _hand_back(self._state, chat)
 
         return _summarize_facts_for_compression(stored)
 
