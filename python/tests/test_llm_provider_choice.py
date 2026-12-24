@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 
 import pytest
 
@@ -161,8 +162,14 @@ def test_e_local_server_stays_local(home, monkeypatch, env):
 
 
 def test_f_own_address_of_the_provider(home, monkeypatch):
-    hermes(home, monkeypatch, cfg("openai", base_url="http://localhost:8000/v1"), O)
+    hermes(home, monkeypatch, cfg("openai-api", base_url="http://localhost:8000/v1"), O)
     assert got() == ("http://localhost:8000/v1", "k-openai", "main-model")
+
+
+def test_openai_with_an_address_hermes_does_not_use(home, monkeypatch):
+    hermes(home, monkeypatch, cfg("openai", base_url="http://localhost:8000/v1"), O)
+    assert got() is None
+    assert "openai-api" in L.llm_unavailable_reason()
 
 
 def test_g_hermes_home(home, monkeypatch):
@@ -244,7 +251,8 @@ def test_own_address_entry_for_a_built_in_provider(home, monkeypatch):
     config = cfg("anthropic")
     config["providers"] = {"anthropic": {"base_url": "https://proxy.example"}}
     hermes(home, monkeypatch, config, A)
-    assert got() == ("https://proxy.example/v1", "k-anthropic", "main-model")
+    assert got() is None  # Hermes sends no key there
+    assert "providers.anthropic.api_key" in L.llm_unavailable_reason()
 
 
 def test_leftover_config_key_is_not_sent_to_a_built_in_provider(home, monkeypatch):
@@ -258,7 +266,7 @@ def test_leftover_config_key_is_not_sent_to_a_built_in_provider(home, monkeypatc
     "config,env,word",
     [
         (cfg("anthropic"), Z, "ANTHROPIC_API_KEY"),
-        (cfg("ollama"), {}, "model.base_url"),
+        (cfg("custom"), {}, "model.base_url"),
         (cfg("openai-codex"), O, "openai-codex"),
         ({"model": {"provider": "openai"}}, {**O}, "model.default"),
         ({"model": "m"}, {**A, **Z}, "model.provider"),
@@ -372,3 +380,42 @@ def test_set_model_reply_says_why_extraction_is_off(home, monkeypatch):
     hermes(home, monkeypatch, cfg("openai"))
     reply = asyncio.run(tools.set_extraction_model({"model": "small-one"}, None))
     assert "OPENAI_API_KEY" in json.loads(reply)["message"]
+
+
+def test_ollama_has_its_default_address(home, monkeypatch):
+    hermes(home, monkeypatch, cfg("ollama"))
+    assert got() == ("http://127.0.0.1:11434/v1", "no-key-required", "main-model")
+
+
+@pytest.mark.parametrize("url", ["https://box.example/v1", "http://192.168.1.5:8000/v1", "http://localhost.example/v1"])
+def test_no_key_is_only_for_this_machine(home, monkeypatch, url):
+    hermes(home, monkeypatch, cfg("custom", base_url=url), O)
+    assert got() is None
+    assert "CUSTOM_API_KEY" in L.llm_unavailable_reason()
+
+
+def test_a_custom_address_is_never_swapped(home, monkeypatch):
+    hermes(home, monkeypatch, cfg("custom", base_url=ZAI_CODING, api_key="k"))
+    assert L.detect_llm_config().endpoint_pinned
+
+
+def test_several_sign_ins_and_none_marked(home, monkeypatch):
+    two = {"credential_pool": {"openai": [{"access_token": "one"}, {"access_token": "two"}]}}
+    hermes(home, monkeypatch, cfg("openai"), auth=two)
+    assert got() is None
+    assert "several sign-ins" in L.llm_unavailable_reason()
+
+
+def test_a_key_in_the_address_is_not_shown(home, monkeypatch):
+    hermes(home, monkeypatch, cfg("custom", base_url="http://u:secret@localhost:1/v1?key=secret"))
+    info = L.describe_extraction_model(L.detect_llm_config())
+    assert "secret" not in json.dumps(info)
+
+
+def test_bare_env_file_outside_hermes_is_not_a_hermes_config(home, monkeypatch):
+    monkeypatch.delitem(sys.modules, "hermes_constants", raising=False)
+    (home / ".hermes").mkdir()
+    (home / ".hermes" / ".env").write_text("X=1\n")
+    monkeypatch.setenv("OPENAI_API_KEY", "k-openai")
+    monkeypatch.setenv("OPENAI_MODEL", "m")
+    assert got() == (OPENAI, "k-openai", "m")

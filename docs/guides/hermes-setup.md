@@ -451,9 +451,11 @@ TotalReclaw extracts memories with the LLM provider Hermes already uses (same ke
 
 The extraction uses only the model provider that you chose.
 
-- **Provider:** `model.provider` in the Hermes `config.yaml` (of `HERMES_HOME` or the active profile). If the config names none: an OpenRouter key, else your only key for OpenAI, Gemini, z.ai, Anthropic, DeepSeek or xAI, else `active_provider` in `auth.json`.
-- **Key:** that provider's own key, from the Hermes `.env` or `auth.json`. A `custom` provider also works without a key (a local server).
-- **Address:** `model.base_url`, else that provider's variable (for example `OPENAI_BASE_URL` for OpenAI only), else its default. For z.ai, `ZAI_BASE_URL` comes first.
+- **Provider:** `model.provider` in the Hermes `config.yaml` (of `HERMES_HOME` or the active profile). If the config names none: `HERMES_INFERENCE_PROVIDER`, else an OpenRouter key, else your only key for OpenAI, Gemini, z.ai, Anthropic, DeepSeek or xAI, else `active_provider` in `auth.json`.
+- **Key:** that provider's own key, from `auth.json` or the Hermes `.env`, in the order Hermes takes them. A `custom` server on this computer also works without a key.
+- **Address:** the one Hermes uses. A stored sign-in keeps its own address. Else `model.base_url`, else that provider's variable, else its default. For z.ai, `ZAI_BASE_URL` can pick one of z.ai's two addresses.
+- **No call when the address is not certain**, for example when `model.base_url` and the provider's variable differ, or when the provider is `openai` and `model.base_url` is set (Hermes does not use it: set `custom` or `openai-api`).
+- **Queued chats** are processed only under the Hermes home they came from.
 - **`/model` in one session** is not followed: the extraction reads `config.yaml`.
 - **If this cannot be resolved:** automatic memory is off. `totalreclaw_status` and `totalreclaw extraction-model` say why and what to set. `totalreclaw_remember` and `totalreclaw_recall` still work.
 

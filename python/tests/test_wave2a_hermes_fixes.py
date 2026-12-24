@@ -29,7 +29,6 @@ import yaml
 
 from totalreclaw.agent.llm_client import (
     LLMConfig,
-    _extract_provider_and_model,
     detect_llm_config,
     read_hermes_llm_config,
 )
@@ -45,24 +44,6 @@ class TestBug4HermesConfigYaml:
     Hermes writes (top-level ``provider`` + ``model`` keys), NOT only the
     nested ``model: {provider, model}`` shape that the 2.2.1 helper required.
     """
-
-    def test_extract_accepts_top_level_provider_model(self):
-        cfg = {"provider": "zai", "model": "glm-5-turbo"}
-        provider, model = _extract_provider_and_model(cfg)
-        assert provider == "zai"
-        assert model == "glm-5-turbo"
-
-    def test_extract_accepts_nested_model_block(self):
-        """Defensive — future-proofs against Hermes reorganizing."""
-        cfg = {"model": {"provider": "openai", "model": "gpt-4o-mini"}}
-        provider, model = _extract_provider_and_model(cfg)
-        assert provider == "openai"
-        assert model == "gpt-4o-mini"
-
-    def test_extract_missing_keys_returns_empty(self):
-        assert _extract_provider_and_model({}) == ("", "")
-        assert _extract_provider_and_model({"provider": "zai"}) == ("", "")
-        assert _extract_provider_and_model({"model": "glm-5-turbo"}) == ("", "")
 
     def test_read_hermes_llm_config_resolves_with_top_level_yaml(self, tmp_path, monkeypatch):
         """End-to-end: top-level YAML + adjacent .env → full LLMConfig.

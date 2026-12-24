@@ -36,6 +36,7 @@ from .llm_client import (
     chat_completion,
     complete_with_extraction_fallback,
     detect_llm_config,
+    _shown_url,
 )
 # Re-exported under its historical private name so existing callers
 # (hermes/extractor.py, hermes/tools.py, tests) keep importing it from here.
@@ -1309,7 +1310,7 @@ async def extract_facts_llm(
             "TOTALRECLAW_EXTRACTION_MODEL. See the preceding 'LLM returned "
             "empty content' log for the response shape (finish_reason / usage).",
             chat_config.model,
-            config.base_url,
+            _shown_url(config.base_url),
         )
         _set("empty")
         _refused()
@@ -1438,7 +1439,7 @@ async def extract_facts_compaction(
             "TOTALRECLAW_EXTRACTION_MODEL. See the preceding 'LLM returned "
             "empty content' log for the response shape.",
             chat_config.model,
-            config.base_url,
+            _shown_url(config.base_url),
         )
         return []
 
