@@ -8,15 +8,18 @@ here logs memory text.
 from __future__ import annotations
 
 import asyncio
+import math
+import concurrent.futures
 from array import array
 import base64
 import hashlib
 import json
 import logging
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from totalreclaw_core import (
     clean_summary,
@@ -243,24 +246,54 @@ def _cosine(a: Optional[list], b: Optional[list]) -> Optional[float]:
 
 
 #: Longest a forget waits for the model to embed the memory it removes.
-_EMBED_TIMEOUT_S = 10.0
+_EMBED_TIMEOUT_S = 30.0
+
+
+class _Call(NamedTuple):
+    future: concurrent.futures.Future
+    started: float  # time.monotonic()
+
+
+#: The last such model call, which may still run after its forget gave up.
+_embed_call: Optional[_Call] = None
+
+
+def _awaitable(call: concurrent.futures.Future) -> "asyncio.Future":
+    running = asyncio.wrap_future(call)
+    # Read a late error, or asyncio logs it with a traceback.
+    running.add_done_callback(lambda f: f.cancelled() or f.exception())
+    return running
 
 
 async def _embed_forgotten(text: str) -> Optional[list]:
-    """The vector of a forgotten memory that has none, or None (word rules only)
-    when the model is not on this computer, fails or is too slow. Never starts
-    the model download."""
+    """The vector of a text a forget writes about, or None (word rules only) when
+    the model is not on this computer, fails or is too slow. Never starts the
+    model download."""
+    global _embed_call
     try:
         from . import embedding
         from .agent.recall import _run_daemon
 
-        if not embedding.is_model_available_locally():
+        if not embedding.model_files_cached():
             return None
-        running = asyncio.wrap_future(_run_daemon(embedding.get_embedding, text))
+        until = time.monotonic() + _EMBED_TIMEOUT_S
+        if _embed_call is not None and not _embed_call.future.done():
+            # One model call at a time. A young one is a slow first load; one
+            # that is past the limit hangs and is not waited for again.
+            left = _embed_call.started + _EMBED_TIMEOUT_S - time.monotonic()
+            if left <= 0:
+                return None
+            await asyncio.wait([_awaitable(_embed_call.future)], timeout=left)
+            if not _embed_call.future.done():
+                return None
+        _embed_call = _Call(_run_daemon(embedding.get_embedding, text), time.monotonic())
         # Shielded: the thread cannot be stopped and sets its result later.
-        return await asyncio.wait_for(asyncio.shield(running), _EMBED_TIMEOUT_S)
+        vector = await asyncio.wait_for(
+            asyncio.shield(_awaitable(_embed_call.future)), max(0.0, until - time.monotonic()),
+        )
+        return vector if all(math.isfinite(x) for x in vector) else None
     except Exception as e:  # incl. the timeout
-        logger.warning("forget: target not embedded (%s)", type(e).__name__)
+        logger.warning("forget: text not embedded (%s)", type(e).__name__)
         return None
 
 
@@ -333,7 +366,7 @@ def _nothing_removed(fact_id: str, reason: str, **extra) -> dict:
     )
 
 
-def _replacement(client: Any, old_id: str, blob: str, old: _Row) -> tuple[str, str, bytes, Optional[list]]:
+async def _replacement(client: Any, old_id: str, blob: str, old: _Row) -> tuple[str, str, bytes, Optional[list]]:
     """The new row for a cleaned summary: ``(id, blob, payload, embedding)``.
     Core kept every field; only the id, the link to the old row and what is
     derived from the text change."""
@@ -348,13 +381,12 @@ def _replacement(client: Any, old_id: str, blob: str, old: _Row) -> tuple[str, s
     tags = generate_blind_indices(text)
     embedding = None
     if old.embedding is not None:
+        embedding = await _embed_forgotten(text)
+    if embedding:
         try:
-            from .embedding import get_embedding
-
-            embedding = get_embedding(text)
             tags = tags + client._get_lsh_hasher().hash(embedding)
         except Exception as e:  # word and entity tags still find the row
-            logger.warning("forget: summary embedding failed (%s)", type(e).__name__)
+            logger.warning("forget: summary hashing failed (%s)", type(e).__name__)
             embedding = None
     if entities:
         tags = tags + compute_entity_trapdoors(entities)
@@ -755,7 +787,7 @@ async def _forget(
     payloads = [encode_tombstone_protobuf(i, client._wallet_address) for i in tombstones]
     replaced: dict[str, tuple] = {}
     for item in plan["rewrite"]:
-        new_id, blob, payload, emb = _replacement(client, item["id"], item["blob"], rows[item["id"]])
+        new_id, blob, payload, emb = await _replacement(client, item["id"], item["blob"], rows[item["id"]])
         replaced[item["id"]] = (new_id, blob, emb, item["dropped"])
         payloads += [encode_tombstone_protobuf(item["id"], client._wallet_address), payload]
 
