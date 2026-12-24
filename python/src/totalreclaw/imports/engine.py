@@ -1955,9 +1955,10 @@ class ImportEngine:
             '"key_outcomes": ["decisions or results"], '
             '"open_threads": ["unresolved follow-ups"], '
             '"topics_discussed": ["short topic tags"]}\n\n'
-            "Leave out memory work: requests to save, change or forget something, and the "
-            "answers to them. A thing the user asked to forget or not to store is left out in "
-            "every field, with everything said about it. Example: the user asks to forget their "
+            "Leave out memory work: requests to save, change or forget a memory, and the "
+            "answers to them. What was decided or done stays in, also work on files and code, "
+            "and also when the user asked you to remember it. A thing the user asked to forget "
+            "or not to store is left out in every field, with everything said about it. Example: the user asks to forget their "
             "address and asks for team names. Write about the team names only: nothing about the "
             'address, not even "User asked to delete a memory". If nothing else is left, return: {}\n\n'
             f"Extracted facts (primary signal for the title):\n{fact_lines}\n\n"
