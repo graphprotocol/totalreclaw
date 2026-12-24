@@ -242,6 +242,28 @@ def _cosine(a: Optional[list], b: Optional[list]) -> Optional[float]:
         return None
 
 
+#: Longest a forget waits for the model to embed the memory it removes.
+_EMBED_TIMEOUT_S = 10.0
+
+
+async def _embed_forgotten(text: str) -> Optional[list]:
+    """The vector of a forgotten memory that has none, or None (word rules only)
+    when the model is not on this computer, fails or is too slow. Never starts
+    the model download."""
+    try:
+        from . import embedding
+        from .agent.recall import _run_daemon
+
+        if not embedding.is_model_available_locally():
+            return None
+        running = asyncio.wrap_future(_run_daemon(embedding.get_embedding, text))
+        # Shielded: the thread cannot be stopped and sets its result later.
+        return await asyncio.wait_for(asyncio.shield(running), _EMBED_TIMEOUT_S)
+    except Exception as e:  # incl. the timeout
+        logger.warning("forget: target not embedded (%s)", type(e).__name__)
+        return None
+
+
 def _ledger(client: Any) -> Optional[ForgetLedger]:
     ledger = getattr(client, "forget_ledger", None)
     return ledger if isinstance(ledger, ForgetLedger) else None
@@ -655,6 +677,8 @@ async def _forget(
         embedding = embedding or (known or {}).get("embedding")
         if not text.strip():
             return _nothing_removed(fact_id, "unreadable")
+        if not embedding or len(embedding) != get_embedding_dims():
+            embedding = await _embed_forgotten(text)
         added = saved is None
         if added and ledger is not None:
             dropped = max(len(ledger.entries()) + 1 - ledger.MAX_ENTRIES, 0)

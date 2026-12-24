@@ -33,6 +33,7 @@ interface ChatCompletionResponse {
   choices: Array<{
     message: {
       content: string | null;
+      refusal?: string | null;
     };
     finish_reason?: string | null;
   }>;
@@ -203,6 +204,97 @@ export function deriveCheapModel(provider: string, primaryModel: string): string
 // ---------------------------------------------------------------------------
 // Module-level state
 // ---------------------------------------------------------------------------
+
+export type NoAnswerReason = 'no_model' | 'model_refused' | 'failed' | 'empty' | 'refused' | 'unreadable';
+
+/**
+ * No model has read the text. Never the same as an answer without facts (#1061).
+ * An outage is `LLMUpstreamOutageError`, a cut-off reply `LLMTruncatedError`.
+ */
+export class NoAnswerError extends Error {
+  constructor(readonly reason: NoAnswerReason, readonly status?: number) {
+    super(`no answer from the model (${reason}${status ? `, HTTP ${status}` : ''})`);
+    this.name = 'NoAnswerError';
+  }
+
+  /** False when it says nothing about the text: no try is counted. */
+  get counted(): boolean {
+    return this.reason !== 'no_model' && this.reason !== 'model_refused';
+  }
+}
+
+/** Why the last extraction got no answer, or null after one that did. For `totalreclaw_status`. */
+let _lastFailure: Error | null = null;
+
+export function noteExtraction(failure: Error | null): void {
+  _lastFailure = failure;
+}
+
+export function lastExtractionFailure(): Error | null {
+  return _lastFailure;
+}
+
+/**
+ * Error codes that say the account or the plan cannot be used until the user or
+ * the provider changes that. They say nothing about the text that was sent.
+ * From the error pages of OpenAI, Anthropic and z.ai.
+ */
+const ACCOUNT_BLOCKED_CODES = new Set([
+  // OpenAI, `error.code` or `error.type`
+  'insufficient_quota', 'credit_balance_exhausted', 'organization_spend_limit_exceeded',
+  'project_spend_limit_exceeded', 'api_key_spend_limit_exceeded', 'organization_usage_limit_exceeded',
+  // Anthropic, `error.type` or `error.details.error_code`
+  'billing_error', 'enforced_spend_limit_reached', 'credit_balance_too_low',
+  // z.ai, `error.code`: no balance, package ended or not for this use, limit reached
+  '1113', '1308', '1309', '1310', '1311', '1313', '1314', '1315', '1316', '1317', '1318', '1319', '1320', '1321',
+]);
+/** Anthropic answers these two with a 400 that has no code, only this start of the message. */
+const ACCOUNT_BLOCKED_MESSAGES = ['Your credit balance is too low', 'You have reached your specified'];
+
+/** Whether an error answer (status and whole body) is one of the above. */
+export function isAccountBlocked(status: number, body: string): boolean {
+  if (status !== 400 && status !== 402 && status !== 429) return false;
+  try {
+    const json = JSON.parse(body) as Record<string, any> | null;
+    const error = json?.error ?? json;
+    const codes = [error?.code, error?.type, error?.details?.error_code];
+    if (codes.some((code) => code !== undefined && ACCOUNT_BLOCKED_CODES.has(String(code)))) return true;
+    const message: unknown = error?.message;
+    return typeof message === 'string' && ACCOUNT_BLOCKED_MESSAGES.some((start) => message.startsWith(start));
+  } catch {
+    return false;
+  }
+}
+
+/** The error for an answer that is not OK. Its message holds only the start of the body. */
+function providerError(api: string, status: number, body: string): Error {
+  const error = new Error(`${api} ${status}: ${body.slice(0, 200)}`);
+  return isAccountBlocked(status, body) ? Object.assign(error, { blockedStatus: status }) : error;
+}
+
+/** How long a refused model is left alone, unless its key, name or address changes. */
+export const MODEL_REFUSED_PAUSE_MS = 30 * 60 * 1000;
+
+/** In memory only: it holds the key. */
+let _refused: { status: number; config: string; until: number } | null = null;
+
+const configId = (c: LLMClientConfig): string => `${c.baseUrl}\n${c.model}\n${c.apiKey}`;
+
+/** The refusal was about one text, not about the key: it holds nothing back. */
+export function forgetModelRefused(): void {
+  _refused = null;
+}
+
+export function noteModelRefused(config: LLMClientConfig, status: number): void {
+  _refused = { status, config: configId(config), until: Date.now() + MODEL_REFUSED_PAUSE_MS };
+}
+
+/** The HTTP status of a refusal that still holds for the configured model, else null. */
+export function modelRefusedStatus(): number | null {
+  const config = resolveLLMConfig();
+  if (!_refused || !config || configId(config) !== _refused.config || Date.now() >= _refused.until) return null;
+  return _refused.status;
+}
 
 let _cachedConfig: LLMClientConfig | null = null;
 let _initialized = false;
@@ -584,6 +676,11 @@ export interface ChatCompletionOptions {
   omitTemperature?: boolean;
   /** Abort the in-flight HTTP request (both formats). */
   signal?: AbortSignal;
+  /**
+   * A refusal or a filtered reply rejects with `NoAnswerError`, and a reply cut
+   * off at its length limit with `LLMTruncatedError`, whatever the model.
+   */
+  strictAnswer?: boolean;
 }
 
 /**
@@ -713,13 +810,14 @@ export async function chatCompletion(
 
   const callOnce = (): Promise<string | null> =>
     activeConfig.apiFormat === 'anthropic'
-      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, timeoutMs, warn, options?.signal)
+      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, timeoutMs, warn, options?.signal, options?.strictAnswer)
       : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs, {
           responseFormat: options?.responseFormat,
           reasoningEffort: options?.reasoningEffort,
           reasoning: options?.reasoning,
           omitTemperature: options?.omitTemperature,
           signal: options?.signal,
+          strictAnswer: options?.strictAnswer,
         });
 
   let lastErr: unknown;
@@ -761,6 +859,14 @@ export async function chatCompletion(
           attempt--;
           continue;
         }
+      }
+
+      // The account cannot be used (no credit, spend limit, plan ended): no
+      // retry helps. After the z.ai hop, which may find the other endpoint paid.
+      const blockedStatus = (err as { cause?: { blockedStatus?: number } } | null)?.cause?.blockedStatus;
+      if (blockedStatus) {
+        warn(`the provider says the account cannot be used (HTTP ${blockedStatus})`);
+        throw new NoAnswerError('model_refused', blockedStatus);
       }
 
       const retryable = isRetryable(msg);
@@ -914,7 +1020,7 @@ async function chatCompletionOpenAI(
   maxTokens: number,
   temperature: number,
   timeoutMs: number,
-  extra: { responseFormat?: Record<string, unknown>; reasoningEffort?: string; reasoning?: Record<string, unknown>; omitTemperature?: boolean; signal?: AbortSignal } = {},
+  extra: { responseFormat?: Record<string, unknown>; reasoningEffort?: string; reasoning?: Record<string, unknown>; omitTemperature?: boolean; signal?: AbortSignal; strictAnswer?: boolean } = {},
 ): Promise<string | null> {
   const url = `${config.baseUrl}/chat/completions`;
 
@@ -949,7 +1055,7 @@ async function chatCompletionOpenAI(
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`LLM API ${res.status}: ${text.slice(0, 200)}`);
+      throw providerError('LLM API', res.status, text);
     }
 
     let json = (await res.json()) as ChatCompletionResponse;
@@ -963,9 +1069,16 @@ async function chatCompletionOpenAI(
     if (isClaudeViaOpenAIFormat(config.model) && json.choices?.[0]?.finish_reason === 'length') {
       throw new LLMTruncatedError(config.model, body.max_completion_tokens as number, 'length');
     }
-    return json.choices?.[0]?.message?.content ?? null;
+    const choice = json.choices?.[0];
+    if (extra.strictAnswer) {
+      if (choice?.finish_reason === 'content_filter' || choice?.message?.refusal) throw new NoAnswerError('refused');
+      if (choice?.finish_reason === 'length') {
+        throw new LLMTruncatedError(config.model, body.max_completion_tokens as number, 'length');
+      }
+    }
+    return choice?.message?.content ?? null;
   } catch (err) {
-    if (err instanceof LLMTruncatedError) throw err;
+    if (err instanceof LLMTruncatedError || err instanceof NoAnswerError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`LLM call failed: ${msg}`, { cause: err });
   }
@@ -982,6 +1095,7 @@ async function chatCompletionAnthropic(
   timeoutMs: number,
   warn: (message: string) => void,
   signal?: AbortSignal,
+  strictAnswer?: boolean,
 ): Promise<string | null> {
   const url = `${config.baseUrl}/messages`;
 
@@ -1031,7 +1145,7 @@ async function chatCompletionAnthropic(
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`Anthropic API ${res.status}: ${text.slice(0, 200)}`);
+      throw providerError('Anthropic API', res.status, text);
     }
 
     let json = (await res.json()) as AnthropicMessagesResponse;
@@ -1047,11 +1161,14 @@ async function chatCompletionAnthropic(
     if (json.stop_reason === 'max_tokens' || json.stop_reason === 'model_context_window_exceeded') {
       throw new LLMTruncatedError(config.model, body.max_tokens as number, json.stop_reason);
     }
-    if (json.stop_reason === 'refusal') warn('LLM reply ended with stop_reason=refusal');
+    if (json.stop_reason === 'refusal') {
+      warn('LLM reply ended with stop_reason=refusal');
+      if (strictAnswer) throw new NoAnswerError('refused');
+    }
     const textBlock = json.content?.find((block) => block.type === 'text');
     return textBlock?.text ?? null;
   } catch (err) {
-    if (err instanceof LLMTruncatedError) throw err;
+    if (err instanceof LLMTruncatedError || err instanceof NoAnswerError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`LLM call failed: ${msg}`, { cause: err });
   }
