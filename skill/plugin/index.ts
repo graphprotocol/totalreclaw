@@ -268,6 +268,8 @@ import {
   setImportInProgress,
   getSmartImportWasm,
 } from './import/import-runtime.js';
+import { askImportConsent, consentText, type ImportPreview } from './import/import-consent.js';
+import { modelTarget } from './llm/model-target.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
@@ -3473,6 +3475,7 @@ const plugin = {
             .option('--dry-run', 'Parse + report without storing')
             .option('--resume <importId>', 'Resume a previously-started import by id')
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
+            .option('--yes', 'Start without asking. In a script or agent shell, only after the user agreed.')
             .action(async (source: string, opts: {
               file?: string;
               content?: string;
@@ -3482,12 +3485,13 @@ const plugin = {
               dryRun?: boolean;
               resume?: string;
               json?: boolean;
+              yes?: boolean;
             }) => {
               try {
                 // This process may point at another relay than the gateway (#642).
                 setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
-                const importResult = await handlePluginImportFrom({
+                const request = {
                   source,
                   file_path: opts.file,
                   content: opts.content,
@@ -3496,8 +3500,28 @@ const plugin = {
                   api_url: opts.apiUrl,
                   dry_run: opts.dryRun,
                   resume_id: opts.resume,
-                  disclosure_confirmed: true,
-                }, api.logger);
+                };
+                if (!opts.dryRun && !opts.yes) {
+                  // Read the source first: the question says what goes where.
+                  const preview = await handlePluginImportFrom({ ...request, dry_run: true }, api.logger);
+                  if (preview.success !== false) {
+                    const answer = await askImportConsent(consentText(preview as ImportPreview, source, modelTarget()));
+                    if (answer !== 'yes') {
+                      const error = answer === 'no'
+                        ? 'The import was not started. Nothing was sent.'
+                        : 'Nothing was sent. This import needs a yes: run it in a terminal and answer the question, ' +
+                          'or add --yes after the user agreed that the text goes to ' + modelTarget() + '.';
+                      if (opts.json) {
+                        process.stdout.write(JSON.stringify({ success: false, blocked: true, reason: 'consent_required', error }) + '\n');
+                      } else {
+                        process.stderr.write(`${error}\n`);
+                      }
+                      process.exitCode = 1;
+                      return;
+                    }
+                  }
+                }
+                const importResult = await handlePluginImportFrom({ ...request, disclosure_confirmed: true }, api.logger);
 
                 if (opts.json) {
                   process.stdout.write(JSON.stringify(importResult) + '\n');

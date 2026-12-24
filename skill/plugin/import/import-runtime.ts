@@ -217,6 +217,7 @@ export async function handlePluginImportFrom(
           source,
           total_chunks: totalChunks,
           total_messages: parseResult.totalMessages,
+          conversations: parseResult.source_metadata?.conversations_count,
           estimated_facts: estimatedFacts,
           estimated_batches: estimatedBatches,
           estimated_minutes: estimatedMinutes,
