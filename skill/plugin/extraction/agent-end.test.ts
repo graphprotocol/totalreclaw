@@ -598,6 +598,72 @@ await nextCompact;
 assert(!parts().join(' ').includes('e1 is what') && sends === 1, `the kept turns are dropped once their store succeeded (${sends} sends)`);
 refusal = 'http';
 
+// A reset with kept turns and a long history reads both (#1104).
+const big = (tag: string, n: number) => Array.from({ length: n }, (_, i) => ({ role: 'user', content: `${tag}${i} is what ${'m'.repeat(11_000)}` }));
+const keptTurns = async (session: string, tag: string, n: number) => {
+  await turn(session, `${tag}-first`);
+  model = 'down';
+  history.get(session)!.push(...big(tag, n));
+  await turn(session, `${tag}-more`);
+  history.set(session, [{ role: 'user', content: 'sum is what a summary says' }, { role: 'assistant', content: 'ok then' }]);
+  await turn(session, `${tag}-after`);
+  model = 'empty';
+};
+const seen = (tag: string) => prompts.flatMap((p) => [...p.matchAll(new RegExp(`\\b${tag}(\\d+) is what`, 'g'))].map((m) => Number(m[1])));
+const resetWith = (session: string, messages: unknown[]) => hooks.get('before_reset')!({ messages }, { sessionKey: session }) as Promise<unknown>;
+const compactWith = (session: string) => hooks.get('before_compaction')!({ messages: [...history.get(session)!] }, { sessionKey: session }) as Promise<unknown>;
+/** Waits until no more model calls come. */
+const settled = async () => { for (let n = -1; n !== prompts.length;) { n = prompts.length; await new Promise((r) => setTimeout(r, 300)); } };
+await keptTurns('full', 'u', 14);
+prompts = [];
+await resetWith('full', [...history.get('full')!, ...big('v', 8)]);
+await settled();
+// (The session summary reads the history once more.)
+const distinct = (tag: string) => new Set(seen(tag)).size;
+assert(distinct('u') === 14 && distinct('v') === 8, `the newest turns are read too (${distinct('u')} kept, ${distinct('v')} of the history)`);
+
+// A second reset while the first still reads takes none of its turns, and a failed read keeps them.
+await keptTurns('twice', 'w', 7);
+let free!: () => void;
+gate = { text: 'w6 is what', open: new Promise<void>((r) => { free = r; }) };
+prompts = [];
+await resetWith('twice', [...history.get('twice')!, ...big('x', 2)]);
+await when(() => seen('w').includes(6), 20_000);
+await resetWith('twice', big('y', 1));
+assert(seen('w').filter((i) => i === 6).length === 1 && seen('x').length === 0, 'turns that a background read has are not read by another');
+model = 'down';
+free();
+gate = null;
+await settled();
+model = 'empty';
+prompts = [];
+await compactWith('twice');
+assert(seen('w').join() === '6' && seen('x').join() === '0,1', `not read in the background: kept (w ${seen('w')}, x ${seen('x')})`);
+
+// A store of the background read that outlives the run limit is not repeated.
+await keptTurns('late', 'z', 6);
+gate = { text: 'z5 is what', open: new Promise<void>((r) => { free = r; }) };
+prompts = [];
+RUN_LIMIT.ms = 1000;
+await resetWith('late', [...history.get('late')!]);
+await when(() => seen('z').includes(5), 20_000);
+refusal = 'none';
+model = 'fact';
+sends = 0;
+receipt = new Promise<void>((r) => { arrive = r; });
+free();
+gate = null;
+await when(() => sends === 1);
+await new Promise((r) => setTimeout(r, 1500));
+RUN_LIMIT.ms = fullLimit;
+model = 'empty';
+prompts = [];
+await compactWith('late');
+assert(!seen('z').includes(5), `its part is not read again (${seen('z')})`);
+arrive();
+receipt = null;
+refusal = 'http';
+
 // A used-up allowance: the model is not called.
 model = 'fact';
 assert((await turn('quota', 'q1')).length > 0, 'the write that meets the limit');

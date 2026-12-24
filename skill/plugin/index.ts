@@ -523,8 +523,10 @@ async function extractUnread(
   let older = 0;
   /** Memory was found off during the run: nothing of it is kept for later. */
   let off = false;
-  /** Returns the kept turns that the background read did not reach. */
+  /** Returns what the background read did not reach. */
   let giveBack: ((unread: unknown[]) => void) | undefined;
+  /** Up to here `unread` is being stored: a store that outlives the limit is not given back. */
+  let storing = 0;
   /** Reads parts until `limit` in all. True: stopped there, with messages left. */
   const readParts = async (limit: number, mark: boolean, lease?: RunLease): Promise<boolean> => {
     while (at < unread.length) {
@@ -562,12 +564,14 @@ async function extractUnread(
               sessionMarks.lostRead(session, part);
               if (mark && end > older) sessionMarks.done(session, history, history.length - unread.length + end);
             };
+            storing = end;
             if (lease) await lease.store(write, landed);
             else await write();
           }
           texts.push(...facts.map((f) => f.text));
         }
       } catch (err) {
+        storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
         return false;
       }
@@ -600,18 +604,23 @@ async function extractUnread(
   // A reset has no later run: go on without holding the hook, one reset after
   // the other. No mark is set, it would replace the new conversation's one.
   const hookTexts = [...texts];
+  // The kept turns take nothing from the parts that the history gets.
+  let olderParts = 0;
+  for (let i = 0; i < older; olderParts++) i += readBatch(unread.slice(i, older), messageToText).read;
   resetReads = resetReads.then(async () => {
     try {
       // The same limit as a run of the session: a hung read holds up no later reset.
       await withLimit(async (lease) => {
-        if (await readParts(MAX_RESET_PARTS, false, lease)) {
-          logger.info(`${hook}: read ${MAX_RESET_PARTS} parts; ${unread.length - at} messages not read`);
+        const limit = MAX_RESET_PARTS + olderParts;
+        if (await readParts(limit, false, lease)) {
+          logger.info(`${hook}: read ${limit} parts; ${unread.length - at} messages not read`);
         }
       });
     } catch (err) {
       logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
     }
-    giveBack?.(off ? [] : unread.slice(at, older));
+    // Also what only the old history holds: no later run sees it.
+    giveBack?.(off ? [] : unread.slice(Math.max(at, storing)));
   });
   return hookTexts;
 }
@@ -4998,8 +5007,8 @@ const plugin = {
           markLogger = api.logger;
           const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
-          const kept = sessionMarks.held(session);
-          // Kept turns were filtered when they were kept.
+          const kept = sessionMarks.held(session, false, readableFor(ctx));
+          // `held` applies the group rule itself.
           const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
           const messages = evt?.messages?.length ? evt.messages : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
@@ -5085,8 +5094,8 @@ const plugin = {
           // Before the kept turns go: `pending` saves those this history no longer holds.
           if (evt?.messages?.length) sessionMarks.pending(session, evt.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
-          const kept = sessionMarks.held(session, true);
-          // Kept turns were filtered when they were kept.
+          const kept = sessionMarks.held(session, true, readableFor(ctx));
+          // `held` applies the group rule itself.
           const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
           const messages = evt?.messages?.length ? evt.messages : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;

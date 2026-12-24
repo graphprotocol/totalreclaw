@@ -573,6 +573,38 @@ assert(
 }
 
 {
+  const marks = createSessionMarks(messageToText);
+  const user = (content: string, timestamp: number) => ({ role: 'user', content, timestamp });
+  const contents = (t: unknown[]) => (t as Array<{ content: string }>).map((m) => m.content).join();
+  // A turn without memory between two unread ones: the rest is still rescued.
+  const start = [user('first', 1), user('read', 2), user('a job', 3), user('bread', 4)];
+  const noJob = (messages: unknown[]) => messages.map((m) => ((m as { timestamp: number }).timestamp === 3 ? {} : m));
+  for (const key of ['s', 't']) {
+    marks.done(key, start, 2);
+    marks.hold(key, start, noJob);
+    assert(contents(marks.held(key)) === 'first,read,bread', `what was off is not handed out (${contents(marks.held(key))})`);
+    marks.hold(key, [user('a summary', 5)]);
+  }
+  assert(contents(marks.lost('s')) === 'bread', `a turn without memory does not stop the rescue (${contents(marks.lost('s'))})`);
+  marks.dropLost('s');
+  assert(contents(marks.lost('s')) === '' && contents(marks.lost('t')) === 'bread', 'each session has its own kept turns');
+  // The same turns lost a second time are kept once.
+  marks.done('t', start, 2);
+  marks.hold('t', start);
+  marks.hold('t', [user('another summary', 6)]);
+  assert(contents(marks.lost('t')) === 'bread,a job', `kept once (${contents(marks.lost('t'))})`);
+
+  // The group was off for a time, and nothing was said since.
+  marks.done('g', start, 2);
+  marks.hold('g', start);
+  assert(contents(marks.held('g', false, (m) => m.map((x) => ((x as { timestamp: number }).timestamp > 3 ? x : {})))) === 'bread', 'held turns follow the group rule when they are read');
+
+  // What a read in the background did not reach is kept, also turns it never had as kept ones.
+  marks.lend('h', [])([user('cheese', 7), {} as never]);
+  assert(contents(marks.lost('h')) === 'cheese', `the rest of a reset history is kept (${contents(marks.lost('h'))})`);
+}
+
+{
   const lines: string[] = [];
   const marks = createSessionMarks(messageToText, (l) => lines.push(l));
   const m = (content: string) => ({ role: 'user', content });
