@@ -126,7 +126,7 @@ If you write code against these APIs, review the per-package CHANGELOG. If you u
 
 ```bash
 # OpenClaw
-openclaw skills update totalreclaw
+openclaw plugins update totalreclaw
 
 # Claude Desktop / Cursor / Windsurf (MCP)
 # The npx invocation pulls the latest automatically

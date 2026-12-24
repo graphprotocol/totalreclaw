@@ -71,6 +71,9 @@ _FACT_KEYS = (
     # An extracted UPDATE keeps the fact it replaces; the drain tombstones it
     # after the replacement lands (internal#804). Older entries lack it.
     "existingFactId",
+    # A note kept beside a fact it may not replace: the drain's write gate must
+    # not drop it as that fact's near duplicate (internal#928).
+    "keptFactId",
 )
 
 #: A claim older than this is void: its process is taken to be gone.

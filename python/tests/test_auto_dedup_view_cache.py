@@ -167,8 +167,12 @@ def test_curated_target_update_and_negation_still_store(judge):
         assert client.forgotten == [] and old in client.facts
 
 
-def _replace_pending(fact_vec, *, stored_vec, pending_vec, curated=False, source="assistant", relation="SUPERSET"):
+def _replace_pending(fact_vec, *, stored_vec, pending_vec, curated=False, source="assistant", relation="SUPERSET",
+                     pending_source="user"):
     pending_fact = _fact("User moved to Porto and works at Revolut", "UPDATE", "old1")
+    # Only a fact the user said keeps another source from taking its place
+    # (internal#928); the tests about echoes use an inferred one to replace.
+    pending_fact.source = pending_source
     pending = [(pending_fact, list(pending_vec), {})]
     in_batch = [{"id": "pending-0", "text": pending_fact.text, "embedding": list(pending_vec), "pending": True}]
     mem = [{"id": "old1", "text": PLAIN, "embedding": list(stored_vec), "pinned": False}]
@@ -215,23 +219,23 @@ def test_replace_pending_assistant_near_copy_keeps_the_earlier_batch_fact(vec):
 @pytest.mark.parametrize("relation", ["UPDATE", "NEGATION"])
 def test_replace_pending_update_and_negation_are_not_echoes(relation):
     action, pending, _, _ = _replace_pending(
-        NEAR_PENDING, stored_vec=STORED_V, pending_vec=PENDING_V, relation=relation,
+        NEAR_PENDING, stored_vec=STORED_V, pending_vec=PENDING_V, pending_source="user-inferred", relation=relation,
     )
     assert action == "replace_pending" and pending == []
 
 
 def test_replace_pending_far_assistant_fact_still_replaces():
-    action, pending, _, _ = _replace_pending(FAR, stored_vec=STORED_V, pending_vec=PENDING_V)
+    action, pending, _, _ = _replace_pending(FAR, stored_vec=STORED_V, pending_vec=PENDING_V, pending_source="user-inferred")
     assert action == "replace_pending" and pending == []
 
 
 def test_replace_pending_without_an_embedding_is_not_an_echo():
-    action, pending, _, _ = _replace_pending(None, stored_vec=STORED_V, pending_vec=PENDING_V)
+    action, pending, _, _ = _replace_pending(None, stored_vec=STORED_V, pending_vec=PENDING_V, pending_source="user-inferred")
     assert action == "replace_pending" and pending == []
 
 
 def test_replace_pending_mismatched_embedding_lengths_are_not_an_echo():
-    action, _, _, _ = _replace_pending(NEAR_STORED, stored_vec=STORED_V[:4], pending_vec=PENDING_V[:4])
+    action, _, _, _ = _replace_pending(NEAR_STORED, stored_vec=STORED_V[:4], pending_vec=PENDING_V[:4], pending_source="user-inferred")
     assert action == "replace_pending"
 
 
