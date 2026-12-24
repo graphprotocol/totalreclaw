@@ -122,7 +122,7 @@ function withLock<T>(file: string, work: () => T): T {
 /**
  * Change `groups.json` under a lock. Only the owner's command gets here. Throws
  * when another writer holds the lock, or when the file is broken (never
- * overwritten). `since`: when each group was allowed.
+ * overwritten). `since`: when each group was allowed; `jobsSince`: jobs.
  */
 function change(dir: string, edit: (now: { allowed: string[]; jobs: boolean }) => void): void {
   const file = path.join(dir, GROUPS_FILE);
@@ -135,8 +135,11 @@ function change(dir: string, edit: (now: { allowed: string[]; jobs: boolean }) =
     edit(next);
     const since: Record<string, number> = {};
     for (const gid of next.allowed) since[gid] = known[gid] ?? (before.has(gid) ? old : Date.now());
+    const jobsSince = !next.jobs
+      ? undefined
+      : data.jobs !== true ? Date.now() : typeof data.jobsSince === 'number' ? data.jobsSince : old;
     // Fields this version does not know stay.
-    writeJson(file, { ...data, ...next, since });
+    writeJson(file, { ...data, ...next, since, jobsSince });
   });
 }
 
@@ -150,6 +153,17 @@ export function allowedSince(dir: string, gid: string): number {
   const file = path.join(dir, GROUPS_FILE);
   try {
     const at = (readFile(file, 'allowed').data.since as Record<string, unknown> | undefined)?.[gid];
+    return typeof at === 'number' ? at : mtime(file);
+  } catch {
+    return Date.now();
+  }
+}
+
+/** Since when jobs are allowed; by the same rule as for a group. */
+export function jobsAllowedSince(dir: string): number {
+  const file = path.join(dir, GROUPS_FILE);
+  try {
+    const at = readFile(file, 'allowed').data.jobsSince;
     return typeof at === 'number' ? at : mtime(file);
   } catch {
     return Date.now();
@@ -301,6 +315,8 @@ interface Marks {
   before?: number;
   /** When the plugin's gate first started. */
   gateSince?: number;
+  /** When a reader of session files first started with the rule. */
+  readerSince?: number;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -350,6 +366,19 @@ export function startMarks(dir: string): boolean {
   if (typeof data.gateSince === 'number') return false;
   const now = Date.now();
   writeJson(path.join(dir, MARKS_FILE), { ...data, gateSince: now, before: Math.max(data.before ?? 0, now) });
+  return true;
+}
+
+/**
+ * The first start of a reader of session files (the MCP server): what was said
+ * before it is not read. It has its own field, because the plugin's gate records
+ * its own first start, which can be later. True when it was recorded now.
+ */
+export function startReaderMarks(dir: string): boolean {
+  const data = readMarksFile(dir);
+  if (typeof data.readerSince === 'number' || typeof data.gateSince === 'number') return false;
+  const now = Date.now();
+  writeJson(path.join(dir, MARKS_FILE), { ...data, readerSince: now, before: Math.max(data.before ?? 0, now) });
   return true;
 }
 
