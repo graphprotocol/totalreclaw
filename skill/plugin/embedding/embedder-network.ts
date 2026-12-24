@@ -61,6 +61,10 @@ export interface DownloadOptions {
   log?: (msg: string) => void;
   /** Per-attempt timeout in ms. */
   timeoutMs?: number;
+  /** Manifest fetch: the only manifest to take, by its SHA-256. */
+  expectedSha256?: string;
+  /** Extraction: the only files the archive may hold. */
+  named?: ReadonlySet<string>;
 }
 
 /**
@@ -190,7 +194,11 @@ function parseHeader(block: Buffer, longNameOverride: string | null): TarEntry |
  * name to the next entry where applicable. Refuses any path that
  * escapes `destDir` (path-traversal guard).
  */
-export function untarBuffer(buf: Buffer, destDir: string): { files: number; dirs: number } {
+export function untarBuffer(
+  buf: Buffer,
+  destDir: string,
+  named?: ReadonlySet<string>,
+): { files: number; dirs: number } {
   fs.mkdirSync(destDir, { recursive: true });
   let offset = 0;
   let files = 0;
@@ -242,6 +250,9 @@ export function untarBuffer(buf: Buffer, destDir: string): { files: number; dirs
       fs.mkdirSync(target, { recursive: true });
       dirs++;
     } else if (entry.typeflag === '' || entry.typeflag === '0' || entry.typeflag === ' ') {
+      if (named && !named.has(cleanName)) {
+        throw new Error(`embedder bundle holds a file that the manifest does not name: ${cleanName}`);
+      }
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, body);
       files++;
@@ -310,9 +321,12 @@ export async function downloadAndExtractTarGz(
         `Refusing to extract — possible tampering or stale manifest pin.`,
     );
   }
-  const buf = await gunzipTarFile(stagingTarball);
-  const result = untarBuffer(buf, destDir);
-  try { fs.unlinkSync(stagingTarball); } catch { /* ignore */ }
+  let result: { files: number; dirs: number };
+  try {
+    result = untarBuffer(await gunzipTarFile(stagingTarball), destDir, opts.named);
+  } finally {
+    try { fs.unlinkSync(stagingTarball); } catch { /* ignore */ }
+  }
   return { ...result, bytes: downloadResult.bytes };
 }
 
@@ -326,6 +340,11 @@ export async function fetchManifestJson(
   url: string,
   opts: DownloadOptions = {},
 ): Promise<unknown> {
+  return JSON.parse(await fetchManifestText(url, opts)) as unknown;
+}
+
+/** The manifest as downloaded, so that its hash can be compared. */
+export async function fetchManifestText(url: string, opts: DownloadOptions = {}): Promise<string> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const log = opts.log ?? ((msg) => console.error(msg));
   const timeoutMs = opts.timeoutMs ?? 60_000;
@@ -346,5 +365,9 @@ export async function fetchManifestJson(
   }
   log(`[TotalReclaw] embedder: fetched manifest from ${url}`);
   const text = await res.text();
-  return JSON.parse(text) as unknown;
+  if (opts.expectedSha256 && crypto.createHash('sha256').update(text).digest('hex') !== opts.expectedSha256) {
+    // `permanent`: asking again gives the same answer.
+    throw Object.assign(new Error(`embedder manifest at ${url} is not the one of this release`), { permanent: true });
+  }
+  return text;
 }
