@@ -1922,6 +1922,7 @@ _DEBRIEF_SKIPPED = {
     "deferred": "Nothing was stored: Hermes was shutting down.",
     "failed": "Nothing was stored: writing the summary failed.",
     "model": "Nothing was stored. No model answered. It may not be set up, or the call failed.",
+    "refused": "Nothing was stored. No model answered. It may not be set up, or the call failed.",
     "cut_off": "Nothing was stored: the model reply was cut off.",
     "unreadable": "Nothing was stored: the model reply could not be read.",
     "unknown": (

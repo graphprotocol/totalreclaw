@@ -54,7 +54,11 @@ def conversation_date_note(said_at: Optional[str] = None) -> str:
     )
 
 
-def truncate_messages(messages: list[dict], max_chars: int = 12000) -> str:
+#: How much of a conversation one model call reads.
+MAX_CONVERSATION_CHARS = 12000
+
+
+def truncate_messages(messages: list[dict], max_chars: int = MAX_CONVERSATION_CHARS) -> str:
     """Format and truncate messages to fit token budget."""
     lines = []
     total = 0

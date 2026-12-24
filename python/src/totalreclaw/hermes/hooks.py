@@ -1617,18 +1617,28 @@ _SUMMARY_LATER = {"model", "failed", "deferred", "write_failed", "unchecked"}
 
 def _crystallize_idle_active(state: "PluginState", chat) -> None:
     """Crystallize what ``_take_idle_active`` took. A part that is too short for
-    it, or could not get it now, goes back in front of the chat. Never raises
-    into the turn."""
+    it goes back in front of the chat; one that could not get it now goes back
+    once, or to the queue when the chat was reset or ended meanwhile. Never
+    raises into the turn."""
     if chat is None:
         return
     outcome: list = []
     try:
-        done = _finalize_one_conversation(chat, outcome=outcome) and not _SUMMARY_LATER & set(outcome)
+        try:
+            long_enough = _finalize_one_conversation(chat, outcome=outcome)
+        except Exception as e:
+            logger.warning("TotalReclaw idle-conversation crystallize failed: %s", type(e).__name__)
+            long_enough, outcome = True, ["failed"]
+        if long_enough and not (_SUMMARY_LATER & set(outcome) and chat.keep_for_next_summary()):
+            return
+        messages = _held(chat) or chat.get_all_messages()
+        key = chat.active_conversation_key
+        if long_enough and state._chat_fields(key) is None and _defer_conversation(chat, messages, True):
+            return
+        if messages:
+            state.carry_conversations({key: chat.capture_live_conversation()})
     except Exception as e:
-        logger.warning("TotalReclaw idle-conversation crystallize failed: %s", type(e).__name__)
-        done = False
-    if not done and chat.get_all_messages():
-        state.carry_conversations({chat.active_conversation_key: chat.capture_live_conversation()})
+        logger.warning("TotalReclaw: an earlier part of a chat was not kept (%s)", type(e).__name__)
 
 
 # Per-turn dedup guard (internal#720). Hermes can drive ``sync_turn`` for the

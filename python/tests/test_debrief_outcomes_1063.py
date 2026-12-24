@@ -46,6 +46,23 @@ def test_the_message_is_true_for_what_happened(reply, write, says):
     assert says in _debrief(reply, write)["message"]
 
 
+@pytest.mark.parametrize("status, text, word", [
+    (400, "content filter", "refused"), (400, "credit balance too low", "model"), (503, "busy", "model"),
+    (None, "", "refused"),
+])
+def test_a_refused_text_is_not_a_model_that_is_away(status, text, word):
+    from totalreclaw.agent import debrief
+
+    error = RuntimeError(f"HTTP {status}")
+    error.response = MagicMock(status_code=status, text=text)
+    failures: list = []
+    with patch.object(debrief, "detect_llm_config", return_value=object()), \
+         patch.object(debrief, "chat_completion", new=AsyncMock(side_effect=[error if status else ""])):
+        asyncio.run(debrief.generate_crystal(
+            [{"role": "user", "content": "I moved to Porto last week."}] * 8, [], failures=failures))
+    assert failures == [word]
+
+
 def test_every_outcome_has_a_sentence():
     assert set(tools._DEBRIEF_SKIPPED) == set(lifecycle.DEBRIEF_OUTCOMES) - {"stored"}
 

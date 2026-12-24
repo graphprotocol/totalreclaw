@@ -142,6 +142,16 @@ class ExtractedFact:
 _ACCOUNT_ERROR = re.compile(r"credit|balance|billing|quota|api[ _-]?key", re.IGNORECASE)
 
 
+def refused_the_text(exc: BaseException) -> bool:
+    """Did the model refuse this text? A 400 is about the text (a content
+    filter, too long) unless it names the account (#1098). Any other error says
+    nothing about the text."""
+    answer = getattr(exc, "response", None)
+    return getattr(answer, "status_code", None) == 400 and not _ACCOUNT_ERROR.search(
+        str(getattr(answer, "text", ""))
+    )
+
+
 def normalize_confidence(raw: Any) -> float:
     """Clamp a raw confidence value to ``[0, 1]`` with default fallback."""
     if isinstance(raw, bool):
@@ -1282,13 +1292,7 @@ async def extract_facts_llm(
     except Exception as e:
         logger.warning("extract_facts_llm: chat_completion threw: %s", e)
         _set("error")
-        # A 400 is about this text (a content filter, too long). Any other
-        # error says nothing about it (#1098).
-        # A 400 can be about the account too (#1098): that one does not count.
-        answer = getattr(e, "response", None)
-        if getattr(answer, "status_code", None) == 400 and not _ACCOUNT_ERROR.search(
-            str(getattr(answer, "text", ""))
-        ):
+        if refused_the_text(e):
             _refused()
         return []
 
