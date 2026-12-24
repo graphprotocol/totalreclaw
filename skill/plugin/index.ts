@@ -268,6 +268,7 @@ import {
   setImportInProgress,
   getSmartImportWasm,
 } from './import/import-runtime.js';
+import { askImportConsent } from './import/import-consent.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
@@ -3473,6 +3474,7 @@ const plugin = {
             .option('--dry-run', 'Parse + report without storing')
             .option('--resume <importId>', 'Resume a previously-started import by id')
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
+            .option('--yes', 'Start without asking. In a script or agent shell, only after the user agreed.')
             .action(async (source: string, opts: {
               file?: string;
               content?: string;
@@ -3482,12 +3484,13 @@ const plugin = {
               dryRun?: boolean;
               resume?: string;
               json?: boolean;
+              yes?: boolean;
             }) => {
               try {
                 // This process may point at another relay than the gateway (#642).
                 setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
-                const importResult = await handlePluginImportFrom({
+                const request = {
                   source,
                   file_path: opts.file,
                   content: opts.content,
@@ -3496,8 +3499,16 @@ const plugin = {
                   api_url: opts.apiUrl,
                   dry_run: opts.dryRun,
                   resume_id: opts.resume,
-                  disclosure_confirmed: true,
-                }, api.logger);
+                };
+                // Without --yes the importer asks, after it has read the source.
+                const importResult = await handlePluginImportFrom(
+                  { ...request, disclosure_confirmed: opts.yes === true },
+                  api.logger,
+                  askImportConsent,
+                );
+                if (['consent_required', 'declined', 'unknown_provider'].includes(String(importResult.reason))) {
+                  process.exitCode = 1;
+                }
 
                 if (opts.json) {
                   process.stdout.write(JSON.stringify(importResult) + '\n');

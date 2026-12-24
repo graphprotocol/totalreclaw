@@ -353,23 +353,12 @@ export async function runSetup(
     console.log(`\nCredentials saved to ${CREDENTIALS_PATH}`);
     console.log('(Recovery phrase saved securely in credentials.json with owner-only permissions.)');
 
-    // ── Step 6: Pre-download Embedding Model ────────────────────────────
+    // Setup loads no model: a failed download must not end a setup whose
+    // credentials are already saved. The server downloads it on first use.
+    console.log('\nThe embedding model (~230MB, one time) is downloaded the first time a memory is stored or searched.');
+    console.log('It runs on your computer: no text is sent to an API for search.');
 
-    console.log('\nDownloading embedding model (one-time, ~164MB)...');
-    console.log('This enables local, private semantic search — no API calls needed.\n');
-    try {
-      const { pipeline } = await import('@huggingface/transformers');
-      await pipeline('feature-extraction', 'onnx-community/harrier-oss-v1-270m-ONNX', {
-        dtype: 'q8',
-      });
-      console.log('Embedding model downloaded and cached.');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn(`\nWarning: Could not pre-download embedding model: ${message}`);
-      console.warn('The model will be downloaded automatically on first use.');
-    }
-
-    // ── Step 7: Print Config Snippet ──────────────────────────────────────
+    // ── Step 6: Print Config Snippet ──────────────────────────────────────
 
     printConfigSnippet(serverUrl);
 

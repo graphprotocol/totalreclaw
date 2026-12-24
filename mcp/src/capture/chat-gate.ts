@@ -59,6 +59,15 @@ let jobSkipped = false;
 /** Did this program leave a job or heartbeat out? For the status. */
 export const jobsNotSaved = (dir: string): boolean => jobSkipped && !readAllowed(dir).jobs;
 
+let marksFailed = false;
+
+/** Did the last poll read nothing because of the marks file? For the status. */
+export const marksNotUsable = (): boolean => marksFailed;
+/** The reader reads nothing now for another reason: the last answer is old. */
+export const clearMarksFailure = (): void => {
+  marksFailed = false;
+};
+
 /** Groups that sent messages and that the owner has not allowed. */
 export function skippedGroups(dir: string): SeenGroup[] {
   const { allowed } = readAllowed(dir);
@@ -96,7 +105,9 @@ export function chatGate(dir: string, notes: GateNotes = {}): (turn: ReaderTurn)
     }
     // The first start with the rule records its time: what was said before is not read.
     startReaderMarks(dir);
+    marksFailed = false;
   } catch {
+    marksFailed = true;
     notes.warn?.(`${MARKS_FILE} cannot be read or written; nothing is read until it can`);
     return async () => 'unknown';
   }

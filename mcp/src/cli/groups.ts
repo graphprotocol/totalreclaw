@@ -5,7 +5,7 @@
  * the list is shown anywhere.
  */
 
-import { groupWords } from '../chat-groups/owner-list.js';
+import { groupWords, notDone } from '../chat-groups/owner-list.js';
 import { notOwnTerminal, type Terminal } from './own-terminal.js';
 
 export interface GroupsIo extends Terminal {
@@ -27,6 +27,7 @@ export function runGroups(io: GroupsIo): number {
       return 1;
     }
   }
-  io.print(groupWords(io.dir, words));
-  return 0;
+  const said = groupWords(io.dir, words);
+  io.print(said);
+  return notDone(said) ? 1 : 0;
 }
