@@ -146,6 +146,17 @@ check('a call names its sender: another member who wrote last is not the asker',
   assert.equal(store.sameTurn(token), false);
 });
 
+check('one session for all chats, only web chat messages under its key: the sender still answers', () => {
+  const store = new ConfirmationStore();
+  store.noteUserTurn('webchat\n', 'global');
+  store.noteUserTurn('telegram\n222', A);
+  const token = inChat({ sessionKey: 'global', requesterSenderId: '222' }, () => store.issue('c', 'v'));
+  store.noteUserTurn('webchat\n', 'global');
+  assert.equal(store.sameTurn(token), true);
+  store.noteUserTurn('telegram\n222', A);
+  assert.equal(store.sameTurn(token), false);
+});
+
 const index = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
 check('message_received hands on the session key, a run its id', () => {
   assert.match(index, /noteRun\(ctx\)/);

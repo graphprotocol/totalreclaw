@@ -128,11 +128,23 @@ export class ConfirmationStore {
     return until > this.clock() ? this.putBack(subject, until) : undefined;
   }
 
-  /** The chat of this call, if messages are known by its key; else it is nobody's in particular. */
+  /** The sender that the host names for this call, if messages of that one are known. */
+  private get named(): string | undefined {
+    const sender = chats.getStore()?.sender;
+    return sender ? [...this.lastTurn.keys()].find((who) => who.endsWith(`\n${sender}`)) : undefined;
+  }
+
+  /**
+   * The chat of this call, if messages are known by its key; else it is nobody's
+   * in particular. Also when its sender never wrote under that key (one session
+   * for all chats, OpenClaw 2026.6.11: only web chat's messages carry it).
+   */
   private get askingChat(): string | undefined {
     let chat = chats.getStore()?.chat;
+    const { named } = this;
     for (let depth = 0; chat !== undefined && depth < PARENT_DEPTH; depth++) {
-      if (this.heard.has(chat)) return chat;
+      const of = this.heard.get(chat);
+      if (of) return named === undefined || of.turns.has(named) ? chat : undefined;
       chat = aliases.get(chat) ?? parents.get(chat);
     }
     return undefined;
@@ -184,16 +196,10 @@ export class ConfirmationStore {
     return last <= entry.turn;
   }
 
-  /**
-   * Who this call comes from: the sender that the host names, if that one wrote
-   * in this chat; else the sender of the chat's newest message.
-   */
+  /** Who this call comes from: the sender the host names, else that of the chat's newest message. */
   get currentSpeaker(): string | null {
     const chat = this.askingChat;
-    if (chat === undefined) return this.speaker;
-    const { speaker, turns } = this.heard.get(chat)!;
-    const sender = chats.getStore()?.sender;
-    return (sender && [...turns.keys()].find((who) => who.endsWith(`\n${sender}`))) || speaker;
+    return this.named ?? (chat === undefined ? this.speaker : this.heard.get(chat)!.speaker);
   }
 
   /** Give an issued `token` to the one who asked. */
