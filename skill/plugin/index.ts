@@ -3501,10 +3501,14 @@ const plugin = {
                   dry_run: opts.dryRun,
                   resume_id: opts.resume,
                 };
+                // A source that the preview could not read is not imported.
+                let unread: Record<string, unknown> | undefined;
                 if (!opts.dryRun && !opts.yes) {
                   // Read the source first: the question says what goes where.
                   const preview = await handlePluginImportFrom({ ...request, dry_run: true }, api.logger);
-                  if (preview.success !== false) {
+                  if (preview.success === false) {
+                    unread = preview;
+                  } else {
                     const answer = await askImportConsent(consentText(preview as ImportPreview, source, modelTarget()));
                     if (answer !== 'yes') {
                       const error = answer === 'no'
@@ -3521,7 +3525,7 @@ const plugin = {
                     }
                   }
                 }
-                const importResult = await handlePluginImportFrom({ ...request, disclosure_confirmed: true }, api.logger);
+                const importResult = unread ?? await handlePluginImportFrom({ ...request, disclosure_confirmed: true }, api.logger);
 
                 if (opts.json) {
                   process.stdout.write(JSON.stringify(importResult) + '\n');

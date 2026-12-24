@@ -40,6 +40,8 @@ const SCENARIOS: Record<string, Scenario> = {
   'real import': REAL_IMPORT,
   // No terminal and no --yes: nothing is sent.
   'import without yes': { action: 'import from', args: ['mem0', { content: TEA, json: true }] },
+  // The first read of the source fails and a second would work: no import without the question.
+  'import, preview fails': { action: 'import from', args: ['mem0', { apiKey: 'k', apiUrl: 'http://mem0.test', json: true }] },
   'real import, cache of another relay': { ...REAL_IMPORT, cacheTier: 'free' },
   'real import, no contract in the answer': { ...REAL_IMPORT, billing: { tier: 'pro', chain_id: 100 } },
   'real import, billing down, cached pro': { ...REAL_IMPORT, billing: 'down', cacheTier: 'pro', env: { TOTALRECLAW_DATA_EDGE_ADDRESS: ANSWERED_EDGE } },
@@ -57,8 +59,13 @@ async function child(name: string): Promise<void> {
   const scenario = SCENARIOS[name];
   const report: Report = { billing: 0, sponsored: [], stdout: '', ms: 0 };
   const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+  let sourceReads = 0;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.startsWith('http://mem0.test')) {
+      if (sourceReads++ === 0) throw new Error('source timed out');
+      return json({ results: JSON.parse(TEA) });
+    }
     if (url.includes('/v1/billing/status')) {
       report.billing++;
       const answer = scenario.billing ?? ANSWER;
@@ -177,6 +184,9 @@ function parent(): void {
     }
     if (name === 'import without yes') {
       assert(report.stdout.includes('consent_required') && report.sponsored.length === 0, `${name}: stops, nothing written (${got})`);
+    }
+    if (name === 'import, preview fails') {
+      assert(report.stdout.includes('"success":false') && report.sponsored.length === 0, `${name}: stops, nothing written (${got})`);
     }
     if (name === 'real import, no contract in the answer') {
       assert(report.stdout.includes('routing_unknown') && report.sponsored.length === 0, `${name}: routing_unknown, nothing written (${got})`);
