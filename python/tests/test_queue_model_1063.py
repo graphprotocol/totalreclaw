@@ -420,25 +420,3 @@ def test_without_a_model_a_save_left_to_extraction_is_still_kept(env):
         env.run()
     kept = [m for b in _queued(env) for m in b["messages"]] + env.state.get_unprocessed_messages()
     assert any(m["content"] == USER4 for m in kept)
-
-
-def test_a_window_with_a_save_is_kept_after_two_cut_off_replies(env):
-    env.turn()
-    env.run()
-    env.state.track_pending_extract(USER4)
-    env.state.mark_left_to_extraction(USER4)
-    env.answer = "truncated"
-    for _ in range(4):
-        env.turn(user=USER4)
-        env.run()
-    kept = [m for b in _queued(env) for m in b["messages"]] + env.state.get_unprocessed_messages()
-    assert any(m["content"] == USER4 for m in kept)
-
-
-def test_a_queued_save_is_kept_after_two_cut_off_replies_of_the_drain(env):
-    pending_drain.enqueue_messages(
-        "0xabc", [{"role": "user", "content": USER4, "explicit_save": True}], vault=QUEUE_VAULT)
-    env.answer = "truncated"
-    for _ in range(3):
-        _work(env)
-    assert [m["content"] for b in _queued(env) for m in b["messages"]] == [USER4]

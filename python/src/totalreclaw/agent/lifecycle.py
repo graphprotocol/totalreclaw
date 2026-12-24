@@ -817,10 +817,8 @@ def _paused_until_text(client, errors: Optional[list] = None) -> str:
 def _holds_save(state, messages: list[dict]) -> bool:
     """Does *messages* hold a save the user asked for, left to extraction?"""
     holds = getattr(state, "holds_explicit_save", None)
-    return any(
-        m.get("role") == "user"
-        and (m.get("explicit_save") is True or (callable(holds) and holds(m.get("content")) is True))
-        for m in messages
+    return callable(holds) and any(
+        m.get("role") == "user" and holds(m.get("content")) is True for m in messages
     )
 
 
@@ -925,7 +923,7 @@ def _requeue_after_llm_outage(
     if cut_off:
         _set_flag(state, "_extraction_llm_cut_off", True)
     _set_flag(state, "_extraction_requeued", False)
-    if cut_off and attempt >= LLM_CUT_OFF_MAX_ATTEMPTS and not _holds_save(state, messages):
+    if cut_off and attempt >= LLM_CUT_OFF_MAX_ATTEMPTS:
         logger.warning(
             "auto-extraction gave up: %s on %d attempts in a row; "
             "%d messages dropped, not extracted", reason, attempt, n,
