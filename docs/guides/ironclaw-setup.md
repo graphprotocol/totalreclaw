@@ -11,7 +11,7 @@ Set up TotalReclaw as the encrypted memory layer for your IronClaw agent. Your m
 - **Local IronClaw installation** -- hosted IronClaw (NEAR AI Cloud) is not supported (no Node.js runtime in the TEE container)
 - **IronClaw v0.22+** (with MCP client support)
 - **Node.js 22+** (for the MCP server process)
-- ~600 MB disk space for the local embedding model (one-time download)
+- ~230 MB disk space for the local embedding model (one-time download)
 
 ## 1. Install TotalReclaw
 
@@ -186,7 +186,7 @@ The first time you use TotalReclaw, there are no memories yet. Start a conversat
 
 ### Slow first response
 
-The embedding model (~600 MB) downloads on first use. This is a one-time cost. Subsequent runs use the cached model.
+The embedding model (~230 MB) downloads on first use. This is a one-time cost. Subsequent runs use the cached model.
 
 ### Agent uses built-in memory instead of TotalReclaw
 

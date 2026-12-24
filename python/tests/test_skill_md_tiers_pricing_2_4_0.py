@@ -86,10 +86,7 @@ def test_skill_pro_cap_comes_from_status():
         "The Pro-tier cell must cite `upgrade_writes_limit` (the relay "
         "sends it to Free wallets) so the number is always live."
     )
-    assert "LLM-guided dedup" in body, (
-        "Pro-tier feature delta must mention 'LLM-guided dedup' — that "
-        "is what Pro adds at the relay vs. free-tier writes."
-    )
+    assert "Adds import." in body, "Import is what Pro adds besides the cap."
 
 
 def test_skill_points_at_canonical_sources():
