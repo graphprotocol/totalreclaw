@@ -1,7 +1,7 @@
 # TotalReclaw on Hermes — agent setup reference
 
 > **Audience: the AI agent installing TotalReclaw inside a Hermes runtime.**
-> This is the operational / agent reference — the procedure the agent follows end-to-end. For a human-friendly quick start, see [client-setup-v1.md](./client-setup-v1.md) §Python client.
+> This is the operational / agent reference — the procedure the agent follows end-to-end. For a human-friendly quick start, see the [Python library quick start](../../python/README.md#quick-start).
 
 This document describes how the agent installs and sets up TotalReclaw on Hermes. The agent uses the tool surface listed here. The user only types one of the install prompts below in their chat client; everything else happens through tools.
 
@@ -504,7 +504,7 @@ If the user asks for a specific model to extract or store memories, call `totalr
 ## Diagnostics
 
 - Plugin not loaded after the restart: `hermes tools list` should show `totalreclaw` as enabled. If absent, check `hermes plugins list`: `not enabled` means step 3 was skipped (run `hermes plugins enable totalreclaw` and restart). Otherwise re-check that step 2 actually installed into the Hermes environment (not user-site, not the bundled Python's own site-packages) and that step 4 restarted the gateway process; as a last resort, run the step 3 git-plugin fallback.
-- **Auto-extraction in single-shot `hermes chat -q`:** the process exits as soon as the turn completes, so its messages are kept on disk and extracted at the **next** session start. To have memories extracted at once, run a long-lived `hermes gateway`.
+- **Auto-extraction in single-shot `hermes chat -q`:** the process exits as soon as the turn completes, so its messages are kept on disk and extracted at the **next** session start. To have memories extracted at once, run a long-lived `hermes gateway`. With only `hermes chat -q`, some notices are not shown: a notice that arises after the answer (for example that the monthly writes are used up) is kept in memory and ends with the process. A notice about a memory that could not be removed, or about a conversation dropped because the model refused it, is kept on disk and shown in a later run.
 - **`totalreclaw_debrief` says the session is too short:** it needs at least 4 turns. A single-shot `hermes chat -q` is one turn.
 - **When the session summary (Session Crystal) is written:** when a conversation ends with at least 4 turns, or when the next message arrives after `TOTALRECLAW_SESSION_IDLE_MINUTES` of silence (default 60), which covers gateway chats such as Telegram that Hermes never ends. Shorter stretches are kept and added to until one qualifies. `Session Crystal stored` in `agent.log` confirms one.
 - `totalreclaw_pair` returns a URL that 404s on the browser: the relay is unreachable — check `TOTALRECLAW_SERVER_URL` env var matches the user's intended channel (prod default, or staging from the QA prompt).

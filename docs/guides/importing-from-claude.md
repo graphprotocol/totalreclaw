@@ -90,4 +90,4 @@ The model decides the wording and the type, so your result can differ. All memor
 ## Tips
 
 - **Claude memories are already curated.** Unlike a full conversation export, these are atomic facts that import cleanly with no noise.
-- **Where it works.** OpenClaw (`openclaw totalreclaw import from claude`) and Hermes (`totalreclaw_import_from`) on the managed service, where import is a Pro feature. MCP hosts such as Claude Desktop can import only with a self-hosted server.
+- **Where it works.** OpenClaw (`openclaw totalreclaw import from claude`) and Hermes (`totalreclaw_import_from`) on the managed service, where import is a Pro feature. MCP hosts such as Claude Desktop cannot import yet. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).

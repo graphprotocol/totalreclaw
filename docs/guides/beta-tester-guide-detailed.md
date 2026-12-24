@@ -87,14 +87,14 @@ When you query:
 5. Tier 1 source-weighted reranker scores: BM25 (lexical) + cosine (semantic) + RRF fusion + source weights (user > assistant) + scope bonus + pin override.
 6. The top-N (default 16) are returned to the host LLM as context.
 
-The relay never sees plaintext and never holds an encryption key. Query words reach it only as blind hashes, which have limits (see below).
+The relay receives memory text only as ciphertext and never holds an encryption key. Query words reach it only as blind hashes, which have limits (see below).
 
 ### Privacy guarantees
 
-- **Server-blind search, with a caveat.** The relay and the subgraph see blind index hashes, never the plaintext. But the word, stem and entity hashes are unkeyed SHA-256, so they aren't secret: anyone can hash a wordlist and test which words a stored fact or a query contains, and stored hashes are public on-chain. LSH bucket hashes depend on a per-user seed and can't be tested that way. Keyed word indices are planned.
+- **Hashed search, with a limit.** The relay and the subgraph see search tag hashes, not the memory text. But the word, stem and entity hashes are unkeyed SHA-256, so they aren't secret: anyone can hash a wordlist and test which words a stored fact or a query contains, and stored hashes are public on-chain. LSH bucket hashes do not reveal words, but they show which memories are alike, and roughly how much. Keyed word indices are planned.
 - **End-to-end encryption.** All fact bytes are XChaCha20-Poly1305 ciphertext when they leave your device.
 - **No phrase ever leaves your device** as long as you follow the canonical setup. Browser setup flow encrypts the phrase locally with a fresh x25519/AES-GCM key derived against the gateway's ephemeral pubkey before posting; the relay only ever sees ciphertext.
-- **Decay is local.** Importance decay and eviction run client-side from the decrypted set. The relay can't infer which memories matter to you.
+- **Decay is local.** Importance decay and eviction run client-side from the decrypted set. Older memories, and those written by some current client releases, carry an importance score outside the encrypted blob.
 
 ---
 
@@ -274,7 +274,7 @@ TOTALRECLAW_SELF_HOSTED=true
 TOTALRECLAW_SERVER_URL=https://your-relay.example.com
 ```
 
-The relay code is open-source (`totalreclaw-relay` package). It exposes the same auth + storage API but writes to a local PostgreSQL instead of submitting UserOps. Encryption guarantees are identical — the server never sees plaintext or query terms.
+The open-source `server/` directory writes to a local PostgreSQL instead of submitting UserOps. It cannot decrypt your memories, but it can recover keywords from the search tags. See [what your server can see](self-hosted-deployment.md#what-your-server-can-see).
 
 This trades:
 - on-chain permanence (Gnosis mainnet) for whatever durability your DB has
@@ -406,7 +406,7 @@ Billing status is cached for up to 2 hours client-side. After Stripe webhook fir
 
 For implementation depth:
 
-- `docs/specs/totalreclaw/architecture.md` — encryption, blind indices, server-blind search
+- `docs/specs/totalreclaw/architecture.md` — encryption, search tags, search over encrypted data
 - `docs/specs/totalreclaw/memory-taxonomy-v1.md` — the v1 taxonomy spec
 - `docs/specs/subgraph/seed-to-subgraph.md` — BIP-39 → on-chain identity
 - `docs/specs/subgraph/billing-and-onboarding.md` — tier structure and Gnosis Chain rationale

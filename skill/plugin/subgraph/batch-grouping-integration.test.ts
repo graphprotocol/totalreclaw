@@ -59,9 +59,13 @@ function stageN(ctl: Ctl, method: string, result: any, n: number): void {
   for (let i = 0; i < n; i++) stage(ctl, method, result);
 }
 
+/** A record as the real ones: the owner (field 3), then the given bytes. */
+const record = (body: Buffer, owner = '0xaaaa' + 'a'.repeat(36)) => Buffer.concat([Buffer.from([0x1a, owner.length]), Buffer.from(owner), body]);
+
 function makeMockWasm() {
   return {
     deriveEoa: () => ({ private_key: '0x' + 'a'.repeat(64), address: '0xbbbb' + 'b'.repeat(36) }),
+    smartAccountAddress: () => '0xaaaa' + 'a'.repeat(36),
     encodeSingleCall: (p: Uint8Array) => core.encodeSingleCall(p),
     encodeSingleCallTo: (p: Uint8Array, addr: string) => core.encodeSingleCallTo(p, addr),
     encodeBatchCall: (j: string) => core.encodeBatchCall(j),
@@ -114,7 +118,7 @@ const baseConfig = {
 
   try {
     const result = await submitFactBatchOnChain(
-      Array.from({ length: 31 }, () => Buffer.from([1])),
+      Array.from({ length: 31 }, () => record(Buffer.from([1]))),
       baseConfig,
     );
     const sends = ctl.requests.filter(r => r.method === 'eth_sendUserOperation');
@@ -152,7 +156,7 @@ const baseConfig = {
 
   try {
     const result = await submitFactBatchOnChain(
-      Array.from({ length: 4 }, () => Buffer.from([1])),
+      Array.from({ length: 4 }, () => record(Buffer.from([1]))),
       baseConfig,
     );
     const sends = ctl.requests.filter(r => r.method === 'eth_sendUserOperation');
@@ -179,7 +183,7 @@ const baseConfig = {
   __setWasmForTests(makeMockWasm());
   stageHappyGroup(ctl);
   try {
-    const result = await submitFactBatchOnChain([Buffer.from([1])], baseConfig);
+    const result = await submitFactBatchOnChain([record(Buffer.from([1]))], baseConfig);
     const sends = ctl.requests.filter(r => r.method === 'eth_sendUserOperation');
     check(result.success === true, 'single: fast-path unchanged, succeeds');
     check(sends.length === 1, `single: exactly 1 UserOp (no grouping overhead) (got ${sends.length})`);

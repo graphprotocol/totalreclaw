@@ -86,7 +86,7 @@ Because extraction is LLM-driven and runs per-chunk, processing time scales with
 - **Typical exports** (a few hundred conversations): 5-15 minutes
 - **Large exports** (3,000+ conversations): 10-60+ minutes depending on your LLM provider and rate limits
 
-The import runs in the **background** on OpenClaw + Hermes — you can keep chatting with your agent during the import. Ask "how's the import?" anytime to see progress. On MCP integrations (Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only), the host's LLM drives the extraction loop one chunk per turn, so you'll see chunks process in the foreground.
+The import runs in the **background** on OpenClaw + Hermes — you can keep chatting with your agent during the import. Ask "how's the import?" anytime to see progress. On MCP integrations (Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only), the host's LLM drives the extraction loop one chunk per turn, so you'll see chunks process in the foreground. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 ### Privacy disclosure
 
@@ -132,14 +132,14 @@ Imported memories behave identically to natively stored ones:
 - **Searchable immediately** via `totalreclaw_recall`
 - **Encrypted** with your recovery phrase (XChaCha20-Poly1305)
 - **Tagged** with `import_source:chatgpt` for filtering
-- **Deduplicated** -- re-importing the same data skips duplicates automatically (content fingerprint), except imports through the MCP server in self-hosted mode, which currently store duplicates ([#784](https://github.com/graphprotocol/totalreclaw/issues/784))
+- **Deduplicated** -- re-importing the same data skips duplicates automatically (content fingerprint), except imports through the MCP server in self-hosted mode, which would store duplicates once that mode works ([#784](https://github.com/graphprotocol/totalreclaw/issues/784))
 
 ---
 
 ## Abort + resume
 
-- **Abort**: say "stop the import" — the background loop exits at the next chunk boundary. Already-stored facts stay (dedup makes resume idempotent, except imports through the MCP server in self-hosted mode, which currently store duplicates ([#784](https://github.com/graphprotocol/totalreclaw/issues/784))).
-- **Resume**: re-run the import with the same file (not in self-hosted MCP mode, where it stores duplicates, #784). State persists in `~/.totalreclaw/import-state/<import_id>.json`; on OpenClaw a resumed import reads only the parts that were not read yet. In Hermes, a restart ends a running import: run the same import again, and finished parts are skipped. On OpenClaw the gateway resumes an import on its own at its next start if the previous run was less than 1 hour ago, and an import has at most one running copy. If the `import` command stops while the gateway is running, the gateway picks the import up only at its next start: run `openclaw totalreclaw import from <source> --file <path> --resume <import_id>` to go on at once.
+- **Abort**: say "stop the import" — the background loop exits at the next chunk boundary. Already-stored facts stay (dedup makes resume idempotent, except imports through the MCP server in self-hosted mode, which would store duplicates once that mode works ([#784](https://github.com/graphprotocol/totalreclaw/issues/784))).
+- **Resume**: re-run the import with the same file (not in self-hosted MCP mode, which would store duplicates once it works, #784). State persists in `~/.totalreclaw/import-state/<import_id>.json`; on OpenClaw a resumed import reads only the parts that were not read yet. In Hermes, a restart ends a running import: run the same import again, and finished parts are skipped. On OpenClaw the gateway resumes an import on its own at its next start if the previous run was less than 1 hour ago, and an import has at most one running copy. If the `import` command stops while the gateway is running, the gateway picks the import up only at its next start: run `openclaw totalreclaw import from <source> --file <path> --resume <import_id>` to go on at once.
 
 ---
 

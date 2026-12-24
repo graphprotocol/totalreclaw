@@ -89,9 +89,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         : body.method === 'eth_getCode' ? '0x1234' : '0x0';
     return json({ jsonrpc: '2.0', id: 1, result });
   }
-  if (body.params?.[0]?.data?.startsWith('0x8cb84e18')) {
-    return json({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(24) + 'a1'.repeat(20) });
-  }
   if (body.jsonrpc) return json({ jsonrpc: '2.0', id: 1, result: '0x0' });
   return json({ data: { facts: [] } });
 }) as typeof fetch;

@@ -5,7 +5,7 @@
  * text embeddings locally. No API key needed, no data leaves the machine.
  *
  * Model details:
- *   - Quantized (q4) ONNX model: ~344MB download on first use
+ *   - Quantized (q4) ONNX model: about 230MB download on first use
  *   - Cached in ~/.cache/huggingface/ after first download
  *   - Lazy initialization: first call ~5-10s (model load), subsequent ~100ms
  *   - Output: 640-dimensional L2-normalized embedding vector
@@ -69,7 +69,7 @@ let model: any = null;
 /**
  * Generate a 640-dimensional embedding vector for the given text.
  *
- * On first call, downloads and loads the ONNX model (~344MB, cached).
+ * On first call, downloads and loads the ONNX model (about 230MB, cached).
  * Subsequent calls reuse the loaded model and run in ~100ms.
  *
  * @param text - The text to embed.
@@ -81,7 +81,7 @@ export async function generateEmbedding(
   options?: { isQuery?: boolean },
 ): Promise<number[]> {
   if (!model) {
-    console.error('[TotalReclaw] Downloading embedding model (~344MB, first run only)...');
+    console.error('[TotalReclaw] Downloading embedding model (about 230MB, first run only)...');
     pinModelDownloads(env);
     tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID);
     await downloadModelFileFirst(AutoModel, env);

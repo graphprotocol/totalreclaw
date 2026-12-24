@@ -449,6 +449,8 @@ async def remember(
             embedding, embedding_ready = _embed_for_remember(text), True
         suppress = not await _pinned_near(client, text, embedding)
     if suppress:
+        if not kwargs.get("_from_mirror"):  # nobody asked for that one
+            state.mark_left_to_extraction(text)
         state.increment_suppressed_writes()
         logger.info("totalreclaw_remember suppressed (duplicate of pending auto-extract)")
         return _keep_answers({

@@ -25,20 +25,9 @@ Object.assign(process.env, {
   TOTALRECLAW_DISABLE_EMBEDDER_PREFETCH: '1',
 });
 
-// The address lookups answer together, after both pairings have asked.
-const waiting: Array<() => void> = [];
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = String(input);
-  const body = init?.body ? String(init.body) : '';
-  if (body.includes('0x8cb84e18')) {
-    await new Promise<void>((go) => {
-      waiting.push(go);
-      if (waiting.length === 2) waiting.forEach((w) => w());
-    });
-    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(24) + 'a1'.repeat(20) }));
-  }
-  if (url.startsWith(base)) return realFetch(input, init);
+  if (String(input).startsWith(base)) return realFetch(input, init);
   return new Response('{}', { status: 503 });
 }) as typeof fetch;
 
@@ -102,7 +91,9 @@ assert(statuses.filter((s) => s === 200).length === 1, `one pairing succeeds (${
 const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
 const winner = statuses[0] === 200 ? 'legal' : 'test';
 assert(saved.mnemonic.startsWith(winner), 'and the file holds its account');
-assert(saved.scope_address_eoa && saved.scope_address === '0x' + 'a1'.repeat(20), 'with its address, bound to the phrase');
+// Each phrase's own Smart Account.
+const address = winner === 'legal' ? '0xb0198138e1ec5426c54ca2261d29957ebc21bc8f' : '0xa3abdc7f6334cd3ee466a115f30522377787c024';
+assert(saved.scope_address_eoa && saved.scope_address === address, 'with its address, bound to the phrase');
 
 console.log(`# ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
