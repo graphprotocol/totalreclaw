@@ -55,25 +55,19 @@ In Hermes, import a Mem0 export file (see "File-based import" below): the Hermes
 
 ### Usage
 
-Ask your agent:
+Do not type the API key into the chat.
 
-> "Import my memories from Mem0 using API key m0-abc123..."
+On OpenClaw, run this in your terminal:
 
-Or be more specific:
+```bash
+openclaw totalreclaw import from mem0 --api-key <key> [--source-user-id <id>] [--dry-run]
+```
 
-> "Import my Mem0 memories. My API key is m0-abc123 and my user ID is alice."
-
-The agent calls the `totalreclaw_import_from` tool with:
-
-| Parameter | Description | Required |
-|-----------|-------------|----------|
-| `source` | `"mem0"` | Yes |
-| `api_key` | Your Mem0 API key (`m0-...`) | Yes |
-| `source_user_id` | Your Mem0 user ID | No (defaults to `"user"`) |
+In Hermes, import a Mem0 export file instead: see "File-based import" below.
 
 ### What Happens
 
-1. The tool fetches all memories from the Mem0 REST API (`GET /v1/memories/?user_id=...`), paginating automatically.
+1. The import fetches all memories from the Mem0 REST API (`GET /v1/memories/?user_id=...`), paginating automatically.
 2. Each memory's text is encrypted with your TotalReclaw encryption key (XChaCha20-Poly1305).
 3. Blind search indices (LSH buckets + word trapdoors) are generated so the encrypted memories are searchable.
 4. A content fingerprint (HMAC-SHA256) is generated to prevent future duplicates (not sent by the MCP server in self-hosted mode, #784).
@@ -91,7 +85,7 @@ If some memories were already imported previously:
 
 - **Mem0's extraction is lossy.** Mem0 uses its own LLM to extract facts from your conversations. Not every message produces a memory — only what Mem0's model deemed important. The import brings over exactly what Mem0 stored, not the original conversations.
 - **Mem0 API key is used once.** The key is only used during the import to fetch your data. It is not stored by TotalReclaw.
-- **File-based import.** If you have a Mem0 JSON export file (from their data export feature), you can also import it directly without an API key. Ask: "Import my Mem0 memories from this file: [paste JSON or provide path]."
+- **File-based import.** If you have a Mem0 JSON export file (from their data export feature), you can also import it directly without an API key. In Hermes, ask: "Import my Mem0 memories from this file: [paste JSON or provide path]." On OpenClaw, use `--content "$(cat export.json)"`: the Mem0 import does not read `--file`.
 
 ---
 
@@ -103,7 +97,7 @@ If some memories were already imported previously:
 
 ### Usage
 
-Ask your agent:
+On OpenClaw, run `openclaw totalreclaw import from mcp-memory --file ~/.mcp-memory/memory.jsonl`. In Hermes, ask your agent:
 
 > "Import my memories from MCP Memory Server at ~/.mcp-memory/memory.jsonl"
 
@@ -144,7 +138,7 @@ There is no distinction between "imported" and "native" memories after import. T
 
 | Platform | Available | Notes |
 |----------|-----------|-------|
-| **OpenClaw plugin** | Yes | Terminal command `openclaw totalreclaw import from <source>` (also `import status` / `import abort`); not an agent tool |
+| **OpenClaw plugin** | Yes | Terminal command `openclaw totalreclaw import from <source>` (also `import status` / `import abort <importId>`); not an agent tool |
 | **MCP server** (Claude Desktop, Codex, Claude Code, Cursor, Windsurf) | Not available | `totalreclaw_import_from` refuses on the managed service |
 | **Hermes Agent** | Yes | `totalreclaw_import_from` tool; native Python adapters + import engine |
 | **ZeroClaw** | No | Not implemented |

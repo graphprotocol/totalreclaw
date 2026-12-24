@@ -481,6 +481,7 @@ The extraction uses only the model provider that you chose.
 - **Address:** the one Hermes uses. A stored sign-in keeps its own address. Else `model.base_url`, else that provider's variable, else its default. For z.ai, `ZAI_BASE_URL` can pick one of z.ai's two addresses.
 - **No call when the address is not certain**, for example when `model.base_url` and the provider's variable differ, or when the provider is `openai` and `model.base_url` is set (Hermes does not use it: set `custom` or `openai-api`).
 - **Queued chats** are processed only under the Hermes home they came from.
+- **Other providers in Hermes (for example `nous`):** if `model.provider` or `active_provider` names one that TotalReclaw has no table entry for, the extraction calls it through Hermes, with Hermes' sign-in. An address of your own (`model.base_url`, or of the stored sign-in) is used, or there is no call. There is no other provider to fall back to.
 - **`/model` in one session** is not followed: the extraction reads `config.yaml`.
 - **If this cannot be resolved:** automatic memory is off. `totalreclaw_status` and `totalreclaw extraction-model` say why and what to set. `totalreclaw_remember` and `totalreclaw_recall` still work.
 
