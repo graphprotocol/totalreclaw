@@ -20,8 +20,9 @@ from __future__ import annotations
 import logging
 import sys
 
-from . import chat_gate, schemas, tools, hooks, pair_tool
+from . import chat_gate, group_notes, schemas, tools, hooks, pair_tool
 from .state import PluginState, get_shared_state
+from ..chat_groups import COMMAND
 
 logger = logging.getLogger(__name__)
 
@@ -291,6 +292,20 @@ def register(ctx):
     # turn), not at true session end, so anything heavy belongs in
     # ``on_session_finalize``. See ``hooks.on_session_end`` docstring +
     # issue #101 for the failure mode this avoids.
+    try:
+        ctx.register_hook("pre_tool_call", group_notes.before_tool)
+        ctx.register_hook("post_tool_call", group_notes.after_tool)
+    except Exception as exc:  # noqa: BLE001 - then no note is copied
+        group_notes.cannot_watch()
+        logger.warning("TotalReclaw: Hermes' own notes cannot be watched (%s)", type(exc).__name__)
+    try:
+        ctx.register_command(
+            COMMAND, chat_gate.owner_command,
+            description="Memory in group chats: list the groups, allow one, block one",
+            args_hint="[allow <number> | block <number> | remove <number> | allow jobs | block jobs]",
+        )
+    except Exception as exc:  # noqa: BLE001 - the terminal has the same command
+        logger.warning("TotalReclaw: /%s is not available (%s); use `totalreclaw groups`", COMMAND, type(exc).__name__)
     ctx.register_hook("on_session_start", lambda **kw: hooks.on_session_start(state, **kw))
     ctx.register_hook("pre_llm_call", lambda **kw: hooks.pre_llm_call(state, **kw))
     ctx.register_hook("post_llm_call", lambda **kw: hooks.post_llm_call(state, **kw))
@@ -326,7 +341,7 @@ def register(ctx):
     # unaffected by plugin import: TR tools stay available, but
     # memory-provider hooks only fire when TR is the active provider.
 
-    logger.info("TotalReclaw plugin registered (14+ tools, 6 hooks)")
+    logger.info("TotalReclaw plugin registered (14+ tools, 8 hooks)")
 
 
 def _restore_builtin_memory_after_upgrade() -> None:

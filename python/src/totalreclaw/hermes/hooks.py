@@ -19,7 +19,7 @@ import uuid
 from typing import Optional, TYPE_CHECKING
 
 from ..chat_groups import may_use, new_text, screen
-from . import chat_gate
+from . import chat_gate, group_notes
 from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
@@ -1170,6 +1170,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     """
     chat_gate.turn_began(kwargs.get("session_id"), kwargs.get("conversation_history"))
     chat_gate.note_group()
+    group_notes.turn_began(kwargs.get("session_id"), bool(kwargs.get("is_first_turn")))
     chat = chat_gate.decide(platform=kwargs.get("platform"))
     if not chat.allowed:
         chat_gate.turn_was_off(kwargs.get("session_id"))
@@ -1262,6 +1263,10 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                 "TotalReclaw: injected debrief nudge on turn %d (intent matched)",
                 state.turn_count,
             )
+
+    group_notice = chat_gate.group_notice(kwargs.get("platform"), kwargs.get("conversation_history"))
+    if group_notice:
+        context_parts.append(group_notice)
 
     # Inject quota warning (once per session)
     try:
@@ -1655,6 +1660,7 @@ def post_llm_call(state: "PluginState", **kwargs) -> None:
     chat = chat_gate.decide(platform=kwargs.get("platform"))
     if not chat.allowed:
         return
+    chat_gate.answer_given(kwargs.get("assistant_response"), kwargs.get("platform"))
 
     # Fix #191 safety net — pick up a mid-session pair before ingest_turn
     # decides whether the user is configured. Always runs (the provider does
