@@ -9,6 +9,7 @@ import {
   checkWrite, cleanNewSummary, copiesForgotten, ForgottenGate, mustDrop, type ForgottenEntry, type ForgottenList, type GuardCore,
 } from '../forget/guard.js';
 import { MemoryBeingForgottenError, recordSubmittedPayloads, submitTracked, type RecentWriteInput, type RecentWrites } from '../forget/recent-writes.js';
+import type { BeforeSend } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { isDigestBlob } from '../extraction/claims-helper.js';
 import { sharedForgottenList, type LocalFileCore, type SharedForgottenList } from '../forget/ledger.js';
@@ -310,15 +311,23 @@ export async function sendGuarded<R extends {
           records,
           outcome: submitOutcome,
           blocked: () => guard.stale(),
-          submit: (beforeSend) => opts.submit(() => {
-            try {
-              beforeSend();
-            } catch (err) {
-              stopped = true;
-              throw err;
-            }
-            sends++;
-          }),
+          submit: (beforeSend: BeforeSend) => {
+            const go: BeforeSend = () => {
+              try {
+                beforeSend();
+              } catch (err) {
+                stopped = true;
+                throw err;
+              }
+              sends++;
+            };
+            // Without this a refused send stays marked as sent (#1060).
+            go.refused = () => {
+              sends--;
+              beforeSend.refused?.();
+            };
+            return opts.submit(go);
+          },
         });
         // A forget stopped the later UserOps: send the unsent rest again. Only
         // when nothing else failed, or a row could be stored twice.
