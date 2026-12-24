@@ -93,7 +93,7 @@ class TestSweepIdleSlots:
 
         finalized: list = []
         # record the session_id + messages of whatever is live when finalize runs
-        s.sweep_idle_slots(900, lambda: finalized.append((s.session_id, [m["content"] for m in s.get_all_messages()])))
+        s.sweep_idle_slots(900, lambda chat: finalized.append((chat.session_id, [m["content"] for m in chat.get_all_messages()])))
 
         # A was crystallized (its content was live during finalize), then dropped.
         assert len(finalized) == 1
@@ -112,7 +112,7 @@ class TestSweepIdleSlots:
         s.activate_conversation("B"); s.add_message("user", "B1"); s.note_activity()
         clock.advance(2000)
 
-        def boom():
+        def boom(chat):
             raise RuntimeError("crystal failed")
 
         try:

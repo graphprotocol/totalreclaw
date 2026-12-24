@@ -25,7 +25,7 @@ Source of truth:
 
 TotalReclaw does not operate a login server. There is no "forgot password" flow. Authentication, encryption, content fingerprinting, LSH bucket allocation, and on-chain signing are all forks off the same BIP-39 seed. This is deliberate — it means:
 
-1. The relay has nothing useful to steal. The strongest thing it sees is `SHA256(authKey)`, a hash of a hash.
+1. The relay holds no key that decrypts memories. It stores `SHA256(authKey)` and receives `authKey` as a bearer token, which grants access but cannot decrypt. It can recover keywords from unkeyed search tags.
 2. A user can rematerialize their entire vault on a fresh device from just 12 words. No server coordination needed.
 3. Any client (Rust, TypeScript, Python) produces byte-identical keys for the same phrase. Cross-language parity is enforced by test fixtures in `crypto_vectors.json`.
 

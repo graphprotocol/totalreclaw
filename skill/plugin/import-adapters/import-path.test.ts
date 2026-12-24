@@ -109,3 +109,57 @@ test('a file system without inode numbers: paths are compared', async () => {
     syncBuiltinESMExports();
   }
 });
+
+test('a zip or another binary file is refused, not read as text', async () => {
+  const zip = path.join(elsewhere, 'export.zip');
+  // A zip's first bytes: the signature, then fields with zero bytes.
+  fs.writeFileSync(zip, Buffer.concat([Buffer.from('PK\x03\x04\x14\x00\x00\x00', 'latin1'), Buffer.from('some compressed bytes\nmore of them\n')]));
+  for (const source of SOURCES.filter((s) => s !== 'mem0')) {
+    const result = await read(source, zip);
+    assert.match(result.errors.join(), /This file is not text/, source);
+    assert.equal(result.facts.length + result.chunks.length, 0, source);
+  }
+});
+
+const written = (name: string, bytes: Buffer) => {
+  const p = path.join(elsewhere, name);
+  fs.writeFileSync(p, bytes);
+  return p;
+};
+const MARK = Buffer.from([0xef, 0xbb, 0xbf]);
+
+test('a byte order mark is removed, and other UTF-8 text reads as before', async () => {
+  const lines = ['{"type":"entity","name":"Ada","entityType":"person","observations":["likes crème brûlée"]}', ''].join('\n');
+  const result = await read('mcp-memory', written('mark.jsonl', Buffer.concat([MARK, Buffer.from(lines)])));
+  assert.deepEqual(result.errors, []);
+  assert.match(result.facts.map((f) => f.text).join(), /crème brûlée/);
+  const json = JSON.stringify([{ title: 't', mapping: {} }]);
+  const chat = await read('chatgpt', written('mark.json', Buffer.concat([MARK, Buffer.from(json)])));
+  assert.equal(chat.chunks.length, 0, 'seen as JSON, not as a line of text');
+});
+
+test('a UTF-16 file is refused with what to do', async () => {
+  const text = Buffer.from('I like green tea\nI live in Porto\n', 'utf16le');
+  for (const [name, bytes] of [['le.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), text])], ['be.txt', Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text).swap16()])]] as const) {
+    const result = await read('claude', written(name, bytes));
+    assert.match(result.errors.join(), /This file is UTF-16 text\. Save it as UTF-8\./, name);
+    assert.equal(result.chunks.length, 0, name);
+  }
+});
+
+test('the default MCP memory file says why it was not read', async () => {
+  const p = path.join(home, '.mcp-memory', 'memory.jsonl');
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.rmSync(p, { force: true }); // an earlier test leaves a link here
+  fs.writeFileSync(p, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0]));
+  assert.match((await read('mcp-memory')).errors.join(), /This file is not text/);
+  fs.rmSync(p);
+  assert.match((await read('mcp-memory')).errors.join(), /No content, file_path, or file at default path/);
+});
+
+test('the answer of an import says why the file was not read', async () => {
+  const { handlePluginImportFrom } = await import('../import/import-runtime.js');
+  const log = { info() {}, warn() {}, error() {}, debug() {} } as never;
+  const result = await handlePluginImportFrom({ source: 'chatgpt', file_path: path.join(elsewhere, 'export.zip') }, log);
+  assert.match(String(result.error), /This file is not text.*conversations\.json/s);
+});

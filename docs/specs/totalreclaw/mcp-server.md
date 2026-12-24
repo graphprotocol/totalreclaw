@@ -154,7 +154,7 @@ You have access to an end-to-end encrypted memory system. The server never sees 
 
 ### Privacy
 
-Your memories are end-to-end encrypted. The server only sees encrypted blobs and blind indices (SHA-256 hashes). Even the server operator cannot read your memories.
+Your memories are end-to-end encrypted. The server only sees encrypted blobs and blind indices (SHA-256 hashes). The server operator cannot decrypt your memories, but can recover keywords from the unkeyed search tags.
 `;
 ```
 
