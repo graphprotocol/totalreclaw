@@ -65,7 +65,7 @@ openclaw skills install totalreclaw
 
 After the user installs, restart any agent session so the new MCP server is loaded. Tools appear under the `totalreclaw__` namespace prefix (the MCP host adds the prefix).
 
-**Do NOT direct the user to the legacy OpenClaw plugin install path. The MCP-only path is the canonical install for 3.3.0+.**
+**Do NOT direct the user to the legacy OpenClaw plugin install path. The MCP-only path is the canonical install for 3.3.0+.** The one exception: the user wants automatic capture on OpenClaw 2026.9.2 or newer (see Auto-extraction below).
 
 ## Setup (account creation)
 
@@ -146,6 +146,8 @@ The MCP server exposes these tools (the MCP host prefixes them with `totalreclaw
 **Total: 17 tools.** All tools accept JSON input and return structured JSON in their response payload.
 
 ## Auto-extraction (background, no agent action required)
+
+**Only on OpenClaw versions that write `.trajectory.jsonl` files.** OpenClaw 2026.9.2 and newer do not write them: there is no auto-extraction through this server, so call `totalreclaw__totalreclaw_remember` for everything that should be kept. `totalreclaw_status` says so when no such file was written in the last 7 days. A user who wants automatic capture there needs the TotalReclaw OpenClaw plugin (`@totalreclaw/totalreclaw`), which captures by itself, in place of this server. It captures only when OpenClaw allows it conversation access (`plugins.entries.totalreclaw.hooks.allowConversationAccess: true`).
 
 The MCP server runs a background trajectory poller every 60 seconds. It scans `~/.openclaw/agents/<agent>/sessions/*.trajectory.jsonl` for new conversation turns and, when enough turns accumulate (default: every 3 turns), runs LLM-driven extraction to surface preferences / facts / commitments the agent didn't explicitly call `totalreclaw_remember` on. Extracted facts go through importance filtering and dedup before landing on-chain.
 

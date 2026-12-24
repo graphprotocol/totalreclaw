@@ -102,9 +102,11 @@ const KNOWN_FIELDS = ['mnemonic', 'recovery_phrase', 'userId', 'salt', 'serverUr
 export interface WrittenSecrets {
   mnemonic?: string;
   salt: string;
+  userId?: string;
+  serverUrl?: string;
 }
 
-/** True when every secret in `data` is also in what was just written. */
+/** True when everything in `data` is also in what was just written. */
 function holdsNothingElse(data: Buffer, written: WrittenSecrets): boolean {
   try {
     const text = data.toString('utf-8');
@@ -112,7 +114,7 @@ function holdsNothingElse(data: Buffer, written: WrittenSecrets): boolean {
     const phrases = [file.mnemonic, file.recovery_phrase].filter((v) => v !== undefined);
     return (
       Object.keys(file).every((k) => KNOWN_FIELDS.includes(k)) &&
-      (file.salt === undefined || file.salt === written.salt) &&
+      (['salt', 'userId', 'serverUrl'] as const).every((k) => file[k] === undefined || file[k] === written[k]) &&
       phrases.length > 0 &&
       phrases.every((v) => v === written.mnemonic) &&
       // A key named twice parses to its last value only.

@@ -66,7 +66,7 @@ That's it. v1 taxonomy, source-weighted reranking, and the new pin / retype / se
 npx @totalreclaw/mcp-server setup
 ```
 
-The wizard generates a 12-word recovery phrase, registers you with the relay, and prints a config snippet. Run it yourself in a terminal — never ask your AI agent to run it (the wizard prints your recovery phrase, which must not enter the agent's context).
+The wizard generates a 12-word recovery phrase, registers you with the relay, and prints a config snippet. Run it yourself in a terminal that you opened — never ask your AI agent to run it (the wizard prints your recovery phrase, which must not enter the agent's context). It refuses to run through a pipe and in a shell that OpenClaw or a coding agent marks as its own; this is not a complete block.
 
 ### Claude Desktop
 
@@ -211,7 +211,7 @@ memory.store_v1(&V1StoreInput {
 
 ## Troubleshooting
 
-**The setup wizard prints no phrase.** — You already have credentials at the default path (`~/.totalreclaw/credentials.json`). Either set `TOTALRECLAW_CREDENTIALS_PATH` to a new path or remove the existing file.
+**The setup wizard prints no phrase.** — The wizard prints a phrase only when it makes a new one. When you answer that you have one, it uses the phrase you type. Do not delete or move `~/.totalreclaw/credentials.json` to get a new one: it can be the only copy of your phrase. To read the phrase that is there, run `npx @totalreclaw/mcp-server show-phrase` in your own terminal.
 
 **The agent says "I don't have memory tools."** — Check the MCP server config path and JSON syntax. On Claude Desktop, restart after editing the config file.
 

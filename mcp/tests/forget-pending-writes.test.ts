@@ -294,7 +294,7 @@ describe('every fact write of the server is tracked', () => {
     expect(src).toContain('block: (ids) => recentWrites.blockUnsent(');
     expect(src).toContain('await sendFactGroups({');
     expect(src).toContain('await sendUnblocked({');
-    expect(src).toContain('{ ...config, beforeSend }');
+    expect(src).toMatch(/\.\.\.config,\s*beforeSend: \(\) => \{\s*sent = true;\s*beforeSend\?\.\(\);/);
     expect(src.match(/recentWrites\.isBlocked\(/g)!.length).toBeGreaterThanOrEqual(2);
     expect(src).toContain('return oneForgetAtATime(() => ');
   });
