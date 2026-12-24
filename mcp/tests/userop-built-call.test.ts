@@ -9,7 +9,7 @@
 import { decodeFunctionData, encodeAbiParameters, parseAbi, recoverAddress, toHex, type Hex } from 'viem';
 import { entryPoint07Address, getUserOperationHash } from 'viem/account-abstraction';
 import { mnemonicToAccount } from 'viem/accounts';
-import { submitFactBatchOnChain, submitFactOnChain, getSubgraphConfig } from '../src/subgraph/store';
+import { encodeFactProtobuf, submitFactBatchOnChain, submitFactOnChain, getSubgraphConfig } from '../src/subgraph/store';
 import { submitOutcome } from '../src/forget/submit-outcome';
 import { RecentWrites, submitTracked } from '../src/subgraph/recent-writes';
 import { DEPLOY_WAIT, deployRefusal, resetDeployState } from '../src/subgraph/deploy-state';
@@ -68,6 +68,9 @@ interface Relay {
   reverted?: boolean;
 }
 
+const nonceAnswer = (key: bigint): bigint => (key << 64n) | (key === 0n ? 5n : 0n);
+const sequence = (op: any): bigint => BigInt(op.nonce) & ((1n << 64n) - 1n);
+
 function relayFetch(relay: Relay) {
   const gas = {
     callGasLimit: '0x30000',
@@ -86,8 +89,9 @@ function relayFetch(relay: Relay) {
         return relay.deployed ? '0x6001' : '0x';
       case 'eth_call':
         // No `to`: the sender-address helper. With `to`: EntryPoint.getNonce.
+        // A new key has sequence 0. Key 0 has a used one that a late node still counts.
         return params[0].to
-          ? toHex(0n, { size: 32 })
+          ? toHex(nonceAnswer(BigInt(`0x${params[0].data.slice(-64)}`)), { size: 32 })
           : encodeAbiParameters([{ type: 'address' }], [SENDER]);
       case 'pimlico_getUserOperationGasPrice': return { slow: price, standard: price, fast: price };
       case 'pm_getPaymasterStubData':
@@ -182,7 +186,7 @@ async function write(payloads: Buffer[], opts: { deployed: boolean; extra: boole
 
 async function expectOwnCall(op: any, payloads: Buffer[], deployed: boolean) {
   expect(op.sender.toLowerCase()).toBe(SENDER);
-  expect(BigInt(op.nonce)).toBe(0n);
+  expect(sequence(op)).toBe(0n);
   const decoded = decodeFunctionData({ abi: EXECUTE, data: op.callData });
   const sent = payloads.map((p) => `0x${p.toString('hex')}`);
   if (payloads.length === 1) {
@@ -229,8 +233,29 @@ async function expectOwnCall(op: any, payloads: Buffer[], deployed: boolean) {
   );
 }
 
-const ONE = [Buffer.from('fact-one')];
-const TWO = [Buffer.from('fact-one'), Buffer.from('fact-two')];
+/** A record that names `owner`; the client sends only records that name its own account. */
+const record = (id: string, owner: string = SENDER) =>
+  encodeFactProtobuf({
+    id, timestamp: '2026-01-01T00:00:00.000Z', owner, encryptedBlob: 'ab', blindIndices: [],
+    decayScore: 0.5, source: 's', contentFp: '', agentId: 'a',
+  });
+const ONE = [record('fact-one')];
+const TWO = [record('fact-one'), record('fact-two')];
+
+test.each([
+  ['single', [record('fact-one', OTHER_VALUES.sender)]],
+  ['single, no owner to read', [Buffer.from('fact-one')]],
+  ['batch with one other owner', [record('fact-one'), record('fact-two', mnemonicToAccount(PHRASE).address)]],
+])('a record that does not name the sender is not sent (%s)', async (_name, payloads) => {
+  const sent: any[] = [];
+  const error = await write(payloads, { deployed: true, extra: false, sent }).then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect((error as Error).name).toBe('RecordOwnerError');
+  expect(submitOutcome(error)).toBe('refused');
+  expect(sent).toHaveLength(0);
+});
 
 describe.each([
   ['single, first write', ONE, false],
@@ -490,6 +515,16 @@ describe('the second write of a new account', () => {
     },
   );
 
+  test('each save uses a new nonce key, so a node that is behind gives no used sequence', async () => {
+    const relay = fake();
+    await submit();
+    await submit();
+    const keys = relay.sent.map((op) => BigInt(op.nonce) >> 64n);
+    expect(keys[0]).not.toBe(0n);
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(relay.sent.map(sequence)).toEqual([0n, 0n]);
+  });
+
   test('a reverted call still leaves the account created', async () => {
     const relay = fake({ reverted: true });
     await submit();
@@ -550,13 +585,14 @@ describe('the second write of a new account', () => {
     },
   );
 
-  test('AA20 twice after a receipt: fails, the account stays known', async () => {
+  // The chain can drop a creation after its receipt.
+  test('AA20 twice after a receipt: fails, and the next write reads the chain again', async () => {
     const relay = fake();
     await submit();
     relay.errors = { pm_getPaymasterStubData: [AA20, AA20] };
     await expect(submit()).rejects.toThrow();
     await submit();
-    expect(relay.sent[1].factory).toBeUndefined();
+    expect(relay.sent[1].factory).toBe(FACTORY);
   });
 
   test('AA10 and then AA20: the next write reads the chain again', async () => {
@@ -594,7 +630,7 @@ describe('a forget between a refusal and the second try', () => {
   const CODES = { AA10: 'reverted: AA10 sender already constructed', QUEUED: 'AA10 sender already constructed: another deployment operation is already in the mempool', AA20: 'AA20 account not deployed' };
   const STAGE = { sponsor: 'pm_getPaymasterStubData', send: 'eth_sendUserOperation' };
   const rec = (id: string) => ({ id, encryptedBlob: 'aa', decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' });
-  async function run(stage: keyof typeof STAGE, code: keyof typeof CODES, payloads: Buffer[], how: 'id' | 'not listed yet' | 'listed' | 'none') {
+  async function run(stage: keyof typeof STAGE, code: keyof typeof CODES, payloads: Buffer[], how: 'id' | 'listed' | 'none') {
     const relay: Relay = { deployed: false, extra: false, methods: [], sent: [], errors: { [STAGE[stage]]: [CODES[code]] } };
     const inner = relayFetch(relay) as any; const cache = new RecentWrites(); let listed = false; let blockedIds: string[] = [];
     const records = payloads.map((_, i) => rec(`new${i}`)); let refused = false;
@@ -603,7 +639,7 @@ describe('a forget between a refusal and the second try', () => {
       if (!refused && q.method === STAGE[stage]) { refused = true;
         // right after the refusal, before the second try
         setTimeout(() => {
-          if (how === 'id' || how === 'not listed yet') blockedIds = [...cache.blockUnsent(OWNER, ['new0'])];
+          if (how === 'id') blockedIds = [...cache.blockUnsent(OWNER, ['new0'])];
           if (how === 'listed') listed = true;
         }, 0); }
       return res; }) as any;
@@ -617,7 +653,7 @@ describe('a forget between a refusal and the second try', () => {
     return { stored: relay.sent.length, sends: relay.methods.filter((m) => m === STAGE.send).length, blockedIds, error, pending: cache.pendingFor(OWNER).length };
   }
   for (const stage of ['sponsor', 'send'] as const) for (const code of ['AA10', 'QUEUED', 'AA20'] as const) for (const [size, p] of [['single', ONE], ['batch', TWO]] as const) {
-    test.each(['id', 'not listed yet', 'listed'] as const)(`${code} from ${stage}, ${size}: a forget (%s) meanwhile, nothing is stored after it`, async (how) => {
+    test.each(['id', 'listed'] as const)(`${code} from ${stage}, ${size}: a forget (%s) meanwhile, nothing is stored after it`, async (how) => {
       const r = await run(stage, code, p, how);
       expect({ stored: r.stored }).toEqual({ stored: 0 });
       expect(r.error).toBeDefined(); expect(r.pending).toBe(0);

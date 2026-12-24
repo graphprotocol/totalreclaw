@@ -17,10 +17,10 @@
  * to — so a pass here validates the shared supersession path both surfaces use.
  *
  * WHY IN-PROCESS (not spawning `tr` per op):
- *   The staging relay rate-limits /v1/register per IP (~19 min). Each spawned
+ *   The relay allows 50 /v1/register calls per IP per hour. Each spawned
  *   `tr` invocation re-registers (the standalone CLI doesn't cache userId back
- *   to credentials.json — that's pair's job). Spawning per-op burns the
- *   register budget after 1-2 ops. Running in-process calls buildContext ONCE
+ *   to credentials.json — that's pair's job). Spawning per-op uses up
+ *   that limit in repeated runs. Running in-process calls buildContext ONCE
  *   (one registration), then reuses the context for every op + export.
  *
  * VERIFICATION:

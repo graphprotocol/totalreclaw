@@ -261,9 +261,16 @@ def warn_unreadable(path: Path) -> None:
         )
 
 
-def write_atomic(path: Path, data: bytes) -> None:
+class FileChanged(OSError):
+    """Another program replaced the file since it was read."""
+
+
+def write_atomic(path: Path, data: bytes, unchanged: Optional[Callable[[], bool]] = None) -> None:
     """Replace *path* with *data*: unique 0600 temp file, fsync, rename, fsync
-    the directory. Raises ``OSError``; the old file is then untouched."""
+    the directory. Raises ``OSError``; the old file is then untouched.
+
+    ``unchanged`` is asked right before the rename; when it says no,
+    :class:`FileChanged` is raised."""
     make_private_dir(path.parent)
     remove_stale_temps(path)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
@@ -272,6 +279,8 @@ def write_atomic(path: Path, data: bytes) -> None:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
+        if unchanged is not None and not unchanged():
+            raise FileChanged(f"{path.name} changed since it was read")
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -364,14 +373,21 @@ class SealedFile:
                 return "blocked", None
             return ("missing", None) if set_aside(self.path) else ("blocked", None)
 
-    def write(self, plaintext: bytes) -> None:
+    def snapshot(self) -> Optional[bytes]:
+        """The bytes on disk, or ``None`` with no file. Raises ``OSError``."""
+        try:
+            return read_regular(self.path)
+        except FileNotFoundError:
+            return None
+
+    def write(self, plaintext: bytes, unchanged: Optional[Callable[[], bool]] = None) -> None:
         """Atomically replace the file. Raises ``OSError`` when it cannot."""
         if not self.sealable:
             raise OSError("this totalreclaw-core cannot seal local files")
         if self.foreign_on_disk():
             raise OSError("file needs a newer totalreclaw-core")
         data = bytes(_core().seal_local_file(bytes(self._key), self._role, self._owner, bytes(plaintext)))
-        write_atomic(self.path, data)
+        write_atomic(self.path, data, *([unchanged] if unchanged else []))
 
     def write_verified(self, plaintext: bytes) -> None:
         """:meth:`write`, then open the file again. Used before an old file is
@@ -592,8 +608,15 @@ class EntryFile:
         )
         return merged, "ok", True
 
-    def save(self, entries: list[dict], keep_empty: bool) -> None:
-        """Replace the entries. Raises ``OSError`` when it cannot."""
+    def snapshot(self) -> Optional[bytes]:
+        """What :meth:`save` can compare with. Raises ``OSError``."""
+        return self._sealed.snapshot()
+
+    def save(
+        self, entries: list[dict], keep_empty: bool, unchanged: Optional[Callable[[], bool]] = None,
+    ) -> None:
+        """Replace the entries. Raises ``OSError`` when it cannot, and
+        :class:`FileChanged` when ``unchanged`` says no (sealed file only)."""
         if self._sealed_stuck if self._sealed.sealable else self._legacy_stuck:
             raise OSError("an unreadable file is in the way")
         # An empty file is kept while it has to remember a merged old file.
@@ -603,7 +626,7 @@ class EntryFile:
             self.path.unlink(missing_ok=True)
             return
         if self._sealed.sealable:
-            self._sealed.write(self._dump(entries))
+            self._sealed.write(self._dump(entries), *([unchanged] if unchanged else []))
             return
         from .crypto import encrypt
 

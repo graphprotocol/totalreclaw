@@ -396,12 +396,13 @@ export async function handlePluginImportFrom(
     // nonce zombies from blocking subsequent UserOps (AA25).
     let totalStored = 0;
     let storeError: string | undefined;
+    let leftOut = 0;
     const batchSize = 50;
 
     for (let i = 0; i < extractedFacts.length; i += batchSize) {
       const batch = extractedFacts.slice(i, i + batchSize);
       try {
-        const stored = await storeExtractedFacts(batch, logger);
+        const stored = await storeExtractedFacts(batch, logger, undefined, (n) => { leftOut += n; });
         totalStored += stored;
 
         logger.info(
@@ -427,6 +428,7 @@ export async function handlePluginImportFrom(
       imported: totalStored,
       skipped: parseResult.facts.length - totalStored,
       stopped_early: !!storeError,
+      sensitive_left_out: leftOut,
       warnings: importWarnings,
       duration_ms: Date.now() - startTime,
     };
