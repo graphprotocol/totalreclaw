@@ -20,7 +20,8 @@ const PHRASE = 'test test test test test test test test test test test junk';
 process.env.TOTALRECLAW_STATE_DIR = mkdtempSync(join(tmpdir(), 'tr-forget-test-'));
 setRecoveryPhraseOverride(PHRASE);
 const keys = deriveKeys(PHRASE);
-const OWNER = `0x${'ab'.repeat(20)}`;
+// The Smart Account of PHRASE's key: records name it, and it sends.
+const OWNER = '0xa3abdc7f6334cd3ee466a115f30522377787c024';
 const SCUBA = 'User wants to get a scuba diving certification';
 const id = (n: number) => `${n.toString(16).padStart(8, '0')}-1111-4222-8333-444455556666`;
 
