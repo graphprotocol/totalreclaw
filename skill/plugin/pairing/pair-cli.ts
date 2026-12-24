@@ -129,6 +129,8 @@ export interface PairCliJsonPayload {
   mode: PairCliMode;
   expires_at_ms: number;
   qr_ascii: string;
+  /** Set on a replace: the running gateway keeps the old account until a restart. */
+  restart_required?: boolean;
 }
 
 /**
@@ -140,6 +142,8 @@ export interface PairCliUrlPinPayload {
   url: string;
   pin: string;
   expires_at_ms: number;
+  /** Set on a replace: the running gateway keeps the old account until a restart. */
+  restart_required?: boolean;
 }
 
 /**
@@ -154,6 +158,8 @@ export interface PairCliPairOnlyPayload {
   pair_url: string;
   pin: string;
   expires_at_ms: number;
+  /** Set on a replace: the running gateway keeps the old account until a restart. */
+  restart_required?: boolean;
 }
 
 // ---------------------------------------------------------------------------

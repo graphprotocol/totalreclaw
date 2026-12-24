@@ -25,7 +25,7 @@ NEVER echo / generate / ask the user to paste a recovery phrase in chat. NEVER i
 
 1. **Auto-extraction (background, every ~3 turns + at session end).** The plugin runs a `post_llm_call` hook that extracts facts from recent conversation and stores them. You don't trigger this; it runs by itself.
 
-2. **Explicit `totalreclaw_remember`** — call this only when the user says something the auto-extraction is likely to MISS or when they explicitly say "remember X" / "save that I X":
+2. **Explicit `totalreclaw_remember`** — call this only when the user explicitly says "remember X" / "save that I X", corrects a stored memory (with `replaces`), or says something the auto-extraction is likely to MISS:
    - One-off declarative statements outside a natural conversation flow ("my birthday is March 14", "I prefer Postgres over MySQL")
    - Verbatim quotes the user wants preserved exactly ("write down the AWS account ID exactly: 123…")
    - Decisions the user wants ledgered with reasoning ("we picked X because Y")
@@ -35,7 +35,7 @@ NEVER echo / generate / ask the user to paste a recovery phrase in chat. NEVER i
 
 **Restating a forgotten fact.** If `totalreclaw_remember` returns `confirmation_required: "restates_forgotten"`, the text restates something the user asked to forget and nothing was stored. Relay the message to the user and wait. Only if they say yes in a later message, call it again with the same text and that `confirm_token`. Never store it on your own.
 
-**When nothing was written.** `already_stored`: the memory is there, do nothing. `possible_duplicate`: a similar memory exists. If the new text corrects it, call again with `replaces=<its id>`; if it is a separate fact, with `force=true`. `suppressed`: automatic extraction will save it, do nothing.
+**When nothing was written.** `already_stored`: the memory is there, do nothing. `possible_duplicate`: a similar memory exists. If the new text corrects it, call again with `replaces=<its id>`; if it is a separate fact, with `force=true`. `suppressed`: automatic extraction will save it, do nothing. Do not say that it is saved.
 
 **Hermes' built-in `memory` tool** keeps the short profile (`USER.md` / `MEMORY.md`) Hermes loads every session. It runs alongside TotalReclaw. For "remember X", use `totalreclaw_remember`, not the built-in tool. The exception is when the user names the built-in store ("write this to USER.md", "MEMORY.md", "built-in memory"): then use the built-in `memory` tool as asked. Entries you add or edit there are copied into the vault by themselves, so don't repeat them with `totalreclaw_remember`. Removing an entry there only frees room in the profile and does NOT forget it in TotalReclaw.
 
@@ -100,11 +100,11 @@ Pattern is always **recall first → mutate second**, because the mutation tools
 - User asks to change the model that extracts/stores memories ("use glm-5.3-flash for memories") → `totalreclaw_set_extraction_model` with that model id (`default` resets). Never edit `.env` or restart for this; otherwise the model is automatic, so don't bring it up.
 - "import from Mem0 / ChatGPT / Claude / Gemini / mcp-memory-server" → `totalreclaw_import_from` with `dry_run=True` first to show the estimated number of memories and time, then ask the user to confirm before the real run. Import is a Pro feature: if a result has `blocked: true`, relay its `message` and import nothing. `reason: "import_is_pro_only"` → offer `totalreclaw_upgrade`. `reason: "tier_unknown"` → the plan could not be checked; ask the user to try again shortly. Never say anything was imported.
 - A result that says "Given up after ..." → tell the user which conversations (`given_up_conversations` in `totalreclaw_import_status`). Only if they ask to try those again, import the same file with `include_given_up=true`.
-- The real run of `totalreclaw_import_from` works in the BACKGROUND (only very small imports finish at once). Tell the user that they can keep chatting, and use `totalreclaw_import_status` when they ask. `totalreclaw_import_batch` is refused while it runs. If an import did not finish, run the same import again: finished parts are skipped.
+- The real run of `totalreclaw_import_from` works in the BACKGROUND (only very small imports finish at once). Tell the user that they can keep chatting, and use `totalreclaw_import_status` when they ask. `totalreclaw_import_batch` is refused while it runs. If an import did not finish, tell the user, and run it again only if they want it: finished parts are skipped. Never restart an import that the user stopped.
 - **One-shot / short-lived sessions** (e.g. `hermes chat -q`): the background task ends with the process. There, drive `totalreclaw_import_batch` **synchronously in a loop** (increasing `offset` until `is_complete`) instead, or use a long-lived gateway/daemon.
 - **Attached/dropped files**: if the user drops or attaches an export file (ChatGPT export zip, Gemini Takeout HTML), pass its path directly as `file_path` — the ChatGPT zip works as-is, no unzipping.
 - **Privacy disclosure (mandatory, ChatGPT/Gemini/Claude)**: the tool returns `disclosure_required` + a one-time `disclosure_token` before any extraction — relay its message to the user **verbatim** (it names the exact LLM provider that will read their past conversations in cleartext; NEVER compose your own disclosure wording), get explicit consent, then re-call with `disclosure_confirmed=true` **and** the `disclosure_token`. Consent without the token is rejected — you cannot pre-consent on the user's behalf. If the user declines, stop — nothing is processed. Resuming an import never re-prompts.
-- **URLs**: a download link can be passed as `url`. Trusted export hosts (chatgpt.com, openai.com, takeout.google.com, googleapis.com, claude.ai, anthropic.com) fetch directly; for any other host the tool returns `url_confirmation_required` — warn the user and only re-call with `url_confirmed=true` if they explicitly trust the source.
+- **URLs**: a download link can be passed as `url`. Trusted export hosts (chatgpt.com, openai.com, takeout.google.com, claude.ai, anthropic.com) fetch directly; for any other host the tool returns `url_confirmation_required` — warn the user and only re-call with `url_confirmed=true` if they explicitly trust the source.
 
 ## Tiers + pricing
 
@@ -113,7 +113,7 @@ Pattern is always **recall first → mutate second**, because the mutation tools
 | Tier | Monthly memory cap | Notes |
 |---|---|---|
 | **Free** | Monthly cap: `free_writes_limit` from `totalreclaw_status` | Permanent, end-to-end encrypted. No credit card. Cap resets monthly. |
-| **Pro** | Higher monthly cap: `upgrade_writes_limit` while on Free, `free_writes_limit` once on Pro (price: the pricing URL) | Same encryption + ownership. Adds import and LLM-guided dedup. Stripe checkout via `totalreclaw_upgrade`. |
+| **Pro** | Higher monthly cap: `upgrade_writes_limit` while on Free, `free_writes_limit` once on Pro (price: the pricing URL) | Same encryption + ownership. Adds import. Stripe checkout via `totalreclaw_upgrade`. |
 
 Encryption, ownership and on-chain durability are identical in both.
 
@@ -172,7 +172,7 @@ Only fall back to a shell command for a chat-app user if `/restart` answered "no
 - User says done but `credentials.json` missing → PIN expired or wrong phrase entered; call `totalreclaw_pair` again.
 - Never write a pair link or relay host from memory in your replies. Give only the URL a tool returned: the relay may be staging, and a remembered production address would send the user to the wrong place.
 - `totalreclaw_report_qa_bug` (RC builds only) returns `filed: false` or an `error` → the report was NOT filed. Tell the user so in your next message, quote the error word for word and give the `draft_path`. Never say it was filed. On a stable build the tool does not exist: say so, don't improvise another way to file.
-- `totalreclaw_pair` returns `already_configured` → an account is already set up; tell the user. Only if they ask to replace it, call again with `replace=true`: the pairing page warns them and only they can confirm there. Never move, rename or delete `credentials.json` to get around this.
+- `totalreclaw_pair` returns `already_configured` → an account is already set up; tell the user. Only if they ask to replace it, or they pasted a recovery phrase into chat (then with `mode=generate`), call again with `replace=true`: the pairing page warns them and only they can confirm there. Never move, rename or delete `credentials.json` to get around this.
 - `TotalReclaw not configured` → no account yet: call `totalreclaw_pair`. A message that a stored phrase or key bundle cannot be used is different: relay it, and don't offer a new account.
 - `memory_off_in_group` → memory is off in this group, job or agent message. Relay `user_note` once. It does not mean that there are no memories. Only the owner can allow it, with `/totalreclaw-groups`; you cannot, so don't edit `groups.json` or try another way.
 

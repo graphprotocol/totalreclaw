@@ -10,12 +10,16 @@ If you already have OpenClaw running, install the plugin from the OpenClaw CLI �
 
 ```bash
 openclaw plugins install @totalreclaw/totalreclaw
+openclaw plugins enable totalreclaw
 ```
+
+`enable` binds the memory slot: a no-op on a clean install, needed on a reinstall.
 
 For release-candidate builds (newer features, may be unstable), append `@rc` to the plugin name:
 
 ```bash
 openclaw plugins install @totalreclaw/totalreclaw@rc
+openclaw plugins enable totalreclaw
 ```
 
 > **OpenClaw 2026.9.x consent prompts.** Newer OpenClaw releases gate a fresh npm install behind two consent checks (npm-source trust, then per-plugin capabilities) and you confirm each when asked. If you install from a script or other non-interactive shell — where there is no prompt to answer — pass the CLI's own flags instead: `openclaw plugins install --force --accept-capabilities @totalreclaw/totalreclaw`. That `--force` answers the source-trust gate on a fresh install only; the separate never-`--force`-a-reinstall rule in [`openclaw-setup.md`](./openclaw-setup.md) is unchanged.
@@ -30,7 +34,7 @@ After install, ask your agent something like *"set up TotalReclaw"* or just *"re
 2. **Generate or paste a 12-word recovery phrase** — the browser handles this end-to-end encrypted, so the phrase never enters the chat or the relay. Pick *Set up* for a fresh phrase, or *Log in* if you already have one from another device.
 3. **Confirm.** The browser will tell you when you are all set.
 
-You are then on the free tier (250 memories per month on Gnosis mainnet, E2E encrypted, no credit card required). Pro tier raises the cap to 3,000 memories per month — pay via the `totalreclaw_upgrade` tool or visit <https://totalreclaw.xyz/pricing>. Self-hosting and custom relays are also documented at that link.
+You are then on the free tier (250 memories per month on Gnosis mainnet, E2E encrypted, no credit card required). Pro tier raises the cap to 3,000 memories per month — pay via `openclaw totalreclaw upgrade` or visit <https://totalreclaw.xyz/pricing>. Self-hosting and custom relays are also documented at that link.
 
 ## Write down the recovery phrase
 
@@ -56,8 +60,6 @@ Memory works in direct chats. Groups need to be allowed by the owner: send `/tot
 TotalReclaw is end-to-end encrypted. The TotalReclaw relay only forwards encrypted bundles between your device and the blockchain — it never sees plaintext, can't read your memories, and could be replaced by any compatible relay without losing data. Storage lives on Gnosis mainnet, indexed by The Graph. No single company controls or can read your memories.
 
 ## Troubleshooting
-
-**After installing, always run `openclaw plugins enable totalreclaw`.** It binds the memory slot. On a clean install it's a harmless no-op; on a reinstall over a previous version it's what stops the plugin from landing disabled (memory slot stuck at `memory-core` → memory tools and pairing don't work).
 
 **If the install reports `already exists` / `delete it first` on a re-run, do NOT use `--force`** (it produces a broken, disabled install). Instead clean the leftover package dir and reinstall:
 

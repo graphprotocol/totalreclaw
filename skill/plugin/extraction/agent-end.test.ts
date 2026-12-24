@@ -113,6 +113,8 @@ function assert(cond: boolean, name: string): void {
 
 const { default: plugin } = await import('../index.js');
 const hooks = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+/** The handlers as registered, for a session that is not a direct chat. */
+const raw = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
 const lines: string[] = [];
 const log = (line: string) => { lines.push(line); };
 const noop = (): void => {};
@@ -127,6 +129,7 @@ plugin.register({
   registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
   // Each test session is a direct chat; the key form is what the host gives for one.
   on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => {
+    raw.set(name, fn);
     hooks.set(name, (event, ctx) => {
       const c = ctx as { sessionKey?: string; sessionId?: string };
       const session = c.sessionKey || c.sessionId || 'default';
@@ -745,6 +748,21 @@ plugin.register({
 assert(commands > 0 && !lines.some((l) => l.includes('extraction LLM')), `without a runtime the CLI commands are still registered (${commands})`);
 
 Date.now = realNow;
+
+// --- While an import runs: the group bookkeeping still runs, and the mark stays ---
+{
+  const { isImportInProgress, setImportInProgress } = await import('../import/import-runtime.js');
+  const group = 'agent:main:telegram:group:-100';
+  const marks = path.join(dir, 'groups-marks.json');
+  const closed = () => fs.existsSync(marks) && JSON.parse(fs.readFileSync(marks, 'utf8')).closed?.[group];
+  setImportInProgress(true);
+  prompts = [];
+  await raw.get('agent_end')!({ messages: [{ role: 'user', content: 'said in a group' }, { role: 'assistant', content: 'Noted.' }], success: true }, { sessionKey: group });
+  assert(!!closed(), 'what a group said during an import is closed');
+  await hooks.get('agent_end')!({ messages: [{ role: 'user', content: 'said in another chat' }, { role: 'assistant', content: 'Noted.' }], success: true }, { sessionKey: 'agent:main:other' });
+  assert(isImportInProgress() && prompts.length === 0, 'the end of a turn does not clear the import mark');
+  setImportInProgress(false);
+}
 
 fs.rmSync(home, { recursive: true, force: true });
 console.log(`# ${passed}/${passed + failed} passed`);

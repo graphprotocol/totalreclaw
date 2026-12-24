@@ -31,6 +31,9 @@ let storeFails = false;
 let storedBefore = 0;
 let cutOff = false;
 let onExtraction: () => void = () => {};
+/** A request that holds this text is answered only when `held` is called. */
+let hold = '';
+let held: (() => void) | undefined;
 let leftOut = 0;
 let tier: { managed: boolean; tier: string | null } = { managed: false, tier: null };
 let answer = '{"topics":[],"facts":[]}';
@@ -51,7 +54,7 @@ let calls = 0;
 const server = http.createServer((q, r) => {
   let body = '';
   q.on('data', (x) => (body += x));
-  q.on('end', () => {
+  const reply = () => {
     calls++;
     const extraction = body.includes('Extract ALL valuable');
     const ok = extraction && !(refuse && body.includes(refuse));
@@ -62,6 +65,9 @@ const server = http.createServer((q, r) => {
     r.end(JSON.stringify(ok
       ? { choices: [{ message: { content: cutOff ? '{"topics":[],"facts":[{"te' : answer }, finish_reason: cutOff ? 'length' : 'stop' }] }
       : { error: { message: 'refused' } }));
+  };
+  q.on('end', () => {
+    if (hold && body.includes(hold)) { hold = ''; held = reply; } else reply();
   });
 });
 
@@ -324,6 +330,28 @@ const parts = [conversation('a', [11000, 100, 11000, 100, 11000]), conversation(
   check(extractions === 1 && state?.status === 'failed' && state.unread_chunks?.join() === '1', 'another provider during the run: the rest is not sent');
   check(!!state?.errors.join().includes('model provider changed') && state.errors.join().includes(`--resume ${id}`), 'and the status says why, with the command');
   use(url);
+}
+
+// Two imports at once: the one that ends first does not end the pause.
+{
+  const begin = async (tag: string) => {
+    const own = path.join(HOME, `${tag}.json`);
+    fs.writeFileSync(own, JSON.stringify([conversation(tag, [100, 100])]));
+    const result = await handlePluginImportFrom({ source: 'chatgpt', file_path: own, disclosure_confirmed: true }, log);
+    return result.import_id as string;
+  };
+  const ends = async (id: string) => {
+    for (let i = 0; i < 400 && readImportState(id)?.status === 'running'; i++) await new Promise((ok) => setTimeout(ok, 25));
+    await new Promise((ok) => setTimeout(ok, 50));
+  };
+  hold = 'slow-0-';
+  const slow = await begin('slow');
+  const quick = await begin('quick');
+  await ends(quick);
+  check(readImportState(slow)?.status === 'running' && isImportInProgress(), 'two imports: the pause stays while one still runs');
+  held!();
+  await ends(slow);
+  check(!isImportInProgress(), 'two imports: the pause ends with the last one');
 }
 
 server.close();

@@ -126,9 +126,8 @@ def derive_bundle_from_mnemonic(
     existing ``derive_keys_from_mnemonic`` + ``derive_lsh_seed`` +
     ``derive_eoa`` outputs. No new cryptography happens in this package.
 
-    ``smart_account``: the CREATE2 Smart Account address. Required — this
-    crate has no CREATE2 helper (the address comes from an ``eth_call`` RPC
-    round-trip today; see ``client.py::_derive_smart_account_address``).
+    ``smart_account``: the CREATE2 Smart Account address. Required:
+    compute it with ``client.py::smart_account_of_owner``.
     """
     json_str = call_core(
         totalreclaw_core.derive_bundle_from_mnemonic,
