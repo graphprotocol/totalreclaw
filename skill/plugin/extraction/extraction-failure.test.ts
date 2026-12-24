@@ -225,6 +225,7 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
     ['active memory', `${active}I moved to Lisbon`],
     ['our recall block', '<memories source="totalreclaw" note="x">\nUser likes tea\n</memories>\nI moved to Lisbon'],
     ['12.18 header', 'Conversation info: ⟦openclaw:ctx⟧\n```json\n{"id":1}\n```\n\nI moved to Lisbon'],
+    ['12.18 header with a bracket', 'Conversation context (chronological, selected for current message): ⟦openclaw:ctx⟧\n```json\n{"id":1}\n```\n\nI moved to Lisbon'],
     ['channel context at the end', 'I moved to Lisbon\n\nContext: ⟦openclaw:ctx⟧\nchannel topic'],
   ]) {
     const got = messageToText({ role: 'user', content: text })?.content;

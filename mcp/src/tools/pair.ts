@@ -754,8 +754,11 @@ export async function handlePair(
   // a different vault, so only the user may confirm it, on the pair page.
   // `replace=true` only opens a replace-mode session; it authorises nothing.
   const configured = opts.isConfigured?.() ?? false;
+  // An account that could not start (perhaps one from the environment, with no
+  // file) is still an account.
+  const failedStart = opts.getUnusableCredentials?.()?.reason === 'activation_failed';
   let replace = false;
-  if (configured || fs.existsSync(credentialsPath)) {
+  if (configured || failedStart || fs.existsSync(credentialsPath)) {
     if (args?.replace !== true) {
       const unusable = configured ? undefined : opts.getUnusableCredentials?.();
       const message = configured

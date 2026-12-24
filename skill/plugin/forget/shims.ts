@@ -4,6 +4,7 @@
  * the plugin's (#934).
  */
 
+import { createRequire } from 'node:module';
 import { blobIsPinned } from '../extraction/write-gate.js';
 import { pinForgetConfirmation } from '../memory/pin-confirm.js';
 
@@ -28,6 +29,13 @@ export class RelayReadBlocked extends Error {
     super('relay reads are blocked');
     this.name = 'RelayReadBlocked';
   }
+}
+
+const requireWasm = createRequire(import.meta.url);
+
+/** Core's sensitive-data filter, for the generated pii-check.ts (#1095). */
+export function corePiiFilter(text: string): string {
+  return (requireWasm('@totalreclaw/core') as typeof import('@totalreclaw/core')).piiFilter(text);
 }
 
 type ToolResponse = { content: Array<{ type: string; text: string }> };

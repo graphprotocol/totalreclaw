@@ -98,6 +98,8 @@ export interface ServerSetupDeps {
    * user against the relay. Optional; omitted means "treat as configured".
    */
   isUnconfigured?: () => boolean;
+  /** Why a set-up account could not be loaded; `undefined` when there is none. */
+  unconfiguredReason?: () => string | undefined;
   /** Lazily build/return the self-hosted client (resource reads only). */
   getClient: () => Promise<TotalReclaw>;
 }
@@ -200,7 +202,9 @@ export function createTotalReclawServer(deps: ServerSetupDeps): Server {
             {
               uri: memoryContextResource.uri,
               mimeType: 'text/markdown',
-              text: '*Memory context is not available yet: TotalReclaw is not configured. Run totalreclaw_pair to set up an account, then use totalreclaw_recall to search memories.*',
+              text: deps.unconfiguredReason?.()
+                ? `*Memory context is not available: ${deps.unconfiguredReason()}*`
+                : '*Memory context is not available yet: TotalReclaw is not configured. Run totalreclaw_pair to set up an account, then use totalreclaw_recall to search memories.*',
             },
           ],
         };

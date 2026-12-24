@@ -23,9 +23,8 @@ printed. Mirrors ``tests/e2e/entity_trapdoor_staging_e2e.py`` /
 the macOS keychain, every output line redacted, ``X-TotalReclaw-Test: true``
 on every request.
 
-**Single-flight.** Staging ``/v1/register`` is IP-rate-limited (about 19
-minutes). Do not run this in parallel with S-PAIR-FRESH or another E2E on
-the same host — see CLAUDE.md.
+**Register limit.** ``/v1/register`` allows 50 calls per IP per hour, shared
+by all runs on the same host. A ``429`` from it is that limit.
 
 Usage:
   PYTHONPATH=src python tests/e2e/read_block_staging_e2e.py

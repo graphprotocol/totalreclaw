@@ -42,6 +42,7 @@
  * Usage from container: `docker exec tr-openclaw node ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js status --json`
  */
 
+import { FILTER_ERROR_CATEGORY, piiDecision } from '../forget/pii-check.js';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { dirname } from 'node:path';
@@ -105,6 +106,7 @@ import { LSHHasher } from '../embedding/lsh.js';
 import { encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
 import { computeEntityTrapdoor } from '../extraction/claims-helper.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
+import { inAgentShell } from '../chat-groups/agent-shell.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -390,7 +392,7 @@ async function cmdPair(args: string[]): Promise<void> {
 // Command: remember
 // ---------------------------------------------------------------------------
 
-async function cmdRemember(rawArgs: string[]): Promise<void> {
+export async function cmdRemember(rawArgs: string[]): Promise<void> {
   const [jsonMode, args] = popFlag(rawArgs, '--json');
   const text = args.join(' ').trim();
   if (!text) {
@@ -403,6 +405,17 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
   const checkOff = ctx.forgotten.cannotRead ? CHECK_OFF : undefined;
   if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
     die('remember refused: this restates something you asked to forget. Ask the agent to save it (memory_save).');
+  }
+
+  // No user turn here, so no question: a blocked text is refused (#1095).
+  const sensitive = piiDecision(text);
+  if (sensitive.decision === 'block') {
+    die(`remember refused: ${sensitive.message ?? 'this text holds sensitive data.'} Ask the agent to save it (memory_save).`);
+  }
+  const unchecked = sensitive.category === FILTER_ERROR_CATEGORY
+    ? 'The sensitive-data check could not run, so this text was not checked.' : undefined;
+  if (unchecked) {
+    process.stderr.write(`${unchecked}\n`);
   }
 
   // Build a Memory Taxonomy v1 claim blob (matches storeExtractedFacts shape).
@@ -475,7 +488,7 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
       // claim_count = 1 here (single fact stored). Computing the full vault
       // count would require an extra subgraph query on every remember and
       // isn't worth the latency.
-      log(JSON.stringify({ ok: true, id: factId, claim_count: 1, ...(checkOff ? { forgotten_check: checkOff } : {}) }));
+      log(JSON.stringify({ ok: true, id: factId, claim_count: 1, ...(checkOff ? { forgotten_check: checkOff } : {}), ...(unchecked ? { sensitive_check: unchecked } : {}) }));
     } else {
       if (checkOff) log(checkOff);
       log(`ok — stored memory (id=${factId}, tx=${submitResult.txHash || 'pending'})`);
@@ -822,6 +835,11 @@ export async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = args[0];
 
+  // In an agent's shell there is no chat to check, so memory is not reachable
+  // from it: the agent has the memory tools, which follow the group rule.
+  if (inAgentShell() && ['remember', 'recall', 'forget', 'pin', 'unpin', 'retype', 'set_scope', 'export', 'import'].includes(cmd ?? '')) {
+    die(`${cmd} does not run in an agent's shell. Use the memory tools, or run it in your own terminal.`);
+  }
   switch (cmd) {
     case 'status': {
       const [jsonMode] = popFlag(args.slice(1), '--json');
