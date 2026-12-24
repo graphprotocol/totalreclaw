@@ -750,7 +750,7 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
           ...(result.action ? { action: result.action } : {}),
           ...(result.details ?? {}),
           ...(result.error ? { error: result.error } : {}),
-          message,
+          message: result.details?.sensitive_check ? `${message} ${String(result.details.sensitive_check)}` : message,
         });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);

@@ -67,7 +67,11 @@ function screenOne(fact: ExtractedFact, categories: Set<string>): ExtractedFact 
 }
 
 /** An automatic write stores only what the filter allows. */
-export function screenAutomatic(facts: ExtractedFact[], log: (message: string) => void): ExtractedFact[] {
+export function screenAutomatic(
+  facts: ExtractedFact[],
+  log: (message: string) => void,
+  onLeftOut: (count: number) => void = () => {},
+): ExtractedFact[] {
   const categories = new Set<string>();
   let leftOut = 0;
   const kept = facts.flatMap((fact) => {
@@ -77,6 +81,7 @@ export function screenAutomatic(facts: ExtractedFact[], log: (message: string) =
     if (!screened) leftOut++;
     return screened ? [screened] : [];
   });
+  if (leftOut > 0) onLeftOut(leftOut);
   if (categories.size > 0) {
     log(`Sensitive-data check: left out ${leftOut} memory(ies) (categories=${[...categories].join(', ')})`);
   }

@@ -391,7 +391,7 @@ async function cmdPair(args: string[]): Promise<void> {
 // Command: remember
 // ---------------------------------------------------------------------------
 
-async function cmdRemember(rawArgs: string[]): Promise<void> {
+export async function cmdRemember(rawArgs: string[]): Promise<void> {
   const [jsonMode, args] = popFlag(rawArgs, '--json');
   const text = args.join(' ').trim();
   if (!text) {
@@ -411,8 +411,10 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
   if (sensitive.decision === 'block') {
     die(`remember refused: ${sensitive.message ?? 'this text holds sensitive data.'} Ask the agent to save it (memory_save).`);
   }
-  if (sensitive.category === FILTER_ERROR_CATEGORY) {
-    process.stderr.write('The sensitive-data check could not run, so this text was not checked.\n');
+  const unchecked = sensitive.category === FILTER_ERROR_CATEGORY
+    ? 'The sensitive-data check could not run, so this text was not checked.' : undefined;
+  if (unchecked) {
+    process.stderr.write(`${unchecked}\n`);
   }
 
   // Build a Memory Taxonomy v1 claim blob (matches storeExtractedFacts shape).
@@ -485,7 +487,7 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
       // claim_count = 1 here (single fact stored). Computing the full vault
       // count would require an extra subgraph query on every remember and
       // isn't worth the latency.
-      log(JSON.stringify({ ok: true, id: factId, claim_count: 1, ...(checkOff ? { forgotten_check: checkOff } : {}) }));
+      log(JSON.stringify({ ok: true, id: factId, claim_count: 1, ...(checkOff ? { forgotten_check: checkOff } : {}), ...(unchecked ? { sensitive_check: unchecked } : {}) }));
     } else {
       if (checkOff) log(checkOff);
       log(`ok — stored memory (id=${factId}, tx=${submitResult.txHash || 'pending'})`);

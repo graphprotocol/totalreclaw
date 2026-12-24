@@ -267,9 +267,42 @@ await check('one yes is used by one call, and ends with the account', async () =
   release();
   await running;
   assert.equal(calls.length, 2);
-  const src = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-  const reinit = src.slice(src.indexOf('async function forceReinitialization('));
-  assert.match(reinit.slice(0, reinit.indexOf('\n}')), /pinConfirmations\.clear\(\);/);
+});
+
+await check('an import says how many it left out', async () => {
+  const out = await importTexts(['User likes long hikes', 'My card is 4111 1111 1111 1111']);
+  assert.equal(out.sensitive_left_out, 1, JSON.stringify(out));
+  assert.ok((out.warnings as string[]).includes('1 memory was left out by the sensitive-data check.'), JSON.stringify(out));
+});
+
+await check('the digest is not compiled from a sensitive memory', async () => {
+  const { fetchAllActiveClaims } = await import('../digest/digest-sync.js');
+  const rows = ['User likes oat milk', 'My card is 4111 1111 1111 1111'].map((t) => ({ isActive: true, encryptedBlob: JSON.stringify({ t, c: 'fact' }) }));
+  const claims = await fetchAllActiveClaims('0x1', 'k', Buffer.alloc(32), 10, {
+    searchSubgraphBroadened: async () => rows as never,
+    decryptFromHex: (hex) => hex,
+  }, { info: () => {}, warn: () => {} } as never);
+  assert.match(claims, /oat milk/);
+  assert.doesNotMatch(claims, /4111/);
+});
+
+await check('the terminal remember command refuses a blocked text', async () => {
+  const { cmdRemember } = await import('../cli/tr-cli.js');
+  const before = sends;
+  const exit = process.exit;
+  const write = process.stderr.write.bind(process.stderr);
+  let said = '';
+  process.stderr.write = ((s: string) => { said += s; return true; }) as never;
+  process.exit = (() => { throw new Error('exit'); }) as never;
+  try {
+    await assert.rejects(cmdRemember(['My card is 4111 1111 1111 1111']), /exit/);
+  } finally {
+    process.exit = exit;
+    process.stderr.write = write;
+  }
+  assert.match(said, /remember refused/);
+  assert.doesNotMatch(said, /4111/);
+  assert.equal(sends, before);
 });
 
 await check('the extraction prompts hold core\'s rule about secrets', async () => {

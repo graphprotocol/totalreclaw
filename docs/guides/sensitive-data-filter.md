@@ -26,6 +26,7 @@ The filter works on patterns. It can miss a secret written in an unusual way, so
 ## What happens
 
 - **Automatic memory** (Hermes and OpenClaw extraction every few turns, session summaries, imports on OpenClaw, mirrors of Hermes' built-in memory tool): anything the filter catches is dropped. In a session summary, a list entry (an outcome, a topic, a file name) is removed on its own; the summary is dropped only when its text or title is caught, or when the text, the title, the summary text and the entries together hold a clear match.
+- The OpenClaw digest is built only from memories the filter allows. An import of exported memories says how many it left out.
 - **Session summaries the agent writes with `totalreclaw_debrief`** (MCP): a list entry is removed in the same way. If the text itself is a clear match, the agent asks you first. Only the category is logged, never the text.
 - **The OpenClaw plugin's remember command in a terminal:** a clear match is not stored, and there is no override there.
 - **When you ask the agent to remember something:**

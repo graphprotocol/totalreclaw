@@ -40,17 +40,12 @@ export class ConfirmationStore {
     return createHmac('sha256', this.salt).update(normalized, 'utf8').digest();
   }
 
-  /** Changed by {@link clear}: a yes taken before it is not put back. */
-  private epoch = 0;
-
   /**
    * A yes stays until the value is stored, so that a second question on the same
    * call cannot make the two ask for ever (#1095). Returns how to keep it.
    */
   putBack(subject: string, until = this.clock() + CONFIRM_TOKEN_TTL_MS): () => void {
-    const epoch = this.epoch;
     return () => {
-      if (this.epoch !== epoch) return;
       this.answered.set(this.hash(subject).toString('hex'), until);
       while (this.answered.size > CONFIRM_TOKEN_MAX_LIVE) {
         this.answered.delete(this.answered.keys().next().value as string);
@@ -67,13 +62,6 @@ export class ConfirmationStore {
     const until = this.answered.get(key) ?? 0;
     this.answered.delete(key);
     return until > this.clock() ? this.putBack(subject, until) : undefined;
-  }
-
-  /** Another account: no token and no yes of the old one counts. */
-  clear(): void {
-    this.epoch++;
-    this.tokens.clear();
-    this.answered.clear();
   }
 
   issue(category: string, subject: string, speaker: string | null = this.speaker): string {

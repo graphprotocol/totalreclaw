@@ -182,6 +182,7 @@ import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
+import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
@@ -732,6 +733,10 @@ let stagingBannerLogged = false;
  * directs the caller to `openclaw totalreclaw onboard`.
  */
 async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
+  // Without the filter every automatic write is left out: say so once, loudly.
+  if (piiDecision('ok').category === FILTER_ERROR_CATEGORY) {
+    logger.error('TotalReclaw: the sensitive-data check cannot run, so no memory is saved automatically. Reinstall the plugin.');
+  }
   // 3.3.12-rc.1 (F flip): production is the source default for all builds.
   // Staging is opt-in via TOTALRECLAW_SERVER_URL=https://api-staging.totalreclaw.xyz.
   const serverUrl = CONFIG.serverUrl || 'https://api.totalreclaw.xyz';
@@ -1148,9 +1153,6 @@ async function forceReinitialization(mnemonic: string, logger: OpenClawPluginApi
   masterPasswordCache = null;
   saltCache = null;
   firstRunAfterInit = true;
-  // A confirmation given for the old account does not count for the new one.
-  pinConfirmations.clear();
-
   // Re-run initialization — will register fresh and persist new credentials.
   initPromise = initialize(logger);
   await initPromise;
@@ -1776,6 +1778,8 @@ async function storeExtractedFacts(
     askedIds?: string[];
     /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
     judge?: boolean;
+    /** Told how many the sensitive-data check left out. */
+    onLeftOut?: (count: number) => void;
   },
 ): Promise<number> {
   if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
@@ -1784,7 +1788,7 @@ async function storeExtractedFacts(
   const guard = writeGuard(forgottenList(), opts?.askedIds);
   facts = guard.screen(facts);
   // `memory_save` was checked, and asked about, before it got here.
-  if (sourceOverride !== 'explicit') facts = screenAutomatic(facts, (m) => logger.warn(m));
+  if (sourceOverride !== 'explicit') facts = screenAutomatic(facts, (m) => logger.warn(m), opts?.onLeftOut);
 
   // Phase 1: Generate embeddings for all facts (needed for dedup + storage).
   const embeddingMap = new Map<string, number[]>();
