@@ -16,7 +16,11 @@ import { MARKS_FILE, addMark, clearMark, readClosed, readMarks, replaceBrokenMar
 const [, , writer, writerDir] = process.argv;
 if (writer) {
   await new Promise((go) => { process.once('message', go); process.send!('up'); });
-  for (let i = 0; i < 100; i++) addMark(writerDir, `${writer}-${i}`, 'g');
+  for (let i = 0; i < 100; i++) {
+    addMark(writerDir, `${writer}-${i}`, 'g');
+    // A short pause: without it, one writer can keep the lock from the other for over a second.
+    await new Promise((go) => setTimeout(go, Math.random() * 4));
+  }
   process.exit(0);
 }
 

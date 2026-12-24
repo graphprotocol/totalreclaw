@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -231,7 +232,7 @@ def test_without_the_function_the_reason_is_as_before(home, monkeypatch, functio
         install(monkeypatch, function)
     assert nous(home, monkeypatch) is None
     reason = L.llm_unavailable_reason()
-    assert reason.startswith("TotalReclaw cannot use provider nous for extraction.")
+    assert reason.startswith("TotalReclaw cannot use provider nous for extraction with this Hermes.")
 
 
 class _Failure(Exception):
@@ -431,3 +432,149 @@ def test_a_dead_stored_key_is_not_taken(home, monkeypatch):
             {"access_token": "k-good", "priority": 1}]
     hermes(home, monkeypatch, cfg("anthropic"), auth={"credential_pool": {"anthropic": rows}})
     assert L.detect_llm_config().api_key == "k-good"
+
+
+@pytest.mark.parametrize("result", [(None, None), RuntimeError(SECRET)])
+def test_no_sign_in_is_one_reason_and_no_call(home, monkeypatch, result):
+    calls = stand_in(monkeypatch)
+
+    def resolve_provider_client(provider, model=None, async_mode=False, explicit_base_url=None):
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    sys.modules["agent.auxiliary_client"].resolve_provider_client = resolve_provider_client
+    assert nous(home, monkeypatch) is None
+    expected = (
+        "Hermes could not check provider nous (RuntimeError): see its log"
+        if isinstance(result, Exception)
+        else "no sign-in for provider nous: sign in to it in Hermes"
+    )
+    assert L.llm_unavailable_reason() == expected
+    assert calls == []
+
+
+@pytest.mark.parametrize("status", [401, 402, 429, 500])
+def test_only_the_named_provider_is_called(home, monkeypatch, status):
+    """A stand-in that falls back as Hermes does: to the main model that is
+    bound, when the named provider fails."""
+    stand_in(monkeypatch)
+    module = sys.modules["agent.auxiliary_client"]
+    sent: list[str] = []
+    bound = {"provider": "openrouter", "model": "session-model"}  # the chat's own
+
+    @contextlib.contextmanager
+    def scoped_runtime_main(main_runtime):
+        nonlocal bound
+        before, bound = bound, main_runtime
+        try:
+            yield
+        finally:
+            bound = before
+
+    class Refused(Exception):
+        status_code = status
+
+    async def async_call_llm(task=None, *, provider=None, model=None, base_url=None,
+                             api_key=None, main_runtime=None, messages, temperature=None,
+                             max_tokens=None, tools=None, timeout=None, extra_body=None,
+                             reasoning_config=None, route_info=None):
+        sent.append(provider)
+        if bound["provider"] != "auto":
+            sent.append(bound["provider"])
+            return reply()
+        raise Refused()
+
+    module.scoped_runtime_main = scoped_runtime_main
+    module.async_call_llm = async_call_llm
+    with pytest.raises((httpx.HTTPError, L.LLMUpstreamOutageError)):
+        ask(nous(home, monkeypatch))
+    assert set(sent) == {"nous"}
+
+
+def test_two_stored_sign_ins_that_are_not_ranked(home, monkeypatch):
+    stand_in(monkeypatch)
+    rows = [{"access_token": "k-one"}, {"access_token": "k-two"}]
+    hermes(home, monkeypatch, cfg("nous"), auth={"credential_pool": {"nous": rows}})
+    assert L.detect_llm_config() is None
+    assert "several sign-ins" in L.llm_unavailable_reason()
+    assert "priority number" in L.llm_unavailable_reason()
+
+
+def test_stored_sign_ins_with_different_addresses(home, monkeypatch):
+    stand_in(monkeypatch)
+    rows = [{"access_token": "k-one", "priority": 0, "base_url": "https://one.example"},
+            {"access_token": "k-two", "priority": 1, "base_url": "https://two.example"}]
+    hermes(home, monkeypatch, cfg("nous"), auth={"credential_pool": {"nous": rows}})
+    assert L.detect_llm_config() is None
+    assert "different addresses" in L.llm_unavailable_reason()
+
+
+def test_the_address_variable_differs_from_the_config(home, monkeypatch):
+    stand_in(monkeypatch)
+    config = cfg("kimi-coding")
+    config["model"]["base_url"] = OWN
+    hermes(home, monkeypatch, config, dotenv={"KIMI_BASE_URL": "https://other.example/v1"})
+    assert L.detect_llm_config() is None
+    assert "KIMI_BASE_URL" in L.llm_unavailable_reason()
+
+
+def test_a_sign_in_with_an_address_and_one_without_is_no_call(home, monkeypatch):
+    stand_in(monkeypatch)
+    rows = [{"access_token": "k-one", "priority": 0, "base_url": "https://one.example"},
+            {"access_token": "k-two", "priority": 1}]
+    hermes(home, monkeypatch, cfg("nous"), auth={"credential_pool": {"nous": rows}})
+    assert L.detect_llm_config() is None
+
+
+def test_only_the_first_store_names_the_addresses(home, monkeypatch):
+    stores = [
+        {"credential_pool": {"nous": [{"access_token": "a", "base_url": "https://own.example"}]}},
+        {"credential_pool": {"nous": [{"access_token": "b", "base_url": "https://shared.example"}]}},
+    ]
+    monkeypatch.setattr(L, "_auth_stores", lambda _home: stores)
+    assert L._stored_addresses(home, "nous") == {"https://own.example"}
+
+
+@pytest.mark.parametrize("models,expected", [(["m-one"], "m-one"), (["a", "b"], None), ([], None)])
+def test_a_custom_server_on_this_machine_without_a_model_name(home, monkeypatch, models, expected):
+    asked = []
+
+    def get(url, **kwargs):
+        asked.append(url)
+        return httpx.Response(200, json={"data": [{"id": m} for m in models]})
+
+    monkeypatch.setattr(L.httpx, "get", get)
+    monkeypatch.setattr(L, "_local_models", {})
+    config = {"model": {"provider": "custom", "base_url": "http://127.0.0.1:11434/v1", "api_key": "k-made-up"}}
+    hermes(home, monkeypatch, config)
+    got = L.detect_llm_config()
+    assert (got.model if got else None) == expected
+    assert set(asked) == {"http://127.0.0.1:11434/v1/models"}
+
+
+def test_no_model_list_is_asked_of_another_machine(home, monkeypatch):
+    monkeypatch.setattr(L.httpx, "get", lambda *a, **k: pytest.fail("asked"))
+    config = {"model": {"provider": "custom", "base_url": "https://llm.example/v1", "api_key": "k-made-up"}}
+    hermes(home, monkeypatch, config)
+    assert L.detect_llm_config() is None
+    assert "no model for provider custom" in L.llm_unavailable_reason()
+
+
+def test_a_slow_local_server_is_waited_for_once_and_not_long(monkeypatch):
+    asked, release = [], threading.Event()
+
+    def get(url, **kwargs):
+        asked.append(url)
+        release.wait(5)
+        return httpx.Response(200, json={"data": [{"id": "late"}]})
+
+    monkeypatch.setattr(L.httpx, "get", get)
+    monkeypatch.setattr(L, "_local_models", {})
+    monkeypatch.setattr(L, "_LOCAL_LIMIT_S", 0.05)
+    try:
+        assert L._only_local_model("http://127.0.0.1:1/v1", "k") == ""
+        assert L._only_local_model("http://127.0.0.1:1/v1", "k") == ""
+    finally:
+        release.set()
+    assert len(asked) == 1

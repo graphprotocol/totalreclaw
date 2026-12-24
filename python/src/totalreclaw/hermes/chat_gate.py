@@ -35,9 +35,12 @@ import time
 from collections import OrderedDict
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Optional
 
+from totalreclaw.agent.llm_client import _read_hermes_env_file, several_profiles
+from totalreclaw.forget_guard import _state_dir
 from totalreclaw.chat_groups import (
     COMMAND,
     DIRECT,
@@ -115,6 +118,10 @@ class Decision:
     job: bool = field(default=False, compare=False)
     #: Every allowed group that has a say in this call.
     groups: tuple = field(default=(), compare=False)
+    #: Several profiles: memory is off here, and the chat is a group or can come from one.
+    from_group: bool = field(default=False, compare=False)
+    #: Several profiles: memory is off here, and would be on in this direct chat.
+    direct: bool = field(default=False, compare=False)
 
 
 _host_missing_logged = False
@@ -316,10 +323,105 @@ def _chats(host: dict, serves: bool, identity: Optional[Mapping[str, Any]], hint
     return found or [Chat(UNKNOWN if serves else DIRECT)]
 
 
-def decide(identity: Optional[Mapping[str, Any]] = None, platform: Any = None) -> Decision:
+#: The kind when one Hermes process serves several profiles.
+PROFILES = "profiles"
+PROFILES_CODE = "memory_off_several_profiles"
+PROFILES_NOTE = (
+    "This Hermes serves several profiles, so I do not use memory here. Run each "
+    "profile alone (`gateway.standalone: true`)."
+)
+
+
+def _profile_bound() -> bool:
+    """Hermes says which profile this call is for."""
+    override = getattr(sys.modules.get("hermes_constants"), "get_hermes_home_override", None)
+    return bool(override and override())
+
+
+#: What chooses the vault. The process has one value of each, for all profiles.
+_VAULT_SETTINGS = (
+    "TOTALRECLAW_CREDENTIALS_PATH", "TOTALRECLAW_STATE_DIR", "TOTALRECLAW_RECOVERY_PHRASE",
+    "TOTALRECLAW_CREDENTIALS_PROVIDER", "TOTALRECLAW_EXTERNAL_CREDENTIALS_PATH",
+    "TOTALRECLAW_EXTERNAL_CREDENTIALS_JSON", "TOTALRECLAW_SERVER_URL",
+)
+
+
+def _same_vault() -> bool:
+    """The profile of this call has the vault settings of the process. A failure
+    means no."""
+    try:
+        constants = sys.modules["hermes_constants"]
+        profile = Path(constants.get_hermes_home_override()).resolve()
+        routing = getattr(constants, "get_routing_process_hermes_home", None)
+        own = Path(routing() if routing else os.environ.get("HERMES_HOME") or "~/.hermes")
+        own = own.expanduser().resolve()
+        if profile == own:
+            return True
+        theirs = _read_hermes_env_file(profile / ".env")
+        ours = _read_hermes_env_file(own / ".env")
+        return all(
+            theirs[k] == os.environ.get(k) if k in theirs else k not in ours
+            for k in _VAULT_SETTINGS
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("TotalReclaw: cannot read the settings of this profile (%s)", type(exc).__name__)
+        return False
+
+
+#: The notice about several profiles is shown once in this time.
+_NOTICE_EVERY_S = 86400
+_NOTICE_FILE = "profiles_notice"
+PROFILES_CHAT_NOTICE = (
+    "## TotalReclaw automatic memory is off\n"
+    "Tell the user, in one or two sentences: \"As soon as you have a second Hermes profile, "
+    "TotalReclaw's automatic memory is off, unless each profile runs alone "
+    "(`gateway.standalone: true`). Tools that need no model still work.\""
+)
+_noticed_at = 0.0
+
+
+def profiles_notice(chat: Decision) -> Optional[str]:
+    """For a direct chat that lost automatic memory to several profiles: what to
+    tell the user, at most once a day. ``None`` otherwise."""
+    global _noticed_at
+    if chat.kind != PROFILES or not chat.direct or chat.job:
+        return None
+    now = time.time()
+    path = _state_dir() / _NOTICE_FILE
+    try:
+        if now - max(_noticed_at, path.stat().st_mtime) < _NOTICE_EVERY_S:
+            return None
+    except OSError:
+        if now - _noticed_at < _NOTICE_EVERY_S:
+            return None
+    _noticed_at = now
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    except OSError as exc:
+        logger.debug("TotalReclaw: notice not noted (%s)", type(exc).__name__)
+    return PROFILES_CHAT_NOTICE
+
+
+def decide(
+    identity: Optional[Mapping[str, Any]] = None, platform: Any = None, explicit: bool = False,
+) -> Decision:
     """May this conversation use memory? *identity* is what the provider's
-    ``initialize()`` got; *platform* is what a turn hook got. Never raises; a
-    failure means no."""
+    ``initialize()`` got; *platform* is what a turn hook got; *explicit* is a
+    tool call. With several profiles in one process only a tool call whose
+    profile is known may. Never raises; a failure means no."""
+    chat = _decide_chat(identity, platform)
+    if several_profiles() and not (explicit and _profile_bound() and _same_vault()):
+        # The group rule is the same: a note from a group stays marked.
+        return Decision(
+            False, PROFILES, chat.group_id, chat.job, from_group=of_a_group(chat),
+            direct=chat.allowed and not chat.groups,
+        )
+    return chat
+
+
+def _decide_chat(identity: Optional[Mapping[str, Any]], platform: Any) -> Decision:
+    """The answer of :func:`decide` by the chat alone."""
     # With ``plugins.isolation: host`` Hermes runs plugins in a process of their
     # own, and tells it nothing about the chat.
     if os.environ.get("HERMES_PLUGIN_HOST_PROCESS"):
@@ -423,7 +525,7 @@ def may_copy_note(chat: Decision, session_id: Any = "") -> bool:
 def of_a_group(chat: Decision) -> bool:
     """Is this a group, a chat the owner can allow like one, or a conversation
     that can come from a group?"""
-    return chat.kind in (GROUP, CONTINUED) or bool(chat.group_id)
+    return chat.kind in (GROUP, CONTINUED) or bool(chat.group_id) or chat.from_group
 
 
 def sender_is_off() -> bool:
@@ -460,6 +562,8 @@ def note_group() -> None:
 
 def user_note(chat: Decision) -> str:
     """The sentence for the user. It never says whether a memory exists."""
+    if chat.kind == PROFILES:
+        return PROFILES_NOTE
     if chat.job:
         return JOB_NOTE
     if chat.kind == AGENT:
@@ -480,7 +584,8 @@ def turn_context(chat: Decision) -> str:
 
 def refusal(chat: Decision) -> str:
     """What a tool answers instead of touching the vault."""
-    return json.dumps({"error": ERROR_CODE, "user_note": user_note(chat)})
+    code = PROFILES_CODE if chat.kind == PROFILES else ERROR_CODE
+    return json.dumps({"error": code, "user_note": user_note(chat)})
 
 
 def gated(handler: Callable[..., Any]) -> Callable[..., Any]:
@@ -491,7 +596,7 @@ def gated(handler: Callable[..., Any]) -> Callable[..., Any]:
         return refusal(chat)
 
     def call(args: Any, **kwargs: Any) -> Any:
-        chat = decide()
+        chat = decide(explicit=True)
         return handler(args, **kwargs) if chat.allowed else _refuse(chat)
 
     return call

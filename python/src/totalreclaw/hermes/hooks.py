@@ -56,6 +56,7 @@ from totalreclaw.agent.pending_drain import (
     holding as _holding_claim,
     release_record,
     take_dropped_notice,
+    take_other_homes_notice,
     count_refusal,
     mark_refused,
     count_reread,
@@ -636,6 +637,8 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
         owners = _owner_addresses(state)
         outage = read_backoff.current() if owners else None
         vault = _local_vault(state)
+        if owners and (stray := take_other_homes_notice(owners, vault=vault)):
+            state.push_quota_notice(stray)
         if owners and has_pending(owners, vault=vault):
             if outage is not None:
                 # Relay reads are failing (5xx / network): the worker leaves the
@@ -799,6 +802,17 @@ def _start_drain_worker(state) -> bool:
     except Exception as exc:  # noqa: BLE001 - never break a hook
         logger.debug("pending-extract: worker start failed: %s", exc)
         return False
+
+
+def _wake_drain(state) -> None:
+    """Start the worker when batches are queued: a session that never ends
+    would otherwise keep them after a sign-in was made."""
+    try:
+        owners = _owner_addresses(state)
+        if owners and has_pending(owners, vault=_local_vault(state)):
+            _start_drain_worker(state)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("pending-extract: worker start skipped: %s", exc)
 
 
 def _auto_extract_queueing(state, **kwargs):
@@ -1216,6 +1230,10 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     chat = chat_gate.decide(platform=kwargs.get("platform"))
     if not chat.allowed:
         chat_gate.turn_was_off(kwargs.get("session_id"))
+        if chat.kind == chat_gate.PROFILES:
+            # A tool call can still be allowed.
+            notice = chat_gate.profiles_notice(chat)
+            return {"context": notice} if notice else None
         return {"context": chat_gate.turn_context(chat)}
     _pii_note_turn_started(
         kwargs.get("session_id"), chat_gate.user_message(kwargs.get("conversation_history"), kwargs.get("turn_id")))
@@ -1714,6 +1732,9 @@ def ingest_turn(
     finally:
         if due:
             _hand_back(state, chat)
+    # The chat's copy knows whether the model answered.
+    if due and getattr(chat, "_extraction_works", None) is True:
+        _wake_drain(state)
 
     # Every turn: crystallize any OTHER conversation that's gone quiet, so each
     # topic mints its own Crystal minutes after it goes silent — without waiting
@@ -2055,12 +2076,7 @@ def on_session_finalize(state: "PluginState", **kwargs) -> None:
             state.carry_conversations(carried)
     # A finalize that ran out of time journaled its batch: let the worker take
     # it now instead of waiting for the next session start (#835).
-    try:
-        owners = _owner_addresses(state)
-        if owners and has_pending(owners, vault=_local_vault(state)):
-            _start_drain_worker(state)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("pending-extract: post-finalize worker start skipped: %s", exc)
+    _wake_drain(state)
 
 
 def on_session_reset(state: "PluginState", **kwargs) -> None:
