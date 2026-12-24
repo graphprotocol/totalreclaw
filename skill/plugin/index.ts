@@ -1014,7 +1014,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   const keys = deriveKeys(masterPassword, existingSalt);
   authKeyHex = keys.authKey.toString('hex');
   encryptionKey = keys.encryptionKey;
-  ownRowsNear.clear(); // decoded rows of the account before
+  dropDecoded(); // of the account before
   dedupKey = keys.dedupKey;
   // Rows an older release left readable in the decision log (#1020).
   sealDecisionLog(encryptionKey, (line) => logger.warn(line));
@@ -1360,6 +1360,12 @@ async function generateEmbeddingCached(text: string): Promise<number[]> {
   }
   return embedding;
 }
+
+/** At a forget and at a new account: no decoded text or vector is kept. */
+const dropDecoded = (): void => {
+  ownRowsNear.clear();
+  embeddingCache.clear();
+};
 
 async function generateEmbeddingAndLSH(
   text: string,
@@ -3018,7 +3024,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     forget: async (memoryId, confirmToken) =>
       (await unreachable())
         ? { deleted: false, error: UNREACHABLE_WRITE }
-        : forget(memoryId, confirmToken).finally(() => ownRowsNear.clear()), // no forgotten text is kept
+        : forget(memoryId, confirmToken).finally(dropDecoded), // no forgotten text is kept
     quota,
     pinned,
   };

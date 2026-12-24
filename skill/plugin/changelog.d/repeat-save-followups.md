@@ -1,3 +1,3 @@
 ### Fixed
 
-- A memory that you save again is stored when the answer to its removal, one part of a large write, was lost.
+- When the removal part of a large write is refused, saving the same text again does not store a second copy.

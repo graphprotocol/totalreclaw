@@ -25,8 +25,10 @@ near.clear();
 kept('user likes tea', null);
 assert.equal(reads, 2 * own.length);
 const index = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-assert.match(index, /forget\(memoryId, confirmToken\)\.finally\(\(\) => ownRowsNear\.clear\(\)\)/);
-assert.match(index, /encryptionKey = keys\.encryptionKey;\s+ownRowsNear\.clear\(\);/);
+assert.match(index, /forget\(memoryId, confirmToken\)\.finally\(dropDecoded\)/);
+assert.match(index, /encryptionKey = keys\.encryptionKey;\s+dropDecoded\(\);/);
+assert.match(index, /const dropDecoded = \(\): void => \{\s+ownRowsNear\.clear\(\);\s+embeddingCache\.clear\(\);/);
+assert.match(index, /ownRowsNear\([^;]*?\{\s+\.\.\.incoming, threshold: getStoreDedupThreshold\(\),/);
 console.log('ok - a forget and a new account empty what is kept');
 
 // A threshold set below the floor counts: cosine 0.5 is compared then.

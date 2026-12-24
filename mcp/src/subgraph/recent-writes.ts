@@ -430,7 +430,10 @@ export async function submitTracked<R extends { success: boolean; txHash?: strin
     out++;
     left = true;
     for (const p of records) {
-      if (p.encryptedBlob === TOMBSTONE_BLOB_HEX) notes.push({ id: p.id, undo: cache.noteRemoval(owner, p.id) });
+      // Once per batch: a second note of the same row could not be taken back.
+      if (p.encryptedBlob === TOMBSTONE_BLOB_HEX && !notes.some((n) => n.id === p.id)) {
+        notes.push({ id: p.id, undo: cache.noteRemoval(owner, p.id) });
+      }
     }
     cache.markSent(owner, fresh.map((p) => p.id));
   };

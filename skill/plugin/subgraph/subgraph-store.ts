@@ -940,10 +940,13 @@ export async function submitFactBatchOnChain(
     const stored: Buffer[] = []; // for a caller that sends the rest again (#934)
     const unsure: Buffer[] = [];
     const storeFn = async (group: Buffer[]) => {
+      let sent = false; // a group that never left is not unsure
+      const beforeSend = opts.beforeSend
+        && Object.assign(() => { opts.beforeSend!(); sent = true; }, opts.beforeSend);
       const r = await runWithDataEdgeRetry(
-        holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender, opts.beforeSend),
+        holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender, beforeSend),
       ).catch((err: unknown) => {
-        if (submitOutcome(err) === 'unknown') unsure.push(...group);
+        if (sent && submitOutcome(err) === 'unknown') unsure.push(...group);
         throw err;
       });
       if (!r.success) {

@@ -214,7 +214,7 @@ const baseConfig = {
   stageHappyGroup(ctl);
   ctl.queue.get('eth_sendUserOperation')!.splice(1, 1, { result: LOST });
   try {
-    const result = await submitFactBatchOnChain(payloads, baseConfig);
+    const result = await submitFactBatchOnChain(payloads, baseConfig, { beforeSend: () => {} });
     check(result.success === false, 'lost: the batch did not succeed');
     check(result.stored?.length === 2, `lost: the answered half is stored (got ${result.stored?.length})`);
     check(
