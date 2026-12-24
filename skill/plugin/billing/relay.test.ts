@@ -124,6 +124,8 @@ try {
   for (const [label, payload, status] of [
     ['HTTP 403', { error: 'quota_exceeded' }, 403],
     ['JSON-RPC data.reason', { jsonrpc: '2.0', id: 1, error: { message: 'quota exceeded', data: { reason: 'quota_exceeded' } } }, 200],
+    ['HTTP 403, other field', { error: 'forbidden', message: 'Monthly quota exceeded' }, 403],
+    ['JSON-RPC without data', { jsonrpc: '2.0', id: 1, error: { message: 'quota exceeded' } }, 200],
   ] as const) {
     (globalThis as { fetch: typeof fetch }).fetch = makeJsonFetch(payload, status, []);
     const threw = await rpcWithRetry({ url: 'https://relay.example/v1/bundler', headers: {}, method: 'pm_sponsorUserOperation', params: [] })

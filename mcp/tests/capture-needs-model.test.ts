@@ -390,6 +390,33 @@ test('the built server without a key leaves the state alone and says so in the s
   }
 }, 150_000);
 
+test('the status says when OpenClaw writes no session files the capture can read', async () => {
+  const relay = await listen(relayHandler);
+  const server = await startServer(relay.url, { ZAI_API_KEY: 'test-key-not-real', ZAI_BASE_URL: 'http://127.0.0.1:1' });
+  try {
+    // A chat file of today: nothing to say.
+    expect(await server.status()).not.toHaveProperty('automatic_capture');
+
+    // Only files that an older OpenClaw left behind.
+    const before = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(server.chat, before, before);
+    const old = await server.status();
+    expect(old.automatic_capture).toMatchObject({ session_files: 'old' });
+    expect(old.formatted).toContain('If you chatted with OpenClaw since then, those chats were not captured.');
+    expect(old.formatted).toContain('newer OpenClaw versions (2026.9.2 and later) do not write them');
+    expect(old.formatted).toContain('@totalreclaw/totalreclaw');
+
+    // No file at all, as on a newer OpenClaw.
+    fs.rmSync(server.chat);
+    const none = await server.status();
+    expect(none.automatic_capture).toMatchObject({ session_files: 'none' });
+    expect(none.formatted).toContain('Automatic capture of OpenClaw chats: no recent chat file to read.');
+  } finally {
+    server.stop();
+    relay.close();
+  }
+}, 90_000);
+
 test.each<[string, number | string]>([['HTTP 401', 401], ['HTTP 402', 402], ['HTTP 403', 403], ['HTTP 404', 404], ['HTTP 400', 400], UNREADABLE[0], UNREADABLE[3]])(
   'the built server, model answers %s: the chat is not marked as read',
   async (_name, reply) => {

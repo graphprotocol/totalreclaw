@@ -21,6 +21,7 @@ import os
 import re
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 import types
 import unicodedata
@@ -66,7 +67,7 @@ from ..forget_guard import (
     ForgetLedger, check_parts, check_units, is_forget_request, match_forgotten_units,
 )
 from ..local_files import LocalVault
-from ..pii import check as pii_check, drop_sensitive_facts, screen_summary
+from ..pii import FILTER_ERROR_CATEGORY, check as pii_check, check_memory, drop_sensitive_facts, screen_summary
 
 
 def per_fact_results(*args, **kwargs):
@@ -714,16 +715,18 @@ ON_PAUSED_QUEUE = "queue"  # persist to the #148 pending queue (buffer is about 
 ON_PAUSED_BLIND = "blind"  # extract anyway, WARNING (messages may be lost otherwise)
 
 
-#: LLM upstream outage policy (internal #604 / product #553). A window whose
-#: extraction call stayed rate-limited or down through its whole retry budget
-#: is kept: first in the live buffer for ``LLM_OUTAGE_LIVE_RETRIES`` more
-#: cycles, then in the pending queue for the next session(s). After
-#: ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles it is dropped with a WARNING.
-LLM_OUTAGE_MAX_ATTEMPTS = 5
+#: LLM upstream outage policy (internal #604 / product #553, #1063). A window
+#: whose extraction call stayed rate-limited or down through its whole retry
+#: budget is kept: first in the live buffer for ``LLM_OUTAGE_LIVE_RETRIES`` more
+#: cycles, then in the pending queue for the next session(s). An outage is never
+#: a try that counts, and never drops a window.
 LLM_OUTAGE_LIVE_RETRIES = 2
-#: A window whose reply is cut off is dropped sooner: it costs a full reply
-#: (and one retry) each time and rarely fits later (#917).
+#: A try counts when the model answered and the answer could not be used: a
+#: reply cut off at a token limit. It costs a full reply (and one retry) each
+#: time and rarely fits later, so the window is dropped after two (#917).
 LLM_CUT_OFF_MAX_ATTEMPTS = 2
+#: ``outcome["llm"]`` when no working model could be asked (#1063).
+_NO_MODEL = ("unavailable", "error", "empty")
 
 
 # Session id to stamp on facts of a drained batch (the ORIGINAL session, #657);
@@ -837,11 +840,19 @@ def _enqueue_unprocessed(
         return None
 
 
-def _outage_streak(state) -> int:
+def _outage_streak(state, name: str = "_extraction_outage_streak") -> int:
     """Consecutive LLM-outage cycles of the active slot (0 when unset or not a
     plain non-negative int, so a ``MagicMock`` state stays safe)."""
-    v = getattr(state, "_extraction_outage_streak", 0)
+    v = getattr(state, name, 0)
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def _counted_tries(state) -> int:
+    """The tries a re-queued batch keeps: its cut-off replies, carried while it
+    is drained. Outages are no tries (#1063)."""
+    if getattr(state, "_extraction_drain", False) is not True:
+        return 0
+    return _outage_streak(state, "_extraction_cut_off_streak")
 
 
 def _set_flag(state, name: str, value) -> None:
@@ -855,23 +866,25 @@ def _requeue_after_llm_outage(
     state: "AgentState", client, messages: list[dict], on_paused: str,
     cut_off: bool = False,
 ) -> None:
-    """Keep, queue or drop a window whose extraction hit an LLM upstream outage,
-    or, with ``cut_off``, whose reply was cut off (counted the same way, but
-    reported in ``_extraction_llm_cut_off`` so that a drain goes on).
+    """Keep or queue a window whose extraction hit an LLM upstream outage, or,
+    with ``cut_off``, whose reply was cut off (reported in
+    ``_extraction_llm_cut_off`` so that a drain goes on).
 
-    Bounded: ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles in a row
-    (``LLM_CUT_OFF_MAX_ATTEMPTS`` for a cut-off reply) drop the window
-    (WARNING). Before that, the live buffer keeps it for
-    ``LLM_OUTAGE_LIVE_RETRIES`` cycles (policy permitting), then the #148
-    pending queue carries it, with its attempt count, to the next session.
+    The live buffer keeps it for ``LLM_OUTAGE_LIVE_RETRIES`` cycles (policy
+    permitting), then the #148 pending queue carries it to the next session.
+    Only a cut-off reply counts as a try and ends, after
+    ``LLM_CUT_OFF_MAX_ATTEMPTS``, in dropping the window (WARNING).
     """
-    attempt = _outage_streak(state) + 1
+    # Two streaks: outages must not use up the tries of a cut-off reply.
+    counter = "_extraction_cut_off_streak" if cut_off else "_extraction_outage_streak"
+    attempt = _outage_streak(state, counter) + 1
     n = len(messages)
     reason = "the LLM reply was cut off" if cut_off else "LLM upstream outage"
-    limit = LLM_CUT_OFF_MAX_ATTEMPTS if cut_off else LLM_OUTAGE_MAX_ATTEMPTS
-    _set_flag(state, "_extraction_llm_cut_off" if cut_off else "_extraction_llm_outage", True)
+    tried = f"attempt {attempt}/{LLM_CUT_OFF_MAX_ATTEMPTS}" if cut_off else f"{attempt} in a row"
+    if cut_off:
+        _set_flag(state, "_extraction_llm_cut_off", True)
     _set_flag(state, "_extraction_requeued", False)
-    if attempt >= limit:
+    if cut_off and attempt >= LLM_CUT_OFF_MAX_ATTEMPTS:
         logger.warning(
             "auto-extraction gave up: %s on %d attempts in a row; "
             "%d messages dropped, not extracted", reason, attempt, n,
@@ -884,23 +897,14 @@ def _requeue_after_llm_outage(
         and n <= DEFER_MAX_MESSAGES
     ):
         logger.info(
-            "auto-extraction deferred: %s (attempt %d/%d, %d messages kept "
-            "for the next cycle)", reason, attempt, limit, n,
+            "auto-extraction deferred: %s (%s, %d messages kept "
+            "for the next cycle)", reason, tried, n,
         )
         streak = attempt
         _set_flag(state, "_extraction_deferred", True)  # next cycle reads the whole buffer
-    elif where := _enqueue_unprocessed(state, client, messages, attempts=attempt, last_resort=True):
-        if where == "memory":
-            _set_flag(state, "_requeue_in_memory", True)
-        logger.info(
-            "auto-extraction deferred: %s (attempt %d/%d, %d messages queued "
-            "%s)", reason, attempt, limit, n,
-            "for the next session" if where == "disk" else "in memory only, lost if this process exits",
-        )
-        state.mark_messages_processed()
+    elif _queue_window(state, client, messages, attempts=attempt if cut_off else 0,
+                       why=f"{reason} ({tried})"):
         streak = 0
-        _set_flag(state, "_extraction_deferred", False)
-        _set_flag(state, "_extraction_requeued", True)
     else:
         logger.warning(
             "auto-extraction dropped %d messages: %s and the pending "
@@ -908,50 +912,27 @@ def _requeue_after_llm_outage(
         )
         state.mark_messages_processed()
         streak = 0
-    _set_flag(state, "_extraction_outage_streak", streak)
+    _set_flag(state, counter, streak)
 
 
-def requeue_batch_after_outage(
-    state: "AgentState", messages: list[dict], session_id: Optional[str], prior_attempts: int,
-    crystal: bool = False, source_at: Optional[str] = None, token: Optional[str] = None,
+def _queue_window(
+    state: "AgentState", client, messages: list[dict], attempts: int, why: str,
 ) -> bool:
-    """Count one failed attempt for a drained batch the session-start drain did
-    not try (the LLM was just down) and put it back on the pending queue.
-
-    Returns ``False`` when the batch was dropped instead: the attempt limit was
-    reached, there is no owner, or the queue write failed (each logged WARNING).
-
-    With ``token`` (a claimed batch) the record is changed where it is, or
-    removed at the attempt limit.
-    """
-    attempt = prior_attempts + 1
-    n = len(messages)
-    if attempt >= LLM_OUTAGE_MAX_ATTEMPTS:
-        logger.warning(
-            "auto-extraction gave up: LLM upstream outage on %d attempts in a row; "
-            "%d queued messages not extracted", attempt, n,
-        )
-        if token:
-            discard_record(token, vault=_local_vault(state))
+    """Put a window the model did not see on the pending queue and mark it
+    processed. ``False`` when it could not be kept."""
+    where = _enqueue_unprocessed(state, client, messages, attempts=attempts, last_resort=True)
+    if not where:
         return False
-    if token:
-        return release_record(token, attempts=attempt, vault=_local_vault(state))
-    owner = _owner_address(state)
-    if not owner:
-        logger.warning(
-            "auto-extraction gave up: LLM upstream outage and no owner to queue %d messages for", n,
-        )
-        return False
-    ok = "disk" == enqueue_messages(
-        owner, list(messages), session_id=session_id, attempts=attempt, crystal=crystal,
-        source_at=source_at, vault=_local_vault(state),
+    if where == "memory":
+        _set_flag(state, "_requeue_in_memory", True)
+    logger.info(
+        "auto-extraction deferred: %s, %d messages queued %s", why, len(messages),
+        "for the next session" if where == "disk" else "in memory only, lost if this process exits",
     )
-    if not ok:
-        logger.warning(
-            "auto-extraction dropped %d queued messages: LLM upstream outage and the "
-            "pending queue write failed", n,
-        )
-    return bool(ok)
+    state.mark_messages_processed()
+    _set_flag(state, "_extraction_deferred", False)
+    _set_flag(state, "_extraction_requeued", True)
+    return True
 
 
 def _defer_for_paused_reads(
@@ -990,7 +971,7 @@ def _defer_for_paused_reads(
             pass
         return True
     if on_paused == ON_PAUSED_QUEUE and _enqueue_unprocessed(
-        state, client, messages, attempts=_outage_streak(state),
+        state, client, messages, attempts=_counted_tries(state),
     ) == "disk":
         if backoff is not None:
             logger.info(read_backoff.describe(backoff, "extraction", n, "message(s)"))
@@ -1053,7 +1034,7 @@ def _defer_for_busy_lock(state, client, messages: list[dict], on_paused: str) ->
         _set_flag(state, "_extraction_deferred", True)
         return True
     if on_paused == ON_PAUSED_QUEUE and _enqueue_unprocessed(
-        state, client, messages, attempts=_outage_streak(state),
+        state, client, messages, attempts=_counted_tries(state),
     ) == "disk":
         logger.info(
             "auto-extraction deferred: a background extraction is running (%d messages queued "
@@ -1137,11 +1118,10 @@ def auto_extract(
             is queued again. ``None`` (the live path) changes nothing.
 
     An LLM upstream outage (the extraction call stayed rate-limited or down
-    through its retry budget) never marks the window processed: it is kept
-    for up to ``LLM_OUTAGE_LIVE_RETRIES`` more cycles, then queued with an
-    attempt count, and dropped with a WARNING after
-    ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles (internal #604). A zero-facts
-    answer or a non-retryable error still marks the window processed.
+    through its retry budget) never marks the window processed and never drops
+    it: it is kept for up to ``LLM_OUTAGE_LIVE_RETRIES`` more cycles, then
+    queued (internal #604, #1063). A zero-facts answer or a non-retryable error
+    still marks a live window processed.
 
     Returns:
         List of stored fact texts (for debrief context).
@@ -1227,7 +1207,7 @@ def auto_extract(
         if owner:
             where = enqueue_messages(
                 owner, list(messages), session_id=source_session_id,
-                attempts=_outage_streak(state), source_at=source_at or _last_message_time(state),
+                attempts=_counted_tries(state), source_at=source_at or _last_message_time(state),
                 vault=_local_vault(state),
             )
         else:
@@ -1284,7 +1264,6 @@ def _auto_extract_inner(
     """Inner auto_extract body — kept separate so the outer wrapper can
     catch ``InterpreterShutdownError`` from any nested ``run_sync``."""
     on_paused = _ON_PAUSED_POLICY.get()
-    _set_flag(state, "_extraction_llm_outage", False)
     _set_flag(state, "_extraction_llm_cut_off", False)
 
     # Existing memories for the LLM dedup context (PRD-04 DEP-3) and the
@@ -1380,15 +1359,25 @@ def _auto_extract_inner(
         )
         logger.debug("auto-extract: LLM extraction failed: %s", e)
 
+    llm = outcome.get("llm")
+    # Read by ``totalreclaw_remember``: may it leave a save to this path?
+    _set_flag(state, "_extraction_works", llm in ("ok", "skipped"))
+    # A queued batch and no working model: nothing was looked at. The drain
+    # gives its claim back and stops; no try is counted (#1063).
+    if getattr(state, "_extraction_drain", False) is True and llm not in ("ok", "skipped", "truncated"):
+        _set_flag(state, "_extraction_give_back", llm or "error")
+        return []
+
     # LLM upstream outage (internal #604) or a cut-off reply (#917): the window
     # was NOT looked at, so it must not be marked processed like a real
     # zero-facts answer.
-    if outcome.get("llm") in ("outage", "truncated"):
+    if llm in ("outage", "truncated"):
         _requeue_after_llm_outage(
             state, client, messages, on_paused, cut_off=outcome["llm"] == "truncated",
         )
         return []
     _set_flag(state, "_extraction_outage_streak", 0)
+    _set_flag(state, "_extraction_cut_off_streak", 0)
 
     if not facts and outcome.get("llm") == "unavailable":
         facts = heuristic_fallback_facts(messages, max_facts, existing_memories)
@@ -1396,6 +1385,14 @@ def _auto_extract_inner(
             "auto-extract: no LLM configured; pattern extractor proposed %d fact(s)",
             len(facts),
         )
+
+    # The buffer is about to go (session end, idle roll) and no model looked
+    # at it: keep the conversation for a later run (#1063).
+    if (
+        not facts and llm in _NO_MODEL and on_paused == ON_PAUSED_QUEUE
+        and _queue_window(state, client, messages, attempts=0, why="no working model")
+    ):
+        return []
 
     # PRD-04 DEP-4: automatic extraction stores only facts the core PII
     # filter allows — block AND flag are dropped (logged by category only).
@@ -1575,11 +1572,8 @@ def _auto_extract_inner(
                     for i, (pf, pe, _) in enumerate(pending_store)
                 ]
                 if not judge_on:
-                    decision = decide_write(
-                        fact.text,
-                        embedding,
-                        merge_candidates(client, existing_memories, in_batch),
-                        mode="auto",
+                    decision = _rules_for(
+                        fact, embedding, merge_candidates(client, existing_memories, in_batch),
                     )
                     if not decision.store:
                         logger.info(
@@ -1621,6 +1615,8 @@ def _auto_extract_inner(
             if fact.action == "UPDATE" and fact.existing_fact_id:
                 # Only read by the retry queue (internal#804); the writer ignores it.
                 fact_dict["existingFactId"] = fact.existing_fact_id
+            elif getattr(fact, "_kept_target", None):
+                fact_dict["keptFactId"] = fact._kept_target  # for the retry queue too
             entries = _entries(forget_ledger)
             fact_dict = forget_write.drop_forgotten_entities(
                 forget_write.drop_forgotten_reason(fact_dict, entries), entries
@@ -1757,11 +1753,15 @@ def _apply_judged_write(
     * ``supersede``: *fact* becomes an UPDATE of the matched stored fact, so it
       follows the existing UPDATE path (store, then tombstone). A target that is
       pinned, or whose pin state cannot be read, is never tombstoned: the fact
-      is stored as a plain ADD instead.
+      is stored as a plain ADD instead. The same when the fact is a note the
+      extractor inferred about the user and the stored fact is one the user
+      said (internal#928).
     * ``replace_pending``: the matched earlier batch fact is removed from
       ``pending_store`` and *fact* is stored in its place. When the removed fact
       was an UPDATE with an ``existing_fact_id``, *fact* inherits it, so the old
       stored fact is still tombstoned. A ``pending-<i>`` id never reaches forget.
+      An inferred note takes the place of no fact the user said, and inherits
+      no such stored fact (internal#928).
     * a judge failure falls back to the rules (``decide_write``).
 
     ``source_at`` (default: the drained batch's time, :data:`_FACT_TIME_STAMP`)
@@ -1787,7 +1787,7 @@ def _apply_judged_write(
         if is_interpreter_shutdown_error(e):
             raise InterpreterShutdownError(str(e)) from e
         logger.debug("write judge failed (%s); using the rules", type(e).__name__)
-        rules = decide_write(fact.text, embedding, candidates, mode="auto")
+        rules = _rules_for(fact, embedding, candidates)
         if not rules.store:
             logger.info("Skipping %s duplicate of %s", rules.match.kind, rules.match.fact_id)
             return "skip"
@@ -1809,6 +1809,16 @@ def _apply_judged_write(
                 stale_id, stale_verdict, sim,
             )
             return "skip"
+    # No verdict on the kept fact: the rules must not drop the note as its
+    # near duplicate (internal#928).
+    if (
+        action == "skip"
+        and match_id == getattr(fact, "_kept_target", None)
+        and match.get("kind") != "exact"
+        and relation not in ("SAME", "SUBSET")
+        and _rules_for(fact, embedding, candidates).store
+    ):
+        return "store"
     if action == "skip":
         logger.info(
             "Skipping %s duplicate of %s (relation=%s, cosine=%s, judged=%s)",
@@ -1824,14 +1834,23 @@ def _apply_judged_write(
                 match_id, relation, sim,
             )
             return "skip"
-        reason = _protected_target_reason(fact, match_id, target_text, relation, source_at=source_at)
+        reason = _protected_target_reason(
+            fact, match_id, target_text, relation, source_at=source_at,
+            target_source=lambda: _target_source(client, fact, match_id),
+        )
         if reason:
             budget.protected_skipped += 1
             logger.info(
                 "Judge: supersede of %s not applied (reason=%s, relation=%s, cosine=%s); storing as new",
                 match_id, reason, relation, sim,
             )
-            return "store"
+            fact._kept_target = match_id
+            if reason != "inferred_source":
+                return "store"
+            seen = set(claimed_old_ids) | {match_id}
+            again = _apply_judged_write(client, fact, embedding, existing_memories, in_batch, pending_store, seen, llm_config, budget, source_at)
+            claimed_old_ids.update(seen - {match_id})
+            return again
         pinned: Optional[bool]
         try:
             pinned = bool(run_sync(client.get_fact_pin_status(match_id)))
@@ -1889,10 +1908,20 @@ def _apply_judged_write(
                 echo_id or match_id, relation, echo_cos,
             )
             return "skip"
+        if _is_inferred(fact) and _source_of(removed) == USER_SAID_SOURCE:
+            # internal#928: an inferred note replaces neither a stored fact the
+            # user said nor a fact the user said in this batch. A batch fact
+            # without a source is stored as ``user-inferred``: not one the user said.
+            budget.protected_skipped += 1
+            logger.info(
+                "Judge: replace earlier batch fact %s not applied (reason=inferred_source, relation=%s, cosine=%s); "
+                "storing as new", match_id, relation, sim,
+            )
+            return "store"
         if inherited:
             reason = _protected_target_reason(
                 fact, inherited, _candidate_text(existing_memories, inherited),
-                source_at=source_at,
+                source_at=source_at, target_source=lambda: _target_source(client, fact, inherited),
             )
             if reason:
                 budget.protected_skipped += 1
@@ -1959,9 +1988,55 @@ def _candidate_text(candidates, fact_id: str) -> Optional[str]:
     return None
 
 
+#: ``source`` of a fact the user said.
+USER_SAID_SOURCE = "user"
+#: ``source`` of a note the extractor inferred about the user, as opposed to
+#: something the user said.
+INFERRED_SOURCE = "user-inferred"
+#: Stored sources an inferred note may still replace: none of them is a fact
+#: the user said.
+_NOT_USER_SAID = frozenset(("user-inferred", "assistant", "external", "derived"))
+
+
+def _source_of(fact) -> str:
+    """Lower-case ``source`` of a candidate fact, or ``""``."""
+    return str(getattr(fact, "source", "") or "").strip().lower()
+
+
+def _is_inferred(fact) -> bool:
+    """True for a candidate the extractor inferred about the user (internal#928)."""
+    return _source_of(fact) not in ("", USER_SAID_SOURCE)
+
+
+def _target_source(client, fact, target_id: str) -> Optional[str]:
+    """The stored fact's source (:func:`totalreclaw.operations.get_fact_source`),
+    read by id the way the pin state is.
+
+    Only an inferred note needs it, so any other candidate returns ``None``
+    without a read. A failed read returns ``None`` too: the rule in
+    :func:`_protected_target_reason` then fails closed. Ids only; never logs text.
+
+    Callers hand the function itself to ``_protected_target_reason``, which
+    runs it only when its inferred rule is reached."""
+    if not _is_inferred(fact):
+        return None
+    reader = getattr(client, "get_fact_source", None)
+    if reader is None:
+        return None
+    try:
+        return str(run_sync(reader(str(target_id))) or "").lower() or None
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:  # noqa: BLE001 - unknown: the stored fact stays
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.debug("fact source not read (%s); treating it as unknown", type(e).__name__)
+        return None
+
+
 def _protected_target_reason(
     fact, target_id: str, target_text: Optional[str], relation: Optional[str] = None,
-    source_at: Optional[str] = None,
+    source_at: Optional[str] = None, target_source: Optional[str] = None,
 ) -> Optional[str]:
     """Auto-path supersede guard (internal#842), a sibling of the pin guard.
 
@@ -1974,8 +2049,17 @@ def _protected_target_reason(
     closed), ``sensitive_target`` (the pii filter does not allow the
     target text, a filter failure included: fail closed; an unknown target text
     skips this rule), ``assistant_source`` (the candidate is the assistant's own
-    words), ``payload_missing`` (judge SUPERSET only: the target has a run of 3+
-    digits that the candidate lacks). Ids and reasons only; never logs text."""
+    words), ``inferred_source`` (internal#928: the candidate is a note the
+    extractor inferred about the user and ``target_source`` says the stored
+    fact is one the user said; the note is stored next to it),
+    ``target_source_unknown`` (same candidate, and the stored fact's source
+    could not be read: fail closed), ``payload_missing`` (judge SUPERSET only:
+    the target has a run of 3+ digits that the candidate lacks).
+
+    ``target_source`` is the stored fact's source, or the function that reads
+    it (:func:`_target_source`). The function runs only when the inferred
+    rule is reached, so a target an earlier rule already keeps costs no read.
+    Ids and reasons only; never logs text."""
     try:
         curated = curated_ledger.curated_at(str(target_id))
     except curated_ledger.CuratedLedgerError:
@@ -1993,8 +2077,15 @@ def _protected_target_reason(
             allowed = False
         if not allowed:
             return "sensitive_target"
-    if str(getattr(fact, "source", "") or "").lower() == "assistant":
+    source = _source_of(fact)
+    if source == "assistant":
         return "assistant_source"
+    if source not in ("", USER_SAID_SOURCE):
+        stored = target_source() if callable(target_source) else target_source
+        if stored is None:
+            return "target_source_unknown"
+        if str(stored).strip().lower() not in _NOT_USER_SAID:
+            return "inferred_source"
     if relation == "SUPERSET" and target_text:
         old_runs = _DIGIT_RUN_RE.findall(unicodedata.normalize("NFKC", target_text))
         if old_runs:
@@ -2007,14 +2098,28 @@ def _protected_target_reason(
     return None
 
 
+def _rules_for(fact, embedding, candidates: list[dict]):
+    """``decide_write`` for an automatic write. A fact that was kept from
+    replacing ``fact._kept_target`` is not dropped as that fact's near duplicate:
+    with no judge it would be lost for ever (internal#928). An exact copy still
+    is."""
+    decision = decide_write(fact.text, embedding, candidates, mode="auto")
+    kept = getattr(fact, "_kept_target", None)
+    if kept and not decision.store and decision.match.kind != "exact" and decision.match.fact_id == kept:
+        others = [c for c in candidates if c.get("id") != kept]
+        return decide_write(fact.text, embedding, others, mode="auto")
+    return decision
+
+
 def _demote_protected_targets(
     facts: list, existing_memories: list[dict], budget: JudgeBudget, client=None,
     source_at: Optional[str] = None,
 ) -> None:
     """Extractor UPDATE / DELETE guard (internal#842): rules 1 and 2 of
-    :func:`_protected_target_reason` against the target the extractor names.
-    A protected UPDATE becomes an ADD (it then passes the write gate, where the
-    judged guard applies again); a protected DELETE becomes a NOOP."""
+    :func:`_protected_target_reason` against the target the extractor names,
+    and the inferred-note rule (internal#928). A protected UPDATE becomes an
+    ADD (it then passes the write gate, where the judged guard applies again);
+    a protected DELETE becomes a NOOP."""
     pool = list(existing_memories or [])
     if client is not None:
         try:
@@ -2027,6 +2132,7 @@ def _demote_protected_targets(
         target_id = str(fact.existing_fact_id)
         reason = _protected_target_reason(
             fact, target_id, _candidate_text(pool, target_id), source_at=source_at,
+            target_source=lambda: _target_source(client, fact, target_id),
         )
         if not reason:
             continue
@@ -2034,6 +2140,8 @@ def _demote_protected_targets(
         budget.protected_skipped += 1
         fact.action = "NOOP" if fact.action == "DELETE" else "ADD"
         fact.existing_fact_id = None
+        if reason in ("inferred_source", "target_source_unknown"):
+            fact._kept_target = target_id
 
 
 def _demote_stale_targets(
@@ -2201,6 +2309,18 @@ def _announce_write_quota(
         logger.debug("write quota notice not queued: %s", e)
 
 
+def _surely_not_stored(exc: BaseException, n: int) -> list[int]:
+    """Positions of a failed ``remember_batch`` of *n* facts that are proven not
+    stored, besides ``unsent``."""
+    for e in (exc, exc.__cause__):
+        if getattr(e, "nothing_sent", False) is True:
+            return list(range(n))  # failed before any group was started
+        found = getattr(e, "not_stored", None)
+        if isinstance(found, list):
+            return found
+    return []
+
+
 def _queue_unconfirmed_chunk(client, chunk: list, results: list, exc: BaseException) -> set[int]:
     """Queue the facts of a failed auto-extraction chunk whose outcome is not a
     plain failure (#646/#650). Returns the chunk positions that were handled.
@@ -2209,9 +2329,14 @@ def _queue_unconfirmed_chunk(client, chunk: list, results: list, exc: BaseExcept
       is queued as ``not_sent`` and retried later with no attempt counted;
     * op sent, fate open (``maybe_ops``): the fact MAY be stored. It is recorded
       in the write ledger (so the write gate will not store it again) and queued
-      as ``maybe_stored`` with the op's hashes; the drain resolves the op first.
+      as ``maybe_stored`` with the op's hashes; the drain resolves the op first;
+    * another failure with proof that nothing was stored
+      (``BatchStoreError.not_stored``, or a failure before any group started):
+      queued the same way (#1063). Any other error is left alone, so nothing is
+      stored twice.
     """
     unsent, maybe_ops = _batch_outcome_flags(exc)
+    unsent = sorted(set(unsent) | set(_surely_not_stored(exc, len(chunk))))
     if not unsent and not maybe_ops:
         return set()
     queue = _pending_store(client)
@@ -2574,8 +2699,11 @@ def _tombstone_replaced_fact(
     (internal#842) applies too, so an UPDATE queued by an older process cannot
     tombstone its target: an assistant-sourced replacement, or a target whose
     text the ledger knows and the pii filter does not allow, keeps the old fact
-    (the new fact stays stored). A target the user just curated (#847) is kept
-    the same way; ``source_at`` is the queued fact's ``extracted_at``. Never raises except for
+    (the new fact stays stored). The same for a replacement the extractor
+    inferred about the user when the target is a fact the user said, or its
+    source cannot be read (internal#928). A target the user just curated
+    (#847) is kept the same way; ``source_at`` is the queued fact's
+    ``extracted_at``. Never raises except for
     interpreter shutdown. Returns True when a tombstone was written."""
     if not isinstance(old_id, str) or not old_id or old_id == new_id:
         return False
@@ -2591,9 +2719,10 @@ def _tombstone_replaced_fact(
         known = merge_candidates(client)  # the write ledger only: no network
     except Exception:  # noqa: BLE001
         known = []
+    replaced = types.SimpleNamespace(source=provenance, text="")
     reason = _protected_target_reason(
-        types.SimpleNamespace(source=provenance, text=""), old_id, _candidate_text(known, old_id),
-        source_at=source_at,
+        replaced, old_id, _candidate_text(known, old_id), source_at=source_at,
+        target_source=lambda: _target_source(client, replaced, old_id),
     )
     if reason:
         logger.info("Judge: UPDATE of %s not applied (reason=%s); the stored fact stays", old_id, reason)
@@ -2638,6 +2767,21 @@ def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entrie
     return resolved_stored + _drain_ready_entries(state, client, queue, entries)
 
 
+def _screen_queued(fact: dict):
+    """The sensitive-data check of one queued entry: ``(result, metadata)``.
+    Raises on an entry of a shape nothing writes."""
+    text, reasoning = fact.get("text") or "", fact.get("reasoning")
+    if not isinstance(text, str) or not isinstance(reasoning or "", str):
+        raise TypeError("queued text or reason is not a string")
+    res, meta = screen_summary(text, fact.get("extra_metadata"))
+    if res.is_allow:
+        entities = [e if isinstance(e, dict) else vars(e) for e in fact.get("entities") or []]
+        res = check_memory(
+            text, reasoning, [str(e[key]) for e in entities for key in ("name", "role") if e.get(key)],
+        )
+    return res, meta
+
+
 def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
     recent: list[dict] = []
     fetch = getattr(client, "fetch_recent_facts", None)
@@ -2658,12 +2802,34 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     to_store: list[dict] = []
     to_store_entries: list[dict] = []
     to_store_old: list[Optional[str]] = []  # fact each queued UPDATE replaces (internal#804)
+    odd: list[dict] = []
+    unchecked: list[dict] = []
+    sensitive = 0
     for entry in entries:
         fact = dict(entry["fact"])
         old_id = fact.pop("existingFactId", None)
         if not isinstance(old_id, str) or not old_id:
             old_id = None
+        kept_id = fact.pop("keptFactId", None)
+        if not isinstance(kept_id, str):
+            kept_id = None
         _decode_legacy_queued_importance(fact)
+        # An older version can have queued it with fewer checks (#1042).
+        try:
+            res, meta = _screen_queued(fact)
+        except Exception as e:
+            logger.warning("pending store: cannot check a queued entry (%s)", type(e).__name__)
+            odd.append(entry)  # alone: it must not stop the others
+            continue
+        if FILTER_ERROR_CATEGORY in str(res.category):
+            unchecked.append(entry)  # the check did not run: keep, no try counted
+            continue
+        if not res.is_allow:
+            logger.info("pending store: dropping queued fact: sensitive (category=%s)", res.category)
+            sensitive += 1
+            continue
+        if fact.get("extra_metadata"):
+            fact["extra_metadata"] = meta
         if _is_session_crystal(fact):
             # Stored the way session_debrief stores it: forget scrub per
             # sentence, no write gate, no embedding (#749).
@@ -2692,10 +2858,9 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         ]
         # An UPDATE is a near duplicate of the fact it replaces: leave that
         # fact out of the gate, as the live path stores UPDATEs ungated.
-        decision = decide_write(
-            text, embedding,
+        decision = _rules_for(
+            SimpleNamespace(text=text, _kept_target=kept_id), embedding,
             merge_candidates(client, recent, in_batch, exclude_ids=[old_id] if old_id else ()),
-            mode="auto",
         )
         if not decision.store:
             logger.info(
@@ -2715,6 +2880,15 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     to_store = [fact for _, fact in kept]
     to_store_entries = [to_store_entries[i] for i, _ in kept]
     to_store_old = [to_store_old[i] for i, _ in kept]
+    if unchecked:
+        queue.put_back(unchecked)
+    if odd:
+        _retry_later(queue, odd)
+    if sensitive:
+        state.push_quota_notice(
+            f"TotalReclaw: {sensitive} waiting memory(ies) were not stored because they hold "
+            "sensitive data."
+        )
     if not to_store:
         return 0
 
@@ -2991,12 +3165,16 @@ def session_debrief(
         return []
 
     stored_fact_ids: list[str] = []
+    model_failed: list[str] = []
     try:
         crystal = run_sync(generate_crystal(
             all_messages, stored_fact_texts, host_type=host_type,
             skip_depth_gate=gate_already_passed,
             said_at=said_at or _last_message_time(state),
+            failures=model_failed,
         ))
+        if model_failed and skip_reasons is not None:
+            skip_reasons.append("model")
         blocked = None
         if crystal:
             res, cleaned = screen_summary(crystal.narrative, crystal.to_metadata())
@@ -3030,6 +3208,10 @@ def session_debrief(
             # this is a no-op when there's no active session.
             if not crystal.session_id and (session_id or state.session_id):
                 crystal.session_id = session_id or state.session_id
+            # The same rule as in ``screen_summary``, also for the id set here.
+            if crystal.session_id and (checked := pii_check(crystal.session_id)).decision == "block":
+                logger.info("Session Crystal: session id left out (category=%s)", checked.category)
+                crystal.session_id = ""
             fields = {
                 "importance": crystal.importance / 10.0,
                 "fact_type": "summary",

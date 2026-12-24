@@ -80,6 +80,8 @@ export interface CurationCliResult {
   partial?: boolean;
   reason?: string;
   error?: string;
+  /** The forgotten list could not be read in full: the user is told. */
+  forgotten_check?: string;
 }
 
 /**
@@ -98,6 +100,19 @@ export interface CurationCliResult {
  * it fast).
  */
 export async function runCurationOp(
+  args: CurationParsedArgs,
+  deps: PinOpDeps & { checkOff?(): boolean },
+  confirmOpts?: ConfirmIndexedOptions,
+): Promise<CurationCliResult> {
+  const result = await dispatch(args, deps, confirmOpts);
+  if (!result.ok || !deps.checkOff?.()) return result;
+  return {
+    ...result,
+    forgotten_check: 'The list of forgotten memories cannot be read, so this was not checked against all of it. Tell the user.',
+  };
+}
+
+async function dispatch(
   args: CurationParsedArgs,
   deps: PinOpDeps,
   confirmOpts?: ConfirmIndexedOptions,
