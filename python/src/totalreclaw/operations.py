@@ -351,6 +351,7 @@ async def store_fact(
     on_lost: Optional[Callable[[list[str]], Any]] = None,
     on_blob: Optional[Callable[[str, Optional[str], str], None]] = None,
     write_id: Optional[str] = None,
+    pinned: bool = False,
 ) -> str:
     """Encrypt and store a fact on-chain via relay.
 
@@ -380,6 +381,8 @@ async def store_fact(
         path resolves it from ``TOTALRECLAW_AGENT_NAME``; if that is also
         unset the ``agent_name`` key is omitted entirely and the write is
         byte-identical to pre-#317 behaviour.
+    pinned : bool, default False
+        Write the fact pinned from the start.
 
     Returns
     -------
@@ -422,6 +425,7 @@ async def store_fact(
         # Issue #317 — resolved (explicit arg > TOTALRECLAW_AGENT_NAME > None)
         # inside build_canonical_claim_v1; None omits the key entirely.
         agent_name=agent_name,
+        pin_status="pinned" if pinned else None,
     )
 
     encrypted_blob = encrypt(blob_plaintext, keys.encryption_key)
