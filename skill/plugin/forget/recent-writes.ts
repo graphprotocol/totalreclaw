@@ -23,6 +23,7 @@ export interface RecentWriteInput {
   encryptedBlob: string;
   decayScore: number | string;
   timestamp: string;
+  encryptedEmbedding?: string | null;
 }
 
 /** A batch that copies the content of `replaces` into a new row. */
@@ -85,7 +86,7 @@ export class RecentWrites {
     return {
       id: input.id,
       encryptedBlob: input.encryptedBlob.startsWith('0x') ? input.encryptedBlob.slice(2) : input.encryptedBlob,
-      encryptedEmbedding: null,
+      encryptedEmbedding: input.encryptedEmbedding ?? null,
       decayScore: String(input.decayScore),
       timestamp: String(seconds),
       isActive: true,
@@ -181,11 +182,18 @@ export class RecentWrites {
     return this.removing.has(this.key(owner, factId));
   }
 
-  noteRemoval(owner: string, factId: string): void {
+  /** Returns how to take the note back, for a removal that was certainly refused. */
+  noteRemoval(owner: string, factId: string): () => void {
     this.prune();
     const k = this.key(owner, factId);
+    const earlier = this.removals.has(k);
+    const mine: Stamped<true> = { at: this.now(), value: true };
     this.removals.delete(k);
-    this.removals.set(k, { at: this.now(), value: true });
+    this.removals.set(k, mine);
+    return () => {
+      // A note from another removal stays.
+      if (!earlier && this.removals.get(k) === mine) this.removals.delete(k);
+    };
   }
 
   /**
@@ -362,17 +370,23 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
   let left = false;
   // Sends not refused. A save can be more than one UserOp.
   let out = 0;
+  // Removals noted at the send, taken back when it was certainly refused.
+  const notes: Array<() => void> = [];
+  const unnote = () => notes.splice(0).reverse().forEach((undo) => undo());
   const beforeSend: BeforeSend = () => {
     check();
     out++;
     left = true;
-    for (const p of records) if (p.encryptedBlob === TOMBSTONE_BLOB_HEX) cache.noteRemoval(owner, p.id);
+    for (const p of records) {
+      if (p.encryptedBlob === TOMBSTONE_BLOB_HEX) notes.push(cache.noteRemoval(owner, p.id));
+    }
     cache.markSent(owner, fresh.map((p) => p.id));
   };
   beforeSend.refused = () => {
     // An earlier one may have landed: then nothing is released.
     if (--out > 0) return;
     left = false;
+    unnote();
     cache.unmarkSent(owner, fresh.map((p) => p.id));
   };
   const drop = () => fresh.forEach((p) => cache.dropPending(owner, p.id));
@@ -382,12 +396,18 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
   } catch (err) {
     const stopped = err instanceof MemoryBeingForgottenError;
     if (!left && !stopped) markNotSent(err);
-    if (stopped || !left || opts.outcome(err) === 'refused') drop();
+    if (stopped || !left || opts.outcome(err) === 'refused') {
+      drop();
+      if (!stopped) unnote();
+    }
     throw err;
   } finally {
     cache.settlePending(owner, fresh.map((p) => p.id));
   }
   if (result.success === true) recordSubmittedPayloads(cache, owner, records, result);
-  else drop();
+  else {
+    drop();
+    unnote(); // reverted
+  }
   return result;
 }

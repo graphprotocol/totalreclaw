@@ -60,6 +60,9 @@ writeFileSync(path.join(bundle, 'manifest.json'), JSON.stringify({
 let rows: Array<{ id: string; encryptedBlob: string }> = [];
 let extracted: unknown[] = [];
 let sends = 0;
+/** Another computer removed what is asked about. */
+let removedElsewhere = false;
+let refuseWrites = false;
 
 globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -79,6 +82,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
     if (body.method === 'pimlico_getUserOperationGasPrice') return rpc({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
     if (body.method === 'eth_call') return rpc('0x0');
     if (body.method === 'pm_sponsorUserOperation') {
+      if (refuseWrites) return json({ jsonrpc: '2.0', id: 1, error: { code: -32500, message: 'refused' } });
       return rpc({
         callGasLimit: '0x1', verificationGasLimit: '0x1', preVerificationGas: '0x1',
         paymaster: `0x${'b'.repeat(40)}`, paymasterData: '0x',
@@ -94,6 +98,9 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
     return json({ data: { blindIndexes: live.map((r) => ({ id: r.id, fact: { id: r.id } })) } });
   }
   const ids: string[] | undefined = body.variables?.ids;
+  if (query.includes('isActive: false')) {
+    return json({ data: { facts: removedElsewhere ? ids!.map((id) => ({ id, isActive: false })) : [] } });
+  }
   return json({ data: { facts: ids ? live.filter((r) => ids.includes(r.id)) : live, globalStates: [] } });
 }) as typeof fetch;
 
@@ -212,6 +219,62 @@ await check('replaced, then extracted again by automatic extraction: stored', as
   }, session);
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(sends, before + 1);
+});
+
+const pin = async (id: string) => {
+  const out = (await call('memory_pin', { memory_id: id })).text as string;
+  assert.match(out, /"ok":\s*true/, out);
+};
+
+await check('pinned, then the same text saved or captured while the index is late: no second copy', async () => {
+  const seat = row(6, 'User prefers aisle seats on planes');
+  rows = [seat];
+  await pin(seat.id);
+  const before = sends;
+  const out = (await call('memory_save', { text: 'User prefers aisle seats on planes' })).text as string;
+  extracted = [{ text: 'User prefers aisle seats on planes', type: 'preference', importance: 8, action: 'ADD', confidence: 0.9 }];
+  await hooks.get('message_received')!({ content: 'x' }, session);
+  await hooks.get('agent_end')!({
+    success: true,
+    messages: [
+      { role: 'user', content: 'I prefer aisle seats on planes, pin that please' },
+      { role: 'assistant', content: 'Done.' },
+    ],
+  }, session);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(sends, before, out);
+});
+
+await check('pinned, then removed by another computer: saving it again stores it', async () => {
+  const tent = row(7, 'User sleeps in a blue tent');
+  rows = [tent];
+  await pin(tent.id);
+  rows = [];
+  removedElsewhere = true;
+  const before = sends;
+  const out = (await call('memory_save', { text: 'User sleeps in a blue tent' })).text as string;
+  removedElsewhere = false;
+  assert.equal(sends, before + 1, out);
+});
+
+await check('a refused forget leaves the memory: saving it again stores no copy', async () => {
+  const kite = row(8, 'User flies a red kite');
+  rows = [kite];
+  refuseWrites = true;
+  const gone = (await call('memory_forget', { memory_id: kite.id })).text as string;
+  refuseWrites = false;
+  const before = sends;
+  const out = (await call('memory_save', { text: 'User flies a red kite' })).text as string;
+  assert.equal(sends, before, `${gone} | ${out}`);
+});
+
+await check('forgotten by another program here, then the yes: stored', async () => {
+  const fig = row(9, 'User grows figs on the balcony');
+  rows = [fig];
+  list().add({ id: fig.id, text: 'User grows figs on the balcony' });
+  const before = sends;
+  const out = await saveWithYes('User grows figs on the balcony');
+  assert.equal(sends, before + 1, out);
 });
 
 process.exit(failed ? 1 : 0);

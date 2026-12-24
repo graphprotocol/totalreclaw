@@ -161,8 +161,19 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites) {
         },
         submit: async (payloads) => {
           const batch = payloads.map(named);
-          for (const p of batch) if (p.encryptedBlob === TOMBSTONE_BLOB_HEX) writes.noteRemoval(deps.owner, p.id);
-          const sent = await deps.submit(batch);
+          const notes = batch
+            .filter((p) => p.encryptedBlob === TOMBSTONE_BLOB_HEX)
+            .map((p) => writes.noteRemoval(deps.owner, p.id));
+          // A refused removal leaves the rows: take the notes back.
+          const unnote = () => notes.reverse().forEach((undo) => undo());
+          let sent: Awaited<ReturnType<typeof deps.submit>>;
+          try {
+            sent = await deps.submit(batch);
+          } catch (err) {
+            if (submitOutcome(err) === 'refused') unnote();
+            throw err;
+          }
+          if (!sent.success) unnote();
           recordSubmittedPayloads(writes, deps.owner, batch, sent);
           return sent;
         },

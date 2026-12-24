@@ -168,6 +168,7 @@ import {
   type ResolutionDecision as ContradictionDecision,
 } from './contradiction/contradiction-sync.js';
 import { isOwnerAddress, ownPayloadId, toPayloadId } from './subgraph/fact-ids.js';
+import { readInactiveIds } from './subgraph/forget-read.js';
 import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, queryFailures, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
@@ -1348,6 +1349,25 @@ async function generateEmbeddingAndLSH(
 // ---------------------------------------------------------------------------
 
 /**
+ * What this process wrote and the index does not show yet (the new row of a
+ * pin, say). Without a read that says they are not removed they do not count:
+ * the fact is stored.
+ */
+async function unindexedRows(indexed: Set<string>, logger: OpenClawPluginApi['logger']) {
+  const rows = recentWrites.entriesFor(accountOwner())
+    .filter((r) => !indexed.has(r.id) && !mayBeRemoved(accountOwner(), r.id, recentWrites));
+  if (rows.length === 0) return rows;
+  try {
+    const gone = await readInactiveIds(accountOwner(), authKeyHex!, rows.map((r) => r.id));
+    for (const id of gone) recentWrites.recordTombstone(accountOwner(), id);
+    return rows.filter((r) => !gone.has(r.id));
+  } catch (err) {
+    logger.warn(`Store-time gate: could not check the latest writes (${err instanceof Error ? err.name : typeof err})`);
+    return [];
+  }
+}
+
+/**
  * Load the vault facts a new fact is compared against at store time.
  *
  * Uses the fact's blind indices as trapdoors to fetch candidates, decrypts
@@ -1381,8 +1401,12 @@ async function loadWriteCandidates(
       STORE_DEDUP_MAX_CANDIDATES,
       authKeyHex,
     );
-    for (const result of results) {
-      if (mayBeRemoved(accountOwner(), result.id, recentWrites)) continue; // the index is late
+    const own = (id: string) => toPayloadId(accountOwner(), id);
+    const indexed = new Set(results.map((r) => own(r.id)));
+    const forgotten = new Set((forgottenList()?.entries() ?? []).map((e) => own(e.id)));
+    for (const result of [...await unindexedRows(indexed, logger), ...results]) {
+      // The index is late, or another program on this computer forgot the row.
+      if (mayBeRemoved(accountOwner(), result.id, recentWrites) || forgotten.has(own(result.id))) continue;
       try {
         const docJson = decryptFromHex(result.encryptedBlob, encryptionKey);
         if (isDigestBlob(docJson)) continue;

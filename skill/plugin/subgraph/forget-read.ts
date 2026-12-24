@@ -6,7 +6,7 @@
 import { getSubgraphConfig } from './subgraph-store.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { relayFetch } from '../billing/relay.js';
-import { lookupIds, selectFactRow } from './fact-ids.js';
+import { lookupIds, selectFactRow, toPayloadId } from './fact-ids.js';
 import { RelayReadBlocked } from '../forget/shims.js';
 import type { VaultRow } from '../forget/sweep.js';
 
@@ -56,6 +56,30 @@ export function readForgetPage(
     // The sweep stops at the first page shorter than this.
     { owner: owner.toLowerCase(), first: size, ...(after ? { lastId: afterId } : {}) },
   );
+}
+
+/**
+ * Which of these payload ids the index lists as removed. An id it does not know
+ * yet is not one of them. Throws on every failed read.
+ */
+export async function readInactiveIds(
+  owner: string,
+  authKeyHex: string,
+  payloadIds: string[],
+): Promise<Set<string>> {
+  const gone = new Set<string>();
+  for (let at = 0; at < payloadIds.length; at += 100) {
+    const ids = payloadIds.slice(at, at + 100).flatMap((id) => lookupIds(owner, id));
+    const facts = await query(
+      authKeyHex,
+      `query RemovedRows($ids: [ID!]!, $owner: Bytes!, $first: Int!) {
+        facts(where: { id_in: $ids, owner: $owner, isActive: false }, first: $first) { id isActive }
+      }`,
+      { ids, owner: owner.toLowerCase(), first: ids.length },
+    );
+    for (const fact of facts) if (fact.isActive === false) gone.add(toPayloadId(owner, fact.id));
+  }
+  return gone;
 }
 
 /** The row by payload id, active or not; `null` when the account has none. */
