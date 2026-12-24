@@ -80,7 +80,7 @@ Do NOT store temporary context (today's weather, a one-time task), generic knowl
 
 **Sensitive values (card numbers, IBANs, API keys, passwords, IDs).** \`totalreclaw_remember\` refuses them and returns \`blocked: "sensitive"\` with a message and a \`confirm_token\`. Relay the message to the user and wait. Only if they confirm in a later message, call it again with \`allow_sensitive=true\` and that \`confirm_token\`; without a token from an earlier turn the override is ignored.
 
-**Pinned memories.** \`totalreclaw_forget\`, \`totalreclaw_unpin\`, \`totalreclaw_retype\` and \`totalreclaw_set_scope\` on a pinned memory return \`confirmation_required\` with a message and a \`confirm_token\`, and change nothing. Relay the message and wait. Only if the user says yes in a later message, call the same tool again with the same arguments and that \`confirm_token\`. Never unpin, overwrite or forget a pinned memory on your own to make a new fact fit.
+**Pinned memories.** \`totalreclaw_forget\`, \`totalreclaw_unpin\`, \`totalreclaw_retype\` and \`totalreclaw_set_scope\` on a pinned memory return \`confirmation_required\` with a message and a \`confirm_token\`, and change nothing. Relay the message and wait. Only if the user says yes in a later message, call the same tool again with the same arguments and that \`confirm_token\`. The same holds for a \`totalreclaw_remember\` that \`replaces\` a pinned memory; the memory that replaces it is pinned too. Never unpin, overwrite or forget a pinned memory on your own to make a new fact fit.
 
 Hygiene:
 - Check recalled memories before storing to avoid duplicates; store-time dedup also runs.

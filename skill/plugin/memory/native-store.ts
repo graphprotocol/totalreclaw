@@ -39,7 +39,10 @@ import type { ExplicitGateInput, ExplicitGateOutcome } from './explicit-gate.js'
 export interface NativeStoreCtx {
   ensureInit: () => Promise<void>;
   isPaired: () => boolean;
-  storeFacts: (facts: ExtractedFact[], opts?: { skipStoreGate?: boolean; askedIds?: string[] }) => Promise<number>;
+  storeFacts: (
+    facts: ExtractedFact[],
+    opts?: { skipStoreGate?: boolean; askedIds?: string[]; pinned?: boolean },
+  ) => Promise<number>;
   gate?: (input: ExplicitGateInput) => Promise<ExplicitGateOutcome>;
 }
 
@@ -71,6 +74,7 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
     }
 
     let replaceId: string | undefined;
+    let pinned: boolean | undefined;
     if (ctx.gate) {
       try {
         const outcome = await ctx.gate({
@@ -82,6 +86,7 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
         });
         if (outcome.kind === 'stop') return outcome.result;
         replaceId = outcome.replaceId;
+        pinned = outcome.pinned;
       } catch (e) {
         // A bad `replaces` must never fall through to a plain store.
         const msg = e instanceof Error ? e.message : String(e);
@@ -109,11 +114,12 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
 
     try {
       const asked = input.askedIds ? { askedIds: input.askedIds } : undefined;
-      const stored = await ctx.storeFacts([fact], ctx.gate ? { skipStoreGate: true, ...asked } : asked);
+      const pin = pinned ? { pinned } : undefined;
+      const stored = await ctx.storeFacts([fact], ctx.gate ? { skipStoreGate: true, ...pin, ...asked } : asked);
       if (!ctx.gate) return { ok: true, stored };
       if (stored > 0) {
         return replaceId
-          ? { ok: true, stored, action: 'replaced', details: { replaced_fact_id: replaceId } }
+          ? { ok: true, stored, action: 'replaced', details: { replaced_fact_id: replaceId, ...pin } }
           : { ok: true, stored, action: 'stored' };
       }
       return { ok: true, stored: 0, action: 'skipped' };

@@ -72,6 +72,32 @@ function deps(over: {
   };
 }
 
+/** Shared with the OpenClaw plugin: tests/parity/fixtures/replace-pinned-v1.json. */
+const SHARED = require('../../tests/parity/fixtures/replace-pinned-v1.json');
+
+describe('a confirmed replacement (shared cases)', () => {
+  test.each(SHARED.cases as any[])('$name', async (c) => {
+    const d = deps({
+      candidates: [cand('old', 'User lives in Lisbon', [1, 0.05, 0], c.oldPinned), ...c.others],
+      facts: { old: { isActive: true, encryptedBlob: blobHex(c.oldPinned) } },
+    });
+    const call = (token?: unknown) => gateExplicitItem(
+      d, { text: SHARED.text, embedding: SHARED.embedding, force: false, replaces: 'old' }, token, SHARED.threshold,
+    );
+    let out: any = await call();
+    if (c.oldPinned) {
+      expect(out.result.action).toBe('confirmation_required');
+      now += CONFIRM_TOKEN_MIN_AGE_MS;
+      out = await call(out.result.confirm_token);
+    }
+    if (c.expect.action === 'store') {
+      expect(out).toEqual({ kind: 'proceed', replaceId: 'old', ...(c.expect.pinned ? { pinned: true } : {}) });
+    } else {
+      expect(out.result).toMatchObject({ action: c.expect.action, existing_fact_id: c.expect.existing });
+    }
+  });
+});
+
 describe('managed explicit remember: gate outcomes', () => {
   test('no candidates: proceed (stored)', async () => {
     expect(await gateExplicitItem(deps(), item(), undefined, THRESHOLD)).toEqual({ kind: 'proceed', replaceId: undefined });
@@ -232,7 +258,7 @@ describe('managed explicit remember: replaces', () => {
 
     now += CONFIRM_TOKEN_MIN_AGE_MS;
     const later = await gateExplicitItem(d, item({ replaces: 'pin-1' }), ask.confirm_token, THRESHOLD);
-    expect(later).toEqual({ kind: 'proceed', replaceId: 'pin-1' });
+    expect(later).toEqual({ kind: 'proceed', replaceId: 'pin-1', pinned: true });
   });
 
   test('the confirm_token is bound to the new text: a token for text A is refused for text B', async () => {

@@ -663,7 +663,7 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
         replaces: {
           type: 'string',
           description:
-            'Id of a stored memory (from a possible_duplicate result or a memory_search result) that the new text corrects or updates. The new memory is stored and the old one is replaced.',
+            'Id of a stored memory (from a possible_duplicate result or a memory_search result) that the new text corrects or updates. The new memory is stored and the old one is replaced. If the old memory is pinned, the user is asked first and the new one is pinned too.',
         },
         allow_sensitive: {
           type: 'boolean',

@@ -1947,6 +1947,8 @@ async function storeExtractedFacts(
      */
     skipStoreGate?: boolean;
     askedIds?: string[];
+    /** Store the fact pinned: it takes the place of a pinned one. */
+    pinned?: boolean;
     /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
     judge?: boolean;
     /** Told how many the sensitive-data check left out. */
@@ -2177,6 +2179,7 @@ async function storeExtractedFacts(
         // field; survives the core validator strip via re-attach in
         // `buildCanonicalClaimV1`.
         embeddingModelId: getEmbeddingModelId(),
+        pinStatus: opts?.pinned ? 'pinned' : undefined,
       });
 
       const factId = crypto.randomUUID();

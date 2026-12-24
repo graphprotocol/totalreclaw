@@ -7,6 +7,7 @@
  * Run: npx tsx explicit-gate.test.ts
  */
 import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
 import { gateExplicitSave, type ExplicitGateDeps, type ReplaceLookup } from './explicit-gate.js';
 import { ConfirmationStore, CONFIRM_TOKEN_MIN_AGE_MS } from './pin-confirm.js';
 import { buildNativeStore } from './native-store.js';
@@ -183,7 +184,7 @@ await check('replaces: pinned → confirmation_required with the MCP text; then 
   const token2 = ((await gateExplicitSave(d2, { text: 'x', replaces: 'pin' })) as any).result.details.confirm_token as string;
   clockNow += CONFIRM_TOKEN_MIN_AGE_MS + 1;
   d2.confirmStore!.noteUserTurn();
-  assert.deepEqual(await gateExplicitSave(d2, { text: 'x', replaces: 'pin', confirmToken: token2 }), { kind: 'proceed', replaceId: 'pin' });
+  assert.deepEqual(await gateExplicitSave(d2, { text: 'x', replaces: 'pin', confirmToken: token2 }), { kind: 'proceed', replaceId: 'pin', pinned: true });
   // single use
   assert.equal((await gateExplicitSave(d2, { text: 'x', replaces: 'pin', confirmToken: token2 })).kind, 'stop');
 });
@@ -200,7 +201,7 @@ await check('replaces: pinned → the token counts only after a new message of t
   store.noteUserTurn('b');
   assert.equal((await ask(token)).result.action, 'confirmation_required');
   store.noteUserTurn('a');
-  assert.deepEqual(await ask(token), { kind: 'proceed', replaceId: 'pin' });
+  assert.deepEqual(await ask(token), { kind: 'proceed', replaceId: 'pin', pinned: true });
 });
 
 await check('replaces: the question stays with the sender of the call, also when another writes during the lookup', async () => {
@@ -224,7 +225,7 @@ await check('replaces: a token issued for text A is refused for text B (bound to
   assert.equal(b.kind, 'stop');
   assert.equal((b as any).result.action, 'confirmation_required');
   // the refused redeem did not consume it; with the same text it works
-  assert.deepEqual(await gateExplicitSave(deps, { text: 'text A', replaces: 'a', confirmToken: tokenA }), { kind: 'proceed', replaceId: 'a' });
+  assert.deepEqual(await gateExplicitSave(deps, { text: 'text A', replaces: 'a', confirmToken: tokenA }), { kind: 'proceed', replaceId: 'a', pinned: true });
 });
 
 await check('replaces: a token issued for another fact is refused', async () => {
@@ -299,6 +300,48 @@ await check('store closure without a gate: replaces is refused, plain store unch
   assert.deepEqual(r1, { ok: true, stored: 1 });
   const r2 = await buildNativeStore(noGate)({ text: 'x', replaces: 'a' });
   assert.equal(r2.ok, false);
+});
+
+// Shared with the MCP server: tests/parity/fixtures/replace-pinned-v1.json.
+const SHARED = JSON.parse(readFileSync(new URL('../../../tests/parity/fixtures/replace-pinned-v1.json', import.meta.url), 'utf8'));
+for (const c of SHARED.cases) {
+  await check(`shared: ${c.name}`, async () => {
+    const store = new ConfirmationStore(() => clockNow);
+    const { deps } = mkDeps(
+      [cand('old', 'User lives in Lisbon', [1, 0.05, 0]), ...c.others.map((o: any) => cand(o.id, o.text, o.embedding, { pinned: o.pinned }))],
+      { old: { status: 'exists', pinned: c.oldPinned } },
+      { confirmStore: store, threshold: SHARED.threshold, embed: async () => ({ embedding: SHARED.embedding, lshBuckets: [] }) },
+    );
+    const call = async (confirmToken?: string) =>
+      (await gateExplicitSave(deps, { text: SHARED.text, replaces: 'old', confirmToken })) as any;
+    let out = await call();
+    if (c.oldPinned) {
+      assert.equal(out.result.action, 'confirmation_required');
+      clockNow += CONFIRM_TOKEN_MIN_AGE_MS + 1;
+      store.noteUserTurn();
+      out = await call(out.result.details.confirm_token);
+    }
+    if (c.expect.action === 'store') {
+      assert.deepEqual(out, { kind: 'proceed', replaceId: 'old', ...(c.expect.pinned ? { pinned: true } : {}) });
+    } else {
+      assert.equal(out.result.action, c.expect.action);
+      assert.equal(out.result.details.existing_fact_id, c.expect.existing);
+    }
+  });
+}
+
+await check('a confirmed replacement of a pinned fact is stored pinned, and the answer says so', async () => {
+  let asked: any;
+  const out = await buildNativeStore({
+    ensureInit: async () => {},
+    isPaired: () => true,
+    storeFacts: async (_facts, opts) => { asked = opts; return 1; },
+    gate: async () => ({ kind: 'proceed', replaceId: 'old', pinned: true }),
+  })({ text: 'User lives in Porto', replaces: 'old' });
+  assert.deepEqual(asked, { skipStoreGate: true, pinned: true });
+  assert.deepEqual(out, { ok: true, stored: 1, action: 'replaced', details: { replaced_fact_id: 'old', pinned: true } });
+  const index = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+  assert.match(index, /pinStatus: opts\?\.pinned \? 'pinned' : undefined,/);
 });
 
 console.log(`1..${passed + failed}`);
