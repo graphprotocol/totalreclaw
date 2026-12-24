@@ -128,6 +128,8 @@ import { llmErrorLabel } from './llm/llm-error-label.js';
 import { errLabel, failureLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
+import { TOMBSTONE_BLOB_HEX } from './forget/recent-writes.js';
+import { createOwnRowFilter, type OwnRowContent } from './memory/own-rows.js';
 import { guardCuration, recentWrites } from './memory/forget-op.js';
 import { submitAsOne } from './memory/forget-deps.js';
 import { hookSays } from './forget/capture-state.js';
@@ -172,6 +174,7 @@ import {
   type ResolutionDecision as ContradictionDecision,
 } from './contradiction/contradiction-sync.js';
 import { isOwnerAddress, ownPayloadId, toPayloadId } from './subgraph/fact-ids.js';
+import { readKnownIds } from './subgraph/forget-read.js';
 import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, queryFailures, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
@@ -187,7 +190,7 @@ import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
-import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, mayBeRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
 import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-confirm.js';
@@ -1382,6 +1385,18 @@ async function generateEmbeddingAndLSH(
 // Store-time candidate loader
 // ---------------------------------------------------------------------------
 
+const ownRowsNear = createOwnRowFilter((row: SubgraphSearchFact) => {
+  try {
+    const docJson = decryptFromHex(row.encryptedBlob, encryptionKey!);
+    return {
+      text: readClaimFromBlob(docJson).text,
+      embedding: row.encryptedEmbedding ? decodeEmbeddingFromHex(row.encryptedEmbedding, encryptionKey!) : null,
+    };
+  } catch {
+    return null; // left out, as an unreadable row is below
+  }
+});
+
 /**
  * Load the vault facts a new fact is compared against at store time.
  *
@@ -1396,6 +1411,10 @@ async function generateEmbeddingAndLSH(
 async function loadWriteCandidates(
   allIndices: string[],
   logger: OpenClawPluginApi['logger'],
+  /** Ids this batch is about to remove. */
+  alsoRemoved: ReadonlySet<string> = new Set(),
+  /** The new fact, when known: own rows that cannot match it are left out. */
+  incoming?: OwnRowContent,
 ): Promise<DecryptedCandidate[]> {
   if (!encryptionKey || !authKeyHex || !userId) return [];
   const decryptedCandidates: DecryptedCandidate[] = [];
@@ -1416,10 +1435,29 @@ async function loadWriteCandidates(
       STORE_DEDUP_MAX_CANDIDATES,
       authKeyHex,
     );
-    for (const result of results) {
+    const rows = await recentWrites.candidates(accountOwner(), results, {
+      payloadId: (id) => toPayloadId(accountOwner(), id),
+      forgotten: (forgottenList()?.entries() ?? []).map((e) => e.id),
+      known: (ids) => readKnownIds(accountOwner(), authKeyHex!, ids),
+      failed: (err) => logger.warn(`Store-time gate: could not check the latest writes (${err instanceof Error ? err.name : typeof err})`),
+    });
+    const found = new Set<unknown>(results);
+    const near = incoming && new Set<unknown>(ownRowsNear(rows.filter((r) => !found.has(r)) as SubgraphSearchFact[], incoming));
+    const compared = near ? rows.filter((r) => found.has(r) || near.has(r)) : rows;
+    const plain = compared.map((r) => {
       try {
-        const docJson = decryptFromHex(result.encryptedBlob, encryptionKey);
-        if (isDigestBlob(docJson)) continue;
+        return decryptFromHex(r.encryptedBlob, encryptionKey!);
+      } catch {
+        return ''; // unreadable: left out below
+      }
+    });
+    // Search hides a copy of a forgotten fact, so it is no stored memory.
+    const copies = forgottenRows(forgottenList())?.(plain);
+    for (const [at, result] of compared.entries()) {
+      if (alsoRemoved.has(toPayloadId(accountOwner(), result.id)) || copies?.has(at)) continue;
+      try {
+        const docJson = plain[at];
+        if (!docJson || isDigestBlob(docJson)) continue;
         const doc = readClaimFromBlob(docJson);
         decryptedCandidates.push({
           id: result.id,
@@ -1956,6 +1994,7 @@ async function storeExtractedFacts(
   // so the stored FACT count needs to know which payloads are facts.
   const payloadKinds: Array<'fact' | 'tombstone'> = [];
   const tombstonedIds = new Set<string>(); // old fact ids already tombstoned in this batch
+  const queuedRemovals: Array<{ payload: Buffer; record: FactPayload }> = [];
   // One same-fact judge budget per call (= one extraction cycle). No LLM
   // configured → no judge answers, so the rules decide.
   const judgeCycle = new JudgeCycle({
@@ -1993,8 +2032,10 @@ async function storeExtractedFacts(
         agentId: 'openclaw-plugin-auto',
         version: PROTOBUF_VERSION_V4,
       };
-      pendingPayloads.push(encodeFactProtobuf(tombstone));
+      const encoded = encodeFactProtobuf(tombstone);
+      pendingPayloads.push(encoded);
       payloadKinds.push('tombstone');
+      queuedRemovals.push({ payload: encoded, record: { ...tombstone, encryptedBlob: TOMBSTONE_BLOB_HEX } });
       logger.info(`${why}: queued tombstone for ${id}`);
     } else if (apiClient && authKeyHex) {
       // Enough to match a server log or an export, without printing the id.
@@ -2035,7 +2076,10 @@ async function storeExtractedFacts(
       // Nothing is tombstoned yet: a tombstone is queued only after the
       // replacement that justifies it has passed every check below.
       const plan: FactPlan = await planFactWrite(fact, embeddingResult?.embedding ?? null, {
-        loadCandidates: () => loadWriteCandidates(gateQueryIndices, logger),
+        loadCandidates: () => loadWriteCandidates(gateQueryIndices, logger, tombstonedIds, {
+          text: fact.text,
+          embedding: embeddingResult?.embedding ?? null,
+        }),
         threshold: getStoreDedupThreshold(),
         gateEnabled: STORE_DEDUP_ENABLED,
         skipGate: opts?.skipStoreGate,
@@ -2164,7 +2208,7 @@ async function storeExtractedFacts(
             deps: {
               searchSubgraph: (owner, trapdoors, maxCandidates, authKey) =>
                 searchSubgraph(owner, trapdoors, maxCandidates, authKey).then((rows) =>
-                  rows.map((r) => ({
+                  rows.filter((r) => !mayBeRemoved(owner, r.id, recentWrites)).map((r) => ({
                     id: r.id,
                     encryptedBlob: r.encryptedBlob,
                     encryptedEmbedding: r.encryptedEmbedding ?? null,
@@ -2309,6 +2353,7 @@ async function storeExtractedFacts(
         payloads: pendingPayloads,
         kinds: payloadKinds,
         written,
+        removals: queuedRemovals,
         submit: (beforeSend) => submitFactBatchOnChain(pendingPayloads, batchConfig, { beforeSend }),
       }) ?? { success: true, batchSize: 0, groupResults: [], errors: [] };
       // `batchSize` counts tombstones too; report the number of FACTS stored.
@@ -2828,7 +2873,11 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
               fetchSubgraphFact: isSubgraphMode()
                 ? async (factId) => {
                     if (!subgraphOwner) throw new Error('no smart account address');
-                    return fetchFactByIdAnyState(subgraphOwner, factId, auth);
+                    const pid = toPayloadId(subgraphOwner, factId);
+                    if (recentWrites.hides(subgraphOwner, pid)) return { isActive: false, encryptedBlob: '' };
+                    // A row written a moment ago is not in the index yet.
+                    return (await fetchFactByIdAnyState(subgraphOwner, factId, auth))
+                      ?? recentWrites.get(subgraphOwner, pid);
                   }
                 : undefined,
               searchSelfHosted:
@@ -2888,8 +2937,11 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       return guardCuration({
         owner,
         sourceAgent: 'openclaw-plugin-curated',
-        fetchFactById: (factId: string): Promise<SubgraphSearchFact | null> =>
-          fetchFactById(owner, factId, authKeyHex!),
+        fetchFactById: async (factId: string): Promise<SubgraphSearchFact | null> => {
+          const row = await fetchFactByIdAnyState(owner, factId, authKeyHex!);
+          if (row) return row.isActive === false ? null : row;
+          return recentWrites.get(owner, toPayloadId(owner, factId)); // not in the index yet
+        },
         // Plugin-native crypto helpers (cleaner than the CLI's manual
         // hex↔base64 dance — see cli/tr-cli.ts:668-678 vs. these one-liners).
         decryptBlob: (hexEncryptedBlob: string): string =>

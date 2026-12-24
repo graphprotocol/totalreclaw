@@ -1,0 +1,370 @@
+// scanner-sim: allow (test only; not in the npm package)
+/**
+ * A memory that the user saves again after it was removed is stored, also while
+ * the index still lists the removed row. The real tools and hooks against a fake
+ * relay whose index is late. Uses the public BIP-39 test phrase.
+ *
+ * Run with: npx tsx memory/save-after-remove.test.ts
+ */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const home = mkdtempSync(path.join(os.tmpdir(), 'tr-again-'));
+mkdirSync(path.join(home, '.totalreclaw'));
+// An install that has run before, so that what was said here is read.
+writeFileSync(path.join(home, '.totalreclaw', 'groups-marks.json'), JSON.stringify({ marks: {}, before: 0, gateSince: 1 }));
+Object.assign(process.env, {
+  HOME: home,
+  TOTALRECLAW_CREDENTIALS_PATH: path.join(home, 'credentials.json'),
+  TOTALRECLAW_RECOVERY_PHRASE: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+  TOTALRECLAW_SERVER_URL: 'http://relay.test',
+  TOTALRECLAW_RPC_URL: 'http://rpc.test',
+  TOTALRECLAW_DISABLE_EMBEDDER_PREFETCH: '1',
+  TOTALRECLAW_EXTRACT_INTERVAL: '1',
+});
+
+// A stand-in embedder bundle: equal texts are equal vectors, others are unrelated.
+const bundle = path.join(home, '.totalreclaw', 'embedder', 'v1');
+const files = {
+  'node_modules/@huggingface/transformers/package.json': JSON.stringify({
+    name: '@huggingface/transformers', type: 'module', exports: { '.': './index.mjs' },
+  }),
+  'node_modules/@huggingface/transformers/index.mjs': `
+export class AutoTokenizer { static async from_pretrained() { return async (text) => ({ text }); } }
+export class AutoModel { static async from_pretrained() {
+  return async ({ text }) => {
+    const data = new Float32Array(640);
+    let n = 2166136261;
+    for (const c of text) n = Math.imul(n ^ c.codePointAt(0), 16777619) >>> 0;
+    data[n % 640] = 1;
+    return { sentence_embedding: { data } };
+  };
+} }
+export async function pipeline() {}
+`,
+};
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+for (const [name, text] of Object.entries(files)) {
+  mkdirSync(path.dirname(path.join(bundle, name)), { recursive: true });
+  writeFileSync(path.join(bundle, name), text);
+}
+writeFileSync(path.join(bundle, 'manifest.json'), JSON.stringify({
+  version: 'v1', model_id: 'harrier-oss-270m-q4', dimension: 640, tarball_sha256: sha(''), tarball_size_bytes: 0,
+  files: Object.entries(files).map(([p, t]) => ({ path: p, sha256: sha(t), size: Buffer.byteLength(t) })),
+}));
+
+/** The index. It never changes by itself: the plugin's writes are not in it. */
+let rows: Array<{ id: string; encryptedBlob: string }> = [];
+let extracted: unknown[] = [];
+let sends = 0;
+/** Another computer removed what is asked about. */
+let removedElsewhere = false;
+let refuseWrites = false;
+/** The send gets no answer, and nothing lands. */
+let lost = false;
+/** The calldata of every send that went through. */
+const sent: string[] = [];
+
+globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
+  const url = new URL(String(input instanceof Request ? input.url : input));
+  const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  const rpc = (result: unknown) => json({ jsonrpc: '2.0', id: 1, result });
+  const body = init?.body ? JSON.parse(String(init.body)) : {};
+  if (url.host === 'llm.test') {
+    return json({ choices: [{ message: { content: JSON.stringify({ topics: [], facts: extracted }) } }] });
+  }
+  if (url.host === 'rpc.test') {
+    return rpc(body.method === 'eth_getCode' ? '0x60' : `0x${'0'.repeat(24)}${'a'.repeat(40)}`);
+  }
+  if (url.host !== 'relay.test') throw new Error('no network in this test');
+  if (url.pathname === '/v1/register') return json({ success: true, user_id: 'u1' });
+  if (url.pathname.startsWith('/v1/billing')) return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100 });
+  if (url.pathname === '/v1/bundler') {
+    if (body.method === 'pimlico_getUserOperationGasPrice') return rpc({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
+    if (body.method === 'eth_call') return rpc('0x0');
+    if (body.method === 'pm_sponsorUserOperation') {
+      if (refuseWrites) return json({ jsonrpc: '2.0', id: 1, error: { code: -32500, message: 'refused' } });
+      return rpc({
+        callGasLimit: '0x1', verificationGasLimit: '0x1', preVerificationGas: '0x1',
+        paymaster: `0x${'b'.repeat(40)}`, paymasterData: '0x',
+        paymasterVerificationGasLimit: '0x1', paymasterPostOpGasLimit: '0x1',
+      });
+    }
+    if (body.method === 'eth_sendUserOperation' && lost) return new Response('bad gateway', { status: 502 });
+    if (body.method === 'eth_sendUserOperation') { sends++; sent.push(body.params[0].callData); return rpc(`0x${'1'.repeat(64)}`); }
+    return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
+  }
+  const query = String(body.query ?? '');
+  const live = rows.map((r) => ({ ...r, owner: body.variables?.owner, encryptedEmbedding: null, decayScore: '1', timestamp: '1780000000', createdAt: '1780000000', isActive: true }));
+  if (query.includes('blindIndexes')) {
+    return json({ data: { blindIndexes: live.map((r) => ({ id: r.id, fact: { id: r.id } })) } });
+  }
+  const ids: string[] | undefined = body.variables?.ids;
+  // The confirm after a pin: the new row is there at once.
+  if (query.includes('blockNumber') && ids && !query.includes('KnownRows')) {
+    return json({ data: { facts: [{ id: ids[0], owner: body.variables?.owner, isActive: true, blockNumber: '1' }] } });
+  }
+  if (query.includes('KnownRows')) {
+    return json({ data: { facts: removedElsewhere ? ids!.map((id) => ({ id, isActive: false })) : [] } });
+  }
+  return json({ data: { facts: ids ? live.filter((r) => ids.includes(r.id)) : live, globalStates: [] } });
+}) as typeof fetch;
+
+const { deriveKeys } = await import('../crypto/crypto.js');
+const { encryptToHex, decryptFromHex } = await import('../runtime/format-helpers.js');
+const { readClaimFromBlob } = await import('../extraction/claims-helper.js');
+const { accountAddress, forgottenListFor } = await import('./forget-write-guard.js');
+const { default: plugin } = await import('../index.js');
+
+interface Tool { name: string; execute: (id: string, params: unknown) => Promise<unknown> }
+const tools: Tool[] = [];
+const hooks = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+const noop = () => {};
+const logs: string[] = [];
+const log = (m: string) => { logs.push(m); };
+const session = { sessionKey: 'agent:main:main' };
+plugin.register(new Proxy(
+  {
+    logger: { info: log, warn: log, error: log, debug: noop },
+    config: {
+      agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
+      models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
+    },
+    pluginConfig: {},
+    // The command line session: a direct chat of the owner.
+    runtime: { agent: { session: { getSessionEntry: () => undefined } } },
+    on: (name: string, fn: (event: unknown, ctx: unknown) => unknown) => hooks.set(name, fn),
+    registerTool: (t: Tool | ((ctx: unknown) => Tool)) => tools.push(typeof t === 'function' ? t(session) : t),
+  } as Record<string, unknown>,
+  { get: (target, key: string) => (key in target ? target[key] : key.startsWith('register') ? noop : undefined) },
+) as never);
+const call = async (name: string, params: unknown): Promise<Record<string, unknown>> => {
+  const out = await tools.find((t) => t.name === name)!.execute('c1', params) as { content: Array<{ text: string }> };
+  return { text: out.content[0].text };
+};
+
+const phrase = process.env.TOTALRECLAW_RECOVERY_PHRASE!;
+const { encryptionKey } = deriveKeys(phrase);
+const row = (n: number, text: string) => ({
+  id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+  encryptedBlob: encryptToHex(JSON.stringify({
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, text, type: 'preference', source: 'user',
+    schema_version: '1.0', created_at: '2026-01-01T00:00:00Z',
+  }), encryptionKey),
+});
+/** The protobuf records in some calldata: the id and the encrypted blob of each. */
+function records(callData: string): Array<{ id: string; blob: Buffer }> {
+  const data = Buffer.from(callData.slice(2), 'hex');
+  const out: Array<{ id: string; blob: Buffer }> = [];
+  for (let at = data.indexOf('\n$'); at >= 0; at = data.indexOf('\n$', at + 1)) {
+    const id = data.subarray(at + 2, at + 38).toString();
+    if (!/^[0-9a-f-]{36}$/.test(id)) continue;
+    let i = at + 38;
+    const varint = () => { let n = 0; let by = 1; let b: number; do { b = data[i++]; n += (b & 127) * by; by *= 128; } while (b & 128); return n; };
+    let blob = Buffer.alloc(0);
+    for (let tag = varint(); tag >> 3 > 1 && tag >> 3 <= 4; tag = varint()) {
+      if ((tag & 7) === 0) { varint(); continue; }
+      const length = varint();
+      if (tag >> 3 === 4) blob = data.subarray(i, i + length);
+      i += length;
+    }
+    out.push({ id, blob });
+  }
+  return out;
+}
+/** What the chain holds after the sends since `from`: the rows of the index, then every write. */
+function live(from: number): string[] {
+  const vault = new Map<string, string>();
+  const put = (id: string, hex: string) => {
+    try {
+      const doc = readClaimFromBlob(decryptFromHex(hex, encryptionKey));
+      vault.set(id, doc.text);
+    } catch {
+      vault.delete(id); // a removal
+    }
+  };
+  for (const r of rows) put(r.id, r.encryptedBlob);
+  for (const callData of sent.slice(from)) for (const r of records(callData)) put(r.id, r.blob.toString('hex'));
+  return [...vault.values()].sort();
+}
+
+const list = () => forgottenListFor(home, accountAddress(phrase), encryptionKey);
+
+/** Save; when asked for a yes, the user answers in a later message and it is saved again. */
+const saveWithYes = async (text: string): Promise<string> => {
+  const first = (await call('memory_save', { text })).text as string;
+  const token = /"confirm_token":\s*"([0-9a-f]+)"/.exec(first)?.[1] ?? /confirm_token[^0-9a-f]+([0-9a-f]{16})/.exec(first)?.[1];
+  assert.ok(token, `asked first: ${first.slice(0, 200)}`);
+  await hooks.get('message_received')!({ content: 'yes, keep it' }, session);
+  ahead += 60_000; // a person needs a moment to answer
+  return (await call('memory_save', { text, confirm_token: token })).text as string;
+};
+
+let failed = 0;
+const realNow = Date.now;
+let ahead = 0;
+Date.now = () => realNow() + ahead;
+const check = async (name: string, fn: () => Promise<void>) => {
+  try {
+    await fn();
+    console.log(`ok - ${name}`);
+  } catch (err) {
+    failed++;
+    console.log(`not ok - ${name}: ${String(err).slice(0, 300)} | ${logs.slice(-8).join(' | ').slice(0, 900)}`);
+  }
+};
+
+await check('forgotten, then "yes, keep it": stored again while the index still lists the old row', async () => {
+  const oat = row(1, 'User drinks oat milk in the morning');
+  rows = [oat];
+  const gone = (await call('memory_forget', { memory_id: oat.id })).text as string;
+  assert.equal(list().size, 1, gone);
+  const before = sends;
+  const out = await saveWithYes('User drinks oat milk in the morning');
+  assert.equal(sends, before + 1, out);
+  assert.equal(list().size, 0, 'the entry is taken off the list');
+});
+
+await check('another client stored it again: the yes takes it off the forgotten list', async () => {
+  const old = row(2, 'User collects old maps');
+  rows = [old];
+  await call('memory_forget', { memory_id: old.id });
+  assert.ok(list().size > 0);
+  rows = [row(3, 'User collects old maps')];
+  const out = await saveWithYes('User collects old maps');
+  assert.equal(list().size, 0, out);
+});
+
+await check('corrected with replaces and back again: the first text is stored', async () => {
+  const rex = row(4, "User's dog is called Rex");
+  rows = [rex];
+  const from = sent.length;
+  const first = (await call('memory_save', { text: "User's dog is called Max", replaces: rex.id })).text as string;
+  const max = /"(?:fact_id|memory_id)":\s*"([0-9a-f-]{36})"/.exec(first)?.[1];
+  assert.deepEqual(live(from), ["User's dog is called Max"], first);
+  // Back again, naming the row that the index does not show yet.
+  const newId = max ?? records(sent.at(-1)!).find((r) => r.id !== rex.id)!.id;
+  const out = (await call('memory_save', { text: "User's dog is called Rex", replaces: newId })).text as string;
+  assert.deepEqual(live(from), ["User's dog is called Rex"], out);
+});
+
+await check('replaced, then extracted again by automatic extraction: stored', async () => {
+  const tea = row(5, 'User prefers green tea after lunch');
+  rows = [tea];
+  await call('memory_save', { text: 'User prefers black coffee after lunch', replaces: tea.id });
+  const before = sends;
+  extracted = [{ text: 'User prefers green tea after lunch', type: 'preference', importance: 8, action: 'ADD', confidence: 0.9 }];
+  await hooks.get('message_received')!({ content: 'x' }, session);
+  await hooks.get('agent_end')!({
+    success: true,
+    messages: [
+      { role: 'user', content: 'I am back to green tea after lunch, I prefer it' },
+      { role: 'assistant', content: 'Noted.' },
+    ],
+  }, session);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(sends, before + 1);
+});
+
+const pin = async (id: string) => {
+  const out = (await call('memory_pin', { memory_id: id })).text as string;
+  assert.match(out, /"ok":\s*true/, out);
+};
+
+await check('pinned, then the same text saved or captured while the index is late: no second copy', async () => {
+  const seat = row(6, 'User prefers aisle seats on planes');
+  rows = [seat];
+  await pin(seat.id);
+  const before = sends;
+  const from = sent.length - 1; // the pin
+  const out = (await call('memory_save', { text: 'User prefers aisle seats on planes' })).text as string;
+  extracted = [{ text: 'User prefers aisle seats on planes', type: 'preference', importance: 8, action: 'ADD', confidence: 0.9 }];
+  await hooks.get('message_received')!({ content: 'x' }, session);
+  await hooks.get('agent_end')!({
+    success: true,
+    messages: [
+      { role: 'user', content: 'I prefer aisle seats on planes, pin that please' },
+      { role: 'assistant', content: 'Done.' },
+    ],
+  }, session);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(sends, before, out);
+  assert.deepEqual(live(from), ['User prefers aisle seats on planes']);
+});
+
+await check('pinned, then removed by another computer: saving it again stores it', async () => {
+  const tent = row(7, 'User sleeps in a blue tent');
+  rows = [tent];
+  await pin(tent.id);
+  rows = [];
+  removedElsewhere = true;
+  const before = sends;
+  const out = (await call('memory_save', { text: 'User sleeps in a blue tent' })).text as string;
+  removedElsewhere = false;
+  assert.equal(sends, before + 1, out);
+});
+
+await check('a refused forget leaves the memory: saving it again stores no copy', async () => {
+  const kite = row(8, 'User flies a red kite');
+  rows = [kite];
+  refuseWrites = true;
+  const gone = (await call('memory_forget', { memory_id: kite.id })).text as string;
+  refuseWrites = false;
+  const before = sends;
+  const out = (await call('memory_save', { text: 'User flies a red kite' })).text as string;
+  assert.equal(sends, before, `${gone} | ${out}`);
+});
+
+await check('forgotten by another program here, then the yes: stored', async () => {
+  const fig = row(9, 'User grows figs on the balcony');
+  rows = [fig];
+  list().add({ id: fig.id, text: 'User grows figs on the balcony' });
+  const before = sends;
+  const out = await saveWithYes('User grows figs on the balcony');
+  assert.equal(sends, before + 1, out);
+});
+
+await check('control: an untouched memory is still "already stored"', async () => {
+  const row10 = row(10, 'User reads on the night train');
+  rows = [row10];
+  const before = sends;
+  const out = (await call('memory_save', { text: 'User reads on the night train' })).text as string;
+  assert.match(out, /already_stored/);
+  assert.equal(sends, before);
+});
+
+await check('a refused correction, then the first text again: one row', async () => {
+  const cat = row(11, "User's cat is called Tom");
+  rows = [cat];
+  const from = sent.length;
+  refuseWrites = true;
+  await call('memory_save', { text: "User's cat is called Sam", replaces: cat.id });
+  refuseWrites = false;
+  const out = (await call('memory_save', { text: "User's cat is called Tom" })).text as string;
+  assert.deepEqual(live(from), ["User's cat is called Tom"], out);
+});
+
+await check('a pin with no answer, and nothing landed: search still finds the memory', async () => {
+  const bees = row(12, 'User keeps bees');
+  rows = [bees];
+  lost = true;
+  await pin(bees.id).catch(() => {});
+  lost = false;
+  const out = (await call('memory_search', { query: 'User keeps bees' })).text as string;
+  assert.match(out, /User keeps bees/);
+});
+
+await check('a copy of a forgotten memory in the index is no stored memory', async () => {
+  const first = row(14, 'User drinks rice milk');
+  rows = [first, row(15, 'User drinks rice milk')];
+  // Another program forgot the first: only its id is on the list, no note here.
+  list().add({ id: first.id, text: 'User drinks rice milk' });
+  const before = sends;
+  await saveWithYes('User drinks rice milk');
+  assert.equal(sends, before + 1);
+});
+
+process.exit(failed ? 1 : 0);

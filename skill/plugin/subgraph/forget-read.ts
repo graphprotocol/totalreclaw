@@ -6,11 +6,13 @@
 import { getSubgraphConfig } from './subgraph-store.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { relayFetch } from '../billing/relay.js';
-import { lookupIds, selectFactRow } from './fact-ids.js';
+import { lookupIds, selectFactRow, toPayloadId } from './fact-ids.js';
 import { RelayReadBlocked } from '../forget/shims.js';
 import type { VaultRow } from '../forget/sweep.js';
 
 const READ_LIMIT_MS = 30_000;
+/** A save waits for this read, and goes on without it. */
+const KNOWN_READ_LIMIT_MS = 5_000;
 
 const FIELDS = 'id owner encryptedBlob encryptedEmbedding createdAt timestamp isActive';
 
@@ -18,6 +20,7 @@ async function query(
   authKeyHex: string,
   text: string,
   variables: Record<string, unknown>,
+  limitMs = READ_LIMIT_MS,
 ): Promise<Array<VaultRow & { isActive: boolean }>> {
   const response = await relayFetch({
     url: `${getSubgraphConfig().relayUrl}/v1/subgraph`,
@@ -27,7 +30,7 @@ async function query(
       Authorization: `Bearer ${authKeyHex}`,
     }),
     body: JSON.stringify({ query: text, variables }),
-    signal: AbortSignal.timeout(READ_LIMIT_MS),
+    signal: AbortSignal.timeout(limitMs),
   });
   if (response.status === 429 || response.status === 403) {
     const after = Number(response.headers?.get?.('retry-after'));
@@ -56,6 +59,35 @@ export function readForgetPage(
     // The sweep stops at the first page shorter than this.
     { owner: owner.toLowerCase(), first: size, ...(after ? { lastId: afterId } : {}) },
   );
+}
+
+/**
+ * Which of these payload ids the index knows, and whether each is active.
+ * Throws on every failed read.
+ */
+export async function readKnownIds(
+  owner: string,
+  authKeyHex: string,
+  payloadIds: string[],
+): Promise<Map<string, boolean>> {
+  const known = new Map<string, boolean>();
+  for (let at = 0; at < payloadIds.length; at += 100) {
+    const ids = payloadIds.slice(at, at + 100).flatMap((id) => lookupIds(owner, id));
+    const facts = await query(
+      authKeyHex,
+      `query KnownRows($ids: [ID!]!, $owner: Bytes!, $first: Int!) {
+        facts(where: { id_in: $ids, owner: $owner }, first: $first) { id isActive }
+      }`,
+      { ids, owner: owner.toLowerCase(), first: ids.length },
+      KNOWN_READ_LIMIT_MS,
+    );
+    for (const fact of facts) {
+      const id = toPayloadId(owner, fact.id);
+      // Both id forms can name one fact: the bare row wins.
+      if (!known.has(id) || !fact.id.includes(':')) known.set(id, fact.isActive !== false);
+    }
+  }
+  return known;
 }
 
 /** The row by payload id, active or not; `null` when the account has none. */
