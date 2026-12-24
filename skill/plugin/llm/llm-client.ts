@@ -477,17 +477,16 @@ const agentDefaults = (agents: unknown): AgentDefaults | undefined =>
 
 /**
  * The agent whose model OpenClaw uses for a call of no chat: the system agent,
- * else the one marked as default, else the only one. Undefined: none of these.
+ * else the only agent, else the first one marked as default, else the first one.
+ * Undefined: with `ownership: explicit` OpenClaw takes none of several.
  */
 export function ownerAgentId(agents: unknown): string | undefined {
   const system = agentDefaults(agents)?.systemAgent?.agentId;
   if (typeof system === 'string' && system.trim()) return agentKey(system);
   const list = agentList(agents);
   if (list.length <= 1) return list[0]?.id ?? 'main';
-  // With `ownership: explicit` OpenClaw does not go by the default mark.
-  const explicit = (agents as { ownership?: unknown } | undefined)?.ownership === 'explicit';
-  const marked = explicit ? [] : list.filter((a) => a.default === true);
-  return marked.length === 1 ? marked[0].id : undefined;
+  if ((agents as { ownership?: unknown }).ownership === 'explicit') return undefined;
+  return (list.find((a) => a.default === true) ?? list[0]).id;
 }
 
 /** A model setting (a string or `{ primary }`, maybe an alias) as "provider/model". */
@@ -690,7 +689,7 @@ function chooseModel(options: LLMClientOptions): void {
   if (hostComplete && !ownCall) {
     // OpenClaw chooses the agent itself; without one it refuses the call.
     if (!ownerAgentId(options.agents)) {
-      _noModel = `OpenClaw has several agents and none is the default, so it can not choose a model. Set agents.defaults.systemAgent.agentId (on an older OpenClaw: default: true on one agent), or set ${SET_EXTRACTION_LLM}.`;
+      _noModel = `OpenClaw has several agents and no system agent, so it can not choose a model. Set agents.defaults.systemAgent.agentId, or set ${SET_EXTRACTION_LLM}.`;
       _logger?.warn(`TotalReclaw extraction LLM: ${_noModel}`);
       return;
     }
