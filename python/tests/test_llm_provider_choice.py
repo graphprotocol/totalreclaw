@@ -232,6 +232,25 @@ def test_custom_providers_list(home, monkeypatch):
     assert (c.base_url, c.api_key, c.api_format) == ("https://box.example/anthropic/v1", "k-box", "anthropic")
 
 
+def test_custom_key_of_the_entry_at_that_address(home, monkeypatch):
+    config = cfg("custom", base_url="https://box.example/v1/")
+    config["custom_providers"] = [{"name": "Box", "base_url": "https://box.example/v1", "api_key": "k-box"}]
+    hermes(home, monkeypatch, config, Z)
+    assert got() == ("https://box.example/v1", "k-box", "main-model")
+
+
+def test_own_address_entry_for_a_built_in_provider(home, monkeypatch):
+    config = cfg("anthropic")
+    config["providers"] = {"anthropic": {"base_url": "https://proxy.example"}}
+    hermes(home, monkeypatch, config, A)
+    assert got() == ("https://proxy.example/v1", "k-anthropic", "main-model")
+
+
+def test_leftover_config_key_is_not_sent_to_a_built_in_provider(home, monkeypatch):
+    hermes(home, monkeypatch, cfg("anthropic", api_key="k-leftover"), A)
+    assert got() == (ANTHROPIC, "k-anthropic", "main-model")
+
+
 # -- cannot be resolved: no extraction, and say why --------------------------
 
 @pytest.mark.parametrize(

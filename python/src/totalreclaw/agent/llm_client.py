@@ -811,9 +811,9 @@ def _expand(value: object, env: dict[str, str]) -> str:
     )
 
 
-def _named_endpoint(cfg: dict, name: str) -> Optional[dict]:
-    """The user's own entry for ``name`` under ``providers:`` or
-    ``custom_providers:``, if it has an address."""
+def _named_endpoint(cfg: dict, name: str, address: str = "") -> Optional[dict]:
+    """The user's own entry under ``providers:`` or ``custom_providers:`` that
+    is called ``name`` or, for ``address``, is at that address."""
     wanted = name.removeprefix("custom:").strip().lower().replace(" ", "-")
     providers = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
     listed = cfg.get("custom_providers") if isinstance(cfg.get("custom_providers"), list) else []
@@ -822,7 +822,7 @@ def _named_endpoint(cfg: dict, name: str) -> Optional[dict]:
             continue
         names = {str(n).strip().lower().replace(" ", "-") for n in (key, entry.get("name")) if n}
         url = entry.get("base_url") or entry.get("url") or entry.get("api")
-        if wanted in names and url:
+        if url and (wanted in names or str(url).rstrip("/") == address.rstrip("/")):
             return {**entry, "base_url": url}
     return None
 
@@ -901,26 +901,38 @@ def _resolve_from_hermes(
             if not name:
                 return None, "it names no model provider: set model.provider in config.yaml"
     named = _named_endpoint(cfg, name)
-    provider = "custom" if named else _HERMES_PROVIDER_ALIASES.get(name, name)
+    builtin = _HERMES_PROVIDER_ALIASES.get(name, name)
+    if (
+        named
+        and builtin in _HERMES_PROVIDER_KEY_MAP
+        and not any(named.get(k) for k in ("api_key", "key_env", "api_key_env"))
+    ):  # only an address for a built-in provider: its own key goes there (Hermes)
+        config_url, named = _expand(named["base_url"], env), None
+    provider = "custom" if named else builtin
     shown = re.sub(r"[^A-Za-z0-9_.:-]", "?", name)[:64]
     pinned = False
     api_mode = model_cfg.get("api_mode")
 
     if provider == "custom" or provider.startswith("custom:"):
         provider = "custom"
-        entry = named or {}
-        url = _expand(entry.get("base_url"), env) or config_url or var("CUSTOM_BASE_URL")
+        url = _expand((named or {}).get("base_url"), env) or config_url or var("CUSTOM_BASE_URL")
         if not url:
             return None, f"provider {shown} has no address: set model.base_url in config.yaml"
+        entry = named or _named_endpoint(cfg, name, url) or {}
         api_mode = entry.get("api_mode") or entry.get("transport") or api_mode
-        # The key: of the user's entry, else of model.*, else of the pool, else
-        # of the provider whose own host the address is.
-        own = entry or model_cfg
+
+        def key_of(source: dict) -> str:
+            return _expand(source.get("api_key"), env) or var(
+                str(source.get("key_env") or source.get("api_key_env") or "")
+            )
+
+        # The key of the user's entry, of model.* (unless the entry was picked
+        # by name), of the pool, or of the provider whose own host this is.
         pooled = _pool_credentials(home).get(name if name.startswith("custom:") else f"custom:{name}")
         host_keys = _HERMES_PROVIDER_KEY_MAP.get(_provider_of_address(url), ([], ""))[0]
         api_key = (
-            _expand(own.get("api_key"), env)
-            or var(str(own.get("key_env") or own.get("api_key_env") or ""))
+            key_of(entry)
+            or ("" if named else key_of(model_cfg))
             or (pooled[0] if pooled else "")
             or next((var(k) for k in host_keys if var(k)), "")
             or _NO_KEY
@@ -928,9 +940,7 @@ def _resolve_from_hermes(
         model = model or str(entry.get("default_model") or entry.get("model") or "")
     elif provider in _HERMES_PROVIDER_KEY_MAP:
         key_names, default_url = _HERMES_PROVIDER_KEY_MAP[provider]
-        api_key = _expand(model_cfg.get("api_key"), env) or next(
-            (var(k) for k in key_names if var(k)), ""
-        )
+        api_key = next((var(k) for k in key_names if var(k)), "")
         pool_url = ""
         if not api_key:
             api_key, pool_url = _pool_credentials(home).get(provider, ("", ""))
