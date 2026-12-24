@@ -3196,7 +3196,15 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
     parts = [(None, x) for x in _SENTENCE_SPLIT.split(crystal.narrative.strip()) if x]
     parts += [(n, x) for n in names for x in getattr(crystal, n, None) or []]
     texts = [x for _, x in parts]
-    embedding = get_embedding(crystal.narrative)
+    def _vector(text: str):
+        try:
+            return get_embedding(text)
+        except Exception as e:  # noqa: BLE001 - no model here: words find and choose the pins
+            if is_interpreter_shutdown_error(e):
+                raise
+            return None
+
+    embedding = _vector(crystal.narrative)
     found = run_sync(asyncio.wait_for(
         client.recall(" ".join(texts)[:1000], query_embedding=embedding, top_k=CRYSTAL_PIN_READ),
         max(0.0, until - time.monotonic()),
@@ -3204,7 +3212,7 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
     pins = [r for r in found or [] if getattr(r, "pinned", False) is True and r.text]
     if not pins:
         return crystal
-    vectors = [embedding] + [get_embedding(x) for x in texts]
+    vectors = [embedding] + ([_vector(x) for x in texts] if embedding is not None else [])
     said = _words(" ".join(texts))
 
     def _closeness(pin) -> float:

@@ -94,15 +94,25 @@ def test_every_failure_before_an_answer_is_not_a_pass(run, error):
         run(_crystal(), [], recall=AsyncMock(side_effect=error))
 
 
-def test_a_model_that_cannot_be_loaded_is_not_a_pass(run, monkeypatch):
-    client = SimpleNamespace(recall=AsyncMock(return_value=[PIN]))
-
+def _no_model(monkeypatch):
     def broken(text):
         raise OSError("no model")
 
     monkeypatch.setattr("totalreclaw.embedding.get_embedding", broken)
-    with pytest.raises(lifecycle.PinUnchecked):
-        lifecycle._drop_pin_conflicts(_crystal(), client, object())
+
+
+def test_without_a_model_and_without_a_pin_nothing_waits(run, monkeypatch):
+    client = SimpleNamespace(recall=AsyncMock(return_value=[OTHER]))
+    _no_model(monkeypatch)
+    assert lifecycle._drop_pin_conflicts(_crystal(), client, object()) is not None
+    assert client.recall.call_args.kwargs["query_embedding"] is None
+
+
+def test_without_a_model_a_pin_that_shares_a_word_is_asked(run, monkeypatch):
+    client = SimpleNamespace(recall=AsyncMock(return_value=[PIN, OTHER]))
+    _no_model(monkeypatch)
+    monkeypatch.setattr(lifecycle, "llm_parts_against_pin", AsyncMock(return_value={0}))
+    assert lifecycle._drop_pin_conflicts(_crystal(), client, object()).narrative == REST
 
 
 def test_a_vault_read_that_hangs_ends_at_the_limit(run):
