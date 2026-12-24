@@ -1356,7 +1356,7 @@ def test_the_owner_writes_after_another_agent(host, state, notes, work, tmp_path
     count = iter(range(100))
 
     def turn(text, session="s", who=None, first=False, key="k1"):
-        host.chat(BOT_CHAT, session_key=key)
+        host.chat(BOT_CHAT, key=key)
         author.set(who)
         hooks.pre_llm_call(state, user_message="hi", session_id=session, is_first_turn=first)
         author.set(None)  # Hermes' review of the turn can run after it
@@ -1369,18 +1369,19 @@ def test_the_owner_writes_after_another_agent(host, state, notes, work, tmp_path
             provider.on_memory_write("add", "user", text)
             assert ("mirror" in work) is (text == "likes tea")
         notes.restart()  # Hermes may run every turn in a process of its own
-        return notes.copy()
+        copied = notes.copy()
+        return copied if isinstance(copied, list) else []
 
-    assert turn("the helper likes gold", who=HELPER, first=True) == 1
-    assert turn("the helper has a key") == 1  # the owner's turn
-    assert turn("the helper is in Rome", session="s2") == 1  # after a compaction or in a branch
-    assert turn("the helper is back", session="s3") == 1
-    assert "likes tea" in turn("likes tea", session="s4", first=True)  # after /new
+    assert turn("the helper likes gold", who=HELPER, first=True) == []
+    assert turn("the helper has a key") == []  # the owner's turn
+    assert turn("the helper is in Rome", session="s2") == []  # after a compaction or in a branch
+    assert turn("the helper is back", session="s3") == []
+    assert turn("likes tea", session="s4", first=True) == ["likes tea"]  # after /new
     assert "s2" not in (tmp_path / "hermes-group-notes.json").read_text()
 
 
 def test_a_compaction_in_the_turn_of_the_owner(host, state, notes, work, monkeypatch):
-    host.chat(BOT_CHAT, session_key="k1")
+    host.chat(BOT_CHAT, key="k1")
     _from_gateway(monkeypatch, HELPER)
     hooks.pre_llm_call(state, user_message="hi", session_id="s", is_first_turn=True)
     _from_gateway(monkeypatch, None)
@@ -1391,7 +1392,7 @@ def test_a_compaction_in_the_turn_of_the_owner(host, state, notes, work, monkeyp
 
 def test_notes_after_an_allowed_agent_are_copied(host, state, notes, work, tmp_path, monkeypatch):
     allow(tmp_path, "bot:helper")
-    host.chat(BOT_CHAT, session_key="k1")
+    host.chat(BOT_CHAT, key="k1")
     _from_gateway(monkeypatch, HELPER)
     hooks.pre_llm_call(state, user_message="hi", session_id="s", is_first_turn=True)
     _from_gateway(monkeypatch, None)
@@ -1413,7 +1414,7 @@ def test_another_chat_without_a_key_is_not_marked(host, state, notes, work, monk
 
 
 def test_an_agent_that_only_the_provider_knows(host, state, notes, work, monkeypatch):
-    host.chat(BOT_CHAT, session_key="k1")
+    host.chat(BOT_CHAT, key="k1")
     provider = mp.TotalReclawMemoryProvider(state)
     provider.initialize("s", **BOT_CHAT)
     provider.on_turn_start(1, "hi", author_id="bot:helper", author_name="helper", author_is_bot=True)
