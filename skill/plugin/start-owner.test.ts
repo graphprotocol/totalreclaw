@@ -131,6 +131,8 @@ await hooks.get('before_reset')!({ messages: [...history] }, { sessionKey: 'agen
 assert(prompts.length === 0, 'compaction and reset do not read it either');
 const told = JSON.stringify(await hooks.get('before_prompt_build')!({ prompt: 'what tea do I like to drink', messages: [] }, session));
 assert(told.includes('do not say that there are no memories'), `the model is told that memory cannot be reached (${told?.slice(0, 160)})`);
+const { withoutInjectedBlocks } = await import('./extraction/injected-blocks.js');
+assert(withoutInjectedBlocks(`${JSON.parse(told || '{}').prependContext}\nmy question`).trim() === 'my question', 'and the line is not captured');
 
 // The reader of the session files leaves its mark where it is.
 const sessions = path.join(home, '.openclaw', 'agents', 'main', 'sessions');

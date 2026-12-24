@@ -58,8 +58,9 @@ export interface CacheLayout {
   modelPath: string;
 }
 
-export function resolveCacheLayout(cacheRoot: string): CacheLayout {
-  const versionRoot = path.join(cacheRoot, BUNDLE_FORMAT_VERSION);
+/** `pin`: the folder of one release's bundle, beside the first one (`v1`). */
+export function resolveCacheLayout(cacheRoot: string, pin?: string): CacheLayout {
+  const versionRoot = path.join(cacheRoot, pin ? `${BUNDLE_FORMAT_VERSION}-${pin.slice(0, 12)}` : BUNDLE_FORMAT_VERSION);
   return {
     root: cacheRoot,
     versionRoot,
@@ -227,4 +228,83 @@ export function quickCacheProbe(layout: CacheLayout): {
   if (!m) return { hasManifest: false, manifest: null };
   if (m.version !== BUNDLE_FORMAT_VERSION) return { hasManifest: false, manifest: m };
   return { hasManifest: true, manifest: m };
+}
+
+/** The bundle folders on disk (`v1` and those of pinned releases, not unfinished ones), newest first. */
+export function listLayouts(cacheRoot: string): CacheLayout[] {
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(cacheRoot);
+  } catch {
+    return [];
+  }
+  const changed = (layout: CacheLayout): number => {
+    try {
+      return fs.statSync(layout.manifestPath).mtimeMs;
+    } catch {
+      return 0;
+    }
+  };
+  return names
+    .filter((n) => n === BUNDLE_FORMAT_VERSION || /^v1-[0-9a-f]{12}$/.test(n))
+    .map((n) => resolveCacheLayout(cacheRoot, n.split('-')[1]))
+    .sort((a, b) => changed(b) - changed(a));
+}
+
+/** True when the manifest on disk is, byte for byte, the one with this hash. */
+export function manifestHasHash(layout: CacheLayout, sha256: string): boolean {
+  return sha256OfFile(layout.manifestPath) === sha256;
+}
+
+/**
+ * Where a new download is put together. Folders that a process left behind
+ * when it stopped are removed first.
+ */
+export function unfinishedFolder(layout: CacheLayout): CacheLayout {
+  const parent = path.dirname(layout.versionRoot);
+  const prefix = `${path.basename(layout.versionRoot)}.tmp-`;
+  try {
+    for (const name of fs.readdirSync(parent)) {
+      if (!name.startsWith(prefix)) continue;
+      try {
+        process.kill(Number(name.slice(prefix.length)), 0);
+      } catch {
+        fs.rmSync(path.join(parent, name), { recursive: true, force: true });
+      }
+    }
+  } catch {
+    /* no cache folder yet */
+  }
+  const versionRoot = path.join(parent, `${prefix}${process.pid}`);
+  fs.rmSync(versionRoot, { recursive: true, force: true });
+  return {
+    ...layout,
+    versionRoot,
+    manifestPath: path.join(versionRoot, 'manifest.json'),
+    nodeModulesPath: path.join(versionRoot, 'node_modules'),
+    modelPath: path.join(versionRoot, 'model'),
+  };
+}
+
+/** The library keeps the downloaded model inside its own package folder. */
+const MODEL_CACHE = path.join('node_modules', '@huggingface', 'transformers', '.cache');
+
+/** Hard-links the model files of one bundle folder into another; nothing is moved. */
+export function linkModelCache(from: CacheLayout, to: CacheLayout): void {
+  const link = (source: string, target: string): void => {
+    for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+      const a = path.join(source, entry.name);
+      const b = path.join(target, entry.name);
+      if (entry.isDirectory()) link(a, b);
+      else if (entry.isFile() && !fs.existsSync(b)) {
+        fs.mkdirSync(target, { recursive: true });
+        fs.linkSync(a, b);
+      }
+    }
+  };
+  try {
+    link(path.join(from.versionRoot, MODEL_CACHE), path.join(to.versionRoot, MODEL_CACHE));
+  } catch {
+    /* no model there yet, or no hard links: it is downloaded when needed */
+  }
 }

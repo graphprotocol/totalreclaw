@@ -58,14 +58,15 @@
  * Run with: `npx tsx embedder-loader.test.ts`
  */
 
-import fs from 'node:fs';
+import fs, { readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 
 import { loadEmbedder } from './embedder-loader.js';
-import { resolveCacheLayout, type BundleManifest } from './embedder-cache.js';
+import {
+  manifestHasHash, resolveCacheLayout, type BundleManifest } from './embedder-cache.js';
 
 let passed = 0;
 let failed = 0;
@@ -675,6 +676,100 @@ function expectedManifestUrl(): string {
     const fewer = JSON.stringify({ ...manifest, files: manifest.files.slice(1) });
     assert(/does not name/.test(await load('extra', fewer, '')), 'a file that the manifest does not name is refused');
     assert(!fs.existsSync(path.join(root, 'extra', 'v1', manifest.files[0].path)), 'and it is not written');
+  } finally {
+    rmrf(root);
+  }
+}
+
+// A bundle of an earlier release is on disk when this release pins another.
+{
+  const root = mkTmpRoot();
+  try {
+    const { tarGz, manifest } = buildSyntheticBundle();
+    const raw = JSON.stringify(manifest);
+    const logs: string[] = [];
+    const seen: string[] = [];
+    const load = (cache: string, body: string, archive: Buffer, extra: Partial<Parameters<typeof loadEmbedder>[0]> = {}) =>
+      loadEmbedder({
+        cacheRoot: path.join(root, cache),
+        rcTag: RC_TAG,
+        bundleUrlTemplate: BUNDLE_URL_TEMPLATE,
+        manifestUrlTemplate: MANIFEST_URL_TEMPLATE,
+        fetchImpl: (async (u: string | URL | Request) => {
+          seen.push(String(u));
+          if (String(u) === expectedManifestUrl()) return new Response(body);
+          return new Response(archive);
+        }) as typeof fetch,
+        manifestSha256: sha256(Buffer.from(body)),
+        log: (m) => logs.push(m),
+        ...extra,
+      });
+    const model = (dir: string): string =>
+      path.join(dir, 'node_modules', '@huggingface', 'transformers', '.cache', 'org', 'weights');
+    const earlier = async (cache: string): Promise<string> => {
+      await load(cache, raw, tarGz, { manifestSha256: '' });
+      const v1 = path.join(root, cache, 'v1');
+      fs.mkdirSync(path.dirname(model(v1)), { recursive: true });
+      fs.writeFileSync(model(v1), 'weights');
+      seen.length = 0;
+      logs.length = 0;
+      return v1;
+    };
+
+    // The same files, another manifest (a new build date): the manifest is enough.
+    let v1 = await earlier('same-files');
+    const rebuilt = JSON.stringify({ ...manifest, _meta: { built_at: 'later' } });
+    let loaded = await load('same-files', rebuilt, tarGz);
+    assert(loaded.outdated === true && seen.length === 0, 'the bundle on disk serves at once, without a request');
+    loaded = await load('same-files', rebuilt, tarGz, { update: true });
+    assert(!loaded.outdated && seen.join() === expectedManifestUrl(), 'the same files: only the manifest is downloaded');
+    assert(manifestHasHash(resolveCacheLayout(path.join(root, 'same-files')), sha256(Buffer.from(rebuilt))), 'and kept as downloaded');
+    seen.length = 0;
+    loaded = await load('same-files', rebuilt, tarGz);
+    assert(!loaded.outdated && seen.length === 0, 'then it is the bundle of this release');
+
+    // Other files: a new folder; the old one stays, the model is not downloaded again.
+    v1 = await earlier('other-files');
+    const before = resolveCacheLayout(path.join(root, 'other-files'));
+    const content = Buffer.from('new in this release');
+    const nextTar = makeTarGz([{ name: 'node_modules/added.js', content }]);
+    const next = JSON.stringify({
+      ...manifest,
+      tarball_sha256: sha256(nextTar),
+      tarball_size_bytes: nextTar.length,
+      files: [{ path: 'node_modules/added.js', sha256: bytesSha(content), size: content.length }],
+    });
+    loaded = await load('other-files', next, nextTar, { update: true });
+    const own = loaded.layout.versionRoot;
+    assert(loaded.wasFetched && own !== v1 && /v1-[0-9a-f]{12}$/.test(own), 'other files are put into their own folder');
+    assert(manifestHasHash(before, sha256(Buffer.from(raw))), 'the old folder is as it was');
+    assert(fs.statSync(model(own)).ino === fs.statSync(model(v1)).ino, 'the model files are linked, not copied or moved');
+    assert(readdirSync(path.join(root, 'other-files')).sort().join() === `v1,${path.basename(own)}`, 'no unfinished folder is left');
+
+    // A later release with the same files as that folder: adopted there, once.
+    const again = JSON.stringify({ ...JSON.parse(next), _meta: { built_at: 'later still' } });
+    await load('other-files', again, nextTar, { update: true });
+    seen.length = 0;
+    loaded = await load('other-files', again, nextTar);
+    assert(!loaded.outdated && loaded.layout.versionRoot === own && seen.length === 0, 'an adopted folder is found at the next start');
+
+    // The download fails: the old bundle stays in use, with one line.
+    v1 = await earlier('offline');
+    loaded = await load('offline', next, nextTar, {
+      update: true,
+      fetchImpl: (async () => { throw new TypeError('offline'); }) as typeof fetch,
+    });
+    assert(loaded.outdated === true && loaded.layout.versionRoot === v1, 'a failed download keeps the bundle on disk');
+    assert(logs.filter((l) => l.includes('stays in use')).length === 1, 'with one log line');
+
+    // A refused archive leaves no download behind.
+    const extra = JSON.stringify({ ...JSON.parse(next), files: [] });
+    await load('refused', extra, nextTar).catch(() => {});
+    const left = readdirSync(path.join(root, 'refused'), { recursive: true }).map(String);
+    assert(!left.some((f) => f.endsWith('.tar.gz')), 'a refused archive is removed');
+
+    const noVersion = await load('no-version', raw, tarGz, { rcTag: '' }).then(() => '', (e: Error) => e.message);
+    assert(noVersion.includes('version could not be read') && seen.every((u) => u.includes(RC_TAG)), 'no version: an error, no other release');
   } finally {
     rmrf(root);
   }
