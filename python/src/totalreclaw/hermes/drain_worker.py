@@ -456,4 +456,8 @@ def get_worker() -> DrainWorker:
 def ensure_started(live_state) -> bool:
     """Start the process-wide drain worker (idempotent). ``False`` when it
     could not start; the caller then drains inline."""
+    from ..agent.llm_client import several_profiles
+
+    if several_profiles():
+        return True  # nothing is drained: no profile's provider is certain
     return _WORKER.start(live_state)

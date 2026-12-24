@@ -71,6 +71,7 @@ import weakref
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
+from ..agent.llm_client import several_profiles
 from . import chat_gate, group_notes
 from ..chat_groups import may_use
 from ..phrase_account import refused_phrase_of
@@ -668,7 +669,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         """
         for name, module, attr in _TOOL_HANDLERS:
             if name == tool_name:
-                chat = chat_gate.decide(self._chat)
+                chat = chat_gate.decide(self._chat, explicit=True)
                 if not chat.allowed:
                     return chat_gate.refusal(chat)
                 if module == "tools":

@@ -378,10 +378,11 @@ again. It prints a notice once. All memory tools work as before.
 - The old file is kept as `~/.totalreclaw/credentials.json.bak` (mode `0600`). It
   can hold your phrase in plain text. If the phrase was in the OS keychain, the
   entry stays there and the `.bak` file does not hold the phrase.
-- **After the migration, the phrase cannot be recovered from this host.** Your
-  own copy of the phrase is the only long-term way back to your vault.
+- **The new credentials do not contain the phrase. After you delete the backup,
+  it cannot be recovered from this host.** Your own copy of the phrase is the
+  only long-term way back to your vault.
 - **The `.bak` file is the way back** to the old state: restore it and install
-  the previous version. It is kept for one release cycle.
+  the previous version. It stays until you delete it.
 
 When you no longer need it, you can delete the backup.
 Only the user does this, in their own terminal, after they have checked their
@@ -493,6 +494,8 @@ The extraction uses only the model provider that you chose.
 - **Address:** the one Hermes uses. A stored sign-in keeps its own address. Else `model.base_url`, else that provider's variable, else its default. For z.ai, `ZAI_BASE_URL` can pick one of z.ai's two addresses.
 - **No call when the address is not certain**, for example when `model.base_url` and the provider's variable differ, or when the provider is `openai` and `model.base_url` is set (Hermes does not use it: set `custom` or `openai-api`).
 - **Queued chats** are processed only under the Hermes home they came from.
+- **Several Hermes profiles:** as soon as you have a second Hermes profile, automatic memory is off, unless each profile runs alone (`gateway.standalone: true`). Tools that need no model still work. To run each profile alone: set `gateway.standalone: true` in the `config.yaml` of every profile other than the default one, remove `gateway.multiplex_profiles: true` from the default profile's `config.yaml`, start one gateway for each profile, and restart. The desktop app and the dashboard still serve all profiles in one process, so automatic memory stays off there. Hermes calls `gateway.standalone` temporary.
+- **Profiles and vaults:** all Hermes profiles of one computer user share one vault. For separate vaults, run each profile alone as above, each with its own `TOTALRECLAW_CREDENTIALS_PATH` and `TOTALRECLAW_STATE_DIR`. In a process for several profiles, TotalReclaw refuses a tool call of a profile with other vault settings.
 - **Other providers in Hermes (for example `nous`):** if `model.provider` or `active_provider` names one that TotalReclaw has no table entry for, the extraction calls it through Hermes, with Hermes' sign-in. An address of your own (`model.base_url`, or of the stored sign-in) is used, or there is no call. There is no other provider to fall back to.
 - **`/model` in one session** is not followed: the extraction reads `config.yaml`.
 - **If this cannot be resolved:** automatic memory is off. `totalreclaw_status` and `totalreclaw extraction-model` say why and what to set. `totalreclaw_remember` and `totalreclaw_recall` still work.

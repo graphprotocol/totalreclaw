@@ -21,6 +21,12 @@ LOCAL = "http://localhost:11434/v1"
 
 
 @pytest.fixture(autouse=True)
+def _no_installed_hermes(monkeypatch):
+    """The same result with and without Hermes in this Python."""
+    monkeypatch.setitem(sys.modules, "agent.auxiliary_client", None)
+
+
+@pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch):
     for name in list(os.environ):
         if name.startswith(("HERMES", "XDG")) or name.endswith(("_KEY", "_TOKEN", "_MODEL", "_BASE_URL")):
