@@ -24,7 +24,7 @@ const files: Record<string, string> = {
     name: '@huggingface/transformers', type: 'module', exports: { '.': './index.mjs' },
   }),
   'node_modules/@huggingface/transformers/index.mjs': `
-export const env = { fetch: async (url) => { (globalThis.urls ??= []).push(String(url)); } };
+export const env = { remoteHost: 'https://huggingface.co/', fetch: async (url) => { (globalThis.urls ??= []).push(String(url)); } };
 export class AutoTokenizer { static async from_pretrained(id, o) {
   if (o?.revision) throw new Error('a revision option would move the cache');
   await env.fetch('https://huggingface.co/' + id + '/resolve/main/tokenizer.json');
@@ -74,13 +74,18 @@ const failure = async (): Promise<string> => generateEmbedding('tea').then(() =>
 assert((await failure()).includes('offline'), 'a failed download is an error');
 const after = requests;
 assert((await failure()).includes('offline') && requests === after, 'inside the pause: the same error, no new try');
+ahead += 31_000;
+assert((await failure()).includes('offline') && requests > after, 'after the pause it tries again');
+const second = requests;
+ahead += 31_000;
+assert((await failure()).includes('offline') && requests === second, 'the pause doubles');
 down = false;
 g.modelFails = true;
-ahead += 31_000;
-assert((await failure()).includes('model download failed'), 'after the pause it tries again');
+ahead += 61_000;
+assert((await failure()).includes('model download failed'), 'the download works, the model load fails');
 g.modelFails = false;
 g.loads = 0;
-ahead += 31_000;
+ahead += 121_000;
 const both = await Promise.all([generateEmbedding('tea'), generateEmbedding('coffee')]);
 assert(both.every((v) => v.length === 640), 'then it works, without a restart');
 assert(g.loads === 1, `two callers share one load (${g.loads})`);

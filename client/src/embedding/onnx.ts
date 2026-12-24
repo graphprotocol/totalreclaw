@@ -32,9 +32,13 @@ const MODEL_REVISION = 'd59c919d0159aea2c19ed7d04288fcdd048d0f9c';
  */
 function pinModelDownloads(env: any): void {
   const download = env?.fetch;
-  if (typeof download !== 'function') return;
-  env.fetch = (url: unknown, init?: unknown) =>
-    download(String(url).replace(`/${MODEL_ID}/resolve/main/`, `/${MODEL_ID}/resolve/${MODEL_REVISION}/`), init);
+  if (typeof download !== 'function' || download.pinned) return; // once
+  const pinned = (url: unknown, init?: unknown) => {
+    const asked = String(url);
+    const ours = asked.startsWith(String(env.remoteHost).replace(/\/*$/, '/')) && asked.includes(`/${MODEL_ID}/resolve/main/`);
+    return download(ours ? asked.replace('/resolve/main/', `/resolve/${MODEL_REVISION}/`) : url, init);
+  };
+  env.fetch = Object.assign(pinned, { pinned: true });
 }
 
 /**

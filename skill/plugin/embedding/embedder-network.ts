@@ -321,9 +321,12 @@ export async function downloadAndExtractTarGz(
         `Refusing to extract — possible tampering or stale manifest pin.`,
     );
   }
-  const buf = await gunzipTarFile(stagingTarball);
-  const result = untarBuffer(buf, destDir, opts.named);
-  try { fs.unlinkSync(stagingTarball); } catch { /* ignore */ }
+  let result: { files: number; dirs: number };
+  try {
+    result = untarBuffer(await gunzipTarFile(stagingTarball), destDir, opts.named);
+  } finally {
+    try { fs.unlinkSync(stagingTarball); } catch { /* ignore */ }
+  }
   return { ...result, bytes: downloadResult.bytes };
 }
 
@@ -337,6 +340,11 @@ export async function fetchManifestJson(
   url: string,
   opts: DownloadOptions = {},
 ): Promise<unknown> {
+  return JSON.parse(await fetchManifestText(url, opts)) as unknown;
+}
+
+/** The manifest as downloaded, so that its hash can be compared. */
+export async function fetchManifestText(url: string, opts: DownloadOptions = {}): Promise<string> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const log = opts.log ?? ((msg) => console.error(msg));
   const timeoutMs = opts.timeoutMs ?? 60_000;
@@ -358,7 +366,8 @@ export async function fetchManifestJson(
   log(`[TotalReclaw] embedder: fetched manifest from ${url}`);
   const text = await res.text();
   if (opts.expectedSha256 && crypto.createHash('sha256').update(text).digest('hex') !== opts.expectedSha256) {
-    throw new Error(`embedder manifest at ${url} is not the one of this release`);
+    // `permanent`: asking again gives the same answer.
+    throw Object.assign(new Error(`embedder manifest at ${url} is not the one of this release`), { permanent: true });
   }
-  return JSON.parse(text) as unknown;
+  return text;
 }

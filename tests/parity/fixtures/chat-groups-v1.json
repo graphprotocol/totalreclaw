@@ -98,11 +98,6 @@
     {"name": "extra keys are ignored", "file": "{\"allowed\": [\"telegram:-1001\"], \"later\": 1}", "group_id": "telegram:-1001", "allowed": true},
     {"name": "no group id is never allowed", "file": "{\"allowed\": [\"\", null]}", "group_id": null, "allowed": false}
   ],
-  "codes_note": "The short code of a group in commands: the first 6 hex characters of sha256(group_id).",
-  "codes": [
-    {"group_id": "telegram:-1001234567890", "code": "5890c3"},
-    {"group_id": "slack:c0123abc", "code": "ab90e0"}
-  ],
   "openclaw_sessions_note": "OpenClaw only. turn: what the host says about the running turn; entries: stored session entries by key; groups_in_session: groups whose messages reached the session since its last reset; jobs: the owner's switch in groups.json.",
   "openclaw_sessions": [
     {"name": "command line", "turn": {"sessionKey": "agent:main:main"}, "on": true, "kind": "direct"},

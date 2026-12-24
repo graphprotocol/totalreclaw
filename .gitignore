@@ -1,5 +1,7 @@
 # Dependencies
 node_modules/
+# A link is not a folder: the line above does not match it.
+node_modules
 
 # Environment files (NEVER commit real secrets)
 .env

@@ -287,7 +287,7 @@ Mocking style:
 
 New script `python/tests/e2e/read_block_staging_e2e.py`:
 - Follow the `update_notice_staging_e2e.py` pattern: phrase from `QA_RECOVERY_PHRASE` or the keychain, output redacted, `X-TotalReclaw-Test`.
-- **Single-flight:** the staging `/v1/register` limit is IP-global, about 19 minutes. Never run it in parallel with S-PAIR-FRESH or another E2E on the same host.
+- **Register limit:** `/v1/register` allows 50 calls per IP per hour, shared by all runs on the same host. A `429` from it is this limit, not the change under test.
 - Background threads must be daemons with a self-timeout (trap-exit hygiene).
 
 - **Phase A, regression (real staging):**

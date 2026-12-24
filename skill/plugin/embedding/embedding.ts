@@ -30,8 +30,11 @@
 
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadEmbedder } from './embedder-loader.js';
-import { resolveCacheLayout, quickCacheProbe } from './embedder-cache.js';
+import { listLayouts, pruneLayouts, quickCacheProbe } from './embedder-cache.js';
+import { retryingOnce } from './retry-once.js';
+import { readPluginVersion } from '../fs-helpers.js';
 
 interface ModelConfig {
   /** Semantic model id surfaced to claims via `embedding_model_id`. */
@@ -90,27 +93,21 @@ function defaultCacheRoot(): string {
   return path.join(os.homedir(), '.totalreclaw', 'embedder');
 }
 
-/**
- * Last-known-good embedder bundle tag. Used ONLY as a hard-fallback when
- * `configureEmbedder()` is never called by the orchestrator (defensive
- * path — production code always wires it via index.ts register()).
- *
- * 3.3.4-rc.1 — pinned to v3.3.3-rc.1 because that is the most recent
- * release at fix-time with a published `embedder-v1.tar.gz` asset. Earlier
- * fallback `'0.0.0-dev'` (rc.22 → 3.3.3-rc.1) hard-coded a placeholder
- * that resolved to a 404 GitHub Release URL; QA on 3.3.3-rc.1 (Pedro
- * 2026-04-30) caught it because the cascade-cause (broken
- * `readPluginVersion()` resolution) made the fallback fire on every cold
- * start. Bumping this constant per RC is fine — the publish workflow auto-
- * publishes the bundle for every RC tag (see scripts/build-embedder-
- * bundle.mjs in the public repo).
- */
-const LAST_KNOWN_GOOD_RC_TAG = '3.3.3-rc.1';
+/** This package's own version: the release whose bundle belongs to it. '' when unreadable. */
+function ownRcTag(): string {
+  return readPluginVersion(path.dirname(fileURLToPath(import.meta.url))) ?? '';
+}
 
 function activeRuntimeConfig(): EmbedderRuntimeConfig {
-  if (runtimeConfig) return runtimeConfig;
-  return { cacheRoot: defaultCacheRoot(), rcTag: LAST_KNOWN_GOOD_RC_TAG };
+  return runtimeConfig ?? { cacheRoot: defaultCacheRoot(), rcTag: ownRcTag() };
 }
+
+/** The bundle on disk, downloaded first when there is none. One run for every caller. */
+const fetchBundle = retryingOnce(() => {
+  const cfg = activeRuntimeConfig();
+  return loadEmbedder({ cacheRoot: cfg.cacheRoot, rcTag: cfg.rcTag });
+});
+let updating: Promise<unknown> | null = null;
 
 /**
  * 3.3.3-rc.1 (issue #187 — ONNX decouple): prefetch the embedder bundle
@@ -128,13 +125,13 @@ function activeRuntimeConfig(): EmbedderRuntimeConfig {
  * be reused as a fast cache-validation probe.
  */
 export async function prefetchEmbedderBundle(opts?: { log?: (msg: string) => void }): Promise<'cache_hit' | 'fetched'> {
+  const loaded = await fetchBundle();
+  if (!loaded.outdated) return loaded.wasFetched ? 'fetched' : 'cache_hit';
+  // An older bundle serves this run; this release's one is fetched beside it.
   const cfg = activeRuntimeConfig();
-  const loaded = await loadEmbedder({
-    cacheRoot: cfg.cacheRoot,
-    rcTag: cfg.rcTag,
-    log: opts?.log,
-  });
-  return loaded.wasFetched ? 'fetched' : 'cache_hit';
+  updating ??= loadEmbedder({ cacheRoot: cfg.cacheRoot, rcTag: cfg.rcTag, update: true, log: opts?.log })
+    .finally(() => { updating = null; });
+  return (await (updating as ReturnType<typeof loadEmbedder>)).wasFetched ? 'fetched' : 'cache_hit';
 }
 
 /** Lazily initialized state. */
@@ -170,8 +167,7 @@ export class EmbedderNotReadyError extends Error {
 export function isEmbedderReady(): boolean {
   if (activeModel) return true;
   try {
-    const cfg = activeRuntimeConfig();
-    return quickCacheProbe(resolveCacheLayout(cfg.cacheRoot)).hasManifest;
+    return listLayouts(activeRuntimeConfig().cacheRoot).some((layout) => quickCacheProbe(layout).hasManifest);
   } catch {
     return false;
   }
@@ -196,28 +192,18 @@ export function shouldDeferColdEmbedderLoad(options?: { isQuery?: boolean }): bo
  * changed: a `revision` option would move the cache, and transformers 4.x asks
  * for `tokenizer_config.json` without it, which fails offline.
  */
-function pinModelDownloads(env: any, model: ModelConfig): void {
+export function pinModelDownloads(env: any, model: ModelConfig): void {
   const download = env?.fetch;
-  if (typeof download !== 'function') return;
-  env.fetch = (url: unknown, init?: unknown) =>
-    download(String(url).replace(`/${model.hfId}/resolve/main/`, `/${model.hfId}/resolve/${model.revision}/`), init);
+  if (typeof download !== 'function' || download.pinned) return; // once
+  const pinned = (url: unknown, init?: unknown) => {
+    const asked = String(url);
+    const ours = asked.startsWith(String(env.remoteHost).replace(/\/*$/, '/')) && asked.includes(`/${model.hfId}/resolve/main/`);
+    return download(ours ? asked.replace('/resolve/main/', `/resolve/${model.revision}/`) : url, init);
+  };
+  env.fetch = Object.assign(pinned, { pinned: true });
 }
 
-const LOAD_RETRY_MS = 30_000;
-let loading: Promise<void> | null = null;
-let loadFailure: { error: unknown; at: number } | null = null;
-
-/** One load at a time. After a failure: the same error for a short time, then a new try. */
-function loadOnce(load: () => Promise<void>): Promise<void> {
-  if (loadFailure && Date.now() - loadFailure.at < LOAD_RETRY_MS) return Promise.reject(loadFailure.error);
-  loading ??= load()
-    .catch((error: unknown) => {
-      loadFailure = { error, at: Date.now() };
-      throw error;
-    })
-    .finally(() => { loading = null; });
-  return loading;
-}
+const loadOnce = retryingOnce(async (load: () => Promise<void>) => load());
 
 /**
  * Generate an embedding vector for the given text.
@@ -238,6 +224,8 @@ export async function generateEmbedding(
     // fail fast so the recall call site falls back to word-only trapdoors;
     // the background prefetch keeps filling the cache for later turns.
     if (shouldDeferColdEmbedderLoad(options)) {
+      // Also starts the download again after a failed one.
+      void fetchBundle().catch(() => {});
       throw new EmbedderNotReadyError();
     }
     await loadOnce(async () => {
@@ -247,15 +235,12 @@ export async function generateEmbedding(
       `[TotalReclaw] Embedding model first-call: fetching bundle ${model.size} from GitHub Releases for v${cfg.rcTag} (cached at ${cfg.cacheRoot}).`,
     );
 
-    const loaded = await loadEmbedder({
-      cacheRoot: cfg.cacheRoot,
-      rcTag: cfg.rcTag,
-    });
+    const loaded = await fetchBundle();
     if (loaded.manifest.dimension !== model.dims) {
-      throw new Error(
+      throw Object.assign(new Error(
         `embedder bundle dimension ${loaded.manifest.dimension} does not match plugin-expected ${model.dims}. ` +
           `Refusing to use mismatched embedder — vector space drift would corrupt cosine search.`,
-      );
+      ), { permanent: true });
     }
     if (loaded.manifest.model_id !== model.semanticId) {
       console.error(
@@ -323,6 +308,7 @@ export async function generateEmbedding(
     }
     console.error('[TotalReclaw] Embedding model ready. Future calls are in-memory.');
     activeModel = model; // only now: a model that failed to load is not there
+    pruneLayouts(activeRuntimeConfig().cacheRoot, loaded.layout.versionRoot);
     });
   }
 
