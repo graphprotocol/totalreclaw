@@ -61,6 +61,8 @@ TEST_PHRASE = (
     "abandon abandon abandon abandon abandon abandon "
     "abandon abandon abandon abandon abandon about"
 )
+# The Smart Account of TEST_PHRASE (tests/parity/fixtures/account-address-v1.json).
+TEST_ACCOUNT = "0x2c0cf74b2b76110708ca431796367779e3738250"
 
 
 # ---------------------------------------------------------------------------
@@ -261,7 +263,7 @@ async def test_sidecar_handshake_reports_relay_metadata(
         "relay never received ack — the sidecar failed to drive the "
         "pair to completion (lifecycle regression)"
     )
-    assert relay.ack_frame == {"type": "ack"}
+    assert relay.ack_frame == {"type": "ack", "wallet_address": TEST_ACCOUNT}
     # Phrase reached the credentials path.
     assert captured.get("mnemonic") == TEST_PHRASE
 

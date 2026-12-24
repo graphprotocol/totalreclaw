@@ -151,6 +151,27 @@ class TestDoctor:
         assert smart_account_of_owner(eoa) in out
         assert "names the signing key's own address" in out
 
+    @pytest.mark.parametrize("variable", ["valid", "not a phrase"])
+    def test_the_variable_comes_before_the_file(
+        self, tmp_path: Path, capsys, monkeypatch, variable
+    ) -> None:
+        from totalreclaw.client import _get_eoa_address, smart_account_of_owner
+
+        of_the_variable = "test " * 11 + "junk"
+        monkeypatch.setenv(
+            "TOTALRECLAW_RECOVERY_PHRASE",
+            of_the_variable if variable == "valid" else "zebra " * 12,
+        )
+        creds = tmp_path / "credentials.json"
+        creds.write_text(json.dumps({"mnemonic": VALID_MNEMONIC}))
+        tr_cli.run_doctor(credentials_path=creds)
+        out = capsys.readouterr().out
+        assert smart_account_of_owner(_get_eoa_address(VALID_MNEMONIC)) not in out
+        if variable == "valid":
+            assert smart_account_of_owner(_get_eoa_address(of_the_variable)) in out
+        else:
+            assert "could not be computed" in out
+
     @pytest.mark.parametrize("has_entry", [True, False])
     def test_a_wrapped_bundle_takes_the_owner_from_the_key(
         self, tmp_path: Path, capsys, monkeypatch, has_entry

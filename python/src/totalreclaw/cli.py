@@ -329,7 +329,9 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
     # Check 3 — Smart Account address
     # --------------------------------------------------------------------
     # The address is computed from the key; a saved one is only compared.
+    # The variable comes first, as at a start of the client.
     owner = computed = None
+    env_phrase = os.environ.get("TOTALRECLAW_RECOVERY_PHRASE", "")
     try:
         from totalreclaw.client import (
             _get_eoa_address,
@@ -337,7 +339,10 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             smart_account_of_owner,
         )
 
-        if is_bundle:
+        if env_phrase:
+            if not phrase_problem(env_phrase.strip()):
+                owner = _get_eoa_address(env_phrase.strip())
+        elif is_bundle:
             from eth_account import Account
 
             key = data["signing"].get("private_key")
@@ -358,12 +363,17 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
     saved = data.get("scope_address") or data.get("wallet_address")
     if not saved and isinstance(data.get("account"), dict):
         saved = data["account"].get("smart_account")
-    if computed:
+    if computed and env_phrase:
+        print(_ok(
+            f"Smart Account address: {computed} "
+            "(of TOTALRECLAW_RECOVERY_PHRASE, which is used instead of the file)"
+        ))
+    elif computed:
         print(_ok(f"Smart Account address: {computed}"))
         note = file_address_note(saved, owner, computed) if isinstance(saved, str) and saved.strip() else None
         if note:
             print(_warn(note))
-    elif is_bundle or (isinstance(mnemonic, str) and mnemonic.strip()):
+    elif env_phrase or is_bundle or (isinstance(mnemonic, str) and mnemonic.strip()):
         print(_warn("The Smart Account address could not be computed from the key"))
         issues += 1
 
