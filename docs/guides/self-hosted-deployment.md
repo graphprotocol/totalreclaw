@@ -1,5 +1,7 @@
 # Self-hosted deployment
 
+> **Self-hosted mode does not work at present.** The MCP client and `server/` speak different protocols, so no memory can be stored or recalled ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Use the managed service until that is fixed.
+
 **Applies to:** TotalReclaw v1.
 **Last updated:** 2026-07-02.
 

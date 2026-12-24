@@ -64,7 +64,7 @@ openclaw mcp set totalreclaw '{"command":"npx","args":["-y","@totalreclaw/mcp-se
 
 After the user installs, restart any agent session so the new MCP server is loaded. Tools appear under the `totalreclaw__` namespace prefix (the MCP host adds the prefix).
 
-**Do NOT direct the user to the legacy OpenClaw plugin install path. The MCP-only path is the canonical install for 3.3.0+.** The one exception: the user wants automatic capture on OpenClaw 2026.9.2 or newer (see Auto-extraction below).
+**Use this server or the TotalReclaw OpenClaw plugin, never both.** This skill is for the server. A user who wants automatic capture on OpenClaw 2026.9.2 or newer needs the plugin (see Auto-extraction below).
 
 ## Setup (account creation)
 
@@ -76,7 +76,7 @@ When the user asks to "set up TotalReclaw" or wants to remember something but ha
 4. Wait for the user to say `done`. The browser handles phrase generation/import; the MCP server writes credentials silently.
 5. Confirm: "✓ You're set up on the TotalReclaw free tier — 250 memories/month on Gnosis mainnet, E2E encrypted. https://totalreclaw.xyz/pricing. Ask me to remember anything."
 
-If the user already has credentials, `totalreclaw__totalreclaw_status` returns `{"onboarded": true}` and you can skip setup.
+If the user already has credentials, `totalreclaw__totalreclaw_status` shows the account and you can skip setup.
 
 ## When to call totalreclaw_remember (MANDATORY — read this carefully)
 
@@ -130,19 +130,19 @@ The MCP server exposes these tools (the MCP host prefixes them with `totalreclaw
 | `totalreclaw_pin` | Mark a memory as never-supersedable |
 | `totalreclaw_unpin` | Remove pin status |
 | `totalreclaw_retype` | Change a memory's type (claim/preference/directive/etc.) |
-| `totalreclaw_set_scope` | Change a memory's scope (global / per-agent / per-session) |
-| `totalreclaw_export` | Export all memories (json / markdown) |
-| `totalreclaw_import` | Import memories from a structured payload |
-| `totalreclaw_import_from` | Import from a file path |
-| `totalreclaw_import_batch` | Bulk import with chunking + extraction |
-| `totalreclaw_consolidate` | Merge near-duplicates after a fresh import |
+| `totalreclaw_set_scope` | Change a memory's scope (work, personal, health, ...) |
+| `totalreclaw_export` | Export all memories (not on the managed service yet: use the web vault at app.totalreclaw.xyz) |
+| `totalreclaw_import` | Restore from a TotalReclaw export (not on the managed service yet) |
+| `totalreclaw_import_from` | Import from another memory tool (not on the managed service yet) |
+| `totalreclaw_import_batch` | Large imports in parts (not on the managed service yet) |
+| `totalreclaw_consolidate` | Merge near-duplicates (self-hosted only) |
 | `totalreclaw_debrief` | Summarize a conversation into stored facts |
 | `totalreclaw_status` | Check onboarding state, version, billing tier |
-| `totalreclaw_account` | Show smart-account address + chain |
+| `totalreclaw_account` | Show account, tier and usage |
 | `totalreclaw_upgrade` | Open the Stripe upgrade flow (free → paid tier) |
-| `totalreclaw_support` | File a support ticket with diagnostic context |
+| `totalreclaw_support` | Support contact and troubleshooting help |
 
-**Total: 17 tools.** All tools accept JSON input and return structured JSON in their response payload.
+**Total: 18 tools.** All tools accept JSON input and return structured JSON in their response payload.
 
 ## Auto-extraction (background, no agent action required)
 
@@ -152,10 +152,7 @@ The MCP server runs a background trajectory poller every 60 seconds. It scans `~
 
 **Important:** auto-extraction is a SAFETY NET, not a substitute for explicit `totalreclaw__totalreclaw_remember` calls. Explicit calls are higher-fidelity (the agent decides the importance, type, and scope) and are the canonical path. Auto-extraction catches things the agent missed.
 
-The poller honors:
-- **Pairing gate**: skips extraction until the user has set up an account.
-- **Stale-file skip**: trajectory files older than 7 days are skipped (one-time offset snapshot, never re-scanned).
-- **Cap = 1 per poll**: to avoid LLM rate-limit cascades, only one extraction runs per 60s tick. Other files defer to the next poll.
+It reads direct chats only: groups need to be allowed by the owner. It waits for the account to be set up and for a model, reads a chat that has no mark yet only if it began while the server was reading, and runs one extraction per tick.
 
 ## Phrase safety (HARD — never break)
 
@@ -172,11 +169,10 @@ The trajectory poller passes ONLY chat-message text (user/assistant content) to 
 
 These will break the install or compromise security:
 
-1. **Do NOT use `--allow-dangerous` on any MCP-related command.** The MCP server is sandboxed by design.
+1. **Do NOT use `--allow-dangerous` on any MCP-related command.**
 2. **Do NOT manually edit `~/.totalreclaw/credentials.json`.** Round-trip via `totalreclaw_pair` instead. On a configured install it refuses; only if the user asks to replace their account, call it with `replace: true` and let the user confirm on the pairing page.
-3. **Do NOT install the legacy plugin path (the `@totalreclaw/totalreclaw` OpenClaw plugin) alongside the MCP server.** The two paths overlap and will double-write facts. Pick one — this skill assumes the MCP-only path.
-4. **Do NOT save QR PNGs from the pair flow.** The browser at the pair URL renders QR if the user wants to scan-to-confirm; the agent does not need to render anything.
-5. **Do NOT write to `MEMORY.md` or `USER.md` for user-supplied facts.** See the "NEVER store user statements in local files" rule above.
+3. **Do NOT install the `@totalreclaw/totalreclaw` OpenClaw plugin alongside the MCP server.** The two overlap and will double-write facts.
+4. **Do NOT write to `MEMORY.md` or `USER.md` for user-supplied facts.** See the "NEVER store user statements in local files" rule above.
 
 ## How does TotalReclaw work? (canonical answer for user questions)
 
@@ -192,12 +188,8 @@ Shorter slices:
 ## Diagnostics
 
 - `totalreclaw_*` tools missing from toolset → the MCP server isn't registered or didn't start. Confirm the install command ran and that the agent session was restarted after install.
-- `totalreclaw_status` returns `onboarded: false` → no credentials yet; run setup (call `totalreclaw_pair`).
+- `totalreclaw_status` returns `not_configured` without a `reason` → no credentials yet; run setup (call `totalreclaw_pair`).
 - User says "I told you X but you don't remember" → call `totalreclaw_recall` with a query covering X. If 0 results, the prior session didn't store it (auto-extraction may have missed it; the agent should call `totalreclaw_remember` proactively going forward).
 - `quota exceeded` → call `totalreclaw_status` to see current tier; offer `totalreclaw_upgrade`.
-
-## Tool surface summary
-
-`totalreclaw__totalreclaw_pair` · `_remember` · `_recall` · `_forget` · `_pin` · `_unpin` · `_retype` · `_set_scope` · `_export` · `_import` · `_import_from` · `_import_batch` · `_consolidate` · `_debrief` · `_status` · `_account` · `_upgrade` · `_migrate` · `_support` (19 tools — one of these is RC-only).
 
 **Default behavior summary**: the agent's job is to call `totalreclaw_remember` aggressively on user statements that match the trigger-phrase list, and `totalreclaw_recall` when the user asks about themselves. Local files (`MEMORY.md`, `USER.md`, etc.) are NOT for user memory — they are agent-persona configuration only.

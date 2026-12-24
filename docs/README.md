@@ -5,7 +5,7 @@ Index for a first-time visitor browsing `docs/`.
 ## Start here
 
 - [Architecture](architecture.md) — how E2EE memory, semantic search, and on-chain anchoring fit together.
-- [Client setup (v1)](guides/client-setup-v1.md) — one install command per client.
+- [Client setup](guides/client-setup-v1.md) — one guide per app.
 - [Feature comparison](guides/feature-comparison.md) — what works on which client.
 
 ## Guides

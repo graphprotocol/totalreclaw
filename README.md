@@ -57,7 +57,7 @@ One command per client. v1 is the default — no env toggles, no feature flags.
 | Client | Install |
 |---|---|
 | **OpenClaw** | `openclaw plugins install @totalreclaw/totalreclaw` |
-| **Claude Desktop** (and other MCP chat apps) | Add `npx -y @totalreclaw/mcp-server` to the app's MCP config, restart, then ask *"Set up TotalReclaw"* — see the [Claude Desktop guide](docs/guides/claude-desktop-setup.md) |
+| **Claude Desktop** (and other MCP chat apps) | Install the TotalReclaw extension (or add `npx -y @totalreclaw/mcp-server` to the app's MCP config), then ask *"Set up TotalReclaw"* — see the [Claude Desktop guide](docs/guides/claude-desktop-setup.md) |
 | **Claude Code / Cursor / Windsurf** | `claude mcp add -s user totalreclaw -- npx -y @totalreclaw/mcp-server` (or the JSON config), then ask *"Set up TotalReclaw"* — see the [coding-tools guide](docs/guides/claude-code-setup.md) |
 | **Codex** (CLI, IDE extension, ChatGPT desktop app) | `codex plugin marketplace add graphprotocol/totalreclaw` then `codex plugin add totalreclaw@totalreclaw`, restart, then ask *"Set up TotalReclaw"* — see the [Codex guide](docs/guides/codex-setup.md) |
 | **Python / Hermes** | `pip install totalreclaw` |
@@ -66,13 +66,7 @@ One command per client. v1 is the default — no env toggles, no feature flags.
 
 NanoClaw is not supported.
 
-Then set one env var on your host:
-
-```bash
-export TOTALRECLAW_RECOVERY_PHRASE="your twelve word recovery phrase here"
-```
-
-If you don't have a phrase yet, the setup wizard generates one. See the [client setup guide](docs/guides/client-setup-v1.md) for per-platform details.
+Then ask your agent to *"Set up TotalReclaw"*. You create or enter your recovery phrase in your browser, never in a chat. ZeroClaw and the Python library take it from your own code or environment: see the [client setup guide](docs/guides/client-setup-v1.md).
 
 ## How It Works
 
@@ -109,7 +103,7 @@ Already using another AI assistant with memory? Tell your agent:
 
 Supported sources: **ChatGPT** (memories or conversations.json), **Claude** (memory export), **Gemini** (Google Takeout), **Mem0** (API or file), **MCP Memory Server** (JSONL). All imports are encrypted client-side before storage. See the [import guide](docs/guides/importing-memories.md).
 
-On the managed service, import is a Pro feature, and every imported memory counts toward your monthly allowance. Import runs in OpenClaw and Hermes, and in the MCP server only with a self-hosted server. See [pricing](https://totalreclaw.xyz/pricing) and the [feature comparison](docs/guides/feature-comparison.md).
+On the managed service, import is a Pro feature, and every imported memory counts toward your monthly allowance. Import runs in OpenClaw and Hermes, not in the MCP server yet. See [pricing](https://totalreclaw.xyz/pricing) and the [feature comparison](docs/guides/feature-comparison.md).
 
 ## Your vault in the browser
 
@@ -120,7 +114,7 @@ View and curate your memories at [app.totalreclaw.xyz](https://app.totalreclaw.x
 | Package | Description | Install |
 | --- | --- | --- |
 | [@totalreclaw/totalreclaw](https://www.npmjs.com/package/@totalreclaw/totalreclaw) | OpenClaw plugin — automatic encrypted memory | `openclaw plugins install @totalreclaw/totalreclaw` |
-| [@totalreclaw/mcp-server](https://www.npmjs.com/package/@totalreclaw/mcp-server) | MCP server for Claude Desktop and other MCP clients | `npx @totalreclaw/mcp-server setup` |
+| [@totalreclaw/mcp-server](https://www.npmjs.com/package/@totalreclaw/mcp-server) | MCP server for Claude Desktop and other MCP clients | `npx -y @totalreclaw/mcp-server` |
 | [@totalreclaw/client](https://www.npmjs.com/package/@totalreclaw/client) | Client library (encryption, indexing, search, re-ranking) | `npm install @totalreclaw/client` |
 | [totalreclaw](https://pypi.org/project/totalreclaw/) | Python client + Hermes Agent plugin | `pip install totalreclaw` |
 
@@ -161,7 +155,7 @@ totalreclaw/
 ### Start here
 
 - [Universal install prompt](docs/guides/install.md) — one host-agnostic paste line; routes any agent to its runtime's setup guide.
-- [Client setup — v1](docs/guides/client-setup-v1.md) — one install command per client.
+- [Client setup](docs/guides/client-setup-v1.md) — one guide per app.
 - [Memory types guide](docs/guides/memory-types-guide.md) — what gets stored and how to override it via natural language.
 - [v1 migration guide](docs/guides/v1-migration.md) — if you're upgrading from v0.
 - [Environment variables](docs/guides/env-vars-reference.md) — the user-facing env vars that matter.

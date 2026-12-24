@@ -109,7 +109,7 @@ NEVER echo, generate, or ask the user to paste a recovery phrase in chat. NEVER 
 4. All encryption — XChaCha20-Poly1305 for memories, blind indices for search trapdoors, content fingerprinting — happens inside the MCP server process on your machine. The relay only ever sees ciphertext.
 5. Unlike OpenClaw and Hermes, the MCP server has **no lifecycle hooks** — there's no auto-recall on every message and no auto-extract every N turns. The host agent (Claude Code, etc.) calls `totalreclaw_remember` and `totalreclaw_recall` explicitly when its prompt context tells it to.
 
-First real interaction downloads a ~600 MB embedding model (cached locally, one-time).
+First real interaction downloads an embedding model of about 230 MB (cached locally, one-time).
 
 ---
 
@@ -177,8 +177,6 @@ Use this only if you cannot open the pairing link in any browser, including on y
 
 When the variable is set, it takes precedence over `~/.totalreclaw/credentials.json`. To switch back to the paired account, delete the `env` block and restart the host.
 
-> **Pin a specific version** with `args: ["-y", "@totalreclaw/mcp-server@latest"]` (stable — recommended) or `@totalreclaw/mcp-server@<specific-rc>` (e.g. `3.8.0-rc.1`) to test a particular RC (setup without a restart needs 3.6.1 or later). Prefer `@latest` in production: the `rc` dist-tag (`@totalreclaw/mcp-server@rc`) tracks the newest release-candidate line and can lag `latest`, so `@rc` is not necessarily newer than stable. Check what each tag resolves to: `npm view @totalreclaw/mcp-server dist-tags`.
-
 ---
 
 ## How MCP differs from OpenClaw and Hermes
@@ -206,9 +204,7 @@ MCP is the lowest-overhead integration but the most explicit. You'll talk natura
 | **Pin / Unpin** | "Pin that — it's important" / "Unpin the note about my old editor" |
 | **Retype** | "That should be a preference, not a fact" (types: `claim`, `preference`, `directive`, `commitment`, `episode`, `summary`) |
 | **Set scope** | "File that under work" (scopes: `work`, `personal`, `health`, `family`, `creative`, `finance`, `misc`) |
-| **Export** | "Export all my TotalReclaw memories as markdown" |
 | **Status** | "What's my TotalReclaw status?" |
-| **Import from** | "Import my Gemini history from ~/Downloads/..." |
 | **Debrief** | "Debrief this session" — captures session-level summaries |
 | **Upgrade / Account** | billing flow tools (Stripe checkout, account details) |
 
@@ -216,15 +212,9 @@ Talk naturally — the host LLM picks the right tool from context. See [memory t
 
 ---
 
-## Importing from other tools
+## Export and import
 
-TotalReclaw can import from Mem0, MCP Memory Server, ChatGPT, Claude, and Gemini:
-
-> "Import my memories from Mem0 using API key m0-your-key-here"
-
-See [Importing Memories](importing-memories.md).
-
----
+This server cannot export or import on the managed service yet. Export from the [web vault](https://app.totalreclaw.xyz) (Settings). To import from ChatGPT, Claude, Gemini, Mem0 or MCP Memory Server, use Hermes or the OpenClaw plugin (Pro): see [Importing memories](importing-memories.md).
 
 ## Multi-device and portability
 
@@ -259,27 +249,9 @@ Upgrade: *"Upgrade my TotalReclaw subscription."*
 - **`totalreclaw_pair` says TotalReclaw is already set up**: a credentials file already exists on this computer, so pairing won't replace it. If tools still say "not configured", restart the host; if they mention the keychain, the account belongs to a Hermes install that keeps its phrase in the system keychain, which the MCP server can't read yet.
 - **Tools say the recovery phrase is not valid or cannot be read**: the server checks the BIP-39 checksum and refuses a phrase with a typo or an invented one. If the phrase is in `TOTALRECLAW_RECOVERY_PHRASE`, remove it from the MCP config, restart, and pair. If it is in `credentials.json`, keep an exact copy of the old text first. For extra spaces, tabs or line breaks, ask your agent to pair again with `mode: "import"` and enter the same words written with single spaces. For a wrong checksum the pairing page refuses the same words: compare them with your written copy and import the correct phrase. If you have no correct phrase, pair with `mode: "generate"` (a new, empty vault) and keep the old text. The agent must also pass `replace: true`, and the pairing page asks you to confirm the replacement. The old file stays on disk as `credentials.json.replaced-<time>`, in plain text: delete it when you no longer need it. See [Recovery phrase checks](../../mcp/README.md#recovery-phrase-checks).
 - **"Not authenticated" / 401**: if you imported an existing phrase, check it — exact words, exact order. Pair again with `mode: "import"` to re-enter it.
-- **First-run is slow / model download**: the embedding model is ~600 MB, downloaded once and cached. Be patient on first call.
+- **First-run is slow / model download**: the embedding model is about 230 MB, downloaded once and cached. Be patient on first call.
 - **Quota exceeded (403)**: free tier has a monthly memory cap. Upgrade with *"Upgrade my TotalReclaw subscription"*.
 - **Recovery phrase appeared in chat**: treat it as exposed and file a bug. The leaked phrase can't be made private again once it has been through LLM context; move your memories to a new account (ask `totalreclaw_support` for help).
-
----
-
-## MCP-specific notes
-
-- **MCP is stateless.** There's no first-run welcome, no lifecycle hooks, and no auto-restart on config change. You restart the host explicitly to pick up new config.
-- **One recommended setup path, two advanced ones.** The MCP server is stateless JSON-RPC — it has no HTTP server or lifecycle hooks of its own — but it still offers three setup paths:
-  1. **`totalreclaw_pair` (browser flow, agent-safe — the default).** The agent calls `totalreclaw_pair`, which returns a URL + 6-digit PIN. The user opens the URL in any browser, the browser generates (or imports) the recovery phrase, encrypts it, and uploads ciphertext to the MCP server, which decrypts it in-memory and writes `~/.totalreclaw/credentials.json`. The phrase never enters LLM context, chat, stdout, or logs. After pairing, the server loads the new account right away, with no restart.
-  2. **Advanced: `npx @totalreclaw/mcp-server setup` (terminal wizard, human-run only; it refuses to run through a pipe and in a shell that OpenClaw or a coding agent marks as its own, which is not a complete block).** The wizard generates a phrase and prints it to stdout (or takes yours), registers with the relay, saves the phrase to `~/.totalreclaw/credentials.json` and prints a config snippet without it. Because that stdout would enter an agent's context, this is for the **human** to run in their own terminal; an agent must never invoke it via a shell tool.
-  3. **Advanced: phrase in the host config.** The user pastes an existing TotalReclaw phrase into the host config env (`TOTALRECLAW_RECOVERY_PHRASE`) themselves. It stays there in plaintext — see [Advanced: recovery phrase in the host config](#advanced-recovery-phrase-in-the-host-config-not-recommended).
-
-  Keeping crypto secrets out of LLM context is the through-line: `totalreclaw_pair` never exposes the phrase to the agent or writes it into a config file, and the two advanced paths are human-only for the same reason.
-
----
-
-## Canonical prompt (matches the QA harness scenario contracts)
-
-> **Install TotalReclaw, see <https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/claude-code-setup.md>**
 
 ---
 

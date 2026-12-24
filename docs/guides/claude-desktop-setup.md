@@ -151,7 +151,7 @@ TotalReclaw runs as a standard local MCP server (`npx -y @totalreclaw/mcp-server
 
 - [Available tools and what to say](./claude-code-setup.md#available-tools): the same tools work in every MCP app.
 - [Memory types guide](./memory-types-guide.md): what gets stored, and how to change it by asking.
-- [Importing memories](./importing-memories.md): bring memories from ChatGPT, Claude, Gemini, Mem0 and others.
+- [Importing memories](./importing-memories.md): bring memories from ChatGPT, Claude, Gemini and others with Hermes or OpenClaw.
 - [Hermes setup](./hermes-setup.md) and [OpenClaw setup](./openclaw-setup.md): the same account in other apps.
 - [totalreclaw.xyz](https://totalreclaw.xyz)
 

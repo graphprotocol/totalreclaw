@@ -59,7 +59,7 @@ Current stable versions (2026-12-16): OpenClaw plugin `@totalreclaw/totalreclaw`
 
 **OpenClaw** -- Fully automatic. Memory extraction and recall happen through lifecycle hooks with no user action. The agent has the native `memory_search` / `memory_get` / `memory_save` tools plus `memory_pin` / `memory_unpin` / `memory_retype` / `memory_set_scope`. Forget, export and status are terminal commands (`node .../tr-cli.js <command>` or `openclaw totalreclaw <command>`); import and upgrade run only as `openclaw totalreclaw import` / `openclaw totalreclaw upgrade`, because they need the running gateway.
 
-**MCP hosts (Claude Desktop, Codex, Claude Code, Cursor, Windsurf)** -- Tools only. The host agent decides when to call the memory tools; there is no automatic extraction. Account setup happens in your browser through `totalreclaw_pair`: your agent gives you a link and a PIN, and your recovery phrase never goes through the chat. On the managed service (the default), export, import and consolidate are not available; they need a self-hosted server. Pin, unpin, retype and set scope work on the managed service only.
+**MCP hosts (Claude Desktop, Codex, Claude Code, Cursor, Windsurf)** -- Tools only. The host agent decides when to call the memory tools; there is no automatic extraction. Account setup happens in your browser through `totalreclaw_pair`: your agent gives you a link and a PIN, and your recovery phrase never goes through the chat. On the managed service (the default), export, import and consolidate are not available yet. Pin, unpin, retype and set scope work on the managed service only.
 
 **Hermes (Python)** -- Automatic, through Hermes' pre/post LLM call and session hooks. Pairing makes TotalReclaw Hermes' memory provider, which adds extraction before context compaction and mirrors Hermes' built-in memory (`USER.md` / `MEMORY.md`) into the vault. Tools: remember / recall / forget / export / status / pair / pin / unpin / retype / set_scope / import_from / upgrade / debrief. Hermes works with the managed service only; it cannot use a self-hosted server.
 
@@ -88,6 +88,8 @@ Not sure which one? Start at [install.md](install.md).
 ## Storage Modes
 
 There are two storage modes. The encryption is identical; the difference is where the encrypted data is stored. Every client supports the managed service. Only the MCP server supports a self-hosted server today (see the matrix above and [self-hosted-deployment.md](self-hosted-deployment.md)).
+
+Self-hosted mode does not work at present ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)): what the tables say about it describes the intended design.
 
 | | Managed Service (default) | Self-Hosted |
 |---|---|---|
