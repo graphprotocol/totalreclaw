@@ -201,6 +201,8 @@ const STATE_FILE = path.join(os.homedir(), '.totalreclaw', 'extract-state.json')
 const STALE_TRAJECTORY_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 /** A session that began this long before the last renewal of a replaced holder counts as new. */
 const TAKEOVER_MARGIN_MS = 60_000;
+/** Longest time facts of another reader wait to be written. */
+const HELD_MAX_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Module-global handle to the currently-running poller (rc.20, #402).
@@ -312,6 +314,21 @@ export function startTrajectoryPoller(
     return save(state);
   };
 
+  /** A poller that cannot capture lets another program do it, but only once the positions are on disk. */
+  const standAside = (): void => {
+    blocked = true;
+    if (marks && unsaved && !save(marks)) return;
+    marks = null;
+    lock.release();
+  };
+
+  /** During a long poll, before the lock is renewed: a takeover counts from the renewal. */
+  const markNew = (): void => {
+    if (!marks || blocked || !lock.isMine()) return;
+    const known = marks;
+    markFiles(known, findTrajectoryFiles().filter((file) => !known[file]), since);
+  };
+
   const release = (): void => {
     lock.release();
     marks = null;
@@ -358,11 +375,14 @@ export function startTrajectoryPoller(
         stop();
         return;
       }
-      await deps.ensureInitialized();
-      if (deps.isPairingPending() || deps.hasModel?.() === false) {
-        blocked = true;
-        marks = null;
-        lock.release();
+      try {
+        await deps.ensureInitialized();
+      } catch (err) {
+        standAside();
+        throw err;
+      }
+      if (deps.isPairingPending() || deps.hasModel?.() === false || deps.isImportActive()) {
+        standAside();
         return;
       }
       // Lost since the last poll: the positions may be another program's by now.
@@ -372,10 +392,6 @@ export function startTrajectoryPoller(
         return;
       }
       replacedAt = lock.replaced() ?? replacedAt;
-      if (deps.isImportActive()) {
-        blocked = true;
-        return;
-      }
       if (!marks || blocked) {
         // After a crash, a session that began just then is read from its start.
         // Else, and after a time of not reading, what was said stays out.
@@ -385,6 +401,7 @@ export function startTrajectoryPoller(
         if (!unsaved) marks = null; // read again
       }
       blocked = false;
+      replacedAt = undefined;
 
       marks ??= loadState(stateFile, deps.logger) ?? null;
       if (!marks) return;
@@ -392,11 +409,11 @@ export function startTrajectoryPoller(
       const state = marks;
       const files = findTrajectoryFiles();
       if (!markFiles(state, files, since)) return;
-      // A window another reader stored in part is not extracted again: its
-      // facts that are left were in that program's memory only.
+      // Facts another reader holds are given up after 24 hours. A window it
+      // stored in part is not extracted again: what is left was only in its memory.
       let dropped = 0;
       for (const [file, entry] of Object.entries(state)) {
-        if (!entry.waiting?.partly) continue;
+        if (!entry.waiting || (!entry.waiting.partly && Date.now() - entry.waiting.since < HELD_MAX_MS)) continue;
         state[file] = { offset: entry.waiting.end, seq: entry.waiting.endSeq, turnsAccum: 0 };
         dropped += entry.waiting.count;
       }
@@ -554,7 +571,10 @@ export function startTrajectoryPoller(
 
   timer = setInterval(() => {
     // Also while a long poll runs; a poll that hangs gives the lock up.
-    if (!polling || Date.now() - pollStartedAt < POLL_HUNG_MS) lock.renew();
+    if (!polling || Date.now() - pollStartedAt < POLL_HUNG_MS) {
+      if (polling) markNew();
+      lock.renew();
+    }
     void pollAndExtract();
   }, pollIntervalMs);
   if (typeof timer.unref === 'function') timer.unref();

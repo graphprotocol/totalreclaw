@@ -833,6 +833,65 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // A session that begins during a long model call has its position before the lock is renewed.
+  {
+    const home = path.join(TMP, 'home-long');
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    writeTrajectoryFile(home, 'sess-long', [['user 1', 'a'], ['user 2', 'b']]);
+    saveState(stateFile, { [findTrajectoryFiles(home)[0]]: { offset: 0, turnsAccum: 0 } }, silentLogger);
+    const origHome = process.env.HOME;
+    process.env.HOME = home;
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => { finish = resolve; });
+    const h = startTrajectoryPoller({
+      logger: silentLogger, ensureInitialized: async () => {}, isPairingPending: () => false, isImportActive: () => false,
+      getExtractInterval: () => 2, getMaxFactsPerExtraction: () => 10, isDedupEnabled: () => false,
+      getDedupCandidates: async () => [], runExtraction: async () => { await held; return []; },
+      filterByImportance: (facts) => ({ kept: facts, dropped: 0 }), persistFacts: async () => 0,
+    }, { pollIntervalMs: 20, stateFile });
+    const poll = h.pollOnce();
+    await tick();
+    const born = writeTrajectoryFile(home, 'sess-born', [['born 1', 'x']]);
+    await new Promise((r) => setTimeout(r, 100));
+    assertEq(loadState(stateFile, silentLogger)?.[born]?.offset, 0, 'long poll: a new session gets its position meanwhile');
+    finish();
+    await poll;
+    h.stop();
+    process.env.HOME = origHome;
+  }
+
+  // The lock is kept while the positions are not saved; old waiting facts are given up.
+  {
+    const home = path.join(TMP, 'home-aside');
+    const stateDir = path.join(home, '.totalreclaw');
+    const stateFile = path.join(stateDir, 'extract-state.json');
+    const lockFile = path.join(stateDir, 'extract-state.lock');
+    const file = writeTrajectoryFile(home, 'sess-old-wait', [['user 1', 'a'], ['user 2', 'b']]);
+    const size = fs.statSync(file).size;
+    saveState(stateFile, { [file]: { offset: 0, turnsAccum: 0, waiting: { since: Date.now() - 25 * 60 * 60 * 1000, end: size, count: 2 } } }, silentLogger);
+    let paired = true;
+    await withPoller(home, { isPairingPending: () => !paired }, async (h, calls) => {
+      await h.pollOnce();
+      assertEq(calls.extraction, 0, 'waiting facts older than 24 hours are given up, not extracted again');
+      const kept = fs.readFileSync(stateFile, 'utf8');
+      fs.rmSync(stateFile);
+      fs.mkdirSync(path.join(stateFile, 'in-the-way'), { recursive: true }); // the save fails, the lock can still be removed
+      try {
+        await tick();
+        writeTrajectoryFile(home, 'sess-unsaved', [['new 1', 'a']]);
+        await h.pollOnce();
+        paired = false;
+        await h.pollOnce();
+        assert(fs.existsSync(lockFile), 'positions not saved: the lock is kept');
+      } finally {
+        fs.rmSync(stateFile, { recursive: true });
+        fs.writeFileSync(stateFile, kept);
+      }
+      await h.pollOnce();
+      assert(!fs.existsSync(lockFile), 'and given up once they are saved');
+    });
+  }
+
   // A success clears the failure count.
   {
     const home = path.join(TMP, 'home-clear');
