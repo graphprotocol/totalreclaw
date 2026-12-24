@@ -375,6 +375,7 @@ async def remember(
     #: Ledger entries the check below has seen: a forget that lands later is
     #: caught right before the send.
     seen_forgets: Optional[set] = None
+    decision: Optional[str] = None  # the forget check's answer for this text
 
     if not kwargs.get("_from_mirror"):
         embedding = _embed_for_remember(text)
@@ -437,6 +438,9 @@ async def remember(
         not force_write
         and replaces_id is None
         and pii_result.decision == "allow"
+        # A yes to a forgotten-memory question: automatic writes keep to the
+        # forget list, so only this write would store it.
+        and not (decision in ("request", "note") or confirmed_forgotten_ids)
         and getattr(state, "_extraction_works", False) is True
         and state.manual_remember_is_dup_of_pending(text)
     ):
