@@ -462,7 +462,7 @@ export interface NanoClawContext {
                               |                      |
                               |  - Encrypted storage |
                               |  - Blind index (GIN) |
-                              |  - Server-blind      |
+                              |  - Cannot decrypt    |
                               +----------------------+
 ```
 

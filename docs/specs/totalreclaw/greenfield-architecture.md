@@ -10,7 +10,7 @@
 |-----------|-------------|
 | **BIP-39 mnemonic → HKDF key derivation** | Elegant, proven. One phrase = all keys. The "password manager" mental model is the right UX. |
 | **XChaCha20-Poly1305 client-side encryption** | Non-negotiable for the value prop. Industry standard, well-audited. |
-| **Blind index search (SHA-256 token hashes)** | Simple, fast, server-blind. Zero-knowledge search that actually works. |
+| **Blind index search (SHA-256 token hashes)** | Simple and fast. The server does not decrypt. Unkeyed hashes do not hide keywords (keyed tags planned). |
 | **Client-side reranking (BM25 + cosine + RRF)** | Keeping intelligence on the client is correct for the trust model. |
 | **Content fingerprint dedup (HMAC-SHA256)** | Cheap, effective server-side exact dedup without seeing plaintext. |
 | **Relay-as-blind-proxy model** | Sound trust architecture. Relay never sees plaintext, can't tamper with user intent. |
@@ -178,7 +178,7 @@ For frameworks with rich hook support (OpenClaw, ZeroClaw), keep thin adapter la
 |-------------------|:----------:|-----|
 | E2E encrypted | Yes | Same XChaCha20-Poly1305, same key derivation |
 | Portable | Yes | Same BIP-39 mnemonic, same cross-client support |
-| Server-blind | Yes | Relay never sees plaintext |
+| Server cannot decrypt | Yes | Search tags still expose keywords until keyed |
 | Export anytime | Yes | Same export API |
 | No vendor lock-in | Yes | Open source + export + self-hostable |
 | Verifiable permanence | Yes (Pro) | On-chain option preserved for Pro tier |
