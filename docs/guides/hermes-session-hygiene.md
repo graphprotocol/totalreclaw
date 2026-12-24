@@ -85,14 +85,16 @@ here is specific to any one messenger.
 Two consequences of the current design worth being aware of:
 
 1. **Per-conversation slots are in-memory.** The plugin's per-conversation state
-   lives in the gateway process (`AgentState._session_slots`), not on disk. On a
-   gateway restart (updates, systemd, a crash) the slots are cleared. Hermes
-   *persists the conversation* (so resuming a topic keeps the same `session_id`),
-   but a **short conversation that hasn't hit the per-turn extraction interval
-   (default 3 turns) and is idle across a restart loses its buffered turn** — no
-   facts, no Crystal for it. For a longer conversation this barely matters:
-   per-turn extraction has already written most facts on-chain; only the tail +
-   the Crystal are at risk. (A future hardening would persist slots to disk.)
+   lives in the gateway process, not on disk.
+   - **The gateway stops while the agent is answering in some chat:** Hermes
+     ends the session, and the plugin then handles all open conversations. It
+     extracts the turns that were not extracted yet, or puts them in an
+     encrypted queue and saves them after the restart. `hermes chat` does the
+     same when it exits.
+   - **The gateway stops while no chat is being answered, or it crashes:** Hermes
+     does not tell the plugin. The turns since the last extraction (normally at
+     most two, with the default interval of 3) and the Crystal of the open conversations
+     are not saved. Memories that were already extracted are safe.
 
 2. **The idle Crystal sweep is turn-driven.** It piggybacks on *some* turn to
    fire, so a topic only crystallizes when the bot processes a subsequent turn
