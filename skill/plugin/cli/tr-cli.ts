@@ -84,7 +84,7 @@ import { buildForgetDeps, submitAsOne } from '../memory/forget-deps.js';
 import { RecentWrites } from '../forget/recent-writes.js';
 import { reportForget } from './forget-report.js';
 import { accountAddress, forgottenListFor, guardCore, CHECK_OFF } from '../memory/forget-write-guard.js';
-import type { SharedForgottenList } from '../memory/forget-ledger.js';
+import type { SharedForgottenList } from '../forget/ledger.js';
 import { checkWrite } from '../forget/guard.js';
 import { validateRetypeArgs, validateSetScopeArgs } from '../memory/retype-setscope.js';
 // runCurationOp + the Curation* types live in memory/curation-op.ts so the
@@ -400,7 +400,7 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
   const ctx = await buildContext();
 
   // No model here, so the word check only: anything it finds is refused (#934).
-  const checkOff = ctx.forgotten.unreadable ? CHECK_OFF : undefined;
+  const checkOff = ctx.forgotten.cannotRead ? CHECK_OFF : undefined;
   if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
     die('remember refused: this restates something you asked to forget. Ask the agent to save it (memory_save).');
   }
