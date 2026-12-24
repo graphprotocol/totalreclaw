@@ -392,7 +392,7 @@ async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> 
         },
         (err) => {
           const msg = err instanceof Error ? err.message : String(err);
-          logger.error(`Smart Account derivation failed: ${msg}. Nothing is saved or searched until it works.`);
+          logger.error(`Smart Account derivation failed: ${msg}.`);
         },
       )
       .finally(() => {
@@ -974,9 +974,13 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   // The Smart Account address: the on-chain owner of every record. Without it
   // nothing is saved or searched; `ensureInitialized` tries again later.
   if (isSubgraphMode()) {
-    // A saved address counts only when it was saved for this phrase.
-    if (!credentialsFileLeft) subgraphOwner = savedScopeAddress(CREDENTIALS_PATH, eoaOf(masterPassword));
-    if (!subgraphOwner) await resolveOwner(logger);
+    await resolveOwner(logger);
+    // The chain is asked at every start, so that a wrongly saved address is
+    // repaired. The saved one, of this phrase, stands in when it cannot be asked.
+    if (!subgraphOwner && !credentialsFileLeft) {
+      subgraphOwner = savedScopeAddress(CREDENTIALS_PATH, eoaOf(masterPassword));
+      if (subgraphOwner) logger.info('Using the saved Smart Account address');
+    }
   }
 
   // One-time billing check for returning users (imported recovery phrase).
