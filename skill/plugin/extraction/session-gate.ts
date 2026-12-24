@@ -30,7 +30,7 @@ export const MAX_RESET_PARTS = 20;
  * One run at a time per session. A call that arrives while one is running
  * returns false; the latest such call runs once when that one ends well.
  */
-export function createSessionGate() {
+export function createSessionGate(onQueuedError?: (err: unknown) => void) {
   const running = new Map<string, (() => Promise<void>) | undefined>();
   const waiters = new Map<string, Array<() => void>>();
   const gate = async (key: string, run: () => Promise<void>): Promise<boolean> => {
@@ -58,7 +58,25 @@ export function createSessionGate() {
     running.has(key)
       ? new Promise((wake) => { waiters.set(key, [...(waiters.get(key) ?? []), wake]); })
       : Promise.resolve();
-  return Object.assign(gate, { idle });
+  /** Runs `run` as this session's extraction, after the one that is going. */
+  const exclusive = async (key: string, run: () => Promise<void>): Promise<void> => {
+    while (running.has(key)) await idle(key);
+    // Only its own run: what waits behind it neither holds nor fails this caller.
+    await new Promise<void>((done, failed) => {
+      let own = true;
+      gate(key, async () => {
+        try {
+          await run();
+          own = false;
+          done();
+        } catch (err) {
+          failed(err);
+          throw err;
+        }
+      }).catch((err) => { if (!own) onQueuedError?.(err); });
+    });
+  };
+  return Object.assign(gate, { idle, exclusive });
 }
 
 /** Returns true when the session unused longest was dropped to make room. */
@@ -122,10 +140,21 @@ export function readBatch(
  * text. The mark is the role and text of the last messages read, not the whole
  * objects: after a reset the host hands them over with extra fields, and after
  * a compaction at another position. When they are not found (reset history),
- * it is read from the start; the store-time dedup handles what was saved.
+ * only the newest part is read: from the start would be paid for in every turn
+ * and never reach the end.
  */
 export function createSessionMarks(toText: (message: unknown) => unknown, log?: (line: string) => void) {
-  const marks = new Map<string, { count: number; hash: string }>();
+  type Mark = {
+    count: number;
+    hash: string;
+    /** The first message with text: another one means the front was cut or replaced. */
+    head: string;
+    /** The messages before the newest user message that was read, how many were read from it on, and their replies. */
+    prior: string;
+    since: number;
+    replies: string;
+  };
+  const marks = new Map<string, Mark>();
   /** The last three messages with text before `end`: one "ok" is not enough to find a place. */
   const tail = (texts: unknown[], end: number) => {
     const last: unknown[] = [];
@@ -133,16 +162,55 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     return last.length > 0 ? createHash('sha256').update(JSON.stringify(last)).digest('base64') : '';
   };
   const textsOf = (messages: unknown[]) => messages.map((m) => toText(m) || null);
-  /** How many messages of this history have been read. */
-  const readUpTo = (texts: unknown[], mark: { count: number; hash: string }) => {
-    if (mark.count <= texts.length && tail(texts, mark.count) === mark.hash) return mark.count;
-    for (let end = texts.length; end > 0; end--) {
+  const roleOf = (text: unknown) => (text as { role?: string } | null)?.role;
+  const repliesIn = (texts: unknown[], from: number, to: number) =>
+    JSON.stringify(texts.slice(from, to).filter((t) => t && roleOf(t) !== 'user'));
+  const headOf = (texts: unknown[]) => JSON.stringify(texts.find(Boolean) ?? null);
+  const markAt = (texts: unknown[], count: number): Mark => {
+    let user = count - 1;
+    while (user >= 0 && roleOf(texts[user]) !== 'user') user--;
+    const from = Math.max(user, 0);
+    return { count, hash: tail(texts, count), head: headOf(texts), prior: tail(texts, from), since: count - from, replies: repliesIn(texts, from, count) };
+  };
+  /** Where the newest messages that fit one part begin, at a user message if there is one. */
+  const newestPart = (texts: unknown[]) => {
+    let chars = 0;
+    let from = texts.length;
+    while (from > 0) {
+      const content = (texts[from - 1] as { content?: string } | null)?.content ?? '';
+      if (chars > 0 && chars + content.length > BATCH_CHARS) break;
+      chars += content.length;
+      from--;
+    }
+    while (from > 0 && from < texts.length - 1 && roleOf(texts[from]) !== 'user') from++;
+    return from;
+  };
+  /**
+   * How many messages of this history have been read. With the same words said
+   * again and again several places look alike: the old position counts only
+   * while the front is unchanged, else the earliest place is taken, so that a
+   * turn is read twice rather than skipped.
+   */
+  const readUpTo = (texts: unknown[], mark: Mark) => {
+    const unchanged = headOf(texts) === mark.head;
+    if (unchanged && mark.count <= texts.length && tail(texts, mark.count) === mark.hash) return mark.count;
+    for (let end = 1; end <= texts.length; end++) {
       if (texts[end - 1] && tail(texts, end) === mark.hash) return end;
     }
-    log?.('the history changed since it was last read; reading it from the start');
-    return 0;
+    // The newest user message read can look different now (the host changed
+    // it): find the place by what came before it and what was answered.
+    const found = (at: number) =>
+      at >= 0 && at + mark.since <= texts.length && roleOf(texts[at]) === 'user' && tail(texts, at) === mark.prior &&
+      repliesIn(texts, at, at + mark.since) === mark.replies;
+    if (mark.since > 0) {
+      if (unchanged && found(mark.count - mark.since)) return mark.count;
+      for (let at = 0; at < texts.length; at++) if (found(at)) return at + mark.since;
+    }
+    log?.('the history changed since it was last read; reading only the newest messages');
+    return newestPart(texts);
   };
-  return {
+  const held = new Map<string, unknown[]>();
+  const marked = {
     pending(key: string, messages: unknown[]): unknown[] {
       const texts = textsOf(messages);
       let mark = marks.get(key);
@@ -151,18 +219,44 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
         for (let found = 0; from > 0 && found < FIRST_RUN_MESSAGES; from--) {
           if (texts[from - 1]) found++;
         }
-        mark = { count: from, hash: tail(texts, from) };
+        mark = markAt(texts, from);
       }
-      if (remember(marks, key, mark)) {
+      // Without a session id no mark is kept: two sessions would share one.
+      if (key && remember(marks, key, mark)) {
         log?.(`more than ${MAX_SESSIONS} sessions: forgot how far the one unused longest was read`);
       }
       return messages.slice(readUpTo(texts, mark));
     },
     /** The first `count` messages of the history have been read. */
     done(key: string, messages: unknown[], count: number = messages.length): void {
-      remember(marks, key, { count, hash: tail(textsOf(messages), count) });
+      if (key) remember(marks, key, markAt(textsOf(messages), count));
+    },
+    /**
+     * Keeps what is unread of this history, with the messages that mark the
+     * place before it, for a compaction or reset that brings none (#1056).
+     * In memory only, and only the role and text.
+     */
+    /** `readable`: what of it may be kept (group rule). */
+    hold(key: string, messages: unknown[], readable: (all: unknown[]) => unknown[] = (all) => all): void {
+      const texts = textsOf(messages);
+      let from = messages.length - marked.pending(key, messages).length;
+      for (let found = 0; from > 0 && found < MARK_MESSAGES; from--) {
+        if (texts[from - 1]) found++;
+      }
+      if (key) remember(held, key, textsOf(readable(messages)).slice(from).filter(Boolean));
+    },
+    /** What `hold` kept; with `drop` it is forgotten (a reset ends the conversation). */
+    /** Forget all kept turns: what is allowed has changed. */
+    dropHeld(): void {
+      held.clear();
+    },
+    held(key: string, drop = false): unknown[] {
+      const messages = held.get(key) ?? [];
+      if (drop) held.delete(key);
+      return messages;
     },
   };
+  return marked;
 }
 
 /**

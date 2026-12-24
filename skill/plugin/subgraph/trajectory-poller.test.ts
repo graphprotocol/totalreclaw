@@ -187,9 +187,9 @@ const silentLogger: TrajectoryPollerDeps['logger'] = {
     file,
     [
       'this is not json',
-      JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'after the bad line' } }),
+      JSON.stringify({ type: 'prompt.submitted', sessionKey: 'agent:main:main', data: { prompt: 'after the bad line' } }),
       '{ broken json',
-      JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }),
+      JSON.stringify({ type: 'model.completed', sessionKey: 'agent:main:main', data: { assistantTexts: ['ok'] } }),
     ].join('\n') + '\n',
   );
   const { messages } = parseNewMessages(file, 0);
@@ -322,6 +322,7 @@ async function withPoller(
         calls.importanceFilterCalled++;
         return { kept: facts, dropped: 0 };
       },
+      mayRead: async () => true,
       persistFacts: async (facts) => {
         calls.persistedFacts.push(...facts);
         calls.persisted += facts.length;
@@ -356,8 +357,8 @@ function writeTrajectoryFile(home: string, sid: string, turns: Array<[string, st
   const lines: string[] = [];
   lines.push(JSON.stringify({ type: 'session.started' }));
   for (const [user, assistant] of turns) {
-    lines.push(JSON.stringify({ type: 'prompt.submitted', data: { prompt: user } }));
-    lines.push(JSON.stringify({ type: 'model.completed', data: { assistantTexts: [assistant] } }));
+    lines.push(JSON.stringify({ type: 'prompt.submitted', sessionKey: 'agent:main:main', data: { prompt: user } }));
+    lines.push(JSON.stringify({ type: 'model.completed', sessionKey: 'agent:main:main', data: { assistantTexts: [assistant] } }));
   }
   lines.push(JSON.stringify({ type: 'session.ended' }));
   fs.writeFileSync(file, lines.join('\n') + '\n');
@@ -383,8 +384,8 @@ async function runTests(): Promise<void> {
     const home = path.join(TMP, 'home-wait');
     const file = writeTrajectoryFile(home, 'sess-wait', [['user 1', 'assistant 1']]);
     const add = (n: number, size = 0) => fs.appendFileSync(file,
-      JSON.stringify({ type: 'prompt.submitted', data: { prompt: `user ${n} ${'ü'.repeat(size)}` } }) + '\n' +
-      JSON.stringify({ type: 'model.completed', data: { assistantTexts: [`assistant ${n}`] } }) + '\n');
+      JSON.stringify({ type: 'prompt.submitted', sessionKey: 'agent:main:main', data: { prompt: `user ${n} ${'ü'.repeat(size)}` } }) + '\n' +
+      JSON.stringify({ type: 'model.completed', sessionKey: 'agent:main:main', data: { assistantTexts: [`assistant ${n}`] } }) + '\n');
     const seen: string[][] = [];
     const firsts = () => seen.map((m) => m.filter((t) => t.startsWith('user')).map((t) => t.split(' ')[1]).join());
     await withPoller(home, {
@@ -417,15 +418,15 @@ async function runTests(): Promise<void> {
       await h.pollOnce();
       assertEq(seen, [], 'first run: an existing session starts at its end');
       fs.appendFileSync(old, ['new 1', 'new 2'].map((t) =>
-        JSON.stringify({ type: 'prompt.submitted', data: { prompt: t } }) + '\n' +
-        JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n').join(''));
+        JSON.stringify({ type: 'prompt.submitted', sessionKey: 'agent:main:main', data: { prompt: t } }) + '\n' +
+        JSON.stringify({ type: 'model.completed', sessionKey: 'agent:main:main', data: { assistantTexts: ['ok'] } }) + '\n').join(''));
       writeTrajectoryFile(home, 'sess-after', [['after 1', 'a']]);
       await h.pollOnce();
       const after = path.join(path.dirname(old), 'sess-after.trajectory.jsonl');
       assertEq(loadState(stateFile, silentLogger)[after], { offset: 0, turnsAccum: 0 }, 'a file that waits for more turns has its position saved');
       fs.appendFileSync(after,
-        JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'after 2' } }) + '\n' +
-        JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n');
+        JSON.stringify({ type: 'prompt.submitted', sessionKey: 'agent:main:main', data: { prompt: 'after 2' } }) + '\n' +
+        JSON.stringify({ type: 'model.completed', sessionKey: 'agent:main:main', data: { assistantTexts: ['ok'] } }) + '\n');
       await h.pollOnce();
       assertEq(seen.sort(), ['after 1', 'after 2', 'new 1', 'new 2'], 'what arrives later is read, from the start of a new file');
       assert(!fs.existsSync(`${stateFile}.tmp`), 'the state file is written in one step');
@@ -443,6 +444,30 @@ async function runTests(): Promise<void> {
       await h.pollOnce();
       assertEq([calls.extraction, fs.readFileSync(stateFile, 'utf-8')], [0, '{}'], 'no model: nothing read, state untouched');
     });
+  }
+
+  // A position of an earlier release with turns already counted.
+  {
+    const home = path.join(TMP, 'home-accum');
+    const file = writeTrajectoryFile(home, 'sess-accum', [['user 1', 'a']]);
+    saveState(path.join(home, '.totalreclaw', 'extract-state.json'), { [file]: { offset: 0, turnsAccum: 1 } }, silentLogger);
+    await withPoller(home, {}, async (h, calls) => {
+      await h.pollOnce();
+      assertEq(calls.extraction, 1, 'turns counted earlier still count: one new turn reaches the interval of 2');
+    });
+  }
+
+  // A line cut inside a character of several bytes is read when it is whole.
+  {
+    const file = path.join(TMP, 'multibyte.trajectory.jsonl');
+    const line = (t: string) => Buffer.from(JSON.stringify({ type: 'prompt.submitted', data: { prompt: t } }) + '\n');
+    const second = line('Zoë 🙂 lives here');
+    const cut = second.indexOf(Buffer.from('🙂')) + 2;
+    fs.writeFileSync(file, Buffer.concat([line('first'), second.subarray(0, cut)]));
+    const before = parseNewMessages(file, 0);
+    fs.appendFileSync(file, second.subarray(cut));
+    const later = parseNewMessages(file, before.newOffset);
+    assertEq([before.messages.map((m) => m.content), later.messages.map((m) => m.content)], [['first'], ['Zoë 🙂 lives here']], 'a cut multi-byte line is read whole, once');
   }
 
   // At most 5 parts in one poll; a skipped old file is logged once.
@@ -498,10 +523,58 @@ async function runTests(): Promise<void> {
     let calls_ = 0;
     await withPoller(home, {
       runExtraction: async () => { calls_++; return [{ text: 'x', importance: 8 }]; },
+      mayRead: async () => true,
       persistFacts: async () => { throw new Error('Memory storage failed'); },
     }, async (h) => {
       for (let i = 0; i < 200; i++) await h.pollOnce();
       assertEq(calls_, 5, 'a store that always fails: 5 model calls, not 200');
+    });
+
+    // A group that is blocked while a part waits for a second try: it is dropped.
+    const blocked = path.join(TMP, 'home-blocked');
+    writeTrajectoryFile(blocked, 'sess-blocked', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let memoryOn = true;
+    let asks = 0;
+    await withPoller(blocked, {
+      runExtraction: async () => { asks++; return [{ text: 'x', importance: 8 }]; },
+      mayRead: async () => memoryOn,
+      persistFacts: async () => { throw new Error('Memory storage failed'); },
+    }, async (h) => {
+      await h.pollOnce();
+      assertEq(asks, 1, 'allowed: read once, the store failed');
+      memoryOn = false;
+      for (let i = 0; i < 5; i++) await h.pollOnce();
+      memoryOn = true;
+      for (let i = 0; i < 50; i++) await h.pollOnce();
+      assertEq(asks, 1, 'blocked: what waited is not read, also after it is allowed again');
+    });
+
+    // Blocked while the model reads: asked again before the store. A line that
+    // names no session is never read.
+    const mid = path.join(TMP, 'home-mid');
+    writeTrajectoryFile(mid, 'sess-mid', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let on = true;
+    let stored = 0;
+    await withPoller(mid, {
+      runExtraction: async () => { on = false; return [{ text: 'x', importance: 8 }]; },
+      mayRead: async () => on,
+      persistFacts: async (facts) => { stored += facts.length; return facts.length; },
+    }, async (h) => {
+      await h.pollOnce();
+      assertEq(stored, 0, 'blocked while the model read: nothing stored');
+    });
+
+    const unnamed = path.join(TMP, 'home-unnamed');
+    writeTrajectoryFile(unnamed, 'sess-unnamed', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    const sessions = path.join(unnamed, '.openclaw/agents/main/sessions');
+    for (const name of fs.readdirSync(sessions)) {
+      const p = path.join(sessions, name);
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf-8').replace(/"sessionKey":"[^"]*",?/g, '').replace(/,}/g, '}'));
+    }
+    let reads = 0;
+    await withPoller(unnamed, { runExtraction: async () => { reads++; return []; }, mayRead: async () => true }, async (h) => {
+      await h.pollOnce();
+      assertEq(reads, 0, 'lines without a session are not read');
     });
 
     const quota = path.join(TMP, 'home-quota');
@@ -511,6 +584,7 @@ async function runTests(): Promise<void> {
     await withPoller(quota, {
       isQuotaUsedUp: () => used,
       runExtraction: async () => { asked++; return [{ text: 'x', importance: 8 }]; },
+      mayRead: async () => true,
       persistFacts: async (facts) => {
         if (asked === 1) { used = true; throw new Error('quota_exceeded'); }
         return facts.length;
@@ -529,8 +603,8 @@ async function runTests(): Promise<void> {
     const home = path.join(TMP, 'home-smaller');
     const file = writeTrajectoryFile(home, 'sess-smaller', [['old 1 '.repeat(50), 'a'], ['old 2 '.repeat(50), 'b']]);
     const turn = (text: string) =>
-      JSON.stringify({ type: 'prompt.submitted', data: { prompt: text } }) + '\n' +
-      JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n';
+      JSON.stringify({ type: 'prompt.submitted', sessionKey: 'agent:main:main', data: { prompt: text } }) + '\n' +
+      JSON.stringify({ type: 'model.completed', sessionKey: 'agent:main:main', data: { assistantTexts: ['ok'] } }) + '\n';
     const seen: string[] = [];
     await withPoller(home, {
       runExtraction: async (messages) => { seen.push(...messages.map((m) => m.content)); return []; },
@@ -638,9 +712,9 @@ async function runTests(): Promise<void> {
       // Append a new turn to the file, poll again — but interval=2, only 1 new turn → defer.
       fs.appendFileSync(
         file,
-        JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'turn 3 user' } }) +
+        JSON.stringify({ type: 'prompt.submitted', sessionKey: 'agent:main:main', data: { prompt: 'turn 3 user' } }) +
           '\n' +
-          JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['turn 3 assistant'] } }) +
+          JSON.stringify({ type: 'model.completed', sessionKey: 'agent:main:main', data: { assistantTexts: ['turn 3 assistant'] } }) +
           '\n',
       );
       await h.pollOnce();
@@ -649,9 +723,9 @@ async function runTests(): Promise<void> {
       // Append a 4th turn — total 2 new turns since last extraction → fires again.
       fs.appendFileSync(
         file,
-        JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'turn 4 user' } }) +
+        JSON.stringify({ type: 'prompt.submitted', sessionKey: 'agent:main:main', data: { prompt: 'turn 4 user' } }) +
           '\n' +
-          JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['turn 4 assistant'] } }) +
+          JSON.stringify({ type: 'model.completed', sessionKey: 'agent:main:main', data: { assistantTexts: ['turn 4 assistant'] } }) +
           '\n',
       );
       await h.pollOnce();
@@ -763,13 +837,13 @@ async function runTests(): Promise<void> {
     const file = path.join(home, '.openclaw', 'agents', 'main', 'sessions', 'sess-restart.trajectory.jsonl');
     fs.appendFileSync(
       file,
-      JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'turn 3 user' } }) +
+      JSON.stringify({ type: 'prompt.submitted', sessionKey: 'agent:main:main', data: { prompt: 'turn 3 user' } }) +
         '\n' +
-        JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['turn 3 assistant'] } }) +
+        JSON.stringify({ type: 'model.completed', sessionKey: 'agent:main:main', data: { assistantTexts: ['turn 3 assistant'] } }) +
         '\n' +
-        JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'turn 4 user' } }) +
+        JSON.stringify({ type: 'prompt.submitted', sessionKey: 'agent:main:main', data: { prompt: 'turn 4 user' } }) +
         '\n' +
-        JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['turn 4 assistant'] } }) +
+        JSON.stringify({ type: 'model.completed', sessionKey: 'agent:main:main', data: { assistantTexts: ['turn 4 assistant'] } }) +
         '\n',
     );
     await withPoller(home, {}, async (h, calls) => {
@@ -882,6 +956,7 @@ async function runTests(): Promise<void> {
       getDedupCandidates: async () => [],
       runExtraction: async () => [],
       filterByImportance: (f) => ({ kept: f, dropped: 0 }),
+      mayRead: async () => true,
       persistFacts: async () => 0,
     };
   }

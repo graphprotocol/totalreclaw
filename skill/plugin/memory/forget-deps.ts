@@ -12,7 +12,7 @@ import { lookupForgetTarget, readForgetPage } from '../subgraph/forget-read.js';
 import { encodeFactProtobuf, getSubgraphConfig, submitFactBatchOnChain } from '../subgraph/subgraph-store.js';
 import { markUserOpSent } from '../forget/submit-outcome.js';
 import type { SweepCore } from '../forget/sweep.js';
-import type { SharedForgottenList } from './forget-ledger.js';
+import type { SharedForgottenList } from '../forget/ledger.js';
 
 const requireWasm = createRequire(import.meta.url);
 
@@ -26,6 +26,19 @@ export interface ForgetAccount {
   /** The saved forgotten list; without it the list lasts as long as the process. */
   list?: SharedForgottenList;
   log?(line: string): void;
+}
+
+/**
+ * A removal and what replaces it must not land by halves: one UserOp, never
+ * split (#934).
+ */
+export async function submitAsOne(
+  payloads: Buffer[], config: Parameters<typeof submitFactBatchOnChain>[1], beforeSend?: () => void,
+): ReturnType<typeof submitFactBatchOnChain> {
+  const result = await submitFactBatchOnChain(payloads, config, { atomic: true, beforeSend });
+  // No receipt is not a revert: the operation may still land.
+  if (!result.success && !result.txHash) throw markUserOpSent(new Error('no receipt for the UserOp'));
+  return result;
 }
 
 export function buildForgetDeps(a: ForgetAccount): ForgetOpDeps {
@@ -50,20 +63,15 @@ export function buildForgetDeps(a: ForgetAccount): ForgetOpDeps {
     },
     readPage: (after, size) => readForgetPage(a.owner, a.authKeyHex, after, size),
     lookup: (id) => lookupForgetTarget(a.owner, a.authKeyHex, id),
-    submit: async (payloads) => {
-      const result = await submitFactBatchOnChain(
-        payloads.map(encodeFactProtobuf),
-        { ...getSubgraphConfig(), authKeyHex: a.authKeyHex, walletAddress: a.owner },
-        { atomic: true },
-      );
-      // No receipt is not a revert: the operation may still land.
-      if (!result.success && !result.txHash) throw markUserOpSent(new Error('no receipt for the UserOp'));
-      return result;
-    },
+    submit: (payloads) => submitAsOne(
+      payloads.map(encodeFactProtobuf),
+      { ...getSubgraphConfig(), authKeyHex: a.authKeyHex, walletAddress: a.owner },
+    ),
     isQuotaError: (err) => /HTTP 403\b|quota/i.test(err instanceof Error ? err.message : String(err)),
     log: a.log,
     list: a.list,
-    listSaved: () => !a.list || (a.list.flush() && !a.list.unreadable),
+    listSaved: () => !a.list || (a.list.flush() && !a.list.blockedNow),
+    listPartly: () => a.list?.unreadable ?? false,
     listDropped: () => a.list?.dropped ?? 0,
   };
 }

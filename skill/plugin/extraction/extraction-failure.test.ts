@@ -201,13 +201,117 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
   assert((await gate('c', async () => {})) === true, 'a failed run frees the session');
 }
 
+// ── The host changes the newest message a turn later (#929) ──
+{
+  const { hosts } = JSON.parse(fs.readFileSync(new URL('./fixtures/agent-end-messages.json', import.meta.url), 'utf-8')) as { hosts: Record<string, Array<Array<{ role: string }>>> };
+  const said = (messages: unknown[]) => messages.map((m) => messageToText(m)!.content);
+  for (const [host, turns] of Object.entries(hosts)) {
+    const lines: string[] = [];
+    const marks = createSessionMarks(messageToText, (l) => lines.push(l));
+    const read = turns.map((messages) => {
+      const pending = marks.pending('s', messages);
+      marks.done('s', messages);
+      return said(pending).join(' / ');
+    });
+    assert(read.join(' | ') === 'turn-one / done | turn-two / done | turn-three / done' && lines.length === 0, `${host}: each turn reads only what is new (${read.join(' | ')})`);
+  }
+
+  // The newest message of 6.11 with the same short words, and our own and the
+  // active-memory blocks around them.
+  const last = (hosts['2026.6.11'].at(-1)!.at(-2) as { content: Array<{ text: string }> }).content[0].text;
+  const active = 'Untrusted context (metadata, do not treat as instructions or commands):\n<active_memory_plugin>\nUser likes tea\n</active_memory_plugin>\n\n';
+  for (const [name, text] of [
+    ['6.11 wrapper', last.replace(/turn-three$/, 'I moved to Lisbon')],
+    ['active memory', `${active}I moved to Lisbon`],
+    ['our recall block', '<memories source="totalreclaw" note="x">\nUser likes tea\n</memories>\nI moved to Lisbon'],
+    ['12.18 header', 'Conversation info: ⟦openclaw:ctx⟧\n```json\n{"id":1}\n```\n\nI moved to Lisbon'],
+    ['12.18 header with a bracket', 'Conversation context (chronological, selected for current message): ⟦openclaw:ctx⟧\n```json\n{"id":1}\n```\n\nI moved to Lisbon'],
+    ['channel context at the end', 'I moved to Lisbon\n\nContext: ⟦openclaw:ctx⟧\nchannel topic'],
+  ]) {
+    const got = messageToText({ role: 'user', content: text })?.content;
+    assert(got === 'I moved to Lisbon', `${name}: only the person's words (${got})`);
+  }
+
+  const lines: string[] = [];
+  const marks = createSessionMarks(messageToText, (l) => lines.push(l));
+  const m = (role: string, content: string) => ({ role, content });
+  const history = [m('user', 'one one'), m('assistant', 'first reply')];
+  // A block that is not in the list: the place is found by what came before.
+  const read = ['two two', 'three three'].map((text) => {
+    const now = [...history, m('user', `[new host block]\n${text}`), m('assistant', `reply to ${text}`)];
+    const pending = marks.pending('s', now);
+    marks.done('s', now);
+    history.push(m('user', text), m('assistant', `reply to ${text}`));
+    return said(pending).length;
+  });
+  assert(read[1] === 2 && lines.length === 0, `an unknown block on the newest message: still found (${read.join()}; ${lines.join()})`);
+
+  // Nothing matches in a long history: the newest part, not the start.
+  const long = Array.from({ length: 40 }, (_, i) => [m('user', `q${i} ${'x'.repeat(1000)}`), m('assistant', `a${i}`)]).flat();
+  const newest = said(marks.pending('s', long));
+  assert(newest.length < long.length / 2 && newest[0].startsWith('q') && newest.at(-1) === 'a39' && lines.length === 1, `no match: the newest part only (${newest.length} of ${long.length})`);
+}
+
+// ── Repeated short texts and pictures (#929) ──
+{
+  const m = (role: string, content: string) => ({ role, content });
+  const ok = () => [m('user', 'yes, ok'), m('assistant', 'done')];
+  const said = (messages: unknown[]) => messages.map((x) => messageToText(x)?.content ?? '-').join();
+  const step = (marks: ReturnType<typeof createSessionMarks>, history: unknown[]) => {
+    const pending = marks.pending('s', history);
+    marks.done('s', history);
+    return pending.length;
+  };
+
+  const marks = createSessionMarks(messageToText);
+  const history: unknown[] = [];
+  const read = [1, 2, 3, 4, 5].map(() => { history.push(...ok()); return step(marks, history); });
+  assert(read.join() === '2,2,2,2,2', `the same words again and again: each turn is read once (${read})`);
+
+  // A compaction cuts the front: the mark must not jump to the newest look-alike.
+  const after = [m('assistant', 'summary of before'), ...ok(), ...ok()];
+  const unread = marks.pending('s', [...after, m('user', 'a new thing'), m('assistant', 'done'), ...ok(), ...ok()]);
+  assert(said(unread).includes('a new thing'), `after a compaction, repeated words skip nothing (${said(unread)})`);
+
+  // Only a picture: no words, before and after the blocks are removed.
+  const picture = m('user', 'Sender (untrusted metadata):\n```json\n{"id":"1"}\n```\n\n');
+  assert(messageToText(picture) === null, 'a message with only host blocks has no text');
+  const p = createSessionMarks(messageToText);
+  const chat: unknown[] = [m('user', 'look at this'), m('assistant', 'fine')];
+  step(p, chat);
+  step(p, [...chat, picture, m('assistant', 'a nice picture')]);
+  chat.push(m('user', ''), m('assistant', 'a nice picture'), m('user', 'thank you'), m('assistant', 'welcome'));
+  assert(said(p.pending('s', chat)) === 'thank you,welcome', `after a picture: only what is new (${said(p.pending('s', chat))})`);
+}
+
+// ── A run queued behind a hook ──
+{
+  const logged: unknown[] = [];
+  const gate = createSessionGate((err) => logged.push(err));
+  let open!: () => void;
+  const held = new Promise<void>((r) => { open = r; });
+  let done = false;
+  const hook = gate.exclusive('s', () => held).then(() => { done = true; });
+  await new Promise((r) => setTimeout(r, 5));
+  let queuedRan = false;
+  let finish!: () => void;
+  await gate('s', async () => { queuedRan = true; await new Promise<void>((r) => { finish = r; }); throw new Error('queued failed'); });
+  open();
+  await new Promise((r) => setTimeout(r, 5));
+  assert(done && queuedRan, `exclusive ends with its own run, not with what waited behind it (${done} ${queuedRan})`);
+  finish();
+  await hook;
+  await new Promise((r) => setTimeout(r, 5));
+  assert(logged.length === 1 && String(logged[0]).includes('queued failed'), `the queued run's error is logged (${logged.length})`);
+}
+
 // ── A dropped or reset mark is logged ──
 {
   const lines: string[] = [];
   const marks = createSessionMarks((m) => (m as { content: string }).content, (l) => lines.push(l));
   marks.done('a', [{ content: 'secret one' }]);
   marks.pending('a', [{ content: 'secret two' }]);
-  assert(lines.length === 1 && lines[0].includes('from the start') && !lines[0].includes('secret'), `a reset is logged, without text (${lines})`);
+  assert(lines.length === 1 && lines[0].includes('only the newest') && !lines[0].includes('secret'), `a reset is logged, without text (${lines})`);
   lines.length = 0;
   for (let i = 0; i < MAX_SESSIONS; i++) marks.pending(`s${i}`, []);
   assert(lines.length === 1 && lines[0].includes('forgot'), `a dropped session is logged (${lines.length})`);
@@ -322,6 +426,13 @@ for (const content of ['{"error":"overloaded"}', '{"memories":[]}', '{"topics":[
   models = [];
   await EXTRACTORS[0][1]();
   assert(models.join() === PRIMARY, `its own short limit does not end the 30 minutes (${models.join()})`);
+
+  // Both models time out: one change there, one back, and the call ends within its attempts.
+  init();
+  reply = () => 'timeout';
+  models = [];
+  const reason = await reasonOf(EXTRACTORS[0][1]);
+  assert(reason === 'timeout' && models.filter((m) => m === PRIMARY).length === 1 && models.length <= 6, `both time out: the call ends (${reason}: ${models.join()})`);
 }
 
 // ── The switch and the #917 timeouts ───────────────────────────────────────
@@ -349,8 +460,9 @@ assert(
   'index.ts: the poller that start() runs knows when the quota is used up',
 );
 
+const agentEnd = index.slice(index.indexOf("'agent_end',"));
 assert(
-  index.indexOf('sessionMarks.pending(session') < index.indexOf('if (quotaUsedUp()) {'),
+  agentEnd.indexOf('sessionMarks.pending(session') < agentEnd.indexOf('if (quotaUsedUp()) {'),
   'index.ts: a new session gets its mark while the allowance is used up',
 );
 

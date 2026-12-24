@@ -141,6 +141,10 @@ jobs:
           node-version: '22'
       - name: Run guard tests
         run: node --test scripts/check-url-binding.test.cjs
+      # Here because this job always runs: a change under mcp/ alone would
+      # otherwise leave the generated copy in the plugin stale (#934).
+      - name: Forget sources in step with mcp/
+        run: node skill/scripts/sync-forget.mjs --check
 
   client-tests:
     name: Client Tests (TypeScript)
@@ -474,6 +478,8 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_phrase_error_text.py -v -p no:cacheprovider
       - name: JSON function errors hold no input — PyO3 (#1008)
         run: cd python && python -m pytest ../tests/parity/test_json_error_text.py -q -p no:cacheprovider
+      - name: A broken stored vector stops no call — PyO3
+        run: cd python && python -m pytest ../tests/parity/test_broken_vector.py -q -p no:cacheprovider
       - name: Phrase status and unchanged derivation — PyO3 parity (#926, #944)
         run: cd python && python -m pytest ../tests/parity/test_phrase_status_parity.py -v -p no:cacheprovider
       - name: Phrase status fixtures are reproducible from the independent generator (#926)
@@ -581,6 +587,8 @@ jobs:
         run: cd tests/parity && npx tsx phrase-error-text.test.ts
       - name: JSON function errors hold no input — WASM (#1008)
         run: cd tests/parity && npx tsx json-error-text.test.ts
+      - name: A broken stored vector stops no call — WASM
+        run: cd tests/parity && npx tsx broken-vector.test.ts
       - name: Phrase status and unchanged derivation — WASM parity (#926, #944)
         run: cd tests/parity && npx tsx phrase-status-parity.test.ts
       # Without this, a PR could change a derivation and the frozen fixture

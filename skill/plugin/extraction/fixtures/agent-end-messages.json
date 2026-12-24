@@ -1,0 +1,237 @@
+{
+ "note": "Messages of event.messages at agent_end, captured on real gateways with a fake model and chat service; the text is made up. Each message of the host has a numeric \"timestamp\" in ms (checked live on 2026.6.11 and 2026.12.18); the values here are made up.",
+ "hosts": {
+  "2026.6.11": [
+   [
+    {
+     "role": "user", "timestamp": 1798000001000,
+     "content": [
+      {
+       "type": "text",
+       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"100\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 19:08:52 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nturn-one"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000002000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ],
+   [
+    {
+     "role": "user", "timestamp": 1798000003000,
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-one"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000004000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user", "timestamp": 1798000005000,
+     "content": [
+      {
+       "type": "text",
+       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"102\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 19:10:23 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nConversation context (untrusted, chronological, selected for current message):\n#session:34f028d7 Wed 2026-12-23 19:09:01 UTC OpenClaw: done\n\nturn-two"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000006000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ],
+   [
+    {
+     "role": "user", "timestamp": 1798000007000,
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-one"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000008000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user", "timestamp": 1798000009000,
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-two"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000010000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user", "timestamp": 1798000011000,
+     "content": [
+      {
+       "type": "text",
+       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"104\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 19:10:43 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nConversation context (untrusted, chronological, selected for current message):\n#session:34f028d7 Wed 2026-12-23 19:09:01 UTC OpenClaw: done\n#102 Wed 2026-12-23 19:10:23 UTC Ann: turn-two\n#session:92579eb5 Wed 2026-12-23 19:10:25 UTC OpenClaw: done\n\nturn-three"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000012000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ]
+  ],
+  "2026.12.18": [
+   [
+    {
+     "role": "user", "timestamp": 1798000013000,
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-one"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000014000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ],
+   [
+    {
+     "role": "user", "timestamp": 1798000015000,
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-one"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000016000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user", "timestamp": 1798000017000,
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-two"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000018000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ],
+   [
+    {
+     "role": "user", "timestamp": 1798000019000,
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-one"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000020000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user", "timestamp": 1798000021000,
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-two"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000022000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user", "timestamp": 1798000023000,
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-three"
+      }
+     ]
+    },
+    {
+     "role": "assistant", "timestamp": 1798000024000,
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ]
+  ]
+ }
+}
