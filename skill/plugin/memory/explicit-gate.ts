@@ -14,7 +14,7 @@
 import { llmErrorLabel } from '../llm/llm-error-label.js';
 import type { DecryptedCandidate } from '../extraction/consolidation.js';
 import { decideExplicitWrite, gateStop } from '../extraction/write-gate.js';
-import { pinReplaceConfirmation, type ConfirmationStore } from './pin-confirm.js';
+import { pinConfirmations, pinReplaceConfirmation, type ConfirmationStore } from './pin-confirm.js';
 import type { TrMemorySaveResult } from './memory-runtime.js';
 
 export type ReplaceLookup =
@@ -61,6 +61,8 @@ export async function gateExplicitSave(
   input: ExplicitGateInput,
 ): Promise<ExplicitGateOutcome> {
   let replaceId: string | undefined;
+  // Read before the first await: another sender may write during the lookup.
+  const speaker = (deps.confirmStore ?? pinConfirmations).currentSpeaker;
 
   if (input.replaces) {
     let id = input.replaces;
@@ -107,7 +109,7 @@ export async function gateExplicitSave(
       };
     }
     if (lookup.pinned) {
-      const ask = pinReplaceConfirmation(id, input.text, input.confirmToken, deps.confirmStore);
+      const ask = pinReplaceConfirmation(id, input.text, input.confirmToken, deps.confirmStore, speaker);
       if (ask) {
         return {
           kind: 'stop',

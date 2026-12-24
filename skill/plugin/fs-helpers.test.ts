@@ -939,6 +939,15 @@ const TEST_HEADER = '# Memory\n\n> TotalReclaw is active. Test header.\n\n';
     assert(warnings.length === 0 && errors.length === 0, 'checkCredentialsFileMode: mode 0600 no logging');
   }
 
+  // Modes below 0600 in number that others can still read.
+  for (const mode of [0o444, 0o440, 0o404]) {
+    errors.length = 0;
+    const p = path.join(MODE_TMP, `creds-${mode.toString(8)}.json`);
+    fs.writeFileSync(p, '{}');
+    fs.chmodSync(p, mode);
+    assertEq(checkCredentialsFileMode(p, logger), 'insecure', `checkCredentialsFileMode: mode 0${mode.toString(8)} is insecure`);
+  }
+
   // 3. File with mode 0644 → 'insecure' with error logged
   {
     warnings.length = 0; errors.length = 0;
