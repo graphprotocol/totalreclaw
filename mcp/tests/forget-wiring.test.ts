@@ -27,8 +27,8 @@ describe('write guards (spec section 5)', () => {
   const debrief = body('handleDebriefSubgraph');
 
   test('explicit remember asks before the sensitive-data screen', () => {
-    expect(remember.indexOf('forgottenGate.check(')).toBeGreaterThan(0);
-    expect(remember.indexOf('forgottenGate.check(')).toBeLessThan(remember.indexOf('screenExplicit('));
+    expect(remember.indexOf('forgottenOf(state).gate.check(')).toBeGreaterThan(0);
+    expect(remember.indexOf('forgottenOf(state).gate.check(')).toBeLessThan(remember.indexOf('screenExplicit('));
   });
 
   test('the poller path drops a hit before anything is judged or replaced', () => {
@@ -57,11 +57,11 @@ describe('write guards (spec section 5)', () => {
     expect(start).toBeGreaterThan(0);
     expect(start).toBeLessThan(remember.indexOf("queueTombstone(decision.existingFactId, 'mcp_contradiction')"));
     // The explicit path no longer releases before the store.
-    expect(remember).not.toContain('forgottenList.remove(');
+    expect(remember).not.toContain('.list.remove(');
   });
 
   test('the reason goes to the question and to the last check, and an automatic one can be dropped', () => {
-    expect(remember).toContain('forgottenGate.check(item.text, gateEmbedding, confirmToken, item.reasoning)');
+    expect(remember).toContain('forgottenOf(state).gate.check(item.text, gateEmbedding, confirmToken, item.reasoning)');
     const group = remember.slice(remember.indexOf('factGroups.push({'));
     expect(group).toContain('reasoning: item.reasoning,');
     expect(group).toContain('dropReason: () => {');
@@ -88,10 +88,23 @@ describe('write guards (spec section 5)', () => {
     );
   });
 
-  test('an account swap clears what was forgotten', () => {
-    const reset = body('resetPerAccountState');
-    expect(reset).toContain('forgottenList.clear()');
-    expect(reset).toContain('forgottenGate.clear()');
+  test('each account has its own list, so a swap carries nothing over', () => {
+    expect(src).toContain('new WeakMap<SubgraphState,');
+  });
+});
+
+describe('the shared forgotten list (#1075)', () => {
+  test('the list of this server is the account file', () => {
+    expect(src).toContain('const list = new AccountForgottenList(() => savedListOf(state));');
+    expect(src).toContain('return sharedForgottenList(');
+    expect(body('subgraphBundle').match(/withForgottenCheck\(/g)).toHaveLength(2);
+  });
+
+  test('a forget says when the list could not be saved', () => {
+    const forget = body('handleForgetSubgraph');
+    expect(forget).toContain('const { list } = forgottenOf(state);');
+    expect(forget).toContain('const saved = list.isSaved();');
+    expect(forget).toContain('withListState(');
   });
 });
 
