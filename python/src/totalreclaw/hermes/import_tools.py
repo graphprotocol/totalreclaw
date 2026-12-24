@@ -959,6 +959,7 @@ async def _run_small_import(engine, source, file_path, content, import_id, estim
             sensitive_left_out=result.sensitive_left_out,
             sensitive_categories=result.sensitive_categories,
             given_up_conversations=result.given_up_conversations,
+            open_conversations=result.open_conversations,
             facts_stored=result.facts_stored,
             facts_extracted=result.facts_extracted,
             derived_facts=getattr(result, "derived_facts", 0),
@@ -994,6 +995,7 @@ async def _run_import_batches(
     open_errors: list[str] = []
     summary_note = ""  # the engine counts over all batches: the last one holds
     given_up: list = []  # the same
+    still_open: list = []
     already_imported = 0
     sensitive: dict[str, int] = {}
     s = None
@@ -1051,6 +1053,7 @@ async def _run_import_batches(
             open_reasons = list(dict.fromkeys(open_reasons + result.open_reasons))
             summary_note = result.summary_note
             given_up = result.given_up_conversations
+            still_open = list(dict.fromkeys(still_open + result.open_conversations))[:20]
             if result.not_finished:
                 open_errors = list(dict.fromkeys(open_errors + result.errors))[:20]
             # #457b (c): re-read before checkpointing — a reap DURING the batch
@@ -1080,6 +1083,7 @@ async def _run_import_batches(
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
                 given_up_conversations=given_up,
+                open_conversations=still_open,
                 estimated_completion_iso=datetime.fromtimestamp(
                     datetime.now(timezone.utc).timestamp() + eta_ms,
                     tz=timezone.utc,
@@ -1128,6 +1132,7 @@ async def _run_import_batches(
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
                 given_up_conversations=given_up,
+                open_conversations=still_open,
             )
         if on_end is not None:
             on_end()  # the result is on disk: the next import may start
@@ -1491,6 +1496,9 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
                 given_up_conversations=result.given_up_conversations,
+                open_conversations=list(dict.fromkeys(
+                    (prior.open_conversations if prior and offset else []) + result.open_conversations
+                ))[:20],
                 started_at=prior.started_at if prior and offset else now,
                 last_updated=now,
                 total_chunks=result.total_chunks,
@@ -1514,6 +1522,23 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
     except Exception as e:
         logger.error("totalreclaw_import_batch failed: %s", e)
         return json.dumps({"error": str(e)})
+
+
+def _open_note(s) -> str:
+    """What is left of an ended import, and how the user can end it."""
+    from totalreclaw.imports.state import is_incomplete
+
+    if not (is_incomplete(s) and s.chunks_open):
+        return ""
+    names = f" ({'; '.join(s.open_conversations)})" if s.open_conversations else ""
+    rest = (
+        " Everything else is stored."
+        if not s.facts_not_stored and s.batch_done >= s.batch_total else ""
+    )
+    return (
+        f"{s.chunks_open} part(s) are not finished{names}.{rest} Importing the same file "
+        "again asks for them again. To end this import as it is, use totalreclaw_import_abort."
+    )
 
 
 async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
@@ -1635,6 +1660,8 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
         "started_at": s.started_at,
         "errors": s.errors,
         "given_up_conversations": s.given_up_conversations,
+        "open_conversations": s.open_conversations,
+        "open_note": _open_note(s),
     })
 
 

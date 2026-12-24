@@ -610,3 +610,28 @@ def test_only_a_later_import_of_the_same_file_ends_the_reminder(env, first, late
     told = [s.import_id for s in ist.read_completed_unannounced_imports()]
 
     assert ("a" in told) is still_told
+
+
+def test_the_status_names_what_is_still_open_and_how_to_end_it(env):
+    chunks, vault, client = env
+    chunks[:] = _chunks(2, 1)
+    chunks[0].timestamp = "2026-03-04T09:00:00Z"
+    extract, _ = _bad_for("c0p0")
+    import_id = "11111111-1111-4111-8111-111111111111"
+
+    async def run():
+        engine = _engine(client, extract)
+        await it._run_small_import(engine, "chatgpt", "x", None, import_id, {"total_chunks": 2})
+        status = json.loads(await it.import_status({"import_id": import_id}, _state(client)))
+        await it.import_abort({"import_id": import_id}, _state(client))
+        return status
+
+    status = asyncio.run(run())
+
+    assert status["open_conversations"] == ["2026-03-04: c0"]
+    note = status["open_note"]
+    assert "1 part(s)" in note and "2026-03-04: c0" in note
+    assert "Everything else is stored" in note and "totalreclaw_import_abort" in note
+    assert "2026-03-04" not in json.dumps(status["errors"])  # no title or date in the stored lines
+    assert ist.read_import_state(import_id).status == "aborted"
+    assert ist.read_completed_unannounced_imports() == []

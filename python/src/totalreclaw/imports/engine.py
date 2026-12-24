@@ -204,6 +204,15 @@ _NOTE_STARTS = (
 )
 
 
+def _date_title(chunk) -> tuple[str, str]:
+    date = str(getattr(chunk, "timestamp", None) or "")[:10]
+    return date, str(getattr(chunk, "title", "") or "")
+
+
+def _conversation_name(date: str, title: str) -> str:
+    return f"{date or 'no date'}: {title or 'no title'}"
+
+
 def _given_up_dates(given_up: list[tuple[str, str]]) -> str:
     """The dates of the given-up conversations. No titles: the note is stored."""
     dates = sorted({date for date, _title in given_up if date})
@@ -1232,9 +1241,12 @@ class ImportEngine:
             left_out_note=left_out_message(sensitive),
             summary_note=summary_note,
             given_up_conversations=list(dict.fromkeys(
-                f"{date or 'no date'}: {title or 'no title'}"
-                for date, title in self._given_up_names.values()
+                _conversation_name(*name) for name in self._given_up_names.values()
             )),
+            open_conversations=list(dict.fromkeys(
+                _conversation_name(*_date_title(parsed.chunks[i])) for i in batch_parts
+                if i not in self._done_chunks and all_keys[i] not in self._given_up
+            ))[:20],
             batch_offset=offset,
             batch_size=batch_size,
             chunks_processed=chunks_processed,
@@ -2050,8 +2062,7 @@ class ImportEngine:
 
     def _give_up(self, key: str, chunk) -> None:
         self._given_up.add(key)
-        date = str(getattr(chunk, "timestamp", None) or "")[:10]
-        self._given_up_names[key] = (date, str(getattr(chunk, "title", "") or ""))
+        self._given_up_names[key] = _date_title(chunk)
 
     def _stopped(self) -> bool:
         return self.should_stop is not None and self.should_stop()
