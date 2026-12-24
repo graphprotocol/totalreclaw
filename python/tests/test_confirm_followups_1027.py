@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from totalreclaw.agent.loop_runner import run_sync
 from totalreclaw.agent.pending_store import PendingStoreQueue
 from totalreclaw.hermes import hooks
 from totalreclaw.operations import ForgetResult
@@ -185,3 +186,46 @@ def test_a_save_near_a_pinned_memory_is_not_left_to_extraction(env, pins, left_t
             patch.object(client, "recall", new=read, create=True):
         out = _remember(state, "User likes jazz")
     assert bool(out.get("suppressed")) is left_to_extraction, out
+
+
+@pytest.mark.parametrize("cosine, left_to_extraction", [
+    (0.25, True),    # a pinned memory about something else
+    (0.35, False),
+])
+def test_how_near_a_pinned_memory_must_be(env, monkeypatch, cosine, left_to_extraction):  # noqa: F811
+    from totalreclaw.hermes import tools
+
+    state, client, vault = env
+    state._extraction_works = True
+    monkeypatch.setattr(tools, "_embed_for_remember", lambda t: [1.0, 0.0])
+    pin = MagicMock(pinned=True, embedding=[cosine, (1 - cosine ** 2) ** 0.5])
+    with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True), \
+            patch.object(client, "recall", new=AsyncMock(return_value=[pin])):
+        out = _remember(state, "User likes jazz")
+    assert bool(out.get("suppressed")) is left_to_extraction, out
+
+
+def test_during_a_read_pause_a_save_stays_left_to_extraction(env, monkeypatch):  # noqa: F811
+    state, client, vault = env
+    state._extraction_works = True
+    monkeypatch.setattr("totalreclaw.agent.lifecycle._real_read_block", lambda c: object())
+    with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True), \
+            patch.object(client, "recall", new=AsyncMock(side_effect=OSError("paused"))):
+        out = _remember(state, "User likes jazz")
+    assert out.get("suppressed"), out
+
+
+def test_the_mirror_path_computes_one_vector(env, monkeypatch):  # noqa: F811
+    from totalreclaw.hermes import tools
+
+    from .test_forget_sticks_605 import fake_embedding
+
+    state, client, vault = env
+    state._extraction_works = True
+    calls: list = []
+    monkeypatch.setattr(tools, "_embed_for_remember", lambda t: calls.append(t) or fake_embedding(t))
+    pin = MagicMock(pinned=True, embedding=None, id="p", text="other")
+    with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True), \
+            patch.object(client, "recall", new=AsyncMock(return_value=[pin])):
+        run_sync(tools.remember({"text": "User likes jazz"}, state, _from_mirror=True))
+    assert calls == ["User likes jazz"]

@@ -79,11 +79,19 @@ def _hand_over(batch_state, live_state, announced: bool) -> None:
     """Give the live session what the batch's run had to tell the user: the
     batch state is a copy that nobody reads. *announced*: whether a used-up
     write quota had been told before the run."""
+    from totalreclaw.agent.write_quota import WRITE_REFUSED_PREFIX
+
+    now = getattr(live_state, "_write_quota_announced", announced)
+    after = getattr(batch_state, "_write_quota_announced", announced)
     said = getattr(batch_state, "_quota_warning", None)
     if isinstance(said, str) and said:
-        live_state.push_quota_notice(said)
-    after = getattr(batch_state, "_write_quota_announced", announced)
-    if isinstance(after, bool) and after is not announced:
+        parts = said.split("\n\n")
+        if now is True and announced is False:  # the live chat told it meanwhile
+            parts = [p for p in parts if not p.startswith(WRITE_REFUSED_PREFIX)]
+        # One by one, so that what is already waiting is not said twice.
+        for part in reversed(parts):
+            live_state.push_quota_notice(part)
+    if isinstance(after, bool) and after is not announced and now is announced:
         live_state._write_quota_announced = after
 
 

@@ -58,6 +58,9 @@ from totalreclaw.agent.pending_drain import (
     take_dropped_notice,
     count_refusal,
     mark_refused,
+    count_reread,
+    MAX_REREADS,
+    REREAD_NOTICE,
     take_refused_notice,
     REFUSALS,
     REFUSED_IN_A_ROW,
@@ -949,6 +952,7 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
     answered = False  # a model answered for another batch
     in_a_row = 0
     _set_flag(state, "_extraction_refused", refused)
+    later: list = []  # to be read again: claimed until the pass is over
     while True:
         idx += 1
         if idx > 0 and deadline - _clock() < _stage_estimate("extract"):
@@ -1066,6 +1070,18 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         if getattr(state, "_extraction_llm_cut_off", False) is True:
             requeued = True
 
+        # A fact was dropped by the last check before the send and nothing was
+        # marked as read: the batch stays queued and is read again, before its
+        # Crystal is written.
+        if getattr(state, "_extraction_late_dropped", False) is True and not requeued:
+            if count_reread(tokens[idx], vault=_local_vault(state)) <= MAX_REREADS:
+                _set_flag(state, "_extraction_requeued", True)  # the worker waits first
+                later.append(tokens[idx])
+                if isolate:
+                    state.clear_messages()
+                continue
+            state.push_quota_notice(REREAD_NOTICE)
+
         # A finalize that ran out of time deferred this segment's Crystal too.
         # Its length gate was decided then, so do not re-run it on this
         # (deduplicated, possibly empty) fact list.
@@ -1088,14 +1104,6 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
                 except Exception as exc:
                     logger.warning("TotalReclaw: drain-side Crystal failed: %s", exc)
 
-        # A fact was dropped by the last check before the send and nothing was
-        # marked as read: the batch stays queued and is read again.
-        if getattr(state, "_extraction_late_dropped", False) is True and not requeued:
-            release_record(tokens[idx], vault=_local_vault(state), to_back=True)
-            if isolate:
-                state.clear_messages()
-            continue
-
         # Done: landed, queued again (its own record carries attempts + the
         # Crystal flag), or failed and consumed as before. When the new copy is
         # in memory only, the old record stays; its claim ends by itself.
@@ -1115,6 +1123,8 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         for token in countable:
             count_refusal(token, vault=_local_vault(state))
 
+    for token in later:  # behind the others, for the next pass
+        release_record(token, vault=_local_vault(state), to_back=True)
     return total
 
 

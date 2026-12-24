@@ -434,6 +434,7 @@ async def remember(
     # Left to automatic extraction only when its last run reached a model
     # (#1063): without one, nothing would store this. It stores allowed text
     # only, so it never gets any other.
+    suppress = False
     if (
         not force_write
         and replaces_id is None
@@ -443,10 +444,11 @@ async def remember(
         and not (decision in ("request", "note") or confirmed_forgotten_ids)
         and getattr(state, "_extraction_works", False) is True
         and state.manual_remember_is_dup_of_pending(text)
-        and not await _pinned_near(
-            client, text, embedding if embedding_ready else _embed_for_remember(text),
-        )
     ):
+        if not embedding_ready:
+            embedding, embedding_ready = _embed_for_remember(text), True
+        suppress = not await _pinned_near(client, text, embedding)
+    if suppress:
         state.increment_suppressed_writes()
         logger.info("totalreclaw_remember suppressed (duplicate of pending auto-extract)")
         return _keep_answers({
@@ -936,7 +938,8 @@ async def _pinned_near(client, text: str, embedding: Optional[list]) -> bool:
     save is not left to the automatic extraction: a pin wins there, and it can
     drop the save without telling the user."""
     from totalreclaw.agent.contradiction import CONTRADICTION_THRESHOLD_LOWER
-    from totalreclaw.agent.lifecycle import CRYSTAL_PIN_READ, _cosine_or_none
+    from totalreclaw import read_backoff
+    from totalreclaw.agent.lifecycle import CRYSTAL_PIN_READ, _cosine_or_none, _real_read_block
 
     try:
         found = await client.recall(text, query_embedding=embedding, top_k=CRYSTAL_PIN_READ)
@@ -949,7 +952,8 @@ async def _pinned_near(client, text: str, embedding: Optional[list]) -> bool:
         return False
     except Exception as e:  # noqa: BLE001
         logger.info("totalreclaw_remember: pinned memories not read (%s)", type(e).__name__)
-        return True
+        # Reads are paused: the extraction waits for them too, so leave it there.
+        return read_backoff.current() is None and _real_read_block(client) is None
 
 
 def _embed_for_remember(text: str) -> Optional[list]:
