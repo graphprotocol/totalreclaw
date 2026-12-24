@@ -62,6 +62,7 @@ import {
 } from './pair-crypto.js';
 import { parseBundleV1, type DerivedBundleV1 } from './subgraph/bundle.js';
 import { PHRASE_CHECKSUM_MESSAGE, enteredPhrase, phraseStatus } from './subgraph/phrase.js';
+import { smartAccountAddressOfKey } from './smart-account-address.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -261,7 +262,7 @@ export interface AwaitPhraseUploadOptions {
    * on the ack as `wallet_address` only when completion returned
    * `state: 'active'`. MUST resolve `undefined` rather than a fallback
    * (never the EOA). Failure or timeout sends the plain ack. The bundle path
-   * needs no resolver: the address is `bundle.account.smart_account`.
+   * needs no resolver: the address is computed from the bundle's signing key.
    */
   resolveWalletAddress?: (mnemonic: string) => Promise<string | undefined>;
   walletTimeoutMs?: number;
@@ -501,7 +502,12 @@ export async function awaitPhraseUpload(
       bundleJson = '';
     }
 
-    bundleWallet = cleanWallet(bundle.account.smart_account);
+    try {
+      // Computed from the key in the bundle, not read from it.
+      if (bundle.signing.kind === 'owner-eoa') bundleWallet = smartAccountAddressOfKey(bundle.signing.private_key);
+    } catch {
+      // The plain ack then.
+    }
     try {
       result = await opts.completePairingBundle({ bundle, session });
     } catch (err) {

@@ -7,7 +7,7 @@
  *   - address only on a successful (`active`) completion;
  *   - lookup runs in parallel with completion and is bounded;
  *   - unknown / malformed / failing lookup → the plain `{ type: 'ack' }`;
- *   - the bundle path uses `bundle.account.smart_account` (no RPC);
+ *   - the bundle path computes the address from the bundle's key;
  *   - the default resolver never falls back (e.g. to the EOA).
  */
 import { EventEmitter } from 'node:events';
@@ -213,8 +213,8 @@ describe('pair ack wallet_address (totalreclaw-relay#79)', () => {
   });
 
   const maybeIt = hasBundleBindings() ? it : it.skip;
-  maybeIt('bundle path reports bundle.account.smart_account with no resolver', async () => {
-    const bundleJson = deriveBundleFromMnemonic(TEST_MNEMONIC, 100, 'local-migration', TEST_SMART_ACCOUNT);
+  maybeIt("bundle path reports the address of the bundle's key, with no resolver", async () => {
+    const bundleJson = deriveBundleFromMnemonic(TEST_MNEMONIC, 100, 'local-migration', `0x${'11'.repeat(20)}`);
     const resolver = jest.fn(async () => SA);
     const { ws } = await run(
       {
@@ -230,30 +230,17 @@ describe('pair ack wallet_address (totalreclaw-relay#79)', () => {
 });
 
 describe('resolvePairedSmartAccount', () => {
-  /** Load the real module with `toSimpleSmartAccount` replaced — no RPC. */
-  function loadWith(impl: () => Promise<{ address: string }>): typeof smartAccount {
-    let mod: typeof smartAccount | undefined;
-    jest.isolateModules(() => {
-      jest.doMock('permissionless/accounts', () => ({ toSimpleSmartAccount: jest.fn(impl) }));
-      mod = jest.requireActual('../src/smart-account-address');
-    });
-    return mod!;
-  }
+  const real = jest.requireActual<typeof smartAccount>('../src/smart-account-address');
 
-  it('is stubbed for every test by the global setup (no RPC)', async () => {
+  it('is stubbed for every test by the global setup', async () => {
     expect(await smartAccount.resolvePairedSmartAccount(TEST_MNEMONIC)).toBeUndefined();
   });
 
-  it('returns the derived Smart Account, lowercased', async () => {
-    const mod = loadWith(async () => ({ address: TEST_SMART_ACCOUNT }));
-    expect(await mod.resolvePairedSmartAccount(TEST_MNEMONIC)).toBe(TEST_SMART_ACCOUNT.toLowerCase());
+  it('returns the computed Smart Account, lowercased', async () => {
+    expect(await real.resolvePairedSmartAccount(TEST_MNEMONIC)).toBe(TEST_SMART_ACCOUNT.toLowerCase());
   });
 
-  it('never falls back: a derivation failure resolves undefined', async () => {
-    const mod = loadWith(async () => {
-      throw new Error('rpc unreachable');
-    });
-    expect(await mod.resolvePairedSmartAccount(TEST_MNEMONIC)).toBeUndefined();
-    await expect(mod.deriveSmartAccountAddress(TEST_MNEMONIC)).rejects.toThrow('rpc unreachable');
+  it('never falls back: a phrase that gives no key resolves undefined', async () => {
+    expect(await real.resolvePairedSmartAccount('not a phrase')).toBeUndefined();
   });
 });

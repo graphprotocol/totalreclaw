@@ -421,10 +421,11 @@ describe('trajectory poller stores only allow verdicts', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pii-poller-'));
     const sessions = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
     fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(path.join(sessions, 'sessions.json'), '{}');
     const lines = [JSON.stringify({ type: 'session.started' })];
     for (const [u, a] of [['hello', 'hi'], ['again', 'ok']]) {
-      lines.push(JSON.stringify({ type: 'prompt.submitted', data: { prompt: u } }));
-      lines.push(JSON.stringify({ type: 'model.completed', data: { assistantTexts: [a] } }));
+      lines.push(JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: u } }));
+      lines.push(JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: [a] } }));
     }
     fs.writeFileSync(path.join(sessions, 's1.trajectory.jsonl'), lines.join('\n') + '\n');
     // A chat that the reader already knows: without a mark it starts at its end.
@@ -433,6 +434,8 @@ describe('trajectory poller stores only allow verdicts', () => {
       path.join(home, '.totalreclaw', 'extract-state.json'),
       JSON.stringify({ [path.join(sessions, 's1.trajectory.jsonl')]: { offset: 0 } }),
     );
+    // The group rule has run here before: the chat is not from before it.
+    fs.writeFileSync(path.join(home, '.totalreclaw', 'groups-marks.json'), JSON.stringify({ marks: {}, gateSince: 0 }));
 
     const persisted: Array<{ text: string }> = [];
     const origHome = process.env.HOME;
