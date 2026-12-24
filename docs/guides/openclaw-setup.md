@@ -138,7 +138,7 @@ Run it after every install. On a clean install it does nothing. On a reinstall o
 On load the plugin writes two host settings if they are unset (`plugins.entries.totalreclaw.hooks.allowConversationAccess = true` and `channels.telegram.streaming.mode = "off"`) and asks the gateway to restart (not with `commands.restart: false`, and at most once in 10 minutes). If it does not ask, ask the user to restart the gateway. A `false` that you set stays, and OpenClaw may then block automatic recall and extraction.
 
 Notes:
-- Newer OpenClaw versions look on ClawHub first. The `npm:` prefix names the source. Without it the install stops with `Package not found on ClawHub`.
+- Newer OpenClaw versions look on ClawHub first. The `npm:` prefix names the source.
 - For an RC build, replace the first command with `openclaw plugins install npm:@totalreclaw/totalreclaw@rc` (latest release candidate) or pin a version like `openclaw plugins install npm:@totalreclaw/totalreclaw@<rc-version>` (find it with `npm view @totalreclaw/totalreclaw dist-tags`).
 - **OpenClaw 2026.9.x asks for two consents on a fresh npm install** (npm source, then the plugin's capabilities). A shell that cannot answer them fails with `requires capability consent`. Use:
 
