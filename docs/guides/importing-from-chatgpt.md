@@ -92,6 +92,8 @@ The import runs in the **background** on OpenClaw + Hermes — you can keep chat
 
 LLM extraction sends your conversation content **in cleartext** to your LLM provider. Before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. The LLM provider set up for extraction receives the conversations in cleartext and can read them.
 
+On OpenClaw, import is a terminal command (`openclaw totalreclaw import from chatgpt --file <path>`), not an agent tool. The command shows no disclosure and does not ask first: running it is your consent.
+
 If you don't want to expose conversation content to your LLM, use **Method 1 (ChatGPT memories)** — the memories are already pre-curated short facts, and while they still go through LLM normalisation, the surface area is far smaller than full conversations.
 
 ---
