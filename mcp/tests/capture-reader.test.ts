@@ -696,3 +696,43 @@ it.each(['not paired', 'an import runs'])('facts that wait are given up after 24
     clock.mockRestore();
   }
 });
+
+it('a restart while a write fails stores no turn twice', async () => {
+  const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'long.trajectory.jsonl');
+  let seq = 0;
+  const say = (from: number, to: number) => {
+    let lines = '';
+    for (let turn = from; turn <= to; turn++) {
+      const line = (type: string, data: object) =>
+        `${JSON.stringify({ type, ts: new Date().toISOString(), sourceSeq: ++seq, data })}\n`;
+      lines += line('prompt.submitted', { prompt: `turn ${turn}` }) + line('model.completed', { assistantTexts: ['ok'] });
+    }
+    fs.appendFileSync(file, lines);
+  };
+  const first = reader({
+    persistFacts: async () => {
+      throw new Error('relay down');
+    },
+  });
+  await first.handle.pollOnce();
+  await sleep(5);
+  say(1, 4);
+  await first.handle.pollOnce();
+  first.handle.stop(); // the facts were only in memory
+  say(5, 7);
+  // Later, when the wait before the next write is over.
+  const later = Date.now() + 10 * 60_000;
+  const clock = jest.spyOn(Date, 'now').mockImplementation(() => later);
+  const second = reader();
+  try {
+    await second.handle.pollOnce();
+    await second.handle.pollOnce();
+    await second.handle.pollOnce();
+    expect(second.read).toEqual([1, 2, 3, 4, 5, 6, 7].map((turn) => `turn ${turn}`));
+  } finally {
+    second.handle.stop();
+    clock.mockRestore();
+  }
+});

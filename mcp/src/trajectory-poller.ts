@@ -471,7 +471,9 @@ export function startTrajectoryPoller(
         stateChanged = true;
         // The numbers of this window: a retry has no fresh read to take them from.
         const seq = state[file]?.seq;
-        const endSeq = state[file]?.waiting?.endSeq;
+        // Only when it is this window: after a restart the entry can hold an older, shorter one.
+        const left = state[file]?.waiting;
+        const endSeq = left?.end === batchEnd ? left.endSeq : undefined;
         try {
           const stored = await deps.persistFacts(facts);
           deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
