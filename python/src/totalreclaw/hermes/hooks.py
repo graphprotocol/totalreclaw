@@ -1611,34 +1611,14 @@ def _take_idle_active(state: "PluginState"):
         return None
 
 
-#: The summary was not written because the model or the vault was away.
-_SUMMARY_LATER = {"model", "failed", "deferred", "write_failed", "unchecked"}
-
-
 def _crystallize_idle_active(state: "PluginState", chat) -> None:
     """Crystallize what ``_take_idle_active`` took. A part that is too short for
-    it goes back in front of the chat; one that could not get it now goes back
-    once, or to the queue when the chat was reset or ended meanwhile. Never
-    raises into the turn."""
-    if chat is None:
-        return
-    outcome: list = []
+    it goes back in front of the chat. Never raises into the turn."""
     try:
-        try:
-            long_enough = _finalize_one_conversation(chat, outcome=outcome)
-        except Exception as e:
-            logger.warning("TotalReclaw idle-conversation crystallize failed: %s", type(e).__name__)
-            long_enough, outcome = True, ["failed"]
-        if long_enough and not (_SUMMARY_LATER & set(outcome) and chat.keep_for_next_summary()):
-            return
-        messages = _held(chat) or chat.get_all_messages()
-        key = chat.active_conversation_key
-        if long_enough and state._chat_fields(key) is None and _defer_conversation(chat, messages, True):
-            return
-        if messages:
-            state.carry_conversations({key: chat.capture_live_conversation()})
-    except Exception as e:
-        logger.warning("TotalReclaw: an earlier part of a chat was not kept (%s)", type(e).__name__)
+        if chat is not None and not _finalize_one_conversation(chat) and chat.get_all_messages():
+            state.carry_conversations({chat.active_conversation_key: chat.capture_live_conversation()})
+    except Exception as e:  # pragma: no cover - defensive
+        logger.warning("TotalReclaw idle-conversation crystallize failed: %s", e)
 
 
 # Per-turn dedup guard (internal#720). Hermes can drive ``sync_turn`` for the
@@ -1948,16 +1928,13 @@ def _defer_conversation(state: "PluginState", messages: list, with_crystal: bool
     return True
 
 
-def _finalize_one_conversation(
-    state: "PluginState", deadline: Optional[float] = None, outcome: Optional[list] = None,
-) -> bool:
+def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] = None) -> bool:
     """Flush any unprocessed messages + run the session debrief (Crystal) for
     the CURRENTLY-ACTIVE conversation slot. Best-effort — never raises.
 
     ``deadline`` (a ``_clock()`` value) bounds the work: stages that do not fit
     are queued for the next session instead of run (#657). ``None`` runs
-    everything inline, as the idle-roll callers want; *outcome* then gets the
-    word of ``session_debrief``.
+    everything inline, as the idle-roll callers want.
 
     Returns whether the segment was long enough for a Crystal. ``False`` means
     the caller may carry the segment over instead of dropping it (#630)."""
@@ -1975,7 +1952,7 @@ def _finalize_one_conversation(
 
         eligible = crystal_gate_passes(len(state.get_all_messages()), len(stored_fact_texts))
         try:
-            _session_debrief(state, stored_fact_texts=stored_fact_texts, outcome=outcome)
+            _session_debrief(state, stored_fact_texts=stored_fact_texts)
         except Exception as e:
             logger.warning("TotalReclaw on_session_finalize debrief failed: %s", e)
         return eligible

@@ -61,7 +61,7 @@ class _DebriefRecorder:
     def __init__(self) -> None:
         self.crystals: list[tuple] = []
 
-    def __call__(self, st, stored_fact_texts=None, pin_deadline=None, outcome=None):
+    def __call__(self, st, stored_fact_texts=None, pin_deadline=None):
         msgs = [m["content"] for m in st.get_all_messages()]
         if crystal_gate_passes(len(msgs), len(stored_fact_texts or [])):
             self.crystals.append((st.session_id, tuple(msgs)))

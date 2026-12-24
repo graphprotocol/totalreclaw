@@ -330,10 +330,9 @@ async def generate_crystal(
             the gate was decided earlier (a deferred Crystal replayed from the
             pending queue, #657), where ``stored_fact_texts`` only holds the
             facts that survived store-time dedup. The 4-message floor stays.
-        failures: gets ``"model"`` when no model could be asked (none set or
-            the call failed), ``"refused"`` when it refused this text or gave an
-            empty answer, ``"cut_off"`` or ``"unreadable"`` (a reply that holds
-            no summary).
+        failures: gets ``"model"`` when no model could be asked (none set, the
+            call failed or the answer was empty), ``"cut_off"`` or
+            ``"unreadable"`` (a reply that holds no summary).
         said_at: ISO 8601 time the messages were said (now when not given).
 
     Returns:
@@ -378,7 +377,7 @@ async def generate_crystal(
         )
         if not response:
             if failures is not None:
-                failures.append("refused")
+                failures.append("model")
             return None
         crystal = parse_crystal_response(response, host_type=host_type)
         # "null" is the model's "nothing to summarise"; any other reply without
@@ -397,7 +396,5 @@ async def generate_crystal(
     except Exception as e:
         logger.warning("Crystal generation failed: %s", e)
         if failures is not None:
-            from .extraction import refused_the_text
-
-            failures.append("refused" if refused_the_text(e) else "model")
+            failures.append("model")
         return None

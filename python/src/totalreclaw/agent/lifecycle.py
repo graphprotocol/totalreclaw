@@ -3516,7 +3516,7 @@ def _scrub_queued_crystal(fact: dict, ledger: Optional[ForgetLedger]) -> Optiona
 #: What became of a session summary: one word per :func:`session_debrief` run.
 DEBRIEF_OUTCOMES = (
     "stored", "queued", "unconfirmed", "write_failed", "deferred", "failed",
-    "model", "refused", "cut_off", "unreadable", "unknown", "nothing", "too_short", "sensitive", "forgotten",
+    "model", "cut_off", "unreadable", "unknown", "nothing", "too_short", "sensitive", "forgotten",
     "pinned", "unchecked", "waiting",
     "not_configured", "group",
 )

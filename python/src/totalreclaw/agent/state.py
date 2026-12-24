@@ -21,7 +21,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from ._text import MAX_CONVERSATION_CHARS
 from ..chat_groups import screen
 from ..relay import ReadBlockState
 from totalreclaw.phrase_account import (
@@ -1228,18 +1227,6 @@ class AgentState:
         return slot
 
     @_locked
-    def keep_for_next_summary(self) -> bool:
-        """The summary of this part could not be written now. Keep the messages
-        that the next one may cover: each comes back once, and none when they
-        already fill what a summary reads. False when nothing is left."""
-        self._last_processed_idx = sum(
-            not m.get("summary_tried") for m in self._messages[:self._last_processed_idx])
-        self._messages[:] = [m for m in self._messages if not m.get("summary_tried")]
-        for m in self._messages:
-            m["summary_tried"] = True
-        return 0 < sum(len(m.get("content") or "") for m in self._messages) < MAX_CONVERSATION_CHARS
-
-    @_locked
     def carry_conversations(self, slots: dict) -> None:
         """Keep conversation slots across a session finalize (#630).
 
@@ -1254,11 +1241,10 @@ class AgentState:
             if chat is None:
                 self._session_slots[_DEFAULT_SLOT_KEY if key is None else key] = slot
                 continue
-            # What is read stays in front, so that no turn is read twice.
             before, read = slot["_messages"], slot["_last_processed_idx"]
-            now, now_read = chat["_messages"], chat["_last_processed_idx"]
-            chat["_messages"] = before[:read] + now[:now_read] + before[read:] + now[now_read:]
-            chat["_last_processed_idx"] = read + now_read
+            if read == len(before):
+                read += chat["_last_processed_idx"]
+            chat["_messages"], chat["_last_processed_idx"] = before + chat["_messages"], read
             chat["_explicit_saves"] = [*slot.get("_explicit_saves", []), *chat.get("_explicit_saves", [])][-20:]
 
     def is_idle(self, idle_seconds: int) -> bool:
