@@ -11,7 +11,7 @@ import fs from 'node:fs';
 
 import { extractFacts, messageToText, extractFactsForCompaction, ExtractionFailedError } from './extractor.js';
 import { chatCompletion, initLLMClient, resolveLLMConfig } from '../llm/llm-client.js';
-import { createFailureCounter, createSessionGate, createSessionMarks, MAX_SESSIONS, readBatch } from './session-gate.js';
+import { createFailureCounter, createSessionGate, createSessionMarks, MAX_KEPT_CHARS, MAX_SESSIONS, readBatch } from './session-gate.js';
 
 let passed = 0;
 let failed = 0;
@@ -245,7 +245,8 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
 // ── The host changes the newest message a turn later (#929) ──
 {
   const { hosts } = JSON.parse(fs.readFileSync(new URL('./fixtures/agent-end-messages.json', import.meta.url), 'utf-8')) as { hosts: Record<string, Array<Array<{ role: string }>>> };
-  const said = (messages: unknown[]) => messages.map((m) => messageToText(m)!.content);
+  // A record of the host (12.x chat data, role "custom") gives no text.
+  const said = (messages: unknown[]) => messages.map((m) => messageToText(m)?.content).filter(Boolean);
   for (const [host, turns] of Object.entries(hosts)) {
     const lines: string[] = [];
     const marks = createSessionMarks(messageToText, (l) => lines.push(l));
@@ -255,6 +256,14 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
       return said(pending).join(' / ');
     });
     assert(read.join(' | ') === 'turn-one / done | turn-two / done | turn-three / done' && lines.length === 0, `${host}: each turn reads only what is new (${read.join(' | ')})`);
+  }
+
+  // 12.19 hands the chat data over as its own record: none of it is read.
+  for (const host of ['2026.12.19', '2026.12.19 group']) {
+    const messages = hosts[host].at(-1)! as unknown as Array<{ customType?: string }>;
+    assert(messages.some((m) => m.customType === 'openclaw.runtime-context'), `${host}: the history holds the host's record`);
+    const { batch } = readBatch(messages, messageToText);
+    assert(!/openclaw:ctx|chat_id/.test(JSON.stringify(batch)), `${host}: the record is not read`);
   }
 
   // The newest message of 6.11 with the same short words, and our own and the
@@ -347,6 +356,35 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
 }
 
 // ── A dropped or reset mark is logged ──
+// Unread turns that the history no longer reaches are kept, up to a size (#1104).
+{
+  const lines: string[] = [];
+  const marks = createSessionMarks((m) => m, (l) => lines.push(l));
+  const user = (content: string) => ({ role: 'user', content });
+  const before = [user('first'), user('second')];
+  const start = [...before, user('read'), user('unread one'), user('unread two')];
+  marks.done('s', start, 3);
+  marks.hold('s', start);
+  const cut = [user('a summary'), user('new')];
+  marks.hold('s', cut);
+  assert(JSON.stringify(marks.lost('s')) === JSON.stringify(start.slice(3)), `a lost place keeps the unread turns (${JSON.stringify(marks.lost('s'))})`);
+  marks.hold('s', cut);
+  assert(marks.lost('s').length === 2, 'once');
+  marks.lostRead('s', marks.lost('s').slice(0, 1));
+  assert(marks.lost('s').length === 1, 'what is read goes');
+  marks.dropHeld();
+  assert(marks.lost('s').length === 0, 'a change of rights drops them');
+
+  const big = 'x'.repeat(MAX_KEPT_CHARS / 2);
+  const long = [...before, user('read'), user(`1${big}`), user(`2${big}`), user(`3${big}`)];
+  marks.done('b', long, 3);
+  lines.length = 0;
+  marks.hold('b', long);
+  marks.hold('b', cut);
+  const kept = marks.lost('b') as Array<{ content: string }>;
+  assert(kept.length === 1 && kept[0].content.startsWith('3') && lines.some((l) => l.includes('dropped the 2 oldest')), `the oldest go first (${kept.length})`);
+}
+
 {
   const lines: string[] = [];
   const marks = createSessionMarks((m) => (m as { content: string }).content, (l) => lines.push(l));
@@ -506,6 +544,74 @@ assert(
   agentEnd.indexOf('sessionMarks.pending(session') < agentEnd.indexOf('if (quotaUsedUp()) {'),
   'index.ts: a new session gets its mark while the allowance is used up',
 );
+
+// Kept turns are stored once (#1104).
+{
+  const marks = createSessionMarks(messageToText);
+  const user = (content: string, timestamp?: number) => ({ role: 'user', content, timestamp });
+  const contents = (t: unknown[]) => (t as Array<{ content: string }>).map((m) => m.content).join();
+  const cutOff = (key: string) => {
+    const start = [user('first', 1), user('read', 2), user('bread', 3), user('cheese', 4)];
+    marks.done(key, start, 2);
+    marks.hold(key, start);
+    marks.hold(key, [user('a summary', 5)]);
+    return start;
+  };
+  const start = cutOff('s');
+  marks.done('s', start, 3);
+  assert(contents(marks.lost('s')) === 'cheese', `what a run that began before the cut has read is not kept (${contents(marks.lost('s'))})`);
+
+  cutOff('t');
+  let giveBack = marks.lend('t', marks.lost('t'));
+  assert(marks.lost('t').length === 0, 'turns that a read in the background has are not read by another');
+  giveBack([{ role: 'user', content: 'cheese' }]);
+  assert(contents(marks.lost('t')) === 'cheese', 'what it did not reach comes back');
+  giveBack = marks.lend('t', marks.lost('t'));
+  marks.dropLost('t');
+  giveBack([{ role: 'user', content: 'cheese' }]);
+  assert(marks.lost('t').length === 0, 'not when memory was switched off meanwhile');
+  cutOff('u');
+  giveBack = marks.lend('u', marks.lost('u'));
+  marks.dropHeld();
+  giveBack([{ role: 'user', content: 'cheese' }]);
+  assert(marks.lost('u').length === 0, 'nor after a repair of the rights');
+
+  cutOff('v');
+  const after3 = (messages: unknown[]) => messages.map((x) => ((x as { timestamp: number }).timestamp > 3 ? x : {}));
+  assert(contents(marks.lost('v', after3)) === 'cheese' && contents(marks.lost('v')) === 'cheese', `kept turns follow the group rule (${contents(marks.lost('v'))})`);
+}
+
+{
+  const marks = createSessionMarks(messageToText);
+  const user = (content: string, timestamp: number) => ({ role: 'user', content, timestamp });
+  const contents = (t: unknown[]) => (t as Array<{ content: string }>).map((m) => m.content).join();
+  // A turn without memory between two unread ones: the rest is still rescued.
+  const start = [user('first', 1), user('read', 2), user('a job', 3), user('bread', 4)];
+  const noJob = (messages: unknown[]) => messages.map((m) => ((m as { timestamp: number }).timestamp === 3 ? {} : m));
+  for (const key of ['s', 't']) {
+    marks.done(key, start, 2);
+    marks.hold(key, start, noJob);
+    assert(contents(marks.held(key)) === 'first,read,bread', `what was off is not handed out (${contents(marks.held(key))})`);
+    marks.hold(key, [user('a summary', 5)]);
+  }
+  assert(contents(marks.lost('s')) === 'bread', `a turn without memory does not stop the rescue (${contents(marks.lost('s'))})`);
+  marks.dropLost('s');
+  assert(contents(marks.lost('s')) === '' && contents(marks.lost('t')) === 'bread', 'each session has its own kept turns');
+  // The same turns lost a second time are kept once.
+  marks.done('t', start, 2);
+  marks.hold('t', start);
+  marks.hold('t', [user('another summary', 6)]);
+  assert(contents(marks.lost('t')) === 'bread,a job', `kept once (${contents(marks.lost('t'))})`);
+
+  // The group was off for a time, and nothing was said since.
+  marks.done('g', start, 2);
+  marks.hold('g', start);
+  assert(contents(marks.held('g', false, (m) => m.map((x) => ((x as { timestamp: number }).timestamp > 3 ? x : {})))) === 'bread', 'held turns follow the group rule when they are read');
+
+  // What a read in the background did not reach is kept, also turns it never had as kept ones.
+  marks.lend('h', [])([user('cheese', 7), {} as never]);
+  assert(contents(marks.lost('h')) === 'cheese', `the rest of a reset history is kept (${contents(marks.lost('h'))})`);
+}
 
 {
   const lines: string[] = [];

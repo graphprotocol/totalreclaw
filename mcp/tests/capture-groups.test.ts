@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import os from 'node:os';
 import * as path from 'path';
 
-import { skippedGroups } from '../src/capture/chat-gate.js';
+import { marksNotUsable, skippedGroups } from '../src/capture/chat-gate.js';
 import { seenGroups, setAllowed, setJobs, startMarks, startReaderMarks } from '../src/chat-groups/files.js';
 import { startTrajectoryPoller, type ExtractedFactLike, type TrajectoryPollerDeps } from '../src/trajectory-poller.js';
 
@@ -30,6 +30,7 @@ let handle: ReturnType<typeof startTrajectoryPoller>;
 let extracted: string[];
 let whileReading: (() => void) | undefined;
 let interval: number;
+let model: boolean;
 let warned: string[];
 let restart: () => Promise<void>;
 const origHomedir = os.homedir;
@@ -81,11 +82,13 @@ beforeEach(async () => {
   extracted = [];
   warned = [];
   interval = 1;
+  model = true;
   whileReading = undefined;
   const deps: TrajectoryPollerDeps = {
     logger: { info: () => {}, warn: (message: string) => warned.push(message), error: () => {} },
     ensureInitialized: async () => {},
     isPairingPending: () => false,
+    hasModel: () => model,
     isImportActive: () => false,
     getExtractInterval: () => interval,
     getMaxFactsPerExtraction: () => 10,
@@ -601,4 +604,39 @@ it('a chat id that is a link is not taken', async () => {
   await polls();
   expect(read).toEqual([]);
   expect(skippedGroups(path.join(home, '.totalreclaw'))).toEqual([]);
+});
+
+/**
+ * Lines that a host wrote, cut to the fields that the reader reads: a direct
+ * turn, a group turn and a scheduled job. Only their times are new.
+ */
+it('reads the direct turn of the recorded lines, and neither the group nor the job', async () => {
+  const recorded = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'openclaw-2026.6.11-turns.json'), 'utf-8')) as {
+    sessions: Record<string, unknown>;
+    lines: Array<{ sessionId: string; ts: string }>;
+  };
+  store(recorded.sessions);
+  for (const line of recorded.lines) {
+    lastTime = Math.max(Date.now(), lastTime + 1);
+    fs.appendFileSync(
+      path.join(sessions, `${line.sessionId}.trajectory.jsonl`),
+      `${JSON.stringify({ ...line, ts: new Date(lastTime).toISOString() })}\n`,
+    );
+  }
+  await polls();
+  expect(read).toEqual([expect.stringContaining('SAVE mk-tool1')]);
+  expect(extracted.join('\n')).not.toMatch(/mk-grpoff|mk-job1/);
+  expect(skippedGroups(path.join(home, '.totalreclaw')).map((g) => g.id)).toEqual(['telegram:-100222']);
+});
+
+it('a marks file that cannot be used counts only while the reader would read', async () => {
+  const marks = path.join(home, '.totalreclaw', 'groups-marks.json');
+  fs.rmSync(marks, { force: true });
+  fs.mkdirSync(marks);
+  await restart();
+  await polls(1);
+  expect(marksNotUsable()).toBe(true);
+  model = false;
+  await polls(1);
+  expect(marksNotUsable()).toBe(false);
 });

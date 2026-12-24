@@ -75,14 +75,24 @@ def _push_dropped(state) -> None:
         state.push_quota_notice(notice)
 
 
-def _push_pin_notices(batch_state, live_state) -> None:
-    """What the batch's queue run said about session summaries (#1076)."""
-    from totalreclaw.agent.lifecycle import PIN_DROPPED_NOTICE, PIN_GIVEN_UP_NOTICE
+def _hand_over(batch_state, live_state, announced: bool) -> None:
+    """Give the live session what the batch's run had to tell the user: the
+    batch state is a copy that nobody reads. *announced*: whether a used-up
+    write quota had been told before the run."""
+    from totalreclaw.agent.write_quota import WRITE_REFUSED_PREFIX
 
+    now = getattr(live_state, "_write_quota_announced", announced)
+    after = getattr(batch_state, "_write_quota_announced", announced)
     said = getattr(batch_state, "_quota_warning", None)
-    for notice in (PIN_DROPPED_NOTICE, PIN_GIVEN_UP_NOTICE):
-        if said and notice in said:
-            live_state.push_quota_notice(notice)
+    if isinstance(said, str) and said:
+        parts = said.split("\n\n")
+        if now is True and announced is False:  # the live chat told it meanwhile
+            parts = [p for p in parts if not p.startswith(WRITE_REFUSED_PREFIX)]
+        # One by one, so that what is already waiting is not said twice.
+        for part in reversed(parts):
+            live_state.push_quota_notice(part)
+    if isinstance(after, bool) and after is not announced and now is announced:
+        live_state._write_quota_announced = after
 
 
 def tell_waiting(state) -> None:
@@ -385,10 +395,12 @@ class DrainWorker:
         token = batches[0]["token"]
         wstate = make_worker_state(live_state)
         self._claim = (batches[0]["token"], vault)
+        announced = getattr(wstate, "_write_quota_announced", False)
         try:
             landed = hooks._drain_batches(wstate, batches)
         finally:
             self._claim = None
+            _hand_over(wstate, live_state, announced)
             try:
                 wstate.clear_messages()
             except Exception:
@@ -407,7 +419,6 @@ class DrainWorker:
         if isinstance(wstate._extraction_works, bool):
             live_state._extraction_works = wstate._extraction_works
         _push_dropped(live_state)
-        _push_pin_notices(wstate, live_state)
         left, oldest = pending_summary(owners, vault=vault)
         logger.info(
             "pending-extract: drained 1, %d left, oldest %dm", left, _oldest_minutes(oldest),

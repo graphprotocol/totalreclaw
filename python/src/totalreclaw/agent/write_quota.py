@@ -95,6 +95,10 @@ def _is_pro(err: "RelayWriteQuotaExceeded") -> bool:
     return err.tier == "pro"
 
 
+#: How the notice about a used-up write quota starts.
+WRITE_REFUSED_PREFIX = "[totalreclaw] New memories are NOT being saved:"
+
+
 def format_write_quota_notice(err: "RelayWriteQuotaExceeded", *, queued: int = 0, lost: int = 0) -> str:
     """The ``[totalreclaw]`` context line for a write refused for quota.
 
@@ -128,7 +132,7 @@ def format_write_quota_notice(err: "RelayWriteQuotaExceeded", *, queued: int = 0
             "(Pro has a higher monthly allowance)."
         )
     return (
-        "[totalreclaw] New memories are NOT being saved: this account has used "
+        f"{WRITE_REFUSED_PREFIX} this account has used "
         f"its monthly memory allowance{_usage(err)}. Memories saved earlier are "
         f"safe and can still be searched.{kept} The allowance resets on "
         f"{_reset_date(err)} (UTC).{upgrade} Tell the user this in one or two "

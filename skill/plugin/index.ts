@@ -186,7 +186,7 @@ import { buildNativeForget } from './memory/forget-runtime.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
-import { pinConfirmations } from './memory/pin-confirm.js';
+import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
@@ -268,6 +268,7 @@ import {
   setImportInProgress,
   getSmartImportWasm,
 } from './import/import-runtime.js';
+import { askImportConsent } from './import/import-consent.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
@@ -487,6 +488,7 @@ async function skipHistory(ctx: unknown, messages?: unknown[]): Promise<void> {
   const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
   const history = messages ? [...messages] : undefined;
   sessionMarks.held(session, true);
+  sessionMarks.dropLost(session);
   // An extraction that is still running would move the mark back afterwards.
   await extractionGate.idle(session);
   extractionGate.forget(session);
@@ -503,6 +505,8 @@ async function extractUnread(
   memoryOn: () => Promise<boolean>,
   /** The group rule: empties what was said where memory was off. */
   readable: (messages: unknown[]) => unknown[],
+  /** The same for the kept turns, also when the event brought no messages. */
+  readableKept: (messages: unknown[]) => unknown[],
 ): Promise<string[]> {
   // The host hands over its live array and does not wait: what arrives while
   // this runs must not count as read.
@@ -516,6 +520,14 @@ async function extractUnread(
   const texts: string[] = [];
   let parts = 0;
   let at = 0;
+  /** How many of `unread` are kept turns that the history no longer holds. */
+  let older = 0;
+  /** Memory was found off during the run: nothing of it is kept for later. */
+  let off = false;
+  /** Returns what the background read did not reach. */
+  let giveBack: ((unread: unknown[]) => void) | undefined;
+  /** Up to here `unread` is being stored: a store that outlives the limit is not given back. */
+  let storing = 0;
   /** Reads parts until `limit` in all. True: stopped there, with messages left. */
   const readParts = async (limit: number, mark: boolean, lease?: RunLease): Promise<boolean> => {
     while (at < unread.length) {
@@ -540,23 +552,35 @@ async function extractUnread(
             logger.info(`${hook}: the answer came after the run limit; nothing stored`);
             return false;
           }
-          if (!on) return false;
+          if (!on) {
+            off = true;
+            return false;
+          }
           if (facts.length > 0) {
             const write = () => storeExtractedFacts(facts, logger);
             const end = at + read;
-            if (lease) await lease.store(write, mark ? () => sessionMarks.done(session, history, history.length - unread.length + end) : undefined);
+            const part = unread.slice(at, Math.min(end, older));
+            // For a store that outlives the run limit: the next run marks it.
+            const landed = () => {
+              sessionMarks.lostRead(session, part);
+              if (mark && end > older) sessionMarks.done(session, history, history.length - unread.length + end);
+            };
+            storing = end;
+            if (lease) await lease.store(write, landed);
             else await write();
           }
           texts.push(...facts.map((f) => f.text));
         }
       } catch (err) {
+        storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
         return false;
       }
       if (lease?.expired()) return false;
       lease?.progress();
+      sessionMarks.lostRead(session, unread.slice(at, Math.min(at + read, older)));
       at += read;
-      if (mark) sessionMarks.done(session, history, history.length - unread.length + at);
+      if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
     }
     return false;
   };
@@ -564,8 +588,14 @@ async function extractUnread(
   // `agent_end` that arrives meanwhile runs after it.
   let more = false;
   await extractionGate.exclusive(session, async (lease) => {
-    unread = readable(sessionMarks.pending(session, history));
+    // `pending` first: it may find that kept turns are gone from this history.
+    const rest = readable(sessionMarks.pending(session, history));
+    const kept = sessionMarks.lost(session, readableKept);
+    older = kept.length;
+    unread = [...kept, ...rest];
     more = await readParts(MAX_HOOK_PARTS, true, lease);
+    // A later run must not read them while the background does.
+    if (more && hook === 'before_reset') giveBack = sessionMarks.lend(session, unread.slice(at, older));
   });
   if (!more) return texts;
   if (hook === 'before_compaction') {
@@ -575,17 +605,23 @@ async function extractUnread(
   // A reset has no later run: go on without holding the hook, one reset after
   // the other. No mark is set, it would replace the new conversation's one.
   const hookTexts = [...texts];
+  // The kept turns take nothing from the parts that the history gets.
+  let olderParts = 0;
+  for (let i = 0; i < older; olderParts++) i += readBatch(unread.slice(i, older), messageToText).read;
   resetReads = resetReads.then(async () => {
     try {
       // The same limit as a run of the session: a hung read holds up no later reset.
       await withLimit(async (lease) => {
-        if (await readParts(MAX_RESET_PARTS, false, lease)) {
-          logger.info(`${hook}: read ${MAX_RESET_PARTS} parts; ${unread.length - at} messages not read`);
+        const limit = MAX_RESET_PARTS + olderParts;
+        if (await readParts(limit, false, lease)) {
+          logger.info(`${hook}: read ${limit} parts; ${unread.length - at} messages not read`);
         }
       });
     } catch (err) {
       logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
     }
+    // Also what only the old history holds: no later run sees it.
+    giveBack?.(off ? [] : unread.slice(Math.max(at, storing)));
   });
   return hookTexts;
 }
@@ -3033,6 +3069,10 @@ const plugin = {
       if (!CONFIG.embedderPrefetchDisabled) {
         prefetchEmbedderBundle({ log: (msg) => api.logger.info(msg) })
           .then((result) => {
+            if (result === 'outdated') {
+              api.logger.warn('TotalReclaw: embedder prefetch failed; the bundle of an older release stays in use');
+              return;
+            }
             api.logger.info(`TotalReclaw: embedder prefetch ${result === 'fetched' ? 'completed (downloaded bundle)' : 'cache hit'}`);
           })
           .catch((err: unknown) => {
@@ -3473,6 +3513,7 @@ const plugin = {
             .option('--dry-run', 'Parse + report without storing')
             .option('--resume <importId>', 'Resume a previously-started import by id')
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
+            .option('--yes', 'Start without asking. In a script or agent shell, only after the user agreed.')
             .action(async (source: string, opts: {
               file?: string;
               content?: string;
@@ -3482,12 +3523,13 @@ const plugin = {
               dryRun?: boolean;
               resume?: string;
               json?: boolean;
+              yes?: boolean;
             }) => {
               try {
                 // This process may point at another relay than the gateway (#642).
                 setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
-                const importResult = await handlePluginImportFrom({
+                const request = {
                   source,
                   file_path: opts.file,
                   content: opts.content,
@@ -3496,8 +3538,16 @@ const plugin = {
                   api_url: opts.apiUrl,
                   dry_run: opts.dryRun,
                   resume_id: opts.resume,
-                  disclosure_confirmed: true,
-                }, api.logger);
+                };
+                // Without --yes the importer asks, after it has read the source.
+                const importResult = await handlePluginImportFrom(
+                  { ...request, disclosure_confirmed: opts.yes === true },
+                  api.logger,
+                  askImportConsent,
+                );
+                if (['consent_required', 'declined', 'unknown_provider'].includes(String(importResult.reason))) {
+                  process.exitCode = 1;
+                }
 
                 if (opts.json) {
                   process.stdout.write(JSON.stringify(importResult) + '\n');
@@ -4093,7 +4143,10 @@ const plugin = {
       log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
       onRepair: () => sessionMarks.dropHeld(),
     });
-    api.on('subagent_spawned', (event: unknown, ctx: unknown) => chatGate.spawned(event, ctx), { priority: 10 });
+    api.on('subagent_spawned', (event: unknown, ctx: unknown) => {
+      noteSpawn(event, ctx);
+      chatGate.spawned(event, ctx);
+    }, { priority: 10 });
     /** The messages that may be read for memory (group rule). */
     const readableFor = (ctx: unknown) => (messages: unknown[]) =>
       chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages);
@@ -4101,13 +4154,17 @@ const plugin = {
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
-        const evt = event as { from?: string } | undefined;
-        const c = ctx as { channelId?: string } | undefined;
+        const evt = event as { from?: string; senderId?: string; metadata?: { senderId?: string } } | undefined;
+        const c = ctx as { channelId?: string; sessionKey?: string; senderId?: string } | undefined;
+        const sessionKey = c?.sessionKey ?? (event as { sessionKey?: string } | undefined)?.sessionKey;
         const sender = String(evt?.from ?? '').trim();
         const channel = String(c?.channelId ?? '').trim();
         // Only a message from a chat with memory counts as the user's next one.
         // Before any check: web chat may have no sender.
-        if (chatGate.message(event, ctx)) pinConfirmations.noteUserTurn(`${channel}\n${sender}`);
+        // Web chat has no `from`.
+        const author = sender && authorOf(sender, evt?.senderId ?? evt?.metadata?.senderId ?? c?.senderId, sessionKey);
+        // The group rule first: it also notes the chat for the owner's list.
+        if (chatGate.message(event, ctx) && author !== null) pinConfirmations.noteUserTurn(`${channel}\n${author}`, sessionKey);
         try {
           if (!sender || !channel) return undefined;
           const trackerPath = resolveTrackerPath(CREDENTIALS_PATH);
@@ -4694,6 +4751,8 @@ const plugin = {
     api.on(
       'before_prompt_build',
       async (event: unknown, ctx: unknown) => {
+        // Before the run's tool calls: the chat they ask in.
+        noteRun(ctx);
         const decision = await chatGate.beginTurn(event, ctx);
         if (!decision.on) {
           ensureMemoryHeader(api.logger);
@@ -4821,6 +4880,7 @@ const plugin = {
                 if (state.groupOff) {
                   extractionFailures.clear(session);
                   sessionMarks.held(session, true);
+                  sessionMarks.dropLost(session);
                   sessionMarks.done(session, evt!.messages!);
                   chatGate.close(session);
                 }
@@ -4854,7 +4914,8 @@ const plugin = {
               const history = evt.messages!;
               const unread = readable(sessionMarks.pending(session, history));
               const { batch, read, chars } = readBatch(unread, messageToText, (line) => api.logger.info(`agent_end: ${line}`));
-              const upTo = history.length - unread.length + read;
+              const start = history.length - unread.length;
+              const upTo = start + read;
               try {
               const existingMemories = isLlmDedupEnabled()
                 ? await fetchExistingMemoriesForExtraction(api.logger, 20, readable(evt!.messages!))
@@ -4897,7 +4958,7 @@ const plugin = {
               if (facts.length > 0) {
                 await lease.store(
                   () => storeExtractedFacts(facts, api.logger),
-                  () => sessionMarks.done(session, history, upTo),
+                  () => sessionMarks.done(session, history, upTo, start),
                 );
                 if (lease.expired()) return;
                 api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
@@ -4909,7 +4970,7 @@ const plugin = {
               }
                 if (lease.expired()) return;
                 extractionFailures.clear(session);
-                sessionMarks.done(session, history, upTo);
+                sessionMarks.done(session, history, upTo, start);
               } catch (err) {
                 if (lease.expired()) {
                   api.logger.info(`agent_end: ${failureLabel(err)} after the run limit; the turns are read again`);
@@ -4925,7 +4986,7 @@ const plugin = {
                     `agent_end: giving up on ${batch.length} messages (${chars} characters) after ${tries} tries, reason=${reason}`,
                   );
                   extractionFailures.clear(session);
-                  sessionMarks.done(session, history, upTo);
+                  sessionMarks.done(session, history, upTo, start);
                 }
                 throw err;
               }
@@ -4971,8 +5032,8 @@ const plugin = {
           markLogger = api.logger;
           const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
-          const kept = sessionMarks.held(session);
-          // Kept turns were filtered when they were kept.
+          const kept = sessionMarks.held(session, false, readableFor(ctx));
+          // `held` applies the group rule itself.
           const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
           const messages = evt?.messages?.length ? evt.messages : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
@@ -4996,6 +5057,7 @@ const plugin = {
             api.logger,
             async () => (await chatGate.chat(ctx)).on,
             readable,
+            readableFor(ctx),
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on compaction.
 
@@ -5054,9 +5116,11 @@ const plugin = {
           }
           markLogger = api.logger;
           const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
+          // Before the kept turns go: `pending` saves those this history no longer holds.
+          if (evt?.messages?.length) sessionMarks.pending(session, evt.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
-          const kept = sessionMarks.held(session, true);
-          // Kept turns were filtered when they were kept.
+          const kept = sessionMarks.held(session, true, readableFor(ctx));
+          // `held` applies the group rule itself.
           const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
           const messages = evt?.messages?.length ? evt.messages : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
@@ -5080,6 +5144,7 @@ const plugin = {
             api.logger,
             async () => (await chatGate.chat(ctx)).on,
             readable,
+            readableFor(ctx),
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
 

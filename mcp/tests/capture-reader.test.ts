@@ -566,7 +566,16 @@ describe('two real processes', () => {
     const holder = JSON.parse(fs.readFileSync(lockFile, 'utf-8')).pid;
     const other = running.find((c) => c.pid !== holder)!;
     running.find((c) => c.pid === holder)!.kill('SIGKILL');
-    for (let i = 0; i < 400 && JSON.parse(fs.readFileSync(lockFile, 'utf-8')).pid !== other.pid; i++) await sleep(25);
+    // The file is absent or empty for a moment while the other process takes it over.
+    const held = () => {
+      try {
+        return JSON.parse(fs.readFileSync(lockFile, 'utf-8')).pid === other.pid;
+      } catch {
+        return false;
+      }
+    };
+    for (let i = 0; i < 400 && !held(); i++) await sleep(25);
+    expect(held()).toBe(true);
     await sleep(200);
     const fresh = chat('s2', 1, 2);
     await until(old.length + fresh.length);
