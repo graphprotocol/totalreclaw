@@ -6,6 +6,7 @@
 
 import { createRequire } from 'node:module';
 import { removeDecisionRows } from '../contradiction/contradiction-sync.js';
+import { withListState } from '../forget/ledger.js';
 import { copiesForgotten, ForgottenList, mayForget, type GuardCore } from '../forget/guard.js';
 import { RecentWrites, recordSubmittedPayloads, submitTracked, TOMBSTONE_BLOB_HEX } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
@@ -33,6 +34,8 @@ export interface ForgetOpDeps {
   list?: ForgottenList;
   /** False when a forgotten fact is not on disk: the forget is then not complete. */
   listSaved?(): boolean;
+  /** An older list was set aside. */
+  listPartly?(): boolean;
   log?(line: string): void;
 }
 
@@ -66,7 +69,7 @@ export function guardCuration<D extends {
   fetchFactById(id: string): Promise<unknown>;
   submitBatch(payloads: Buffer[], beforeSend?: () => void): Promise<unknown>;
   encryptBlob?(plaintext: string): string;
-}>(deps: D, writes = recentWrites, saved: ForgottenList | null = null): D & { sending?(rows: FactPayload[]): void } {
+}>(deps: D, writes = recentWrites, saved: ForgottenList | null = null): D & { sending?(rows: FactPayload[]): void; checkOff?(): boolean } {
   let target = '';
   let copy = ''; // the text of the new row
   let rows: FactPayload[] = [];
@@ -78,6 +81,7 @@ export function guardCuration<D extends {
     ...deps,
     // A forget must see the new row while it is sent, and the removal before the subgraph does.
     sending: (next: FactPayload[]) => { rows = next; },
+    checkOff: () => !!(saved as { cannotRead?: boolean } | null)?.cannotRead,
     ...(encrypt
       ? { encryptBlob: (plaintext: string) => { copy = plaintext; return encrypt(plaintext); } }
       : {}),
@@ -181,22 +185,13 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites) {
     const { tombstonedTarget: _, ...report } = result;
     // First: it saves what is waiting, which can take entries off the full list.
     const saved = !deps.listSaved || deps.listSaved();
-    const dropped = (deps.listDropped?.() ?? 0) - droppedBefore;
-    if (dropped > 0) {
-      Object.assign(report, {
-        list_dropped: dropped,
-        next_step: `${report.next_step ?? ''} The forget list is full: tell the user that the ${dropped} oldest `
-          + 'forgotten memories can be saved again from a later conversation.',
-      });
-    }
+    const shown = withListState(
+      report,
+      { saved, dropped: (deps.listDropped?.() ?? 0) - droppedBefore, partly: deps.listPartly?.() ?? false },
+      (gone) => deps.core.forgetUserNote(gone, 'ledger'),
+    );
     const log = unopened > 0 ? { decision_log_rows_not_opened: unopened } : {};
-    if (report.complete && !saved) {
-      return {
-        fact_id: factId, ...report, complete: false, reason: 'ledger',
-        user_note: deps.core.forgetUserNote(report.deleted, 'ledger'), ...log,
-      };
-    }
-    return { fact_id: factId, ...report, ...log };
+    return { fact_id: factId, ...shown, ...log };
   }
 
   return function forget(

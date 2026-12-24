@@ -283,16 +283,47 @@ def read_most_recent_import(max_age_hours: int = 48) -> Optional[ImportState]:
         return None
 
 
+def is_incomplete(state: ImportState) -> bool:
+    """The import ended and left something out: parts, memories, or whole
+    batches because it broke partway (#1064)."""
+    return state.status == "failed" and bool(
+        state.chunks_open or state.facts_not_stored or state.batch_done < state.batch_total
+    )
+
+
+def _same_import(state: ImportState) -> tuple:
+    """What a second run of an import shares with the first: source and file."""
+    path = state.file_path
+    # A download gets a new temporary name on every run.
+    if path and os.path.basename(path).startswith("totalreclaw-import-"):
+        path = "<download>"
+    return state.source, path
+
+
 def read_completed_unannounced_imports() -> List[ImportState]:
-    """Return completed imports the agent has not yet proactively reported.
+    """Return finished imports the agent has not yet proactively reported:
+    completed ones, and ones that ended with parts left (#1064). An incomplete
+    one is left out once a later import of the same source and file has started:
+    what that one says counts.
 
     Used by the Hermes ``pre_llm_call`` hook to inject a one-shot
     "import finished" note so the agent tells the user without being asked.
     """
     out: List[ImportState] = []
     try:
-        for state in iter_import_state_records():
-            if state.status == "completed" and not state.announced:
+        records = list(iter_import_state_records())
+        latest: dict = {}  # (source, file) -> start of its latest import that ran
+        for state in records:
+            # Not one that was refused before it started (nothing to do).
+            if state.status != "failed" or state.total_chunks or state.batch_total:
+                key = _same_import(state)
+                latest[key] = max(latest.get(key, ""), state.started_at)
+        for state in records:
+            if state.announced:
+                continue
+            if state.status == "completed" or (
+                is_incomplete(state) and state.started_at >= latest.get(_same_import(state), "")
+            ):
                 out.append(state)
     except Exception:
         pass  # best-effort — state dir missing/unreadable yields no imports

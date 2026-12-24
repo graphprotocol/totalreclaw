@@ -80,11 +80,11 @@ import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 import { validatePinArgs, type PinOpDeps } from '../memory/pin.js';
 import { createForgetOp, guardCuration } from '../memory/forget-op.js';
 import { sealDecisionLog } from '../contradiction/contradiction-sync.js';
-import { buildForgetDeps } from '../memory/forget-deps.js';
+import { buildForgetDeps, submitAsOne } from '../memory/forget-deps.js';
 import { RecentWrites } from '../forget/recent-writes.js';
 import { reportForget } from './forget-report.js';
-import { accountAddress, forgottenListFor, guardCore } from '../memory/forget-write-guard.js';
-import type { SharedForgottenList } from '../memory/forget-ledger.js';
+import { accountAddress, forgottenListFor, guardCore, CHECK_OFF } from '../memory/forget-write-guard.js';
+import type { SharedForgottenList } from '../forget/ledger.js';
 import { checkWrite } from '../forget/guard.js';
 import { validateRetypeArgs, validateSetScopeArgs } from '../memory/retype-setscope.js';
 // runCurationOp + the Curation* types live in memory/curation-op.ts so the
@@ -400,6 +400,7 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
   const ctx = await buildContext();
 
   // No model here, so the word check only: anything it finds is refused (#934).
+  const checkOff = ctx.forgotten.cannotRead ? CHECK_OFF : undefined;
   if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
     die('remember refused: this restates something you asked to forget. Ask the agent to save it (memory_save).');
   }
@@ -474,8 +475,9 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
       // claim_count = 1 here (single fact stored). Computing the full vault
       // count would require an extra subgraph query on every remember and
       // isn't worth the latency.
-      log(JSON.stringify({ ok: true, id: factId, claim_count: 1 }));
+      log(JSON.stringify({ ok: true, id: factId, claim_count: 1, ...(checkOff ? { forgotten_check: checkOff } : {}) }));
     } else {
+      if (checkOff) log(checkOff);
       log(`ok — stored memory (id=${factId}, tx=${submitResult.txHash || 'pending'})`);
     }
   } catch (err) {
@@ -725,7 +727,7 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
         authKeyHex: ctx.authKeyHex,
         walletAddress: ctx.walletAddress,
       };
-      const result = await submitFactBatchOnChain(payloads, config, { beforeSend });
+      const result = await submitAsOne(payloads, config, beforeSend);
       return { txHash: result.txHash, success: result.success };
     },
     generateIndices: async (text: string, entityNames: string[]) => {
@@ -777,6 +779,7 @@ async function cmdCuration(op: CurationOp, rawArgs: string[]): Promise<void> {
   }
 
   // Human-readable summary (plain-text mode is for direct user CLI use only).
+  if (result.forgotten_check) log(result.forgotten_check);
   const tx = result.tx_hash ? ` (tx=${result.tx_hash.slice(0, 18)}…)` : '';
   const partial = result.partial
     ? ' [indexing — may take a few seconds to appear in recall]'

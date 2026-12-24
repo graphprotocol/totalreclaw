@@ -117,6 +117,22 @@ All encryption happens **client-side** inside the MCP server process on your mac
 
 The server only ever sees ciphertext and hashed tokens.
 
+## Automatic Capture of OpenClaw Chats
+
+**Needs `.trajectory.jsonl` session files.** The automatic capture of this server reads only these files. OpenClaw 2026.7.1 writes them; OpenClaw 2026.9.2 and newer do not, and with those the server captures nothing by itself (`totalreclaw_remember` and `totalreclaw_recall` work as before). `totalreclaw_status` says so when no such file was written in the last 7 days. For automatic capture on a newer OpenClaw, use the [TotalReclaw OpenClaw plugin](https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/openclaw-setup.md) in place of this server, not beside it. The plugin captures there only when OpenClaw allows it conversation access (`plugins.entries.totalreclaw.hooks.allowConversationAccess: true`).
+
+In managed mode the server also reads the OpenClaw chat files on this computer (`~/.openclaw/agents/*/sessions/`) every minute and stores what it finds in them. This needs a model: a key in OpenClaw's auth profiles, or an API key environment variable such as `OPENAI_API_KEY`. Without one the server does not read the chats and does not change the shared mark in `~/.totalreclaw/extract-state.json`, and `totalreclaw_status` says that the automatic capture is off. A key added later to the auth profiles is found without a restart.
+
+The mark moves only when the model has read the text:
+
+- The provider refuses the call (HTTP 401, 402, 403 or 404, or an error code for no credit, a reached spend limit or an ended plan: key, credit or model name): nothing is marked, `totalreclaw_status` says why, and the server asks again after 30 minutes, or at once when the key or model changes. It then asks about the other chats first, so one refused chat does not keep the rest unread. A chat that gets HTTP 403 again after another chat was answered is taken as refused for its text: it is tried 5 times like any failed call, and the other chats go on.
+- Another failed call, an empty or refused answer or an answer that cannot be read: the part is tried 5 times over about half an hour, then given up with one log line.
+- An outage (rate limit, server error, time-out, no connection): the part is retried for 24 hours, at most every 30 minutes.
+
+`totalreclaw_status` names the last failure.
+
+A chat file that was never read and that nothing has been written to for 7 days is not read any more: once a model is there again, the mark moves to its end. So after a key problem of more than 7 days, such chats are not captured.
+
 ## Available Tools
 
 All 18 tools are invoked by the host agent from natural language context. Tool schemas include v1 taxonomy fields (`type`, `source`, `scope`, `reasoning`).

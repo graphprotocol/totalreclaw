@@ -43,6 +43,9 @@
 // Low level: the single fetch site
 // ---------------------------------------------------------------------------
 
+/** How a used-up monthly allowance is named, in whatever field (#929). */
+const QUOTA_TEXT = /quota[ _-]?exceeded/i;
+
 /**
  * Perform an outbound HTTP request.
  *
@@ -159,7 +162,7 @@ export async function rpcWithRetry(opts: {
           continue;
         }
         // The same refusal can come as HTTP 200 with `data.reason` (#929).
-        const usedUp = (json.error.data as { reason?: unknown } | undefined)?.reason === 'quota_exceeded';
+        const usedUp = (json.error.data as { reason?: unknown } | undefined)?.reason === 'quota_exceeded' || QUOTA_TEXT.test(json.error.message);
         const rpcErr = new Error(`RPC ${opts.method}: ${json.error.message}${usedUp ? ' quota_exceeded' : ''}`) as Error & {
           rpcCode?: number;
           rpcData?: unknown;
@@ -185,7 +188,7 @@ export async function rpcWithRetry(opts: {
     const refusal = resp.status === 403
       ? ((await resp.json().catch(() => null)) as { error?: string; error_code?: string } | null)
       : null;
-    const quota = (refusal?.error_code ?? refusal?.error) === 'quota_exceeded' ? ' quota_exceeded' : '';
+    const quota = QUOTA_TEXT.test(JSON.stringify(refusal ?? '')) ? ' quota_exceeded' : '';
     throw new Error(`Relay returned HTTP ${resp.status}${quota} for ${opts.method}`);
   }
 

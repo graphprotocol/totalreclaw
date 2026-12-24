@@ -93,7 +93,7 @@ function write(
     log: (l) => h.logs.push(l),
     now: () => h.clock.t,
     limiter: h.limiter,
-    sent: opts.sent,
+    sent: opts.sent ?? (() => false),
   });
 }
 
@@ -243,6 +243,7 @@ describe('submitWithDataEdgeRefresh', () => {
       refetch: async () => { h.refetchCalls++; return billing(NEW); },
       envOverride: () => undefined,
       limiter: h.limiter,
+      sent: () => false,
     })).rejects.toBe(boom);
     expect(h.refetchCalls).toBe(0);
   });
@@ -263,6 +264,8 @@ describe('submitWithDataEdgeRefresh', () => {
     ).rejects.toThrow('Failed to send user operation');
     expect(h.sent).toHaveLength(1);
     expect(h.state.dataEdgeAddress).toBe(NEW);
+    expect(h.logs.join('\n')).toContain('DataEdge changed');
+    expect(h.logs.join('\n')).not.toContain('retrying');
   });
 
   test('single-fact path (forget): same helper, same behaviour', async () => {

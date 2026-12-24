@@ -515,3 +515,24 @@ def test_a_part_is_given_up_after_five_unusable_answers(env):
     assert results[3].chunks_open == 1 and results[4].chunks_open == 0
     assert "given up" not in results[3].summary_note
     assert "given up" in results[4].summary_note and "given up" in results[6].summary_note
+
+
+@pytest.mark.parametrize("first,later,still_told", [
+    ("conversations-000.json", "conversations-001.json", True),
+    ("conversations-000.json", "conversations-000.json", False),
+    ("/tmp/totalreclaw-import-a.zip", "/tmp/totalreclaw-import-b.zip", False),
+])
+def test_only_a_later_import_of_the_same_file_ends_the_reminder(env, first, later, still_told):
+    for import_id, status, started, path, extra in (
+        ("a", "failed", "2026-12-01T00:00:00+00:00", first, {"chunks_open": 2}),
+        ("b", "completed", "2026-12-01T01:00:00+00:00", later, {}),
+    ):
+        ist.write_import_state(ist.ImportState(
+            import_id=import_id, source="chatgpt", status=status, started_at=started,
+            last_updated=started, total_chunks=4, batch_total=1, batch_done=1,
+            file_path=path, **extra,
+        ))
+
+    told = [s.import_id for s in ist.read_completed_unannounced_imports()]
+
+    assert ("a" in told) is still_told

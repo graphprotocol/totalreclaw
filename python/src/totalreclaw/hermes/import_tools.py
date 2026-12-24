@@ -1467,7 +1467,7 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 already_imported=already_imported,
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
-                started_at=prior.started_at if prior else now,
+                started_at=prior.started_at if prior and offset else now,
                 last_updated=now,
                 total_chunks=result.total_chunks,
                 batch_total=total_batches,
@@ -1499,6 +1499,7 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
         is_import_stale, is_import_early_stale, write_import_state, ImportState,
         mark_import_announced,
     )
+    from totalreclaw.imports.state import is_incomplete
     from totalreclaw.imports.engine import left_out_message
 
     import_id = args.get("import_id")
@@ -1564,7 +1565,7 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
     # ``pre_llm_call`` stops re-injecting it. This is the "no new tool" path
     # to retiring the notification: the agent demonstrably knows about the
     # import (it just asked), so the nudge has done its job.
-    if s.status == "completed" and not s.announced:
+    if (s.status == "completed" or is_incomplete(s)) and not s.announced:
         mark_import_announced(s.import_id)
 
     now_ts = datetime.now(timezone.utc).timestamp()
