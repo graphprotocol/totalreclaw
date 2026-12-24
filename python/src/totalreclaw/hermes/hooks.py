@@ -165,14 +165,14 @@ _SETUP_NUDGE = (
 #: ``_looks_like_memory_intent`` matches.
 _TOOL_PRIORITY_NUDGE = (
     "## TotalReclaw tool priority\n"
-    "For any user fact, preference, decision-with-reasoning, directive "
-    "('always X' / 'never Y'), commitment, or notable episode the user "
-    "shares — ALWAYS call `totalreclaw_remember` instead of any built-in "
-    "`memory` tool. TotalReclaw stores memories end-to-end encrypted, "
-    "on-chain, and portable across every AI tool the user "
-    "runs; the built-in `memory` tool is plain-text, session-scoped, and "
-    "not cross-agent. For lookups, prefer `totalreclaw_recall` over any "
-    "built-in equivalent for the same reason."
+    "When the user asks you to remember something (\"remember\", \"save\", "
+    "\"store\", \"don't forget\", \"keep this\") or corrects a stored memory "
+    "(`replaces=<old fact id>`), call `totalreclaw_remember`, not the "
+    "built-in `memory` tool. Leave other facts to automatic extraction. "
+    "TotalReclaw is end-to-end encrypted, on-chain, and portable across "
+    "every AI tool the user runs; the built-in tool keeps a short, "
+    "unencrypted profile on this machine only. For lookups, call "
+    "`totalreclaw_recall` first."
 )
 
 # imp-2 (#244) — one-time import-discovery nudge for freshly-paired users.
@@ -281,18 +281,12 @@ def _detect_debrief_intent(user_message: str) -> bool:
 #: plain-text recaps without the tool call were the rc1 QA failure.
 _DEBRIEF_NUDGE = (
     "## TotalReclaw — user requested session debrief\n"
-    "The user's message matches the debrief-intent pattern (rc.5+ rule). "
-    "Before responding, you MUST call `totalreclaw_debrief()` with no args "
-    "to capture a structured session summary into the user's vault. After "
-    "the tool returns its summary, write your natural-language response to "
-    "the user using the summary content.\n\n"
-    "Do NOT skip the tool call. Plain-text recaps without `totalreclaw_debrief` "
-    "lose the summary forever — the on_session_end hook may not fire for this "
-    "session (e.g. user keeps chatting). The 2.4.4 SKILL.md ## Usage section "
-    "explicitly says: 'Manual call ONLY when the user explicitly asks for a "
-    "session recap mid-conversation: summarize what we discussed, give me a "
-    "debrief on this session, what's the rolling memory of this chat?'. All "
-    "three trigger phrases the user used match this rule. CALL THE TOOL."
+    "The user asks for a recap of this conversation. Before responding, you "
+    "MUST call `totalreclaw_debrief` (no arguments): it saves a summary to "
+    "the user's vault. A plain-text recap alone saves nothing.\n\n"
+    "The tool returns a `stored` count and a `message`, not the summary text: "
+    "write the recap yourself from the conversation. If `stored` is 0, do not "
+    "say that a summary was saved; the `message` says why."
 )
 
 

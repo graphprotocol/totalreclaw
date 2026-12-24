@@ -473,6 +473,14 @@ IMPORT_FROM = {
                     "earlier import of this file gave up."
                 ),
             },
+            "resume_id": {
+                "type": "string",
+                "description": (
+                    "Only to continue an import that stopped: the resume_id "
+                    "from totalreclaw_import_status, with the same source and "
+                    "file."
+                ),
+            },
             "disclosure_token": {
                 "type": "string",
                 "description": (
@@ -517,7 +525,7 @@ UPGRADE = {
         "Do NOT call this tool speculatively; only when the user has "
         "explicitly asked to upgrade, pay, or hit the quota limit. Pro "
         "raises the monthly memory cap (exact figures: totalreclaw_status) "
-        "and adds import and LLM-guided dedup; encryption, ownership, "
+        "and adds import; encryption, ownership, "
         "and on-chain durability are identical across tiers."
     ),
     "parameters": {

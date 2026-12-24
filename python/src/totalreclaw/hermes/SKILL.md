@@ -25,7 +25,7 @@ NEVER echo / generate / ask the user to paste a recovery phrase in chat. NEVER i
 
 1. **Auto-extraction (background, every ~3 turns + at session end).** The plugin runs a `post_llm_call` hook that extracts facts from recent conversation and stores them. You don't trigger this; it runs by itself.
 
-2. **Explicit `totalreclaw_remember`** — call this only when the user says something the auto-extraction is likely to MISS or when they explicitly say "remember X" / "save that I X":
+2. **Explicit `totalreclaw_remember`** — call this only when the user explicitly says "remember X" / "save that I X", corrects a stored memory (with `replaces`), or says something the auto-extraction is likely to MISS:
    - One-off declarative statements outside a natural conversation flow ("my birthday is March 14", "I prefer Postgres over MySQL")
    - Verbatim quotes the user wants preserved exactly ("write down the AWS account ID exactly: 123…")
    - Decisions the user wants ledgered with reasoning ("we picked X because Y")
@@ -113,7 +113,7 @@ Pattern is always **recall first → mutate second**, because the mutation tools
 | Tier | Monthly memory cap | Notes |
 |---|---|---|
 | **Free** | Monthly cap: `free_writes_limit` from `totalreclaw_status` | Permanent, end-to-end encrypted. No credit card. Cap resets monthly. |
-| **Pro** | Higher monthly cap: `upgrade_writes_limit` while on Free, `free_writes_limit` once on Pro (price: the pricing URL) | Same encryption + ownership. Adds import and LLM-guided dedup. Stripe checkout via `totalreclaw_upgrade`. |
+| **Pro** | Higher monthly cap: `upgrade_writes_limit` while on Free, `free_writes_limit` once on Pro (price: the pricing URL) | Same encryption + ownership. Adds import. Stripe checkout via `totalreclaw_upgrade`. |
 
 Encryption, ownership and on-chain durability are identical in both.
 
