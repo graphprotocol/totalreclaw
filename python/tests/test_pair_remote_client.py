@@ -479,45 +479,10 @@ async def test_default_call_site_resolver_is_stubbed_in_tests():
     assert await resolve_paired_smart_account(TEST_PHRASE) is None
 
 
-class _FakeResp:
-    def __init__(self, payload):
-        self._payload = payload
-
-    def json(self):
-        return self._payload
-
-
-class _FakeAsyncClient:
-    answer: object = None
-
-    def __init__(self, *a, **k):
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def post(self, url, json):
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return _FakeResp(self.answer)
-
-
-@pytest.mark.parametrize(
-    "answer, expected",
-    [
-        ({"result": "0x" + "0" * 24 + SA[2:]}, SA.lower()),
-        ({"result": "0x"}, None),  # empty — the lenient helper would return the EOA
-        ({"error": {"code": -32000}}, None),
-        (ConnectionError("rpc unreachable"), None),
-    ],
-)
 @pytest.mark.asyncio
-async def test_strict_derivation_never_falls_back_to_eoa(monkeypatch, answer, expected):
-    import httpx
+async def test_strict_derivation_computes_the_account_or_nothing():
+    from totalreclaw.client import _get_eoa_address, smart_account_of_owner
 
-    monkeypatch.setattr(_FakeAsyncClient, "answer", answer)
-    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+    expected = smart_account_of_owner(_get_eoa_address(TEST_PHRASE))
     assert await _strict_original(TEST_PHRASE) == expected
+    assert await _strict_original("not a phrase") is None

@@ -881,20 +881,10 @@ class AgentState:
 
         self._record_credentials_fingerprint()
 
-        # Bundle mode usually knows the Smart Account at construction
-        # (TotalReclaw.from_bundle). It does not when the bundle's
-        # smart_account equals the owner EOA (#679): from_bundle then
-        # ignores it and resolves over RPC later, so log "pending".
-        if self._client._address_resolved:
-            logger.info(
-                "TotalReclaw configured from derived-bundle-v1: smart_account=%s",
-                self._client.wallet_address,
-            )
-        else:
-            logger.info(
-                "TotalReclaw configured from derived-bundle-v1: Smart Account "
-                "address pending (the stored one was the EOA; resolving on first use)"
-            )
+        logger.info(
+            "TotalReclaw configured from derived-bundle-v1: smart_account=%s",
+            self._client.wallet_address,
+        )
 
     def is_configured(self) -> bool:
         """Return True if the client is configured and ready."""

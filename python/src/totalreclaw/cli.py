@@ -40,7 +40,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -329,54 +328,42 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
     # --------------------------------------------------------------------
     # Check 3 — Smart Account address
     # --------------------------------------------------------------------
-    cached_sa = data.get("scope_address") or data.get("wallet_address")
-    if not cached_sa and is_bundle:
-        account = data.get("account")
-        cached_sa = account.get("smart_account") if isinstance(account, dict) else None
-    cached_is_eoa = False
-    if isinstance(data.get("account"), dict) and isinstance(data.get("signing"), dict):
-        _acct = data["account"].get("smart_account")
-        _owner = data["signing"].get("address")
-        if isinstance(_acct, str) and isinstance(_owner, str) and _acct.strip().lower() == _owner.strip().lower():
-            cached_is_eoa = True
-    if (not cached_is_eoa and cached_sa and isinstance(cached_sa, str)
-            and isinstance(mnemonic, str) and mnemonic.strip()):
-        try:
-            from totalreclaw.client import is_eoa_address
+    # The address is computed from the key; a saved one is only compared.
+    owner = computed = None
+    try:
+        from totalreclaw.client import (
+            _get_eoa_address,
+            file_address_note,
+            smart_account_of_owner,
+        )
 
-            cached_is_eoa = is_eoa_address(mnemonic.strip(), cached_sa)
-        except Exception:
-            cached_is_eoa = False
-    if cached_is_eoa:
-        print(_fail("Cached Smart Account address is your EOA address (a leftover of a failed lookup)"))
-        print("        Fix: delete the `scope_address` / `wallet_address` field from credentials.json")
-        print("        (phrase file), or re-run `totalreclaw setup` / pairing (v2 bundle file), so the")
-        print("        real Smart Account is resolved. Memory commands resolve it automatically.")
+        if is_bundle:
+            from eth_account import Account
+
+            signing = data["signing"]
+            # A keychain-wrapped file holds the key's address, not the key.
+            owner = (
+                Account.from_key(signing["private_key"]).address
+                if signing.get("private_key")
+                else signing["address"]
+            )
+        elif isinstance(mnemonic, str) and mnemonic.strip():
+            owner = _get_eoa_address(mnemonic.strip())
+        if owner:
+            computed = smart_account_of_owner(owner)
+    except Exception:
+        computed = None
+    saved = data.get("scope_address") or data.get("wallet_address")
+    if not saved and isinstance(data.get("account"), dict):
+        saved = data["account"].get("smart_account")
+    if computed:
+        print(_ok(f"Smart Account address: {computed}"))
+        note = file_address_note(saved, owner, computed) if isinstance(saved, str) and saved.strip() else None
+        if note:
+            print(_warn(note))
+    elif is_bundle or (isinstance(mnemonic, str) and mnemonic.strip()):
+        print(_warn("The Smart Account address could not be computed from the key"))
         issues += 1
-    elif cached_sa and isinstance(cached_sa, str):
-        # Print only an address: the field is free text in the file.
-        if re.fullmatch(r"0x[0-9a-fA-F]{40}", cached_sa):
-            print(_ok(f"Smart Account address cached: {cached_sa}"))
-        else:
-            print(_warn("The cached Smart Account address is not a 20-byte hex address"))
-    elif is_bundle:
-        print(_warn("Smart Account address not checked: credentials.json is a derived bundle with no account.smart_account"))
-    elif isinstance(mnemonic, str) and mnemonic.strip():
-        # Derive on-the-fly
-        try:
-            import asyncio
-            from totalreclaw.client import _derive_smart_account_address
-
-            sa = asyncio.run(_derive_smart_account_address(mnemonic.strip()))
-            if sa:
-                print(_ok(f"Smart Account address resolved on-the-fly: {sa}"))
-                print("        (not cached in credentials.json — run `totalreclaw setup` to cache)")
-            else:
-                print(_warn("Smart Account address could not be derived (RPC returned empty)"))
-                issues += 1
-        except Exception as err:
-            print(_warn(f"Smart Account address derivation failed: {err}"))
-            issues += 1
 
     # --------------------------------------------------------------------
     # Check 4 — embedding model cached

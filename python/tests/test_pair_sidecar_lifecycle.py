@@ -307,9 +307,7 @@ async def test_pair_tool_returns_after_sidecar_handshake_with_short_lived_proces
     # would fail soft. The flow we care about (ws ack) does NOT
     # depend on configure success.
     child_env["TOTALRECLAW_SERVER_URL"] = "http://127.0.0.1:1"
-    # The account lookup falls back to public RPCs when the set one fails, so a
-    # dead proxy keeps the sidecar off the network; the stub relay is local.
-    child_env["TOTALRECLAW_SA_RPC_URL"] = "http://127.0.0.1:1"
+    # A dead proxy keeps the sidecar off the network; the stub relay is local.
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         child_env[name] = child_env[name.lower()] = "http://127.0.0.1:1"
     child_env["NO_PROXY"] = child_env["no_proxy"] = "127.0.0.1,localhost"

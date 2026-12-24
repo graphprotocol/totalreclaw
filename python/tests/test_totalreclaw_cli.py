@@ -99,51 +99,40 @@ class TestDoctor:
         captured = capsys.readouterr()
         assert "validation failed" in captured.out.lower() or "fail" in captured.out.lower()
 
-    def test_cached_scope_address_surfaced(self, tmp_path: Path, capsys) -> None:
-        """A pre-cached scope_address is shown in doctor output."""
-        creds = tmp_path / "credentials.json"
-        creds.write_text(
-            json.dumps(
-                {
-                    "mnemonic": VALID_MNEMONIC,
-                    "scope_address": "0x1234567890abcdef1234567890abcdef12345678",
-                }
-            )
-        )
-        rc = tr_cli.run_doctor(credentials_path=creds)
-        assert rc in (0, 1)
-        captured = capsys.readouterr()
-        assert "0x1234567890abcdef1234567890abcdef12345678" in captured.out.lower() or \
-               "0x1234567890abcdef1234567890abcdef12345678" in captured.out
+    def test_the_computed_address_is_shown_not_a_saved_one(self, tmp_path: Path, capsys) -> None:
+        from totalreclaw.client import _get_eoa_address, smart_account_of_owner
 
-    def test_eoa_valued_cached_address_is_a_failure(self, tmp_path: Path, capsys) -> None:
-        """internal#679: a cached 'Smart Account' equal to the EOA is stale fallback data."""
-        from totalreclaw.client import _get_eoa_address
-
+        other = "0x1234567890abcdef1234567890abcdef12345678"
         creds = tmp_path / "credentials.json"
-        creds.write_text(
-            json.dumps({"mnemonic": VALID_MNEMONIC, "scope_address": _get_eoa_address(VALID_MNEMONIC)})
-        )
-        rc = tr_cli.run_doctor(credentials_path=creds)
+        creds.write_text(json.dumps({"mnemonic": VALID_MNEMONIC, "scope_address": other}))
+        assert tr_cli.run_doctor(credentials_path=creds) in (0, 1)
         out = capsys.readouterr().out
-        assert rc == 1
-        assert "is your EOA address" in out and "Fix:" in out
-        assert "Smart Account address cached" not in out
+        assert smart_account_of_owner(_get_eoa_address(VALID_MNEMONIC)) in out
+        assert "names another account address" in out and other not in out
 
-    def test_v2_bundle_with_eoa_smart_account_is_a_failure(self, tmp_path: Path, capsys) -> None:
-        from totalreclaw.client import _get_eoa_address
+    @pytest.mark.parametrize("shape", ["phrase", "bundle"])
+    def test_a_file_that_names_the_keys_own_address(self, tmp_path: Path, capsys, shape) -> None:
+        """internal#679: stale data of an older version. It is not used."""
+        from totalreclaw.client import _get_eoa_address, smart_account_of_owner
 
         eoa = _get_eoa_address(VALID_MNEMONIC)
+        data = (
+            {"mnemonic": VALID_MNEMONIC, "scope_address": eoa}
+            if shape == "phrase"
+            else {
+                "version": 2,
+                "schema": "derived-bundle-v1",
+                "account": {"smart_account": eoa, "chain_id": 100},
+                "keychain_wrapped": True,
+                "signing": {"kind": "owner-eoa", "address": eoa},
+            }
+        )
         creds = tmp_path / "credentials.json"
-        creds.write_text(json.dumps({
-            "version": 2,
-            "account": {"smart_account": eoa, "chain_id": 100},
-            "signing": {"kind": "owner-eoa", "address": eoa},
-        }))
-        rc = tr_cli.run_doctor(credentials_path=creds)
+        creds.write_text(json.dumps(data))
+        tr_cli.run_doctor(credentials_path=creds)
         out = capsys.readouterr().out
-        assert rc == 1
-        assert "is your EOA address" in out and "Fix:" in out
+        assert smart_account_of_owner(eoa) in out
+        assert "names the signing key's own address" in out
 
     def test_rc_bug_report_status_surfaced(self, tmp_path: Path, capsys) -> None:
         """Doctor surfaces whether the RC bug-report tool is active."""

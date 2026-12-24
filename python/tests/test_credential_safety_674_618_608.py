@@ -12,6 +12,7 @@ import os
 import stat
 
 import pytest
+from totalreclaw.client import smart_account_of_owner
 
 from totalreclaw import credential_provider as cp
 from totalreclaw.hermes import auto_migrate as am
@@ -229,7 +230,9 @@ def test_doctor_accepts_bundle_credentials(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "no mnemonic field" not in out
     assert "derived bundle" in out
-    assert sa in out
+    # The address of the key is shown; the file's other one only gives a note.
+    assert smart_account_of_owner("0x" + "d" * 40) in out
+    assert sa not in out and "names another account address" in out
 
 
 def test_doctor_still_fails_on_missing_mnemonic_in_legacy_file(tmp_path, capsys):
@@ -241,7 +244,7 @@ def test_doctor_still_fails_on_missing_mnemonic_in_legacy_file(tmp_path, capsys)
     assert "no mnemonic field" in capsys.readouterr().out
 
 
-def test_doctor_warns_when_bundle_has_no_smart_account(tmp_path, capsys):
+def test_doctor_computes_the_address_a_bundle_file_does_not_name(tmp_path, capsys):
     from totalreclaw import cli as tr_cli
 
     p = tmp_path / "credentials.json"
@@ -258,7 +261,7 @@ def test_doctor_warns_when_bundle_has_no_smart_account(tmp_path, capsys):
     )
     tr_cli.run_doctor(credentials_path=p, relay_url="https://invalid.invalid")
     out = capsys.readouterr().out
-    assert "no account.smart_account" in out
+    assert smart_account_of_owner("0x" + "d" * 40) in out
 
 
 # --- review fixes: failed save stops the switch, mode, read-only reload ----

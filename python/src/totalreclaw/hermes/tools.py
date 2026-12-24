@@ -1643,6 +1643,7 @@ async def status(args: dict, state: "PluginState", **kwargs) -> str:
         warning = _phrase_warning(client)
         return json.dumps({
             **({"recovery_phrase_warning": warning} if warning else {}),
+            **({"note": note} if isinstance(note := getattr(client, "account_note", None), str) else {}),
             "tier": billing.tier,
             "free_writes_used": billing.free_writes_used,
             "free_writes_limit": billing.free_writes_limit,
