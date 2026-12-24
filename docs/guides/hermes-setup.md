@@ -94,6 +94,10 @@ Two things are requirements, not suggestions, because they protect the user's re
 
 ---
 
+## Going back to an older version
+
+The settings and lists of this version (forgotten list, groups, facts that wait) have no effect in an older version. They come back with the next update.
+
 ## Install procedure
 
 **What the user sees during install:** two messages, `✓ Installed totalreclaw <version>` once step 2 verifies, and the restart request from step 4. Steps 1, 3 and 5 are background checks: mention them only if one fails.
