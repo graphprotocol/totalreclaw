@@ -7,6 +7,7 @@ import type {
 } from './types.js';
 import fs from 'node:fs';
 import os from 'node:os';
+import { readImportText } from './import-path.js';
 
 // ── ChatGPT conversations.json types ────────────────────────────────────────
 
@@ -77,7 +78,7 @@ export class ChatGPTAdapter extends BaseImportAdapter {
           );
           return { facts: [], chunks: [], totalMessages: 0, warnings, errors };
         }
-        content = fs.readFileSync(resolvedPath, 'utf-8');
+        content = readImportText(resolvedPath);
       } catch (e) {
         errors.push(`Failed to read file: ${e instanceof Error ? e.message : 'Unknown error'}`);
         return { facts: [], chunks: [], totalMessages: 0, warnings, errors };

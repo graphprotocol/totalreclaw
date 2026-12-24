@@ -180,9 +180,9 @@ The user asked you to install TotalReclaw. You can run the install commands, but
 
 1. The plugin gives Codex a skill and starts the TotalReclaw MCP server with `npx`. The server is a small program on your computer. Codex talks to it over MCP, the standard way AI apps connect to tools. The plugin pins the server version it was tested with, and `codex plugin marketplace upgrade` brings a newer plugin when there is one.
 2. `totalreclaw_pair` opens a short setup session. Your browser creates or takes your recovery phrase, encrypts it to a one-time key held by that program, and sends only the encrypted version through the TotalReclaw relay. The program decrypts it on your computer and saves your account to `~/.totalreclaw/credentials.json`, readable only by you (mode `0600`).
-3. Every memory is encrypted on your computer before it leaves. The relay and the chain only ever see encrypted data.
+3. Every memory is encrypted on your computer before it leaves. The relay and the chain cannot decrypt it. They do see hashed search tags, from which keywords can be recovered: see [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal).
 4. The skill tells Codex to recall at the start of a conversation and when the topic changes, and to store things worth keeping. There are no automatic memory hooks in Codex yet, so Codex decides when to do this. If something matters, ask directly: *"Remember that ..."*.
-5. The first time you use memory, TotalReclaw downloads an embedding model of about 600 MB. This happens once and is cached on your computer.
+5. The first time you use memory, TotalReclaw downloads an embedding model of about 230 MB. This happens once and is cached on your computer.
 
 ---
 
@@ -195,7 +195,7 @@ The user asked you to install TotalReclaw. You can run the install commands, but
 - **Tools say "not configured" and mention the keychain.** Another TotalReclaw app (Hermes) set up this computer with the system keychain. See [Already using TotalReclaw on this computer?](#already-using-totalreclaw-on-this-computer)
 - **The setup page says the link expired, or setup can't finish.** Ask Codex for a new link.
 - **"Not authenticated" / 401 after importing a phrase.** Check the phrase: exact words, exact order.
-- **The first memory takes a long time.** The embedding model (about 600 MB) is downloading. It happens once.
+- **The first memory takes a long time.** The embedding model (about 230 MB) is downloading. It happens once.
 - **Quota exceeded (403).** The free tier has a monthly memory limit. Ask Codex to *"Upgrade my TotalReclaw subscription"*, or see [pricing](https://totalreclaw.xyz/pricing).
 - **Your recovery phrase appeared in a chat.** Treat it as exposed and file a bug. A phrase that has been through an AI chat can't be made private again.
 
@@ -205,6 +205,6 @@ The user asked you to install TotalReclaw. You can run the install commands, but
 
 - [Available tools and what to say](./claude-code-setup.md#available-tools): the same tools work in every MCP app.
 - [Memory types guide](./memory-types-guide.md): what gets stored, and how to change it by asking.
-- [Importing memories](./importing-memories.md): bring memories from ChatGPT, Claude, Gemini, Mem0 and others.
+- [Importing memories](./importing-memories.md): bring memories from ChatGPT, Claude, Gemini and others with Hermes or OpenClaw.
 - [Claude Desktop setup](./claude-desktop-setup.md), [Hermes setup](./hermes-setup.md) and [OpenClaw setup](./openclaw-setup.md): the same account in other apps.
 - [totalreclaw.xyz](https://totalreclaw.xyz)

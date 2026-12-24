@@ -5,12 +5,12 @@ Index for a first-time visitor browsing `docs/`.
 ## Start here
 
 - [Architecture](architecture.md) — how E2EE memory, semantic search, and on-chain anchoring fit together.
-- [Client setup (v1)](guides/client-setup-v1.md) — one install command per client.
+- [Client setup](guides/client-setup-v1.md) — one guide per app.
 - [Feature comparison](guides/feature-comparison.md) — what works on which client.
 
 ## Guides
 
-- Setup per client: [OpenClaw](guides/openclaw-setup.md) · [Hermes](guides/hermes-setup.md) · [ZeroClaw](guides/zeroclaw-setup.md) · [Claude Desktop](guides/claude-desktop-setup.md) · [Claude Code](guides/claude-code-setup.md) · [Codex](guides/codex-setup.md) · [IronClaw](guides/ironclaw-setup.md) · [universal install line](guides/install.md)
+- Setup per client: [OpenClaw](guides/openclaw-setup.md) ([quickstart](guides/openclaw-setup-quickstart.md)) · [Hermes](guides/hermes-setup.md) · [ZeroClaw](guides/zeroclaw-setup.md) · [Claude Desktop](guides/claude-desktop-setup.md) · [Claude Code](guides/claude-code-setup.md) · [Codex](guides/codex-setup.md) · [IronClaw](guides/ironclaw-setup.md) · [universal install line](guides/install.md)
 - [Importing memories](guides/importing-memories.md) — from ChatGPT / Claude / Gemini / Mem0 ([ChatGPT](guides/importing-from-chatgpt.md) · [Claude](guides/importing-from-claude.md) · [Gemini](guides/importing-from-gemini.md))
 - [Memory types](guides/memory-types-guide.md) · [dedup & consolidation](guides/memory-dedup.md)
 - [Environment variables](guides/env-vars-reference.md)

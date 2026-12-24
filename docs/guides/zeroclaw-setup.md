@@ -7,7 +7,6 @@ Set up TotalReclaw as the encrypted memory backend for your ZeroClaw agent. All 
 - **ZeroClaw** installed and working
 - **Rust 1.87+** (for building the crate)
 - Internet connection (for the relay and subgraph)
-- ~600 MB disk space if using local embeddings (one-time download)
 
 ## 1. Add the Dependency
 
@@ -18,8 +17,7 @@ Add `totalreclaw-memory` to your ZeroClaw build:
 [dependencies]
 totalreclaw-memory = "0.1"
 
-# Optional: local ONNX embeddings (~700MB RAM)
-# totalreclaw-memory = { version = "0.1", features = ["local-embeddings"] }
+# The "local-embeddings" feature is not implemented yet; use Ollama (below).
 ```
 
 ## 2. Configure ZeroClaw
@@ -48,8 +46,8 @@ On first use, TotalReclaw will guide you through:
 
 | Option | Privacy | Requirements |
 |--------|---------|-------------|
-| **Local ONNX** (recommended) | Maximum — nothing leaves your machine | ~600MB download, ~700MB RAM |
-| **Ollama** | Local — privacy-preserving | Running Ollama with an embedding model |
+| **Local ONNX** | Not implemented yet: the crate returns an error | -- |
+| **Ollama** (recommended) | Local — privacy-preserving | Running Ollama with an embedding model |
 | **ZeroClaw's provider** | Depends on provider | Your configured `embedding_provider` |
 | **LLM provider** | Remote — provider sees text | API key for embedding endpoint |
 
@@ -69,7 +67,7 @@ Query → Hot cache check (cosine >= 0.85 → instant return)
   → BM25 + Cosine + RRF reranking → Top results → Cache result
 ```
 
-The relay never sees your plaintext. The subgraph stores only encrypted blobs and blind hashes.
+The relay cannot decrypt your memories. The subgraph stores encrypted blobs and hashed search tags; keywords can be recovered from the tags (see [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal)).
 
 ## What You Get Automatically
 
@@ -111,13 +109,11 @@ Switch agents, keep your memories. No export/import needed.
 Check [totalreclaw.xyz/pricing](https://totalreclaw.xyz/pricing) for current pricing.
 
 - **Free tier** — 250 memories/month on Gnosis mainnet. Permanent, E2E encrypted, no credit card required.
-- **Pro tier** — 3,000 memories/month on Gnosis mainnet. Permanent. LLM-guided dedup. See `totalreclaw_status` for current pricing.
+- **Pro tier** — 3,000 memories/month on Gnosis mainnet. Permanent. See `totalreclaw_status` for current pricing.
 
 ## Troubleshooting
 
 **Ollama not running** — If using Ollama embeddings, ensure `ollama serve` is running and you've pulled an embedding model (`ollama pull nomic-embed-text`).
-
-**Slow first recall** — If using local embeddings, the ~600MB model downloads on first use. Subsequent calls use the cached model.
 
 **Recall misses recent facts** — After storing, facts take 5-40 seconds to appear in the subgraph. This is inherent to on-chain storage. ZeroClaw's auto-save writes in the background, so you rarely notice.
 

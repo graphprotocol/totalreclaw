@@ -593,6 +593,8 @@ jobs:
         run: cd tests/parity && npx tsx json-error-text.test.ts
       - name: A broken stored vector stops no call — WASM
         run: cd tests/parity && npx tsx broken-vector.test.ts
+      - name: Embedding model commit — the same in every client
+        run: cd tests/parity && npx tsx model-revision-parity.test.ts
       - name: Phrase status and unchanged derivation — WASM parity (#926, #944)
         run: cd tests/parity && npx tsx phrase-status-parity.test.ts
       # Without this, a PR could change a derivation and the frozen fixture

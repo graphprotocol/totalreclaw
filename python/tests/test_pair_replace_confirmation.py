@@ -39,6 +39,8 @@ TEST_PHRASE = (
     "abandon abandon abandon abandon abandon abandon "
     "abandon abandon abandon abandon abandon about"
 )
+# The Smart Account of TEST_PHRASE (tests/parity/fixtures/account-address-v1.json).
+TEST_ACCOUNT = "0x2c0cf74b2b76110708ca431796367779e3738250"
 
 
 class _RelayStub:
@@ -298,7 +300,7 @@ async def test_sidecar_registers_the_new_vault_after_the_ack(home, fake_state):
     finally:
         await relay.stop()
 
-    assert relay.reply == {"type": "ack"}
+    assert relay.reply == {"type": "ack", "wallet_address": TEST_ACCOUNT}
     assert fake_state == ["configure", "register", "close"]
 
 
@@ -339,7 +341,7 @@ async def test_sidecar_confirmed_replace_keeps_the_old_credentials(home, fake_st
         await relay.stop()
 
     assert relay.open_frame["replace"] is True
-    assert relay.reply == {"type": "ack"}
+    assert relay.reply == {"type": "ack", "wallet_address": TEST_ACCOUNT}
     assert fake_state[:2] == ["configure", "register"]
     assert json.loads(creds.read_text()) == {"new": True}
     kept = sorted(p.name for p in creds.parent.iterdir() if ".replaced-" in p.name)
@@ -374,7 +376,7 @@ async def test_sidecar_replaces_a_refused_phrase_and_keeps_the_file(home, monkey
     finally:
         await relay.stop()
 
-    assert relay.reply == {"type": "ack"}
+    assert relay.reply == {"type": "ack", "wallet_address": TEST_ACCOUNT}
     assert json.loads(creds.read_text()) == {"mnemonic": TEST_PHRASE}
     assert next(creds.parent.glob("credentials.json.replaced-*")).read_text() == old
 
@@ -414,7 +416,7 @@ async def test_a_normal_session_keeps_a_stored_phrase_that_appeared(
     finally:
         await relay.stop()
 
-    assert relay.reply == {"type": "ack"}
+    assert relay.reply == {"type": "ack", "wallet_address": TEST_ACCOUNT}
     assert json.loads(creds.read_text()) == {"mnemonic": TEST_PHRASE}
     assert [p.read_text() for p in creds.parent.glob("credentials.json.replaced-*")] == [old]
 

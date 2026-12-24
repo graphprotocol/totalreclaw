@@ -95,7 +95,6 @@ logger = logging.getLogger(__name__)
 # Smart Account address derivation constants
 # These match the CREATE2 deterministic address generation used by
 # SimpleSmartAccount in the permissionless library
-SIMPLE_ACCOUNT_FACTORY = "0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985"
 ENTRYPOINT_V07 = "0x0000000071727De22E5E9d8BAf0edAc6f37da032"
 
 # Default chain IDs for the two supported tiers.
@@ -252,217 +251,52 @@ def _get_eoa_address(mnemonic: str) -> str:
     return _get_eoa_account(mnemonic).address
 
 
-async def _query_smart_account_for_owner(
-    eoa_address: str, rpc_url: str, timeout: float = 15.0
-) -> Optional[str]:
-    """``SimpleAccountFactory.getAddress(owner, 0)`` via ``eth_call``.
-
-    Returns the lowercased Smart Account address, or ``None`` when the RPC
-    answers with an empty / malformed result. Network errors propagate.
-
-    Factory: 0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985 (v0.7)
-    Method: getAddress(address owner, uint256 salt) view returns (address)
+def file_address_note(file_address: str, owner_address: str, account: str) -> Optional[str]:
+    """What the status says when a credentials file names another account
+    address than its key gives; ``None`` when it names the right one.
+    Same texts as the MCP server's ``fileAddressNote``.
     """
-    import httpx
-
-    # ABI-encode: getAddress(address,uint256)
-    # keccak256("getAddress(address,uint256)")[:4] = 0x8cb84e18
-    selector = "8cb84e18"
-
-    # Pad owner address to 32 bytes and salt (0) to 32 bytes
-    owner_padded = eoa_address.lower().replace("0x", "").zfill(64)
-    salt_padded = "0" * 64
-
-    calldata = f"0x{selector}{owner_padded}{salt_padded}"
-
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(
-            rpc_url,
-            json={
-                "jsonrpc": "2.0",
-                "method": "eth_call",
-                "params": [
-                    {"to": SIMPLE_ACCOUNT_FACTORY, "data": calldata},
-                    "latest",
-                ],
-                "id": 1,
-            },
-        )
-        # Result is an ABI-encoded address (32 bytes, last 20 bytes).
-        return _parse_factory_result(resp.json().get("result", ""))
-
-
-class SmartAccountLookupError(RuntimeError):
-    """The Smart Account address could not be resolved (RPC error, empty or
-    malformed answer).
-
-    Retryable: nothing was cached and nothing was written. The EOA address is
-    NEVER a substitute for the Smart Account: the EOA has no code, so a write
-    sent from it fails, and a read keyed on it returns nothing (internal#679).
-    """
-
-
-# The factory (SimpleAccountFactory v0.7) is deployed at the same address on
-# Gnosis (chain 100) and Base Sepolia (84532) and ``getAddress(owner, 0)`` is a
-# pure CREATE2 view, so every endpoint below returns the same Smart Account for
-# a given owner (verified with a dummy owner on both chains, 2026-11-26). The
-# chain queried only changes reachability, never the answer.
-SA_RPC_ENV = "TOTALRECLAW_SA_RPC_URL"
-_SA_RPC_FALLBACKS = (
-    "https://rpc.gnosischain.com",  # product chain (userop.py maps 100 to this)
-    "https://sepolia.base.org",
-)
-_SA_ATTEMPT_TIMEOUT = 8.0  # seconds per endpoint
-_SA_TOTAL_TIMEOUT = 20.0  # seconds across all endpoints
-
-
-def _smart_account_rpc_urls(rpc_url: Optional[str] = None) -> list[str]:
-    """Ordered RPC endpoints: explicit/configured first, then the fallbacks."""
-    urls: list[str] = []
-    for u in (rpc_url, os.environ.get(SA_RPC_ENV, "").strip() or None, *_SA_RPC_FALLBACKS):
-        if u and u not in urls:
-            urls.append(u)
-    return urls
-
-
-def is_eoa_address(mnemonic: str, address: object) -> bool:
-    """True when ``address`` is the phrase's own EOA (case-insensitive).
-
-    A cached "Smart Account" equal to the EOA is a leftover of the pre-#679
-    fallback and must never be trusted.
-    """
-    if not isinstance(address, str):
-        return False
-    return address.strip().lower() == _get_eoa_address(mnemonic).lower()
-
-
-def _parse_factory_result(result: object) -> Optional[str]:
-    """The address from a ``getAddress`` answer, or ``None`` when malformed.
-
-    Needs a ``0x`` hex string of at least 66 chars (32-byte word) whose last
-    40 hex chars are a non-zero address.
-    """
-    if not isinstance(result, str) or len(result) < 66 or not result.startswith("0x"):
+    named = file_address.strip().lower()
+    if named == account.lower():
         return None
-    tail = result[-40:]
-    if not re.fullmatch(r"[0-9a-fA-F]{40}", tail) or int(tail, 16) == 0:
-        return None
-    if not re.fullmatch(r"0x[0-9a-fA-F]+", result):
-        return None
-    return ("0x" + tail).lower()
-
-
-def _endpoint_label(url: str) -> str:
-    from urllib.parse import urlsplit
-
-    return urlsplit(url).hostname or "unknown-host"
-
-
-async def _query_one_endpoint(
-    eoa_address: str, url: str
-) -> "tuple[Optional[str], Optional[BaseException]]":
-    """(address, None) on a usable answer; (None, error-or-None) otherwise.
-    Logs the host and exception class only (never the owner or the phrase)."""
-    try:
-        address = await _query_smart_account_for_owner(
-            eoa_address, url, timeout=_SA_ATTEMPT_TIMEOUT
+    if named == owner_address.lower():
+        # Some versions wrote this. An index that takes the owner from the
+        # record (DataEdge V1) holds what was saved with it under that address.
+        return (
+            "The credentials file names the signing key's own address as the account. "
+            "TotalReclaw uses the account address of the key. Memories saved earlier "
+            "under the key's own address may not be shown."
         )
-    except Exception as err:  # network error, bad JSON, timeout
-        logger.warning(
-            "Smart Account lookup: endpoint %s failed (%s)",
-            _endpoint_label(url), type(err).__name__,
-        )
-        return None, err
-    if address is None or address == eoa_address.lower():
-        # An answer equal to the owner EOA is never a Smart Account.
-        logger.warning(
-            "Smart Account lookup: endpoint %s returned no usable address",
-            _endpoint_label(url),
-        )
-        return None, None
-    return address, None
+    return (
+        "The credentials file names another account address than its key gives. "
+        "TotalReclaw uses the address of the key; memories saved earlier under the "
+        "other address are not shown."
+    )
 
 
-async def _lookup_over_endpoints(eoa_address: str, urls: list[str]) -> Optional[str]:
-    """Query the first two usable endpoints concurrently.
-
-    Two answers must agree (else :class:`SmartAccountLookupError`); one
-    answer is accepted. The next endpoint is only tried while fewer than two
-    have answered, in order (configured endpoint first).
+def smart_account_of_owner(owner_address: str) -> str:
+    """The Smart Account that ``owner_address`` owns, computed by core (CREATE2,
+    the same on every chain). Lowercase. Never looked up on the network and
+    never taken from typed text, a file or a server answer.
     """
-    answers: list[str] = []
-    last_err: Optional[BaseException] = None
-    remaining = list(urls)
-    while remaining and len(answers) < 2:
-        batch = remaining[: 2 - len(answers)]
-        remaining = remaining[len(batch):]
-        for address, err in await asyncio.gather(
-            *(_query_one_endpoint(eoa_address, u) for u in batch)
-        ):
-            if address is not None:
-                answers.append(address)
-            elif err is not None:
-                last_err = err
-    if len(set(answers)) > 1:
-        raise SmartAccountLookupError("Smart Account lookup: endpoints disagree")
-    if answers:
-        return answers[0]
-    if last_err is not None:
-        raise last_err
-    return None
+    import totalreclaw_core
+
+    return totalreclaw_core.smart_account_address(owner_address)
 
 
-async def _derive_smart_account_for_owner(eoa_address: str, rpc_url: Optional[str] = None) -> str:
-    """Smart Account for a known owner EOA (bundle mode has no phrase).
-
-    Tries the configured endpoint (``rpc_url`` or ``TOTALRECLAW_SA_RPC_URL``),
-    then Gnosis, then Base Sepolia, within a bounded total time; the first two
-    usable answers must agree. Fails closed: raises
-    :class:`SmartAccountLookupError`, never returns the EOA.
-    """
-    urls = _smart_account_rpc_urls(rpc_url)
-    try:
-        address = await asyncio.wait_for(
-            _lookup_over_endpoints(eoa_address, urls), timeout=_SA_TOTAL_TIMEOUT
-        )
-    except SmartAccountLookupError:
-        raise
-    except asyncio.TimeoutError as err:
-        raise SmartAccountLookupError(
-            "Smart Account lookup timed out; try again shortly"
-        ) from err
-    except Exception as err:
-        raise SmartAccountLookupError(
-            f"Smart Account lookup failed ({type(err).__name__}); try again shortly"
-        ) from err
-    if address is None:
-        raise SmartAccountLookupError(
-            "Smart Account lookup returned no usable address from any RPC; try again shortly"
-        )
-    return address
+async def _derive_smart_account_address(mnemonic: str) -> str:
+    """The Smart Account of the phrase's key."""
+    return smart_account_of_owner(_get_eoa_address(mnemonic))
 
 
-async def _derive_smart_account_address(mnemonic: str, rpc_url: Optional[str] = None) -> str:
-    """Derive the CREATE2 Smart Account address by querying the factory contract.
-
-    Calls SimpleAccountFactory.getAddress(owner, 0) via eth_call; matches the
-    `toSimpleSmartAccount` logic in permissionless/viem. Fails closed: raises
-    :class:`SmartAccountLookupError` and never returns the EOA address
-    (callers that need the EOA call :func:`_get_eoa_address` explicitly).
-    """
-    return await _derive_smart_account_for_owner(_get_eoa_address(mnemonic), rpc_url)
-
-
-async def derive_smart_account_address_strict(
-    mnemonic: str, rpc_url: Optional[str] = None
-) -> Optional[str]:
+async def derive_smart_account_address_strict(mnemonic: str) -> Optional[str]:
     """Like :func:`_derive_smart_account_address` but returns ``None`` on ANY
     failure instead of raising: for callers that only *report* the address
     (e.g. the pair ``ack`` frame, which the relay uses to look up billing) and
     must simply omit it when unknown. Never returns the EOA address.
     """
     try:
-        return await _derive_smart_account_address(mnemonic, rpc_url)
+        return await _derive_smart_account_address(mnemonic)
     except Exception:
         return None
 
@@ -567,9 +401,8 @@ def per_fact_results(outcome: object, n: int) -> list[Optional[str]]:
 class TotalReclaw:
     """High-level TotalReclaw client with remember/recall/forget/export/status.
 
-    The wallet_address is the CREATE2 Smart Account address. If not provided,
-    call `await client.resolve_address()` before using remember/recall/forget/export
-    to derive it via an RPC call to the SimpleAccountFactory contract.
+    The wallet_address is the CREATE2 Smart Account address of the phrase's
+    key, computed on this computer.
 
     Parameters
     ----------
@@ -582,7 +415,8 @@ class TotalReclaw:
     relay_url : str
         Deprecated alias for ``server_url``.
     wallet_address : str, optional
-        Pre-resolved Smart Account address.
+        Not used as the account: the address is computed from the key. A
+        different value only gives a log warning.
     is_test : bool
         Send ``X-TotalReclaw-Test: true`` header.
     session_id : str, optional
@@ -644,26 +478,13 @@ class TotalReclaw:
         self._eoa_address: str = eoa_acct.address
         self._signing_priv_key: bytes = bytes(eoa_acct.key)
 
-        # Store Smart Account address. If provided at construction time, mark as
-        # resolved. Otherwise, leave as None — callers MUST call
-        # ``await client.resolve_address()`` (or any remember/recall/forget/export,
-        # which lazily triggers resolution) before reading ``.wallet_address``.
-        # We intentionally do NOT fall back to the EOA placeholder here: silently
-        # exposing the EOA misled QA tooling in v2.0.0 into querying the subgraph
-        # with the wrong address. See DIAG-PYTHON-V2-20260418.md.
-        if wallet_address is not None and wallet_address.strip().lower() == self._eoa_address.lower():
-            # internal#679: a "Smart Account" equal to the EOA is a leftover of
-            # the old RPC-failure fallback. Never trust it: resolve over RPC.
-            logger.warning(
-                "wallet_address equals the EOA address; ignoring it and resolving the Smart Account"
-            )
-            wallet_address = None
-        if wallet_address is not None:
-            self._wallet_address: Optional[str] = wallet_address.lower()
-            self._address_resolved = True
-        else:
-            self._wallet_address = None
-            self._address_resolved = False
+        # The Smart Account of the key, computed. A passed-in address (saved or
+        # typed) is never used: a typing mistake in it is another account.
+        self._wallet_address: str = smart_account_of_owner(self._eoa_address)
+        if wallet_address is not None and wallet_address.strip().lower() != self._wallet_address:
+            logger.warning("wallet_address is not the Smart Account of this key; the key's is used")
+        #: Set when a bundle names another account than its key gives (status says it).
+        self.account_note: Optional[str] = None
         self._relay = RelayClient(
             relay_url=resolved_url,
             auth_key_hex=self._auth_key_hex,
@@ -722,11 +543,8 @@ class TotalReclaw:
         this constructor populates those directly from ``bundle.vault``
         rather than re-deriving them.
 
-        ``wallet_address`` resolves immediately from ``bundle.account`` — no
-        RPC round-trip — since the bundle already carries a
-        provisioning-time-authoritative Smart Account address (§4.6 point
-        3: never re-derive from an owner EOA that may be absent under
-        ``session-key``).
+        ``wallet_address`` is computed from the bundle's signing key, not read
+        from ``bundle.account``. ``account_note`` is set when the two differ.
 
         ``chain_id`` is **seeded** (not eagerly resolved) from
         ``bundle.account.chain_id`` and left for the normal lazy
@@ -763,6 +581,8 @@ class TotalReclaw:
                 "configure a client today."
             )
 
+        from eth_account import Account
+
         self = cls.__new__(cls)
 
         self._mnemonic = None
@@ -789,23 +609,15 @@ class TotalReclaw:
         # there) — bundle mode never had the old, misleading name to begin
         # with.
         self._signing_priv_key: bytes = bundle.signing.private_key
-        self._eoa_address: str = bundle.signing.address
+        self._eoa_address: str = Account.from_key(bundle.signing.private_key).address
 
-        # account.smart_account is already resolved — no RPC round-trip —
-        # unless it equals the owner EOA (core accepts that, but it is a
-        # leftover of the pre-#679 fallback: the EOA has no code). Then it is
-        # never used: the address is re-resolved over RPC on first use and
-        # fails closed if the lookup fails.
-        if bundle.account.smart_account.strip().lower() == bundle.signing.address.strip().lower():
-            logger.warning(
-                "bundle account.smart_account equals the owner EOA; ignoring it "
-                "and resolving the Smart Account over RPC"
-            )
-            self._wallet_address: Optional[str] = None
-            self._address_resolved = False
-        else:
-            self._wallet_address = bundle.account.smart_account.lower()
-            self._address_resolved = True
+        # Computed, never read from the bundle file.
+        self._wallet_address = smart_account_of_owner(self._eoa_address)
+        self.account_note = file_address_note(
+            bundle.account.smart_account, self._eoa_address, self._wallet_address
+        )
+        if self.account_note:
+            logger.warning("%s", self.account_note)
 
         self._relay = RelayClient(
             relay_url=resolved_url,
@@ -832,29 +644,11 @@ class TotalReclaw:
         return self
 
     async def resolve_address(self) -> str:
-        """Resolve the CREATE2 Smart Account address via RPC.
-
-        Must be called before remember/recall/forget/export if wallet_address
-        was not provided at construction time. Also called automatically by
-        remember/recall/forget/export via ``_ensure_address``.
-        """
-        if self._address_resolved and self._wallet_address is not None:
-            return self._wallet_address
-
-        if self._mnemonic is not None:
-            self._wallet_address = await _derive_smart_account_address(self._mnemonic)
-        else:  # bundle mode: only the owner EOA is known
-            self._wallet_address = await _derive_smart_account_for_owner(self._eoa_address)
-        self._address_resolved = True
-        # Hand the resolved address to the relay through its explicit setter
-        # rather than mutating its private ``_wallet_address`` across the seam.
-        self._relay.set_wallet_address(self._wallet_address)
+        """The Smart Account address (computed at construction)."""
         return self._wallet_address
 
     async def _ensure_address(self) -> None:
-        """Lazily resolve the Smart Account address if not yet done."""
-        if not self._address_resolved:
-            await self.resolve_address()
+        """Before a network call: register the DataEdge refresher."""
         if self._wallet_address is not None:
             # internal#871: lets the write path ask for the current DataEdge
             # after a sponsorship rejection (idempotent, weakly held).
@@ -1154,51 +948,12 @@ class TotalReclaw:
 
     @property
     def wallet_address(self) -> str:
-        """Return the CREATE2 Smart Account (SA) address.
-
-        **Contract:** this property is only valid once the SA has been
-        resolved. Resolution happens either:
-
-        * at construction time (if ``wallet_address=`` was passed in),
-        * explicitly via ``await client.resolve_address()``, or
-        * implicitly on the first ``remember/recall/forget/export`` call,
-          which internally calls ``_ensure_address``.
-
-        If you read this property before any of the above has happened it
-        will raise ``RuntimeError``. Historically (<=2.0.0) it silently
-        returned the EOA placeholder, which led QA tooling to query the
-        subgraph with the wrong address and report false negatives. See
-        DIAG-PYTHON-V2-20260418.md.
-
-        Returns
-        -------
-        str
-            The lowercase 0x-prefixed Smart Account address.
-
-        Raises
-        ------
-        RuntimeError
-            If called before the address has been resolved.
-        """
-        if not self._address_resolved or self._wallet_address is None:
-            raise RuntimeError(
-                "Smart Account address not yet resolved. Call "
-                "`await client.resolve_address()` before reading "
-                "`wallet_address`, or simply call `remember`/`recall`/"
-                "`forget`/`export` first (they resolve lazily). "
-                "See DIAG-PYTHON-V2-20260418.md for background."
-            )
+        """The lowercase Smart Account address of the signing key."""
         return self._wallet_address
 
     async def get_wallet_address(self) -> str:
-        """Async-safe getter that resolves the SA address if needed.
-
-        Prefer this in code that may run before any remember/recall call —
-        it guarantees you get the Smart Account address without needing
-        to sequence a separate ``await client.resolve_address()`` first.
-        """
+        """:attr:`wallet_address`, for the async call sites."""
         await self._ensure_address()
-        assert self._wallet_address is not None  # _ensure_address guarantees this
         return self._wallet_address
 
     @property
@@ -1236,14 +991,9 @@ class TotalReclaw:
         return self._signing_priv_key
 
     @property
-    def resolved_wallet_address(self) -> Optional[str]:
-        """The Smart Account address if resolved, else ``None``.
-
-        Non-raising counterpart to :attr:`wallet_address`. Use this in
-        best-effort contexts (queue keying, telemetry) that must tolerate
-        an as-yet-unresolved address rather than raising.
-        """
-        return self._wallet_address if self._address_resolved else None
+    def resolved_wallet_address(self) -> str:
+        """:attr:`wallet_address`."""
+        return self._wallet_address
 
     @property
     def resolved_chain_id(self) -> Optional[int]:

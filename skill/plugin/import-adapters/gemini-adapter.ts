@@ -8,6 +8,7 @@ import type {
 import fs from 'node:fs';
 import os from 'node:os';
 import { createRequire } from 'node:module';
+import { readImportText } from './import-path.js';
 
 // All Gemini format parsing (MyActivity.json, legacy HTML, Saved-info paste)
 // lives in the shared Rust core (`@totalreclaw/core` WASM) so the logic —
@@ -68,7 +69,7 @@ export class GeminiAdapter extends BaseImportAdapter {
           );
           return { facts: [], chunks: [], totalMessages: 0, warnings, errors };
         }
-        content = fs.readFileSync(resolved, 'utf-8');
+        content = readImportText(resolved);
       } catch (e) {
         errors.push(`Failed to read file: ${e instanceof Error ? e.message : 'Unknown error'}`);
         return { facts: [], chunks: [], totalMessages: 0, warnings, errors };

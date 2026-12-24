@@ -55,9 +55,6 @@ async function pluginChild(mode: string): Promise<void> {
     if (url.includes('/v1/billing/checkout')) return json({ checkout_url: 'http://checkout.test' });
     if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
     const req = JSON.parse(String(init?.body ?? '{}'));
-    if (req.params?.[0]?.data?.startsWith('0x8cb84e18')) {
-      return json({ jsonrpc: '2.0', id: req.id ?? 1, result: '0x' + '0'.repeat(24) + 'a1'.repeat(20) });
-    }
     return json({ data: { facts: [] } });
   }) as typeof fetch;
 

@@ -29,7 +29,7 @@ const SECONDS_PER_BATCH = 45;
 export const importBatchToolDefinition = {
   name: 'totalreclaw_import_batch',
   description:
-    'Internal polling for LARGE imports (Gemini/ChatGPT/Claude 50+ convos). Self-hosted only (refused on the managed service). Slice per call.\n' +
+    'Internal polling for LARGE imports (Gemini/ChatGPT/Claude 50+ convos). Not available yet: Hermes and OpenClaw import (Pro). Slice per call.\n' +
     '\nINVOKE WHEN:\n' +
     '- totalreclaw_import_from returned total_chunks > 50\n' +
     '- large Takeout/conversations.json times out\n' +

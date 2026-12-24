@@ -93,9 +93,13 @@ function stage(ctl: Ctl, method: string, result: any, error?: { message: string 
 // Mock WASM: real calldata encoders (so the target address is genuine), stub
 // everything else the submit path touches. Both legacy + `*To` encoders are
 // wired to real core so the assertion is meaningful whichever the code calls.
+/** A record as the real ones: the owner (field 3), then the given bytes. */
+const record = (body: Buffer, owner = '0xaaaa' + 'a'.repeat(36)) => Buffer.concat([Buffer.from([0x1a, owner.length]), Buffer.from(owner), body]);
+
 function makeMockWasm() {
   return {
     deriveEoa: () => ({ private_key: '0x' + 'a'.repeat(64), address: '0xbbbb' + 'b'.repeat(36) }),
+    smartAccountAddress: () => '0xaaaa' + 'a'.repeat(36),
     encodeSingleCall: (p: Uint8Array) => core.encodeSingleCall(p),
     encodeSingleCallTo: (p: Uint8Array, addr: string) => core.encodeSingleCallTo(p, addr),
     encodeBatchCall: (j: string) => core.encodeBatchCall(j),
@@ -150,7 +154,7 @@ function callDataOf(ctl: Ctl, method: string): string {
   stageHappyPath(ctl);
 
   try {
-    const result = await submitFactOnChain(Buffer.from([1, 2, 3]), baseConfig);
+    const result = await submitFactOnChain(record(Buffer.from([1, 2, 3])), baseConfig);
     check(result.success === true, 'single: submit succeeds on happy path');
 
     const sponsorCd = callDataOf(ctl, 'pm_sponsorUserOperation');
@@ -188,7 +192,7 @@ function callDataOf(ctl: Ctl, method: string): string {
   stageHappyPath(ctl);
 
   try {
-    const result = await submitFactBatchOnChain([Buffer.from([1]), Buffer.from([2])], baseConfig);
+    const result = await submitFactBatchOnChain([record(Buffer.from([1])), record(Buffer.from([2]))], baseConfig);
     check(result.success === true, 'batch: submit succeeds on happy path');
 
     const sponsorCd = callDataOf(ctl, 'pm_sponsorUserOperation');
@@ -227,7 +231,7 @@ function callDataOf(ctl: Ctl, method: string): string {
   stageHappyPath(ctl);
 
   try {
-    const result = await submitFactOnChain(Buffer.from([1, 2, 3]), { ...baseConfig, dataEdgeAddress: '' });
+    const result = await submitFactOnChain(record(Buffer.from([1, 2, 3])), { ...baseConfig, dataEdgeAddress: '' });
     check(result.success === true, 'guard: empty dataEdgeAddress still submits (legacy encoder fallback)');
     const sponsorCd = callDataOf(ctl, 'pm_sponsorUserOperation');
     check(
