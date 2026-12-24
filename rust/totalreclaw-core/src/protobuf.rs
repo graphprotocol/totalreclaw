@@ -123,6 +123,44 @@ fn encode_fact(fact: &FactPayload, index_scheme: u32) -> Vec<u8> {
     buf
 }
 
+/// The owner (field 3) of an encoded fact record, or `None` when it cannot be
+/// read. A client checks it before it sends a record for an account.
+pub fn fact_owner(payload: &[u8]) -> Option<String> {
+    let mut at = 0usize;
+    let varint = |at: &mut usize| -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..35).step_by(7) {
+            let byte = *payload.get(*at)?;
+            *at += 1;
+            value += u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return Some(value);
+            }
+        }
+        None
+    };
+    while at < payload.len() {
+        let key = varint(&mut at)?;
+        match key % 8 {
+            0 => {
+                varint(&mut at)?;
+            }
+            1 => at = at.checked_add(8)?,
+            2 => {
+                let length = usize::try_from(varint(&mut at)?).ok()?;
+                let end = at.checked_add(length)?;
+                let field = payload.get(at..end)?;
+                if key / 8 == 3 {
+                    return Some(String::from_utf8_lossy(field).into_owned());
+                }
+                at = end;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Encode a tombstone protobuf for soft-deleting a fact.
 ///
 /// `version`: outer protobuf schema version (3 legacy, 4 for v1 taxonomy).
