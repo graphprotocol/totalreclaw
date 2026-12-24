@@ -37,6 +37,8 @@ export interface ImportState {
   file_path?: string;
   /** Chunks (from 0) that no model has read yet. A resume reads these only. */
   unread_chunks?: number[];
+  /** Texts that the sensitive-data check kept out of the vault. */
+  sensitive_left_out?: number;
   estimated_total_facts: number;
   estimated_minutes: number;
   estimated_completion_iso: string;

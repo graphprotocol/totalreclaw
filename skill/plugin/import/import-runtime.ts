@@ -49,7 +49,7 @@ type StoreExtractedFacts = (
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
   sourceOverride?: string,
-  opts?: { skipStoreGate?: boolean; judge?: boolean },
+  opts?: { skipStoreGate?: boolean; judge?: boolean; onLeftOut?: (count: number) => void },
 ) => Promise<number>;
 let _storeExtractedFacts: StoreExtractedFacts | null = null;
 
@@ -70,11 +70,12 @@ function storeExtractedFacts(
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
   sourceOverride?: string,
+  onLeftOut?: (count: number) => void,
 ): Promise<number> {
   if (!_storeExtractedFacts) throw new Error('import-runtime: configureImportRuntime() not called');
   // Imports stay on the rules: no same-fact judge calls (plan section 7: one
   // LLM call per close pair would multiply across a whole import).
-  return _storeExtractedFacts(facts, logger, sourceOverride, { judge: false });
+  return _storeExtractedFacts(facts, logger, sourceOverride, { judge: false, onLeftOut });
 }
 
 // BUG-2 fix: Skip agent_end extraction during import operations. Import
@@ -291,7 +292,7 @@ export async function handlePluginImportFrom(
         batch_total: estimatedBatches,
         facts_stored: left?.facts_stored ?? 0,
         facts_extracted: left?.facts_extracted ?? 0,
-        ...(left ? { unread_chunks: left.unread_chunks } : {}),
+        ...(left ? { unread_chunks: left.unread_chunks, sensitive_left_out: left.sensitive_left_out } : {}),
         dups_skipped: 0,
         errors: [],
         file_path: absoluteImportPath(params.file_path as string | undefined),
@@ -622,124 +623,6 @@ function isChunkSkipped(
 }
 
 /**
- * Process a batch (slice) of conversation chunks from a file.
- * Called repeatedly by the agent for large imports.
- */
-async function handleBatchImport(
-  params: Record<string, unknown>,
-  logger: OpenClawPluginApi['logger'],
-): Promise<Record<string, unknown>> {
-  _importInProgress = true;
-  const source = params.source as string;
-  const filePath = params.file_path as string | undefined;
-  const content = params.content as string | undefined;
-  const offset = (params.offset as number) ?? 0;
-  const batchSize = (params.batch_size as number) ?? 25;
-
-  const validSources = ['mem0', 'mcp-memory', 'chatgpt', 'claude', 'gemini'];
-  if (!source || !validSources.includes(source)) {
-    return { success: false, error: `Invalid source. Must be one of: ${validSources.join(', ')}` };
-  }
-
-  const startTime = Date.now();
-
-  const { getAdapter } = await import('../import-adapters/index.js');
-  const adapter = getAdapter(source as import('../import-adapters/types.js').ImportSource);
-
-  const parseResult = await adapter.parse({ content, file_path: filePath });
-
-  if (parseResult.errors.length > 0 && parseResult.chunks.length === 0) {
-    return { success: false, error: parseResult.errors.join('; ') };
-  }
-
-  const totalChunks = parseResult.chunks.length;
-  const slice = parseResult.chunks.slice(offset, offset + batchSize);
-  const remaining = Math.max(0, totalChunks - offset - slice.length);
-
-  // --- Smart Import: Profile + Triage ---
-  // Build profile from ALL chunks (not just the slice) for full context,
-  // then triage only the current slice. For simplicity, we rebuild on every
-  // batch call — optimization (caching) can come later.
-  const smartCtx = await runSmartImportPipeline(parseResult.chunks, logger);
-  let chunksSkipped = 0;
-
-  // Process the slice through the normal extraction + storage pipeline.
-  // If a batch fails (nonce zombie, quota exceeded, etc.), stop immediately
-  // to prevent subsequent UserOps from hitting AA25 nonce conflicts.
-  let factsExtracted = 0;
-  let factsStored = 0;
-  let chunksProcessed = 0;
-  let storeError: string | undefined;
-
-  for (let i = 0; i < slice.length; i++) {
-    const chunk = slice[i];
-    const globalIndex = offset + i; // Index in the full chunks array
-
-    // Smart import: skip chunks triaged as SKIP
-    if (smartCtx) {
-      const { skipped } = isChunkSkipped(globalIndex, smartCtx.decisions);
-      if (skipped) {
-        logger.info(`Import: skipping chunk ${globalIndex + 1}/${totalChunks} (triage: skip)`);
-        chunksSkipped++;
-        chunksProcessed++;
-        continue;
-      }
-    }
-
-    logger.info(`Import: extracting facts from chunk ${globalIndex + 1}/${totalChunks}`);
-
-    const messages = chunk.messages.map((m) => ({ role: m.role, content: m.text }));
-    const facts = await extractFacts(
-      messages,
-      'full',
-      undefined, // no existing memories for dedup during import
-      smartCtx?.enrichedSystemPrompt, // profile-enriched extraction prompt
-    ).catch((err) => {
-      // As before #929: a failed chunk yields no facts and the import goes on.
-      logger.warn(`Import: ${failureLabel(err)}`);
-      return [];
-    });
-    chunksProcessed++;
-
-    if (facts.length > 0) {
-      factsExtracted += facts.length;
-      try {
-        const stored = await storeExtractedFacts(facts, logger);
-        factsStored += stored;
-      } catch (err: unknown) {
-        storeError = err instanceof Error ? err.message : String(err);
-        logger.warn(`Import batch stopped at chunk ${globalIndex + 1}/${totalChunks}: ${storeError}`);
-        break; // Stop processing further chunks — a zombie UserOp may block writes
-      }
-    }
-  }
-
-  return {
-    success: factsStored > 0 || (!storeError && factsExtracted === 0),
-    batch_offset: offset,
-    batch_size: chunksProcessed,
-    total_chunks: totalChunks,
-    facts_extracted: factsExtracted,
-    facts_stored: factsStored,
-    chunks_skipped: chunksSkipped,
-    remaining_chunks: remaining,
-    is_complete: remaining === 0 && !storeError,
-    stopped_early: !!storeError,
-    error: storeError,
-    smart_import: smartCtx ? {
-      profile_duration_ms: smartCtx.durationMs,
-      extract_count: smartCtx.extractCount,
-      skip_count: smartCtx.skipCount,
-    } : null,
-    // Estimation for the full import
-    estimated_total_facts: Math.round(totalChunks * 2.5),
-    estimated_total_userops: Math.ceil(totalChunks * 2.5 / 15),
-    estimated_minutes: Math.ceil(Math.ceil(totalChunks / batchSize) * 45 / 60),
-    duration_ms: Date.now() - startTime,
-  };
-}
-
-/**
  * Process conversation chunks through LLM extraction and store results.
  *
  * Each chunk is passed to extractFacts() — the same extraction pipeline used
@@ -761,6 +644,7 @@ async function handleChunkImport(
   let totalStored = stateAtStart?.facts_stored ?? 0;
   const todo = stateAtStart?.unread_chunks ?? chunks.map((_, i) => i);
   const unread = new Set(todo);
+  let leftOut = stateAtStart?.sensitive_left_out ?? 0;
   let chunksProcessed = 0;
   let chunksSkipped = 0;
   const resolvedImportId = importId ?? crypto.randomUUID();
@@ -832,13 +716,18 @@ async function handleChunkImport(
         break;
       }
       claim?.progress();
+      // An import only adds. The text of a file or a chat must not remove or
+      // replace a stored memory, whatever the model makes of it.
+      facts = facts
+        .filter((f) => f.action !== 'DELETE')
+        .map(({ existingFactId: _, ...f }) => ({ ...f, action: f.action === 'UPDATE' ? 'ADD' : f.action }));
 
       if (facts.length > 0) {
         totalExtracted += facts.length;
         try {
           // Store through the normal pipeline (dedup, encrypt, store).
           // storeExtractedFacts throws on batch failure to prevent nonce zombies.
-          const stored = await storeExtractedFacts(facts, logger);
+          const stored = await storeExtractedFacts(facts, logger, undefined, (n) => { leftOut += n; });
           totalStored += stored;
           logger.info(
             `Import chunk ${i + 1}/${chunks.length}: extracted ${facts.length} facts, stored ${stored}`,
@@ -870,6 +759,7 @@ async function handleChunkImport(
           facts_stored: totalStored,
           facts_extracted: totalExtracted,
           unread_chunks: [...unread],
+          sensitive_left_out: leftOut,
           estimated_completion_iso: new Date(Date.now() + etaMs).toISOString(),
         });
       }
@@ -881,6 +771,10 @@ async function handleChunkImport(
     ? unreadMessage(importId, source, missing, chunks.length)
     : null;
   if (missingMessage) warnings.push(missingMessage);
+  const leftOutMessage = leftOut === 0 ? null
+    : leftOut === 1 ? '1 text was left out because it looks like a password, key or card number.'
+      : `${leftOut} texts were left out because they look like passwords, keys or card numbers.`;
+  if (leftOutMessage) warnings.push(leftOutMessage);
 
   if (totalExtracted === 0 && chunks.length > 0 && missing.length === 0 && chunksSkipped < chunks.length) {
     warnings.push(
@@ -914,7 +808,8 @@ async function handleChunkImport(
         facts_stored: totalStored,
         facts_extracted: totalExtracted,
         unread_chunks: missing,
-        errors: [...finalState.errors, ...(storeError ? [storeError] : []), ...(missingMessage ? [missingMessage] : [])],
+        sensitive_left_out: leftOut,
+        errors: [...finalState.errors, ...[storeError, missingMessage, leftOutMessage].filter((line): line is string => !!line)],
       });
     }
     _importInProgress = false;

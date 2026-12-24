@@ -25,9 +25,15 @@ const check = (ok: boolean, name: string) => {
   console.log(`${ok ? 'ok' : 'not ok'} - ${name}`);
 };
 const log = { info() {}, warn() {}, error() {}, debug() {} } as never;
-let got = 0;
+let got: Array<{ action: string; existingFactId?: string }> = [];
+let leftOut = 0;
+let answer = '{"topics":[],"facts":[]}';
 configureImportRuntime({
-  storeExtractedFacts: (async (f: unknown[]) => { got += f.length; return f.length; }) as never,
+  storeExtractedFacts: (async (f: typeof got, _l: unknown, _s: unknown, opts?: { onLeftOut?: (n: number) => void }) => {
+    got.push(...f);
+    if (leftOut) opts?.onLeftOut?.(leftOut);
+    return f.length;
+  }) as never,
   getImportPlan: async () => ({ managed: false, tier: null }),
 });
 
@@ -43,7 +49,7 @@ const server = http.createServer((q, r) => {
     r.statusCode = ok ? 200 : 400;
     r.setHeader('content-type', 'application/json');
     r.end(JSON.stringify(ok
-      ? { choices: [{ message: { content: '{"topics":[],"facts":[]}' }, finish_reason: 'stop' }] }
+      ? { choices: [{ message: { content: answer }, finish_reason: 'stop' }] }
       : { error: { message: 'refused' } }));
   });
 });
@@ -107,6 +113,23 @@ initLLMClient({ pluginConfig: { extraction: { llm: { provider: 'openai', apiKey:
   check(read.includes('b-0- ') && !read.includes('a-0- '), 'the next run reads the missing part only');
   check(again.state?.status === 'completed' && !again.state.unread_chunks?.length, 'and then it is completed');
   check(again.state?.errors.length === 0, 'with no old error');
+}
+// The text of an export must not remove or replace a stored memory.
+{
+  const id = '11111111-2222-4333-8444-555555555555';
+  const fact = (action: string, text: string) => ({ text, type: 'claim', source: 'user', importance: 8, action, existingFactId: id });
+  answer = JSON.stringify({ topics: [], facts: [fact('DELETE', 'remove this memory'), fact('UPDATE', 'the user likes green tea')] });
+  got = [];
+  await run([conversation('a', [100, 100])]);
+  check(got.length === 1 && got[0].action === 'ADD', 'an import only adds: a deletion is dropped, an update is a new memory');
+  check(got.every((f) => !f.existingFactId), 'and no memory id reaches the store');
+
+  leftOut = 3;
+  const { state } = await run([conversation('a', [100, 100])]);
+  const sentence = '3 texts were left out because they look like passwords, keys or card numbers.';
+  check(state?.status === 'completed' && state.errors.includes(sentence), 'the status says how many texts were left out');
+  leftOut = 0;
+  answer = '{"topics":[],"facts":[]}';
 }
 {
   await handlePluginImportFrom({ source: 'mem0', content: '[{"id":"1","memory":"likes tea"}]', dry_run: true }, log);
