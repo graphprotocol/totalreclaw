@@ -140,6 +140,7 @@ def test_a_save_left_at_session_end_is_never_dropped(env, monkeypatch):
     env.turn(user=said)
     env.state.track_pending_extract(said)
     assert env.state.manual_remember_is_dup_of_pending("my locker is number 7") is True
+    env.state.mark_left_to_extraction("my locker is number 7")
     monkeypatch.setattr(hooks, "_finalize_budget_s", lambda: 0.0)
     monkeypatch.setattr(hooks, "_start_drain_worker", lambda state: None)  # keep it queued
     hooks.on_session_finalize(env.state)

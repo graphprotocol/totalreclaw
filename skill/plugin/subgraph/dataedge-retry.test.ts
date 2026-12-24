@@ -129,9 +129,13 @@ function installRelay(sponsored: string[], billingAddress: string | null): Ctl {
   return ctl;
 }
 
+/** A record as the real ones: the owner (field 3), then the given bytes. */
+const record = (body: Buffer, owner = '0xaaaa' + 'a'.repeat(36)) => Buffer.concat([Buffer.from([0x1a, owner.length]), Buffer.from(owner), body]);
+
 function makeMockWasm() {
   return {
     deriveEoa: () => ({ private_key: '0x' + 'a'.repeat(64), address: '0xbbbb' + 'b'.repeat(36) }),
+    smartAccountAddress: () => '0xaaaa' + 'a'.repeat(36),
     encodeSingleCall: (p: Uint8Array) => core.encodeSingleCall(p),
     encodeSingleCallTo: (p: Uint8Array, addr: string) => core.encodeSingleCallTo(p, addr),
     encodeBatchCall: (j: string) => core.encodeBatchCall(j),
@@ -177,10 +181,10 @@ async function scenario(
     await body(ctl, async () => {
       try {
         if (opts.batch) {
-          const r = await submitFactBatchOnChain([Buffer.from([1]), Buffer.from([2])], baseConfig);
+          const r = await submitFactBatchOnChain([record(Buffer.from([1])), record(Buffer.from([2]))], baseConfig);
           return { ok: r.success };
         }
-        const r = await submitFactOnChain(Buffer.from([1, 2, 3]), baseConfig);
+        const r = await submitFactOnChain(record(Buffer.from([1, 2, 3])), baseConfig);
         return { ok: r.success };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -255,7 +259,7 @@ await scenario('env override set', { sponsored: [NEW_BYTES], billing: NEW_EDGE, 
     console.log('# re-fetched billing changed chain_id');
     let msg = '';
     try {
-      await submitFactOnChain(Buffer.from([1, 2, 3]), baseConfig);
+      await submitFactOnChain(record(Buffer.from([1, 2, 3])), baseConfig);
     } catch (e) {
       msg = e instanceof Error ? e.message : String(e);
     }
@@ -286,7 +290,7 @@ await scenario('env override set', { sponsored: [NEW_BYTES], billing: NEW_EDGE, 
     console.log('# unrelated sponsor rejection');
     let msg = '';
     try {
-      await submitFactOnChain(Buffer.from([9]), baseConfig);
+      await submitFactOnChain(record(Buffer.from([9])), baseConfig);
     } catch (e) {
       msg = e instanceof Error ? e.message : String(e);
     }

@@ -383,6 +383,7 @@ def test_a_batch_with_a_save_the_user_asked_for_is_not_dropped(env):
     env.run()
     env.state.track_pending_extract(USER4)
     assert env.state.manual_remember_is_dup_of_pending(USER4)
+    env.state.mark_left_to_extraction(USER4)
     env.answer = "error"
     for _ in range(3):
         env.turn(user=USER4)
@@ -412,6 +413,7 @@ def test_without_a_model_a_save_left_to_extraction_is_still_kept(env):
     env.run()
     env.state.track_pending_extract(USER4)
     assert env.state.manual_remember_is_dup_of_pending(USER4)
+    env.state.mark_left_to_extraction(USER4)
     env.answer = "unavailable"
     for _ in range(3):
         env.turn(user=USER4)

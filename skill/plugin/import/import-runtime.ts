@@ -7,7 +7,7 @@
 // @totalreclaw/core WASM), background batch/chunk execution, and import-state
 // bookkeeping. Self-contained except for `storeExtractedFacts` (which closes
 // over the plugin session keys and stays in index.ts) — injected via
-// configureImportRuntime(). Owns the `_importInProgress` flag that the
+// configureImportRuntime(). Owns the running-imports count that the
 // agent_end hook reads through isImportInProgress()/setImportInProgress().
 //
 // No environment-variable reads live here (env stays in config.ts / entry.ts per the
@@ -83,12 +83,14 @@ function storeExtractedFacts(
 // BUG-2 fix: Skip agent_end extraction during import operations. Import
 // failures previously triggered agent_end -> re-extraction -> re-import loops.
 // The agent_end hook in index.ts reads this via the getter/setter below.
-let _importInProgress = false;
+// A count, not a flag: two imports can run at once, and the pause lasts until
+// the last one ends.
+let _runningImports = 0;
 export function isImportInProgress(): boolean {
-  return _importInProgress;
+  return _runningImports > 0;
 }
 export function setImportInProgress(value: boolean): void {
-  _importInProgress = value;
+  _runningImports = value ? 1 : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,10 +176,9 @@ export async function handlePluginImportFrom(
   const importId = (params.resume_id as string | undefined) ?? crypto.randomUUID();
   const before = params.resume_id ? readImportState(importId) : null;
   const statusAtStart = before?.status;
-  // Set once the import really starts, so that a preview does not set it. It
-  // stays set only when a background task takes over.
+  // Set once the import really starts, so that a preview is not counted. A
+  // background task takes the count over; otherwise the `finally` gives it back.
   let raised = false;
-  let priorInProgress = false;
   let background = false;
 
   try {
@@ -272,8 +273,7 @@ export async function handlePluginImportFrom(
         error: OTHER_FILE,
       };
     }
-    priorInProgress = _importInProgress;
-    _importInProgress = true;
+    _runningImports++;
     raised = true;
 
     // ── Import plan gate (#911): import is a Pro feature on the managed
@@ -440,7 +440,7 @@ export async function handlePluginImportFrom(
         }
       }).finally(() => {
         claim.release();
-        _importInProgress = false;
+        _runningImports--;
       });
 
       return {
@@ -510,7 +510,7 @@ export async function handlePluginImportFrom(
     return { success: false, error: `Import failed: ${msg}` };
   } finally {
     // Restore, don't clear: another import may really be running.
-    if (raised && !background) _importInProgress = priorInProgress;
+    if (raised && !background) _runningImports--;
   }
 }
 
@@ -796,7 +796,6 @@ async function handleChunkImport(
     // Another process took the import over (this one was silent too long).
     if (claim && !claim.stillMine()) {
       logger.warn(`Import ${importId}: another process runs this import now, stopping`);
-      _importInProgress = false;
       return { success: false, import_id: importId, reason: 'taken_over' };
     }
 
@@ -923,7 +922,6 @@ async function handleChunkImport(
   // during its last chunk leaves the state to the new owner.
   if (claim && !claim.stillMine()) {
     logger.warn(`Import ${importId}: another process runs this import now, stopping`);
-    _importInProgress = false;
     return { success: false, import_id: importId, reason: 'taken_over' };
   }
   if (importId) {
@@ -944,7 +942,6 @@ async function handleChunkImport(
         errors: [...finalState.errors, ...[storeError, missingMessage, leftOutMessage, shortenedMessage].filter((line): line is string => !!line)],
       });
     }
-    _importInProgress = false;
   }
 
   return {

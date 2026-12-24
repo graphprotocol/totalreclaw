@@ -206,6 +206,9 @@ export async function runRelayPairCli(
         }
       });
 
+  // A replace takes effect only after a restart; the machine outputs say so.
+  const restart = replace ? { restart_required: true as const } : {};
+
   // 3. Emit the visible surface — single JSON line for non-human modes,
   //    multi-line banner + QR for human mode. Identical layout to the
   //    local-mode runner so callers can swap transparently.
@@ -215,6 +218,7 @@ export async function runRelayPairCli(
       url: session.url,
       pin: session.pin,
       expires_at_ms: expiresAtMs,
+      ...restart,
     };
     stdout.write(JSON.stringify(payload) + '\n');
   } else if (outputMode === 'pair-only') {
@@ -223,6 +227,7 @@ export async function runRelayPairCli(
       pair_url: session.url,
       pin: session.pin,
       expires_at_ms: expiresAtMs,
+      ...restart,
     };
     stdout.write(JSON.stringify(payload) + '\n');
   } else if (outputMode === 'json') {
@@ -234,6 +239,7 @@ export async function runRelayPairCli(
       mode,
       expires_at_ms: expiresAtMs,
       qr_ascii: qrAscii,
+      ...restart,
     };
     stdout.write(JSON.stringify(payload) + '\n');
   } else {
@@ -418,7 +424,14 @@ export async function runRelayPairCli(
       return { status: 'canceled', sid: session.token };
     }
     if (completion.state === 'active') {
-      emitStatus('\nPairing complete. Account is active.\n');
+      // A running gateway has loaded the old account and keeps it until it restarts.
+      emitStatus(replace
+        ? '\nPairing complete. Restart the gateway to use this account (`openclaw gateway restart`): until then it keeps the previous one.\n'
+        : '\nPairing complete. Account is active.\n');
+      // The JSON outputs have no status lines.
+      if (replace && outputMode !== 'human') {
+        opts.io.stderr.write('Restart the gateway to use this account (`openclaw gateway restart`).\n');
+      }
       return { status: 'completed', sid: session.token };
     }
     emitStatus(`\nPairing failed: ${completion.error ?? 'unknown_error'}\n`);

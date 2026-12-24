@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-**Needs `@totalreclaw/core` 2.9.0-rc.3 or later** (the complete-forget functions); `package.json` requires it.
+**Needs `@totalreclaw/core` 2.9.0-rc.5 or later**; `package.json` requires it.
 
 ### Fixed
 - **`setup` removes its copy of the old credentials file only when the new file holds the same server address and user id too** (#942).

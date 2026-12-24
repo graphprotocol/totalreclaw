@@ -1,6 +1,6 @@
 # Architecture
 
-A technical deep dive into how TotalReclaw provides semantic search + knowledge-graph memory over fully encrypted storage — without ever seeing the data.
+A technical deep dive into how TotalReclaw provides semantic search + knowledge-graph memory over encrypted storage — without the server being able to decrypt your memories.
 
 > This document covers the full system design. For a high-level overview, see the [README](../README.md).
 >
@@ -14,7 +14,7 @@ A technical deep dive into how TotalReclaw provides semantic search + knowledge-
 
 ## System Overview
 
-TotalReclaw splits trust across three layers. Encryption and search intelligence run entirely on the client. The relay is a blind intermediary that stores and retrieves opaque blobs. The open network provides permanent, verifiable storage and serverless recovery.
+TotalReclaw splits trust across three layers. Encryption and search intelligence run entirely on the client. The relay is an intermediary that stores and retrieves encrypted blobs and their search tags. The open network provides permanent, verifiable storage and serverless recovery.
 
 ```
   Client (device)               Relay Service                 Open Network
@@ -28,7 +28,7 @@ TotalReclaw splits trust across three layers. Encryption and search intelligence
                                                           └──────────────────┘
 ```
 
-Every operation that touches plaintext — encryption, embedding generation, search re-ranking — happens on the device. The relay only sees SHA-256 hashed tokens and XChaCha20-Poly1305 ciphertext. Even if the relay is fully compromised, memories remain unreadable.
+Every operation that touches plaintext — encryption, embedding generation, search re-ranking — happens on the device. The relay receives memory text only as XChaCha20-Poly1305 ciphertext, next to SHA-256 search tags. A copy of the relay's data does not let anyone decrypt a memory. It does let them recover many of the words, because the word tags are unkeyed today (see [below](#what-the-relay-can-infer-today)).
 
 ---
 
@@ -106,7 +106,12 @@ The 128-bit authentication tag ensures both confidentiality and integrity — an
 - Encryption key or dedup key
 - Plaintext memories
 - Raw embeddings
-- Search query content
+
+### What the relay can infer today
+
+- **Words in your memories and searches.** Word, stem and entity tags are unkeyed SHA-256, so a word list reverses them (summary records also carry an unkeyed type tag that marks them as summaries). Keyed tags will replace them. See [What the search tags reveal](SECURITY.md#what-the-search-tags-reveal).
+- **Which memories are similar, and roughly how much**, from the LSH bucket hashes.
+- **Metadata:** account, number and size of memories, write and delete times, and exact duplicates.
 
 ---
 
@@ -130,7 +135,7 @@ Before storage, the client computes a content fingerprint using `HMAC-SHA256(ded
 
 ## Deduplication
 
-Agents tend to store the same information repeatedly. Over weeks, a vault accumulates multiple copies of facts like "User prefers dark mode" — diluting search results and creating contradictions. TotalReclaw uses a 5-layer dedup pipeline that catches duplicates at every stage while preserving the zero-knowledge guarantee.
+Agents tend to store the same information repeatedly. Over weeks, a vault accumulates multiple copies of facts like "User prefers dark mode" — diluting search results and creating contradictions. TotalReclaw uses a 5-layer dedup pipeline that catches duplicates at every stage without sending plaintext to the server.
 
 | Layer | Method | Threshold | Where | Description |
 | --- | --- | --- | --- | --- |
@@ -149,13 +154,13 @@ Agents tend to store the same information repeatedly. Over weeks, a vault accumu
 
 ## Semantic Search over Encrypted Data
 
-The core challenge: how do you search data the server can't read?
+The core challenge: how do you search data the server cannot decrypt?
 
 TotalReclaw splits search into a server-side candidate retrieval step (using blind indices) and a client-side re-ranking step (using decrypted plaintext).
 
 ### Step 1 — Embedding and LSH (client-side)
 
-Each fact is embedded using Harrier-OSS-v1-270M — a 640-dimensional embedding model. The model runs locally via ONNX Runtime (quantized, ~164MB).
+Each fact is embedded using Harrier-OSS-v1-270M — a 640-dimensional embedding model. The model runs locally via ONNX Runtime (quantized, about 230 MB).
 
 For search queries, a task instruction is prepended to improve retrieval accuracy:
 
@@ -173,7 +178,7 @@ The embedding is then projected through 20 independent LSH hash tables, each wit
 | --- | --- |
 | Embedding model | Harrier-OSS-v1-270M |
 | Dimensions | 640 |
-| Size | ~164MB |
+| Size | about 230 MB |
 | Hash tables | 20 |
 | Bits per table | 32 |
 | Validated recall | 98.1% Recall@8 on real data |
@@ -191,7 +196,7 @@ ORDER BY decay_score DESC
 LIMIT $candidate_pool;
 ```
 
-This returns 400–3,000 encrypted candidates in under 15ms. The relay has no idea what concepts it just matched — it only compared opaque SHA-256 hashes.
+This returns 400–3,000 encrypted candidates in under 15ms. The relay compares only SHA-256 hashes. The word hashes among them are unkeyed, so it can work out many of the matched words; LSH bucket hashes do not name a concept.
 
 ### Step 3 — Decrypt and re-rank (client-side)
 
@@ -218,11 +223,11 @@ RRF is chosen over learned-weight fusion because it's robust without training da
 
 ## Locality-Sensitive Hashing — How It Works
 
-LSH is the bridge that makes blind search possible. Rather than storing raw vectors on the server (which would leak semantic information), the client projects each embedding into hashed buckets.
+LSH is the bridge that makes search over encrypted data possible. Rather than storing raw vectors on the server (which would leak semantic information), the client projects each embedding into hashed buckets.
 
 Each of the 20 hash tables uses random hyperplanes generated deterministically from the user's HKDF seed. For a given embedding vector, each hyperplane produces a single bit: which side of the plane does the vector fall on? 32 hyperplanes produce a 32-bit signature — a bucket ID. Two similar embeddings will share bucket IDs across multiple tables with high probability.
 
-The bucket IDs are then SHA-256 hashed. The server stores these hashed IDs and can match them (via GIN array overlap) without knowing what semantic concept they represent.
+The bucket IDs are then SHA-256 hashed. The server stores these hashed IDs and can match them (via GIN array overlap) without the hyperplanes, so a bucket ID does not name a concept. It does show which memories are alike, and roughly how much: the hashes are unkeyed SHA-256 over 32-bit bucket ids, which are few enough to try them all.
 
 **Why not just download everything?** At 50,000 memories, downloading and decrypting the entire vault for every search is impractical. LSH lets the server do the cheap, fast filtering (narrowing to a few hundred candidates) while the client does the expensive, accurate re-ranking — and neither side has the complete picture.
 
@@ -257,7 +262,7 @@ The relay handles fast day-to-day reads and writes. The network layer is what tu
 | Encryption | XChaCha20-Poly1305 — 256-bit key, 192-bit nonce, 128-bit auth tag |
 | KDF (password) | Argon2id — t=3, m=64 MB, p=4 |
 | KDF (mnemonic) | BIP-39 PBKDF2 — 2048 rounds → HKDF-SHA256 expansion |
-| Embeddings | Harrier-OSS-v1-270M — 640 dimensions, ONNX quantized (~164MB) |
+| Embeddings | Harrier-OSS-v1-270M — 640 dimensions, ONNX quantized (about 230 MB) |
 | LSH | 20 hash tables, 32 bits per table |
 | Blind indices | SHA-256 of word tokens + LSH bucket IDs |
 | Content dedup | HMAC-SHA256 fingerprint |
