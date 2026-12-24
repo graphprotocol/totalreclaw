@@ -1,7 +1,7 @@
 import { TotalReclaw, FactMetadata, RerankedResult } from '@totalreclaw/client';
 import type { ToolContext } from './types.js';
 import { toolError } from './helpers.js';
-import { parseAllowSensitive, screenExplicit, logLabel } from '../pii.js';
+import { parseAllowSensitive, screenExplicit } from '../pii.js';
 import { SENSITIVE_PARAM_SCHEMA } from '../sensitive-schema.js';
 import {
   REMEMBER_TOOL_DESCRIPTION,
@@ -18,6 +18,7 @@ import {
   normalizeReplaces,
   pinnedReplaceResult,
   replacesNotFoundResult,
+  rememberInputError,
   type GateCandidate,
   type GateDecision,
 } from '../remember-gate.js';
@@ -344,8 +345,6 @@ interface StoreSingleFactOptions {
   replaces?: string;
   /** `confirm_token` for a pinned `replaces` target. */
   confirmToken?: unknown;
-  /** Log-safe stand-in for `text` (redacted when the PII filter did not allow it). */
-  logText?: string;
 }
 
 async function storeSingleFact(
@@ -359,7 +358,6 @@ async function storeSingleFact(
     expiresAt,
     scope,
     reasoning,
-    logText,
     force = false,
     replaces,
   } = opts;
@@ -391,7 +389,7 @@ async function storeSingleFact(
     const stop = gateStopResult(decision);
     if (stop) {
       console.error(
-        `Store-time gate: ${String(stop.action)} for "${logText ?? text.slice(0, 60)}..." ` +
+        `Store-time gate: ${String(stop.action)} ` +
           `(existing=${String(stop.existing_fact_id)}, match=${String(stop.match)}, sim=${String(stop.similarity)})`,
       );
       return { ...(stop as unknown as RememberOutput), was_duplicate: true };
@@ -455,6 +453,9 @@ export async function handleRemember(
   const client = ctx.client as TotalReclaw;
   const input = args as Record<string, unknown>;
 
+  const inputError = rememberInputError(input);
+  if (inputError) return toolError(inputError);
+
   // Determine if this is batch or single mode
   const isBatch = Array.isArray(input?.facts) && (input.facts as unknown[]).length > 0;
   const isSingle = typeof input?.fact === 'string';
@@ -502,7 +503,11 @@ export async function handleRemember(
 
       // PRD-04 DEP-4 block-and-tell, per fact. A blocked fact is reported in
       // its result slot with the block notice; the rest of the batch proceeds.
-      const batchPii = screenExplicit(f.text, allowSensitive, confirmToken);
+      const batchPii = screenExplicit(
+        { text: f.text, reasoning: f.reasoning, others: { type: f.type, scope: f.scope } }, // stored as tags
+        allowSensitive,
+        confirmToken,
+      );
       if (batchPii.notice) {
         results.push({
           success: false,
@@ -525,7 +530,6 @@ export async function handleRemember(
           force: normalizeForce(f.force),
           replaces: normalizeReplaces(f.replaces),
           confirmToken,
-          logText: logLabel(f.text, batchPii.decision),
         });
 
         if (storeResult.action === 'already_stored') {
@@ -592,9 +596,31 @@ export async function handleRemember(
     }
   }
 
+  // Support both top-level and metadata-nested scope/reasoning for flexibility.
+  const topLevelScope = typeof (input as Record<string, unknown>).scope === 'string'
+    ? (input as Record<string, unknown>).scope as string
+    : undefined;
+  const topLevelReasoning = typeof (input as Record<string, unknown>).reasoning === 'string'
+    ? (input as Record<string, unknown>).reasoning as string
+    : undefined;
+  const metaScope = typeof (singleInput.metadata as Record<string, unknown> | undefined)?.scope === 'string'
+    ? ((singleInput.metadata as Record<string, unknown>).scope as string)
+    : undefined;
+  const metaReasoning = typeof (singleInput.metadata as Record<string, unknown> | undefined)?.reasoning === 'string'
+    ? ((singleInput.metadata as Record<string, unknown>).reasoning as string)
+    : undefined;
+
   // PRD-04 DEP-4 block-and-tell. First gate after validation, so a blocked
   // value never reaches a log line below.
-  const singlePii = screenExplicit(singleInput.fact, allowSensitive, confirmToken);
+  const singlePii = screenExplicit(
+    {
+      text: singleInput.fact,
+      reasoning: topLevelReasoning ?? metaReasoning,
+      others: { type: singleInput.metadata?.type, scope: topLevelScope ?? metaScope }, // stored as tags
+    },
+    allowSensitive,
+    confirmToken,
+  );
   if (singlePii.notice) {
     return {
       content: [{ type: 'text', text: JSON.stringify(singlePii.notice) }],
@@ -602,20 +628,6 @@ export async function handleRemember(
   }
 
   try {
-    // Support both top-level and metadata-nested scope/reasoning for flexibility.
-    const topLevelScope = typeof (input as Record<string, unknown>).scope === 'string'
-      ? (input as Record<string, unknown>).scope as string
-      : undefined;
-    const topLevelReasoning = typeof (input as Record<string, unknown>).reasoning === 'string'
-      ? (input as Record<string, unknown>).reasoning as string
-      : undefined;
-    const metaScope = typeof (singleInput.metadata as Record<string, unknown> | undefined)?.scope === 'string'
-      ? ((singleInput.metadata as Record<string, unknown>).scope as string)
-      : undefined;
-    const metaReasoning = typeof (singleInput.metadata as Record<string, unknown> | undefined)?.reasoning === 'string'
-      ? ((singleInput.metadata as Record<string, unknown>).reasoning as string)
-      : undefined;
-
     const storeResult = await storeSingleFact(client, {
       text: singleInput.fact,
       importance: singleInput.importance ?? 5,
@@ -626,7 +638,6 @@ export async function handleRemember(
       force: normalizeForce(singleInput.force),
       replaces: normalizeReplaces(singleInput.replaces),
       confirmToken,
-      logText: logLabel(singleInput.fact, singlePii.decision),
     });
 
     if (_onRememberCallback && storeResult.success && !isGateStopAction(storeResult.action)) {

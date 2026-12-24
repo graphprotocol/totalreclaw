@@ -1,0 +1,170 @@
+"""#1027 follow-ups: each yes stays with its own question, a result that stores
+nothing keeps the answers given, and the notices at the next turn."""
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from totalreclaw.agent.pending_store import PendingStoreQueue
+from totalreclaw.hermes import hooks
+from totalreclaw.operations import ForgetResult
+from totalreclaw.pii import note_turn_completed
+from totalreclaw.write_gate import GateDecision, GateMatch
+
+from .test_confirm_answers_1027 import _pinned_gate
+from .test_forget_sticks_605 import env  # noqa: F401
+from .test_forget_write_guards_934 import (  # noqa: F401
+    SCUBA, SECRET_FACT, _drain, _queued_on_chain, _remember, _stored,
+    distinct_embeddings, fake_embedding, forgot,
+)
+
+ARGS = {"allow_sensitive": True}
+
+
+def _ask(state, token, args=ARGS, text=SECRET_FACT):
+    """One call, after a completed turn: ``(question asked or None, result)``."""
+    note_turn_completed()
+    out = _remember(state, text, args={**args, **({"confirm_token": token} if token else {})})
+    return out.get("confirmation_required") or out.get("blocked"), out
+
+
+@pytest.mark.parametrize("last", ["pinned_remember", "restates_forgotten"])
+def test_the_yes_to_a_later_question_covers_only_what_it_named(env, last):  # noqa: F811
+    state, client, vault = env
+    client.forget_ledger.record("c1", SECRET_FACT, fake_embedding(SECRET_FACT))
+    pin = ["pin-1"]
+    if last == "pinned_remember":
+        with _pinned_gate(lambda: pin[0]):
+            token, asked = None, []
+            for _ in range(3):
+                question, out = _ask(state, token)
+                token = out.get("confirm_token")
+                asked.append(question)
+            assert asked == ["sensitive", "restates_forgotten", "pinned_remember"], out
+            pin[0] = "pin-2"
+            question, out = _ask(state, token)
+    else:
+        # The forget list names another entry at the next call.
+        _, first = _ask(state, None)
+        _, second = _ask(state, first["confirm_token"])
+        assert second["confirmation_required"] == last, second
+        client.forget_ledger.release_ids(["c1"])
+        client.forget_ledger.record("c2", SECRET_FACT, fake_embedding(SECRET_FACT))
+        question, out = _ask(state, second["confirm_token"])
+    assert question == last and _stored(vault) == [], out
+
+
+def test_a_replay_of_the_last_token_asks_from_the_start(env):  # noqa: F811
+    state, client, vault = env
+    with _pinned_gate():
+        _, first = _ask(state, None)
+        _, second = _ask(state, first["confirm_token"])
+        _, done = _ask(state, second["confirm_token"])
+        assert done["stored"] is True, done
+        question, out = _ask(state, second["confirm_token"])
+    assert question == "sensitive" and _stored(vault) == [SECRET_FACT], out
+
+
+def test_a_yes_to_the_request_question_answers_no_other(env):  # noqa: F811
+    from totalreclaw.forgotten_confirm import CATEGORY, REQUEST_CATEGORY
+    from totalreclaw.pii import Answers, confirmations
+
+    token = confirmations.issue(REQUEST_CATEGORY, "a\x001\x00f1")
+    note_turn_completed()
+    assert Answers(token).redeem(confirmations, CATEGORY, "a\x001\x00f1") == "category_mismatch"
+
+
+def test_a_result_that_stores_nothing_keeps_the_yes(env):  # noqa: F811
+    state, client, vault = env
+    # Sensitive text is never "already pending": that case needs another yes.
+    text, args = SECRET_FACT, ARGS
+    _, first = _ask(state, None, args, text)
+
+    async def similar(client_, text, emb, mode="explicit", exclude_ids=(), **kw):
+        if mode == "exact_only":
+            return GateDecision(action="store", match=None)
+        return GateDecision(
+            action="confirm", match=GateMatch("m1", "Other", "near_duplicate", 0.9, False))
+
+    with patch("totalreclaw.write_gate.check_store", new=similar):
+        _, second = _ask(state, first["confirm_token"], args, text)
+        assert second.get("possible_duplicate"), second
+        assert ("allow_sensitive" in second["reason"]) is bool(args) and _stored(vault) == []
+        question, out = _ask(state, second["confirm_token"], {**args, "force": True}, text)
+    assert question is None and out["stored"] is True, out
+
+
+def test_an_ordinary_duplicate_result_has_no_token(env):  # noqa: F811
+    state, client, vault = env
+    state._extraction_works = True
+    with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
+        out = _remember(state, "User likes jazz")
+    assert out["suppressed"] and "confirm_token" not in out, out
+
+
+def test_one_notice_that_fails_does_not_lose_the_other(forgot, tmp_path):  # noqa: F811
+    client, state, vault = forgot
+    queue = PendingStoreQueue(tmp_path / "q.sealed", bytes(range(32)))
+    queue.take_unsaved_notice = lambda: "UNSAVED"
+
+    def boom():
+        raise TypeError("x")
+
+    queue.take_given_up_notice = boom
+    with patch.object(type(client), "pending_store", new=queue, create=True):
+        out = hooks.pre_llm_call(state, is_first_turn=False, user_message="hi")
+    assert "UNSAVED" in out["context"]
+
+
+def test_no_queue_file_means_no_lock(tmp_path):
+    queue = PendingStoreQueue(tmp_path / "q.sealed", bytes(range(32)))
+    with patch.object(queue._file, "lock", side_effect=AssertionError("locked")):
+        assert queue.take_given_up_notice() is None
+
+
+def test_a_note_is_still_told_when_the_file_is_there(forgot, tmp_path):  # noqa: F811
+    client, state, vault = forgot
+    queue = _queued_on_chain(client, vault, tmp_path)
+    client.fact_removed = AsyncMock(return_value=False)
+    client.forget = AsyncMock(return_value=ForgetResult(success=False, fact_id="q1"))
+    for _ in range(5):
+        _drain(client, state, queue)
+    assert "q1" in queue.take_given_up_notice()
+    assert queue.take_given_up_notice() is None and SCUBA not in str(queue._load())
+
+
+def test_a_yes_to_the_request_question_is_never_left_to_auto_extraction(env, monkeypatch):  # noqa: F811
+    state, client, vault = env
+    monkeypatch.setattr(state, "manual_remember_is_dup_of_pending", lambda t: True)
+    state._extraction_works = True
+    monkeypatch.setattr(
+        "totalreclaw.forget_write.core_check", lambda *a: {"decision": "request", "id": "f1"})
+    _, first = _ask(state, None, {}, SCUBA)
+    _, second = _ask(state, first["confirm_token"], {}, SCUBA)
+    assert not second.get("suppressed"), second
+
+
+def test_a_note_told_while_waiting_for_the_lock_is_not_told_again(forgot, tmp_path):  # noqa: F811
+    from contextlib import contextmanager
+
+    from totalreclaw.agent import pending_store
+
+    client, state, vault = forgot
+    queue = _queued_on_chain(client, vault, tmp_path)
+    client.fact_removed = AsyncMock(return_value=False)
+    client.forget = AsyncMock(return_value=ForgetResult(success=False, fact_id="q1"))
+    for _ in range(5):
+        _drain(client, state, queue)
+    real = queue._file.lock
+    notes = {pending_store._note_key(e) for e in queue._load() if pending_store._given_up(e)}
+    assert notes
+
+    @contextmanager
+    def told_by_another_turn():
+        with real():
+            pending_store._TOLD[str(queue.path)] = notes
+            yield
+
+    queue._file.lock = told_by_another_turn
+    assert queue.take_given_up_notice() is None

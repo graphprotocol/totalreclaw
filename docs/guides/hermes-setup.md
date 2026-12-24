@@ -16,7 +16,7 @@ This document describes how the agent installs and sets up TotalReclaw on Hermes
 | stable (default) | newest final | `pip install totalreclaw` |
 | latest RC | newest pre-release | `pip install --pre --upgrade totalreclaw` |
 
-<!-- LATEST_RC -->_Most recent RC published: `2.7.0rc7`._<!-- /LATEST_RC --> <sub>(display only — auto-bumped by `publish-python-client.yml` on each RC cut; the install commands above are version-agnostic, so this number never affects an install.)</sub>
+<!-- LATEST_RC -->_Most recent RC published: `2.7.0rc8`._<!-- /LATEST_RC --> <sub>(display only — auto-bumped by `publish-python-client.yml` on each RC cut; the install commands above are version-agnostic, so this number never affects an install.)</sub>
 
 **Both rows are version-agnostic by design — neither pins a number, so this table never goes stale when an RC is cut.** `pip install totalreclaw` always lands the newest *final*; `pip install --pre --upgrade totalreclaw` always lands the newest *pre-release*. To install a SPECIFIC version, pin it: `pip install --pre totalreclaw==<version>`. `pip index versions totalreclaw` shows exactly what's live on PyPI.
 
@@ -263,6 +263,51 @@ The agent never generates the recovery phrase. Only the user's browser does, via
 
 ---
 
+### Recovery phrase checks
+
+A recovery phrase must be generated, never invented. TotalReclaw checks the
+BIP-39 checksum:
+
+| What it finds | What happens |
+|---|---|
+| Wrong checksum | The phrase is refused. Check it against your written copy, or create a new one. |
+| Extra spaces, tabs or line breaks between the words of a stored phrase | Refused. Keep an exact copy of the old text first, then write the words with single spaces, or pair again. |
+| Other unusual characters that still work (for example a no-break space) | The vault opens as before. `totalreclaw doctor` shows a warning. Keep the stored text as it is. |
+
+A phrase you type or pair is put into standard form before it is checked.
+
+A stored phrase with an unknown word, in upper case or with the wrong number of
+words, and a damaged key bundle, are handled the same way: the plugin loads,
+says why, and you can pair again with `replace`.
+
+Stored credentials are never treated as "no account". If Hermes cannot load them
+(a refused phrase, or a locked or missing keychain entry), pairing needs
+`replace` and your confirmation on the pairing page. Pairing and `hermes setup`
+keep a copy of the old file before they write over it
+(`credentials.json.replaced-<time>`, readable only by you). Delete the copy only
+when you have the old account's recovery phrase written down, or no longer want
+that account.
+
+When a stored phrase is refused, the plugin still loads, and every memory tool
+says why. Your account and its file are left as they are.
+
+- Phrase in `credentials.json`: correct it there, or ask your agent to pair a
+  different account (`totalreclaw_pair` with `replace`). The pairing page asks
+  you to confirm, and the old file is kept.
+- Phrase in `TOTALRECLAW_RECOVERY_PHRASE`: remove or correct the variable and
+  restart Hermes. Pairing and setup refuse until then.
+
+### A credentials file that cannot be read
+
+`credentials.json` can be the only copy of your recovery phrase. If it is not
+UTF-8 text or not a JSON object, TotalReclaw copies it to
+`credentials.json.unreadable-<time>` (mode 0600, same folder) before setup or
+pairing writes over it. The log names the copy, and `hermes setup` prints its
+path. If the copy cannot be made, nothing is written. With
+`TOTALRECLAW_RECOVERY_PHRASE` set, the session still starts from the variable
+and the file stays as it is. The copy can hold your phrase in plain text:
+delete it only when you have that phrase written down.
+
 ## Post-setup
 
 After credentials.json is confirmed present (step 4 above), call `totalreclaw_status` once and send a single message containing:
@@ -396,9 +441,84 @@ filesystem.
 
 ---
 
+## Group chats
+
+Memory works in direct chats. Groups need to be allowed by the owner.
+
+- Direct chats, the command line, the terminal UI and the desktop app work as described in this guide.
+- In a group, a channel or a thread, TotalReclaw does not recall, save or summarize, and every TotalReclaw tool answers `memory_off_in_group`. Nothing said there is kept for later. A webhook counts as a group.
+- A sub-agent follows the chat it was started from. A scheduled job follows the chat it was created in and every chat it delivers to; if one of them is a group that is not allowed, memory is off in the job.
+- A scheduled job that you created in a direct chat has memory when it answers in a direct chat, or only in Hermes' own log (`deliver: local`). The chat that a failure is reported to counts too. Every other job (created on the command line or over the HTTP API, or for a chat that Hermes cannot find) and every worker of the task board has none. To allow them, send `/totalreclaw-groups allow jobs`. Groups stay off in them unless they are allowed.
+- For a task that `/bg` starts, Hermes does not tell every part of the plugin which chat it belongs to. TotalReclaw tools can be off in it, also in a direct chat.
+- If Hermes does not say what kind of chat it is, memory is off in that chat. The same is true for platforms where "direct" does not mean one person, such as `ntfy` and `raft`.
+- A message from another agent counts like a group, also when the agent runs on another computer of yours: the answer goes to the sender. The id is that of the sender: `bot:<profile>`, `bot:<computer>/<profile>` or `a2a:<name>`. When Hermes gives no name for the sender, the id ends in `:?` and cannot be allowed; for `a2a`, give each agent its own token (`A2A_PEER_TOKENS`). The list and the commands below hold these senders too. This is known where Hermes says who wrote the message; a background command, a `/bg` task or a scheduled job that such a message started does not carry the sender.
+
+To allow a group:
+
+1. Write to the agent once in the group.
+2. In your direct chat with the agent, send `/totalreclaw-groups`. It lists the groups with a number: `1. telegram:-1001234567890 (first seen 2026-12-23): off. Name: Family.` A group chooses its own name, so check the id when two names look the same.
+3. Send `/totalreclaw-groups allow 1`.
+
+| Command | What it does |
+|---|---|
+| `/totalreclaw-groups` | Lists the groups and says if scheduled jobs are on. |
+| `/totalreclaw-groups allow 1` | Memory on in group 1. |
+| `/totalreclaw-groups block 1` | Memory off in group 1. What was not saved yet is dropped, also what waits on disk. |
+| `/totalreclaw-groups remove 1` | Memory off in group 1, and the group leaves the list. The list holds at most 20 groups. |
+| `/totalreclaw-groups allow jobs` / `block jobs` | Memory on or off in jobs and board workers without a direct chat. |
+
+The command needs a Hermes with plugin commands; it was tested with Hermes 0.22.5 and 0.23.4. On an older Hermes use `totalreclaw groups` in the terminal. In Telegram, use `/totalreclaw_groups` or type the command: a tap on `/totalreclaw-groups` can send only its first part. In Slack a new command appears after you update the app manifest; until then use `/hermes totalreclaw-groups`.
+
+No restart is needed. An "allow" counts from that moment: TotalReclaw saves what is said in the group after it. A number is never used again for another group. In place of the number you can give the full id, also when the list cannot be read. The same commands work in the terminal as `totalreclaw groups`, `totalreclaw groups allow 1` and so on. In a chat the command works only when the chat is direct, and it is not a tool that the agent can call. Anybody who may write to the agent directly can use it, unless you set `allow_admin_from` for the platform in Hermes: then only these people can. After the agent has seen a group that is not allowed, it tells you about this rule in your direct chat. It stops when an answer has shown it, when you use the command, or after three turns. With `allow_admin_from`, only these people get it.
+
+One exception to "dropped": conversations and facts that an older version left waiting have no group noted and are still saved.
+
+The setting is in `~/.totalreclaw/groups.json` (mode 0600):
+
+```json
+{"allowed": ["telegram:-1001234567890"], "since": {"telegram:-1001234567890": 1798040000000}, "jobs": false}
+```
+
+The id is `<platform>:<chat id>`. Upper and lower case do not matter. Leave out words such as `group:` in front of the id: a Signal group is `signal:<id>`. The list with names and dates, without message text, is in `~/.totalreclaw/groups-seen.json`. One id covers all topics of a Telegram group and all threads of a Slack channel. A Discord thread has its own id. There is no value for "all groups". `since` is the time of each "allow", in milliseconds since 1970; the command writes it, and you can leave it out when you edit the file.
+
+If the file cannot be read, no group is allowed. What waits to be saved is kept until the file is correct again, and the agent tells you in your direct chat.
+
+`jobs` differs between agents: in Hermes a job between direct chats has memory without it; in OpenClaw every scheduled job needs it.
+
+Everybody in an allowed group who can talk to the agent can read, change and add to your memory. If you allow a Discord text channel, this also includes everybody who speaks in a voice channel that is linked to it.
+
+**Hermes' own notes:** Hermes can still write to its `USER.md` and `MEMORY.md` in a group. TotalReclaw does not copy a note that was written in a group that is not allowed, also not later. The same is true in an allowed group while Hermes' conversation is older than the "allow" or was compacted; start a new conversation with `/new` to have such notes copied. The same is also true after another agent that is not allowed wrote in a conversation: notes from the rest of it, also from your own messages there, are not copied. If Hermes changes such a note or merges it with another one in a direct chat, the new text is copied.
+
+**Known limits:**
+
+- Notes that Hermes wrote before this version, or before you installed TotalReclaw, carry no mark of the chat they are from. They can still be copied.
+- Where Hermes names no chat and nothing says that the conversation came from a group, a new note is not copied at that moment. A later direct chat copies it. A note from a `/bg` task of a group is not copied later when TotalReclaw is the active memory provider, as it is after the setup.
+- A note from a conversation that was begun in another chat and goes on in Hermes' app is never copied, also when that chat was a direct one, because Hermes does not say which it was.
+- Hermes also starts turns itself, for example when a background command has finished. Such a turn follows the chat it answers in.
+- A group conversation that you continue in Hermes' app after `/new` has no memory. The same is true for a direct one, because Hermes does not say which it was.
+- With `plugins.isolation: host` in Hermes' settings, the plugin runs in a process of its own that never knows the chat. Memory is off there in every chat. The default is `in_process`.
+- A chat platform's own bot that writes to the agent in a direct chat is recognised late when TotalReclaw is not the memory provider in Hermes. Memory is on for its message then.
+- When a message in an allowed group quotes an older one, the quote is part of the message.
+
+**An agent with a shell:** this setting covers TotalReclaw's own tools and automatic memory. `totalreclaw groups allow` refuses to run in the shell of an agent, but an agent that has a shell or file tool in a group can still change the file or read the TotalReclaw folder. Use Hermes' tool settings or a sandbox to take those tools away in groups.
+
+## Dates in memories
+
+When a memory depends on a date, TotalReclaw saves the calendar date: "the dentist is tomorrow" becomes the actual day. It uses the timezone set in Hermes (`timezone` in `~/.hermes/config.yaml`), or the machine's if none is set. On a server in another timezone, set it, or dates can be a day off.
+
 ## Extraction model
 
 TotalReclaw extracts memories with the LLM provider Hermes already uses (same key), and picks the model automatically: a tested default per provider (on z.ai: `glm-5.3-flash` on the Coding Plan, `glm-4.5-flash` on the Standard/PAYG endpoint). If that model isn't available on the user's plan, it moves to the next candidate and finally to the chat model. There is nothing to configure. Extraction calls go to the z.ai endpoint Hermes is configured for (`model.base_url` in `config.yaml`, or `GLM_BASE_URL` / `ZAI_BASE_URL` in `.env`); a configured endpoint is never switched, so Coding-plan calls stay on the Coding endpoint.
+
+The extraction uses only the model provider that you chose.
+
+- **Provider:** `model.provider` in the Hermes `config.yaml` (of `HERMES_HOME` or the active profile). If the config names none: `HERMES_INFERENCE_PROVIDER`, else an OpenRouter key, else your only key for OpenAI, Gemini, z.ai, Anthropic, DeepSeek or xAI, else `active_provider` in `auth.json`.
+- **Key:** that provider's own key, from `auth.json` or the Hermes `.env`, in the order Hermes takes them. A `custom` server on this computer also works without a key.
+- **Address:** the one Hermes uses. A stored sign-in keeps its own address. Else `model.base_url`, else that provider's variable, else its default. For z.ai, `ZAI_BASE_URL` can pick one of z.ai's two addresses.
+- **No call when the address is not certain**, for example when `model.base_url` and the provider's variable differ, or when the provider is `openai` and `model.base_url` is set (Hermes does not use it: set `custom` or `openai-api`).
+- **Queued chats** are processed only under the Hermes home they came from.
+- **`/model` in one session** is not followed: the extraction reads `config.yaml`.
+- **If this cannot be resolved:** automatic memory is off. `totalreclaw_status` and `totalreclaw extraction-model` say why and what to set. `totalreclaw_remember` and `totalreclaw_recall` still work.
 
 If the user asks for a specific model to extract or store memories, call `totalreclaw_set_extraction_model` with that model id (`default` goes back to automatic). It applies from the next turn: no `.env` edit, no restart. `totalreclaw_status` reports the model in use and why (`extraction_model.source`). An operator-set `TOTALRECLAW_EXTRACTION_MODEL` takes precedence over the user's choice.
 
@@ -429,6 +549,38 @@ If the user asks for a specific model to extract or store memories, call `totalr
 - **The user wants TotalReclaw to be their only memory** (no local `USER.md` / `MEMORY.md`): run `"$(dirname "$HERMES_PYTHON")/totalreclaw" activate-memory-provider --exclusive` and restart the gateway. To undo it: `hermes config set memory.memory_enabled true`, `hermes config set memory.user_profile_enabled true`, restart.
 - **Hermes says `config.yaml` has a formatting error / `found duplicate key "user_profile_enabled"` and runs on default settings:** a TotalReclaw version before 2.5.3 activated the memory provider by appending keys to the `memory:` block. Install 2.5.3 or later (step 2), then run `"$(dirname "$HERMES_PYTHON")/totalreclaw" activate-memory-provider` once — it rewrites those keys in place and removes the duplicate.
 - **`hermes chat` fails with `Gateway connection failed; no local fallback (TypeError)` right after installing TotalReclaw:** a TotalReclaw version before 2.5.3 capped `websockets` below 14 and downgraded Hermes' copy. Install 2.5.3 or later (step 2), which allows Hermes' version, and restore it: `"$PIP_PYTHON" -m pip --python "$HERMES_PYTHON" install "websockets>=15"`.
+
+---
+
+## Post-quantum TLS
+
+The connection to the relay can use the hybrid post-quantum key exchange
+`X25519MLKEM768`. This protects what travels over that connection against
+someone who records it now and breaks it with a quantum computer later. Stored
+memories are already encrypted with symmetric keys, so this is not urgent for
+them.
+
+The Python client uses the OpenSSL that its interpreter is linked to. OpenSSL
+3.5 or newer offers the hybrid group by default. With an older OpenSSL, assume
+that the connection uses classical TLS. Everything else works the same.
+
+**Check:** run `totalreclaw doctor` with the Python that runs Hermes. The first
+line says what that Python's OpenSSL can offer. The connection uses the hybrid
+group only if the relay, or the proxy in front of it, offers it too.
+The client also logs one line per process on an older OpenSSL;
+`TOTALRECLAW_TLS_NOTICE=0` silences it. The check reads the library version
+only. A system crypto policy can still remove the group.
+
+**Fix,** in order of preference:
+
+1. Use an operating system that ships OpenSSL 3.5 or newer, for example Debian
+   13 or Ubuntu 26.04.
+2. Run Hermes on a uv-managed Python (`uv python install 3.13`), which brings
+   its own OpenSSL 3.5.
+3. In a container, use a base image with OpenSSL 3.5 or newer. Check it with
+   `python -c "import ssl; print(ssl.OPENSSL_VERSION)"`.
+
+Do not disable certificate verification or replace the TLS library to get this.
 
 ---
 
@@ -473,7 +625,7 @@ This grep-reads `~/.hermes/config.yaml` (or `$HERMES_HOME/config.yaml`) and does
 - **TotalReclaw is the canonical cross-session store**, derived from your recovery phrase: end-to-end encrypted, on chain, shared with the user's other agents, and recoverable on any device or container by re-importing the phrase via `totalreclaw_pair`. The agent is told to remember and recall with `totalreclaw_remember` / `totalreclaw_recall`.
 - **New and edited built-in entries are copied into TotalReclaw; removals are not.** When the agent uses Hermes' `memory` tool, an add is stored and an edit (replace or patch) stores the new text. The old memory is forgotten only when the edit is clearly the same fact reworded (for example "prefers tea" → "prefers green tea") and it clearly matches one memory in the vault; when entries are merged into one, or the text changes a lot, the old memories are kept. **A removal never deletes anything from TotalReclaw:** the built-in stores are size-capped (about 2,200 and 1,375 characters), and Hermes removes or merges entries to make room, so a removal usually means "evicted from the short profile", not "forget this".
 - **To forget something, the agent calls `totalreclaw_forget`** (after `totalreclaw_recall` to find it), and also removes it from the built-in memory if it's there. Its system-prompt block says so.
-- **Changes Hermes doesn't report are caught at session start and end.** Hermes (0.22.5) doesn't pass writes from its background memory review, or hand edits, to memory providers. So TotalReclaw also compares `USER.md` / `MEMORY.md` with the entries it last saw, when a session starts and ends, and applies the same rules: new entries are stored, a same-fact edit replaces the old memory, a merge keeps the old memories, and a removed entry stays in TotalReclaw. The first time, it saves every existing entry once. It does at most 50 changes per run (the rest follow next time), skips entries Hermes flags as unsafe, and masks secrets the way Hermes does before anything leaves the machine. What it last saw is kept in `~/.totalreclaw/hermes-memory-snapshot-<id>.json` (readable only by you). `TOTALRECLAW_HERMES_MEMORY_RECONCILE=0` in the gateway's environment turns this off.
+- **Changes Hermes doesn't report are caught at session start and end.** Hermes (0.22.5) doesn't pass writes from its background memory review, or hand edits, to memory providers. So TotalReclaw also compares `USER.md` / `MEMORY.md` with the entries it last saw, when a session starts and ends, and applies the same rules: new entries are stored, a same-fact edit replaces the old memory (only after the new one is confirmed, and never a pinned one), a merge keeps the old memories, and a removed entry stays in TotalReclaw. The first time, it saves every existing entry once. It does at most 50 changes per run (the rest follow next time), skips entries Hermes flags as unsafe, and masks secrets the way Hermes does before anything leaves the machine. What it last saw is kept in `~/.totalreclaw/hermes-memory-snapshot-<id>.json` (readable only by you). `TOTALRECLAW_HERMES_MEMORY_RECONCILE=0` in the gateway's environment turns this off.
 - **For any user-facing recall query, the agent calls `totalreclaw_recall`** even when USER.md may already contain a relevant fact in context (see Recall behaviour). This forces the answer through the canonical TotalReclaw read path.
 
 **To make TotalReclaw the only memory**, run `activate-memory-provider --exclusive` and restart. It also sets `memory.memory_enabled: false` and `memory.user_profile_enabled: false`, and Hermes then stops loading and writing `USER.md` / `MEMORY.md` (`hermes memory status` shows both as disabled). That also drops the always-loaded profile and the background review's memory writes. A later plain `activate-memory-provider` keeps this choice. TotalReclaw versions before 2.5.3rc4 did this on every activation. The first gateway start on 2.5.3rc4 or later turns those stores back on, once per Hermes home (gateway log: `turned Hermes' built-in memory back on … Takes effect at the next gateway restart`); running `activate-memory-provider` does the same.

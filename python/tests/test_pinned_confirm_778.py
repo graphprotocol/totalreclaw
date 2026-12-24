@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from totalreclaw.hermes import tools
-from totalreclaw.operations import ForgetResult
 from totalreclaw.pii import note_turn_completed
 from totalreclaw.write_gate import GateDecision, GateMatch
 
@@ -22,8 +21,8 @@ FID = "fact-pinned-1"
 # name, tool fn, client method, args, ok-result from the client, done key
 OPS = {
     "forget": (
-        tools.forget, "forget", {"fact_id": FID},
-        ForgetResult(success=True, fact_id=FID, pinned=True), "deleted",
+        tools.forget, "complete_forget", {"fact_id": FID},
+        {"deleted": True, "fact_id": FID, "was_pinned": True}, "deleted",
     ),
     "unpin": (
         tools.unpin, "unpin_fact", {"fact_id": FID},
@@ -48,9 +47,23 @@ def _setup(op, pinned=True):
     client = MagicMock()
     client.get_fact_pin_status = AsyncMock(return_value=pinned)
     setattr(client, method, AsyncMock(return_value=result))
+    mutator = getattr(client, method)
+    if method == "complete_forget":
+        # The forget asks through the callback; ``mutator`` stands for what it
+        # does once nothing stops it.
+        mutator = AsyncMock(return_value=result)
+
+        async def complete_forget(fact_id, *, confirm_pinned):
+            if await client.get_fact_pin_status(fact_id):
+                notice = confirm_pinned(fact_id)
+                if notice is not None:
+                    return notice
+            return await mutator(fact_id)
+
+        client.complete_forget = complete_forget
     state = MagicMock()
     state.get_client.return_value = client
-    return fn, client, getattr(client, method), state, dict(args), done_key
+    return fn, client, mutator, state, dict(args), done_key
 
 
 @pytest.mark.asyncio
@@ -154,10 +167,22 @@ async def test_pin_lookup_failure_fails_closed(op):
 
 @pytest.mark.asyncio
 async def test_mirror_forget_does_not_prompt():
+    """It cannot ask, so a pinned memory is kept (#886)."""
     fn, client, mutator, state, args, _ = _setup("forget")
     out = json.loads(await fn(args, state, _from_mirror=True))
+    assert out["deleted"] is False and out["kept_pinned"] is True
+    assert "confirmation_required" not in out
+    mutator.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mirror_forget_of_an_unpinned_memory_goes_through():
+    # The mirror removes one row (``client.forget``), not the complete forget.
+    fn, client, mutator, state, args, _ = _setup("forget", pinned=False)
+    client.forget = AsyncMock(return_value={"success": True, "fact_id": FID})
+    out = json.loads(await fn(args, state, _from_mirror=True))
     assert out["deleted"] is True
-    client.get_fact_pin_status.assert_not_awaited()
+    client.forget.assert_awaited_once()
 
 
 @pytest.mark.asyncio

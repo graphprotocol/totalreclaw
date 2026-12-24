@@ -84,7 +84,7 @@ export function deduplicateBatch(
       if (similarity >= threshold) {
         isDuplicate = true;
         logger.info(
-          `Semantic dedup: skipping "${fact.text}" (cosine=${similarity.toFixed(3)} >= ${threshold} with "${keptFact.text}")`,
+          `Semantic dedup: skipping a fact (cosine=${similarity.toFixed(3)} >= ${threshold} with a kept one)`,
         );
         break;
       }

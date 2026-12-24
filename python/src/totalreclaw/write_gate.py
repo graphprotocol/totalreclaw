@@ -45,6 +45,7 @@ import struct
 import threading
 import time
 import unicodedata
+import uuid
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -287,6 +288,48 @@ def decide_write(
 # Recent-write ledger
 # ---------------------------------------------------------------------------
 
+#: How long the blob of a write stays: a lost one can be sent again for a day
+#: (userop.STALE_MAX_AGE_S), counted from after the send, hence the extra hour.
+UNSENT_TTL_SECONDS = 25 * 3600
+#: Stored writes whose blob is kept until the subgraph lists them.
+BLOB_MAX_ENTRIES = 2000
+BLOB_PRUNE_SECONDS = 1.0
+
+
+def register_writes(ledger: "RecentWriteLedger", facts: Iterable[dict]) -> list[dict]:
+    """Give every fact of one write call its id, and record it as not yet sent,
+    before the first send: a forget that runs during the call can then stop
+    the ones it hits (#934). Returns copies that carry ``_write_id``."""
+    out = [dict(f, _write_id=str(uuid.uuid4())) for f in facts]
+    ledger.record_pending((f["_write_id"], json.dumps({
+        "text": f.get("text") or "",
+        "type": f.get("fact_type") or "claim",
+        "source": f.get("provenance") or "user",
+        "reasoning": f.get("reasoning") or "",
+        "entities": f.get("entities") or [],
+        "metadata": f.get("extra_metadata") or {},
+    }, ensure_ascii=False, default=lambda o: getattr(o, "__dict__", None) or str(o))) for f in out)
+    return out
+
+
+async def store_unblocked(
+    ledger: "RecentWriteLedger", group: list, store: Callable[[list], Any]
+) -> tuple[list, list]:
+    """``store(group)``, and when a forget stopped one of its facts, store the
+    others without it. Returns ``(facts stored, ids)``."""
+    from .userop import NothingSentError  # heavy: not at plugin import (#726)
+
+    while group:
+        try:
+            return group, await store(group)
+        except NothingSentError:
+            rest = [f for f in group if not ledger.is_blocked(f.get("_write_id"))]
+            if len(rest) == len(group):
+                raise
+            group = rest
+    return [], []
+
+
 class RecentWriteLedger:
     """Facts this process wrote in the last ``ttl_seconds``, plus ids it
     recently forgot. In memory only; thread-safe (the Hermes mirror worker and
@@ -304,9 +347,76 @@ class RecentWriteLedger:
         self._lock = threading.Lock()
         self._entries: "OrderedDict[str, tuple[float, dict]]" = OrderedDict()
         self._forgotten: "OrderedDict[str, float]" = OrderedDict()
+        # The plaintext blobs this process wrote, for a forget (#934): the
+        # subgraph does not list them yet. ``id -> (time, order, blob, outer
+        # timestamp)``.
+        self._blobs: "OrderedDict[str, tuple[float, int, str, str]]" = OrderedDict()
+        self._blob_order = 0
+        self._next_blob_prune = clock()
+        self._forgetting: set[str] = set()
+        self._unsent: set[str] = set()  # blobs whose write has not succeeded
+        self._claimed: set[str] = set()  # ids a send was started for
+        self._blocked: set[str] = set()  # ids a forget stopped from being sent
+        self._targets: dict[str, dict] = {}
+        # (replaced id, new text) -> the copy written for it; oldest first.
+        self._copies: "OrderedDict[tuple[str, str], tuple[float, str]]" = OrderedDict()
+
+    def note_copy(self, replaced_ids: Iterable[str], text: str, new_id: str) -> None:
+        """This process wrote ``new_id`` as ``text`` to replace ``replaced_ids``.
+        A repeat of that replacement uses this copy instead of writing another
+        one. Kept after the replacement is complete (reads may still show the
+        old fact), as long as a recent write, and dropped before a removal of
+        the copy is sent. A ledger
+        belongs to one client, so to one account."""
+        wanted = normalize_fact_text(text)
+        if not new_id or not wanted:
+            return
+        now = self._clock()
+        with self._lock:
+            for old_id in replaced_ids:
+                self._copies.pop((old_id, wanted), None)
+                self._copies[(old_id, wanted)] = (now, new_id)
+            while len(self._copies) > self._max:
+                self._copies.popitem(last=False)
+
+    def copy_for(self, replaced_ids: Iterable[str], text: str) -> Optional[str]:
+        wanted = normalize_fact_text(text)
+        now = self._clock()
+        with self._lock:
+            self._prune(now)
+            for old_id in replaced_ids:
+                note = self._copies.get((old_id, wanted))
+                if note:
+                    return note[1]
+        return None
+
+    def drop_copy(self, new_id: str) -> None:
+        with self._lock:
+            self._drop_notes(new_id)
+
+    def _drop_notes(self, new_id: str) -> None:
+        """Drop the notes whose copy is ``new_id``. Hold ``_lock``."""
+        for key in [k for k, v in self._copies.items() if v[1] == new_id]:
+            del self._copies[key]
 
     def _prune(self, now: float) -> None:
         cutoff = now - self._ttl
+        if now >= self._next_blob_prune:  # a scan for each of thousands is slow
+            self._next_blob_prune = now + BLOB_PRUNE_SECONDS
+            # The limit is for stored writes only: one that waits or is under
+            # way must stay known, or a forget calls itself complete.
+            over = len(self._blobs) - len(self._unsent & self._blobs.keys()) - BLOB_MAX_ENTRIES
+            for key in list(self._blobs):
+                # An accepted write can be lost and sent again for a day
+                # (userop.STALE_MAX_AGE_S): a forget must know it until then.
+                ttl = UNSENT_TTL_SECONDS
+                if key not in self._unsent and over > 0:
+                    over -= 1
+                    ttl = 0
+                if self._blobs[key][0] <= now - ttl:
+                    del self._blobs[key]
+        while self._copies and next(iter(self._copies.values()))[0] <= cutoff:
+            self._copies.popitem(last=False)
         for store in (self._entries, self._forgotten):
             for key in list(store):
                 ts = store[key][0] if store is self._entries else store[key]
@@ -344,16 +454,160 @@ class RecentWriteLedger:
             return
         now = self._clock()
         with self._lock:
+            self._drop_notes(fact_id)
             self._entries.pop(fact_id, None)
+            self._blobs.pop(fact_id, None)
+            self._unsent.discard(fact_id)
             self._forgotten.pop(fact_id, None)
             self._forgotten[fact_id] = now
             self._prune(now)
+
+    def record_blob(
+        self, fact_id: str, blob: Optional[str], timestamp: str = "", pending: bool = False,
+    ) -> None:
+        """Keep the plaintext blob of a write, from just before it is sent.
+        ``pending`` marks a write that has not succeeded yet; record it again
+        without it once it has. ``blob=None`` drops it again (the write
+        certainly did not happen)."""
+        if not fact_id:
+            return
+        now = self._clock()
+        with self._lock:
+            self._put_blob(now, fact_id, blob, timestamp, pending)
+            self._prune(now)
+
+    def record_pending(self, blobs: Iterable[tuple[str, str]]) -> None:
+        """:meth:`record_blob` ``(id, blob)`` with ``pending`` for many facts
+        at once."""
+        now = self._clock()
+        with self._lock:
+            for fact_id, blob in blobs:
+                self._put_blob(now, fact_id, blob, "", True)
+            self._prune(now)
+
+    def _put_blob(
+        self, now: float, fact_id: str, blob: Optional[str], timestamp: str, pending: bool
+    ) -> None:
+        self._blobs.pop(fact_id, None)
+        self._unsent.discard(fact_id)
+        if blob:
+            self._forgotten.pop(fact_id, None)  # written again
+            if pending:
+                self._unsent.add(fact_id)
+            self._blob_order += 1
+            self._blobs[fact_id] = (now, self._blob_order, blob, timestamp)
+
+    def blobs(self, after: int = 0) -> list[tuple[str, str, str]]:
+        """``(id, blob, outer timestamp)`` of the recent writes, oldest first;
+        only those recorded after order number ``after``."""
+        now = self._clock()
+        with self._lock:
+            self._prune(now)
+            return [(i, v[2], v[3]) for i, v in self._blobs.items() if v[1] > after]
+
+    def claim_send(self, fact_ids: list[str]) -> bool:
+        """Asked immediately before a send. ``False``: a forget blocked one."""
+        with self._lock:
+            ids = set(fact_ids)
+            if (ids & self._blocked or ids & self._forgetting
+                    or ids & self._forgotten.keys()):
+                return False
+            again = [self._blobs[i][2] for i in ids & self._claimed if i in self._blobs]
+        # A second send: the list may have changed since, also by another process.
+        if again and self._restates_forgotten(again):
+            return False
+        with self._lock:
+            # As above, under the lock that claims.
+            if (ids & self._blocked or ids & self._forgetting
+                    or ids & self._forgotten.keys()):
+                return False
+            self._claimed.update(i for i in fact_ids if i in self._blobs)
+            return True
+
+    def _restates_forgotten(self, blobs: list[str]) -> bool:
+        entries = self.forget_list.entries() if getattr(self, "forget_list", None) else []
+        if not entries:
+            return False
+        try:
+            import totalreclaw_core
+
+            return bool(json.loads(totalreclaw_core.rows_hits(
+                json.dumps([{"id": str(n), "blob": b} for n, b in enumerate(blobs)]), json.dumps(entries)
+            )))
+        except Exception as e:  # not sent
+            logger.warning("forget check of a re-send failed (%s)", type(e).__name__)
+            return True
+
+    def block(self, fact_ids: Iterable[str]) -> set[str]:
+        """Stop ``fact_ids`` from being sent, also a second time. Returns
+        those already sent once."""
+        with self._lock:
+            ids = set(fact_ids)
+            self._blocked.update(ids)
+            return ids & self._claimed
+
+    def is_blocked(self, fact_id: str) -> bool:
+        with self._lock:
+            return fact_id in self._blocked
+
+    def keep_target(self, fact_id: str, entry: dict) -> None:
+        """What a forget swept for, for a repeat of it in this process."""
+        with self._lock:
+            self._targets[fact_id] = entry
+
+    def kept_target(self, fact_id: str) -> Optional[dict]:
+        with self._lock:
+            return self._targets.get(fact_id)
+
+    def lost(self, fact_id: str) -> None:
+        """An accepted write is proven not stored: the write gate may store it
+        again. The blob stays, unsent, because the same write can be sent once
+        more and a forget must be able to stop that."""
+        now = self._clock()
+        with self._lock:
+            self._entries.pop(fact_id, None)
+            self._claimed.discard(fact_id)
+            self._drop_notes(fact_id)  # a replacement must not count on it (#887)
+            if fact_id in self._blobs:
+                self._unsent.add(fact_id)
+            self._prune(now)
+
+    def pending_ids(self) -> set[str]:
+        """Writes that are under way, or whose outcome is unknown."""
+        now = self._clock()
+        with self._lock:
+            self._prune(now)
+            self._unsent.intersection_update(self._blobs)
+            return set(self._unsent)
+
+    def blob_order(self) -> int:
+        with self._lock:
+            return self._blob_order
+
+    # -- a forget in progress (#934) ----------------------------------------
+
+    def start_forgetting(self, ids: Iterable[str]) -> None:
+        """A forget is about to remove ``ids``: no rewrite may copy them."""
+        with self._lock:
+            self._forgetting.update(ids)
+
+    def stop_forgetting(self, ids: Iterable[str]) -> None:
+        with self._lock:
+            self._forgetting.difference_update(ids)
+
+    def is_forgetting(self, fact_id: str) -> bool:
+        """A forget is removing ``fact_id``, or removed it recently."""
+        now = self._clock()
+        with self._lock:
+            self._prune(now)
+            return fact_id in self._forgetting or fact_id in self._forgotten
 
     def rename(self, old_id: str, new_id: str, pinned: Optional[bool] = None) -> None:
         """A rewrite (pin / unpin / retype / set_scope) tombstoned ``old_id``
         and wrote ``new_id`` with the same text."""
         now = self._clock()
         with self._lock:
+            self._drop_notes(old_id)
             item = self._entries.pop(old_id, None)
             self._forgotten.pop(old_id, None)
             self._forgotten[old_id] = now
@@ -389,6 +643,11 @@ def ledger_for(client: Any) -> RecentWriteLedger:
             if led is None:
                 led = RecentWriteLedger()
                 _LEDGERS[client] = led
+                from .userop import register_send_check  # heavy (#726)
+
+                register_send_check(led.claim_send)
+            # For the rewrites: what was forgotten is not copied (#934).
+            led.forget_list = getattr(client, "forget_ledger", None)
             return led
         except TypeError:  # unhashable / not weak-referenceable: no memory
             return RecentWriteLedger()

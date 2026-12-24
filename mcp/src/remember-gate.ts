@@ -119,7 +119,7 @@ export function gateStopResult(
     action: 'possible_duplicate',
     possible_duplicate: true,
     reason:
-      `A similar memory is already stored: "${m.text}". ` +
+      'A similar memory is already stored; its text is in existing_text. ' +
       `If the new text corrects or updates it, call ${toolName} again with replaces="${m.fact_id}". ` +
       'If it is a separate fact, call again with force=true. ' +
       'If it says the same thing, do nothing.' +
@@ -137,6 +137,22 @@ export function normalizeReplaces(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const t = raw.trim();
   return t.length > 0 ? t : undefined;
+}
+
+/**
+ * Why the arguments of a remember call cannot be followed, or `null`. Without
+ * this, one of the two forms would be used, or `replaces` dropped, without a word.
+ */
+export function rememberInputError(args: unknown): string | null {
+  const input = (args ?? {}) as { fact?: unknown; facts?: unknown; replaces?: unknown };
+  const facts = Array.isArray(input.facts) ? (input.facts as Array<{ replaces?: unknown } | null>) : [];
+  if (facts.length > 0 && typeof input.fact === 'string' && input.fact.trim()) {
+    return 'Provide either `fact` or `facts`, not both. Nothing was stored.';
+  }
+  if ([input, ...facts].some((i) => i?.replaces != null && typeof i.replaces !== 'string')) {
+    return '`replaces` must be the id of a stored memory, as text. Nothing was stored.';
+  }
+  return null;
 }
 
 /** `force` input: true only for a real boolean true or the string "true". */

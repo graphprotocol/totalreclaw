@@ -21,6 +21,10 @@ from totalreclaw.hermes import drain_worker, hooks
 from totalreclaw.hermes.drain_worker import DrainWorker
 from totalreclaw.hermes.state import PluginState
 
+from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("queue_vault")
+
 OWNER = "0xabc0000000000000000000000000000000000001"
 NOTE = "TotalReclaw: caught up on auto-extraction for {n} message(s) deferred from a prior CLI session."
 
@@ -103,7 +107,7 @@ def _worker(**kw) -> DrainWorker:
 
 def test_backlog_clears_in_arrival_order_exactly_once(env, monkeypatch):
     _journal_backlog(monkeypatch, 12)
-    assert pending_drain.count_pending([OWNER]) == 12
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 12
     extract = Extract(delay=0.01)
     monkeypatch.setattr(hooks, "_auto_extract", extract)
 
@@ -112,7 +116,7 @@ def test_backlog_clears_in_arrival_order_exactly_once(env, monkeypatch):
     assert w.start(live) is True
     assert w.join(20)
 
-    assert pending_drain.count_pending([OWNER]) == 0
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 0
     firsts = [c["texts"][0] for c in extract.calls]
     assert firsts == [f"turn-{i}" for i in range(12)]
     assert all(c["source_at"] for c in extract.calls)  # #834 plumbing reaches extraction
@@ -130,7 +134,7 @@ def test_session_start_hands_off_to_the_worker_and_does_not_extract_inline(env, 
         hooks.on_session_start(st, session_id="s2")
     assert started == [st]
     assert extract.calls == []  # nothing extracted inline
-    assert pending_drain.count_pending([OWNER]) == 3
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 3
 
 
 def test_inline_drain_remains_when_the_worker_cannot_start(env, monkeypatch):
@@ -142,14 +146,14 @@ def test_inline_drain_remains_when_the_worker_cannot_start(env, monkeypatch):
     with patch.object(hooks, "_maybe_reconfigure_from_disk"), patch.object(hooks, "_eager_account_register"):
         hooks.on_session_start(st, session_id="s2")
     assert len(extract.calls) == 1
-    assert st.get_quota_warning() == NOTE.format(n=2)  # same text as before
+    assert st.get_quota_warning().startswith(NOTE.format(n=2))  # same text as before
 
 
 def test_finalize_that_journals_wakes_the_worker(env, monkeypatch):
     started: list = []
     monkeypatch.setattr(hooks, "_start_drain_worker", lambda st: started.append(st) or True)
     _finalize(_state("turn-0"))
-    assert pending_drain.count_pending([OWNER]) == 1
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 1
     assert len(started) == 1
 
 
@@ -202,7 +206,7 @@ def test_worker_and_live_extraction_never_overlap(env, monkeypatch):
         lifecycle.auto_extract(live, mode="turn")
     assert w.join(20)
     assert peak[0] == 1
-    assert pending_drain.count_pending([OWNER]) == 0
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 0
 
 
 # --------------------------------------------------------------- read pause
@@ -219,12 +223,12 @@ def test_nothing_drains_while_reads_are_backed_off(env, monkeypatch):
     w.start(_state())
     time.sleep(0.15)
     assert extract.calls == []
-    assert pending_drain.count_pending([OWNER]) == 3
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 3
     assert w.is_running()  # waiting, not exited
 
     monkeypatch.setattr(read_backoff, "current", lambda: None)  # backoff over
     assert w.join(20)
-    assert pending_drain.count_pending([OWNER]) == 0
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 0
     assert len(extract.calls) == 3
 
 
@@ -237,7 +241,7 @@ def _requeueing_extract(calls, fail_times):
         msgs = list(state.get_unprocessed_messages())
         if len(calls) <= fail_times:
             pending_drain.enqueue_messages(
-                OWNER, msgs, session_id=session_id_override, attempts=len(calls), source_at=source_at,
+                OWNER, msgs, session_id=session_id_override, attempts=len(calls), source_at=source_at, vault=QUEUE_VAULT
             )
             state._extraction_requeued = True
             state.mark_messages_processed()
@@ -254,7 +258,7 @@ def test_a_requeued_batch_is_retried_after_a_pause_then_drains(env, monkeypatch)
     monkeypatch.setattr(hooks, "_auto_extract", _requeueing_extract(calls, fail_times=2))
     live = _state()
     _worker().run_until_idle(live)
-    assert pending_drain.count_pending([OWNER]) == 0  # did not stop at the first requeue
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 0  # did not stop at the first requeue
     assert len(calls) == 5  # 2 requeued tries + 3 batches
     assert live.get_quota_warning() == NOTE.format(n=6)  # only landed batches counted
 
@@ -266,7 +270,7 @@ def test_retries_per_run_are_bounded(env, monkeypatch):
     live = _state()
     _worker(max_requeue_retries=3).run_until_idle(live)
     assert len(calls) == 4  # first try + 3 retries, then it leaves the batch queued
-    assert pending_drain.count_pending([OWNER]) == 1
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 1
     assert live.get_quota_warning() is None  # nothing landed, no false note
 
 
@@ -282,7 +286,7 @@ def test_interpreter_shutdown_requeue_is_not_counted_as_landed(env, monkeypatch)
     live = _state()
     assert _worker(max_requeue_retries=0).run_until_idle(live) == 0
     assert live.get_quota_warning() is None
-    assert pending_drain.count_pending([OWNER]) == 1  # still queued, nothing lost
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 1  # still queued, nothing lost
 
 
 def test_worker_does_not_start_while_the_interpreter_is_finalizing(env, monkeypatch):
@@ -292,8 +296,8 @@ def test_worker_does_not_start_while_the_interpreter_is_finalizing(env, monkeypa
 
 
 def test_legacy_record_without_session_id_is_tagged_with_the_live_session(env, monkeypatch):
-    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "old"}])  # no session id
-    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "new"}], session_id="s-orig")
+    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "old"}], vault=QUEUE_VAULT)  # no session id
+    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "new"}], session_id="s-orig", vault=QUEUE_VAULT)
     seen: list = []
 
     def fake(state, mode="turn", llm_config=None, session_id_override=None, source_at=None, **kw):
@@ -373,7 +377,7 @@ def test_live_finalize_queues_instead_of_losing_messages_when_the_lock_is_busy(e
     with lifecycle.on_paused_policy("queue"):
         assert lifecycle.auto_extract(live, mode="full") == []
     assert not live.has_unprocessed_messages()  # handed to the queue
-    assert pending_drain.count_pending([OWNER]) >= 1
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) >= 1
     release.set()
     w.join(10)
 
@@ -411,7 +415,7 @@ def test_worker_waits_while_the_user_is_active(env, monkeypatch):
     w = _worker(active_window_s=30.0)
     w.start(live)
     time.sleep(0.15)
-    assert extract.calls == [] and pending_drain.count_pending([OWNER]) == 2
+    assert extract.calls == [] and pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 2
     live._last_activity = time.monotonic() - 60  # idle
     assert w.join(10)
     assert len(extract.calls) == 2
@@ -460,13 +464,13 @@ def test_worker_session_tag_does_not_leak_to_concurrent_live_writes():
 def test_two_drainers_lose_and_double_nothing(env):
     n = 60
     for i in range(n):
-        assert pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": f"m{i}"}])
+        assert pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": f"m{i}"}], vault=QUEUE_VAULT)
     seen: list[str] = []
     seen_lock = threading.Lock()
 
     def drain_loop():
         while True:
-            got = pending_drain.drain_pending([OWNER], with_meta=True, limit=1)
+            got = pending_drain.drain_pending([OWNER], with_meta=True, limit=1, vault=QUEUE_VAULT)
             if not got:
                 return
             with seen_lock:
@@ -475,7 +479,7 @@ def test_two_drainers_lose_and_double_nothing(env):
     threads = [threading.Thread(target=drain_loop) for _ in range(4)]
     extra = threading.Thread(
         target=lambda: [
-            pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": f"late{i}"}]) for i in range(20)
+            pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": f"late{i}"}], vault=QUEUE_VAULT) for i in range(20)
         ]
     )
     for t in threads:
@@ -483,7 +487,7 @@ def test_two_drainers_lose_and_double_nothing(env):
     extra.start()
     for t in threads + [extra]:
         t.join(30)
-    rest = pending_drain.drain_pending([OWNER], with_meta=True)  # enqueued after the drainers quit
+    rest = pending_drain.drain_pending([OWNER], with_meta=True, vault=QUEUE_VAULT)  # enqueued after the drainers quit
     seen.extend(b["messages"][0]["content"] for b in rest)
     expected = {f"m{i}" for i in range(n)} | {f"late{i}" for i in range(20)}
     assert sorted(seen) == sorted(expected)  # none lost, none doubled
@@ -491,13 +495,13 @@ def test_two_drainers_lose_and_double_nothing(env):
 
 def test_drain_limit_keeps_order_of_the_rest(env):
     for i in range(4):
-        pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": f"m{i}"}])
-    pending_drain.enqueue_messages("0xother", [{"role": "user", "content": "x"}])
-    (first,) = pending_drain.drain_pending([OWNER], with_meta=True, limit=1)
+        pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": f"m{i}"}], vault=QUEUE_VAULT)
+    pending_drain.enqueue_messages("0xother", [{"role": "user", "content": "x"}], vault=QUEUE_VAULT)
+    (first,) = pending_drain.drain_pending([OWNER], with_meta=True, limit=1, vault=QUEUE_VAULT)
     assert first["messages"][0]["content"] == "m0"
-    rest = pending_drain.drain_pending([OWNER], with_meta=True)
+    rest = pending_drain.drain_pending([OWNER], with_meta=True, vault=QUEUE_VAULT)
     assert [b["messages"][0]["content"] for b in rest] == ["m1", "m2", "m3"]
-    assert pending_drain.count_pending(["0xother"]) == 1
+    assert pending_drain.count_pending(["0xother"], vault=QUEUE_VAULT) == 1
 
 
 # -------------------------------------------------------------- kill safety
@@ -516,13 +520,13 @@ def test_kill_mid_batch_leaves_the_batch_queued(env, monkeypatch):
     monkeypatch.setattr(hooks, "_auto_extract", die)
     with pytest.raises(Killed):
         _worker().run_until_idle(_state())
-    assert pending_drain.count_pending([OWNER]) == 1  # the journal record survived
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 1  # the journal record survived
 
     extract = Extract()
     monkeypatch.setattr(hooks, "_auto_extract", extract)
     _worker().run_until_idle(_state())
     assert [c["texts"][0] for c in extract.calls] == ["turn-0"]
-    assert pending_drain.count_pending([OWNER]) == 0
+    assert pending_drain.count_pending([OWNER], vault=QUEUE_VAULT) == 0
 
 
 # ------------------------------------------------------------ run_sync / log

@@ -2,7 +2,7 @@
  * TotalReclaw Plugin — digest read path (Stage 3b).
  *
  * Loads the latest digest claim from the subgraph, checks staleness, and
- * returns the pre-compiled `promptText` for injection into before_agent_start.
+ * returns the pre-compiled `promptText` for injection into before_prompt_build.
  * Triggers background recompilation (non-blocking) when the digest is stale
  * and the guard conditions (>=10 new claims OR >=24h) are met.
  *
@@ -12,6 +12,7 @@
  */
 
 import { createRequire } from 'node:module';
+import { piiDecision } from '../forget/pii-check.js';
 import {
   DIGEST_CLAIM_CAP,
   DIGEST_TRAPDOOR,
@@ -143,7 +144,7 @@ export function endRecompile(): void {
  *
  * Issue #455: a recompile's on-chain write (digest store + previous-digest
  * tombstone) isn't visible to `loadLatestDigest` until the subgraph indexes
- * it (can take ~20s). Every `before_agent_start` call in that window still
+ * it (can take ~20s). Every `before_prompt_build` call in that window still
  * sees the OLD digest against the SAME unchanged set of active claims, so
  * `evaluateDigestState` keeps reporting stale+recompile and would fire a
  * second (third, fourth…) UserOp for content that produces an identical
@@ -223,13 +224,13 @@ export async function compileDigestCore(input: CompileDigestCoreInput): Promise<
       const prompt = core.buildDigestPrompt(claimsJson);
       const raw = await llmFn(prompt);
       if (!raw || typeof raw !== 'string' || raw.trim().length === 0) {
-        throw new Error('LLM returned empty response');
+        throw Object.assign(new Error('LLM returned empty response'), { name: 'EmptyLlmResponse' });
       }
       const parsedResponse = core.parseDigestResponse(raw);
       return core.assembleDigestFromLlm(parsedResponse, claimsJson, nowBig);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.warn(`Digest LLM compilation failed, falling back to template: ${msg}`);
+      const name = err instanceof Error ? err.name : typeof err;
+      logger.warn(`Digest LLM compilation failed, falling back to template: ${name}`);
       // fall through to template path
     }
   }
@@ -276,7 +277,7 @@ export async function loadLatestDigest(
   }
   if (!results || results.length === 0) return null;
 
-  // Pick the highest createdAt (client-generated Unix seconds) among rows
+  // Pick the newest block `timestamp` (createdAt as a fallback) among rows
   // with a real (non-stub) blob. Stub blobs are supersede tombstones —
   // see `isStubBlob` above; attempting to decrypt one produces a noisy
   // `Digest: decrypt failed … Encrypted data too short` WARN. We filter
@@ -289,7 +290,7 @@ export async function loadLatestDigest(
       stubCount++;
       continue;
     }
-    const createdAt = parseInt(r.createdAt ?? r.timestamp ?? '0', 10) || 0;
+    const createdAt = parseInt(r.timestamp ?? r.createdAt ?? '0', 10) || 0;
     if (!best || createdAt > best.createdAt) {
       best = { id: r.id, encryptedBlob: r.encryptedBlob, createdAt };
     }
@@ -311,8 +312,8 @@ export async function loadLatestDigest(
     }
     return { digest, claimId: best.id, createdAt: best.createdAt };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn(`Digest: decrypt failed for ${best.id.slice(0, 10)}…: ${msg}`);
+    const name = err instanceof Error ? err.name : typeof err;
+    logger.warn(`Digest: decrypt failed for ${best.id.slice(0, 10)}…: ${name}`);
     return null;
   }
 }
@@ -321,8 +322,8 @@ export async function loadLatestDigest(
  * Probe the subgraph for recency + new-claim signals in one query.
  *
  * Fetches the 10 most-recent active facts (sorted by timestamp DESC from the
- * broadened query), reads each row's `createdAt` (client-generated Unix
- * seconds), and returns:
+ * broadened query), reads each row's block `timestamp` (Unix seconds; a
+ * rewritten fact keeps its old `createdAt`, #954), and returns:
  *
  *   - `maxCreatedAt`: the largest createdAt across the 10 rows (or 0 if none)
  *   - `countNewerThan(digestVersion)`: how many of the 10 have createdAt
@@ -337,6 +338,8 @@ export async function loadLatestDigest(
 export interface DigestRecencyProbe {
   maxCreatedAt: number;
   countNewerThan(digestVersion: number): number;
+  /** The same probe without one row: the digest's own is not a new memory. */
+  excluding(id: string): DigestRecencyProbe;
 }
 
 export interface GetDigestRecencyProbeDeps {
@@ -348,38 +351,43 @@ export interface GetDigestRecencyProbeDeps {
   ) => Promise<Array<any>>;
 }
 
-/** How many recent facts we fetch to drive the recompile guard. */
-export const DIGEST_RECENCY_PROBE_LIMIT = 10;
+/** How long after `compiled_at` a fact may still be missing from the digest. */
+export const DIGEST_INDEXING_MARGIN_SECONDS = 300;
+
+/**
+ * How many recent facts we fetch to drive the recompile guard. More than the 10
+ * new facts that force a recompile, because the digest's own row is left out.
+ */
+export const DIGEST_RECENCY_PROBE_LIMIT = 12;
 
 export async function getDigestRecencyProbe(
   owner: string,
   authKeyHex: string,
   deps: GetDigestRecencyProbeDeps,
 ): Promise<DigestRecencyProbe> {
-  let results: Array<{ createdAt?: string; timestamp?: string }> = [];
+  let results: Array<{ id?: string; createdAt?: string; timestamp?: string }> = [];
   try {
     results = await deps.searchSubgraphBroadened(owner, DIGEST_RECENCY_PROBE_LIMIT, authKeyHex);
   } catch {
-    return { maxCreatedAt: 0, countNewerThan: () => 0 };
+    results = [];
   }
-  if (!results || results.length === 0) {
-    return { maxCreatedAt: 0, countNewerThan: () => 0 };
-  }
+  return recencyProbe(results ?? []);
+}
 
-  const createdAts: number[] = [];
-  for (const r of results) {
-    const ts = parseInt(r.createdAt ?? r.timestamp ?? '0', 10);
-    if (!Number.isNaN(ts) && ts > 0) createdAts.push(ts);
+function recencyProbe(rows: Array<{ id?: string; createdAt?: string; timestamp?: string }>): DigestRecencyProbe {
+  const times: number[] = [];
+  for (const r of rows) {
+    const ts = parseInt(r.timestamp ?? r.createdAt ?? '0', 10);
+    if (!Number.isNaN(ts) && ts > 0) times.push(ts);
   }
-  const maxCreatedAt = createdAts.length > 0 ? Math.max(...createdAts) : 0;
-
   return {
-    maxCreatedAt,
+    maxCreatedAt: times.length > 0 ? Math.max(...times) : 0,
     countNewerThan(digestVersion: number): number {
       let n = 0;
-      for (const ca of createdAts) if (ca > digestVersion) n++;
+      for (const t of times) if (t > digestVersion) n++;
       return n;
     },
+    excluding: (id) => recencyProbe(rows.filter((r) => r.id !== id)),
   };
 }
 
@@ -399,6 +407,8 @@ export interface FetchAllActiveClaimsDeps {
     authKeyHex: string,
   ) => Promise<Array<{ id: string; encryptedBlob: string; isActive?: boolean }>>;
   decryptFromHex: (hex: string, key: Buffer) => string;
+  /** The positions of the rows that state a forgotten fact: the subgraph may still list them (#934). */
+  forgotten?: (plaintexts: string[]) => Set<number>;
 }
 
 export async function fetchAllActiveClaims(
@@ -409,17 +419,11 @@ export async function fetchAllActiveClaims(
   deps: FetchAllActiveClaimsDeps,
   logger: DigestLogger,
 ): Promise<string> {
-  let rows: Awaited<ReturnType<typeof deps.searchSubgraphBroadened>>;
-  try {
-    rows = await deps.searchSubgraphBroadened(owner, limit, authKeyHex);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn(`Digest: fetchAllActiveClaims subgraph query failed: ${msg}`);
-    return '[]';
-  }
+  // A failed read throws: an empty digest must not replace the old one.
+  const rows = await deps.searchSubgraphBroadened(owner, limit, authKeyHex);
   if (!rows || rows.length === 0) return '[]';
 
-  const claimsOut: unknown[] = [];
+  const plaintexts: string[] = [];
   for (const row of rows) {
     if (row.isActive === false) continue;
     // Stub / tombstone blobs (encryptedBlob == "0x00") will always fail
@@ -428,14 +432,31 @@ export async function fetchAllActiveClaims(
     // 25 facts as stubs, so this matters for recompile cost too.
     if (isStubBlob(row.encryptedBlob)) continue;
     try {
-      const decrypted = deps.decryptFromHex(row.encryptedBlob, encryptionKey);
+      plaintexts.push(deps.decryptFromHex(row.encryptedBlob, encryptionKey));
+    } catch {
+      // Skip un-decryptable rows. Don't fail the whole compilation.
+    }
+  }
+  const forgot = new Set<number>();
+  if (deps.forgotten) {
+    for (let start = 0; start < plaintexts.length; start += 200) {
+      await new Promise((r) => setImmediate(r)); // a long list is slow: let others run
+      for (const at of deps.forgotten(plaintexts.slice(start, start + 200))) forgot.add(start + at);
+    }
+  }
+  const claimsOut: unknown[] = [];
+  for (const [at, decrypted] of plaintexts.entries()) {
+    if (forgot.has(at)) continue;
+    try {
       const canonicalJson = getWasm().parseClaimOrLegacy(decrypted);
       const claim = JSON.parse(canonicalJson) as { c?: string };
       // Skip infrastructure claims — digest and entity records aren't user memories.
       if (claim.c === 'dig' || claim.c === 'ent') continue;
+      // The digest is a new memory, written with no question: `allow` only (#1095).
+      if (piiDecision(String((claim as { t?: unknown }).t ?? '')).decision !== 'allow') continue;
       claimsOut.push(claim);
     } catch {
-      // Skip un-decryptable / un-parseable rows. Don't fail the whole compilation.
+      // Skip un-parseable rows. Don't fail the whole compilation.
     }
   }
   return JSON.stringify(claimsOut);
@@ -486,6 +507,12 @@ export async function recompileDigest(input: RecompileDigestInput): Promise<void
       llmFn: deps.llmFn,
       logger,
     });
+    // A model wrote or joined it: it is stored only if the filter allows it (#1095).
+    const { prompt_text: compiled } = JSON.parse(digestJson) as { prompt_text?: unknown };
+    if (piiDecision(String(compiled ?? '')).decision !== 'allow') {
+      logger.warn('Digest: not stored, the sensitive-data check does not allow the compiled text');
+      return;
+    }
     const compiledAt = new Date(nowUnixSeconds * 1000).toISOString();
     const canonical = buildDigestClaim({ digestJson, compiledAt });
     await deps.storeDigestClaim(canonical, compiledAt);
@@ -501,6 +528,7 @@ export async function recompileDigest(input: RecompileDigestInput): Promise<void
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn(`Digest: recompile failed: ${msg}`);
+    _recompiledForForget = 0; // after a forget: tried again at the next session start
   }
 }
 
@@ -518,6 +546,8 @@ export interface MaybeInjectDigestInput {
   probeDeps: GetDigestRecencyProbeDeps;
   /** Fired (fire-and-forget) if the guard + state say so. */
   recompileFn: (previousClaimId: string | null) => void;
+  /** When the forgotten list last changed (ms). An older digest is not used (#934). */
+  forgottenAt?: number;
   logger: DigestLogger;
 }
 
@@ -525,8 +555,10 @@ export interface MaybeInjectDigestResult {
   /** When non-null, the caller injects this string into `## Your Memory`. */
   promptText: string | null;
   /** For debugging / session debrief. */
-  state: 'off' | 'fresh' | 'stale' | 'first-compile' | 'no-llm-yet';
+  state: 'off' | 'fresh' | 'stale' | 'first-compile' | 'no-llm-yet' | 'forgot';
 }
+
+let _recompiledForForget = 0;
 
 /**
  * Top-level read path helper. Decides whether to return a promptText from
@@ -570,15 +602,32 @@ export async function maybeInjectDigest(
     return { promptText: null, state: 'first-compile' };
   }
 
-  const digestVersion = typeof loaded.digest.version === 'number'
-    ? loaded.digest.version
-    : parseInt(String(loaded.digest.version ?? 0), 10) || 0;
+  // A memory is new when its block time is later than the digest's compile.
+  // The digest reads the facts and is mined afterwards, so go by `compiled_at`,
+  // minus time for indexing. `compiled_at` is the host's clock: if that is
+  // ahead, the block of the digest row is the earlier and counts.
+  // `digest.version` is no use: a pin or retype keeps the old date (#954).
   const compiledAt = typeof loaded.digest.compiled_at === 'string' ? loaded.digest.compiled_at : '';
+  const compiledMs = Date.parse(compiledAt);
+  const since = Number.isFinite(compiledMs)
+    ? Math.min(Math.floor(compiledMs / 1000), loaded.createdAt || Infinity) - DIGEST_INDEXING_MARGIN_SECONDS
+    : loaded.createdAt;
+  const others = probe.excluding(loaded.claimId);
+
+  // Compiled before a forget: it may still state the fact. Once per change.
+  const forgottenAt = input.forgottenAt ?? 0;
+  if (forgottenAt > 0 && !(Date.parse(compiledAt) > forgottenAt)) {
+    if (_recompiledForForget !== forgottenAt && !isRecompileInProgress()) {
+      _recompiledForForget = forgottenAt;
+      recompileFn(loaded.claimId);
+    }
+    return { promptText: null, state: 'forgot' };
+  }
 
   const state = evaluateDigestState({
-    digestVersion,
-    currentMaxCreatedAt: probe.maxCreatedAt,
-    countNewClaims: probe.countNewerThan(digestVersion),
+    digestVersion: since,
+    currentMaxCreatedAt: others.maxCreatedAt,
+    countNewClaims: others.countNewerThan(since),
     hoursSinceCompilation: hoursSince(compiledAt, nowMs),
   });
 
@@ -587,15 +636,19 @@ export async function maybeInjectDigest(
     // moved since the last recompile we scheduled. Otherwise we're re-firing
     // for the same content while the previous write is still propagating
     // through subgraph indexing — see `_lastRecompileSignature` above.
-    if (probe.maxCreatedAt !== _lastRecompileSignature) {
-      _lastRecompileSignature = probe.maxCreatedAt;
+    if (others.maxCreatedAt !== _lastRecompileSignature) {
+      _lastRecompileSignature = others.maxCreatedAt;
       recompileFn(loaded.claimId);
     } else {
       logger.info('Digest: skip recompile — claim set unchanged');
     }
   }
 
-  const promptText = typeof loaded.digest.prompt_text === 'string' ? loaded.digest.prompt_text : null;
+  // A digest of an empty vault has nothing to say.
+  const promptText =
+    loaded.digest.fact_count !== 0 && typeof loaded.digest.prompt_text === 'string'
+      ? loaded.digest.prompt_text
+      : null;
   return {
     promptText,
     state: state.stale ? 'stale' : 'fresh',

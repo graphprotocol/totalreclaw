@@ -34,10 +34,12 @@ Flow
    carries the full bundle in plaintext (headless shape, mode 0600) rather
    than aborting: a keychain-less host is a *supported* configuration, not
    a failure state.
-6. Rename ``credentials.json`` -> ``credentials.json.bak`` (mode 0600).
-7. Atomic write of the v2 file: ``.tmp`` + ``fsync`` + ``rename``. A
-   failure here restores ``credentials.json`` from ``.bak`` so the install
-   never ends up in a state with neither file present.
+6. Move ``credentials.json`` to ``credentials.json.migrating`` and check that
+   what moved is what was read at the start.
+7. Write the v2 file (temp file + ``fsync``) and link it into place, which
+   never writes over a file. The moved file becomes ``.bak`` (an existing
+   ``.bak`` is moved aside first), or goes back when the write failed. A start
+   does the same with a ``.migrating`` file that a killed migration left.
 8. Best-effort zero the local ``mnemonic`` variable (Python cannot
    guarantee this — strings are immutable and may have been copied
    internally by the interpreter or GC-compacted before this point; ``del``
@@ -61,7 +63,7 @@ both for **one release cycle**, per Pedro's RESOLVED ruling
 (``docs/plans/2026-08-02-option-e-phase2-backward-compat.md``, RESOLVED
 section):
 
-- ``credentials.json.bak`` — the renamed original file (step 6).
+- ``credentials.json.bak`` — the moved original file (step 7).
 - **The v1 OS keychain entry**, when the original credential was
   v1-keychain-wrapped (2026-08-03 fix — see below).
 
@@ -70,7 +72,7 @@ section):
 called ``credentials_wrap.delete_secret`` on the v1 keychain entry after
 a verified migration. That was correct for a *plaintext-sourced* install
 (``.bak`` literally contains the phrase) but wrong for a
-*keychain-sourced* one: `.bak` there is just a rename of the OLD
+*keychain-sourced* one: `.bak` there is just the OLD
 ``credentials.json``, which for a keychain-wrapped install contains only
 the ``__keychain__:v1:<eoa>`` **marker**, never the phrase itself. Combined
 with deleting the v1 keychain entry (the phrase's ONLY location), that
@@ -101,6 +103,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from totalreclaw.phrase_account import phrase_status
+
 logger = logging.getLogger(__name__)
 
 #: Opt-out — same truthy-value parsing as credentials_wrap.ENV_NO_KEYCHAIN
@@ -129,7 +133,7 @@ ONE_TIME_NOTICE = (
 )
 
 #: Exact wording for a v1-KEYCHAIN-sourced migration (2026-08-03 fix).
-#: ``.bak`` here is a rename of the old credentials.json, which for a
+#: ``.bak`` here is the old credentials.json, which for a
 #: keychain-wrapped install held only the ``__keychain__:v1:<eoa>``
 #: marker — never the phrase. The phrase's only remaining copy on this
 #: host is the retained v1 OS keychain entry, so the notice must point
@@ -206,6 +210,53 @@ class _MigrationLock:
             except OSError:
                 pass
             self._acquired = False
+
+
+def _move_to_new_name(source: Path, target: Path) -> None:
+    """Move *source* to *target*, never over an existing file
+    (``FileExistsError``). A file system without hard links gets an exclusive
+    create followed by a rename."""
+    try:
+        os.link(source, target)
+    except FileExistsError:
+        raise
+    except OSError:
+        os.close(os.open(str(target), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        os.replace(source, target)
+        return
+    os.unlink(source)
+
+
+#: A younger empty ``credentials.json`` may be another program's file that it is
+#: about to write (the MCP server makes the file first).
+_EMPTY_FILE_AGE_S = 10.0
+
+
+def finish_cut_short_migration(creds_path: Path) -> None:
+    """Deal with a ``.migrating`` file: put it back when there is no credentials
+    file, else keep it as the backup. Never writes over a file. Call it under
+    the credentials lock."""
+    from totalreclaw.credential_provider import unique_stamp
+
+    moving = creds_path.parent / f"{creds_path.name}.migrating"
+    if not os.path.lexists(moving):
+        return
+    try:
+        _move_to_new_name(moving, creds_path)
+        return
+    except FileExistsError:
+        pass
+    if creds_path.is_file() and creds_path.stat().st_size == 0:
+        # A kill between the two steps of a move without hard links. A young
+        # one is left for a later start.
+        if time.time() - creds_path.stat().st_mtime >= _EMPTY_FILE_AGE_S:
+            os.replace(moving, creds_path)
+        return
+    bak = creds_path.parent / f"{creds_path.name}.bak"
+    if os.path.lexists(bak):
+        os.rename(bak, creds_path.parent / f"{bak.name}.replaced-{unique_stamp()}")
+    os.rename(moving, bak)
+    os.chmod(bak, 0o600)
 
 
 def maybe_migrate() -> bool:
@@ -316,16 +367,45 @@ class ReplacePreservation:
     stamp: str
 
 
-def _unique_stamp() -> str:
-    now = time.time()
-    ms = int((now % 1) * 1000)
-    return (
-        time.strftime("%Y%m%dT%H%M%S", time.gmtime(now))
-        + f"{ms:03d}Z-{secrets.token_hex(3)}"
+def credentials_file_holds_account() -> bool:
+    """True when ``credentials.json`` holds a phrase, a key bundle or a
+    keychain marker, whether or not this process could load it (#926).
+
+    Pairing decides by this and not by ``state.is_configured()``: a refused
+    phrase or a locked keychain must not look like "no account". ``False``
+    outside ``file`` credential mode, where pairing writes no file.
+    """
+    from totalreclaw.credential_provider import get_credential_provider
+
+    provider = get_credential_provider()
+    if provider.mode != "file":
+        return False
+    creds = provider.load() or {}
+    return any(creds.get(key) for key in ("mnemonic", "recovery_phrase", "version"))
+
+
+def stored_text_for(phrase: str, path: Optional[Path] = None) -> str:
+    """The stored phrase text to keep when ``phrase`` is entered again (see
+    :func:`totalreclaw.phrase_account.kept_text`). With a keychain the copy of
+    ``credentials.json`` holds only a marker, so this is what saves the text."""
+    from totalreclaw import credentials_wrap
+    from totalreclaw.credential_provider import (
+        FileCredentialProvider,
+        get_credential_provider,
     )
+    from totalreclaw.phrase_account import kept_text
+
+    provider = FileCredentialProvider(path) if path else get_credential_provider()
+    try:
+        stored = credentials_wrap.resolve_mnemonic(provider.load() or {})
+    except credentials_wrap.KeychainEntryMissing:
+        return phrase
+    return kept_text(stored, phrase)
 
 
-def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
+def preserve_credentials_before_replace(
+    path: Optional[Path] = None,
+) -> Optional[ReplacePreservation]:
     """Copy the outgoing account's ``credentials.json`` to
     ``credentials.json.replaced-<UTC>`` before a user-confirmed replacement
     pairing overwrites it.
@@ -339,41 +419,40 @@ def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
     The copy is made with an exclusive open (mode 0600 from the first byte,
     millisecond stamp + random suffix) so two replaces can never overwrite
     each other's copy. Bytes-for-bytes: no parsing, nothing logged but
-    paths. Returns ``None`` outside ``file`` credential mode. Raises
-    ``OSError`` if the copy cannot be made, so the caller fails the pairing
+    paths. ``path`` is for ``hermes setup``, which writes a file it was
+    given; without it, returns ``None`` outside ``file`` credential mode.
+    Raises ``OSError`` if the copy cannot be made, so the caller fails the pairing
     rather than overwrite unpreserved files.
     """
-    from totalreclaw.credential_provider import get_credential_provider
+    from totalreclaw.credential_provider import (
+        copy_file_aside,
+        get_credential_provider,
+        unique_stamp,
+    )
 
-    if get_credential_provider().mode != "file":
+    if path is None and get_credential_provider().mode != "file":
         return None
 
-    creds_path = _credentials_path()
-    stamp = _unique_stamp()
+    creds_path = path or _credentials_path()
+    stamp = unique_stamp()
     dest: Optional[Path] = None
 
     if creds_path.exists():
-        dest = creds_path.parent / f"{creds_path.name}.replaced-{stamp}"
-        data = creds_path.read_bytes()
-        fd = os.open(str(dest), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            os.fchmod(f.fileno(), 0o600)  # os.open's mode is umask-masked
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        del data
+        dest = copy_file_aside(creds_path, creds_path.read_bytes(), f"replaced-{stamp}")
         logger.info("pair replace: kept the previous credentials at %s", dest)
     return ReplacePreservation(copy_path=dest, stamp=stamp)
 
 
-def finish_credentials_replace(kept: Optional[ReplacePreservation]) -> None:
+def finish_credentials_replace(
+    kept: Optional[ReplacePreservation], path: Optional[Path] = None
+) -> None:
     """Call only AFTER the new credentials are durably written: move the
     previous ``credentials.json.bak`` aside so migrating the NEW account
     cannot overwrite it. Best-effort (never fails the pairing)."""
     if kept is None:
         return
     try:
-        creds_path = _credentials_path()
+        creds_path = path or _credentials_path()
         bak_path = creds_path.parent / f"{creds_path.name}.bak"
         if bak_path.exists():
             dest = creds_path.parent / f"{bak_path.name}.replaced-{kept.stamp}"
@@ -511,14 +590,18 @@ def v2_credentials_dict(bundle, *, keychain_wrapped: bool) -> dict:
 
 def _do_migrate(creds_path: Path) -> bool:
     from totalreclaw import credentials_wrap
+    from totalreclaw.credential_provider import credentials_lock
     from totalreclaw.bundle import derive_bundle_from_mnemonic, parse_bundle_v1
+
+    with credentials_lock(creds_path):
+        finish_cut_short_migration(creds_path)
 
     # Step 2: version==2 -> already migrated, no-op.
     if not creds_path.exists():
         return False
     try:
-        raw = creds_path.read_text()
-        creds = json.loads(raw)
+        raw = creds_path.read_bytes()
+        creds = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         logger.warning(
             "auto_migrate: credentials.json unreadable/corrupt — leaving "
@@ -547,6 +630,19 @@ def _do_migrate(creds_path: Path) -> bool:
         # Nothing to migrate — e.g. an install running purely off
         # TOTALRECLAW_RECOVERY_PHRASE or an external-provider payload
         # never reaches this file-based path at all.
+        return False
+
+    # #926 §4.0 step 6: the bundle's signing key comes from core and the Smart
+    # Account from eth_account. They agree only for a standard-form phrase.
+    try:
+        standard = phrase_status(mnemonic) == "valid"
+    except ValueError:
+        standard = False
+    if not standard:
+        logger.warning(
+            "auto_migrate: the recovery phrase is not in its standard form or fails "
+            "the checksum — staying on the recovery-phrase path."
+        )
         return False
 
     # Step 4: derive the bundle.
@@ -604,94 +700,92 @@ def _do_migrate(creds_path: Path) -> bool:
     wrapped_ok = credentials_wrap.wrap_bundle(bundle.account.smart_account, secret_subtree)
     v2_creds = v2_credentials_dict(bundle, keychain_wrapped=wrapped_ok)
 
-    # Step 6: rename credentials.json -> credentials.json.bak.
-    bak_path = creds_path.parent / f"{creds_path.name}.bak"
-    try:
-        os.replace(creds_path, bak_path)
-    except OSError as err:
-        logger.warning(
-            "auto_migrate: failed to back up credentials.json (%s) — "
-            "aborting, install stays on the legacy path.",
-            type(err).__name__,
-        )
-        return False
-    try:
-        os.chmod(bak_path, 0o600)
-    except OSError:
-        pass
-
-    # Step 7: atomic write of the v2 file. Created with mode 0600 from the
-    # FIRST byte via os.open(O_CREAT|O_WRONLY|O_TRUNC, 0o600) — no window
-    # where the tmp file (which, in the non-keychain-wrapped/headless
-    # case, contains the full secret {vault, signing} subtree in
-    # plaintext) is readable at the default umask-derived mode before a
-    # later chmod fixes it. os.replace() preserves the source inode's
-    # mode, so the final credentials.json inherits 0600 immediately too —
-    # no separate chmod needed after the rename. A failure here restores
-    # from .bak so the install never ends up with neither file present.
-    tmp_path = creds_path.parent / f"{creds_path.name}.tmp"
-    try:
-        fd = os.open(str(tmp_path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:  # takes ownership of fd
-            os.fchmod(f.fileno(), 0o600)  # os.open's mode is umask-masked
-            f.write(json.dumps(v2_creds, indent=2))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, creds_path)
-    except OSError as err:
-        logger.warning(
-            "auto_migrate: failed to write v2 credentials (%s) — "
-            "restoring from .bak.",
-            type(err).__name__,
-        )
+    # Steps 6-8 under the lock every writer of this file takes (#1065). The
+    # lookups above take time, and a pairing may have written another account
+    # meanwhile. The MCP server does not take the lock, so the file is moved
+    # away, compared with what was read at the start, and the new one is put in
+    # place only if no file has appeared. A migration cut short in between is
+    # undone at the next start.
+    with credentials_lock(creds_path):
+        # Step 6: move the file away under its own name and look at what moved.
+        moving = creds_path.parent / f"{creds_path.name}.migrating"
+        tmp_path = creds_path.parent / f"{creds_path.name}.tmp"
+        finish_cut_short_migration(creds_path)
         try:
-            os.replace(bak_path, creds_path)
-        except OSError:
-            logger.error(
-                "auto_migrate: FAILED to restore credentials.json from "
-                ".bak — manual recovery needed at %s",
-                bak_path,
+            unchanged = creds_path.read_bytes() == raw
+            if unchanged:
+                os.replace(creds_path, moving)
+                unchanged = moving.read_bytes() == raw
+            if unchanged:
+                # Step 7: the v2 file, mode 0600 from the first byte, then put
+                # in place without ever writing over a file that appeared.
+                fd = os.open(str(tmp_path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:  # takes ownership of fd
+                    os.fchmod(f.fileno(), 0o600)  # os.open's mode is umask-masked
+                    f.write(json.dumps(v2_creds, indent=2))
+                    f.flush()
+                    os.fsync(f.fileno())
+                _move_to_new_name(tmp_path, creds_path)
+        except FileExistsError:
+            unchanged = False  # another writer was here: its file stays
+        except OSError as err:
+            logger.warning(
+                "auto_migrate: failed to write v2 credentials (%s) — "
+                "the install stays on the legacy path.",
+                type(err).__name__,
             )
+            unchanged = None
         try:
             tmp_path.unlink(missing_ok=True)
+            # The moved file goes back, or becomes the backup.
+            finish_cut_short_migration(creds_path)
         except OSError:
-            pass
-        return False
+            logger.error(
+                "auto_migrate: FAILED to restore credentials.json, see %s", moving
+            )
+            return False
+        if not unchanged:
+            if unchanged is not None:
+                logger.warning(
+                    "auto_migrate: credentials.json changed during the migration — "
+                    "leaving it as it is."
+                )
+            return False
 
-    # Step 8: read the v2 entry back and re-validate before touching
-    # anything irreversible (zeroing the local mnemonic reference, or
-    # claiming success). Never trust an unverified write.
-    try:
-        reread = creds_path.read_text()
-        reparsed = json.loads(reread)
-        if reparsed.get("keychain_wrapped"):
-            reunwrapped = credentials_wrap.unwrap_bundle(bundle.account.smart_account)
-            full = {
-                "version": reparsed.get("version"),
-                "schema": reparsed.get("schema"),
-                "vault": json.loads(reunwrapped).get("vault"),
-                "signing": json.loads(reunwrapped).get("signing"),
-                "account": reparsed.get("account"),
-                "provisioned_at": reparsed.get("provisioned_at"),
-                "provisioned_by": reparsed.get("provisioned_by"),
-            }
-            parse_bundle_v1(json.dumps(full))
-        else:
-            parse_bundle_v1(reread)
-        v2_confirmed = True
-    except Exception as err:  # noqa: BLE001 — read-back verification is defensive
-        # Exception-class-only logging (same rationale as the bundle-
-        # derivation catch above) — this is on the bundle-JSON-handling
-        # path and a ValueError here can echo parsed fragments.
-        logger.warning(
-            "auto_migrate: v2 credential read-back verification failed "
-            "(%s) — the migration wrote a file but could not confirm it "
-            "reads back correctly. Reporting FAILURE: .bak and (if "
-            "applicable) the v1 keychain entry are both retained; no "
-            "success notice is shown.",
-            type(err).__name__,
-        )
-        v2_confirmed = False
+        # Step 8: read the v2 entry back and re-validate before touching
+        # anything irreversible (zeroing the local mnemonic reference, or
+        # claiming success). Never trust an unverified write.
+        try:
+            reread = creds_path.read_text()
+            reparsed = json.loads(reread)
+            if reparsed.get("keychain_wrapped"):
+                reunwrapped = credentials_wrap.unwrap_bundle(bundle.account.smart_account)
+                full = {
+                    "version": reparsed.get("version"),
+                    "schema": reparsed.get("schema"),
+                    "vault": json.loads(reunwrapped).get("vault"),
+                    "signing": json.loads(reunwrapped).get("signing"),
+                    "account": reparsed.get("account"),
+                    "provisioned_at": reparsed.get("provisioned_at"),
+                    "provisioned_by": reparsed.get("provisioned_by"),
+                }
+                parse_bundle_v1(json.dumps(full))
+            else:
+                parse_bundle_v1(reread)
+            v2_confirmed = True
+        except Exception as err:  # noqa: BLE001 — read-back verification is defensive
+            # Exception-class-only logging (same rationale as the bundle-
+            # derivation catch above) — this is on the bundle-JSON-handling
+            # path and a ValueError here can echo parsed fragments.
+            logger.warning(
+                "auto_migrate: v2 credential read-back verification failed "
+                "(%s) — the migration wrote a file but could not confirm it "
+                "reads back correctly. Reporting FAILURE: .bak and (if "
+                "applicable) the v1 keychain entry are both retained; no "
+                "success notice is shown.",
+                type(err).__name__,
+            )
+            v2_confirmed = False
 
     # Best-effort zero of the local mnemonic (Python cannot guarantee
     # this — see the module doc).

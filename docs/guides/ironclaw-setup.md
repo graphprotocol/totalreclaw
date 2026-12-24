@@ -92,7 +92,7 @@ Create a routine that periodically prompts your agent to review recent conversat
 }
 ```
 
-> **Note:** IronClaw does not have OpenClaw-style lifecycle hooks (`agent_end`, `before_agent_start`). The MCP server's prompt layer handles conversation-start recall automatically, but end-of-conversation extraction depends on either the agent's own initiative or a routine like the one above.
+> **Note:** IronClaw does not have OpenClaw-style lifecycle hooks (`agent_end`, `before_prompt_build`). The MCP server's prompt layer handles conversation-start recall automatically, but end-of-conversation extraction depends on either the agent's own initiative or a routine like the one above.
 
 ### Message-triggered extraction (if supported)
 
@@ -116,7 +116,7 @@ The MCP server exposes 18 tools. Descriptions are summarized from the tool defin
 | `totalreclaw_pair` | Set up the account: browser-mediated recovery-phrase generation or import. Returns a URL + PIN; the phrase is created in the browser and never enters LLM context. |
 | `totalreclaw_remember` | Store an atomic fact proactively (with v1 type, scope, importance). Dedup is automatic. |
 | `totalreclaw_recall` | Search the encrypted vault by natural-language query; top 16 reranked by provenance + semantic + recency. |
-| `totalreclaw_forget` | Permanently remove a memory by `memory_id`, or by query (tombstones up to 50 matches). |
+| `totalreclaw_forget` | Remove a memory by `memory_id` (managed service). |
 | `totalreclaw_export` | Export the decrypted vault as Markdown or JSON (one-click portable backup). |
 | `totalreclaw_import` | Restore memories from a prior TotalReclaw export backup (JSON/Markdown). |
 | `totalreclaw_import_from` | Import from Mem0, MCP Memory, ChatGPT, Claude, Gemini, or JSON/CSV. Dry-run first. |
@@ -197,7 +197,7 @@ IronClaw has its own `memory_write`/`memory_read` tools. If the agent uses those
 Your recovery phrase works across all TotalReclaw-compatible agents:
 
 - **IronClaw** (this guide)
-- **OpenClaw** (`openclaw skills install totalreclaw`)
+- **OpenClaw** (`openclaw plugins install @totalreclaw/totalreclaw`)
 - **Claude Desktop / Cursor / Windsurf** (`npx @totalreclaw/mcp-server setup`)
 
 Same phrase, same memories. Switch agents without losing anything.

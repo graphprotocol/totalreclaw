@@ -90,7 +90,7 @@ The import runs in the **background** on OpenClaw + Hermes — you can keep chat
 
 ### Privacy disclosure
 
-LLM extraction sends your conversation content **in cleartext** to your LLM provider. Before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. TotalReclaw itself never sees plaintext — but the LLM doing the extraction does.
+LLM extraction sends your conversation content **in cleartext** to your LLM provider. Before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. The LLM provider set up for extraction receives the conversations in cleartext and can read them.
 
 If you don't want to expose conversation content to your LLM, use **Method 1 (ChatGPT memories)** — the memories are already pre-curated short facts, and while they still go through LLM normalisation, the surface area is far smaller than full conversations.
 
@@ -136,7 +136,7 @@ Imported memories behave identically to natively stored ones:
 ## Abort + resume
 
 - **Abort**: say "stop the import" — the background loop exits at the next chunk boundary. Already-stored facts stay (dedup makes resume idempotent, except imports through the MCP server in self-hosted mode, which currently store duplicates ([#784](https://github.com/graphprotocol/totalreclaw/issues/784))).
-- **Resume**: re-run the import with the same file (not in self-hosted MCP mode, where it stores duplicates, #784). State persists in `~/.totalreclaw/import-state/<import_id>.json`; the loop picks up from the last completed chunk. On OpenClaw + Hermes, restarts auto-resume if the previous run was less than 1 hour ago.
+- **Resume**: re-run the import with the same file (not in self-hosted MCP mode, where it stores duplicates, #784). State persists in `~/.totalreclaw/import-state/<import_id>.json`; on OpenClaw a resumed import reads only the parts that were not read yet. On OpenClaw + Hermes, restarts auto-resume if the previous run was less than 1 hour ago. On OpenClaw only the gateway resumes on its own, and an import has at most one running copy. If the `import` command stops while the gateway is running, the gateway picks the import up only at its next start: run `openclaw totalreclaw import from <source> --file <path> --resume <import_id>` to go on at once.
 
 ---
 

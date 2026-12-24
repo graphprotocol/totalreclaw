@@ -13,13 +13,18 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Literal, Optional
 
 import totalreclaw_core as _core
 
+from .claims_helper import read_claim_from_blob
 from .fact_ids import to_payload_id
+from .write_gate import normalize_fact_text
+
+logger = logging.getLogger(__name__)
 
 FEEDBACK_LOG_MAX_LINES = 10_000
 TUNING_LOOP_MIN_INTERVAL_SECONDS = 3600
@@ -139,6 +144,86 @@ def append_feedback_log(entry: dict) -> None:
     except Exception:
         # Best effort: feedback logging is never fatal.
         pass
+
+
+def remove_decision_rows(
+    fact_ids: list,
+    owner: Optional[str] = None,
+    text: Optional[str] = None,
+    open_claim: Optional[Callable[[str], str]] = None,
+) -> int:
+    """Remove the decision-log rows of forgotten memories (#1020).
+
+    A row goes when the replaced memory in it (its loser) has a forgotten id or
+    states the forgotten ``text``. The winner's id does not count: its row holds
+    another memory. A line that is not a JSON object goes too. The MCP server
+    and the OpenClaw plugin write the file. ``open_claim`` turns
+    ``loser_claim_enc`` back into the claim JSON. Returns the number of rows
+    that could not be opened; they stay. Never raises.
+    """
+    unopened = 0
+    try:
+        path = decisions_log_path()
+        if not path.exists():
+            return unopened
+        path = Path(os.path.realpath(path))  # keep a link; rewrite its target
+        gone = set(fact_ids)
+        forgotten = normalize_fact_text(text) if text else ""
+
+        def states_it(row: dict) -> bool:
+            nonlocal unopened
+            if not forgotten:
+                return False
+            claim = row.get("loser_claim_json")
+            if isinstance(row.get("loser_claim_enc"), str):
+                try:
+                    claim = open_claim(row["loser_claim_enc"])
+                except Exception:
+                    unopened += 1
+                    return False
+            if not isinstance(claim, str):
+                return False
+            stated = read_claim_from_blob(claim).get("text") or ""
+            return bool(stated) and normalize_fact_text(stated) == forgotten
+
+        def keep(line: bytes) -> bool:
+            try:
+                row = json.loads(line.decode("utf-8", errors="replace"))
+            except ValueError:
+                return False
+            if not isinstance(row, dict):
+                return False
+            loser = row.get("existing_claim_id")
+            if isinstance(loser, str):
+                try:
+                    loser = _payload_id(owner, loser)
+                except Exception:  # another account's id: compared as it is
+                    pass
+                if loser in gone:
+                    return False
+            return not states_it(row)
+
+        # Bytes: one bad byte must not stop the removal, and a kept row stays as it is.
+        lines = [line for line in path.read_bytes().split(b"\n") if line]
+        kept = [line for line in lines if keep(line)]
+        if len(kept) == len(lines):
+            return unopened
+        content = b"".join(line + b"\n" for line in kept)
+        fd, tmp = tempfile.mkstemp(prefix=path.name + ".tmp-", dir=path.parent)  # 0600
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(content)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if Path(tmp).read_bytes() != content:
+                raise OSError("the new file does not read back")
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    except Exception:
+        logger.warning("decision log: rows of a forgotten memory could not be removed")
+    return unopened
 
 
 def maybe_write_feedback_for_pin(

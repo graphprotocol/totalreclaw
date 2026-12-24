@@ -17,7 +17,7 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
 #[cfg(feature = "managed")]
 use crate::search;
@@ -39,6 +39,68 @@ use crate::kg_ffi::*;
 /// Convert our crate Error to a Python ValueError.
 fn to_pyerr(e: crate::Error) -> PyErr {
     PyValueError::new_err(e.to_string())
+}
+
+/// Text from Python, read as WASM reads it: each lone surrogate is one U+FFFD,
+/// and two halves of a pair are the character. PyO3's `to_string_lossy` gives
+/// three U+FFFD for each half.
+pub(crate) fn lossy<'a>(value: &'a pyo3::Bound<'_, pyo3::types::PyString>) -> std::borrow::Cow<'a, str> {
+    use pyo3::types::{PyAnyMethods, PyBytesMethods, PyStringMethods};
+    if let Ok(text) = value.to_str() {
+        return text.into();
+    }
+    // The C encoder, so that a `str` subclass cannot put its own `encode` here.
+    // SAFETY: `value` is a live str; the two names are NUL-terminated; the call
+    // returns a new reference or null with an exception set.
+    let encoded = unsafe {
+        pyo3::Bound::from_owned_ptr_or_err(
+            value.py(),
+            pyo3::ffi::PyUnicode_AsEncodedString(
+                value.as_ptr(),
+                pyo3::ffi::c_str!("utf-16-le").as_ptr(),
+                pyo3::ffi::c_str!("surrogatepass").as_ptr(),
+            ),
+        )
+    };
+    let encoded = encoded
+        .ok()
+        .and_then(|bytes| bytes.downcast_into::<pyo3::types::PyBytes>().ok());
+    // Only running out of memory can get here. The message holds no text.
+    let Some(encoded) = encoded else {
+        panic!("utf-16 encoding of a str failed")
+    };
+    let units: Vec<u16> = encoded
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16_lossy(&units).into()
+}
+
+/// A JSON or blob argument. Python's own error object would hold the string.
+pub(crate) fn input<'a>(
+    value: &'a pyo3::Bound<'_, pyo3::types::PyString>,
+) -> pyo3::PyResult<&'a str> {
+    secret_str(value, "invalid input: not valid Unicode")
+}
+
+/// Read an argument that holds secrets. A Python `str` can hold a lone
+/// surrogate, and PyO3's `&str` extraction then raises a `UnicodeEncodeError`
+/// that carries the whole string. Refuse with a fixed text instead, so nothing
+/// is ever read from replaced text.
+pub(crate) fn secret_str<'a>(text: &'a Bound<'_, PyString>, refusal: &'static str) -> PyResult<&'a str> {
+    text.to_str().map_err(|_| PyValueError::new_err(refusal))
+}
+
+/// [`secret_str`] for a recovery phrase. Every function that derives from a
+/// phrase takes it through here.
+fn phrase_str<'a>(phrase: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
+    secret_str(phrase, "invalid BIP-39 mnemonic: the phrase is not valid Unicode")
+}
+
+/// [`secret_str`] for a bundle's JSON, which holds private keys.
+fn bundle_str<'a>(json: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
+    secret_str(json, "invalid input: the bundle JSON is not valid Unicode")
 }
 
 /// Extract a `[u8; 32]` from a Python `bytes` object.
@@ -100,6 +162,9 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_derive_keys_from_mnemonic_lenient, m)?)?;
     m.add_function(wrap_pyfunction!(py_derive_lsh_seed, m)?)?;
     m.add_function(wrap_pyfunction!(py_compute_auth_key_hash, m)?)?;
+    // Phrase status and canonical form (#926, #944)
+    m.add_function(wrap_pyfunction!(py_phrase_status, m)?)?;
+    m.add_function(wrap_pyfunction!(py_canonical_phrase, m)?)?;
 
     // Encryption
     m.add_function(wrap_pyfunction!(py_encrypt, m)?)?;
@@ -137,8 +202,22 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_forget_release_ids, m)?)?;
     m.add_function(wrap_pyfunction!(py_is_forget_request, m)?)?;
 
+    // Complete forget (#934).
+    m.add_function(wrap_pyfunction!(py_mentions_forgotten, m)?)?;
+    m.add_function(wrap_pyfunction!(py_is_forgotten_note, m)?)?;
+    m.add_function(wrap_pyfunction!(py_split_units, m)?)?;
+    m.add_function(wrap_pyfunction!(py_check_forgotten_write, m)?)?;
+    m.add_function(wrap_pyfunction!(py_plan_forget_sweep, m)?)?;
+    m.add_function(wrap_pyfunction!(py_row_kind, m)?)?;
+    m.add_function(wrap_pyfunction!(py_row_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(py_rows_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(py_clean_summary, m)?)?;
+    m.add_function(wrap_pyfunction!(py_forget_user_note, m)?)?;
+    m.add_function(wrap_pyfunction!(py_forget_next_step, m)?)?;
+
     // Canonical extraction + compaction system prompts (core 2.2.0 hoist).
     m.add_function(wrap_pyfunction!(py_get_extraction_system_prompt, m)?)?;
+    m.add_function(wrap_pyfunction!(py_conversation_date_note, m)?)?;
     m.add_function(wrap_pyfunction!(py_get_compaction_system_prompt, m)?)?;
 
     // Topical dedup context for the extraction prompt (PRD-04 DEP-3).
@@ -151,6 +230,8 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Same-fact judge contract (prompt, parser, plan/resolve).
     m.add_function(wrap_pyfunction!(py_judge_prompt, m)?)?;
     m.add_function(wrap_pyfunction!(py_parse_judge_answer, m)?)?;
+    m.add_function(wrap_pyfunction!(py_update_check_prompt, m)?)?;
+    m.add_function(wrap_pyfunction!(py_parse_update_check, m)?)?;
     m.add_function(wrap_pyfunction!(py_plan_judged_write, m)?)?;
     m.add_function(wrap_pyfunction!(py_resolve_judged_write, m)?)?;
     m.add_function(wrap_pyfunction!(py_plan_forget_judge, m)?)?;
@@ -175,6 +256,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Wallet derivation
     m.add_function(wrap_pyfunction!(py_derive_eoa, m)?)?;
     m.add_function(wrap_pyfunction!(py_derive_eoa_address, m)?)?;
+    m.add_function(wrap_pyfunction!(py_smart_account_address, m)?)?;
 
     // Store pipeline
     m.add_function(wrap_pyfunction!(py_prepare_fact, m)?)?;
@@ -261,6 +343,9 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Import plan gate (Pro-only on the managed service, #911)
     crate::import_gate::register_python_functions(m)?;
 
+    // Sealed local state files (#945)
+    crate::local_file::register_python_functions(m)?;
+
     // Memory Taxonomy v1 constants + guard
     crate::memory_types::register_python_functions(m)?;
 
@@ -282,6 +367,9 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_format_memory_date, m)?)?;
     m.add_function(wrap_pyfunction!(py_recall_context_header, m)?)?;
     m.add_function(wrap_pyfunction!(py_format_recall_context, m)?)?;
+    m.add_function(wrap_pyfunction!(py_neutralize_recall_tags, m)?)?;
+    m.add_function(wrap_pyfunction!(py_wrap_recall_context, m)?)?;
+    m.add_function(wrap_pyfunction!(py_format_recall_block, m)?)?;
 
     // Session segmentation (import Crystal grouping) — #368
     m.add_function(wrap_pyfunction!(py_segment_sessions, m)?)?;
@@ -300,6 +388,77 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 mod tests {
     use super::*;
     use crate::digest;
+    use pyo3::types::PyString;
+
+    fn with_py<R>(call: impl FnOnce(Python<'_>) -> R) -> R {
+        pyo3::prepare_freethreaded_python();
+        Python::with_gil(call)
+    }
+
+    // The bindings take Python strings. These shadow them with `&str` ones.
+
+    fn py_normalize_entity_name(text: &str) -> String {
+        with_py(|py| super::py_normalize_entity_name(&PyString::new(py, text)))
+    }
+
+    fn py_deterministic_entity_id(text: &str) -> String {
+        with_py(|py| super::py_deterministic_entity_id(&PyString::new(py, text)))
+    }
+
+    fn py_parse_claim_or_legacy(text: &str) -> PyResult<String> {
+        with_py(|py| super::py_parse_claim_or_legacy(&PyString::new(py, text)))
+    }
+
+    fn py_canonicalize_claim(text: &str) -> PyResult<String> {
+        with_py(|py| super::py_canonicalize_claim(&PyString::new(py, text)))
+    }
+
+    fn py_build_digest_prompt(text: &str) -> PyResult<String> {
+        with_py(|py| super::py_build_digest_prompt(&PyString::new(py, text)))
+    }
+
+    fn py_parse_digest_response(text: &str) -> PyResult<String> {
+        with_py(|py| super::py_parse_digest_response(&PyString::new(py, text)))
+    }
+
+    fn py_validate_memory_claim_v1(text: &str) -> PyResult<String> {
+        with_py(|py| super::py_validate_memory_claim_v1(&PyString::new(py, text)))
+    }
+
+    fn py_build_template_digest(claims: &str, now: i64) -> PyResult<String> {
+        with_py(|py| super::py_build_template_digest(&PyString::new(py, claims), now))
+    }
+
+    fn py_assemble_digest_from_llm(parsed: &str, claims: &str, now: i64) -> PyResult<String> {
+        with_py(|py| {
+            super::py_assemble_digest_from_llm(
+                &PyString::new(py, parsed),
+                &PyString::new(py, claims),
+                now,
+            )
+        })
+    }
+
+    fn py_rerank(query: &str, embedding: Vec<f32>, candidates: &str, top_k: usize) -> PyResult<String> {
+        with_py(|py| {
+            let (query, candidates) = (PyString::new(py, query), PyString::new(py, candidates));
+            super::py_rerank(&query, embedding, &candidates, top_k)
+        })
+    }
+
+    fn py_rerank_with_config(
+        query: &str,
+        embedding: Vec<f32>,
+        candidates: &str,
+        top_k: usize,
+        weights: bool,
+        pin_boost: Option<f64>,
+    ) -> PyResult<String> {
+        with_py(|py| {
+            let (query, candidates) = (PyString::new(py, query), PyString::new(py, candidates));
+            super::py_rerank_with_config(&query, embedding, &candidates, top_k, weights, pin_boost)
+        })
+    }
 
     fn sample_claim_json() -> &'static str {
         r#"{"t":"prefers PostgreSQL","c":"pref","cf":0.9,"i":8,"sa":"oc","e":[{"n":"PostgreSQL","tp":"tool"}]}"#

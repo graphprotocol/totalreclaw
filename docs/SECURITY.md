@@ -183,7 +183,7 @@ Email security@totalreclaw.xyz with:
 
 - A clear description of the issue
 - Steps to reproduce (commands, environment, version)
-- The plugin version (`tr status --json` reports it)
+- The plugin version (`openclaw plugins list` shows it)
 - Any relevant logs, with the recovery phrase and PIN redacted
 
 We aim to acknowledge within 48 hours. Do not file public issues for unpatched vulnerabilities.

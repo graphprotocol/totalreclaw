@@ -16,14 +16,16 @@ use super::*;
 /// Normalize an entity name (NFC, lowercase, trim, collapse whitespace).
 #[pyfunction]
 #[pyo3(name = "normalize_entity_name")]
-pub(crate) fn py_normalize_entity_name(name: &str) -> String {
+pub(crate) fn py_normalize_entity_name(name: &pyo3::Bound<'_, pyo3::types::PyString>) -> String {
+    let name = &*crate::python::lossy(name);
     claims::normalize_entity_name(name)
 }
 
 /// Deterministic entity ID from a name (first 8 bytes of SHA256 as hex).
 #[pyfunction]
 #[pyo3(name = "deterministic_entity_id")]
-pub(crate) fn py_deterministic_entity_id(name: &str) -> String {
+pub(crate) fn py_deterministic_entity_id(name: &pyo3::Bound<'_, pyo3::types::PyString>) -> String {
+    let name = &*crate::python::lossy(name);
     claims::deterministic_entity_id(name)
 }
 
@@ -31,7 +33,8 @@ pub(crate) fn py_deterministic_entity_id(name: &str) -> String {
 /// Returns JSON-serialized Claim string.
 #[pyfunction]
 #[pyo3(name = "parse_claim_or_legacy")]
-pub(crate) fn py_parse_claim_or_legacy(decrypted: &str) -> PyResult<String> {
+pub(crate) fn py_parse_claim_or_legacy(decrypted: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let decrypted = &*crate::python::lossy(decrypted);
     kg_parse_claim_or_legacy_inner(decrypted).map_err(PyValueError::new_err)
 }
 
@@ -40,7 +43,8 @@ pub(crate) fn py_parse_claim_or_legacy(decrypted: &str) -> PyResult<String> {
 /// blobs across TS/Python/Rust.
 #[pyfunction]
 #[pyo3(name = "canonicalize_claim")]
-pub(crate) fn py_canonicalize_claim(claim_json: &str) -> PyResult<String> {
+pub(crate) fn py_canonicalize_claim(claim_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let claim_json = crate::python::input(claim_json)?;
     kg_canonicalize_claim_inner(claim_json).map_err(PyValueError::new_err)
 }
 
@@ -48,7 +52,8 @@ pub(crate) fn py_canonicalize_claim(claim_json: &str) -> PyResult<String> {
 /// Returns JSON-serialized Digest.
 #[pyfunction]
 #[pyo3(name = "build_template_digest")]
-pub(crate) fn py_build_template_digest(claims_json: &str, now_unix_seconds: i64) -> PyResult<String> {
+pub(crate) fn py_build_template_digest(claims_json: &pyo3::Bound<'_, pyo3::types::PyString>, now_unix_seconds: i64) -> PyResult<String> {
+    let claims_json = crate::python::input(claims_json)?;
     kg_build_template_digest_inner(claims_json, now_unix_seconds).map_err(PyValueError::new_err)
 }
 
@@ -56,7 +61,8 @@ pub(crate) fn py_build_template_digest(claims_json: &str, now_unix_seconds: i64)
 /// Claims array must be non-empty; empty raises ValueError.
 #[pyfunction]
 #[pyo3(name = "build_digest_prompt")]
-pub(crate) fn py_build_digest_prompt(claims_json: &str) -> PyResult<String> {
+pub(crate) fn py_build_digest_prompt(claims_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let claims_json = crate::python::input(claims_json)?;
     kg_build_digest_prompt_inner(claims_json).map_err(PyValueError::new_err)
 }
 
@@ -64,7 +70,8 @@ pub(crate) fn py_build_digest_prompt(claims_json: &str) -> PyResult<String> {
 /// Returns JSON-serialized ParsedDigestResponse.
 #[pyfunction]
 #[pyo3(name = "parse_digest_response")]
-pub(crate) fn py_parse_digest_response(raw: &str) -> PyResult<String> {
+pub(crate) fn py_parse_digest_response(raw: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let raw = &*crate::python::lossy(raw);
     kg_parse_digest_response_inner(raw).map_err(PyValueError::new_err)
 }
 
@@ -72,10 +79,12 @@ pub(crate) fn py_parse_digest_response(raw: &str) -> PyResult<String> {
 #[pyfunction]
 #[pyo3(name = "assemble_digest_from_llm")]
 pub(crate) fn py_assemble_digest_from_llm(
-    parsed_json: &str,
-    claims_json: &str,
+    parsed_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    claims_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     now_unix_seconds: i64,
 ) -> PyResult<String> {
+    let parsed_json = crate::python::input(parsed_json)?;
+    let claims_json = crate::python::input(claims_json)?;
     kg_assemble_digest_from_llm_inner(parsed_json, claims_json, now_unix_seconds)
         .map_err(PyValueError::new_err)
 }
@@ -95,10 +104,12 @@ pub(crate) fn py_default_resolution_weights() -> PyResult<String> {
 #[pyfunction]
 #[pyo3(name = "compute_score_components")]
 pub(crate) fn py_compute_score_components(
-    claim_json: &str,
+    claim_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     now_unix_seconds: i64,
-    weights_json: &str,
+    weights_json: &pyo3::Bound<'_, pyo3::types::PyString>,
 ) -> PyResult<String> {
+    let claim_json = crate::python::input(claim_json)?;
+    let weights_json = crate::python::input(weights_json)?;
     kg_compute_score_components_inner(claim_json, now_unix_seconds, weights_json)
         .map_err(PyValueError::new_err)
 }
@@ -107,13 +118,16 @@ pub(crate) fn py_compute_score_components(
 #[pyfunction]
 #[pyo3(name = "resolve_pair")]
 pub(crate) fn py_resolve_pair(
-    claim_a_json: &str,
+    claim_a_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     claim_a_id: &str,
-    claim_b_json: &str,
+    claim_b_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     claim_b_id: &str,
     now_unix_seconds: i64,
-    weights_json: &str,
+    weights_json: &pyo3::Bound<'_, pyo3::types::PyString>,
 ) -> PyResult<String> {
+    let claim_a_json = crate::python::input(claim_a_json)?;
+    let claim_b_json = crate::python::input(claim_b_json)?;
+    let weights_json = crate::python::input(weights_json)?;
     kg_resolve_pair_inner(
         claim_a_json,
         claim_a_id,
@@ -129,13 +143,16 @@ pub(crate) fn py_resolve_pair(
 #[pyfunction]
 #[pyo3(name = "detect_contradictions")]
 pub(crate) fn py_detect_contradictions(
-    new_claim_json: &str,
+    new_claim_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     new_claim_id: &str,
-    new_embedding_json: &str,
-    existing_json: &str,
+    new_embedding_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    existing_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     lower_threshold: f64,
     upper_threshold: f64,
 ) -> PyResult<String> {
+    let new_claim_json = crate::python::input(new_claim_json)?;
+    let new_embedding_json = crate::python::input(new_embedding_json)?;
+    let existing_json = crate::python::input(existing_json)?;
     kg_detect_contradictions_inner(
         new_claim_json,
         new_claim_id,
@@ -150,7 +167,9 @@ pub(crate) fn py_detect_contradictions(
 /// Apply a single counterexample to the weights; returns updated ResolutionWeights JSON.
 #[pyfunction]
 #[pyo3(name = "apply_feedback")]
-pub(crate) fn py_apply_feedback(weights_json: &str, counterexample_json: &str) -> PyResult<String> {
+pub(crate) fn py_apply_feedback(weights_json: &pyo3::Bound<'_, pyo3::types::PyString>, counterexample_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let weights_json = crate::python::input(weights_json)?;
+    let counterexample_json = crate::python::input(counterexample_json)?;
     kg_apply_feedback_inner(weights_json, counterexample_json).map_err(PyValueError::new_err)
 }
 
@@ -164,42 +183,51 @@ pub(crate) fn py_default_weights_file(now_unix_seconds: i64) -> PyResult<String>
 /// Serialize a WeightsFile JSON to pretty-printed JSON (2-space indent).
 #[pyfunction]
 #[pyo3(name = "serialize_weights_file")]
-pub(crate) fn py_serialize_weights_file(file_json: &str) -> PyResult<String> {
+pub(crate) fn py_serialize_weights_file(file_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let file_json = crate::python::input(file_json)?;
     kg_serialize_weights_file_inner(file_json).map_err(PyValueError::new_err)
 }
 
 /// Parse a WeightsFile from JSON; rejects unknown versions and malformed input.
 #[pyfunction]
 #[pyo3(name = "parse_weights_file")]
-pub(crate) fn py_parse_weights_file(content: &str) -> PyResult<String> {
+pub(crate) fn py_parse_weights_file(content: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let content = crate::python::input(content)?;
     kg_parse_weights_file_inner(content).map_err(PyValueError::new_err)
 }
 
 /// Append one feedback entry to existing JSONL content.
 #[pyfunction]
 #[pyo3(name = "append_feedback_to_jsonl")]
-pub(crate) fn py_append_feedback_to_jsonl(existing: &str, entry_json: &str) -> PyResult<String> {
+pub(crate) fn py_append_feedback_to_jsonl(existing: &pyo3::Bound<'_, pyo3::types::PyString>, entry_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let existing = crate::python::input(existing)?;
+    let entry_json = crate::python::input(entry_json)?;
     kg_append_feedback_to_jsonl_inner(existing, entry_json).map_err(PyValueError::new_err)
 }
 
 /// Parse JSONL content. Returns JSON: `{"entries": [...], "warnings": [...]}`.
 #[pyfunction]
 #[pyo3(name = "read_feedback_jsonl")]
-pub(crate) fn py_read_feedback_jsonl(content: &str) -> PyResult<String> {
+pub(crate) fn py_read_feedback_jsonl(content: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let content = crate::python::input(content)?;
     kg_read_feedback_jsonl_inner(content).map_err(PyValueError::new_err)
 }
 
 /// Keep only the most recent `max_lines` non-empty feedback log lines.
 #[pyfunction]
 #[pyo3(name = "rotate_feedback_log")]
-pub(crate) fn py_rotate_feedback_log(content: &str, max_lines: i64) -> String {
+pub(crate) fn py_rotate_feedback_log(content: &pyo3::Bound<'_, pyo3::types::PyString>, max_lines: i64) -> pyo3::PyResult<String> {
+    let content = crate::python::input(content)?;
+    Ok({
     kg_rotate_feedback_log_inner(content, max_lines)
+    })
 }
 
 /// Convert a feedback entry into a counterexample; returns JSON or "null".
 #[pyfunction]
 #[pyo3(name = "feedback_to_counterexample")]
-pub(crate) fn py_feedback_to_counterexample(entry_json: &str) -> PyResult<String> {
+pub(crate) fn py_feedback_to_counterexample(entry_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let entry_json = crate::python::input(entry_json)?;
     kg_feedback_to_counterexample_inner(entry_json).map_err(PyValueError::new_err)
 }
 
@@ -212,8 +240,11 @@ use crate::decision_log;
 /// Check whether a JSON-serialized claim has pinned status.
 #[pyfunction]
 #[pyo3(name = "is_pinned_claim")]
-pub(crate) fn py_is_pinned_claim(claim_json: &str) -> bool {
+pub(crate) fn py_is_pinned_claim(claim_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<bool> {
+    let claim_json = crate::python::input(claim_json)?;
+    Ok({
     claims::is_pinned_json(claim_json)
+    })
 }
 
 /// Apply pin-status and tie-zone checks to a resolution outcome.
@@ -221,7 +252,7 @@ pub(crate) fn py_is_pinned_claim(claim_json: &str) -> bool {
 #[pyfunction]
 #[pyo3(name = "respect_pin_in_resolution")]
 pub(crate) fn py_respect_pin_in_resolution(
-    existing_claim_json: &str,
+    existing_claim_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     new_claim_id: &str,
     existing_claim_id: &str,
     resolution_winner: &str,
@@ -229,6 +260,7 @@ pub(crate) fn py_respect_pin_in_resolution(
     similarity: f64,
     tie_tolerance: f64,
 ) -> PyResult<String> {
+    let existing_claim_json = crate::python::input(existing_claim_json)?;
     let action = claims::respect_pin_in_resolution(
         existing_claim_json,
         new_claim_id,
@@ -245,16 +277,22 @@ pub(crate) fn py_respect_pin_in_resolution(
 /// Returns the loser_claim_json string, or None.
 #[pyfunction]
 #[pyo3(name = "find_loser_claim_in_decision_log")]
-pub(crate) fn py_find_loser_claim_in_decision_log(fact_id: &str, log_content: &str) -> Option<String> {
+pub(crate) fn py_find_loser_claim_in_decision_log(fact_id: &str, log_content: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<Option<String>> {
+    let log_content = crate::python::input(log_content)?;
+    Ok({
     decision_log::find_loser_claim_in_decision_log(fact_id, log_content)
+    })
 }
 
 /// Find a decision-log entry matching a fact as winner or loser.
 /// Returns the JSON-serialized DecisionLogEntry, or None.
 #[pyfunction]
 #[pyo3(name = "find_decision_for_pin")]
-pub(crate) fn py_find_decision_for_pin(fact_id: &str, role: &str, log_content: &str) -> Option<String> {
+pub(crate) fn py_find_decision_for_pin(fact_id: &str, role: &str, log_content: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<Option<String>> {
+    let log_content = crate::python::input(log_content)?;
+    Ok({
     decision_log::find_decision_for_pin(fact_id, role, log_content)
+    })
 }
 
 /// Build a FeedbackEntry JSON from a decision-log entry JSON + pin action.
@@ -262,18 +300,25 @@ pub(crate) fn py_find_decision_for_pin(fact_id: &str, role: &str, log_content: &
 #[pyfunction]
 #[pyo3(name = "build_feedback_from_decision")]
 pub(crate) fn py_build_feedback_from_decision(
-    decision_json: &str,
+    decision_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     action: &str,
     now_unix: i64,
-) -> Option<String> {
+) -> pyo3::PyResult<Option<String>> {
+    let decision_json = crate::python::input(decision_json)?;
+    Ok({
     decision_log::build_feedback_from_decision(decision_json, action, now_unix)
+    })
 }
 
 /// Append one decision entry to existing JSONL content.
 #[pyfunction]
 #[pyo3(name = "append_decision_entry")]
-pub(crate) fn py_append_decision_entry(existing_content: &str, entry_json: &str) -> String {
+pub(crate) fn py_append_decision_entry(existing_content: &pyo3::Bound<'_, pyo3::types::PyString>, entry_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
+    let existing_content = crate::python::input(existing_content)?;
+    let entry_json = crate::python::input(entry_json)?;
+    Ok({
     decision_log::append_decision_entry(existing_content, entry_json)
+    })
 }
 
 /// Decision log max lines constant.
@@ -306,16 +351,20 @@ pub(crate) fn py_tie_zone_score_tolerance() -> f64 {
 #[pyfunction]
 #[pyo3(name = "resolve_with_candidates")]
 pub(crate) fn py_resolve_with_candidates(
-    new_claim_json: &str,
+    new_claim_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     new_claim_id: &str,
-    new_embedding_json: &str,
-    candidates_json: &str,
-    weights_json: &str,
+    new_embedding_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    candidates_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    weights_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     threshold_lower: f64,
     threshold_upper: f64,
     now_unix: i64,
     tie_tolerance: f64,
 ) -> PyResult<String> {
+    let new_claim_json = crate::python::input(new_claim_json)?;
+    let new_embedding_json = crate::python::input(new_embedding_json)?;
+    let candidates_json = crate::python::input(candidates_json)?;
+    let weights_json = crate::python::input(weights_json)?;
     kg_resolve_with_candidates_inner(
         new_claim_json,
         new_claim_id,
@@ -335,12 +384,15 @@ pub(crate) fn py_resolve_with_candidates(
 #[pyfunction]
 #[pyo3(name = "build_decision_log_entries")]
 pub(crate) fn py_build_decision_log_entries(
-    actions_json: &str,
-    new_claim_json: &str,
-    existing_claims_json: &str,
+    actions_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    new_claim_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    existing_claims_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     mode: &str,
     now_unix: i64,
 ) -> PyResult<String> {
+    let actions_json = crate::python::input(actions_json)?;
+    let new_claim_json = crate::python::input(new_claim_json)?;
+    let existing_claims_json = crate::python::input(existing_claims_json)?;
     kg_build_decision_log_entries_inner(
         actions_json,
         new_claim_json,
@@ -355,9 +407,10 @@ pub(crate) fn py_build_decision_log_entries(
 /// Returns a JSON array of ResolutionAction.
 #[pyfunction]
 #[pyo3(name = "filter_shadow_mode")]
-pub(crate) fn py_filter_shadow_mode(actions_json: &str, mode: &str) -> PyResult<String> {
+pub(crate) fn py_filter_shadow_mode(actions_json: &pyo3::Bound<'_, pyo3::types::PyString>, mode: &str) -> PyResult<String> {
+    let actions_json = crate::python::input(actions_json)?;
     let actions: Vec<claims::ResolutionAction> = serde_json::from_str(actions_json)
-        .map_err(|e| PyValueError::new_err(format!("invalid actions JSON: {}", e)))?;
+        .map_err(|e| PyValueError::new_err(format!("invalid actions JSON: {}", crate::forget_guard::json_place(&e))))?;
     let filtered = contradiction::filter_shadow_mode(actions, mode);
     serde_json::to_string(&filtered).map_err(|e| PyValueError::new_err(e.to_string()))
 }

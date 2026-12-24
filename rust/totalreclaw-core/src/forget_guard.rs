@@ -53,7 +53,7 @@
 //!      meat) and always orders the lentil curry near Bolhão" against "User is
 //!      vegetarian." (internal Hermes QA of 2.6.0rc1, H13). A clause is the
 //!      stretch of the candidate between `( ) [ ] { } , ; : . ! ? — –`, the
-//!      literal ` - ` (space, hyphen, space) and the whole words `and`, `but`,
+//!      line breaks, the literal ` - ` (space, hyphen, space) and the whole words `and`, `but`,
 //!      `so`, `because`, `while`, `which`, `who` (case-insensitive). A clause
 //!      matches when its content-token set EQUALS the forgotten text's
 //!      non-empty token set AND the clause has more words than that set. Words
@@ -89,6 +89,12 @@
 //!
 //! The first matching entry, in list order, wins.
 //!
+//! ## Complete forget (#934)
+//!
+//! [`mentions_forgotten`], [`is_forgotten_note`], [`split_units`] and
+//! [`check_forgotten_write`] compare words only and need no embedding. The
+//! vault sweep that uses them is in [`crate::forget_sweep`].
+//!
 //! ## Release
 //!
 //! An explicit remember of a forgotten fact brings it back, so the client
@@ -108,7 +114,8 @@
 //! "outdated", "memory", "named", "called"). A kept token is an anchor when
 //! its original first character is uppercase or any character is numeric.
 
-use std::collections::BTreeSet;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -117,6 +124,7 @@ use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::fingerprint::normalize_text;
+use crate::write_gate::normalize_fact_text;
 
 /// Minimum cosine for a `subset` match (candidate adds no content word).
 pub const SUBSET_MIN_COSINE: f64 = 0.70;
@@ -141,7 +149,7 @@ const CLAUSE_CONJUNCTIONS: &[&str] = &["and", "but", "so", "because", "while", "
 
 /// Characters that end a clause.
 const CLAUSE_PUNCTUATION: &[char] = &[
-    '(', ')', '[', ']', '{', '}', ',', ';', ':', '.', '!', '?', '—', '–',
+    '(', ')', '[', ']', '{', '}', ',', ';', ':', '.', '!', '?', '—', '–', '\n', '\r',
 ];
 
 /// Words ignored when comparing content tokens. Sorted; lookups use binary
@@ -340,8 +348,15 @@ pub const RELATION_WORDS: &[&str] = &[
     "wife",
 ];
 
+/// Capitalised like a name, but shared by many unrelated texts.
+const CALENDAR_WORDS: [&str; 19] = [
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january",
+    "february", "march", "april", "may", "june", "july", "august", "september", "october",
+    "november", "december",
+];
+
 /// A fact the user explicitly forgot, as the client's ledger holds it.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ForgottenEntry {
     /// On-chain id of the tombstoned fact.
     pub id: String,
@@ -349,8 +364,17 @@ pub struct ForgottenEntry {
     #[serde(default)]
     pub text: String,
     /// Decrypted embedding of the forgotten fact, if known.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::reranker::vector_or_none")]
     pub embedding: Option<Vec<f64>>,
+}
+
+/// Ids only: the text and the embedding are memory content.
+impl std::fmt::Debug for ForgottenEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ForgottenEntry")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a candidate was matched to a forgotten entry.
@@ -448,6 +472,44 @@ fn candidate_clauses(text: &str) -> Vec<(BTreeSet<String>, usize)> {
     out
 }
 
+/// The `paraphrase` rule (see the module docs). Each side is its content
+/// tokens and anchor tokens.
+pub(crate) fn is_paraphrase(
+    entry: (&BTreeSet<String>, &BTreeSet<String>),
+    cand: (&BTreeSet<String>, &BTreeSet<String>),
+    cos: f64,
+) -> bool {
+    let ((entry_tokens, entry_anchors), (cand_tokens, cand_anchors)) = (entry, cand);
+    !entry_tokens.is_empty()
+        && !cand_tokens.is_empty()
+        && entry_tokens.is_disjoint(cand_tokens)
+        && entry_anchors.is_empty()
+        && cand_anchors.is_empty()
+        && !adds_relation_word(entry_tokens, cand_tokens)
+        && entry_tokens.len() != cand_tokens.len()
+        && cos >= PARAPHRASE_MIN_COSINE
+}
+
+/// A ledger entry with the parts [`match_forgotten`] computes from its text,
+/// so that several texts can be compared without computing them again.
+struct Prepared<'a> {
+    entry: &'a ForgottenEntry,
+    /// [`normalize_text`] of the forgotten text; `None` when it is blank.
+    norm: OnceCell<Option<String>>,
+    words: OnceCell<(BTreeSet<String>, BTreeSet<String>)>,
+}
+
+fn prepare(entries: &[ForgottenEntry]) -> Vec<Prepared<'_>> {
+    entries
+        .iter()
+        .map(|entry| Prepared {
+            entry,
+            norm: OnceCell::new(),
+            words: OnceCell::new(),
+        })
+        .collect()
+}
+
 /// Return the first forgotten entry that `text` restates, or `None`.
 ///
 /// `embedding` is the candidate's embedding; pass `None` when it could not be
@@ -457,6 +519,14 @@ pub fn match_forgotten(
     embedding: Option<&[f64]>,
     entries: &[ForgottenEntry],
 ) -> Option<ForgottenMatch> {
+    match_prepared(text, embedding, &prepare(entries))
+}
+
+fn match_prepared(
+    text: &str,
+    embedding: Option<&[f64]>,
+    entries: &[Prepared<'_>],
+) -> Option<ForgottenMatch> {
     if text.trim().is_empty() || entries.is_empty() {
         return None;
     }
@@ -464,12 +534,16 @@ pub fn match_forgotten(
     let (cand_tokens, cand_anchors) = guard_tokens_with_anchors(text);
     let clauses = candidate_clauses(text);
 
-    for entry in entries {
+    for prepared in entries {
+        let entry = prepared.entry;
         let cos = match (embedding, entry.embedding.as_deref()) {
             (Some(a), Some(b)) => cosine(a, b),
             _ => None,
         };
-        if !entry.text.trim().is_empty() && normalize_text(&entry.text) == norm {
+        let entry_norm = prepared.norm.get_or_init(|| {
+            (!entry.text.trim().is_empty()).then(|| normalize_text(&entry.text))
+        });
+        if entry_norm.as_deref() == Some(norm.as_str()) {
             return Some(ForgottenMatch {
                 id: entry.id.clone(),
                 reason: "exact".to_string(),
@@ -477,22 +551,23 @@ pub fn match_forgotten(
             });
         }
         let Some(cos) = cos else { continue };
-        let (entry_tokens, entry_anchors) = guard_tokens_with_anchors(&entry.text);
+        let (entry_tokens, entry_anchors) = prepared
+            .words
+            .get_or_init(|| guard_tokens_with_anchors(&entry.text));
         if entry_tokens.is_empty() || cand_tokens.is_empty() {
             continue;
         }
-        let adds_relation = adds_relation_word(&entry_tokens, &cand_tokens);
+        let adds_relation = adds_relation_word(entry_tokens, &cand_tokens);
         if entry_tokens.intersection(&cand_tokens).next().is_none() {
             // No shared content word: only a pure-semantic paraphrase can match.
             // Anchors (names, places, numbers) on either side mean the candidate
             // names something else or changed the value; equal token counts are a one-for-one swap
             // ("vegetarian" -> "vegan"); a new relation word is a new subject.
-            if entry_anchors.is_empty()
-                && cand_anchors.is_empty()
-                && !adds_relation
-                && entry_tokens.len() != cand_tokens.len()
-                && cos >= PARAPHRASE_MIN_COSINE
-            {
+            if is_paraphrase(
+                (entry_tokens, entry_anchors),
+                (&cand_tokens, &cand_anchors),
+                cos,
+            ) {
                 return Some(ForgottenMatch {
                     id: entry.id.clone(),
                     reason: "paraphrase".to_string(),
@@ -501,7 +576,7 @@ pub fn match_forgotten(
             }
             continue;
         }
-        if cand_tokens.is_subset(&entry_tokens) && cos >= SUBSET_MIN_COSINE {
+        if cand_tokens.is_subset(entry_tokens) && cos >= SUBSET_MIN_COSINE {
             return Some(ForgottenMatch {
                 id: entry.id.clone(),
                 reason: "subset".to_string(),
@@ -531,7 +606,7 @@ pub fn match_forgotten(
         if cos >= CLAUSE_MIN_COSINE
             && clauses
                 .iter()
-                .any(|(tokens, words)| *tokens == entry_tokens && *words > entry_tokens.len())
+                .any(|(tokens, words)| tokens == entry_tokens && *words > entry_tokens.len())
         {
             return Some(ForgottenMatch {
                 id: entry.id.clone(),
@@ -595,10 +670,8 @@ pub fn match_forgotten_json(
     embedding_json: &str,
     entries_json: &str,
 ) -> Result<String, String> {
-    let embedding: Option<Vec<f64>> =
-        serde_json::from_str(embedding_json).map_err(|e| format!("bad embedding JSON: {e}"))?;
-    let entries: Vec<ForgottenEntry> =
-        serde_json::from_str(entries_json).map_err(|e| format!("bad entries JSON: {e}"))?;
+    let embedding: Option<Vec<f64>> = parse_private("embedding", embedding_json)?;
+    let entries: Vec<ForgottenEntry> = parse_private("entries", entries_json)?;
     let found = match_forgotten(text, embedding.as_deref(), &entries);
     serde_json::to_string(&found).map_err(|e| e.to_string())
 }
@@ -611,10 +684,8 @@ pub fn forget_release_ids_json(
     embedding_json: &str,
     entries_json: &str,
 ) -> Result<String, String> {
-    let embedding: Option<Vec<f64>> =
-        serde_json::from_str(embedding_json).map_err(|e| format!("bad embedding JSON: {e}"))?;
-    let entries: Vec<ForgottenEntry> =
-        serde_json::from_str(entries_json).map_err(|e| format!("bad entries JSON: {e}"))?;
+    let embedding: Option<Vec<f64>> = parse_private("embedding", embedding_json)?;
+    let entries: Vec<ForgottenEntry> = parse_private("entries", entries_json)?;
     let ids = forget_release_ids(text, embedding.as_deref(), &entries);
     serde_json::to_string(&ids).map_err(|e| e.to_string())
 }
@@ -623,14 +694,27 @@ const FORGET_REQUEST_PATTERNS: &[&str] = &[
     // "asked (the assistant) to forget X" / "wants you to forget X"
     r"\b(?:asked|asks|ask|wants|wanted|want|requested|requests|request|told|tells|instructed|chose|decided)\b[^.;]{0,40}?\bto\s+(?:forget|unlearn)\b",
     // "removed X from (the) memory / vault"
-    r"\b(?:forget|forgot|forgotten|delete|deleted|remove|removed|erase|erased|purge|purged|wipe|wiped|drop|dropped|clear|cleared)\b[^.;]{0,60}?\bfrom\s+(?:the\s+|your\s+|my\s+|its\s+|their\s+)?(?:memory|memories|vault|records)\b",
+    r"\b(?:forget|forgot|forgotten|delete|deleted|remove|removed|erase|erased|purge|purged|purging|wipe|wiped|wiping|drop|dropped|clear|cleared)\b[^.;]{0,60}?\bfrom\s+(?:the\s+|your\s+|my\s+|its\s+|their\s+)?(?:memory|memories|vault|records)\b",
     // "asked for that record to be removed" / "the memory was deleted"
     r"\b(?:that|this|the)\s+(?:memory|memories|record|entry|fact)\b[^.;]{0,40}?\b(?:forgotten|deleted|removed|erased|purged|wiped)\b",
     // "no longer wants it stored / remembered"
-    r"\b(?:no\s+longer|doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory)\b",
-    // "requested deletion of X"
-    r"\b(?:asked|requested|wants|wanted)\b[^.;]{0,30}?\b(?:removal|deletion|erasure)\s+of\b",
+    r"\b(?:no\s+longer|doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept)\b",
 ];
+
+/// "requested deletion of X". Only a forget request when the same sentence
+/// also names a memory: "User wants removal of the asbestos roof" is a fact.
+const REMOVAL_PATTERN: &str =
+    r"\b(?:asked|requested|wants|wanted)\b[^.;]{0,30}?\b(?:removal|deletion|erasure)\s+of\b";
+const REMOVAL_MEMORY_WORD: &str =
+    r"\b(?:memory|memories|record|records|entry|entries|fact|facts|vault|remembered|stored\s+(?:information|in\s+memory))\b";
+
+fn removal_regexes() -> &'static [Regex; 2] {
+    static RES: OnceLock<[Regex; 2]> = OnceLock::new();
+    RES.get_or_init(|| {
+        [REMOVAL_PATTERN, REMOVAL_MEMORY_WORD]
+            .map(|p| Regex::new(&format!("(?i){p}")).expect("removal pattern compiles"))
+    })
+}
 
 fn forget_request_regexes() -> &'static Vec<Regex> {
     static RES: OnceLock<Vec<Regex>> = OnceLock::new();
@@ -640,6 +724,33 @@ fn forget_request_regexes() -> &'static Vec<Regex> {
             .map(|p| Regex::new(&format!("(?i){p}")).expect("forget-request pattern compiles"))
             .collect()
     })
+}
+
+/// The form the request patterns are matched on.
+fn fold_for_patterns(text: &str) -> String {
+    text.nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// Id of the first entry mentioned by a sentence that asks for a "removal of"
+/// it. No memory word is needed: the ledger says what was forgotten.
+fn removal_of_entry(units: &[&str], entries: &[ForgottenEntry]) -> Option<String> {
+    let [removal, _] = removal_regexes();
+    let units: Vec<Haystack<'_>> = units
+        .iter()
+        .filter(|u| removal.is_match(&fold_for_patterns(u)))
+        .map(|u| Haystack::new(u))
+        .collect();
+    if units.is_empty() {
+        return None;
+    }
+    entries
+        .iter()
+        .map(needle)
+        .find(|n| units.iter().any(|u| u.mentions(n)))
+        .map(|n| n.id.to_string())
 }
 
 /// True when `text` is a note about deleting a memory ("User asked to forget
@@ -653,14 +764,632 @@ pub fn is_forget_request(text: &str) -> bool {
     if text.trim().is_empty() {
         return false;
     }
-    let folded: String = text
-        .nfkd()
-        .filter(|c| !is_combining_mark(*c))
-        .collect::<String>()
-        .to_lowercase();
+    let folded = fold_for_patterns(text);
+    let [removal, memory] = removal_regexes();
     forget_request_regexes()
         .iter()
         .any(|re| re.is_match(&folded))
+        || folded
+            .split(['.', ';', '!', '?', '\n'])
+            .any(|s| removal.is_match(s) && memory.is_match(s))
+}
+
+// ---------------------------------------------------------------------------
+// Complete forget (#934): mentions, notes, sentence units, the write check
+// ---------------------------------------------------------------------------
+//
+// Spec: `docs/specs/totalreclaw/complete-forget.md` section 6.
+
+/// Words (lowercase, with the dot) after which a sentence split is not a split.
+const ABBREVIATIONS: &[&str] = &[
+    "dr.", "mr.", "mrs.", "ms.", "st.", "prof.", "sr.", "jr.", "vs.", "p.m.", "a.m.", "e.g.",
+    "i.e.",
+];
+
+/// Quotes, brackets and Markdown marks that can stand between a full stop and
+/// the space.
+const CLOSERS: &[char] = &[
+    '"', '\'', ')', ']', '}', '\u{2019}', '\u{201D}', '\u{00BB}', '\u{203A}', '*', '_', '`',
+];
+const OPENERS: &[char] = &['"', '\'', '(', '[', '{', '\u{2018}', '\u{201C}', '\u{00AB}', '\u{2039}'];
+/// Full stop, exclamation and question mark of Chinese and Japanese text.
+const WIDE_STOPS: [char; 3] = ['\u{3002}', '\u{FF01}', '\u{FF1F}'];
+const WIDE_CLOSERS: [char; 3] = ['\u{300D}', '\u{300F}', '\u{FF09}'];
+const LINE_BREAKS: [char; 2] = ['\n', '\r'];
+
+/// True when `part` ends in a common abbreviation or an initial ("J.").
+fn ends_in_abbreviation(part: &str) -> bool {
+    let Some(last) = part.split_whitespace().next_back() else {
+        return false;
+    };
+    let last = last.trim_start_matches(OPENERS).trim_end_matches(CLOSERS);
+    let initial = last.len() == 2 && last.ends_with('.') && last.as_bytes()[0].is_ascii_uppercase();
+    initial || ABBREVIATIONS.contains(&last.to_lowercase().as_str())
+}
+
+/// True when `part` is only a list number ("2.", "- 10."), whose full stop
+/// ends no sentence.
+fn is_list_number(part: &str) -> bool {
+    part.trim_start_matches(['-', '*', '\u{2022}', ' ', '\t'])
+        .strip_suffix('.')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Byte ranges of the sentence units of `text`, in order. A unit ends at a
+/// line break, at `. ! ? ;` (with any closing quotes or brackets) followed by
+/// whitespace, at `。 ！ ？` (with no space needed), or at a spaced em dash. A list marker at the start of a line
+/// stays with its unit. The bytes between two units are the separator. One
+/// pass, linear in the length of `text`.
+pub(crate) fn unit_spans(text: &str) -> Vec<(usize, usize)> {
+    let start = text.len() - text.trim_start().len();
+    let end = text.trim_end().len();
+    if start >= end {
+        return Vec::new();
+    }
+    // `end` of the run of whitespace that starts at `from`.
+    let skip_ws = |from: usize| end - text[from..end].trim_start().len();
+
+    let mut parts: Vec<(usize, usize)> = Vec::new();
+    let mut part_start = start;
+    let mut line_start = true;
+    let mut previous = ' ';
+    let mut i = start;
+    while i < end {
+        let c = text[i..].chars().next().expect("index is on a char boundary");
+        if WIDE_STOPS.contains(&c) {
+            let after = &text[i + c.len_utf8()..end];
+            let rest = after.trim_start_matches(|c| CLOSERS.contains(&c) || WIDE_CLOSERS.contains(&c));
+            let stop = end - rest.len();
+            if stop < end {
+                parts.push((part_start, stop));
+                let n = skip_ws(stop);
+                line_start = text[stop..n].contains(LINE_BREAKS);
+                part_start = n;
+                previous = ' ';
+                i = n;
+            } else {
+                i = end;
+            }
+            continue;
+        }
+        if !c.is_whitespace() {
+            if !(CLOSERS.contains(&c) && matches!(previous, '.' | '!' | '?' | ';')) {
+                previous = c;
+            }
+            i += c.len_utf8();
+            continue;
+        }
+        let run_end = skip_ws(i);
+        let mut next = None;
+        if text[i..run_end].contains(LINE_BREAKS) {
+            next = Some(run_end);
+        } else if matches!(previous, '.' | '!' | '?' | ';')
+            && !(line_start && is_list_number(&text[part_start..i]))
+        {
+            next = Some(run_end);
+        } else if text[run_end..end].starts_with('\u{2014}') {
+            let after = run_end + '\u{2014}'.len_utf8();
+            let after_end = skip_ws(after);
+            if after_end > after {
+                next = Some(after_end);
+            }
+        }
+        match next {
+            Some(n) => {
+                parts.push((part_start, i));
+                line_start = text[i..n].contains(LINE_BREAKS);
+                part_start = n;
+                previous = ' ';
+                i = n;
+            }
+            None => i = run_end,
+        }
+    }
+    parts.push((part_start, end));
+
+    // Join a part that ends mid-abbreviation to the next one.
+    let mut units: Vec<(usize, usize)> = Vec::new();
+    let mut joining = false;
+    for (from, to) in parts {
+        match units.last_mut() {
+            Some(last) if joining && !text[last.1..from].contains(LINE_BREAKS) => last.1 = to,
+            _ => units.push((from, to)),
+        }
+        joining = ends_in_abbreviation(&text[from..to]);
+    }
+    units
+}
+
+/// The sentence units of `text`: the splitter of the Python `check_units`,
+/// without its limit of 4. Units without a content token are kept.
+pub fn split_units(text: &str) -> Vec<&str> {
+    unit_spans(text)
+        .into_iter()
+        .map(|(from, to)| &text[from..to])
+        .collect()
+}
+
+/// True when `word` can be compared with its endings removed: at least 3
+/// letters, one of them a vowel.
+fn keeps(word: &str) -> bool {
+    word.chars().count() >= 3 && word.contains(|c| "aeiouy".contains(c))
+}
+
+/// A word without its ending, so that the forms of a word meet: "take" and
+/// "takes", "meeting" and "meetings", "allergy" and "allergies". `-ies`,
+/// `-ied`, `-ie` and a final `y` become `i`. Else a plural `s` goes first, then
+/// `ing` or `ed` (`-eed` stays), then a final `e`, then half of a double end
+/// consonant. A step applies only when at least 3 letters with a vowel stay. A
+/// token with a digit is not folded. For [`found_in`] only: unrelated words can
+/// meet ("new", "news").
+fn fold_word(token: &str) -> String {
+    if token.chars().any(char::is_numeric) {
+        return token.to_string();
+    }
+    let with_i = ["ies", "ied", "ie"]
+        .iter()
+        .filter_map(|ending| token.strip_suffix(ending))
+        .map(|stem| format!("{stem}i"))
+        .find(|w| keeps(w));
+    if let Some(word) = with_i {
+        return word;
+    }
+    let strip = |word, ending: &str| str::strip_suffix(word, ending).filter(|s| keeps(s));
+    // "-eds" is not a plural of an "-ed" form: "speeds" is "speed".
+    let mut word = match strip(token, "s") {
+        Some(one) => strip(one, "ing").unwrap_or(one),
+        None => strip(token, "ing")
+            .or_else(|| strip(token, "ed").filter(|_| !token.ends_with("eed")))
+            .unwrap_or(token),
+    };
+    word = strip(word, "e").unwrap_or(word);
+    let vowel = |c: char| "aeiouy".contains(c);
+    let mut end = word.chars().rev();
+    if let (Some(a), Some(b)) = (end.next(), end.next()) {
+        if a == b && a.is_ascii_alphabetic() && !vowel(a) {
+            word = strip(word, &word[word.len() - 1..]).unwrap_or(word);
+        }
+    }
+    word.strip_suffix('y')
+        .map(|stem| format!("{stem}i"))
+        .filter(|w| keeps(w))
+        .unwrap_or_else(|| word.to_string())
+}
+
+/// The words `word` can be the plural of, or `word` itself. "cares" is "care",
+/// while "boxes" is "box" or "boxe", and both forms are kept.
+fn singulars(word: &str) -> Vec<&str> {
+    let Some(one) = word.strip_suffix('s').filter(|w| keeps(w)) else {
+        return vec![word];
+    };
+    let mut out = vec![one];
+    if let Some(stem) = one.strip_suffix('e') {
+        if keeps(stem) && (["s", "x", "z", "ch", "sh", "th", "o", "i"].iter()).any(|e| stem.ends_with(e)) {
+            out.push(stem);
+        }
+    }
+    out
+}
+
+/// Words grouped by their folded form.
+type Forms = BTreeMap<String, Vec<String>>;
+
+fn forms(tokens: &BTreeSet<String>) -> Forms {
+    let mut out = Forms::new();
+    for t in tokens {
+        out.entry(fold_word(t)).or_default().push(t.clone());
+    }
+    out
+}
+
+/// The one comparison of words, used by the mention test and the tag rule:
+/// `word` meets a word of `others` with the same folded form, unless one of the
+/// two is exactly the other plus "e", plural or not ("cars" / "care"), one is
+/// on `ie` or `i` where the other is on `y` ("julie" / "july"), or one is on
+/// `-ings` and the other not on `-ing` or `-ings` ("evenings" / "even").
+fn found_in(word: &str, others: &Forms) -> bool {
+    others
+        .get(&fold_word(word))
+        .is_some_and(|same| meets(word, same))
+}
+
+fn meets(word: &str, same: &[String]) -> bool {
+    let ones = singulars(word);
+    let ie_y = |a: &str, b: &str| {
+        a.strip_suffix('y').is_some_and(|stem| {
+            b.strip_prefix(stem)
+                .is_some_and(|end| end == "ie" || end == "i")
+        })
+    };
+    let ings = |a: &str, b: &str| {
+        a.strip_suffix("ings").is_some_and(keeps) && !(b.ends_with("ing") || b.ends_with("ings"))
+    };
+    same.iter().any(|o| {
+        if ie_y(word, o) || ie_y(o, word) || ings(word, o) || ings(o, word) {
+            return false;
+        }
+        singulars(o).iter().any(|b| {
+            ones.iter()
+                .any(|a| b.strip_suffix('e') != Some(*a) && a.strip_suffix('e') != Some(*b))
+        })
+    })
+}
+
+/// The tokens of one forgotten entry, computed once.
+pub(crate) struct Needle<'a> {
+    pub id: &'a str,
+    pub tokens: BTreeSet<String>,
+    pub anchors: BTreeSet<String>,
+    forms: Forms,
+    /// [`normalize_fact_text`] of the forgotten text.
+    norm: String,
+}
+
+fn needle(e: &ForgottenEntry) -> Needle<'_> {
+    let (tokens, anchors) = guard_tokens_with_anchors(&e.text);
+    Needle {
+        id: &e.id,
+        forms: forms(&tokens),
+        tokens,
+        anchors,
+        norm: normalize_fact_text(&e.text),
+    }
+}
+
+/// One needle for each sentence unit, with a content word, of a text of more
+/// than one unit. A row that states one of them holds a part of the fact.
+pub(crate) fn unit_needles<'a>(id: &'a str, text: &str) -> Vec<Needle<'a>> {
+    let units = split_units(text);
+    if units.len() < 2 {
+        return Vec::new();
+    }
+    units
+        .into_iter()
+        .map(|unit| {
+            let (tokens, anchors) = guard_tokens_with_anchors(unit);
+            Needle {
+                id,
+                forms: forms(&tokens),
+                tokens,
+                anchors,
+                norm: normalize_fact_text(unit),
+            }
+        })
+        .filter(|n| !n.tokens.is_empty())
+        .collect()
+}
+
+/// True when `text` has letters of a script written without spaces between
+/// words, where the word rules cannot find a fact inside a sentence.
+pub(crate) fn has_unspaced_script(text: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]")
+            .expect("script pattern compiles")
+    })
+    .is_match(text)
+}
+
+/// Every forgotten entry, prepared once for any number of texts.
+pub(crate) struct Needles<'a> {
+    pub list: Vec<Needle<'a>>,
+    /// [`normalize_fact_text`] of each sentence unit, with a content word, of
+    /// each forgotten text.
+    sentences: BTreeSet<String>,
+}
+
+pub(crate) fn needles(entries: &[ForgottenEntry]) -> Needles<'_> {
+    Needles {
+        list: entries.iter().map(needle).collect(),
+        sentences: entries
+            .iter()
+            .flat_map(|e| split_units(&e.text))
+            .filter(|u| !guard_tokens(u).is_empty())
+            .map(normalize_fact_text)
+            .collect(),
+    }
+}
+
+impl Needles<'_> {
+    pub(crate) fn hit(&self, hay: &Haystack<'_>) -> bool {
+        self.list.iter().any(|n| hay.hits(n))
+    }
+
+    /// Words that would hit, kept from it only by a relation word: "User and
+    /// their wife moved to Lisbon". Shown to the agent, never removed.
+    pub(crate) fn vetoed(&self, hay: &Haystack<'_>) -> bool {
+        self.list
+            .iter()
+            .any(|n| overlaps(&n.forms, &hay.forms) && !hay.mentions(n))
+    }
+
+    /// True when `text` is one sentence of a forgotten text.
+    pub(crate) fn is_sentence(&self, text: &str) -> bool {
+        !self.sentences.is_empty() && self.sentences.contains(&normalize_fact_text(text))
+    }
+}
+
+impl Needle<'_> {
+    /// True when `words` is not empty and each of them is in the forgotten fact.
+    pub(crate) fn holds_all(&self, words: &BTreeSet<String>) -> bool {
+        !words.is_empty() && words.iter().all(|w| found_in(w, &self.forms))
+    }
+
+    /// Words that alone suggest that a text speaks of the forgotten fact: its
+    /// names, or every word when it has at most two. Never a relation word, a
+    /// number, a weekday or a month.
+    pub(crate) fn telling_words(&self) -> Vec<&String> {
+        let few = self.forms.values().map(|w| distinct(w).len()).sum::<usize>() <= 2;
+        self.tokens
+            .iter()
+            .filter(|w| few || self.anchors.contains(*w))
+            .filter(|w| {
+                !w.chars().all(char::is_numeric)
+                    && RELATION_WORDS.binary_search(&w.as_str()).is_err()
+                    && !CALENDAR_WORDS.contains(&w.strip_suffix('s').unwrap_or(w))
+            })
+            .collect()
+    }
+}
+
+/// `a` is the forgotten text's words, `b` the other text's. Forms of one word
+/// count once: "plan" and "planning" are one word, "cap" and "cape" are two.
+/// A word of `b` counts once too: "caring" is not both "car" and "care".
+fn overlaps(a: &Forms, b: &Forms) -> bool {
+    let (mut total, mut shared) = (0, 0);
+    for (form, words) in a {
+        let words = distinct(words);
+        total += words.len();
+        if let Some(same) = b.get(form) {
+            let matched = words.iter().filter(|w| meets(w, same)).count();
+            shared += matched.min(distinct(same).len());
+        }
+    }
+    total > 0 && (shared == total || (shared >= 2 && shared * 2 >= total))
+}
+
+/// One word of each set of forms that meet each other.
+fn distinct(words: &[String]) -> Vec<&String> {
+    let mut out: Vec<&String> = Vec::new();
+    for word in words {
+        if !out.iter().any(|d| meets(word, std::slice::from_ref(*d))) {
+            out.push(word);
+        }
+    }
+    out
+}
+
+/// One text, prepared to be compared with several needles.
+pub(crate) struct Haystack<'a> {
+    text: &'a str,
+    tokens: BTreeSet<String>,
+    forms: Forms,
+    clauses: OnceCell<Vec<(BTreeSet<String>, Forms)>>,
+    norm: OnceCell<String>,
+}
+
+impl<'a> Haystack<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        let tokens = guard_tokens(text);
+        Self {
+            text,
+            forms: forms(&tokens),
+            tokens,
+            clauses: OnceCell::new(),
+            norm: OnceCell::new(),
+        }
+    }
+
+    /// True when the text has `word`, in any form of it.
+    pub(crate) fn has(&self, word: &str) -> bool {
+        found_in(word, &self.forms)
+    }
+
+    fn mentions(&self, needle: &Needle<'_>) -> bool {
+        if !overlaps(&needle.forms, &self.forms) {
+            return false;
+        }
+        if !adds_relation_word(&needle.tokens, &self.tokens) {
+            return true;
+        }
+        // The text also names someone else. It is still a mention when one
+        // clause speaks of the forgotten content and names nobody new.
+        self.clauses
+            .get_or_init(|| {
+                candidate_clauses(self.text)
+                    .into_iter()
+                    .map(|(tokens, _)| {
+                        let forms = forms(&tokens);
+                        (tokens, forms)
+                    })
+                    .collect()
+            })
+            .iter()
+            .any(|(tokens, forms)| {
+                overlaps(&needle.forms, forms) && !adds_relation_word(&needle.tokens, tokens)
+            })
+    }
+
+    /// [`Self::hits`], or a relation word alone keeps the text from it: the
+    /// test for rows that are only shown, never removed.
+    pub(crate) fn states(&self, needle: &Needle<'_>) -> bool {
+        self.hits(needle) || overlaps(&needle.forms, &self.forms)
+    }
+
+    /// A hit: a mention, or the same [`normalize_fact_text`].
+    pub(crate) fn hits(&self, needle: &Needle<'_>) -> bool {
+        self.mentions(needle)
+            || (!needle.norm.is_empty()
+                && *self.norm.get_or_init(|| normalize_fact_text(self.text)) == needle.norm)
+    }
+}
+
+/// Id of the first forgotten entry that `text` mentions.
+///
+/// Let `A` be the entry's content tokens and `B` the text's, both with word
+/// endings folded for this test only. They overlap when
+/// `A` is not empty and either `A ⊆ B`, or they share at least 2 tokens that
+/// are at least half of `A`. A text that overlaps and adds a relation word
+/// counts only when one of its clauses overlaps without adding one.
+pub fn mentions_forgotten(text: &str, entries: &[ForgottenEntry]) -> Option<String> {
+    let hay = Haystack::new(text);
+    entries
+        .iter()
+        .map(needle)
+        .find(|n| hay.mentions(n))
+        .map(|n| n.id.to_string())
+}
+
+/// The first two must both match. Each of the others is enough: "drop",
+/// "clear" and "note" have other uses, so the memory must be their object.
+const NOTE_PATTERNS: [&str; 5] = [
+    r"(?i)\b(?:forget(?:s|ting)?|forgot|forgotten|delete[ds]?|deleting|deletion|remove[ds]?|removing|removal|erase[ds]?|erasing|erasure|purge[ds]?|purging|wipe[ds]?|wiping)\b",
+    r"(?i)\b(?:memory|memories|facts?|remembered|vault|stored information)\b",
+    // "cleared the vasectomy memory", not "cleared the memory card"
+    r"(?i)\b(?:drop(?:s|ped|ping)?|clear(?:s|ed|ing)?)\s+(?:the|that|this|these|those|all|any|every|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,2}?(?:memory|memories|facts?)(?:\s+(?:of|about|on|that|at|for|from|after|as|because|when)\b|\s*(?:$|[^\w\s]))",
+    // "drop the note about X", not "write notes about X"
+    r"(?i)\b(?:delete[ds]?|deleting|remove[ds]?|removing|erase[ds]?|erasing|purge[ds]?|purging|wipe[ds]?|wiping|drop(?:s|ped|ping)?|clear(?:s|ed|ing)?)\s+(?:the|that|this|these|those|all|any|every|their|his|her|my|your)\s+(?:\w+\s+)?notes?\s+(?:about|on|that)\b",
+    // "the memory of X was cleared"
+    r"(?i)\b(?:memory|memories|facts?|notes?)\s+(?:(?:of|about|on)\s+[^.;,]{1,40}?\s+)?(?:is|are|was|were|be|been|being|got)\s+(?:deleted|removed|erased|purged|wiped|dropped|cleared)\b",
+];
+
+fn note_regexes() -> &'static [Regex; 5] {
+    static RES: OnceLock<[Regex; 5]> = OnceLock::new();
+    RES.get_or_init(|| NOTE_PATTERNS.map(|p| Regex::new(p).expect("note pattern compiles")))
+}
+
+/// Id of the first entry that a note about a deletion quotes.
+fn noted_entry(text: &str, entries: &[ForgottenEntry]) -> Option<String> {
+    let [deletion, memory, others @ ..] = note_regexes();
+    let units: Vec<Haystack<'_>> = split_units(text)
+        .into_iter()
+        .filter(|u| {
+            (deletion.is_match(u) && memory.is_match(u)) || others.iter().any(|r| r.is_match(u))
+        })
+        .map(Haystack::new)
+        .collect();
+    if units.is_empty() {
+        return None;
+    }
+    entries
+        .iter()
+        .map(needle)
+        .find(|n| units.iter().any(|u| u.mentions(n)))
+        .map(|n| n.id.to_string())
+}
+
+/// True when one sentence unit of `text` mentions a forgotten entry and also
+/// says that a memory or a note was removed: a note that quotes the content.
+pub fn is_forgotten_note(text: &str, entries: &[ForgottenEntry]) -> bool {
+    noted_entry(text, entries).is_some()
+}
+
+/// Why a new write would bring forgotten content back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgottenWriteKind {
+    /// A request to forget, whatever the ledger holds.
+    Request,
+    /// A note about a deletion that quotes the forgotten content.
+    Note,
+    /// A restatement ([`match_forgotten`]).
+    Restates,
+}
+
+/// Result of [`check_forgotten_write`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForgottenWrite {
+    pub decision: ForgottenWriteKind,
+    /// The ledger entry concerned. `None` for [`ForgottenWriteKind::Request`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+/// The check every write path runs, or `None` when the write is fine.
+///
+/// A client that gets an error instead of an answer must decide what it means
+/// (store or refuse) before it ships.
+///
+/// Order: `request`, `note`, `restates`. Each looks at the whole text, then at
+/// each sentence unit. `embedding` belongs to the whole text, so a unit can
+/// only restate by equal text. A mention alone blocks nothing.
+pub fn check_forgotten_write(
+    text: &str,
+    embedding: Option<&[f64]>,
+    entries: &[ForgottenEntry],
+) -> Option<ForgottenWrite> {
+    let units = split_units(text);
+    if is_forget_request(text) || units.iter().any(|u| is_forget_request(u)) {
+        return Some(ForgottenWrite {
+            decision: ForgottenWriteKind::Request,
+            id: None,
+        });
+    }
+    if let Some(id) = noted_entry(text, entries).or_else(|| removal_of_entry(&units, entries)) {
+        return Some(ForgottenWrite {
+            decision: ForgottenWriteKind::Note,
+            id: Some(id),
+        });
+    }
+    let prepared = prepare(entries);
+    match_prepared(text, embedding, &prepared)
+        .or_else(|| {
+            units
+                .iter()
+                .find_map(|u| match_prepared(u, None, &prepared))
+        })
+        .map(|m| ForgottenWrite {
+            decision: ForgottenWriteKind::Restates,
+            id: Some(m.id),
+        })
+}
+
+/// Parse JSON that holds memory content. serde's messages quote the input, so
+/// the error names only the field and the position.
+pub(crate) fn parse_private<T: serde::de::DeserializeOwned>(
+    what: &str,
+    json: &str,
+) -> Result<T, String> {
+    serde_json::from_str(json).map_err(|e| format!("bad {what} JSON: {}", json_place(&e)))
+}
+
+/// What is wrong and where, and no input. serde's own message can quote a value.
+pub(crate) fn json_place(e: &serde_json::Error) -> String {
+    format!(
+        "{:?} error at line {} column {}",
+        e.classify(),
+        e.line(),
+        e.column()
+    )
+}
+
+/// JSON wrapper of [`mentions_forgotten`]: `"null"` or the entry id.
+pub fn mentions_forgotten_json(text: &str, entries_json: &str) -> Result<String, String> {
+    let entries: Vec<ForgottenEntry> = parse_private("entries", entries_json)?;
+    serde_json::to_string(&mentions_forgotten(text, &entries)).map_err(|e| e.to_string())
+}
+
+/// JSON wrapper of [`is_forgotten_note`].
+pub fn is_forgotten_note_json(text: &str, entries_json: &str) -> Result<bool, String> {
+    let entries: Vec<ForgottenEntry> = parse_private("entries", entries_json)?;
+    Ok(is_forgotten_note(text, &entries))
+}
+
+/// JSON wrapper of [`split_units`]: a JSON array of strings.
+pub fn split_units_json(text: &str) -> String {
+    serde_json::to_string(&split_units(text)).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// JSON wrapper of [`check_forgotten_write`]: `"null"` or `{ decision, id? }`.
+pub fn check_forgotten_write_json(
+    text: &str,
+    embedding_json: &str,
+    entries_json: &str,
+) -> Result<String, String> {
+    let embedding: Option<Vec<f64>> = parse_private("embedding", embedding_json)?;
+    let entries: Vec<ForgottenEntry> = parse_private("entries", entries_json)?;
+    let found = check_forgotten_write(text, embedding.as_deref(), &entries);
+    serde_json::to_string(&found).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1015,6 +1744,33 @@ mod tests {
         assert_eq!(out, r#"{"id":"f1","reason":"exact","cosine":null}"#);
         assert_eq!(match_forgotten_json("x", "null", "[]").unwrap(), "null");
         assert!(match_forgotten_json("x", "nope", "[]").is_err());
+    }
+
+    /// serde quotes a value of the wrong type: (embedding_json, entries_json).
+    const WRONG_TYPES: [(&str, &str); 3] = [
+        ("\"Zyxqvian\"", "[]"),
+        ("null", "\"Zyxqvian\""),
+        ("null", r#"[{"id":"t","text":"x","embedding":"Zyxqvian"}]"#),
+    ];
+
+    fn holds_no_input<T: std::fmt::Debug>(result: Result<T, String>) {
+        let error = result.unwrap_err();
+        assert!(!error.contains("Zyxqvian"), "{error}");
+        assert!(error.contains("line 1 column "), "{error}");
+    }
+
+    #[test]
+    fn match_forgotten_error_holds_no_input() {
+        for (embedding, entries) in WRONG_TYPES {
+            holds_no_input(match_forgotten_json("x", embedding, entries));
+        }
+    }
+
+    #[test]
+    fn forget_release_ids_error_holds_no_input() {
+        for (embedding, entries) in WRONG_TYPES {
+            holds_no_input(forget_release_ids_json("x", embedding, entries));
+        }
     }
 
     #[test]

@@ -19,7 +19,11 @@ from .test_defer_extraction_reads_paused import ASSIST4, USER4, _Env, _fact
 from totalreclaw.agent import lifecycle, pending_drain
 from totalreclaw.agent.extraction import ExtractedFact
 from totalreclaw.agent.extraction import extract_facts_llm
-from totalreclaw.agent.llm_client import LLMConfig
+from totalreclaw.agent.llm_client import LLMConfig, LLMTruncatedError
+
+from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("queue_vault")
 
 CHAT = LLMConfig(
     api_key="k", base_url="https://api.example.invalid/v1", model="m", api_format="openai"
@@ -48,19 +52,19 @@ def pending_path(tmp_path, monkeypatch):
 
 def test_enqueue_attempts_roundtrip(pending_path):
     assert pending_drain.enqueue_messages(
-        "0xabc", [{"role": "user", "content": "a"}], session_id="s", attempts=3)
-    (b,) = pending_drain.drain_pending("0xabc", path=pending_path, with_meta=True)
+        "0xabc", [{"role": "user", "content": "a"}], session_id="s", attempts=3, vault=QUEUE_VAULT)
+    (b,) = pending_drain.drain_pending("0xabc", path=pending_path, with_meta=True, vault=QUEUE_VAULT)
     assert b["attempts"] == 3 and b["session_id"] == "s"
 
 
 def test_attempts_absent_or_bad_reads_as_zero(pending_path):
-    pending_drain.enqueue_messages("0xabc", [{"role": "user", "content": "a"}])
-    assert '"attempts"' not in pending_path.read_text()  # zero is not written
-    pending_path.write_text(pending_path.read_text() + json.dumps(
+    pending_drain.enqueue_messages("0xabc", [{"role": "user", "content": "a"}], vault=QUEUE_VAULT)
+    assert '"attempts"' not in queue_text(pending_path)  # zero is not written
+    pending_path.write_text(json.dumps(
         {"owner": "0xabc", "messages": [{"role": "user", "content": "b"}],
          "attempts": "x"}) + "\n")
     assert [b["attempts"] for b in pending_drain.drain_pending(
-        "0xabc", path=pending_path, with_meta=True)] == [0, 0]
+        "0xabc", path=pending_path, with_meta=True, vault=QUEUE_VAULT)] == [0, 0]
 
 
 # ---- Task 2: extract_facts_llm separates outage from error ------------------
@@ -82,7 +86,18 @@ async def test_zai_1302_is_outage():
 
 async def test_http_400_is_error_not_outage():
     assert await _extract_with(
-        400, '{"error":{"message":"must contain the word json"}}') == ([], {"llm": "error"})
+        400, '{"error":{"message":"must contain the word json"}}') == ([], {"llm": "error", "refused": True})
+
+
+@pytest.mark.parametrize("text", [
+    "Your credit balance is too low to access the API.",
+    "API key not valid. Please pass a valid API key.",
+    "Billing is not enabled for this project.",
+    "Quota exceeded for this project.",
+])
+async def test_http_400_about_the_account_is_not_a_refusal(text):
+    body = json.dumps({"error": {"message": text}})
+    assert await _extract_with(400, body) == ([], {"llm": "error"})
 
 
 # ---- Task 3: auto_extract keeps, queues or drops a window -------------------
@@ -96,7 +111,7 @@ class _OutageEnv(_Env):
         self.error = False
 
     async def fake_llm(self, messages, mode="turn", existing_memories=None,
-                       llm_config=None, dedup_context=None, outcome=None):
+                       llm_config=None, dedup_context=None, outcome=None, said_at=None):
         self.llm_calls.append({"messages": list(messages), "mode": mode, "ctx": dedup_context})
         if self.outage:
             outcome["llm"] = "outage"
@@ -109,7 +124,7 @@ class _OutageEnv(_Env):
 
 
 def _drained(path):
-    return pending_drain.drain_pending("0xabc", path=path, with_meta=True)
+    return pending_drain.drain_pending("0xabc", path=path, with_meta=True, vault=QUEUE_VAULT)
 
 
 def test_outage_keeps_window_then_retries_all_in_full_mode(caplog):
@@ -120,7 +135,7 @@ def test_outage_keeps_window_then_retries_all_in_full_mode(caplog):
         assert env.run() == []
     assert env.state.has_unprocessed_messages()
     assert env.state._extraction_outage_streak == 1
-    assert "LLM upstream outage (attempt 1/5, 2 messages kept" in caplog.text
+    assert "LLM upstream outage (1 in a row, 2 messages kept" in caplog.text
     env.outage = False
     env.llm_facts = [_fact("User lives in Porto and works at Tidewater.")]
     for _ in range(3):
@@ -141,14 +156,15 @@ def test_zero_facts_marks_processed():
     assert env.state._extraction_outage_streak == 0
 
 
-def test_non_outage_error_marks_processed(pending_path):
+def test_non_outage_error_keeps_the_window_like_an_outage(pending_path):
     env = _OutageEnv()
     env.error = True
-    env.turn()
-    assert env.run() == []
-    assert not env.state.has_unprocessed_messages()
-    assert env.state._extraction_outage_streak == 0
-    assert not pending_path.exists()
+    for i in range(3):
+        env.turn()
+        assert env.run() == []
+        assert env.state.has_unprocessed_messages() is (i < 2)
+    (b,) = _drained(pending_path)
+    assert b["attempts"] == 0 and len(b["messages"]) == 6
 
 
 def test_outage_moves_to_queue_after_live_retries(pending_path):
@@ -158,15 +174,15 @@ def test_outage_moves_to_queue_after_live_retries(pending_path):
         env.turn()
         env.run()
         if i < 2:
-            assert not pending_path.exists()
+            assert not queue_file(pending_path).exists()
     (b,) = _drained(pending_path)
-    assert b["attempts"] == 3 and len(b["messages"]) == 6
+    assert b["attempts"] == 0 and len(b["messages"]) == 6
     assert not env.state.has_unprocessed_messages()
     assert env.state._extraction_outage_streak == 0
     assert env.state._extraction_requeued is True
 
 
-def test_finalize_outage_queues_with_attempt_1(pending_path):
+def test_finalize_outage_queues_without_counting_a_try(pending_path):
     from totalreclaw.hermes import hooks
     env = _OutageEnv()
     env.outage = True
@@ -177,21 +193,8 @@ def test_finalize_outage_queues_with_attempt_1(pending_path):
          patch("totalreclaw.embedding.get_embedding", return_value=None):
         hooks._auto_extract_queueing(env.state, mode="full", llm_config=object())
     (b,) = _drained(pending_path)
-    assert b["attempts"] == 1 and b["session_id"] == "sess-live"
+    assert b["attempts"] == 0 and b["session_id"] == "sess-live"
     assert not env.state.has_unprocessed_messages()
-
-
-def test_outage_gives_up_loudly_at_max(pending_path, caplog):
-    env = _OutageEnv()
-    env.outage = True
-    env.state._extraction_outage_streak = 4
-    env.turn()
-    with caplog.at_level(logging.WARNING):
-        env.run()
-    assert "gave up" in caplog.text and "5 attempts" in caplog.text
-    assert not env.state.has_unprocessed_messages()
-    assert not pending_path.exists()
-    assert env.state._extraction_outage_streak == 0
 
 
 def test_outage_over_defer_cap_goes_to_queue(pending_path):
@@ -201,7 +204,7 @@ def test_outage_over_defer_cap_goes_to_queue(pending_path):
         env.turn()
     env.run()
     (b,) = _drained(pending_path)
-    assert b["attempts"] == 1 and len(b["messages"]) == 42
+    assert b["attempts"] == 0 and len(b["messages"]) == 42
 
 
 def test_outage_queue_write_failure_drops_with_warning(caplog):
@@ -272,31 +275,20 @@ def _drain(env, batches):
         return hooks._drain_into_state(env.state, batches)
 
 
-def test_drain_outage_requeues_with_next_attempt(pending_path):
+def test_drain_outage_keeps_the_batch_as_it_was(pending_path):
     env = _OutageEnv()
     env.outage = True
-    assert _drain(env, [_batch(attempts=2)]) == 0
+    assert _drain(env, [_batch(attempts=4)]) == 0
     (b,) = _drained(pending_path)
-    assert b["attempts"] == 3 and b["session_id"] == "sess-orig"
+    assert b["attempts"] == 4 and b["session_id"] == "sess-orig"
 
 
-def test_drain_gives_up_at_max_attempts(pending_path, caplog):
+def test_drain_outage_stops_and_ages_no_batch(pending_path):
     env = _OutageEnv()
     env.outage = True
-    with caplog.at_level(logging.WARNING):
-        assert _drain(env, [_batch(attempts=4)]) == 0
-    assert not pending_path.exists()
-    assert "gave up" in caplog.text
-
-
-def test_drain_short_circuits_and_ages_remaining_batches(pending_path, caplog):
-    env = _OutageEnv()
-    env.outage = True
-    with caplog.at_level(logging.WARNING):
-        assert _drain(env, [_batch(0), _batch(0), _batch(4)]) == 0
+    assert _drain(env, [_batch(0), _batch(0), _batch(4)]) == 0
     assert len(env.llm_calls) == 1
-    assert [b["attempts"] for b in _drained(pending_path)] == [1, 1]
-    assert "gave up" in caplog.text
+    assert sorted(b["attempts"] for b in _drained(pending_path)) == [0, 0, 4]
 
 
 def test_drain_paused_requeue_keeps_attempts(pending_path):
@@ -312,7 +304,7 @@ def test_drain_success_resets_streak(pending_path):
     env.llm_facts = [_fact("User lives in Porto and works at Tidewater.")]
     assert _drain(env, [_batch(attempts=3)]) == 2
     assert env.state._extraction_outage_streak == 0
-    assert not pending_path.exists()
+    assert not queue_file(pending_path).exists()
 
 
 def test_drain_isolation_keeps_live_outage_streak(pending_path):
@@ -323,4 +315,115 @@ def test_drain_isolation_keeps_live_outage_streak(pending_path):
     assert env.state._extraction_outage_streak == 1
     _drain(env, [_batch(0)])
     attempts = sorted(b["attempts"] for b in _drained(pending_path))
-    assert attempts == [1, 1]  # the queued live window kept its count; the drained batch aged once
+    assert attempts == [0, 0]  # the queued live window and the drained batch; no try counted
+
+
+# ---- A cut-off reply is not an outage (#917) --------------------------------
+
+CUT_MARKER = "Atacama"
+_FACTS_JSON = json.dumps({
+    "topics": ["home"],
+    "facts": [{"text": "User lives in Porto and works at Tidewater.", "type": "claim",
+               "source": "user", "scope": "work", "importance": 8, "action": "ADD"}],
+})
+
+
+class _CutOffEnv(_Env):
+    """The real ``extract_facts_llm``; the LLM reply for any window that holds
+    ``CUT_MARKER`` is cut off."""
+
+    async def fake_llm(self, messages, mode="turn", existing_memories=None,
+                       llm_config=None, dedup_context=None, outcome=None, said_at=None):
+        self.llm_calls.append({"messages": list(messages)})
+        cut = any(CUT_MARKER in m["content"] for m in messages)
+
+        async def completion(config, system, user, **kwargs):
+            if cut:
+                raise LLMTruncatedError("claude-sonnet-5-6", 16_000)
+            return _FACTS_JSON
+
+        with patch("totalreclaw.agent.extraction.chat_completion", new=completion):
+            return await extract_facts_llm(messages, mode, llm_config=CHAT, outcome=outcome)
+
+
+def _cut_batch(attempts=0, crystal=False):
+    text = f"A long talk about the {CUT_MARKER} trip that fills the whole reply."
+    return {"messages": [{"role": "user", "content": text},
+                         {"role": "assistant", "content": ASSIST4}],
+            "session_id": "sess-cut", "attempts": attempts, "crystal": crystal}
+
+
+def _calls_were_cut(env):
+    return [any(CUT_MARKER in m["content"] for m in c["messages"]) for c in env.llm_calls]
+
+
+def test_cut_off_live_window_is_kept_and_counted(caplog):
+    env = _CutOffEnv()
+    env.turn(user=f"Tell me about the {CUT_MARKER} desert, all of it, please.")
+    with caplog.at_level(logging.INFO):
+        assert env.run() == []
+    assert env.state.has_unprocessed_messages()
+    assert env.state._extraction_cut_off_streak == 1
+    assert "reply was cut off (attempt 1/2, 2 messages kept" in caplog.text
+    assert "outage" not in caplog.text
+
+
+def test_drain_cut_off_batch_does_not_stop_or_age_the_others(pending_path):
+    env = _CutOffEnv()
+    assert _drain(env, [_cut_batch(), _batch(0), _batch(4, sid="sess-other")]) == 4
+    assert _calls_were_cut(env) == [True, False, False]
+    (b,) = _drained(pending_path)
+    assert b["attempts"] == 1 and b["session_id"] == "sess-cut"
+
+
+@pytest.mark.parametrize("attempts", [0, 4])
+def test_drain_cut_off_batch_gets_no_crystal(pending_path, caplog, attempts):
+    """Queued again (the flag travels with it) or given up: nothing has landed."""
+    from totalreclaw.hermes import hooks
+
+    env = _CutOffEnv()
+    with patch.object(hooks, "_session_debrief") as debrief, caplog.at_level(logging.WARNING):
+        assert _drain(env, [_cut_batch(attempts=attempts, crystal=True)]) == 0
+    debrief.assert_not_called()
+    if attempts == 4:
+        assert not pending_path.exists()
+        assert "gave up: the LLM reply was cut off on 5 attempts" in caplog.text
+    else:
+        (b,) = _drained(pending_path)
+        assert b["crystal"] is True and b["attempts"] == 1
+
+
+def test_worker_goes_on_after_a_cut_off_batch(pending_path):
+    from totalreclaw.hermes import drain_worker, hooks
+
+    env = _CutOffEnv()
+    for b in (_cut_batch(), _batch(0)):
+        assert pending_drain.enqueue_messages("0xabc", b["messages"], session_id=b["session_id"], vault=QUEUE_VAULT)
+
+    async def passthrough(fs, *a, **k):
+        return fs
+
+    with patch("totalreclaw.agent.lifecycle.extract_facts_llm", new=env.fake_llm), \
+         patch("totalreclaw.agent.lifecycle.detect_and_resolve_contradictions", new=passthrough), \
+         patch("totalreclaw.agent.lifecycle.apply_pin_guard", new=passthrough), \
+         patch("totalreclaw.embedding.is_model_available_locally", return_value=False), \
+         patch("totalreclaw.embedding.get_embedding", return_value=None), \
+         patch.object(hooks, "_get_hermes_llm_config", return_value=object()):
+        landed = drain_worker.DrainWorker(
+            gap_s=0, active_window_s=0, requeue_sleep_s=0,
+        ).run_until_idle(env.state)
+
+    assert landed == 2
+    assert _calls_were_cut(env)[:2] == [True, False]
+    assert not pending_path.exists() or not _drained(pending_path)
+
+
+def test_batch_that_is_always_cut_off_is_dropped_after_two_cycles(caplog):
+    env = _CutOffEnv()
+    env.turn(user=f"Tell me about the {CUT_MARKER} desert, all of it, please.")
+    with caplog.at_level(logging.INFO):
+        env.run()
+        env.run()
+    assert "gave up: the LLM reply was cut off on 2 attempts in a row" in caplog.text
+    assert len(env.llm_calls) == 2
+    assert not env.state.has_unprocessed_messages()

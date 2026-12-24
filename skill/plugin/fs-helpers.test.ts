@@ -23,6 +23,7 @@ import {
   deleteFileIfExists,
   readPluginVersion,
   patchOpenClawConfig,
+  conversationAccessRefused,
   checkCredentialsFileMode,
   type CredentialsFile,
 } from './fs-helpers.js';
@@ -529,6 +530,24 @@ const TEST_HEADER = '# Memory\n\n> TotalReclaw is active. Test header.\n\n';
 }
 
 {
+  // A user's `false` stays; only an unset value is written (#1016 review).
+  const cfgPath = path.join(TMP, 'openclaw-access-refused.json');
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({ plugins: { entries: { totalreclaw: { hooks: { allowConversationAccess: false } } } } }),
+  );
+  patchOpenClawConfig(cfgPath);
+  const after = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+  assertEq(
+    after.plugins.entries.totalreclaw.hooks.allowConversationAccess,
+    false,
+    'patchOpenClawConfig: a user-set false is not overwritten',
+  );
+  assertEq(conversationAccessRefused(cfgPath), true, 'conversationAccessRefused: true for a user-set false');
+  assertEq(conversationAccessRefused(path.join(TMP, 'absent.json')), false, 'conversationAccessRefused: false without a config');
+}
+
+{
   // REGRESSION: installs.totalreclaw with empty/non-string version → slot
   // still absent. (Under the old contract this was the install-gate; now the
   // slot is simply never written regardless of install-record shape.)
@@ -918,6 +937,15 @@ const TEST_HEADER = '# Memory\n\n> TotalReclaw is active. Test header.\n\n';
     const result = checkCredentialsFileMode(p, logger);
     assertEq(result, 'ok', 'checkCredentialsFileMode: mode 0600 returns ok');
     assert(warnings.length === 0 && errors.length === 0, 'checkCredentialsFileMode: mode 0600 no logging');
+  }
+
+  // Modes below 0600 in number that others can still read.
+  for (const mode of [0o444, 0o440, 0o404]) {
+    errors.length = 0;
+    const p = path.join(MODE_TMP, `creds-${mode.toString(8)}.json`);
+    fs.writeFileSync(p, '{}');
+    fs.chmodSync(p, mode);
+    assertEq(checkCredentialsFileMode(p, logger), 'insecure', `checkCredentialsFileMode: mode 0${mode.toString(8)} is insecure`);
   }
 
   // 3. File with mode 0644 → 'insecure' with error logged

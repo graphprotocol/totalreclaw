@@ -114,7 +114,7 @@ describe('managed explicit remember: gate outcomes', () => {
     });
     expect(typeof r.similarity).toBe('number');
     expect(r.reason).toBe(
-      'A similar memory is already stored: "User lives in Lisbon". ' +
+      'A similar memory is already stored; its text is in existing_text. ' +
         'If the new text corrects or updates it, call totalreclaw_remember again with replaces="old-1". ' +
         'If it is a separate fact, call again with force=true. ' +
         'If it says the same thing, do nothing.',
@@ -123,7 +123,7 @@ describe('managed explicit remember: gate outcomes', () => {
 
   test('the gate log line carries ids and the similarity, never the fact text', async () => {
     const d = deps({ candidates: [cand('old-1', 'User lives in Lisbon', NEAR_EMB)] });
-    await gateExplicitItem(d, item({ logLabel: '[redacted]' }), undefined, THRESHOLD);
+    await gateExplicitItem(d, item(), undefined, THRESHOLD);
     const line = d.logs.join('\n');
     expect(line).toContain('old-1');
     expect(line).not.toContain('Lisbon');
@@ -264,7 +264,9 @@ describe('index.ts wiring (source-checked)', () => {
   );
 
   test('the trajectory poller goes through auto mode (core plan -> judge -> resolve), not the explicit gate', () => {
-    expect(src).toMatch(/handleRememberSubgraph\(subgraphState, \{ facts: factsArray \}, \{ internalAuto: true \}\)/);
+    expect(src).toMatch(/handleRememberSubgraph\(subgraphState, \{ facts: factsArray \}, \{\s*internalAuto: true,/);
+    // A refused allowance reaches the poller as one, so that it waits.
+    expect(src).toContain("if (isQuotaExceededError(err)) throw new FactsNotStoredError(facts, { why: 'quota' });");
     expect(body).toContain('const internalAuto = opts.internalAuto === true;');
     expect(body).toContain('if (internalAuto && STORE_DEDUP_ENABLED)');
     expect(body).toContain('decideAutoItem(');

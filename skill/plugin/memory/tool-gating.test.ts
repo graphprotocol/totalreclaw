@@ -5,7 +5,7 @@
  * now reads memories via the bundled NATIVE `memory_search` / `memory_get`
  * tools (MemoryPluginCapability registered in index.ts). This gate now
  * targets those natives so an unpaired agent gets an actionable pointer
- * to `tr pair --url-pin` instead of silently seeing "no memories" from
+ * to the pair route instead of silently seeing "no memories" from
  * the adapter's fail-soft path.
  *
  * Asserted properties:
@@ -14,7 +14,7 @@
  *      of tools that cannot be called — was the Task 3.3 dead-ref bug).
  *   3. state=active never blocks gated tools.
  *   4. state=fresh blocks gated tools with a non-secret pointer that references
- *      `tr pair --url-pin` (the CLI pair surface, since totalreclaw_pair is gone).
+ *      the pair route (totalreclaw_pair is gone).
  *   5. state=null (resolution failure) blocks gated tools (safer default).
  *   6. Unknown tool names pass through unblocked.
  *   7. GATED_TOOL_NAMES is a frozen iterable array.
@@ -53,6 +53,7 @@ const EXPECTED_GATED = [
   'memory_search',
   'memory_get',
   'memory_save',
+  'memory_forget',
 ];
 for (const t of EXPECTED_GATED) {
   assert(isGatedToolName(t), `gated list contains "${t}"`);
@@ -101,7 +102,8 @@ for (const t of EXPECTED_GATED) {
   const d = decideToolGate(t, FRESH);
   assert(d.block === true, `fresh + ${t} → blocked`);
   assert(typeof d.blockReason === 'string' && d.blockReason.length > 0, `fresh + ${t} → blockReason present`);
-  assert(d.blockReason!.includes('tr pair --url-pin'), `fresh + ${t} → blockReason references the CLI pair surface (tr pair --url-pin)`);
+  assert(d.blockReason!.includes('/plugin/totalreclaw/pair/init'), `fresh + ${t} → blockReason names the in-process route for the agent`);
+  assert(d.blockReason!.includes('openclaw totalreclaw pair') && !d.blockReason!.includes('--url-pin'), `fresh + ${t} → the CLI pair command is for the user only`);
   // Defensive: the blockReason must NEVER leak a mnemonic (there's no mnemonic
   // to leak in this predicate, but guard against future regressions).
   assert(!d.blockReason!.match(/[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+/),

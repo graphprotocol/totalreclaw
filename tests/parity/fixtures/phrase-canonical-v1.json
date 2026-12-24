@@ -1,0 +1,102 @@
+{
+  "meta": {
+    "description": "Derivation parity (#926 spec section 5, #944).",
+    "generated_by": "generate-phrase-status-v1.py",
+    "t_core": "core before #926: trim, then PBKDF2 over the raw text",
+    "t_nfkd": "eth_account 0.14.0: NFKD, then PBKDF2 (EOA only)"
+  },
+  "canonical_input": {
+    "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    "seed": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+    "keys": {
+      "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+      "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+      "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+      "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+    },
+    "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8",
+    "eoa": {
+      "address": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+      "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727"
+    }
+  },
+  "stored_forms": [
+    {
+      "form": "a",
+      "phrase": "abandon abandon abandon  abandon abandon abandon abandon\tabandon abandon abandon abandon about",
+      "t_core": {
+        "keys": {
+          "salt": "911abd2018f22642995a83f0f91593da6a69d72bbf41b0a4edea76da8b385859",
+          "auth_key": "40d39cc3b15058fabb544d9fba0e40e1b42982607675264d903f410aae7c0dcc",
+          "encryption_key": "a7a0db1b73f244f1088e07ba80a6ad9a11898280ab7d79887b07d7fd1d70ff58",
+          "dedup_key": "c5697c94faa7f6d94b6d281b81b3cf57aabdb52d16effe5ed531240161216e90"
+        },
+        "lsh_seed": "8a1505184fc9eda8f50bb46d31d09da620e965134c1ea914cfb3907c4419bc38",
+        "eoa": {
+          "address": "0xb35b51c084cc56c8b2a93d3ce3e873c480a4cc70",
+          "private_key": "ca3c279c071a1a9ea5228d7c1cf56702de8d1f252ba977551517b2e4cb182e70"
+        }
+      },
+      "t_nfkd": null
+    },
+    {
+      "form": "b",
+      "phrase": "abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0about",
+      "t_core": {
+        "keys": {
+          "salt": "0fd81a35c63f5174f12f8ce2f1f833d0a9caa2007508dcfa46f7f68c5590f999",
+          "auth_key": "3c5f00cf6c9bd9ddef471fd976916c8d0afea2309bba3e87461e4309262f3f2f",
+          "encryption_key": "abd3e96fa0ae2bfb41aba7afb00e4e6786e743f463cd43c034853e802415771d",
+          "dedup_key": "9e6c0c374e87ffe6766d080fe3839a004bde4d55c98385c6d29113189f83f6c0"
+        },
+        "lsh_seed": "a0a34b1e45414d365fc33f957e79afa7c16cbbe08cf037cc356a672e97c16a21",
+        "eoa": {
+          "address": "0x1841dc7d675df35bae05e5b90ce63642f32b3978",
+          "private_key": "cf60b4316a3163cd21dfc08ed2f79068489d400f2000f47e1e76a8405c6a0562"
+        }
+      },
+      "t_nfkd": {
+        "eoa_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+      }
+    },
+    {
+      "form": "c",
+      "phrase": "abandon abandon abandon abandon\u00a0abandon abandon abandon abandon abandon abandon abandon about",
+      "t_core": {
+        "keys": {
+          "salt": "17f969fc3aebb5d91d9b1cb561169dd30474c35bafaf1029e9e0ed1cb1e0c7a5",
+          "auth_key": "8f290ce1a8a491731a1b1dd86ba2e637fb928218fd522a295679e123c0aa43c8",
+          "encryption_key": "74d3cff283addd747960c581d7ebb8648b92f52a3fca4fa38b9b326fe516ae76",
+          "dedup_key": "9896c3193f6825fd53b215a9843d79b64b4e74bb6b293a35e54fd25e9d4ae068"
+        },
+        "lsh_seed": "6196278181581690edced4c3bd3bcc7a6dd185b8a540835c8b4ffd1af459a4fc",
+        "eoa": {
+          "address": "0xcabe3f00da480dd2c5287bacc6841acf8066b5f8",
+          "private_key": "367807538efa487a8683cfcac420e84d7c000e9e0e4a5d40496b962d3b20981e"
+        }
+      },
+      "t_nfkd": {
+        "eoa_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+      }
+    },
+    {
+      "form": "d",
+      "phrase": "\u0085abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "t_core": {
+        "keys": {
+          "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+          "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+          "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+          "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+        },
+        "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8",
+        "eoa": {
+          "address": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+          "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727"
+        }
+      },
+      "t_nfkd": null,
+      "note": "t_nfkd is for the stored string as is; Python strip() removes U+0085"
+    }
+  ]
+}

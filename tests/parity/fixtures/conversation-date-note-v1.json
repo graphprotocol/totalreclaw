@@ -1,0 +1,53 @@
+{
+  "description": "Core conversation_date_note(date). Weekdays checked by hand against a calendar. Read by the Rust, PyO3, WASM and pure-Python tests.",
+  "cases": [
+    {
+      "date": "2023-06-01",
+      "note": "[This conversation took place on Thursday, 01 June 2023. When a memory depends on when something happened or will happen, write the calendar date, worked out from this date, instead of words like today, tomorrow, next month or two weeks ago. If the date can't be worked out, say what the user said.]\n\n"
+    },
+    {
+      "date": "2026-12-23",
+      "note": "[This conversation took place on Wednesday, 23 December 2026. When a memory depends on when something happened or will happen, write the calendar date, worked out from this date, instead of words like today, tomorrow, next month or two weeks ago. If the date can't be worked out, say what the user said.]\n\n"
+    },
+    {
+      "date": "2024-02-29",
+      "note": "[This conversation took place on Thursday, 29 February 2024. When a memory depends on when something happened or will happen, write the calendar date, worked out from this date, instead of words like today, tomorrow, next month or two weeks ago. If the date can't be worked out, say what the user said.]\n\n"
+    },
+    {
+      "date": "2000-01-01",
+      "note": "[This conversation took place on Saturday, 01 January 2000. When a memory depends on when something happened or will happen, write the calendar date, worked out from this date, instead of words like today, tomorrow, next month or two weeks ago. If the date can't be worked out, say what the user said.]\n\n"
+    },
+    {
+      "date": "2023-02-29",
+      "note": ""
+    },
+    {
+      "date": "",
+      "note": ""
+    },
+    {
+      "date": "2023-6-1",
+      "note": ""
+    },
+    {
+      "date": "2023-06-01T10:00:00Z",
+      "note": ""
+    },
+    {
+      "date": "01/06/2023",
+      "note": ""
+    },
+    {
+      "date": " 2023-06-01",
+      "note": ""
+    },
+    {
+      "date": "+023-06-01",
+      "note": ""
+    },
+    {
+      "date": "٢٠٢٣-٠٦-٠١",
+      "note": ""
+    }
+  ]
+}

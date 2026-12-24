@@ -22,7 +22,7 @@
 
 | Parameter | Value | Notes |
 |-----------|-------|-------|
-| Trigger | First turn of each session | Hook: `before_agent_start` / `pre_llm_call` |
+| Trigger | First turn of each session | Hook: `before_prompt_build` (OpenClaw) / `before-agent-start` (NanoClaw) / `pre_llm_call` (Hermes) |
 | top_k | 16 (default) | After reranking. Server-driven via `billing.features.recall_top_k`; env override `TOTALRECLAW_RECALL_TOP_K`; an explicit caller `k` always wins (public #365) |
 | Query | Raw user message | No preprocessing |
 
@@ -144,11 +144,21 @@ the recovery phrase. Unknown `kind` values MUST be rejected loudly — never tre
   `grant.signer == signing.address`, `grant.domain.chainId == account.chain_id`.
 - `kind == "owner-eoa"` ⇒ `grant` absent.
 
+A client that loads plugins may start unconfigured on such a failure instead of not
+starting, if it uses nothing from the bundle and says so: Hermes logs a warning, every
+tool gives a fixed message, and only a confirmed replace pairing changes the file (#926).
+
 **Behavioural requirements for a bundle-configured client:**
 
 1. No code path may require, request, or attempt to reconstruct a mnemonic.
-2. `wallet_address` resolves from `account.smart_account` directly — it MUST NOT be
-   re-derived, because the owner EOA may be absent under `session-key`.
+2. With `signing.kind == "owner-eoa"` the account address is computed from the signing
+   key (core `smartAccountAddress`, CREATE2), with no request to any server.
+   `account.smart_account` is advisory: a value that differs is not used, and the client
+   says so where the user asks for status. Some Hermes versions wrote the key's own
+   address there; the text for that case is its own, and says that memories saved under
+   that address may not be shown (DataEdge V1 takes a record's owner from the record).
+   Under `session-key` (not shipped) the owner key is absent, so
+   the address is `account.smart_account`, checked against `grant.account`.
 3. `POST /v1/register` MUST NOT be called. The vault is registered by the provisioning
    origin, which holds the root and is the only party able to register correctly.
    Provisioning a bundle for a never-registered vault is a provisioning-origin bug.
@@ -224,9 +234,67 @@ Every client must:
 1. **Classify it.** Match `error_code` then `error` by string equality, on status 403 only. Anything else (another 403 code such as `call_target_not_allowed`, a non-JSON body, a 5xx) stays a plain HTTP error.
 2. **Report per-fact outcomes on a batch.** Which facts landed before the refusal, so the caller neither drops stored facts nor re-stores them. The same applies to a batch that partly fails for any other reason, and to a batch where a group was skipped (#751, #753).
 3. **Tell the user.** An explicit write tool returns a structured result (`error_code: "quota_exceeded"`, plus tier / usage / reset date from `/v1/billing/status` and `upgrade_url`), never the raw HTTP text. A background write (auto-extraction, mirrors) injects a notice into the next turn, at most once per session.
-4. **Not lose automatic writes.** Keep refused auto-extracted facts and the session summary (Crystal) on the device (encrypted) and store them once a write succeeds again (reset or upgrade). Facts are deduplicated against the vault first. Each keeps the time it was refused as `created_at`, so it groups with its conversation. A queued Crystal is stored as it would have been at session end, minus any part the user has forgotten since.
+4. **Not lose automatic writes.** Keep refused auto-extracted facts and the session summary (Crystal) on the device (sealed with core `seal_local_file`, never in plaintext; #945) and store them once a write succeeds again (reset or upgrade). Facts are deduplicated against the vault first. Each keeps the time it was refused as `created_at`, so it groups with its conversation. A queued Crystal is stored as it would have been at session end, minus any part the user has forgotten since.
 
 Python/Hermes is the reference implementation (#747, #749, #753): `relay.RelayWriteQuotaExceeded` / `raise_for_bundler_status`, `TotalReclaw.remember_batch` (`batch_results` on `BatchIds`, `RelayWriteQuotaExceeded` and `BatchStoreError`; `client.per_fact_results`), `agent/pending_store.py`, `agent/write_quota.py`, `agent/lifecycle.py::drain_pending_stores`. MCP returns a structured tool error and has no auto-extraction to queue. The OpenClaw plugin misreports it (#550). ZeroClaw maps it to `QuotaExceeded`.
+
+### Rewriting an existing memory (pin, unpin, retype, set-scope)
+
+A rewrite makes a new claim that supersedes the old one. Only the requested field changes.
+
+- Keep the blob's `created_at` (pre-v1 blobs: `ea`, or `metadata.created_at`) as it is stored. A rewrite does not parse or judge it. If the blob has none, use the new row's outer date.
+- Keep `metadata`, `expires_at` and `agent_name`. A memory without `agent_name` stays without one.
+- The new row's outer protobuf timestamp is the old row's `createdAt` from the subgraph, or now if it has none. Never the date from the encrypted blob: the outer field is plaintext on chain, and the blob date can be an older one (a queued or imported fact).
+- The tombstone keeps the time of the write. The block `timestamp` says when the change happened; use it for "what is new" questions such as digest staleness.
+- No client enforces `expires_at` yet. A reader that does must ignore it while a memory is pinned.
+- A rewrite reads any v1 blob: `text` plus `schema_version` "1.x", or no `schema_version` and a v1 `type` (the Rust core leaves "1.0" out). Pre-v1 short type codes map as in `mcp/src/tools/retype.ts`. `embedding_model_id` is kept too.
+
+### Local decision log (`decisions.jsonl`, #1020)
+
+One JSON object per line, in `~/.totalreclaw/` (or `TOTALRECLAW_STATE_DIR`), mode 0600. The MCP server and the OpenClaw plugin write it; all clients share it.
+
+| Field | Content |
+|-------|---------|
+| `ts`, `action`, `reason`, `mode`, `similarity`, `scores`, `components` | When and why. Readable. |
+| `entity_id`, `new_claim_id` (winner), `existing_claim_id` (loser) | Ids. Readable. |
+| `loser_claim_enc` | The replaced memory: its claim JSON, encrypted with the vault encrypt (base64). |
+| `loser_claim_json` | Old rows only: the same, readable. Never write it. |
+
+Rules:
+
+- A client with the key encrypts old rows when it starts and on the next write. Without a key it leaves the text out. A line that is not a JSON object is dropped.
+- A rewrite writes a new 0600 file, syncs it, reads it back and renames it over the log. A failure keeps the old file. Only "file not found" means an empty log.
+- A client that cannot open `loser_claim_enc` skips the row and keeps it.
+- A forget the user asked for removes each row whose `existing_claim_id` is forgotten, or whose replaced memory is an exact copy of the forgotten text (core `normalize_fact_text`). The winner's id does not count: its row holds another memory. A row that cannot be opened stays and is counted.
+- A removal by automatic extraction (an LLM `DELETE`) is not such a forget: its rows stay (open).
+
+Test vector: `tests/parity/fixtures/decision-log-v1.json`. Known limits: rows carry no account, and there is no lock, so a row added during another process's rewrite can be lost.
+
+### Automatic capture: lock, state file, reader rule (#1035)
+
+Only one program at a time reads the OpenClaw session files. The code is `mcp/src/capture/capture-state.ts`; the plugin's copy is generated by `skill/scripts/sync-forget.mjs`. The module holds the lock, the state file and the marks; a program follows those once it uses that code. When a start is, what happens at a takeover and what is done with waiting facts is in the MCP reader (`mcp/src/trajectory-poller.ts`); another reader has to do the same.
+
+**Lock**, `~/.totalreclaw/extract-state.lock`, mode 0600, `{"pid": <number>, "token": "<32 hex>", "since": <epoch ms>}`. `token` names the holder; the file's modification time is its last renewal.
+
+- Take: create it exclusively. The holder renews it on each poll, and on the poll timer during a long poll, by setting the modification time only. During a long poll it marks the files that have no mark yet before each renewal.
+- It is free when it was not renewed for 3 minutes and `pid` is gone, or for 10 minutes whatever `pid` says (a pid that is used again). To take it over: create `extract-state.lock.take` exclusively, look at the lock again, remove it, create it, remove `.take`. A `.take` file older than 3 minutes is removed.
+- The holder checks that `token` is still its own before it stores and before it writes the state file. If not, it drops what it holds and writes nothing.
+- A holder whose poll runs longer than 15 minutes stops renewing.
+- It releases the lock when it stops, and when it cannot capture (not paired, no model) and holds no unstored facts. While it holds facts it keeps the lock, reads no chat and makes no new mark; without a model it still tries their write, which needs none, and in every case it gives them up after 24 hours. It also keeps the lock while its marks are not saved.
+
+**State file**, `~/.totalreclaw/extract-state.json`: mode 0600, replaced by an atomic write. The holder of the lock takes the marks from it after taking the lock; then the marks live in its memory. A program without the lock (the released plugin, an older MCP server) writes the same file, so before it reads and before it writes, the holder takes each mark that the file has further than its own (`takeNewerMarks`): one that stands at a line end of the session file and that the holder did not write itself. Not for a chat whose window is being read or whose facts wait. Per session file: `offset` (the first byte not consumed, a safe integer), `seq` (the number of the last event before it) and, while facts wait, `waiting: {since, end, endSeq, count}`. An entry of another shape is left out. A file that cannot be read is tried again at the next poll; then it counts as damaged and gives no marks. A failing chmod is only a warning. The holder saves after each window it consumed. After a save that failed it makes no model call and stores nothing until a save works.
+
+**Reader rule.** A start is the first poll after the program starts, after it takes the lock over, and after a time in which it could not capture. A session file without a mark gets one at position 0 only when the `ts` of its first line is after the start. The start is: when the program started; after a time without capture, that poll; when the program replaces a holder that renewed its lock at most 12 minutes before (stale after 10, plus two polls), that renewal minus 60 s, so a chat born just before a crash is read from its start. When the last two meet, the later time counts, so what was said before the pairing stays out. Any other file starts at its end, so what was said before stays out; so does a file whose first line gives no time. While the first line is not complete, the file has no mark and is not read. A file with a mark goes on at the mark, also after a long pause. New marks are saved at once. On a normal stop the holder looks for new files once more and saves their marks, without a model call.
+
+**A file cut at the front.** OpenClaw up to 2026.7 keeps a session file at 10 MB and writes it again without its oldest lines. So before a file is read, the mark is checked against `seq`: when the line that ends at `offset` has another number, the place is the first line with a higher one (`sourceSeq`, else `ts`); `waiting.end` likewise. Position 0 stays 0. A file that did not get smaller is checked only just before it is read. A mark without a number that is behind the end of its file goes to the end. There is no rule that starts a file again at 0.
+
+**Hosts.** OpenClaw 2026.9.2 and later keep their events in SQLite and write no session files. There this reader has nothing to do.
+
+Known limits: after a crash, another program takes over after 3 minutes, or after 10 minutes when the process id is in use again or the holder ran in another container. When none takes over within 12 minutes of the last renewal, the chats born in between stay out. A chat reached under two paths (two containers, a linked home) has two marks. A save that failed, followed by a restart, stores the last window twice. Beside a program without the lock, a window that both read at the same time is stored twice, and that program can put older marks back. While a program keeps the lock only for facts that wait, no other program reads the chats that begin then: they stay out, for up to 24 hours.
+
+**Group chats.** Memory works in direct chats. Groups need to be allowed by the owner. The reader asks the plugin's own decision for each message (`skill/plugin/chat-groups/decide.ts`, copied to `mcp/src/chat-groups/`), with the `sessionKey` of its line and the trigger and channel of its run, the session entry from `sessions.json` beside the chat, and `groups.json` in the TotalReclaw folder. A line without a session key is not read. An answer is judged as its own question; without that question in the text being read, it is not read. So a question at the end of a file, without its answer, is left for the next poll, until the next message comes or the file has not changed for 30 minutes. A `chat_id` is at most 128 characters of letters, digits and `@.:_+=!#/;~-`; anything else, and anything with `//`, is not one. A message that was judged without memory stays so: its time is kept with the mark of its file (`off`), whatever the owner allows later. A sub-agent counts from when the groups of its parent sessions were allowed. Only the host's own line names the chat: the "Conversation info" block at the start of the prompt (after at most a time stamp and the host's delivery hint). The same words anywhere else can only turn memory off, and name nothing. A turn whose recorded prompt names a group chat (`is_group_chat`, or a group's `chat_id` in that block) needs that group to be allowed, whatever the session says later; where the block names neither, a shared session must be a direct chat for sure. A session whose entry ever said group counts as a group. A question from another session and its answer are not read. Text is read only when memory was on at the time of its line: after the group was allowed (`groups.json` `since`), for a job after jobs were allowed (`jobsSince`), outside the closed times that the plugin records, and after the first start of the rule (`groups-marks.json` `before`; the plugin records its start in `gateSince`, a reader of session files in `readerSince`, and never in the plugin's field): text that already waits at an update is not read. The rule is asked again after the model has answered, before the facts are stored. What is not read is passed over: the mark moves. While `sessions.json` cannot be read, the chat waits. A damaged `groups-marks.json` is moved aside, and nothing said before then is read. When a job, a heartbeat or a turn without a source was left out, `totalreclaw_status` says so under `automatic_capture`. A skipped group is noted in `groups-seen.json`; the log gives its id once, and `totalreclaw_status` lists id and name. The owner's command on a host without the plugin is `npx @totalreclaw/mcp-server groups` (not a tool): the same words and list as the plugin's (`skill/plugin/chat-groups/owner-list.ts`, copied to `mcp/src/chat-groups/`); every change needs the user's own terminal, the same check as `setup` and `show-phrase`.
+
+Known limit of this reader: turns without a known source are not captured. Web chats with the Codex runtime are such turns, so they are not captured automatically.
 
 ### Session Debrief
 
@@ -263,6 +331,8 @@ Python/Hermes is the reference implementation (#747, #749, #753): `relay.RelayWr
 
 PRD-04 DEP-4. Every client screens candidate memory text with core `pii_filter` (WASM `piiFilter`, PyO3 `pii_filter`) before storing it. Never re-implement the patterns client-side.
 
+**Which fields.** Every free text that is stored with the memory: the text, `reasoning`, entity names and roles, and the metadata of a session summary (not ids and fixed codes). Self-hosted MCP also stores `type` and `scope` as given, so it checks them too. Each field is checked alone, and text and `reasoning` also joined with a line break, also when one of them is already blocked: a category that no field gave alone is added. Core names one category per string, so a value split over text and `reasoning` can stay unnamed when the joined string holds a category that comes first in core's order. The strictest decision counts (`block`, then `flag`). **Session summaries:** a list entry that is not `allow` is removed on its own; the entries that stay are then checked together, and if that is not `allow` the list is emptied; the summary is dropped only when its text, title or summary text is not `allow`, or when the text, the single strings (title, summary text) and the entries that stay, read together, are a `block`. A `session_id` is left out only on a `block` (a real id can look flagged). MCP `totalreclaw_debrief`: list entries in the same way (`removed_sensitive` and `removed_categories` in the result). A `block` of the text read together with the entries asks, like the narrative. **A filter that cannot run.** On the text read together with the entries, neither client stores the summary. On a single list entry the two clients differ, and both rules are safe: the automatic writes (Hermes) drop that entry and store the rest, and MCP `totalreclaw_debrief` answers `success: false` and stores nothing. In MCP the narrative and each item of `facts` follow the explicit column below. `next_step` names the blocked fields when the text is not the only one. One helper per client does this: `check_memory` (and `screen_summary` for summaries) in `python/src/totalreclaw/pii.py`, `memoryDecision` (and `screenDebrief`) in `mcp/src/pii.ts`.
+
 | Decision | Automatic writes (turn extraction, session Crystal, background mirrors, MCP trajectory poller) | Explicit `totalreclaw_remember` |
 |----------|------|------|
 | `allow` | store | store |
@@ -270,9 +340,9 @@ PRD-04 DEP-4. Every client screens candidate memory text with core `pii_filter` 
 | `block` | drop | do not store; return block-and-tell. Store only when the call carries `allow_sensitive: true` |
 
 - **Binding output** (byte-identical in WASM and PyO3): `{"decision":"allow"}` or `{"decision":"block"|"flag","category":"<tag>","message":"<text>"}`. Tags: `private_key`, `seed_phrase`, `api_key`, `auth_token`, `password`, `payment_card`, `bank_account`, `government_id`. `message` is the user-facing text; relay it verbatim.
-- **Block-and-tell result** (single-fact remember, Hermes and MCP): `{"stored": false, "blocked": "sensitive", "category": "<tag>", "message": "<text>", "override": "allow_sensitive"}`, keys in this order. MCP `facts[]` batches keep their envelope, store the other facts, and add `sensitive_blocked: [<notice + "index">]`; blocked facts count as `skipped`.
+- **Block-and-tell result** (single-fact remember, Hermes and MCP): `{"stored": false, "blocked": "sensitive", "category": "<tag>", "message": "<text>", "override": "allow_sensitive"}`, keys in this order. Fields blocked for different categories give one result: the tags joined with ", ", the messages with a space. MCP `facts[]` batches keep their envelope, store the other facts, and add `sensitive_blocked: [<notice + "index">]`; blocked facts count as `skipped`.
 - **`allow_sensitive`** is strict: only boolean `true` or the string `"true"` overrides.
-- **`confirm_token` binding:** a token authorizes exactly the normalized text it was issued for (NFKC, case-folded, whitespace-collapsed; MCP uses `toLowerCase()`, slightly weaker than Python `casefold()` on exotic input) and, where the client has conversation ids, the issuing conversation (MCP: value only). Any other value or conversation re-blocks with a fresh token.
+- **`confirm_token` binding:** a token authorizes exactly the normalized value of the blocked field or fields it was issued for (a field that was not blocked can change; NFKC, case-folded, whitespace-collapsed; MCP uses `toLowerCase()`, slightly weaker than Python `casefold()` on exotic input) and, where the client has conversation ids, the issuing conversation (MCP: value only). Any other value or conversation re-blocks with a fresh token.
 - **Logs** carry the decision and category only, never the screened text.
 - **Filter failure** (binding missing or throwing): treat the text as `flag` with category `filter_error`. Automatic paths drop it; an explicit remember stores it.
 - **Parity:** `tests/parity/pii/corpus.json` — the Rust, WASM and PyO3 runners assert identical decisions. The extraction and compaction prompts carry the matching Rule 7.
@@ -329,6 +399,10 @@ Before cross-client E2E, validate crypto parity offline:
    the mnemonic.
 
 See `python/tests/fixtures/crypto_vectors.json` for the fixture format and `tests/parity/cross-impl-test.ts` for the validation script.
+
+## The forgotten list
+
+The Hermes client and the OpenClaw plugin keep the list in the same file, so both use one limit: `FORGET_LIST_MAX_ENTRIES` = 500 entries. A client that drops old entries tells the user how many. An entry that cannot be read is skipped alone: the check still runs for the others.
 
 ## Reference Implementations
 

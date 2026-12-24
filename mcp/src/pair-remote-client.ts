@@ -61,6 +61,8 @@ import {
   type GatewayKeypair,
 } from './pair-crypto.js';
 import { parseBundleV1, type DerivedBundleV1 } from './subgraph/bundle.js';
+import { PHRASE_CHECKSUM_MESSAGE, enteredPhrase, phraseStatus } from './subgraph/phrase.js';
+import { smartAccountAddressOfKey } from './smart-account-address.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -188,10 +190,8 @@ export type PhraseValidator = (phrase: string) => boolean;
  */
 const KNOWN_PAYLOAD_TYPES = new Set(['legacy-mnemonic', 'derived-bundle-v1']);
 
-function defaultBip39CountValidator(phrase: string): boolean {
-  const words = phrase.split(' ');
-  if (words.length !== 12 && words.length !== 24) return false;
-  return words.every((w) => /^[a-z]+$/.test(w));
+function defaultPhraseValidator(phrase: string): boolean {
+  return phraseStatus(phrase) === 'valid';
 }
 
 function defaultPin(): string {
@@ -262,7 +262,7 @@ export interface AwaitPhraseUploadOptions {
    * on the ack as `wallet_address` only when completion returned
    * `state: 'active'`. MUST resolve `undefined` rather than a fallback
    * (never the EOA). Failure or timeout sends the plain ack. The bundle path
-   * needs no resolver: the address is `bundle.account.smart_account`.
+   * needs no resolver: the address is computed from the bundle's signing key.
    */
   resolveWalletAddress?: (mnemonic: string) => Promise<string | undefined>;
   walletTimeoutMs?: number;
@@ -375,7 +375,7 @@ export async function awaitPhraseUpload(
   session: RemotePairSession,
   opts: AwaitPhraseUploadOptions,
 ): Promise<RelayCompletionResult> {
-  const validate = opts.phraseValidator ?? defaultBip39CountValidator;
+  const validate = opts.phraseValidator ?? defaultPhraseValidator;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_AWAIT_TIMEOUT_MS;
   const ws = session._ws;
 
@@ -502,7 +502,12 @@ export async function awaitPhraseUpload(
       bundleJson = '';
     }
 
-    bundleWallet = cleanWallet(bundle.account.smart_account);
+    try {
+      // Computed from the key in the bundle, not read from it.
+      if (bundle.signing.kind === 'owner-eoa') bundleWallet = smartAccountAddressOfKey(bundle.signing.private_key);
+    } catch {
+      // The plain ack then.
+    }
     try {
       result = await opts.completePairingBundle({ bundle, session });
     } catch (err) {
@@ -513,13 +518,7 @@ export async function awaitPhraseUpload(
   } else {
     let mnemonic: string;
     try {
-      mnemonic = plaintext
-        .toString('utf-8')
-        .normalize('NFKC')
-        .toLowerCase()
-        .trim()
-        .split(/\s+/)
-        .join(' ');
+      mnemonic = enteredPhrase(plaintext.toString('utf-8'));
     } catch (err) {
       safeSend(ws, { type: 'nack', error: 'bad_utf8' });
       safeClose(ws);
@@ -531,7 +530,11 @@ export async function awaitPhraseUpload(
     if (!validate(mnemonic)) {
       safeSend(ws, { type: 'nack', error: 'invalid_mnemonic' });
       safeClose(ws);
-      throw new Error('pair-remote-client: phrase failed BIP-39 validation');
+      throw new Error(
+        phraseStatus(mnemonic) === 'bad_checksum'
+          ? `pair-remote-client: ${PHRASE_CHECKSUM_MESSAGE}`
+          : 'pair-remote-client: phrase failed BIP-39 validation',
+      );
     }
 
     // Start the (network-bound) address lookup now so it overlaps the

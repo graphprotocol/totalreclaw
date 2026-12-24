@@ -21,7 +21,9 @@ reconciled:
   is confident, so a merge keeps the old facts;
 - a removed entry is NOT forgotten: the files are size-capped and Hermes
   evicts entries to make room, so a removal is not a request to forget;
-- entries Hermes' threat scanner flags are never stored.
+- entries Hermes' threat scanner flags are never stored;
+- entries written in a group where memory is off are never stored
+  (:mod:`.group_notes`).
 
 The first pass for a Hermes home and account (no snapshot yet) stores every
 current entry once. A pass does at most
@@ -47,6 +49,9 @@ import logging
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+from ..write_gate import normalize_fact_text
+from . import group_notes
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -174,10 +179,19 @@ class Snapshot:
         return entry_key(text) in self.targets.get(target, {})
 
     def add(self, target: str, text: str) -> None:
+        self.discard(target, text)
         self.targets.setdefault(target, {})[entry_key(text)] = text
 
     def discard(self, target: str, text: str) -> None:
-        self.targets.setdefault(target, {}).pop(entry_key(text), None)
+        for key in (entry_key(text), "unfinished:" + entry_key(text)):
+            self.targets.setdefault(target, {}).pop(key, None)
+
+    def mark_unfinished(self, target: str, text: str) -> None:
+        """The replacement of ``text`` is stored but its removal failed. It is
+        still retried, and going back to ``text`` is not taken as applied."""
+        entries = self.targets.setdefault(target, {})
+        if entry_key(text) in entries:
+            entries["unfinished:" + entry_key(text)] = entries.pop(entry_key(text))
 
     def save(self) -> None:
         """Atomic write, mode 600. Never raises: a lost save only means the
@@ -258,6 +272,7 @@ def reconcile(
     """Run one reconcile pass. Returns the summary it logs. Never raises
     for vault errors (those entries are retried next pass)."""
     from .memory_provider import (
+        KEEP_OLD,
         _find_mirrored_facts,
         _mirror_forget,
         _mirror_remember,
@@ -289,9 +304,15 @@ def reconcile(
         ops += 1
         return True
 
-    for target, name in TARGET_FILES.items():
+    raw_entries = {t: read_entries(home / "memories" / n) for t, n in TARGET_FILES.items()}
+    # Asked after the files are read, so a note of a group in them is known.
+    of_groups = group_notes.excluded()
+    if of_groups is None:
+        return {"skipped": "group_notes_unknown"}
+
+    for target in TARGET_FILES:
         current: Dict[str, str] = {}
-        for raw in read_entries(home / "memories" / name):
+        for raw in raw_entries[target]:
             text = scrub(raw).strip()
             if text:
                 current.setdefault(entry_key(text), text)
@@ -299,7 +320,7 @@ def reconcile(
         added = [t for k, t in current.items() if k not in previous]
         removed = [] if first_run else [t for k, t in previous.items() if k not in current]
 
-        flagged = [t for t in added if is_flagged(t)]
+        flagged = [t for t in added if is_flagged(t) or entry_key(t) in of_groups]
         counts["skipped"] += len(flagged)
         added = [t for t in added if t not in flagged]
 
@@ -313,7 +334,10 @@ def reconcile(
             if not budget():
                 continue
             old_ids: List[str] = []
-            if _same_fact(old, new):
+            # The search leaves out the new text by its normalized form, which
+            # here would leave out the old memory too and let a similar one
+            # stand in for it.
+            if normalize_fact_text(old) != normalize_fact_text(new) and _same_fact(old, new):
                 try:
                     old_ids = _find_mirrored_facts(state, old, exclude_text=new)
                 except Exception as exc:
@@ -328,11 +352,19 @@ def reconcile(
             if not stored:
                 counts["deferred"] += 1
                 continue
-            forgot = _mirror_forget(state, old_ids)
+            if stored == KEEP_OLD:
+                counts["skipped"] += 1
+                snap.discard(target, old)
+                snap.add(target, new)
+                snap.save()
+                continue
+            forgot, failed = _mirror_forget(state, old_ids)
             counts["forgotten"] += forgot
-            if forgot < len(old_ids):
+            if failed:
                 # Old fact still active: keep the pair in the snapshot so the next
                 # pass finds the new text already stored and retries the forget.
+                snap.mark_unfinished(target, old)
+                snap.save()
                 counts["deferred"] += 1
                 continue
             counts["changed"] += 1

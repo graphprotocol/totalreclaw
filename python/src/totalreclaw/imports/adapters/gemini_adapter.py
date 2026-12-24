@@ -130,11 +130,15 @@ class GeminiAdapter(BaseImportAdapter):
 
     @staticmethod
     def _result_from_core(data: dict, warnings: List[str], errors: List[str]) -> AdapterParseResult:
+        # The HTML export shows the user's local time; core labels it UTC. Without
+        # the label it keeps its own date (``conversation_date_note``).
+        local_time = data.get('format') == 'gemini-takeout-html'
         chunks = [
             ConversationChunk(
                 title=c.get('title', 'Gemini session'),
                 messages=c.get('messages', []),
-                timestamp=c.get('timestamp'),
+                timestamp=(c.get('timestamp') or '').removesuffix('+00:00') or None
+                if local_time else c.get('timestamp'),
             )
             for c in data.get('chunks', [])
         ]

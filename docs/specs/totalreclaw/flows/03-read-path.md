@@ -20,7 +20,7 @@ Source of truth:
 - `rust/totalreclaw-core/src/search.rs` — `generate_search_trapdoors`, `parse_search_response`, `decrypt_and_rerank`
 - `rust/totalreclaw-core/src/reranker.rs` — BM25 + cosine + RRF
 - `skill/plugin/subgraph-search.ts` — `searchSubgraph`, `searchSubgraphBroadened` (HTTP layer)
-- `skill/plugin/index.ts` — the `before_agent_start` hook and `handleRecall` tool (the places that actually call these)
+- `skill/plugin/index.ts` — the `before_prompt_build` hook and `handleRecall` tool (the places that actually call these)
 - `skill/plugin/hot-cache-wrapper.ts` — session-to-session hot cache (managed-service only)
 
 ---
@@ -39,7 +39,7 @@ sequenceDiagram
     participant Subgraph
 
     User->>Agent: new session starts
-    Note over Agent: before_agent_start hook fires<br/>with {prompt}
+    Note over Agent: before_prompt_build hook fires<br/>with {prompt}
     Agent->>Plugin: beforeAgentStart(prompt)
 
     Plugin->>Plugin: ensureMemoryHeader()<br/>(prevent cleartext leak)
@@ -96,7 +96,7 @@ Self-hosted mode does not need the hot cache because the self-hosted backend is 
 
 ### Why "before_agent_start" is special
 
-`before_agent_start` fires with the user's first prompt of a new session. The plugin has roughly 200-400ms to produce context before the agent runs — too slow and the UX breaks, too conservative and the agent answers without knowing anything about the user. That is why the flow above branches into hot cache → primary search → broadened fallback in decreasing order of optimism. A missing memory is tolerable; a slow start is not.
+`before_prompt_build` fires with the user's first prompt of a new session. The plugin has roughly 200-400ms to produce context before the agent runs — too slow and the UX breaks, too conservative and the agent answers without knowing anything about the user. That is why the flow above branches into hot cache → primary search → broadened fallback in decreasing order of optimism. A missing memory is tolerable; a slow start is not.
 
 The returned payload is a `prependContext` string that the plugin hands back to OpenClaw. OpenClaw injects it as a hidden system prefix before the model's first LLM call.
 
@@ -162,12 +162,12 @@ The plugin exposes recall through two entry points:
 
 | Entry point | Called from | Trigger | Top K | Has query? |
 |---|---|---|---|---|
-| `before_agent_start` hook | automatic, on new session | user types first message | 8 | yes, the first message |
+| `before_prompt_build` hook | automatic, on new session | user types first message | 8 | yes, the first message |
 | `totalreclaw_recall` tool | explicit, by the agent | agent decides to query | 8 (default, tool arg) | yes, the tool's `query` arg |
 
 Both go through exactly the same pipeline — trapdoors, subgraph, decrypt, rerank. The difference is who initiates it. Auto-recall fires once per session automatically; explicit recall fires whenever the agent thinks it needs a memory lookup mid-conversation.
 
-MCP clients (Claude Desktop, Cursor, Windsurf) do not have a `before_agent_start` hook and so only get the tool-driven path. See [04 — Cross-Agent Hooks](./04-cross-agent-hooks.md) for how each client wires this in.
+MCP clients (Claude Desktop, Cursor, Windsurf) do not have a `before_prompt_build` hook and so only get the tool-driven path. See [04 — Cross-Agent Hooks](./04-cross-agent-hooks.md) for how each client wires this in.
 
 ---
 
@@ -195,7 +195,7 @@ This means the server can operate a full candidate-pool search with quota enforc
 ## Related reading
 
 - [02 — Write Path](./02-write-path.md) — where the trapdoors are generated at store time
-- [04 — Cross-Agent Hooks](./04-cross-agent-hooks.md) — how each client wires `before_agent_start` vs. tool-only recall
-- [05 — Knowledge Graph](./05-knowledge-graph.md) — the digest fast path that can short-circuit this whole flow
+- [04 — Cross-Agent Hooks](./04-cross-agent-hooks.md) — how each client wires `before_prompt_build` vs. tool-only recall
+- [05 — Knowledge Graph](./05-knowledge-graph.md) — the digest put in front of the first turn's results
 - `docs/specs/totalreclaw/retrieval-improvements-v3.md` — reranker v3 details (intent-weighted RRF)
 - `docs/specs/totalreclaw/lsh-tuning.md` — why 20×32 yields 98.1% recall@8
