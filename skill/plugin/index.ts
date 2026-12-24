@@ -211,7 +211,6 @@ import {
   writeCredentialsJson,
   isOtherCredentialsFile,
   isMarkerOf,
-  savedScopeAddress,
   saveScopeAddress,
   type CredentialsFile,
   isRunningInDocker,
@@ -384,7 +383,7 @@ function eoaOf(phrase: string): string {
   }
 }
 
-/** Looks the address up again: one call at a time, not more often than every 30 s. */
+/** Computes the address again: one call at a time, not more often than every 30 s. */
 async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> {
   if (!ownerLookup) {
     if (Date.now() - ownerLookupAt < OWNER_RETRY_MS) return;
@@ -1078,12 +1077,6 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   // nothing is saved or searched; `ensureInitialized` tries again later.
   if (isSubgraphMode()) {
     await resolveOwner(logger);
-    // The chain is asked at every start, so that a wrongly saved address is
-    // repaired. The saved one, of this phrase, stands in when it cannot be asked.
-    if (!subgraphOwner && !credentialsFileLeft) {
-      subgraphOwner = savedScopeAddress(CREDENTIALS_PATH, eoaOf(masterPassword));
-      if (subgraphOwner) logger.info('Using the saved Smart Account address');
-    }
   }
 
   // One-time billing check for returning users (imported recovery phrase).
@@ -3812,18 +3805,17 @@ const plugin = {
           // 3.3.1 (internal#130) — derive + persist the Smart Account
           // address right here so the user can see their scope address
           // immediately after pair, without waiting for a first chain
-          // write. SA derivation runs locally (WASM deriveEoa + factory
-          // getAddress eth_call); the mnemonic NEVER crosses any new
-          // boundary — it's already on disk in credentials.json and is
-          // consumed by the same `deriveSmartAccountAddress` call the
+          // write. The address is computed from the key (core); the mnemonic
+          // NEVER crosses any new boundary — it's already on disk in
+          // credentials.json and is consumed by the same
+          // `deriveSmartAccountAddress` call the
           // store/search paths use. Only the derived public address is
           // persisted to credentials.json (`scope_address`).
           let scopeAddress: string | undefined;
           try {
             scopeAddress = await deriveSmartAccountAddress(mnemonic, CONFIG.chainId);
           } catch (err) {
-            // Best-effort. If chain RPC is unreachable at pair time, the
-            // status tool re-tries derivation lazily on next call —
+            // Best-effort. If it fails, it is computed again later —
             // fall through and write credentials.json without it.
             api.logger.warn(
               `pair: scope_address derivation failed (will retry lazily): ${err instanceof Error ? err.message : String(err)}`,

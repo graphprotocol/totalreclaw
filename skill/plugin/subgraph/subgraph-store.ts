@@ -144,45 +144,13 @@ function getDefaultRpcUrl(chainId: number): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Derive the Smart Account address from a BIP-39 mnemonic.
- *
- * Uses the SimpleAccountFactory's getAddress(owner, salt=0) view function
- * via a raw eth_call to the chain RPC. The address is deterministic (CREATE2).
+ * The Smart Account address of the phrase's key, computed by core (CREATE2,
+ * the same on every chain). No network call, and never a stored or typed
+ * address. Lowercase.
  */
-export async function deriveSmartAccountAddress(mnemonic: string, chainId?: number): Promise<string> {
+export async function deriveSmartAccountAddress(mnemonic: string, _chainId?: number): Promise<string> {
   const eoa = getWasm().deriveEoa(mnemonic) as { private_key: string; address: string };
-  // Default to Gnosis mainnet (100) after ops-1 — the SA address is CREATE2 and
-  // byte-equal across chains, but the RPC we query must be the live one (#402).
-  const resolvedChainId = chainId ?? 100;
-
-  // SimpleAccountFactory.getAddress(address owner, uint256 salt) — view function
-  // Selector: 0x8cb84e18 = keccak256("getAddress(address,uint256)")[0:4]
-  const factoryAddress = getWasm().getSimpleAccountFactory();
-  const ownerPadded = eoa.address.slice(2).toLowerCase().padStart(64, '0');
-  const saltPadded = '0'.repeat(64);
-  const selector = '8cb84e18';
-  const calldata = `0x${selector}${ownerPadded}${saltPadded}`;
-
-  const rpcUrl = CONFIG.rpcUrl || getDefaultRpcUrl(resolvedChainId);
-  const json = await rpcRequest({
-    url: rpcUrl,
-    headers: { 'Content-Type': 'application/json' },
-    method: 'eth_call',
-    params: [{ to: factoryAddress, data: calldata }, 'latest'],
-  });
-  if (json.error) {
-    throw new Error(`Failed to resolve Smart Account address: ${json.error.message}`);
-  }
-  if (!json.result || json.result === '0x') {
-    throw new Error('Failed to resolve Smart Account address: empty result');
-  }
-  // Result is a 32-byte ABI-encoded address — take last 20 bytes. Anything
-  // else, or the zero address, is no answer: the address is saved for later.
-  const result = String(json.result);
-  if (!/^0x0{24}[0-9a-f]{40}$/i.test(result) || /^0x0{64}$/.test(result)) {
-    throw new Error('Failed to resolve Smart Account address: the answer is not an address');
-  }
-  return `0x${result.slice(-40)}`.toLowerCase();
+  return getWasm().smartAccountAddress(eoa.address);
 }
 
 // ---------------------------------------------------------------------------
