@@ -59,4 +59,7 @@ await check('the provider is named by host and model, or not at all', () => {
   assert.deepEqual(modelTarget(), { host: 'api.example.test:8312', label: 'your configured model provider (api.example.test:8312, model m-1)' });
   use('not an address');
   assert.equal(modelTarget(), null);
+  // The call through OpenClaw: named by the provider of the main model, so another one asks again.
+  initLLMClient({ primaryModel: 'openai/gpt-5', hostComplete: async () => ({}) });
+  assert.deepEqual(modelTarget(), { host: 'openclaw-main-model (openai)', label: 'the provider of your main model in OpenClaw (openai)' });
 });

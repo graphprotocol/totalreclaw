@@ -319,6 +319,19 @@ const parts = [conversation('a', [11000, 100, 11000, 100, 11000]), conversation(
   check(questions.length === 0 && last?.status === 'completed' && last.disclosure_confirmed === true, 'same file and provider: no second question, and the yes stays');
 }
 
+// The provider changes while the import runs: no further part is sent.
+{
+  const use = (baseUrl: string) =>
+    initLLMClient({ pluginConfig: { extraction: { llm: { provider: 'openai', apiKey: 'test', baseUrl, model: 'm' } } } } as never);
+  let extractions = 0;
+  onExtraction = () => { extractions++; use(url.replace('127.0.0.1', 'localhost')); };
+  const { id, state } = await run([conversation('a', [100, 100]), conversation('b', [100, 100])]);
+  onExtraction = () => {};
+  check(extractions === 1 && state?.status === 'failed' && state.unread_chunks?.join() === '1', 'another provider during the run: the rest is not sent');
+  check(!!state?.errors.join().includes('model provider changed') && state.errors.join().includes(`--resume ${id}`), 'and the status says why, with the command');
+  use(url);
+}
+
 // Two imports at once: the one that ends first does not end the pause.
 {
   const begin = async (tag: string) => {
