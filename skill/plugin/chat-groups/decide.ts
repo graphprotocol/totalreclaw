@@ -141,7 +141,8 @@ export function parseSessionKey(sessionKey: string): ParsedKey {
 /** Do the signals of the turn itself say job or heartbeat? */
 export function isJobTurn(turn: TurnContext): boolean {
   const trigger = clean(turn.trigger);
-  return trigger === 'cron' || trigger === 'heartbeat' || !!turn.jobId || EVENT_PROVIDERS.has(clean(turn.provider));
+  // 'event': OpenClaw 2026.12.18 names a turn that a system event started so.
+  return trigger === 'cron' || trigger === 'heartbeat' || trigger === 'event' || !!turn.jobId || EVENT_PROVIDERS.has(clean(turn.provider));
 }
 
 const off = (reason: string, kind: ChatKind = 'unknown', gid?: string): Decision => ({

@@ -225,8 +225,6 @@ interface Marks {
   closed?: Record<string, Range[]>;
   /** Nothing up to then is read in any session: the file had to be replaced. */
   before?: number;
-  /** Sub-agent session to the session that started it. */
-  children?: Record<string, string>;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -257,7 +255,8 @@ export function replaceBrokenMarks(dir: string): boolean {
     return false;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code) throw err;
-    fs.renameSync(file, `${file}.broken`);
+    // A copy first: there is no moment without a marks file, also on a full disk.
+    fs.copyFileSync(file, `${file}.broken`);
     writeJson(file, { marks: {}, before: Date.now() });
     return true;
   }
@@ -282,28 +281,13 @@ export function setClosed(dir: string, sessionKey: string, ranges: Range[]): voi
   writeJson(path.join(dir, MARKS_FILE), { ...data, closed: { ...data.closed, [sessionKey]: ranges } });
 }
 
-export function setChild(dir: string, child: string, parent: string): void {
-  const data = readMarksFile(dir);
-  writeJson(path.join(dir, MARKS_FILE), { ...data, children: { ...data.children, [child]: parent } });
-}
-
 /**
- * A reset: the next history of this session starts empty, and so do its
- * sub-agents' marks. What was closed stays closed: old text can still be read
- * from files.
+ * A reset: the next history of this session starts empty. A sub-agent keeps its
+ * mark. What was closed stays closed: old text can still be read from files.
  */
 export function clearMark(dir: string, sessionKey: string): void {
   const data = readMarksFile(dir);
-  const gone = [sessionKey];
-  const children = { ...data.children };
-  for (const key of gone) {
-    for (const [child, parent] of Object.entries(children)) {
-      if (parent !== key) continue;
-      gone.push(child);
-      delete children[child];
-    }
-  }
-  if (!gone.some((key) => key in data.marks) && gone.length === 1) return;
-  for (const key of gone) delete data.marks[key];
-  writeJson(path.join(dir, MARKS_FILE), { ...data, children });
+  if (!(sessionKey in data.marks)) return;
+  delete data.marks[sessionKey];
+  writeJson(path.join(dir, MARKS_FILE), data);
 }
