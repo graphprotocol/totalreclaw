@@ -11,6 +11,8 @@ import { RelayReadBlocked } from '../forget/shims.js';
 import type { VaultRow } from '../forget/sweep.js';
 
 const READ_LIMIT_MS = 30_000;
+/** A save waits for this read, and goes on without it. */
+const KNOWN_READ_LIMIT_MS = 5_000;
 
 const FIELDS = 'id owner encryptedBlob encryptedEmbedding createdAt timestamp isActive';
 
@@ -18,6 +20,7 @@ async function query(
   authKeyHex: string,
   text: string,
   variables: Record<string, unknown>,
+  limitMs = READ_LIMIT_MS,
 ): Promise<Array<VaultRow & { isActive: boolean }>> {
   const response = await relayFetch({
     url: `${getSubgraphConfig().relayUrl}/v1/subgraph`,
@@ -27,7 +30,7 @@ async function query(
       Authorization: `Bearer ${authKeyHex}`,
     }),
     body: JSON.stringify({ query: text, variables }),
-    signal: AbortSignal.timeout(READ_LIMIT_MS),
+    signal: AbortSignal.timeout(limitMs),
   });
   if (response.status === 429 || response.status === 403) {
     const after = Number(response.headers?.get?.('retry-after'));
@@ -76,8 +79,13 @@ export async function readKnownIds(
         facts(where: { id_in: $ids, owner: $owner }, first: $first) { id isActive }
       }`,
       { ids, owner: owner.toLowerCase(), first: ids.length },
+      KNOWN_READ_LIMIT_MS,
     );
-    for (const fact of facts) known.set(toPayloadId(owner, fact.id), fact.isActive !== false);
+    for (const fact of facts) {
+      const id = toPayloadId(owner, fact.id);
+      // Both id forms can name one fact: the bare row wins.
+      if (!known.has(id) || !fact.id.includes(':')) known.set(id, fact.isActive !== false);
+    }
   }
   return known;
 }

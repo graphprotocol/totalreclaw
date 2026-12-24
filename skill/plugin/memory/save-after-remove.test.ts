@@ -63,6 +63,8 @@ let sends = 0;
 /** Another computer removed what is asked about. */
 let removedElsewhere = false;
 let refuseWrites = false;
+/** The send gets no answer, and nothing lands. */
+let lost = false;
 /** The calldata of every send that went through. */
 const sent: string[] = [];
 
@@ -91,6 +93,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
         paymasterVerificationGasLimit: '0x1', paymasterPostOpGasLimit: '0x1',
       });
     }
+    if (body.method === 'eth_sendUserOperation' && lost) return new Response('bad gateway', { status: 502 });
     if (body.method === 'eth_sendUserOperation') { sends++; sent.push(body.params[0].callData); return rpc(`0x${'1'.repeat(64)}`); }
     return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
   }
@@ -100,6 +103,10 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
     return json({ data: { blindIndexes: live.map((r) => ({ id: r.id, fact: { id: r.id } })) } });
   }
   const ids: string[] | undefined = body.variables?.ids;
+  // The confirm after a pin: the new row is there at once.
+  if (query.includes('blockNumber') && ids && !query.includes('KnownRows')) {
+    return json({ data: { facts: [{ id: ids[0], owner: body.variables?.owner, isActive: true, blockNumber: '1' }] } });
+  }
   if (query.includes('KnownRows')) {
     return json({ data: { facts: removedElsewhere ? ids!.map((id) => ({ id, isActive: false })) : [] } });
   }
@@ -338,6 +345,26 @@ await check('a refused correction, then the first text again: one row', async ()
   refuseWrites = false;
   const out = (await call('memory_save', { text: "User's cat is called Tom" })).text as string;
   assert.deepEqual(live(from), ["User's cat is called Tom"], out);
+});
+
+await check('a pin with no answer, and nothing landed: search still finds the memory', async () => {
+  const bees = row(12, 'User keeps bees');
+  rows = [bees];
+  lost = true;
+  await pin(bees.id).catch(() => {});
+  lost = false;
+  const out = (await call('memory_search', { query: 'User keeps bees' })).text as string;
+  assert.match(out, /User keeps bees/);
+});
+
+await check('a copy of a forgotten memory in the index is no stored memory', async () => {
+  const first = row(14, 'User drinks rice milk');
+  rows = [first, row(15, 'User drinks rice milk')];
+  // Another program forgot the first: only its id is on the list, no note here.
+  list().add({ id: first.id, text: 'User drinks rice milk' });
+  const before = sends;
+  await saveWithYes('User drinks rice milk');
+  assert.equal(sends, before + 1);
 });
 
 process.exit(failed ? 1 : 0);

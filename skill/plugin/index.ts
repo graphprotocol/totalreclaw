@@ -1426,11 +1426,20 @@ async function loadWriteCandidates(
       known: (ids) => readKnownIds(accountOwner(), authKeyHex!, ids),
       failed: (err) => logger.warn(`Store-time gate: could not check the latest writes (${err instanceof Error ? err.name : typeof err})`),
     });
-    for (const result of rows) {
-      if (alsoRemoved.has(toPayloadId(accountOwner(), result.id))) continue;
+    const plain = rows.map((r) => {
       try {
-        const docJson = decryptFromHex(result.encryptedBlob, encryptionKey);
-        if (isDigestBlob(docJson)) continue;
+        return decryptFromHex(r.encryptedBlob, encryptionKey!);
+      } catch {
+        return ''; // unreadable: left out below
+      }
+    });
+    // Search hides a copy of a forgotten fact, so it is no stored memory.
+    const copies = forgottenRows(forgottenList())?.(plain);
+    for (const [at, result] of rows.entries()) {
+      if (alsoRemoved.has(toPayloadId(accountOwner(), result.id)) || copies?.has(at)) continue;
+      try {
+        const docJson = plain[at];
+        if (!docJson || isDigestBlob(docJson)) continue;
         const doc = readClaimFromBlob(docJson);
         decryptedCandidates.push({
           id: result.id,

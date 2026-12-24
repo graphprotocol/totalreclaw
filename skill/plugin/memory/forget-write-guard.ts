@@ -76,7 +76,7 @@ export function hiddenRows(
 
 /** A V2 subgraph returns `<owner>:<payload id>`; removals are listed by payload id. */
 export const justRemoved = (owner: string, id: string, writes: RecentWrites): boolean =>
-  writes.gone(owner, toPayloadId(owner, id));
+  writes.hides(owner, toPayloadId(owner, id));
 
 /** For the write gate: a row that was removed here is no proof that a memory is stored. */
 export const mayBeRemoved = (owner: string, id: string, writes: RecentWrites): boolean =>
@@ -320,6 +320,8 @@ export async function sendGuarded<R extends {
           records,
           outcome: submitOutcome,
           blocked: () => guard.stale(),
+          // Split and stored in part: only these removals landed.
+          landed: (r) => going(r.stored ?? []).map((p) => p.id),
           submit: (beforeSend: BeforeSend) => {
             const go: BeforeSend = () => {
               try {
