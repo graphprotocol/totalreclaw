@@ -481,6 +481,18 @@ for (const cmd of ['remember', 'recall', 'export', 'forget']) {
   assert(run.status === 1 && /agent's shell/.test(run.stderr + run.stdout), `tr ${cmd} in an agent's shell is refused`);
 }
 
+// A job's own session: what it said before jobs were allowed stays unread.
+{
+  const d = path.join(home, 'jobs-since');
+  fs.mkdirSync(d);
+  fs.writeFileSync(path.join(d, 'groups.json'), JSON.stringify({ allowed: [], jobs: true, jobsSince: Date.now() }));
+  const g = createChatGate({ dir: d, entry: async () => undefined, log: noop });
+  const [before, after] = [Date.now() - 60_000, Date.now() + 1000].map((t) => new Date(t).toISOString());
+  const job = g.readableAt('agent:main:cron:nightly');
+  assert(!job(before) && job(after), 'a job session is read from the time jobs were allowed');
+  assert(g.readableAt(MAIN)(before), 'the owner\'s chat is not touched by it');
+}
+
 // The first start of a plugin with the group rule: text that waits from before is not read.
 {
   const d = path.join(home, 'first-start');

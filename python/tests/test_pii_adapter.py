@@ -1029,6 +1029,40 @@ def test_turn_start_without_an_id_or_a_message_counts_nothing(told) -> None:
     assert s.redeem(t, "payment_card", CARD_TEXT, "A") is None
 
 
+def test_a_turn_nobody_wrote_skips_only_its_own_end() -> None:
+    """A sub-agent, in a host that gives neither a time nor a turn id."""
+    s = pii.ConfirmationStore(clock=_Clock())
+    s.note_turn_started("A", "")
+    t = s.issue("payment_card", CARD_TEXT, "A")
+    s.note_turn_started("A", "")  # told twice for the same turn
+    s.note_turn_completed("A")
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A") == "same_turn"
+    s.note_turn_started("A", None)
+    s.note_turn_completed("A")
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A") is None
+
+
+@pytest.mark.parametrize("before, after", [
+    ([], [("start", "B", ""), ("end", "B", None)]),
+    ([("start", "A", "")], [("start", "B", ""), ("end", "B", None)]),
+    ([("start", "A", 1.0)], [("end", "A2", None)]),
+    ([("start", "A", 1.0)], [("end", "A2", None), ("start", "A2", ""), ("end", "A2", None)]),
+], ids=["nobody wrote", "nobody wrote twice", "new id", "new id, then nobody wrote"])
+def test_only_a_message_of_the_user_counts_for_a_new_id(before, after) -> None:
+    s = pii.ConfirmationStore(clock=_Clock())
+
+    def happens(steps) -> None:
+        for what, chat, message in steps:
+            s.note_turn_started(chat, message) if what == "start" else s.note_turn_completed(chat)
+
+    happens(before)
+    t = s.issue("payment_card", CARD_TEXT, "A2")
+    happens(after)
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A2") == "same_turn"
+    s.note_turn_started("A2", 2.0)
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A2") is None
+
+
 def test_other_chats_never_count_when_the_host_tells_its_turns() -> None:
     """Also for an id that is new in the middle of a turn."""
     s = pii.ConfirmationStore(clock=_Clock())

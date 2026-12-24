@@ -9,20 +9,22 @@ This page is a short summary for humans. The full setup guide with rationale and
 If you already have OpenClaw running, install the plugin from the OpenClaw CLI — the skill ships with the plugin, so one command covers both:
 
 ```bash
-openclaw plugins install @totalreclaw/totalreclaw
+openclaw plugins install npm:@totalreclaw/totalreclaw
 openclaw plugins enable totalreclaw
 ```
 
 `enable` binds the memory slot: a no-op on a clean install, needed on a reinstall.
 
+Newer OpenClaw versions look on ClawHub first. The `npm:` prefix names the source.
+
 For release-candidate builds (newer features, may be unstable), append `@rc` to the plugin name:
 
 ```bash
-openclaw plugins install @totalreclaw/totalreclaw@rc
+openclaw plugins install npm:@totalreclaw/totalreclaw@rc
 openclaw plugins enable totalreclaw
 ```
 
-> **OpenClaw 2026.9.x consent prompts.** Newer OpenClaw releases gate a fresh npm install behind two consent checks (npm-source trust, then per-plugin capabilities) and you confirm each when asked. If you install from a script or other non-interactive shell — where there is no prompt to answer — pass the CLI's own flags instead: `openclaw plugins install --force --accept-capabilities @totalreclaw/totalreclaw`. That `--force` answers the source-trust gate on a fresh install only; the separate never-`--force`-a-reinstall rule in [`openclaw-setup.md`](./openclaw-setup.md) is unchanged.
+> **OpenClaw 2026.9.x consent prompts.** Newer OpenClaw releases gate a fresh npm install behind two consent checks (npm-source trust, then per-plugin capabilities) and you confirm each when asked. If you install from a script or other non-interactive shell — where there is no prompt to answer — pass the CLI's own flags instead: `openclaw plugins install --force --accept-capabilities npm:@totalreclaw/totalreclaw`. That `--force` answers the source-trust gate on a fresh install only; the separate never-`--force`-a-reinstall rule in [`openclaw-setup.md`](./openclaw-setup.md) is unchanged.
 
 The plugin is published by `p-diogo` on npm under the `@totalreclaw` scope. Source code: <https://github.com/graphprotocol/totalreclaw>.
 
@@ -68,7 +70,7 @@ One limit: the hashed search tags are not keyed yet, so keywords in your memorie
 ```bash
 openclaw plugins uninstall totalreclaw
 rm -rf ~/.openclaw/npm/projects/*totalreclaw-totalreclaw*
-openclaw plugins install @totalreclaw/totalreclaw
+openclaw plugins install npm:@totalreclaw/totalreclaw
 openclaw plugins enable totalreclaw
 ```
 

@@ -9,7 +9,7 @@ import { closeRange, endOpen, isReadable, openRange } from './closed.js';
 import type { Range } from './closed.js';
 import { inChat } from '../memory/pin-confirm.js';
 import {
-  addMark, allowedSince, clearMark, noteSeen, readAllowed, readClosed, readMarks, replaceBrokenMarks, setClosed, startMarks,
+  addMark, allowedSince, jobsAllowedSince, clearMark, noteSeen, readAllowed, readClosed, readMarks, replaceBrokenMarks, setClosed, startMarks,
 } from './files.js';
 
 const GROUP_NOTE =
@@ -223,6 +223,8 @@ export function createChatGate(opts: {
   const floorOf = (key: string, before: number): number => {
     const parsed = parseSessionKey(key);
     before = Math.max(before, notBefore);
+    // A job's session: nothing from before jobs were allowed.
+    if (parsed.form === 'job' || startedByJob(key)) return Math.max(before, jobsAllowedSince(dir));
     if (parsed.form !== 'group' || !parsed.groupId) return before;
     return Math.max(before, allowedSince(dir, parsed.groupId));
   };

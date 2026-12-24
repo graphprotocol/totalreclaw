@@ -62,6 +62,8 @@ import type { WriteFailure } from './forget/write-path.js';
 import { filterForAutoExtraction } from './pii.js';
 import {
   captureLock,
+  hookMarker,
+  hookWantsAll,
   lockPathFor,
   LOCK_STALE_MS,
   POLL_HUNG_MS,
@@ -669,6 +671,9 @@ export function startTrajectoryPoller(
 
           const entry = state[file];
           if (!entry) continue; // no mark yet: not read
+          // Where the plugin's agent_end hook captures, the turns are its own: the
+          // mark moves on. Facts that already wait are still written.
+          const hooked = () => (state[file]?.waiting ? undefined : hookMarker(stateFile));
           // Just before it is read: OpenClaw may have cut the file meanwhile.
           if (updateMarks(state, [file], since, true)) stateChanged = true;
           const lastEntry = state[file]!;
@@ -685,7 +690,6 @@ export function startTrajectoryPoller(
             close(file, off);
             stateChanged = true;
           }
-          // A window waiting out a failed call is not sent before its backoff elapsed.
           const waits = entry.retryAt !== undefined && Date.now() < entry.retryAt;
 
           const waiting = held.get(file);
@@ -706,8 +710,18 @@ export function startTrajectoryPoller(
             continue;
           }
           held.delete(file);
-          if (closed || waits || deps.agentOff?.(file)) continue;
-          if (parsed.messages.length === 0) continue; // nothing unconsumed
+          // Before the hook is asked: a chat that waits for a model does not count as read.
+          if (closed || deps.agentOff?.(file)) continue;
+          if (newOffset === lastEntry.offset) continue; // nothing unconsumed
+          const hook = hooked();
+          if (hook === 'capture') {
+            state[file] = { offset: newOffset, turnsAccum: 0 };
+            stateChanged = true;
+          }
+          if (hook) continue; // 'hold': left unread, the mark stays
+          // A window waiting out a failed call is not sent before its backoff elapsed.
+          if (waits) continue;
+          if (parsed.messages.length === 0) continue;
 
           // Only what was said where memory is on.
           if (rule.includes('unknown')) {
@@ -726,15 +740,19 @@ export function startTrajectoryPoller(
           const unanswered =
             parsed.messages[last]?.role === 'user' && rule[last] === 'yes' && Date.now() - mtimeMs < ANSWER_WAIT_MS;
           const size = unanswered ? last : parsed.messages.length;
-          if (size === 0) continue;
-          const keep = rule.map((verdict, i) => i < size && verdict === 'yes');
+          // Facts that waited when the server stopped: read their window again and
+          // no further. What came after it is read once the marker is asked.
+          const end = lastEntry.waiting?.end;
+          const window = end === undefined ? size : Math.min(size, parsed.endOffsets.filter((o) => o <= end).length);
+          if (window === 0) continue;
+          const keep = rule.map((verdict, i) => i < window && verdict === 'yes');
           const messages = parsed.messages.filter((_, i) => keep[i]);
           const endOffsets = parsed.endOffsets.filter((_, i) => keep[i]);
           const keptTurns = parsed.turns.filter((_, i) => keep[i]) as ReaderTurn[];
           // The mark stops behind the last message: the lines after it can
           // belong to the next turn.
-          const readEnd = parsed.endOffsets[size - 1]!;
-          if (messages.length < size && !saidSkipped.has(file)) {
+          const readEnd = parsed.endOffsets[window - 1]!;
+          if (messages.length < window && !saidSkipped.has(file)) {
             saidSkipped.add(file);
             deps.logger.info(`extractd: ${path.basename(file)}: memory is off for this chat or a turn of it; not saved`);
           }
@@ -746,7 +764,8 @@ export function startTrajectoryPoller(
 
           const turns = countTurns(messages);
           const shouldExtract =
-            turns >= extractInterval &&
+            // Turns behind an old hold, and facts that wait, are not held back for being few.
+            turns >= (lastEntry.waiting || hookWantsAll(stateFile) ? 1 : extractInterval) &&
             messages.length >= 2 &&
             extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL;
 
@@ -849,6 +868,14 @@ export function startTrajectoryPoller(
             continue;
           }
           if (!stillMine()) return;
+          // The hook may have begun while the model call ran: it has these turns.
+          const late = hooked();
+          if (late) {
+            if (late === 'capture') state[file] = { offset: batchEnd, turnsAccum: 0 };
+            stateChanged ||= late === 'capture';
+            inFlight = null;
+            continue;
+          }
           deps.logger.info(`extractd: extraction returned ${rawFacts.length} raw facts`);
           const { kept, dropped } = deps.filterByImportance(rawFacts);
           deps.logger.info(`extractd: importance-filter kept=${kept.length} dropped=${dropped}`);
