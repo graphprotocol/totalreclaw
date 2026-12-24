@@ -222,8 +222,9 @@ describe('#702 contract gaps', () => {
     ['import_from', importFromToolDefinition],
     ['import_batch', importBatchToolDefinition],
     ['consolidate', consolidateToolDefinition],
-  ])('%s says it is self-hosted only', (_n: string, def: { description: string }) => {
-    expect(def.description).toMatch(/self-hosted only/i);
+  ])('%s says it is not available yet, without sending the user to self-hosting', (_n: string, def: { description: string }) => {
+    expect(def.description).toMatch(/not available yet/i);
+    expect(def.description).not.toMatch(/self-hosted/i);
     expect(def.description.length).toBeLessThanOrEqual(500);
   });
 

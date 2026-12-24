@@ -7,7 +7,7 @@
  *
  * Model details:
  *   - onnx-community/harrier-oss-v1-270m-ONNX (q4 quantized)
- *   - ~344MB download, cached in ~/.cache/huggingface/
+ *   - about 230MB download, cached in ~/.cache/huggingface/
  *   - 640-dimensional output vectors
  *   - Pre-pooled sentence_embedding output (no manual pooling needed)
  *   - Already L2-normalized
@@ -73,7 +73,7 @@ export class EmbeddingModel {
   /**
    * Load the ONNX model.
    *
-   * Downloads the model on first use (~344MB, q4). Subsequent calls
+   * Downloads the model on first use (about 230MB, q4). Subsequent calls
    * use the cached model from ~/.cache/huggingface/.
    *
    * @param _modelPath - Ignored (kept for backward compatibility). The model
@@ -81,7 +81,7 @@ export class EmbeddingModel {
    */
   async load(_modelPath?: string): Promise<void> {
     try {
-      console.error('[TotalReclaw] Downloading embedding model (~344MB, first run only)...');
+      console.error('[TotalReclaw] Downloading embedding model (about 230MB, first run only)...');
       pinModelDownloads(env);
       this.tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID);
       await downloadModelFileFirst(AutoModel, env);

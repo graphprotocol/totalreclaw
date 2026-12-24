@@ -232,32 +232,14 @@ def _note_link(io: _IO, path: Path) -> None:
 
 
 def _try_eager_resolve_scope_address(credentials_path: Path, mnemonic: str, io: _IO) -> None:
-    """2.3.1rc2 — resolve the Smart Account address immediately after setup
-    and persist it back to credentials.json so status / doctor see the
-    real address instead of ``pending``. Best-effort; a missing network
-    is non-fatal.
+    """2.3.1rc2 — compute the Smart Account address right after setup and write
+    it to credentials.json, so status / doctor show it instead of ``pending``.
+    Nothing reads the written value back as the account.
     """
     try:
-        import asyncio
+        from totalreclaw.client import _get_eoa_address, smart_account_of_owner
 
-        from totalreclaw.client import _derive_smart_account_address
-
-        try:
-            sa = asyncio.run(_derive_smart_account_address(mnemonic))
-        except RuntimeError as err:
-            from totalreclaw.client import SmartAccountLookupError
-
-            if isinstance(err, SmartAccountLookupError):
-                raise
-            # Already inside an event loop (rare but possible if the wizard is
-            # driven programmatically). Fall back to loop.run_until_complete.
-            loop = asyncio.new_event_loop()
-            try:
-                sa = loop.run_until_complete(_derive_smart_account_address(mnemonic))
-            finally:
-                loop.close()
-        if not sa:
-            return
+        sa = smart_account_of_owner(_get_eoa_address(mnemonic))
         # Merge ``scope_address`` into the existing JSON, preserving every
         # other field. cred-2 (#262): when the file is keychain-wrapped the
         # mnemonic field holds a marker — we must NOT clobber it with the
@@ -269,23 +251,19 @@ def _try_eager_resolve_scope_address(credentials_path: Path, mnemonic: str, io: 
             try:
                 raw = credentials_path.read_text(encoding="utf-8")
                 data = json.loads(raw) if raw.strip() else {}
-                # Another account may have been paired during the lookup.
+                # Another account may have been paired meanwhile.
                 if resolve_mnemonic(data) != mnemonic:
                     return
             except Exception:
                 # Best-effort merge: if the file we just wrote doesn't parse,
                 # leave it untouched rather than risk rewriting it with the
-                # real mnemonic (phrase-safety). The address resolves lazily
-                # on the first remember/recall call instead.
+                # real mnemonic (phrase-safety).
                 return
             data["scope_address"] = sa
             atomic_write_text(credentials_path, json.dumps(data, indent=2))
-        io.write(f"Smart Account address resolved: {sa}\n")
+        io.write(f"Smart Account address: {sa}\n")
     except Exception as err:
-        io.write_err(
-            f"Note: Smart Account address could not be resolved right now ({err}). "
-            "It will be derived on the first remember/recall call.\n"
-        )
+        io.write_err(f"Note: the Smart Account address could not be written ({type(err).__name__}).\n")
 
 
 def _last_n_words(mnemonic: str, n: int = 3) -> list[str]:

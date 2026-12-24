@@ -847,10 +847,6 @@ class AgentState:
             except AttributeError:
                 pass
 
-        # Do NOT read `self._client.wallet_address` here — it raises until
-        # `resolve_address()` has run, and `configure()` is synchronous. The
-        # EOA is what we have at this point; the Smart Account address is
-        # resolved lazily on the first remember/recall call.
         self._record_credentials_fingerprint(wrote=wrote)
         logger.info("TotalReclaw configured: eoa=%s", self._client.eoa_address)
 
@@ -881,20 +877,10 @@ class AgentState:
 
         self._record_credentials_fingerprint()
 
-        # Bundle mode usually knows the Smart Account at construction
-        # (TotalReclaw.from_bundle). It does not when the bundle's
-        # smart_account equals the owner EOA (#679): from_bundle then
-        # ignores it and resolves over RPC later, so log "pending".
-        if self._client._address_resolved:
-            logger.info(
-                "TotalReclaw configured from derived-bundle-v1: smart_account=%s",
-                self._client.wallet_address,
-            )
-        else:
-            logger.info(
-                "TotalReclaw configured from derived-bundle-v1: Smart Account "
-                "address pending (the stored one was the EOA; resolving on first use)"
-            )
+        logger.info(
+            "TotalReclaw configured from derived-bundle-v1: smart_account=%s",
+            self._client.wallet_address,
+        )
 
     def is_configured(self) -> bool:
         """Return True if the client is configured and ready."""
@@ -1388,10 +1374,20 @@ class AgentState:
             # Either direction of containment counts. Catches agent
             # paraphrase-shortening AND verbatim echo.
             if norm in other or other in norm:
-                saves = getattr(self, "_explicit_saves", [])
-                self._explicit_saves = [*saves, other][-20:]
                 return True
         return False
+
+    def mark_left_to_extraction(self, text: str) -> None:
+        """A save the user asked for was left to the extraction of this
+        message (#1098): its batch is not dropped as refused."""
+        norm = _normalize_for_dedup(text or "")
+        if not norm:
+            return
+        for entry in getattr(self, "_pending_extract_buffer", []):
+            other = entry["text_normalized"]
+            if other and (norm in other or other in norm):
+                saves = getattr(self, "_explicit_saves", [])
+                self._explicit_saves = [*saves, other][-20:]
 
     def holds_explicit_save(self, content) -> bool:
         """Is *content* a message a save the user asked for was left to?"""

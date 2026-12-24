@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from totalreclaw.client import _get_eoa_address, smart_account_of_owner
 from totalreclaw.credential_provider import atomic_write_text
 from totalreclaw.hermes import auto_migrate as am
 
@@ -33,7 +34,7 @@ def creds(tmp_path, monkeypatch):
     directory.mkdir(mode=0o700)
     path = directory / "credentials.json"
     atomic_write_text(path, json.dumps({"mnemonic": A}))
-    monkeypatch.setattr(am, "_resolve_smart_account", lambda m, c: "0x" + "cd" * 20)
+    monkeypatch.setattr(am, "_resolve_smart_account", lambda m: "0x" + "cd" * 20)
     monkeypatch.setattr(am, "_register_vault", lambda m: True)
     return path
 
@@ -158,20 +159,13 @@ def test_setup_writes_the_credentials_file_in_one_step(creds, monkeypatch):
     old = os.umask(0)
     try:
         cli._write_credentials(creds, B)
-        monkeypatch.setattr(
-            "totalreclaw.client._derive_smart_account_address",
-            lambda m: _resolved(),
-        )
         cli._try_eager_resolve_scope_address(creds, B, MagicMock())
     finally:
         os.umask(old)
 
-    assert json.loads(creds.read_text()) == {"mnemonic": B, "scope_address": "0x" + "ef" * 20}
+    account = smart_account_of_owner(_get_eoa_address(B))
+    assert json.loads(creds.read_text()) == {"mnemonic": B, "scope_address": account}
     assert creds.stat().st_mode & 0o777 == 0o600
-
-
-async def _resolved():
-    return "0x" + "ef" * 20
 
 
 # --- second review of #1090 -------------------------------------------------
@@ -337,7 +331,7 @@ def _migrate_and_be_killed(at: str) -> None:
     script = (
         "import os, signal\n"
         "from totalreclaw.hermes import auto_migrate as am\n"
-        "am._resolve_smart_account = lambda m, c: '0x' + 'cd' * 20\n"
+        "am._resolve_smart_account = lambda m: '0x' + 'cd' * 20\n"
         "am._register_vault = lambda m: True\n"
         "def die(*a, **k): os.kill(os.getpid(), signal.SIGKILL)\n"
         "real_replace, real_link = os.replace, os.link\n"
@@ -471,9 +465,6 @@ def test_setup_leaves_another_accounts_file_alone_after_the_lookup(creds, monkey
     from totalreclaw.hermes import cli
 
     atomic_write_text(creds, json.dumps({"mnemonic": A}))
-    monkeypatch.setattr(
-        "totalreclaw.client._derive_smart_account_address", lambda m: _resolved(),
-    )
     cli._try_eager_resolve_scope_address(creds, B, MagicMock())
 
     assert json.loads(creds.read_text()) == {"mnemonic": A}
