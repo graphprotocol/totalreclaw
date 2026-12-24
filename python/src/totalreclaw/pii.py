@@ -270,6 +270,15 @@ def _same_person(asked: "tuple[str, bool]") -> bool:
     return not who or not asked_who or who == asked_who
 
 
+def asked_subject(subject: str) -> Optional[str]:
+    """*subject*, for a consent token that is kept outside this store: it
+    carries the sender in a shared chat, and is ``None`` when none is known."""
+    who, shared = _asker.get()
+    if not shared:
+        return subject
+    return f"{subject}\x00{who}" if who else None
+
+
 class ConfirmationStore:
     """Process-wide store of single-use confirmation tokens for sensitive writes.
 

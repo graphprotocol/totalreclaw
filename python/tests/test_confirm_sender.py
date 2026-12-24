@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+import sys
 import types
 
 import pytest
 
 from totalreclaw.agent.loop_runner import run_sync
-from totalreclaw.hermes import chat_gate, tools
+from totalreclaw.hermes import chat_gate, import_tools, tools
 from totalreclaw.pii import note_turn_completed
 
 from .test_forget_sticks_605 import env  # noqa: F401
@@ -239,3 +240,47 @@ def test_a_tool_of_the_memory_provider(group, monkeypatch):
     mutator.assert_not_awaited()
     _say(group, GROUP, ANN)
     assert call()[done_key] is True
+
+
+def _import(args):
+    """The consent step of an import, behind the gate."""
+    async def handler(a, **_kw):
+        if import_tools._disclosure_consent_ok("chatgpt", a):
+            return json.dumps({"started": True})
+        return import_tools._disclosure_required_response("chatgpt", "i1")
+
+    return json.loads(run_sync(chat_gate.gated(handler)(args, session_id="s")))
+
+
+def test_the_consent_for_an_import(group, monkeypatch, tmp_path):
+    monkeypatch.setattr("totalreclaw.import_state.IMPORT_STATE_DIR", tmp_path)
+    args = {"disclosure_confirmed": True, "disclosure_token": _import({})["disclosure_token"]}
+
+    _say(group, GROUP, BEN)
+    assert _import(args)["disclosure_required"] is True
+    _say(group, GROUP, ANN)
+    assert _import(args) == {"started": True}
+
+
+def test_no_consent_for_an_import_without_a_sender(group, monkeypatch, tmp_path):
+    monkeypatch.setattr("totalreclaw.import_state.IMPORT_STATE_DIR", tmp_path)
+    group.chat(GROUP)
+    out = _import({})
+    assert "disclosure_token" not in out and out["message"] == chat_gate.NO_SENDER_NOTE
+
+
+def test_the_actor_of_the_turn_stands_for_the_sender(group, monkeypatch):
+    names = {"HERMES_SESSION_ACTOR_ID": None}
+    monkeypatch.setattr(sys.modules["gateway.session_context"], "_VAR_MAP", names, raising=False)
+    monkeypatch.setattr(sys.modules["gateway.session_context"], "bound_session_env",
+                        lambda name: group.vars.get(name, ""), raising=False)
+    fn, _client, mutator, state, args, done_key = _setup("forget")
+    shared = {"key": "agent:main:telegram:group:-1001"}
+
+    group.chat(GROUP, actor_id="1", **shared)
+    args["confirm_token"] = _call(fn, state, args)["confirm_token"]
+    _say(group, GROUP, {"actor_id": "2", **shared})
+    assert _call(fn, state, args)[done_key] is False
+    mutator.assert_not_awaited()
+    _say(group, GROUP, {"actor_id": "1", **shared})
+    assert _call(fn, state, args)[done_key] is True

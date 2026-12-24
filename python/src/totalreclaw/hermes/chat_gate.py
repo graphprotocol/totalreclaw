@@ -643,7 +643,10 @@ def _no_yes_here(result: Any) -> Any:
     """A question that no later message could answer: say so instead."""
     try:
         out = json.loads(result)
-        if not out.pop("confirm_token", None):
+        consent = out.pop("disclosure_token", None)  # an import, its message names it
+        if consent:
+            out["message"] = NO_SENDER_NOTE
+        if not out.pop("confirm_token", None) and not consent:
             return result
     except (TypeError, ValueError, AttributeError):
         return result
