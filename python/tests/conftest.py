@@ -53,6 +53,26 @@ def _stub_wallet_privates(client) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _hermes_command_line(monkeypatch):
+    """Without Hermes the chat gate cannot tell which chat it is and turns
+    memory off. Most tests run as on the Hermes command line; the tests of the
+    gate bring their own host."""
+    import importlib.util
+    import sys
+    import types
+
+    try:
+        installed = importlib.util.find_spec("gateway.session_context") is not None
+    except (ImportError, ValueError):
+        installed = False
+    if not installed:
+        host = types.ModuleType("gateway.session_context")
+        host.get_session_env = os.environ.get
+        host.session_context_engaged = lambda: False
+        monkeypatch.setitem(sys.modules, "gateway.session_context", host)
+
+
+@pytest.fixture(autouse=True)
 def _reset_read_backoff():
     """The relay read-failure backoff is process-level state: no test may
     inherit another test's 5xx / network failure."""
@@ -380,3 +400,15 @@ def queue_text(pending: Path) -> str:
     return bytes(totalreclaw_core.open_local_file(
         QUEUE_VAULT.key, "pending-extract", QUEUE_VAULT.eoa, queue_file(pending).read_bytes()
     )).decode("utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _pin_check_answers_nothing_to_drop(request, monkeypatch):
+    """A session summary is stored only after the pinned memories were read
+    (test_crystal_pin_conflict_h14). Other tests' fake vaults cannot answer
+    that read: there the check finds nothing."""
+    if request.module.__name__.endswith("test_crystal_pin_conflict_h14"):
+        return
+    from totalreclaw.agent import lifecycle
+
+    monkeypatch.setattr(lifecycle, "_check_against_pins", lambda crystal, *a: crystal)

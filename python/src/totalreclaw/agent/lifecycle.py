@@ -14,6 +14,7 @@ closed" bug).
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import logging
@@ -29,6 +30,8 @@ from typing import Callable, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .state import AgentState
+
+import httpx
 
 from .extraction import (
     TURN_MODE_WINDOW_MESSAGES,
@@ -47,6 +50,9 @@ from .same_fact_judge_runner import (
     judge_forget_decision,
     judge_write_decision,
 )
+from .pin_check import (
+    PIN_CHECK_CYCLE_BUDGET_S, PIN_CHECK_MIN_REMAINING_S, PIN_CHECK_TIMEOUT_S, llm_parts_against_pin,
+)
 from .pin_guard import apply_pin_guard, fail_closed_actions
 from .debrief import Crystal, generate_crystal
 from .loop_runner import (
@@ -63,6 +69,7 @@ from .write_quota import (
     lookup_write_quota_details,
 )
 from .. import forget_write
+from ..chat_groups import GROUPS_IN_WORK, groups_of, may_use
 from ..forget_guard import (
     ForgetLedger, check_parts, check_units, is_forget_request, match_forgotten_units,
 )
@@ -1187,6 +1194,7 @@ def auto_extract(
     try:
         stamp_token = _FACT_SESSION_STAMP.set(session_id_override or None)
         time_token = _FACT_TIME_STAMP.set(source_at or None)
+        groups_token = GROUPS_IN_WORK.set(groups_of(messages))
         try:
             # A live extraction (no ``source_at``) never waits long on a worker
             # batch: it defers to the next cycle instead (#835 review). A
@@ -1218,6 +1226,7 @@ def auto_extract(
             finally:
                 _EXTRACTION_LOCK.release()
         finally:
+            GROUPS_IN_WORK.reset(groups_token)
             _FACT_TIME_STAMP.reset(time_token)
             _FACT_SESSION_STAMP.reset(stamp_token)
     except InterpreterShutdownError:
@@ -1555,7 +1564,7 @@ def _auto_extract_inner(
 
             if fact.action == "DELETE":
                 # Tombstone the old fact — one-at-a-time, no batch needed.
-                if fact.existing_fact_id:
+                if fact.existing_fact_id and may_use(GROUPS_IN_WORK.get()):
                     try:
                         run_sync(client.forget(fact.existing_fact_id))
                     except Exception as fe:
@@ -1666,6 +1675,15 @@ def _auto_extract_inner(
     late_dropped = False
     for chunk_start in range(0, len(pending_store), _LIFECYCLE_MAX_BATCH):
         chunk = pending_store[chunk_start : chunk_start + _LIFECYCLE_MAX_BATCH]
+        # The owner may have blocked the group while this ran.
+        use = may_use(GROUPS_IN_WORK.get())
+        if not use:
+            rest = [fd for (_, _, fd) in pending_store[chunk_start:]]
+            if use is None and not _keep_for_later(client, rest):
+                late_dropped = True  # read these messages again next time
+            elif use is False:
+                logger.info("auto-extract: a group is no longer allowed; %d fact(s) not stored", len(rest))
+            break
         # Check again just before submit, against what was forgotten since the
         # facts were first checked (#934).
         late = [e for e in _entries(forget_ledger) if e.get("id") not in checked_ids]
@@ -2532,14 +2550,16 @@ def drain_pending_stores(
         return 0
     if not entries:
         return 0
+    taken = entries
     try:
         with queue.holding(entries):
-            stored = _drain_entries(state, client, queue, entries)
+            entries = _without_blocked(queue, entries)
+            stored = _drain_entries(state, client, queue, entries) if entries else 0
     except Exception as e:  # incl. InterpreterShutdownError before any write
         logger.warning("pending store: drain failed before writing (%s); facts kept", e)
         queue.put_back(entries)
         return 0
-    queue.finish(entries)  # what was not put back is stored or dropped
+    queue.finish(taken)  # what was not put back is stored or dropped
     return stored
 
 
@@ -2795,6 +2815,30 @@ def _tombstone_replaced_fact(
     return bool(written)  # False: not written; ``forget_fact`` logged why
 
 
+def _keep_for_later(client, facts: list[dict]) -> bool:
+    """Queue *facts* of a group while the owner's list cannot be read."""
+    queue = _pending_store(client)
+    if queue is None:
+        return False
+    logger.info("the list of allowed groups cannot be read; %d fact(s) are queued", len(facts))
+    queue.add(facts, reason="groups_unreadable")
+    return True
+
+
+def _without_blocked(queue: PendingStoreQueue, entries: list[dict]) -> list[dict]:
+    """The *entries* that may be stored now. Those of a group that is not
+    allowed any more are left out, so the caller's ``finish`` removes them;
+    while the owner's list cannot be read they go back."""
+    use = [may_use(e.get("groups")) for e in entries]
+    held = [e for e, u in zip(entries, use) if u is None]
+    blocked = sum(u is False for u in use)
+    if held:
+        queue.put_back(held)
+    if blocked:
+        logger.info("pending store: a group is no longer allowed; %d of its fact(s) were dropped", blocked)
+    return [e for e, u in zip(entries, use) if u]
+
+
 def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
     # #646/#650: settle the account's earlier writes first, so a ledger entry
     # for a dead op cannot hide a fact that was never stored, and resolve any
@@ -2846,6 +2890,9 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     odd: list[dict] = []
     unchecked: list[dict] = []
     sensitive = 0
+    unanswered: list[dict] = []  # summaries the pin check got no answer about
+    no_time: list[dict] = []
+    pin_deadline = time.monotonic() + PIN_CHECK_CYCLE_BUDGET_S
     for entry in entries:
         fact = dict(entry["fact"])
         old_id = fact.pop("existingFactId", None)
@@ -2878,6 +2925,34 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             if fact is None:
                 logger.info("pending store: dropping a queued session Crystal (all of it was forgotten)")
                 continue
+            # A summary that waits for the pin check, or one the monthly limit or
+            # the list of groups held back: a pin may have been added meanwhile.
+            if entry.get("reason") in ("pin_unchecked", "write_quota", "groups_unreadable"):
+                if (
+                    pin_deadline - time.monotonic() < PIN_CHECK_MIN_REMAINING_S
+                    or time.time() - float(entry.get("pin_tried_at") or 0) < PIN_RETRY_GAP_S
+                ):
+                    no_time.append(entry)
+                    continue
+                dropped: list = []
+                try:
+                    checked = _drop_pin_conflicts(
+                        _queued_crystal(fact), client, deadline=pin_deadline, dropped=dropped,
+                    )
+                    if checked is not None:
+                        fact.update(text=checked.narrative, extra_metadata=checked.to_metadata())
+                except InterpreterShutdownError:
+                    raise
+                except Exception as e:  # one bad entry must not hold the others
+                    entry["pin_tried_at"] = time.time()
+                    # The vault gave no answer: not the summary's fault, no try counted.
+                    (no_time if getattr(e, "vault", False) else unanswered).append(entry)
+                    continue
+                if dropped:
+                    _push_notice(state, PIN_DROPPED_NOTICE)
+                if checked is None:
+                    logger.info("pending store: dropping a queued session Crystal that goes against a pinned fact")
+                    continue
             to_store.append(fact)
             to_store_entries.append(entry)
             to_store_old.append(None)
@@ -2930,6 +3005,10 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             f"TotalReclaw: {sensitive} waiting memory(ies) were not stored because they hold "
             "sensitive data."
         )
+    if no_time:
+        queue.put_back(no_time)  # not asked: no try counted
+    if unanswered and _retry_later(queue, unanswered)[1]:
+        _push_notice(state, PIN_GIVEN_UP_NOTICE)
     if not to_store:
         return 0
     # One group, but a fact whose group failed before goes alone: the others
@@ -2943,6 +3022,11 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     groups = [g for g in groups if g]
     stored = 0
     for n, group in enumerate(groups):
+        # Before each send: the owner may have blocked the chat meanwhile.
+        usable = {id(e) for e in _without_blocked(queue, [entry for _, entry, _ in group])}
+        group = [r for r in group if id(r[1]) in usable]
+        if not group:
+            continue
         got, stop = _submit_queued(state, client, queue, *(list(column) for column in zip(*group)))
         stored += got
         if stop:  # no quota or the program ends: the rest goes back as it is
@@ -3192,25 +3276,170 @@ def _scrub_crystal(crystal, ledger: Optional[ForgetLedger]):
     return crystal
 
 
+#: Pinned facts a session Crystal is checked against, the closest first.
+CRYSTAL_PIN_MAX_FACTS = 3
+#: A pinned fact further away than this is about something else.
+CRYSTAL_PIN_MIN_COSINE = 0.4
+#: Memories read to find the pinned ones. The read fetches its candidates anyway.
+CRYSTAL_PIN_READ = 100
+#: Shortest time between two tries to check a summary that waits.
+PIN_RETRY_GAP_S = 600.0
+PIN_DROPPED_NOTICE = (
+    "TotalReclaw: part of a session summary was not stored, because it disagrees with a "
+    "pinned memory. If that memory is out of date, ask me to update or unpin it."
+)
+
+
+def _push_notice(state, notice: str) -> None:
+    push = getattr(state, "push_quota_notice", None)
+    if callable(push):
+        push(notice)
+
+
+PIN_GIVEN_UP_NOTICE = (
+    "TotalReclaw: a session summary was not stored, because it could not be checked "
+    "against your pinned memories."
+)
+
+
+class PinUnchecked(Exception):
+    """A session Crystal could not be checked against the pinned facts."""
+
+    #: The vault gave no answer, so not even the pins are known.
+    vault = False
+
+
+def _drop_pin_conflicts(
+    crystal, client, llm_config=None, deadline: Optional[float] = None, dropped: Optional[list] = None,
+):
+    """Remove the parts of a session Crystal that go against a pinned fact.
+
+    A pin wins over automatic memory. Extracted facts are checked in
+    ``detect_and_resolve_contradictions``; the Crystal is written from the whole
+    conversation, so it can turn "maybe we move back" into a decision. One
+    question per pinned fact, asked twice at most. The vault read and the
+    questions end within :data:`PIN_CHECK_CYCLE_BUDGET_S` and, when given,
+    before *deadline* (a ``time.monotonic()`` value).
+
+    Returns the Crystal, or ``None`` when nothing of it may be stored; *dropped*
+    gets one item when a part was left out. Every failure before a clear answer
+    raises :class:`PinUnchecked`.
+    """
+    until = time.monotonic() + PIN_CHECK_CYCLE_BUDGET_S
+    if deadline is not None:
+        until = min(until, deadline)
+    if until - time.monotonic() < PIN_CHECK_MIN_REMAINING_S:
+        raise PinUnchecked
+    try:
+        return _check_against_pins(crystal, client, llm_config or detect_llm_config(), until, dropped)
+    except (InterpreterShutdownError, PinUnchecked):
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.info("Session Crystal: pinned facts not checked (%s)", type(e).__name__)
+        raise PinUnchecked from e
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 3}
+
+
+def _check_against_pins(crystal, client, llm_config, until: float, dropped: Optional[list]):
+    from totalreclaw.embedding import get_embedding
+
+    names = ("key_outcomes", "open_threads", "lessons")
+    parts = [(None, x) for x in _SENTENCE_SPLIT.split(crystal.narrative.strip()) if x]
+    parts += [(n, x) for n in names for x in getattr(crystal, n, None) or []]
+    texts = [x for _, x in parts]
+    def _vector(text: str):
+        try:
+            return get_embedding(text)
+        except Exception as e:  # noqa: BLE001 - no model here: words find and choose the pins
+            if is_interpreter_shutdown_error(e):
+                raise
+            return None
+
+    embedding = _vector(crystal.narrative)
+    try:
+        found = run_sync(asyncio.wait_for(
+            client.recall(" ".join(texts)[:1000], query_embedding=embedding, top_k=CRYSTAL_PIN_READ),
+            max(0.0, until - time.monotonic()),
+        ))
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise
+        logger.info("Session Crystal: pinned facts not read (%s)", type(e).__name__)
+        no_answer = PinUnchecked()
+        no_answer.vault = True
+        raise no_answer from e
+    pins = [r for r in found or [] if getattr(r, "pinned", False) is True and r.text]
+    if not pins:
+        return crystal
+    vectors = [embedding] + ([_vector(x) for x in texts] if embedding is not None else [])
+    said = _words(" ".join(texts))
+
+    def _closeness(pin) -> float:
+        scores = [c for c in (_cosine_or_none(v, getattr(pin, "embedding", None)) for v in vectors) if c is not None]
+        if scores:
+            return max(scores)
+        # No vector: asked when it shares a word, after every pin that has one.
+        return CRYSTAL_PIN_MIN_COSINE if _words(pin.text) & said else 0.0
+
+    ranked = sorted(((_closeness(p), p) for p in pins), key=lambda x: -x[0])
+    close = [p for c, p in ranked if c >= CRYSTAL_PIN_MIN_COSINE][:CRYSTAL_PIN_MAX_FACTS]
+
+    async def _ask() -> list:
+        async def one(pin):
+            for _ in range(2):
+                left = until - time.monotonic()
+                if left < PIN_CHECK_MIN_REMAINING_S:
+                    break
+                hit = await llm_parts_against_pin(
+                    llm_config, pin.text, texts, timeout=min(PIN_CHECK_TIMEOUT_S, left)
+                )
+                if hit is not None:
+                    return hit
+            return None
+
+        return await asyncio.gather(*(one(p) for p in close))
+
+    against: set[int] = set()
+    for pin, hit in zip(close, run_sync(_ask())):
+        if hit is None:
+            logger.info("Session Crystal: no answer about pinned fact %s", pin.id)
+            raise PinUnchecked
+        if hit:
+            logger.info("Session Crystal: dropped %d part(s) against pinned fact %s", len(hit), pin.id)
+        against |= hit
+    if not against:
+        return crystal
+    if dropped is not None:
+        dropped.append(True)
+    kept = [part for i, part in enumerate(parts) if i not in against]
+    for name in names:
+        setattr(crystal, name, [x for n, x in kept if n == name])
+    crystal.narrative = " ".join(x for n, x in kept if n is None)
+    if not crystal.narrative:
+        return None
+    # Parts that are now next to each other are read as a whole again (#1066).
+    return crystal if screen_summary(crystal.narrative, crystal.to_metadata())[0].is_allow else None
+
+
 def _is_session_crystal(fact: dict) -> bool:
     meta = fact.get("extra_metadata")
     return isinstance(meta, dict) and meta.get("subtype") == "session_crystal"
 
 
-def _scrub_queued_crystal(fact: dict, ledger: Optional[ForgetLedger]) -> Optional[dict]:
-    """A queued session Crystal with the parts the user forgot since it was
-    queued removed, or ``None`` when nothing is left (#749).
-
-    The metadata is rebuilt with ``Crystal.to_metadata``, the producer
-    ``session_debrief`` uses, so the stored Crystal matches one written at
-    session end."""
+def _queued_crystal(fact: dict) -> Crystal:
+    """The :class:`Crystal` of a queued session-summary entry."""
     meta = fact.get("extra_metadata") or {}
 
     def _list(name: str) -> list[str]:
         value = meta.get(name)
         return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
-    crystal = Crystal(
+    return Crystal(
         narrative=fact.get("text") or "",
         key_outcomes=_list("key_outcomes"),
         open_threads=_list("open_threads"),
@@ -3220,6 +3449,16 @@ def _scrub_queued_crystal(fact: dict, ledger: Optional[ForgetLedger]) -> Optiona
         files_affected=_list("files_affected"),
         topics_discussed=_list("topics_discussed"),
     )
+
+
+def _scrub_queued_crystal(fact: dict, ledger: Optional[ForgetLedger]) -> Optional[dict]:
+    """A queued session Crystal with the parts the user forgot since it was
+    queued removed, or ``None`` when nothing is left (#749).
+
+    The metadata is rebuilt with ``Crystal.to_metadata``, the producer
+    ``session_debrief`` uses, so the stored Crystal matches one written at
+    session end."""
+    crystal = _queued_crystal(fact)
     crystal = _scrub_crystal(crystal, ledger)
     if crystal is None:
         return None
@@ -3230,7 +3469,8 @@ def _scrub_queued_crystal(fact: dict, ledger: Optional[ForgetLedger]) -> Optiona
 DEBRIEF_OUTCOMES = (
     "stored", "queued", "unconfirmed", "write_failed", "deferred", "failed",
     "model", "cut_off", "unreadable", "unknown", "nothing", "too_short", "sensitive", "forgotten",
-    "not_configured",
+    "pinned", "unchecked", "waiting",
+    "not_configured", "group",
 )
 
 
@@ -3242,6 +3482,7 @@ def session_debrief(
     session_id: Optional[str] = None,
     skip_reasons: Optional[list] = None,
     said_at: Optional[str] = None,
+    pin_deadline: Optional[float] = None,
     outcome: Optional[list] = None,
 ) -> list[str]:
     """Run session debrief: generate one Crystal summary and store it.
@@ -3259,8 +3500,11 @@ def session_debrief(
             against this run's possibly smaller fact list.
         session_id: tag the Crystal with this (original) session id instead of
             the active session's.
-        skip_reasons: collects why the Crystal was not stored (``sensitive`` or
-            ``forgotten``), for a caller that tells the user.
+        skip_reasons: collects why the Crystal was not stored (``sensitive``,
+            ``forgotten`` or ``pinned``), for a caller that tells the user.
+        pin_deadline: ``time.monotonic()`` value after which no model is
+            asked about pinned facts; the Crystal then waits in the retry
+            queue (``waiting`` in *skip_reasons*).
         said_at: ISO 8601 time the messages were said, for a deferred Crystal.
             ``None`` (the live path) uses the time of the last turn.
         outcome: gets exactly one word of :data:`DEBRIEF_OUTCOMES`.
@@ -3293,6 +3537,7 @@ def session_debrief(
 
     stored_fact_ids: list[str] = []
     model_failed: list[str] = []
+    groups_token = GROUPS_IN_WORK.set(groups_of(all_messages))
     try:
         crystal = run_sync(generate_crystal(
             all_messages, stored_fact_texts, host_type=host_type,
@@ -3333,6 +3578,19 @@ def session_debrief(
                 word = "forgotten"
                 if skip_reasons is not None:
                     skip_reasons.append("forgotten")
+        unchecked = False
+        if crystal:
+            dropped: list = []
+            try:
+                crystal = _drop_pin_conflicts(crystal, client, deadline=pin_deadline, dropped=dropped)
+            except PinUnchecked:
+                unchecked = True
+            if dropped:
+                _push_notice(state, PIN_DROPPED_NOTICE)
+            if crystal is None:
+                word = "pinned"
+                if skip_reasons is not None:
+                    skip_reasons.append("pinned")
         if crystal:
             # Tag the Crystal with the active conversation's session_id so it
             # groups with the same conversation's atomic facts in a vault reader
@@ -3360,6 +3618,28 @@ def session_debrief(
                 if skip_reasons is not None:
                     skip_reasons.append("forgotten")
                 done("forgotten")
+                return stored_fact_ids
+            use = may_use(GROUPS_IN_WORK.get())
+            if not use:
+                word = "group"
+                if use is not None:
+                    logger.info("Session Crystal: a group is no longer allowed; not stored")
+                elif _keep_for_later(client, [{"text": crystal.narrative, **fields}]):
+                    word = "queued"
+                if skip_reasons is not None:
+                    skip_reasons.append("group")
+                done(word)
+                return stored_fact_ids
+            if unchecked:
+                # Not stored unchecked, not lost: the drain asks again.
+                queue = _pending_store(client)
+                if queue is not None:
+                    queue.add([{"text": crystal.narrative, **fields}], reason="pin_unchecked")
+                    logger.info("Session Crystal queued: not checked against pinned facts yet")
+                word = "waiting" if queue is not None else "unchecked"
+                if skip_reasons is not None:
+                    skip_reasons.append(word)
+                done(word)
                 return stored_fact_ids
             word = "write_failed"
             try:
@@ -3406,4 +3686,6 @@ def session_debrief(
         else:
             done("failed")
             logger.warning("Session Crystal generation failed: %s", e)
+    finally:
+        GROUPS_IN_WORK.reset(groups_token)
     return stored_fact_ids

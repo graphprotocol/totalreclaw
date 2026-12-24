@@ -25,19 +25,11 @@
 //! keys exist there is nothing left to derive from it. See derived-bundle-v1.md
 //! §4.5 for the full "why", including a retracted-and-recorded earlier argument.
 //!
-//! # Smart Account address — a deliberate deviation from the design doc
+//! # Smart Account address
 //!
-//! The design doc's public-surface sketch shows
-//! `derive_bundle_from_mnemonic(mnemonic, chain_id, provisioned_by)` with no
-//! `smart_account` parameter, on the assumption core might already have a
-//! CREATE2 helper. It does not: the CREATE2 Smart Account address is derived
-//! today via an `eth_call` RPC round-trip to `SimpleAccountFactory.getAddress`
-//! (see `python/src/totalreclaw/client.py::_derive_smart_account_address`),
-//! which is network I/O and therefore cannot live in this crate (pure
-//! computation only). Per the design doc's own explicit fallback ("if core has
-//! no CREATE2 helper today, `smart_account` becomes a required argument..."),
-//! this module takes `smart_account: &str` as a required parameter rather than
-//! inventing a second CREATE2 implementation.
+//! `derive_bundle_from_mnemonic` takes `smart_account` as an argument.
+//! [`crate::account_address::smart_account_address`] computes it for an owner
+//! address, without a network call.
 
 use serde::{Deserialize, Serialize};
 use tiny_keccak::{Hasher, Keccak};
@@ -99,7 +91,7 @@ mod hex32 {
 // vector in `test_eip55_checksum_known_answer`.
 // ---------------------------------------------------------------------------
 
-fn to_eip55_checksum(address: &str, field: &str) -> Result<String> {
+pub(crate) fn to_eip55_checksum(address: &str, field: &str) -> Result<String> {
     let stripped = address.strip_prefix("0x").unwrap_or(address);
     if stripped.len() != 40 || !stripped.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::InvalidInput(format!(
@@ -315,9 +307,8 @@ struct BundleWire {
 /// §4.5), [`crypto::derive_lsh_seed`] for `lsh_seed`, [`wallet::derive_eoa`]
 /// for the signing key and address.
 ///
-/// `smart_account` must be supplied by the caller (see the module doc for
-/// why — core has no CREATE2 helper today). It is normalised to EIP-55
-/// checksum casing regardless of the casing passed in.
+/// `smart_account` must be supplied by the caller (see the module doc). It is
+/// normalised to EIP-55 checksum casing regardless of the casing passed in.
 ///
 /// `provisioned_by` is stored verbatim (informational only, not validated —
 /// see [`DerivedBundleV1::provisioned_by`]).
@@ -649,10 +640,8 @@ mod tests {
 
     const TEST_MNEMONIC: &str =
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    // Deterministic CREATE2 Smart Account fixture used across the test suite —
-    // this crate has no CREATE2 helper (see the module doc), so tests supply a
-    // fixed placeholder rather than a real on-chain-queried address. Not a
-    // real Smart Account; just 20 arbitrary bytes in valid address shape.
+    // A fixed placeholder used across the test suite. Not a real Smart
+    // Account; just 20 arbitrary bytes in valid address shape.
     const TEST_SMART_ACCOUNT: &str = "0x1234567890AbcdEF1234567890aBcdef12345678";
 
     fn derive_test_bundle() -> DerivedBundleV1 {
