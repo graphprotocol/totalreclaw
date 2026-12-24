@@ -321,6 +321,16 @@ async function parent(): Promise<void> {
     fs.rmSync(home, { recursive: true, force: true });
   }
 
+  // 10. The file changed while the import waited: the resume ends it and says why.
+  {
+    const { home, file, state } = makeHome();
+    fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(runningState(file)), file_hash: '0000000000000000', unread_chunks: [0] }));
+    const err = await run(home, ['plugin', 'gateway']);
+    const after = JSON.parse(fs.readFileSync(state, 'utf-8'));
+    assert(after.status === 'failed' && String(after.errors).includes('as a new import'), 'another file: the resume ends the import and says what to do', `${after.status} ${after.errors} ${err}`);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
   console.log(`# ${n - failures}/${n} passed`);
   process.exit(failures > 0 ? 1 : 0);
 }

@@ -1107,7 +1107,7 @@ async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Pro
   const activeImport = readMostRecentActiveImport();
   if (activeImport && activeImport.status === 'running' && !isImportStale(activeImport)) {
     logger.info(
-      `Import ${activeImport.import_id}: resuming background task (${activeImport.total_chunks} chunks, read again from the first)`,
+      `Import ${activeImport.import_id}: resuming background task (${activeImport.total_chunks} chunks, what is not read yet)`,
     );
     // The import file path is needed for re-parse. If not present we can't resume automatically.
     if (importFileGone(activeImport)) {
@@ -1126,9 +1126,10 @@ async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Pro
           return;
         }
         // Import plan gate (#911). Not Pro: stop resuming this import on every
-        // start. Plan unknown: may be temporary, keep it resumable.
+        // start. Plan unknown: may be temporary, keep it resumable. Another
+        // file: a resume can never work.
         logger.warn(`Import ${activeImport.import_id}: auto-resume blocked (${String(result.reason)}): ${String(result.error)}`);
-        if (result.reason === 'import_is_pro_only') {
+        if (result.reason === 'import_is_pro_only' || result.reason === 'other_file') {
           failImportUnlessRunning(activeImport.import_id, String(result.error));
         }
       }).catch((err: unknown) => {
@@ -2312,7 +2313,7 @@ async function storeExtractedFacts(
   // call will fetch the same on-chain nonce and hit AA25 ("invalid account nonce").
   // Throwing forces all callers (import loops, chunk handlers) to stop submitting.
   if (batchError) {
-    throw new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`);
+    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`), { stored });
   }
   if (stored === 0 && failedFacts > 0) {
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
