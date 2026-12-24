@@ -453,6 +453,21 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // A chat whose agent gets no automatic memory waits: nothing read, the position stays.
+  {
+    const home = path.join(TMP, 'home-agent-off');
+    const file = writeTrajectoryFile(home, 'sess-agent-off', [['user 1', 'a'], ['user 2', 'b']]);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').replace(/"type"/g, '"sessionKey":"agent:other:main","type"'));
+    let off = true;
+    await withPoller(home, { agentOff: () => off }, async (h, calls) => {
+      await h.pollOnce();
+      assertEq(calls.extraction, 0, 'agent off: not read');
+      off = false;
+      await h.pollOnce();
+      assertEq(calls.extraction, 1, 'agent on again: read from where it was');
+    });
+  }
+
   // What was said while the poller did not read stays out; a restart loses nothing.
   {
     const turn = (t: string) =>

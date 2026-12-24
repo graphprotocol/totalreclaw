@@ -448,6 +448,16 @@ await hooks.get('before_compaction')!({ messages: [...history.get('nomodel')!] }
 assert(prompts.length === 0 && lines.some((l) => l.includes('agent_end: no model')) && lines.some((l) => l.includes('before_compaction: no model')), 'no model: nothing is read');
 initLLMClient({ primaryModel: 'zai/glm-5.1', openclawProviders: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } } as Parameters<typeof initLLMClient>[0]);
 assert(tags(await turn('nomodel', 'f2')) === 'f1,f2', `what came without a model is read with one (${tags(prompts)})`);
+// An agent with a model of another provider than the default model is not read.
+const zai = { openclawProviders: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } };
+initLLMClient({ ...zai, agents: { defaults: { model: 'zai/glm-5.1' }, list: [{ id: 'boss', default: true }, { id: 'main', model: 'openai/gpt-5' }] } } as Parameters<typeof initLLMClient>[0]);
+lines.length = 0;
+const own = await turn('own-agent', 'g1');
+await hooks.get('before_compaction')!({ messages: [...history.get('own-agent')!] }, { sessionKey: 'own-agent' });
+await hooks.get('before_reset')!({ messages: [...history.get('own-agent')!] }, { sessionKey: 'own-agent' });
+assert(own.length === 0 && prompts.length === 0, 'agent with another provider: nothing is read, by any hook');
+assert(['agent_end', 'before_compaction', 'before_reset'].every((hook) => lines.some((l) => l.includes(`${hook}: Automatic memory is off for agent "main"`))), 'and the log says why');
+
 Date.now = realNow;
 
 fs.rmSync(home, { recursive: true, force: true });
