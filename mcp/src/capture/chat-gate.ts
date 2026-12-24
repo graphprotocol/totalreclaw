@@ -28,7 +28,7 @@ import {
   readClosed,
   readMarks,
   replaceBrokenMarks,
-  startMarks,
+  startReaderMarks,
   seenGroups,
   type SeenGroup,
 } from '../chat-groups/files.js';
@@ -95,7 +95,7 @@ export function chatGate(dir: string, notes: GateNotes = {}): (turn: ReaderTurn)
       notes.warn?.(`${MARKS_FILE} was damaged: moved aside to ${MARKS_FILE}.broken; nothing said before now is read`);
     }
     // The first start with the rule records its time: what was said before is not read.
-    startMarks(dir);
+    startReaderMarks(dir);
   } catch {
     notes.warn?.(`${MARKS_FILE} cannot be read or written; nothing is read until it can`);
     return async () => 'unknown';

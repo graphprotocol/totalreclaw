@@ -1080,7 +1080,10 @@ interface Run {
 /** Take up what a `session.started` or `prompt.submitted` line says about its run. */
 /**
  * The chat block of OpenClaw: first in the prompt, after at most a time stamp
- * and the host's delivery hint (6.11, 12.18 and 12.19).
+ * and the host's delivery hint (read in the source of 2026.6.11; later hosts
+ * write no session files for this reader). Known limit: the text of a job that
+ * itself starts with such a block, in a run without a start line, looks like
+ * the host's.
  */
 const HOST_BLOCK =
   /^\s*(?:\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]\n]*\] *)?(?:Delivery: [^\n]*\n\s*)*Conversation info[^\n]*\n```json\n([\s\S]*?)\n```/;
@@ -1107,7 +1110,8 @@ function noteLine(evt: TrajectoryLine, run: Run): void {
   const block = HOST_BLOCK.exec(prompt)?.[1];
   if (block !== undefined) {
     asked.namesChat = true;
-    asked.chatId = /"chat_id"\s*:\s*"([A-Za-z0-9@.:_+=!#/;~-]{1,128})"/.exec(block)?.[1];
+    const id = /"chat_id"\s*:\s*"([A-Za-z0-9@.:_+=!#/;~-]{1,128})"/.exec(block)?.[1];
+    asked.chatId = id?.includes('//') ? undefined : id; // a link is no id
     asked.chatName = /"group_subject"\s*:\s*"([^"\\]+)"/.exec(block)?.[1];
     if (/"is_group_chat"\s*:\s*false/.test(block)) asked.groupChat = false;
     if (/"is_group_chat"\s*:\s*true/.test(block)) asked.groupChat = true;

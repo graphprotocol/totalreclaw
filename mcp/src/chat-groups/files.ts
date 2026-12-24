@@ -316,6 +316,8 @@ interface Marks {
   before?: number;
   /** When the plugin's gate first started. */
   gateSince?: number;
+  /** When a reader of session files first started with the rule. */
+  readerSince?: number;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -365,6 +367,19 @@ export function startMarks(dir: string): boolean {
   if (typeof data.gateSince === 'number') return false;
   const now = Date.now();
   writeJson(path.join(dir, MARKS_FILE), { ...data, gateSince: now, before: Math.max(data.before ?? 0, now) });
+  return true;
+}
+
+/**
+ * The first start of a reader of session files (the MCP server): what was said
+ * before it is not read. It has its own field, because the plugin's gate records
+ * its own first start, which can be later. True when it was recorded now.
+ */
+export function startReaderMarks(dir: string): boolean {
+  const data = readMarksFile(dir);
+  if (typeof data.readerSince === 'number' || typeof data.gateSince === 'number') return false;
+  const now = Date.now();
+  writeJson(path.join(dir, MARKS_FILE), { ...data, readerSince: now, before: Math.max(data.before ?? 0, now) });
   return true;
 }
 

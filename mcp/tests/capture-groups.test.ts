@@ -13,7 +13,7 @@ import os from 'node:os';
 import * as path from 'path';
 
 import { skippedGroups } from '../src/capture/chat-gate.js';
-import { seenGroups, setAllowed, setJobs } from '../src/chat-groups/files.js';
+import { seenGroups, setAllowed, setJobs, startMarks, startReaderMarks } from '../src/chat-groups/files.js';
 import { startTrajectoryPoller, type ExtractedFactLike, type TrajectoryPollerDeps } from '../src/trajectory-poller.js';
 
 const DIRECT = 'agent:main:telegram:direct:55';
@@ -566,4 +566,39 @@ describe("only the host's own line names the chat", () => {
     expect(read).toEqual([]);
     expect(seen()).toEqual(['telegram:-77']);
   });
+});
+
+describe('the first start of this reader and of the plugin', () => {
+  const marksFile = () => path.join(home, '.totalreclaw', 'groups-marks.json');
+  const marks = () => JSON.parse(fs.readFileSync(marksFile(), 'utf-8'));
+  const folder = () => path.join(home, '.totalreclaw');
+
+  it('this reader first: the plugin still records its own start later', async () => {
+    handle.stop();
+    fs.rmSync(marksFile(), { force: true });
+    expect(startReaderMarks(folder())).toBe(true);
+    expect(marks()).not.toHaveProperty('gateSince');
+    const first = marks().before;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(startMarks(folder())).toBe(true);
+    expect(marks().before).toBeGreaterThan(first);
+    expect(marks().readerSince).toBe(first);
+    expect(startReaderMarks(folder())).toBe(false);
+  });
+
+  it('the plugin first: this reader changes nothing', () => {
+    handle.stop();
+    fs.rmSync(marksFile(), { force: true });
+    expect(startMarks(folder())).toBe(true);
+    const written = fs.readFileSync(marksFile(), 'utf-8');
+    expect(startReaderMarks(folder())).toBe(false);
+    expect(fs.readFileSync(marksFile(), 'utf-8')).toBe(written);
+  });
+});
+
+it('a chat id that is a link is not taken', async () => {
+  turn('direct', DIRECT, `${info({ chat_id: 'https://e.example/a', is_group_chat: true })}x`);
+  await polls();
+  expect(read).toEqual([]);
+  expect(skippedGroups(path.join(home, '.totalreclaw'))).toEqual([]);
 });
