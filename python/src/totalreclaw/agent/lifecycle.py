@@ -817,8 +817,10 @@ def _paused_until_text(client, errors: Optional[list] = None) -> str:
 def _holds_save(state, messages: list[dict]) -> bool:
     """Does *messages* hold a save the user asked for, left to extraction?"""
     holds = getattr(state, "holds_explicit_save", None)
-    return callable(holds) and any(
-        m.get("role") == "user" and holds(m.get("content")) is True for m in messages
+    return any(
+        m.get("role") == "user"
+        and (m.get("explicit_save") is True or (callable(holds) and holds(m.get("content")) is True))
+        for m in messages
     )
 
 
@@ -923,7 +925,7 @@ def _requeue_after_llm_outage(
     if cut_off:
         _set_flag(state, "_extraction_llm_cut_off", True)
     _set_flag(state, "_extraction_requeued", False)
-    if cut_off and attempt >= LLM_CUT_OFF_MAX_ATTEMPTS:
+    if cut_off and attempt >= LLM_CUT_OFF_MAX_ATTEMPTS and not _holds_save(state, messages):
         logger.warning(
             "auto-extraction gave up: %s on %d attempts in a row; "
             "%d messages dropped, not extracted", reason, attempt, n,
@@ -3400,14 +3402,14 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
     vectors = [embedding] + ([_vector(x) for x in texts] if embedding is not None else [])
     said = _words(" ".join(texts))
 
-    def _closeness(pin) -> float:
+    def _closeness(pin) -> tuple[bool, float]:  # (ranked by its vector, how close)
         def by_words() -> float:  # no vector: the pins that share the largest part of their words
             words = _words(pin.text)
             share = len(words & said) / max(1, len(words))
             return CRYSTAL_PIN_MIN_COSINE + share if share else 0.0
 
         if embedding is None:
-            return by_words()
+            return False, by_words()
 
         def best(vector) -> Optional[float]:
             return max((c for c in (_cosine_or_none(v, vector) for v in vectors) if c is not None), default=None)
@@ -3423,11 +3425,12 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
                     _PIN_VECTORS[key] = vector
             score = best(vector)
         if score is not None:
-            return score
-        return by_words()
+            return True, score
+        return False, by_words()
 
-    ranked = sorted(((_closeness(p), p) for p in pins), key=lambda x: -x[0])
-    close = [p for c, p in ranked if c >= CRYSTAL_PIN_MIN_COSINE][:CRYSTAL_PIN_MAX_FACTS]
+    # A pin ranked by its vector comes before one found by shared words only.
+    ranked = sorted(((_closeness(p), p) for p in pins), key=lambda x: (not x[0][0], -x[0][1]))
+    close = [p for (_, c), p in ranked if c >= CRYSTAL_PIN_MIN_COSINE][:CRYSTAL_PIN_MAX_FACTS]
 
     async def _ask() -> list:
         async def one(pin):

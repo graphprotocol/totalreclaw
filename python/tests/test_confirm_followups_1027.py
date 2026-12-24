@@ -231,14 +231,19 @@ def test_the_mirror_path_computes_one_vector(env, monkeypatch):  # noqa: F811
     assert calls == ["User likes jazz"]
 
 
-@pytest.mark.parametrize("pins, marked", [([], True), ([True], False)])
-def test_a_message_is_marked_only_when_the_save_is_left_to_extraction(env, pins, marked):  # noqa: F811
+@pytest.mark.parametrize("works, pins, mirror, marked", [
+    (True, [], False, True),
+    (True, [True], False, False),   # a pinned memory is near: stored at once
+    (False, [], False, False),      # no working model: stored at once
+    (True, [], True, False),        # a copy of a Hermes note: nobody asked
+])
+def test_a_message_is_marked_only_when_a_save_waits_for_it(env, works, pins, mirror, marked):  # noqa: F811
     state, client, vault = env
-    state._extraction_works = True
+    state._extraction_works = works
     message = "remember that I like jazz records"
     state.add_message("user", message)
     state.track_pending_extract(message)
     found = [MagicMock(pinned=p, embedding=None) for p in pins]
     with patch.object(client, "recall", new=AsyncMock(return_value=found)):
-        _remember(state, "I like jazz records")
+        _remember(state, "I like jazz records", **({"_from_mirror": True} if mirror else {}))
     assert state.holds_explicit_save(message) is marked

@@ -521,3 +521,14 @@ def test_pins_whose_vector_cannot_be_made_are_ranked_by_shared_words(monkeypatch
     others = [_blind(i, f"Pinned: decided about something else entirely, number {i}.") for i in range(4)]
     close = _blind(9, "Analytics stays in Postgres.")
     assert _check(monkeypatch, [*others, close], only_the_summary)[0] == close.text
+
+
+def test_a_pin_with_a_vector_comes_before_pins_found_by_words(monkeypatch):
+    def only_some(text):
+        if text.startswith("Analytics postgres"):
+            raise OSError("no vector for this text")
+        return [0.6, 0.8] if text.startswith("Warehouse") else [1.0, 0.0]
+
+    blind = [_blind(i, f"Analytics postgres {i}.") for i in range(4)]
+    near = _blind(9, "Warehouse goes columnar.")  # cosine 0.6, no shared word
+    assert _check(monkeypatch, [*blind, near], only_some)[0] == near.text
