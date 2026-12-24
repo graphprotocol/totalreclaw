@@ -185,6 +185,47 @@ reply = () => ({ status: 500 });
 await reasonOf(EXTRACTORS[0][1]);
 assert(models.every((m) => m === CHEAP), 'an override is never replaced');
 
+// ── A run that hangs (#1104) ───────────────────────────────────────────────
+{
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  // The gate's timers do not hold the process; in the gateway the server does.
+  const alive = setInterval(() => {}, 1000);
+  const gate = createSessionGate(undefined, 60);
+  const hung = await gate('a', () => new Promise<void>(() => {})).then(() => 'ran', (e) => (e as Error).name);
+  assert(hung === 'ExtractionRunLimit', `a run without progress is given up (${hung})`);
+  assert((await gate('a', async () => {})) === true, 'and the session is free');
+  const slow = await gate('a', async (lease) => { for (let i = 0; i < 4; i++) { await sleep(30); lease.progress(); } }).then(() => 'ran', () => 'given up');
+  assert(slow === 'ran', 'progress starts the limit anew');
+
+  for (const fails of [false, true]) {
+    let arrive!: () => void;
+    let landed = 0;
+    let ran = 0;
+    const write = () => new Promise<void>((ok, no) => (arrive = () => (fails ? no(new Error('x')) : ok())));
+    await gate('w', (lease) => lease.store(write, () => landed++)).catch(() => {});
+    const next = gate('w', async () => void ran++);
+    await sleep(20);
+    assert(ran === 0, 'the next run waits for the store under way');
+    arrive();
+    await next;
+    assert(ran === 1 && landed === (fails ? 0 : 1), `a store that ${fails ? 'failed marks nothing' : 'succeeded marks its part'} (${landed})`);
+  }
+
+  let landed = 0;
+  let arrive!: () => void;
+  await gate('f', (lease) => lease.store(() => new Promise<void>((r) => (arrive = r)), () => landed++)).catch(() => {});
+  gate.forget('f');
+  arrive();
+  await gate('f', async () => {});
+  assert(landed === 0, 'after `forget` nothing is marked');
+
+  let ran = 0;
+  await gate('n', (lease) => lease.store(() => new Promise<void>(() => {}))).catch(() => {});
+  const waits = await gate('n', async () => void ran++).then(() => 'ran', (e) => (e as Error).name);
+  assert(waits === 'ExtractionRunLimit' && ran === 0, 'a store that never ends: the next run does not start');
+  clearInterval(alive);
+}
+
 // ── One extraction per session ─────────────────────────────────────────────
 {
   const gate = createSessionGate();
@@ -204,7 +245,8 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
 // ── The host changes the newest message a turn later (#929) ──
 {
   const { hosts } = JSON.parse(fs.readFileSync(new URL('./fixtures/agent-end-messages.json', import.meta.url), 'utf-8')) as { hosts: Record<string, Array<Array<{ role: string }>>> };
-  const said = (messages: unknown[]) => messages.map((m) => messageToText(m)!.content);
+  // A record of the host (12.x chat data, role "custom") gives no text.
+  const said = (messages: unknown[]) => messages.map((m) => messageToText(m)?.content).filter(Boolean);
   for (const [host, turns] of Object.entries(hosts)) {
     const lines: string[] = [];
     const marks = createSessionMarks(messageToText, (l) => lines.push(l));
@@ -214,6 +256,14 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
       return said(pending).join(' / ');
     });
     assert(read.join(' | ') === 'turn-one / done | turn-two / done | turn-three / done' && lines.length === 0, `${host}: each turn reads only what is new (${read.join(' | ')})`);
+  }
+
+  // 12.19 hands the chat data over as its own record: none of it is read.
+  for (const host of ['2026.12.19', '2026.12.19 group']) {
+    const messages = hosts[host].at(-1)! as unknown as Array<{ customType?: string }>;
+    assert(messages.some((m) => m.customType === 'openclaw.runtime-context'), `${host}: the history holds the host's record`);
+    const { batch } = readBatch(messages, messageToText);
+    assert(!/openclaw:ctx|chat_id/.test(JSON.stringify(batch)), `${host}: the record is not read`);
   }
 
   // The newest message of 6.11 with the same short words, and our own and the

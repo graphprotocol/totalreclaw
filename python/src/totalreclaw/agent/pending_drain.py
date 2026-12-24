@@ -29,6 +29,7 @@ one record per queued batch::
      "queued_at": "<iso8601>",
      "source_at": "<iso8601>",
      "session_id": "<original-session-id-or-empty>",
+     "home": "<Hermes home the chat came from>",
      "attempts": <int, optional>,
      "messages": [{"role": "...", "content": "..."}, ...]}
 
@@ -283,6 +284,21 @@ def _queued_at(record: dict) -> str:
     return str(record.get("queued_at") or "")
 
 
+def _home_of_now() -> str:
+    from .llm_client import _hermes_home
+
+    return os.path.realpath(_hermes_home())
+
+
+def _own_home(record: dict, home: str) -> bool:
+    """A batch is worked on only under the Hermes home it came from, so its
+    chat goes to that home's provider. Old records name none: the default."""
+    stored = record.get("home")
+    if not isinstance(stored, str) or not stored:
+        stored = os.path.realpath(Path.home() / ".hermes")
+    return stored == home
+
+
 def _in_memory(accept: frozenset) -> list[dict]:
     """The batches of *accept* held in memory. The caller holds ``_MEMORY_LOCK``."""
     return [r for r in _MEMORY if str(r.get("owner") or "").lower() in accept]
@@ -474,10 +490,11 @@ def _matching(
             logger.warning("TotalReclaw: failed to read pending queue: %s", type(exc).__name__)
     with _MEMORY_LOCK:
         records = records + list(_MEMORY)
-    now = time.time()
+    now, home = time.time(), _home_of_now()
     return [
         r for r in records
         if str(r.get("owner") or "").lower() in accept and not _claimed(r, now) and not _stuck(r)
+        and _own_home(r, home)
         and not r.get(DROPPED_KEY)
     ]
 
@@ -531,6 +548,7 @@ def enqueue_messages(
             "queued_at": _now_iso(),
             "source_at": source_at if isinstance(source_at, str) and source_at else _now_iso(),
             "session_id": session_id or "",
+            "home": _home_of_now(),
             "messages": messages,
         }
         if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 0:
@@ -594,13 +612,14 @@ def _take(
     accept = _normalize_owners(owner)
     if not accept:
         return []
-    now = time.time()
+    now, home = time.time(), _home_of_now()
 
     def pick(records: list[dict], room: Optional[int]) -> list[dict]:
         found = [
             r for r in records
             if str(r.get("owner") or "").lower() in accept and not _claimed(r, now)
             and not _stuck(r) and not r.get(DROPPED_KEY) and r.get("token") not in skip
+            and _own_home(r, home)
             and (remove or not _refused_lately(r, now))
         ]
         # A batch that may have killed a process goes behind the others.

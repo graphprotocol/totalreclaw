@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import logging
 import os
 import re
@@ -41,7 +42,7 @@ from .extraction import (
     heuristic_fallback_facts,
 )
 from .contradiction import detect_and_resolve_contradictions
-from .llm_client import detect_llm_config
+from .llm_client import detect_llm_config, _hermes_install
 from .same_fact_judge_runner import (
     JudgeBudget,
     judge_enabled,
@@ -1411,7 +1412,11 @@ def _auto_extract_inner(
         _set_flag(state, "_extraction_give_back", llm or "error")
         return []
 
-    if not facts and llm == "unavailable":
+    # With Hermes, no usable provider means no extraction at all, not even the
+    # patterns.
+    hermes_without_model = llm == "unavailable" and _hermes_install() is not None
+
+    if not facts and llm == "unavailable" and not hermes_without_model:
         facts = heuristic_fallback_facts(messages, max_facts, existing_memories)
         logger.info(
             "auto-extract: no LLM configured; pattern extractor proposed %d fact(s)",
@@ -1424,7 +1429,10 @@ def _auto_extract_inner(
     # #1063, #1098).
     # With no model set at all, a running session goes on as before, unless it
     # holds a save the user asked for; a session that ends is still kept.
-    old_way = llm == "unavailable" and on_paused != ON_PAUSED_QUEUE and not _holds_save(state, messages)
+    old_way = (
+        llm == "unavailable" and not hermes_without_model
+        and on_paused != ON_PAUSED_QUEUE and not _holds_save(state, messages)
+    )
     if llm in ("outage", "truncated") or (not facts and llm not in ("ok", "skipped") and not old_way):
         _requeue_after_llm_outage(
             state, client, messages, on_paused, cut_off=llm == "truncated",
@@ -2945,8 +2953,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                     raise
                 except Exception as e:  # one bad entry must not hold the others
                     entry["pin_tried_at"] = time.time()
-                    # The vault gave no answer: not the summary's fault, no try counted.
-                    (no_time if getattr(e, "vault", False) else unanswered).append(entry)
+                    (no_time if getattr(e, "no_try", False) else unanswered).append(entry)
                     continue
                 if dropped:
                     _push_notice(state, PIN_DROPPED_NOTICE)
@@ -3305,8 +3312,8 @@ PIN_GIVEN_UP_NOTICE = (
 class PinUnchecked(Exception):
     """A session Crystal could not be checked against the pinned facts."""
 
-    #: The vault gave no answer, so not even the pins are known.
-    vault = False
+    #: Not the summary's fault (the vault gave no answer): the queue counts no try.
+    no_try = False
 
 
 def _drop_pin_conflicts(
@@ -3345,6 +3352,15 @@ def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 3}
 
 
+#: Vectors made here for pins that have none, once per process. Keyed by a hash
+#: of the pin's text.
+_PIN_VECTORS: dict[str, list[float]] = {}
+
+
+def _pin_key(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
 def _check_against_pins(crystal, client, llm_config, until: float, dropped: Optional[list]):
     from totalreclaw.embedding import get_embedding
 
@@ -3371,7 +3387,7 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
             raise
         logger.info("Session Crystal: pinned facts not read (%s)", type(e).__name__)
         no_answer = PinUnchecked()
-        no_answer.vault = True
+        no_answer.no_try = True
         raise no_answer from e
     pins = [r for r in found or [] if getattr(r, "pinned", False) is True and r.text]
     if not pins:
@@ -3380,10 +3396,26 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
     said = _words(" ".join(texts))
 
     def _closeness(pin) -> float:
-        scores = [c for c in (_cosine_or_none(v, getattr(pin, "embedding", None)) for v in vectors) if c is not None]
-        if scores:
-            return max(scores)
-        # No vector: asked when it shares a word, after every pin that has one.
+        if embedding is None:  # no model here: the pins that share the largest part of their words
+            words = _words(pin.text)
+            share = len(words & said) / max(1, len(words))
+            return CRYSTAL_PIN_MIN_COSINE + share if share else 0.0
+
+        def best(vector) -> Optional[float]:
+            return max((c for c in (_cosine_or_none(v, vector) for v in vectors) if c is not None), default=None)
+
+        score = best(getattr(pin, "embedding", None))
+        if score is None:  # pinned where no vector was made: it is made here
+            key = _pin_key(pin.text)
+            vector = _PIN_VECTORS.get(key)
+            # No new vector once the question needs the time: shared words then.
+            if vector is None and until - time.monotonic() >= PIN_CHECK_TIMEOUT_S:
+                vector = _vector(pin.text)
+                if vector is not None:
+                    _PIN_VECTORS[key] = vector
+            score = best(vector)
+        if score is not None:
+            return score
         return CRYSTAL_PIN_MIN_COSINE if _words(pin.text) & said else 0.0
 
     ranked = sorted(((_closeness(p), p) for p in pins), key=lambda x: -x[0])

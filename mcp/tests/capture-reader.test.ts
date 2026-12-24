@@ -22,6 +22,9 @@ beforeEach(() => {
   stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
   lockFile = path.join(home, '.totalreclaw', 'extract-state.lock');
   (os as unknown as { homedir: () => string }).homedir = () => home;
+  // The group rule has run here before, so no chat of these tests is from before it.
+  fs.mkdirSync(path.join(home, '.totalreclaw'));
+  fs.writeFileSync(path.join(home, '.totalreclaw', 'groups-marks.json'), JSON.stringify({ marks: {}, gateSince: 0 }));
 });
 afterEach(() => {
   (os as unknown as { homedir: () => string }).homedir = origHomedir;
@@ -32,14 +35,15 @@ afterEach(() => {
 function chat(id: string, from: number, to: number, ago = 0): string[] {
   const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
   fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'sessions.json'), '{}');
   const texts: string[] = [];
   let lines = '';
   for (let i = from; i <= to; i++) {
     texts.push(`${id} message ${i}`);
     // Real lines carry the time of the event.
     const ts = new Date(Date.now() - ago).toISOString();
-    lines += `${JSON.stringify({ type: 'prompt.submitted', ts, data: { prompt: `${id} message ${i}` } })}\n`;
-    lines += `${JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
+    lines += `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', ts, data: { prompt: `${id} message ${i}` } })}\n`;
+    lines += `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
   }
   fs.appendFileSync(path.join(dir, `${id}.trajectory.jsonl`), lines);
   return texts;
@@ -108,7 +112,7 @@ describe('which chats are read', () => {
     const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'half.trajectory.jsonl');
-    fs.writeFileSync(file, `${JSON.stringify({ type: 'prompt.submitted', ts: new Date().toISOString(), data: { prompt: 'hello' } })}\n`);
+    fs.writeFileSync(file, `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', ts: new Date().toISOString(), data: { prompt: 'hello' } })}\n`);
     await polls(poller, 1);
     expect(JSON.parse(fs.readFileSync(stateFile, 'utf-8'))[file]).toEqual({ offset: 0, turnsAccum: 0 });
   });
@@ -332,7 +336,7 @@ describe('a chat file that OpenClaw cuts at the front', () => {
     let lines: string[] = [];
     let seq = 0;
     const event = (type: string, data: object) =>
-      `${JSON.stringify({ type, ts: new Date().toISOString(), sourceSeq: ++seq, data })}\n`;
+      `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type, ts: new Date().toISOString(), sourceSeq: ++seq, data })}\n`;
     const read: string[] = [];
     const handle = startTrajectoryPoller(
       {
@@ -562,7 +566,16 @@ describe('two real processes', () => {
     const holder = JSON.parse(fs.readFileSync(lockFile, 'utf-8')).pid;
     const other = running.find((c) => c.pid !== holder)!;
     running.find((c) => c.pid === holder)!.kill('SIGKILL');
-    for (let i = 0; i < 400 && JSON.parse(fs.readFileSync(lockFile, 'utf-8')).pid !== other.pid; i++) await sleep(25);
+    // The file is absent or empty for a moment while the other process takes it over.
+    const held = () => {
+      try {
+        return JSON.parse(fs.readFileSync(lockFile, 'utf-8')).pid === other.pid;
+      } catch {
+        return false;
+      }
+    };
+    for (let i = 0; i < 400 && !held(); i++) await sleep(25);
+    expect(held()).toBe(true);
     await sleep(200);
     const fresh = chat('s2', 1, 2);
     await until(old.length + fresh.length);
@@ -579,6 +592,85 @@ describe('two real processes', () => {
     expect(code).toBe('SIGTERM');
     expect(fs.existsSync(lockFile)).toBe(false);
   }, 60_000);
+});
+
+describe('without a model, with facts that wait, in a file that gets cut', () => {
+  it('the facts are written, each turn is read once, and a chat from that time stays out', async () => {
+    let now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'sessions.json'), '{}');
+    const file = path.join(dir, 'long.trajectory.jsonl');
+    let lines: string[] = [];
+    let seq = 0;
+    const event = (type: string, data: object) =>
+      `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type, ts: new Date(now).toISOString(), sourceSeq: ++seq, data })}\n`;
+    const say = (turn: number) => {
+      lines.push(event('prompt.submitted', { prompt: `turn ${turn}` }), event('model.completed', { assistantTexts: ['ok'] }));
+      fs.writeFileSync(file, lines.join(''));
+    };
+    let model = true;
+    let fail = false;
+    let written = 0;
+    const read: string[] = [];
+    const handle = startTrajectoryPoller(
+      {
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+        ensureInitialized: async () => {},
+        isPairingPending: () => false,
+        hasModel: () => model,
+        isImportActive: () => false,
+        getExtractInterval: () => 1,
+        getMaxFactsPerExtraction: () => 10,
+        isDedupEnabled: () => false,
+        getDedupCandidates: async () => [],
+        runExtraction: async (messages) => {
+          read.push(...messages.filter((m) => m.role === 'user').map((m) => m.content));
+          return [{ text: 'likes tea', type: 'preference', importance: 8, action: 'ADD' }] as never;
+        },
+        filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+        persistFacts: async (facts) => {
+          if (fail) throw new Error('relay down');
+          written += facts.length;
+          return facts.length;
+        },
+        isStored: async () => false,
+      },
+      { pollIntervalMs: 3_600_000, stateFile },
+    );
+    try {
+      await handle.pollOnce();
+      now += 5;
+      say(1);
+      await handle.pollOnce();
+      fail = true;
+      say(2);
+      await handle.pollOnce();
+      model = false;
+      await handle.pollOnce();
+      lines = lines.slice(2); // the oldest lines go
+      fs.writeFileSync(file, lines.join(''));
+      now += 5;
+      chat('meanwhile', 1, 1);
+      now += 31 * 60_000;
+      fail = false;
+      await handle.pollOnce();
+      expect(written).toBe(2);
+      expect(fs.existsSync(lockFile)).toBe(false);
+      model = true;
+      now += 5;
+      await handle.pollOnce();
+      say(3);
+      await handle.pollOnce();
+      await handle.pollOnce();
+      expect(read).toEqual(['turn 1', 'turn 2', 'turn 3']);
+      expect(written).toBe(3);
+    } finally {
+      handle.stop();
+      clock.mockRestore();
+    }
+  });
 });
 
 /** A poller that stores nothing while `fail`; `over` replaces parts of the server. */
@@ -700,13 +792,14 @@ it.each(['not paired', 'an import runs'])('facts that wait are given up after 24
 it('a restart while a write fails stores no turn twice', async () => {
   const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
   fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'sessions.json'), '{}');
   const file = path.join(dir, 'long.trajectory.jsonl');
   let seq = 0;
   const say = (from: number, to: number) => {
     let lines = '';
     for (let turn = from; turn <= to; turn++) {
       const line = (type: string, data: object) =>
-        `${JSON.stringify({ type, ts: new Date().toISOString(), sourceSeq: ++seq, data })}\n`;
+        `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type, ts: new Date().toISOString(), sourceSeq: ++seq, data })}\n`;
       lines += line('prompt.submitted', { prompt: `turn ${turn}` }) + line('model.completed', { assistantTexts: ['ok'] });
     }
     fs.appendFileSync(file, lines);

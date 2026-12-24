@@ -145,6 +145,8 @@ jobs:
       # otherwise leave the generated copy in the plugin stale (#934).
       - name: Forget sources in step with mcp/
         run: node skill/scripts/sync-forget.mjs --check
+      - name: Plugin bundle pin guard
+        run: node skill/scripts/check-bundle-pin.test.mjs
 
   client-tests:
     name: Client Tests (TypeScript)
