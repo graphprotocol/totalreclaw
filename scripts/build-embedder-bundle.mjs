@@ -136,7 +136,11 @@ function walkFiles(root, base = root) {
 }
 
 // Minimal USTAR tar writer (matches embedder-fetch.ts reader).
-function tarHeader(name, size, mode = 0o644, type = '0', mtime = Math.floor(Date.now() / 1000)) {
+// Set by the publish workflow, so that the same commit and the same packages
+// give the same files: a release step that runs again finds what it uploaded.
+const BUILD_TIME = Number(process.env.SOURCE_DATE_EPOCH) || Math.floor(Date.now() / 1000);
+
+function tarHeader(name, size, mode = 0o644, type = '0', mtime = BUILD_TIME) {
   const header = Buffer.alloc(512, 0);
   if (name.length > 100) {
     // Long-name extension (GNU 'L' typeflag) — write a separate header
@@ -226,7 +230,7 @@ async function main() {
       }, null, 2),
     );
     log('Running npm install...');
-    const npmRes = spawnSync('npm', ['install', '--no-audit', '--no-fund', '--no-save', '--legacy-peer-deps'], {
+    const npmRes = spawnSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-save', '--legacy-peer-deps'], {
       cwd: stageRoot,
       stdio: ['ignore', 'inherit', 'inherit'],
     });
@@ -314,7 +318,7 @@ async function main() {
       // Diagnostic — not consumed by the plugin's verifyCache, but useful
       // for ops debugging and air-gapped mirror auditing.
       _meta: {
-        built_at: new Date().toISOString(),
+        built_at: new Date(BUILD_TIME * 1000).toISOString(),
         transformers_version: TRANSFORMERS_VERSION,
         onnxruntime_version: ONNXRUNTIME_VERSION,
         include_model_weights: INCLUDE_MODEL,
