@@ -1,0 +1,45 @@
+{
+  "_comment": "The Smart Account address of an owner (SimpleAccountFactory v0.7, salt 0). The addresses were read once from the factory's getAddress on Gnosis; the owners are the public BIP-39 test vector's and invented ones. Do not compute them with the code under test.",
+  "factory": "0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985",
+  "implementation": "0x68641DE71cfEa5a5d0D29712449Ee254bb1400C2",
+  "salt": 0,
+  "creation_code_keccak": "0xfc0448e00d75d29e6e7a453d8bc553c6f5a89cc048d8b45606eadf8158c5febc",
+  "vectors": [
+    {
+      "owner": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+      "smart_account": "0x2c0cf74b2b76110708ca431796367779e3738250"
+    },
+    {
+      "owner": "0x5a5A5a5a5A5a5a5a5a5A5a5A5A5a5a5A5A5A5A5A",
+      "smart_account": "0xadda9995485956b4eceb96c61acfb25e071c2e30"
+    },
+    {
+      "owner": "0x0000000000000000000000000000000000000001",
+      "smart_account": "0xc56389b8f1a5e05ab5387aa9d7f52ff50c216dfa"
+    },
+    {
+      "owner": "0xFFfFfFffFFfffFFfFFfFFFFFffFFFffffFfFFFfF",
+      "smart_account": "0xfdd51f9de84ab50519513d1a063e237c0a5b53b1"
+    },
+    {
+      "owner": "0x795c82e68db53546B59912168AF6B06419547a99",
+      "smart_account": "0xe263fb9ca140a36fdc28977ba54741a9b6aee2f2"
+    },
+    {
+      "owner": "0x80765Ec4C831a156940030BBffF41E9292E8677a",
+      "smart_account": "0x2909cb0fe602faff16f5bd9b70203fdc3bac411c"
+    }
+  ],
+  "invalid_owners": [
+    "",
+    "0x",
+    "0x1234",
+    "0x0000000000000000000000000000000000000000",
+    "0xgggggggggggggggggggggggggggggggggggggggg",
+    "9858EfFD232B4033E47d90003D41EC34EcaEda94",
+    "0x9858EfFD232B4033E47d90003D41EC34EcaEda9400",
+    " 0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+    "0x9858EfFD232B4033E47d90003D41EC34EcaEda95"
+  ],
+  "error": "owner is not an address"
+}

@@ -1894,6 +1894,12 @@ _DEBRIEF_SKIPPED = {
     "sensitive": "Nothing was stored: the summary held sensitive data.",
     "forgotten": "Nothing was stored: the summary held only content you asked me to forget.",
     "not_configured": "Nothing was stored: TotalReclaw is not set up.",
+    "pinned": "Nothing was stored: the summary goes against a memory you pinned. Update or unpin it if it is out of date.",
+    "unchecked": "Nothing was stored: the summary could not be checked against your pinned memories.",
+    "waiting": (
+        "The summary is not stored yet: it could not be checked against your pinned memories. "
+        "It waits and is checked again in a later session."
+    ),
     "group": "Nothing was stored: a group of this conversation is not allowed, or the list of groups cannot be read.",
 }
 
