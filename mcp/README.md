@@ -22,7 +22,7 @@
 
 ---
 
-End-to-end encrypted memory vault as an MCP server. Your memories are encrypted on your device before leaving -- no one can read them, not even us.
+End-to-end encrypted memory vault as an MCP server. Your memories are encrypted on your device before leaving -- we cannot decrypt them. Search tags are not keyed yet, so keywords can be recovered from them ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
 
 **Requirements:** Node.js 20+. Intel Macs (darwin-x64) are not supported: the embedding runtime (`onnxruntime-node`) ships no binary for them, so the server exits at startup with a message saying so. Use Apple silicon, Linux or Windows. On Apple silicon, use an arm64 build of Node.js (an x64 Node under Rosetta also fails).
 
@@ -111,11 +111,11 @@ All cryptographic operations (XChaCha20-Poly1305, HKDF key derivation, LSH hashi
 All encryption happens **client-side** inside the MCP server process on your machine:
 
 1. Facts are encrypted with XChaCha20-Poly1305 before leaving your device
-2. Search uses blind indices (SHA-256 hashes) -- the server never sees your queries
-3. In managed mode your recovery phrase derives all keys (BIP-39 seed, then HKDF)
+2. Search uses hashed tags (SHA-256). The server does not receive your query text, but the tags are not keyed yet, so it can recover keywords from them
+3. Your recovery phrase derives the keys: BIP-39 + HKDF on the managed service; self-hosted uses Argon2id + HKDF for login and encryption
 4. Encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
-The server only ever sees ciphertext and hashed tokens.
+The server receives ciphertext and hashed search tags, and cannot decrypt your memories.
 
 ## Automatic Capture of OpenClaw Chats
 
@@ -168,7 +168,7 @@ Every memory has one of six types (claim, preference, directive, commitment, epi
 |----------|-------------|---------|
 | `TOTALRECLAW_RECOVERY_PHRASE` | 12-word BIP-39 recovery phrase. Deprecated in favour of a `derived-bundle-v1` bundle in `credentials.json` — see "Credential Material" below | Not needed after pairing |
 | `TOTALRECLAW_SERVER_URL` | Relay URL (leave unset for the managed service) | `https://api.totalreclaw.xyz` |
-| `TOTALRECLAW_SELF_HOSTED` | Use a self-hosted server. Self-hosted mode does not work at present ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | `false` |
+| `TOTALRECLAW_SELF_HOSTED` | Use a self-hosted server. Self-hosted mode does not work at present: the MCP client and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). | `false` |
 | `TOTALRECLAW_CREDENTIALS_PATH` | Override credentials file location | `~/.totalreclaw/credentials.json` |
 | `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location | `~/.totalreclaw/cache.enc` |
 
@@ -219,7 +219,7 @@ fails validation stops the server at startup. Full contract:
 ## Free Tier & Pricing
 
 - **Free tier** — 250 memories/month on Gnosis mainnet. Permanent storage. Cosine dedup (paraphrase detection). E2E encrypted. No credit card required.
-- **Pro tier** — 3,000 memories/month on Gnosis mainnet. Permanent. Custom extraction interval. Pay via the `totalreclaw_upgrade` tool or visit <https://totalreclaw.xyz/pricing>.
+- **Pro tier** — a higher write limit (3,000 memories/month on Gnosis mainnet, permanent), import (in Hermes and OpenClaw), and a custom extraction interval. Pay via the `totalreclaw_upgrade` tool or visit <https://totalreclaw.xyz/pricing>.
 
 Pay with card via Stripe. Use `totalreclaw_status` to check current pricing. Counter resets monthly.
 

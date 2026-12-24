@@ -31,7 +31,7 @@ MUST call totalreclaw_forget ONLY when the user asks to forget, delete or remove
 "not_configured": Call totalreclaw_pair, give the user the link + PIN. The phrase is created or entered in a browser only, never in config, env vars or chat. On "You're all set" the tools work at once, no restart (if not_configured persists, reopen the app).
 
 ## Everything else
-"quota_exceeded" -> tell the user, offer totalreclaw_status / totalreclaw_upgrade, stop storing. "pin that" -> totalreclaw_pin. Migrating -> totalreclaw_import_from. "file that under X" -> totalreclaw_set_scope. End of a substantive chat -> totalreclaw_debrief. Guide: totalreclaw://guide.`;
+"quota_exceeded" -> tell the user, offer totalreclaw_status / totalreclaw_upgrade, stop storing. "pin that" -> totalreclaw_pin. Migrating -> Hermes or OpenClaw (Pro). "file that under X" -> totalreclaw_set_scope. End of a substantive chat -> totalreclaw_debrief. Guide: totalreclaw://guide.`;
 
 // Keep backward-compat export name (some callers may still reference it)
 export const SYSTEM_PROMPT_FRAGMENT = SERVER_INSTRUCTIONS;
@@ -98,7 +98,8 @@ Do not keep retrying stores after a quota error.
 Billing status is cached for up to 2 hours. If Pro features are not active after upgrading, suggest restarting the agent to refresh the cache.
 
 ## Imports
-If the user mentions migrating from Mem0, MCP Memory Server or another AI memory tool, offer totalreclaw_import_from. Run with dry_run=true first, show the preview, then confirm before importing. API keys the user provides are used only for the import and are never stored.
+Import is not available through this server on the managed service yet. Hermes and the OpenClaw plugin import with a Pro plan: https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/importing-memories.md
+On a self-hosted server only, totalreclaw_import_from imports from Mem0, MCP Memory Server or another AI memory tool: run it with dry_run=true first, show the preview, then confirm before importing. API keys the user provides are used only for the import and are never stored.
 
 ## Editing memories
 **Forget.** MUST call totalreclaw_forget ONLY when the user asks to forget, delete or remove a memory. When the user corrects or contradicts a stored memory (a new car, a new city), NEVER forget the old one: call totalreclaw_remember with replaces=<old fact id>, which keeps the history, or leave it to auto-extraction. If you are unsure whether the user wants a memory removed, ask first.
@@ -171,7 +172,7 @@ WHEN NOT TO USE:
 - billing history/invoices → dashboard/support
 - wants to upgrade → totalreclaw_upgrade`;
 
-export const UPGRADE_TOOL_DESCRIPTION = `Stripe checkout URL for Pro (a higher monthly write limit).
+export const UPGRADE_TOOL_DESCRIPTION = `Stripe checkout URL for Pro (a higher monthly write limit, import in Hermes and OpenClaw, custom extraction interval).
 INVOKE WHEN USER SAYS:
 - "how do I upgrade?" / "I want to go pro"
 - "how much does it cost?" (share pricing from checkout, don't hardcode)

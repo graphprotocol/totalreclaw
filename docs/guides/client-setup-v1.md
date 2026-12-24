@@ -10,6 +10,7 @@ One guide per app. All apps use the same vault, with the same 12-word recovery p
 | OpenClaw | [openclaw-setup.md](./openclaw-setup.md) |
 | Hermes Agent (Python) | [hermes-setup.md](./hermes-setup.md) |
 | ZeroClaw (Rust) | [zeroclaw-setup.md](./zeroclaw-setup.md) |
+| Python library in your own code | [Python quick start](../../python/README.md#quick-start) |
 | IronClaw (paused) | [ironclaw-setup.md](./ironclaw-setup.md) |
 | Not sure | [install.md](./install.md) |
 

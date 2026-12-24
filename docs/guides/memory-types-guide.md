@@ -189,7 +189,7 @@ The result also says whether the forget is complete. It is not complete when ano
 - Another device that is running can write the content again.
 - The check compares words. Similar words can match by mistake, it works for English only, and in a language written without spaces between words a forget is never reported as complete.
 
-Self-hosted mode does not work yet, so a forget there returns an error.
+Self-hosted mode does not work at present: the MCP client and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 #### What a forget removes on Hermes
 

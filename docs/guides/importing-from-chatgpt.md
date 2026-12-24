@@ -86,7 +86,7 @@ Because extraction is LLM-driven and runs per-chunk, processing time scales with
 - **Typical exports** (a few hundred conversations): 5-15 minutes
 - **Large exports** (3,000+ conversations): 10-60+ minutes depending on your LLM provider and rate limits
 
-The import runs in the **background** on OpenClaw + Hermes — you can keep chatting with your agent during the import. Ask "how's the import?" anytime to see progress. On MCP integrations (Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only), the host's LLM drives the extraction loop one chunk per turn, so you'll see chunks process in the foreground.
+The import runs in the **background** on OpenClaw + Hermes — you can keep chatting with your agent during the import. Ask "how's the import?" anytime to see progress. On MCP integrations (Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only), the host's LLM drives the extraction loop one chunk per turn, so you'll see chunks process in the foreground. Self-hosted mode does not work at present: the MCP client and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 ### Privacy disclosure
 

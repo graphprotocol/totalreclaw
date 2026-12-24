@@ -219,7 +219,7 @@ This decouples install instructions from agent prompt-engineering and gives the 
 
 ### Lazy-CDN embedder (rc.22+)
 
-The plugin tarball is small (~5–10 MB) — small enough to install fast even on slow connections. The embedding model (~325 MB) is **not** in the tarball. On the first auto-extraction turn, the client downloads the embedder from GitHub Releases, caches it locally, and uses it from then on.
+The plugin tarball is small (~5–10 MB) — small enough to install fast even on slow connections. The embedding model (about 230 MB) is **not** in the tarball. On the first auto-extraction turn, the client downloads the embedder from GitHub Releases, caches it locally, and uses it from then on.
 
 **E2EE invariant preserved:** the embedder runs on the device. The relay never sees it, never proxies it, and could not host it without breaking the trust split.
 

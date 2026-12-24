@@ -36,11 +36,11 @@ After setup, the agent is on the free tier: permanent storage on Gnosis mainnet,
 
 ## How It Works
 
-All encryption happens inside the MCP server process -- the TotalReclaw server only sees ciphertext and hashed tokens:
+All encryption happens inside the MCP server process -- the TotalReclaw server receives memory text only as ciphertext, next to hashed search tags:
 
 - Facts encrypted with XChaCha20-Poly1305 before leaving the container
-- Search uses blind indices (SHA-256 hashes), not plaintext
-- Recovery phrase derives all keys via BIP-39 seed + HKDF (managed service) or Argon2id + HKDF (self-hosted)
+- Search uses hashed tags (SHA-256). They are not keyed yet, so the server can recover keywords from them
+- Recovery phrase derives the keys: BIP-39 + HKDF on the managed service; self-hosted uses Argon2id + HKDF for login and encryption
 - With the managed service, encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
 ---
@@ -108,7 +108,7 @@ Check subscription status and usage quota.
 
 ### totalreclaw_upgrade
 
-Upgrade to TotalReclaw Pro for a higher monthly memory cap on Gnosis mainnet. See `totalreclaw_status` for current pricing.
+Upgrade to TotalReclaw Pro for a higher monthly memory cap on Gnosis mainnet, import (in Hermes and OpenClaw) and a custom extraction interval. See `totalreclaw_status` for current pricing.
 
 **Parameters:** None (uses the current wallet address automatically)
 
@@ -335,7 +335,7 @@ for the canonical list.
 
 ## Privacy and Security
 
-- **End-to-End Encrypted**: All encryption happens in the MCP server process. The relay never sees plaintext data.
+- **End-to-End Encrypted**: All encryption happens in the MCP server process. The relay cannot decrypt memories. It can recover keywords from the search tags.
 - **Recovery Phrase**: Never sent to the server. Used only for key derivation.
 - **Export Portability**: Full plaintext export available anytime via `totalreclaw_export`.
 - **Tombstone Recovery**: Deleted memories can be recovered within 30 days.

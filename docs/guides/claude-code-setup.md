@@ -106,7 +106,7 @@ NEVER echo, generate, or ask the user to paste a recovery phrase in chat. NEVER 
 1. `claude mcp add -s user totalreclaw -- npx -y @totalreclaw/mcp-server` registers the TotalReclaw MCP server in your Claude Code user-scope config (`~/.claude.json`). Other MCP-compatible hosts use a JSON config block with the same shape.
 2. When the host launches, it spawns `npx @totalreclaw/mcp-server` as a stdio child process and discovers the available tools via the MCP handshake.
 3. `totalreclaw_pair` opens a short-lived pairing session. Your browser creates (or takes) your recovery phrase, encrypts it to the MCP server's one-time key, and sends only ciphertext through the relay (`api.totalreclaw.xyz` by default). The MCP server decrypts it on your machine, derives your keys, registers with the relay, and writes `~/.totalreclaw/credentials.json` (mode `0600`). On later starts it reads that file.
-4. All encryption — XChaCha20-Poly1305 for memories, blind indices for search trapdoors, content fingerprinting — happens inside the MCP server process on your machine. The relay only ever sees ciphertext.
+4. All encryption — XChaCha20-Poly1305 for memories, blind indices for search trapdoors, content fingerprinting — happens inside the MCP server process on your machine. The relay receives memory text only as ciphertext. It can recover keywords from the search tags: see [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal).
 5. Unlike OpenClaw and Hermes, the MCP server has **no lifecycle hooks** — there's no auto-recall on every message and no auto-extract every N turns. The host agent (Claude Code, etc.) calls `totalreclaw_remember` and `totalreclaw_recall` explicitly when its prompt context tells it to.
 
 First real interaction downloads an embedding model of about 230 MB (cached locally, one-time).
@@ -232,7 +232,7 @@ Same phrase, same memories. Switch agents without losing anything. To add TotalR
 ## Billing
 
 - **Free tier** — 250 memories/month on Gnosis mainnet. Permanent storage. Cosine dedup (paraphrase detection). E2E encrypted. No credit card required.
-- **Pro tier** — 3,000 memories/month on Gnosis mainnet. Permanent. Custom extraction interval. Pay via the `totalreclaw_upgrade` tool or visit <https://totalreclaw.xyz/pricing>. See `totalreclaw_status` for current pricing.
+- **Pro tier** — a higher write limit (3,000 memories/month on Gnosis mainnet, permanent), import (in Hermes and OpenClaw), and a custom extraction interval. Pay via the `totalreclaw_upgrade` tool or visit <https://totalreclaw.xyz/pricing>. See `totalreclaw_status` for current pricing.
 
 Upgrade: *"Upgrade my TotalReclaw subscription."*
 

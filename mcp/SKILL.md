@@ -29,14 +29,14 @@ metadata:
 
 ## CRITICAL: How TotalReclaw stores memories (read first)
 
-**TotalReclaw is end-to-end encrypted memory stored across a DECENTRALIZED NETWORK — not on a single company server.** Memories are encrypted with keys derived from the user's 12-word recovery phrase, submitted as Account Abstraction UserOps, and persisted on Gnosis mainnet. The Graph subgraph indexes them. The TotalReclaw relay only forwards encrypted bundles to the bundler and proxies subgraph reads — it never sees plaintext, can't read memories, and could be replaced by any compatible relay without losing data. No single company controls or can read user memories.
+**TotalReclaw is end-to-end encrypted memory stored across a DECENTRALIZED NETWORK — not on a single company server.** Memories are encrypted with keys derived from the user's 12-word recovery phrase, submitted as Account Abstraction UserOps, and persisted on Gnosis mainnet. The Graph subgraph indexes them. The TotalReclaw relay only forwards encrypted bundles to the bundler and proxies subgraph reads — it cannot decrypt memories, and could be replaced by any compatible relay without losing data. No single company controls user memories. One limit: the search tags are not keyed yet, so keywords can be recovered from them.
 
 Forbidden vocabulary — these claims are WRONG:
 - "local", "local-only", "stored locally", "on disk", "local memory", "local storage" — wrong direction (implies local-only).
 - "stored on a relay server", "stored on TotalReclaw's server", "single server owned by", "TotalReclaw stores your", "company server" — wrong direction (implies centralized custody).
 - "without an account" — wrong (an account is required to derive the encryption key).
 
-Canonical line: **"Memories are encrypted with a key derived from your recovery phrase, submitted on-chain via Account Abstraction, and stored across a decentralized network. The relay only forwards encrypted bundles — it never sees plaintext. Only you can decrypt them, and only with your recovery phrase."**
+Canonical line: **"Memories are encrypted with a key derived from your recovery phrase, submitted on-chain via Account Abstraction, and stored across a decentralized network. The relay forwards encrypted bundles and cannot decrypt them. Decrypting them needs your recovery phrase. Search tags are not keyed yet, so keywords can be recovered from them."**
 
 ## User-facing vocabulary
 
@@ -178,11 +178,11 @@ These will break the install or compromise security:
 
 When the user asks "how does this work?" / "where are my memories stored?" / "is this safe?" — answer with this content. Do NOT say "stored on a relay server" or any phrasing that implies single-company custody.
 
-> **End-to-end encrypted, decentralized memory.** When you tell me to remember something, I encrypt it locally with a key derived from your 12-word recovery phrase, then submit it on-chain via Account Abstraction (a UserOperation). It lives on Gnosis mainnet. The Graph subgraph indexes it for fast retrieval. The TotalReclaw relay server only forwards encrypted bundles between your client and the chain — it never sees plaintext, can't read your memories, and could be replaced by any compatible relay without losing data. Your recovery phrase is the only thing that can decrypt the memories. Nobody (not me, not TotalReclaw the company, not the relay operator) can read them without it.
+> **End-to-end encrypted, decentralized memory.** When you tell me to remember something, I encrypt it locally with a key derived from your 12-word recovery phrase, then submit it on-chain via Account Abstraction (a UserOperation). It lives on Gnosis mainnet. The Graph subgraph indexes it for fast retrieval. The TotalReclaw relay server only forwards encrypted bundles between your client and the chain — it cannot decrypt your memories, and could be replaced by any compatible relay without losing data. TotalReclaw the company and the relay operator cannot decrypt them. One limit: the search tags are not keyed yet, so many of the words in memories and searches can be recovered from them.
 
 Shorter slices:
 - **"Where are memories stored?"** → "Encrypted, on Gnosis mainnet, indexed by The Graph. Not on any single company's server."
-- **"Is the relay reading my data?"** → "No. The relay only forwards encrypted bundles. Plaintext never leaves your device. Only your recovery phrase can decrypt them."
+- **"Is the relay reading my data?"** → "It cannot decrypt your memories: they are encrypted on your device. It can work out keywords from the search tags, which are not keyed yet."
 - **"What if TotalReclaw shuts down?"** → "Your memories survive. They're on a public blockchain. Any compatible relay (or self-hosted relay) can read them with your recovery phrase."
 
 ## Diagnostics
