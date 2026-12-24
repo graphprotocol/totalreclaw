@@ -268,8 +268,7 @@ import {
   setImportInProgress,
   getSmartImportWasm,
 } from './import/import-runtime.js';
-import { askImportConsent, consentText, type ImportPreview } from './import/import-consent.js';
-import { modelTarget } from './llm/model-target.js';
+import { askImportConsent } from './import/import-consent.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
@@ -3501,31 +3500,15 @@ const plugin = {
                   dry_run: opts.dryRun,
                   resume_id: opts.resume,
                 };
-                // A source that the preview could not read is not imported.
-                let unread: Record<string, unknown> | undefined;
-                if (!opts.dryRun && !opts.yes) {
-                  // Read the source first: the question says what goes where.
-                  const preview = await handlePluginImportFrom({ ...request, dry_run: true }, api.logger);
-                  if (preview.success === false) {
-                    unread = preview;
-                  } else {
-                    const answer = await askImportConsent(consentText(preview as ImportPreview, source, modelTarget()));
-                    if (answer !== 'yes') {
-                      const error = answer === 'no'
-                        ? 'The import was not started. Nothing was sent.'
-                        : 'Nothing was sent. This import needs a yes: run it in a terminal and answer the question, ' +
-                          'or add --yes after the user agreed that the text goes to ' + modelTarget() + '.';
-                      if (opts.json) {
-                        process.stdout.write(JSON.stringify({ success: false, blocked: true, reason: 'consent_required', error }) + '\n');
-                      } else {
-                        process.stderr.write(`${error}\n`);
-                      }
-                      process.exitCode = 1;
-                      return;
-                    }
-                  }
+                // Without --yes the importer asks, after it has read the source.
+                const importResult = await handlePluginImportFrom(
+                  { ...request, disclosure_confirmed: opts.yes === true },
+                  api.logger,
+                  askImportConsent,
+                );
+                if (['consent_required', 'declined', 'unknown_provider'].includes(String(importResult.reason))) {
+                  process.exitCode = 1;
                 }
-                const importResult = unread ?? await handlePluginImportFrom({ ...request, disclosure_confirmed: true }, api.logger);
 
                 if (opts.json) {
                   process.stdout.write(JSON.stringify(importResult) + '\n');

@@ -31,3 +31,32 @@ await check('without a terminal nothing is asked', async () => {
   const io = { isTTY: false, ask: async () => assert.fail('asked') as never };
   assert.equal(await askImportConsent('t', io), 'no-terminal');
 });
+
+await check('an agent shell is no terminal of the user, also with a TTY', async () => {
+  const { isTTY: stdin } = process.stdin;
+  const { isTTY: stderr } = process.stderr;
+  process.stdin.isTTY = true;
+  process.stderr.isTTY = true;
+  try {
+    for (const marker of ['exec', 'acp-client', '']) {
+      process.env.OPENCLAW_SHELL = marker;
+      assert.equal(await askImportConsent('t'), 'no-terminal', marker);
+    }
+  } finally {
+    delete process.env.OPENCLAW_SHELL;
+    process.stdin.isTTY = stdin;
+    process.stderr.isTTY = stderr;
+  }
+});
+
+const { initLLMClient } = await import('../llm/llm-client.js');
+const { modelTarget } = await import('../llm/model-target.js');
+const use = (baseUrl: string) =>
+  initLLMClient({ pluginConfig: { extraction: { llm: { provider: 'openai', apiKey: 'test', baseUrl, model: 'm-1' } } } } as never);
+
+await check('the provider is named by host and model, or not at all', () => {
+  use('http://api.example.test:8312/v1');
+  assert.deepEqual(modelTarget(), { host: 'api.example.test:8312', label: 'your configured model provider (api.example.test:8312, model m-1)' });
+  use('not an address');
+  assert.equal(modelTarget(), null);
+});

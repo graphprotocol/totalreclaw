@@ -2,6 +2,7 @@
  * The question before `openclaw totalreclaw import` starts: where the text goes.
  */
 import { createInterface } from 'node:readline';
+import { atOwnTerminal } from '../pairing/onboarding-cli.js';
 
 export interface ImportPreview {
   conversations?: number;
@@ -10,12 +11,12 @@ export interface ImportPreview {
   total_found?: number;
 }
 
-export function consentText(preview: ImportPreview, source: string, target: string): string {
+export function consentText(preview: ImportPreview, source: string, target: string | undefined): string {
   const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const { conversations, total_chunks: parts, total_messages: messages, total_found: found } = preview;
   if (parts === undefined) {
     return `This import reads ${found} ${found === 1 ? 'memory' : 'memories'} from ${source}. ` +
-      `${target[0].toUpperCase()}${target.slice(1)} may get their text, to compare them with what is stored. ` +
+      (target ? `${target[0].toUpperCase()}${target.slice(1)} may get their text, to compare them with what is stored. ` : '') +
       'The result is stored encrypted.';
   }
   const what = conversations
@@ -25,14 +26,17 @@ export function consentText(preview: ImportPreview, source: string, target: stri
     `The text is sent to ${target} to pull out the facts. The result is stored encrypted.`;
 }
 
+export type ConsentAnswer = 'yes' | 'no' | 'no-terminal';
+
 export interface ConsentTerminal {
+  /** A person's own terminal: not a pipe, and not a shell that the agent runs. */
   isTTY: boolean;
   ask(question: string): Promise<string>;
 }
 
 const terminal: ConsentTerminal = {
   get isTTY() {
-    return Boolean(process.stdin.isTTY);
+    return atOwnTerminal(process.env, process.stdin, process.stderr);
   },
   // On stderr, so that stdout stays JSON under `--json`.
   ask: (question) => new Promise((resolve) => {
@@ -46,7 +50,7 @@ const terminal: ConsentTerminal = {
 };
 
 /** Only a typed yes starts an import. */
-export async function askImportConsent(text: string, io: ConsentTerminal = terminal): Promise<'yes' | 'no' | 'no-terminal'> {
+export async function askImportConsent(text: string, io: ConsentTerminal = terminal): Promise<ConsentAnswer> {
   if (!io.isTTY) return 'no-terminal';
   const answer = await io.ask(`${text}\nStart the import? [y/N] `);
   return /^\s*y(es)?\s*$/i.test(answer) ? 'yes' : 'no';
