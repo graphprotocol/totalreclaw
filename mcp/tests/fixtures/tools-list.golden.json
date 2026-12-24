@@ -480,7 +480,7 @@
       "properties": {
         "crystal": {
           "type": "object",
-          "description": "Preferred. Structured Crystal session summary (narrative required).",
+          "description": "Preferred. Structured Crystal session summary (narrative required). Leave out memory work: what the user asked to save, change or forget, and everything about a thing they asked to forget or not to store. Nothing else left: do not call this tool.",
           "properties": {
             "narrative": {
               "type": "string",

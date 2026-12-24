@@ -1,4 +1,8 @@
-import { parseDebriefResponse, DEBRIEF_SYSTEM_PROMPT } from '../src/tools/debrief.js';
+import * as fs from 'fs';
+import * as path from 'path';
+
+import { SERVER_GUIDE } from '../src/prompts.js';
+import { debriefToolDefinition, parseDebriefResponse, DEBRIEF_SYSTEM_PROMPT } from '../src/tools/debrief.js';
 
 describe('parseDebriefResponse', () => {
   test('valid JSON array', () => {
@@ -133,5 +137,25 @@ describe('DEBRIEF_SYSTEM_PROMPT', () => {
     expect(DEBRIEF_SYSTEM_PROMPT).toContain('Maximum 5 items');
     expect(DEBRIEF_SYSTEM_PROMPT).toContain('{already_stored_facts}');
     expect(DEBRIEF_SYSTEM_PROMPT).toContain('summary|context');
+  });
+
+  test('asks for nothing about memory work or a forgotten thing', () => {
+    expect(DEBRIEF_SYSTEM_PROMPT).toContain('Leave out memory work');
+    expect(DEBRIEF_SYSTEM_PROMPT).toContain('not even "User asked to delete a memory"');
+    expect(DEBRIEF_SYSTEM_PROMPT).toMatch(/If nothing else is left[^]*return: \[\]$/);
+  });
+
+  test.each(['../src/extraction/extractor.ts', '../../skill/plugin/extraction/extractor.ts'])(
+    'is the same in %s',
+    (file) => {
+      expect(fs.readFileSync(path.join(__dirname, file), 'utf8')).toContain(`\`${DEBRIEF_SYSTEM_PROMPT}\``);
+    },
+  );
+
+  // The host's model writes the summary: it sees these two texts, not the prompt.
+  test('the tool and the guide ask for the same', () => {
+    const crystal = debriefToolDefinition.inputSchema.properties.crystal.description;
+    expect(crystal).toMatch(/Leave out memory work.*forget or not to store/);
+    expect(SERVER_GUIDE).toMatch(/Leave out memory work.*forget or not to store/);
   });
 });

@@ -891,6 +891,12 @@ Your job is to capture what turn-by-turn extraction MISSED. Focus on:
 Do NOT repeat facts already stored. Only add genuinely new information that provides
 broader context a future conversation would benefit from.
 
+Leave out memory work: requests to save, change or forget something, and the
+answers to them. A thing the user asked you to forget or not to store is left
+out, with everything said about it. Example: the user has you forget their address
+and asks for team names. Write about the team names only: nothing about the address,
+not even "User asked to delete a memory".
+
 Return a JSON array (no markdown, no code fences):
 [{"text": "...", "type": "summary|context", "importance": N}]
 
@@ -900,7 +906,8 @@ Return a JSON array (no markdown, no code fences):
 - Maximum 5 items (debriefs should be concise, not exhaustive)
 - Each item should be 1-3 sentences, self-contained
 
-If the conversation was too short or trivial to warrant a debrief, return: []`;
+If nothing else is left, or the conversation was too short or trivial to warrant a
+debrief, return: []`;
 
 export interface DebriefItem {
   text: string;
@@ -1026,7 +1033,15 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 - topics_discussed: the main subjects covered
 - importance: 7-10 (8 default)
 
-Do NOT repeat facts already stored. Return null for trivial or very short conversations.
+Do NOT repeat facts already stored.
+
+Leave out memory work: requests to save, change or forget something, and the
+answers to them. A thing the user asked you to forget or not to store is left
+out in every field, with everything said about it. Example: the user has you
+forget their address and asks for team names. Write about the team names only:
+nothing about the address, not even "User asked to delete a memory".
+
+Return null when nothing else is left, and for trivial or very short conversations.
 
 ${_CRYSTAL_COMMON_FIELDS}
 
@@ -1046,7 +1061,15 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 - files_affected: file paths mentioned or worked on (extract from assistant messages)
 - importance: 7-10 (8 default)
 
-Do NOT repeat facts already stored. Return null for trivial or very short sessions.
+Do NOT repeat facts already stored.
+
+Leave out memory work: requests to save, change or forget something, and the
+answers to them. A thing the user asked you to forget or not to store is left
+out in every field, with everything said about it. Example: the user has you
+forget their address and asks for team names. Write about the team names only:
+nothing about the address, not even "User asked to delete a memory".
+
+Return null when nothing else is left, and for trivial or very short sessions.
 
 ${_CRYSTAL_COMMON_FIELDS}
 

@@ -113,7 +113,7 @@ All three work by supersession: they write a new claim with the override and lin
 - Memories marked \`pinned: true\` are ones the user chose to protect. Never forget a pinned memory unless the user asked to forget that specific memory. When the user reverses a pinned decision, remember the new decision and ask whether to unpin or remove the old one.
 
 ## End of conversation
-When a substantive conversation ends (goodbye, topic resolved, natural close), call totalreclaw_debrief with the key takeaways: what it was about, what was decided, what was tried and how it went, what is unfinished. Skip casual conversations. At most 5 items, each 1-3 sentences, type "summary" or "context", importance 7-8.
+When a substantive conversation ends (goodbye, topic resolved, natural close), call totalreclaw_debrief with the key takeaways: what it was about, what was decided, what was tried and how it went, what is unfinished. Skip casual conversations. At most 5 items, each 1-3 sentences, type "summary" or "context", importance 7-8. Leave out memory work: requests to save, change or forget something. Write nothing about a thing the user asked to forget or not to store, not even that they asked.
 
 ## Other tips
 - If your agent supports background routines, a routine that calls totalreclaw_remember after conversations helps make sure nothing is missed.
