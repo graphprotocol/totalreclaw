@@ -8,9 +8,9 @@
  * asking the user. A token is single use, bound to the fact id AND the new
  * text (a token for text A is refused for text B, as MCP binds
  * `${replacesId}|${newText}`), expires after
- * 30 minutes and cannot be redeemed sooner than 5 seconds after issue (a model
- * retrying inside its own tool loop is rejected, a user answering is not; a
- * weaker guard than a turn counter, as in MCP).
+ * 30 minutes and cannot be redeemed sooner than 5 seconds after issue. It
+ * counts only after a new message of the one who was asked, so a model
+ * retrying inside its own tool loop is rejected.
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -140,20 +140,29 @@ export interface PinConfirmationFields {
 
 /**
  * `null` when the replace may proceed (a valid token at least the minimum age
- * old), else the fields to return. Call only once the target is known pinned.
+ * old, after a new user turn), else the fields to return. Call only once the
+ * target is known pinned. `speaker` is who the call came from.
  */
 export function pinReplaceConfirmation(
   factId: string,
   newText: string,
   token: unknown,
   store: ConfirmationStore = pinConfirmations,
+  speaker: string | null = store.currentSpeaker,
 ): PinConfirmationFields | null {
   const subject = `${factId}|${newText}`;
-  if (typeof token === 'string' && token !== '' && store.redeem(token, CATEGORY, subject) === null) return null;
+  const earlier = store.speakerOf(token);
+  if (
+    typeof token === 'string' && token !== '' && !store.sameTurn(token)
+    && store.redeem(token, CATEGORY, subject) === null
+  ) {
+    return null;
+  }
   return {
     confirmation_required: CATEGORY,
     message: PIN_REPLACE_MESSAGE,
-    confirm_token: store.issue(CATEGORY, subject),
+    // Asked again: it stays the question of the one who was asked first.
+    confirm_token: store.issue(CATEGORY, subject, earlier === undefined ? speaker : earlier),
     next_step:
       'Relay message to the user and wait for their answer. Only if they confirm in a later message, ' +
       'call memory_save again with the same arguments and this confirm_token.',

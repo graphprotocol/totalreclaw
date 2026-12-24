@@ -463,7 +463,7 @@ for (const mode of ['V1', 'V2'] as Mode[]) {
     row.encryptedBlob = enc('fact one');
     const restore = install(sg);
     try {
-      const out = await exportAllFacts(OWNER, 'ab'.repeat(32), key);
+      const { facts: out } = await exportAllFacts(OWNER, 'ab'.repeat(32), key);
       eq(out.map((f) => f.id), [ID], tag('export lists payload ids'));
     } finally {
       restore();
@@ -503,6 +503,7 @@ for (const mode of ['V1', 'V2'] as Mode[]) {
   check(first.kind === 'stop' && first.result.action === 'confirmation_required', 'replaces: a pinned target asks for confirmation');
   const token = first.kind === 'stop' ? String((first.result.details as any)?.confirm_token ?? '') : '';
   now += 60_000; // past the token's minimum age
+  confirmStore.noteUserTurn(); // the user answered
   const second = await gateExplicitSave(pinnedDeps, { text: 'new text', replaces: ID, confirmToken: token });
   check(second.kind === 'proceed' && second.replaceId === ID, 'replaces: the confirm token of the composite form works with the bare id');
 }

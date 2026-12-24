@@ -69,6 +69,7 @@ export interface OpenClawPluginApi {
       channel?: string;
       args?: string;
       commandBody?: string;
+      accountId?: string;
       isAuthorizedSender?: boolean;
       config?: unknown;
     }) => { text: string } | Promise<{ text: string }>;
