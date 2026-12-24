@@ -237,6 +237,14 @@ await check('a value at a length limit is checked before the cut', async () => {
   assert.equal(sends, before);
 });
 
+await check('an import checks the full text before it is shortened', async () => {
+  const before = sends;
+  // The cut at 512 characters would leave 15 of the 16 digits.
+  const out = await importTexts([`${'x'.repeat(512 - 19)} 4111 1111 1111 1111 more`]);
+  assert.equal(out.imported, 0, JSON.stringify(out).slice(0, 400));
+  assert.equal(sends, before);
+});
+
 await check('one yes is used by one call, and ends with the account', async () => {
   const { screenedStore } = await import('./sensitive.js');
   const store = new ConfirmationStore(() => Date.now());
