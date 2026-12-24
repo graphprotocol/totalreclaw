@@ -13,6 +13,7 @@ import {
   updateMarks,
   readCaptureState,
   writeCaptureState,
+  takeNewerMarks,
   type CaptureMark,
 } from '../src/capture/capture-state';
 
@@ -341,6 +342,49 @@ describe('marks for the chats on disk', () => {
     const marks: Record<string, CaptureMark> = { [shrunk]: { offset: 999_999 }, [known]: { offset: 3 } };
     expect(updateMarks(marks, [shrunk, known], 1)).toBe(true);
     expect(marks).toEqual({ [shrunk]: { offset: size(shrunk), turnsAccum: 0, seq: expect.any(Number) }, [known]: { offset: 3 } });
+  });
+});
+
+describe('marks that a program without the lock wrote', () => {
+  const LINE = 'a line\n';
+  const at = (offset: number): CaptureMark => ({ offset, turnsAccum: 0 });
+  /** That program writes the file as a whole, without asking. */
+  const old = (marks: object) => fs.writeFileSync(stateFile, JSON.stringify(marks));
+  const mine = (marks: Record<string, CaptureMark>, holds?: (chat: string) => boolean) => {
+    takeNewerMarks(marks, stateFile, silent, holds);
+    return marks;
+  };
+
+  beforeEach(() => {
+    writeCaptureState(stateFile, {}, silent);
+  });
+
+  it('takes one that is further, also for a chat without a mark', () => {
+    const a = chatFile('a', LINE.repeat(3));
+    const b = chatFile('b', LINE);
+    old({ [a]: at(14), [b]: at(7) });
+    expect(mine({ [a]: at(7) })).toEqual({ [a]: at(14), [b]: at(7) });
+  });
+
+  it('keeps its own when the other is behind, mid-line, past the end or damaged', () => {
+    const a = chatFile('a', LINE.repeat(3));
+    for (const other of [at(0), at(10), at(700), { offset: 'far' }, null]) {
+      old({ [a]: other });
+      expect(mine({ [a]: at(7) })).toEqual({ [a]: at(7) });
+    }
+  });
+
+  it('does not take back what it wrote itself before a cut moved its mark down', () => {
+    const a = chatFile('a', LINE.repeat(3));
+    writeCaptureState(stateFile, { [a]: at(14) }, silent);
+    expect(mine({ [a]: at(7) })).toEqual({ [a]: at(7) });
+  });
+
+  it('leaves a held chat alone, and looks again once it is free', () => {
+    const a = chatFile('a', LINE.repeat(3));
+    old({ [a]: at(14) });
+    expect(mine({ [a]: at(7) }, () => true)).toEqual({ [a]: at(7) });
+    expect(mine({ [a]: at(7) })).toEqual({ [a]: at(14) });
   });
 });
 

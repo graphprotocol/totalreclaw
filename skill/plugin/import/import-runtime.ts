@@ -46,7 +46,7 @@ type StoreExtractedFacts = (
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
   sourceOverride?: string,
-  opts?: { skipStoreGate?: boolean; judge?: boolean },
+  opts?: { skipStoreGate?: boolean; judge?: boolean; onLeftOut?: (count: number) => void },
 ) => Promise<number>;
 let _storeExtractedFacts: StoreExtractedFacts | null = null;
 
@@ -67,11 +67,12 @@ function storeExtractedFacts(
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
   sourceOverride?: string,
+  onLeftOut?: (count: number) => void,
 ): Promise<number> {
   if (!_storeExtractedFacts) throw new Error('import-runtime: configureImportRuntime() not called');
   // Imports stay on the rules: no same-fact judge calls (plan section 7: one
   // LLM call per close pair would multiply across a whole import).
-  return _storeExtractedFacts(facts, logger, sourceOverride, { judge: false });
+  return _storeExtractedFacts(facts, logger, sourceOverride, { judge: false, onLeftOut });
 }
 
 // BUG-2 fix: Skip agent_end extraction during import operations. Import
@@ -320,12 +321,13 @@ export async function handlePluginImportFrom(
     // nonce zombies from blocking subsequent UserOps (AA25).
     let totalStored = 0;
     let storeError: string | undefined;
+    let leftOut = 0;
     const batchSize = 50;
 
     for (let i = 0; i < extractedFacts.length; i += batchSize) {
       const batch = extractedFacts.slice(i, i + batchSize);
       try {
-        const stored = await storeExtractedFacts(batch, logger);
+        const stored = await storeExtractedFacts(batch, logger, undefined, (n) => { leftOut += n; });
         totalStored += stored;
 
         logger.info(
@@ -351,6 +353,7 @@ export async function handlePluginImportFrom(
       imported: totalStored,
       skipped: parseResult.facts.length - totalStored,
       stopped_early: !!storeError,
+      sensitive_left_out: leftOut,
       warnings: importWarnings,
       duration_ms: Date.now() - startTime,
     };

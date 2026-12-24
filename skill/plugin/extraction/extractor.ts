@@ -8,6 +8,7 @@
 import { withoutInjectedBlocks } from './injected-blocks.js';
 import { chatCompletion, resolveLLMConfig } from '../llm/llm-client.js';
 import { llmErrorLabel } from '../llm/llm-error-label.js';
+import { cutChecked } from '../forget/pii-check.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -324,9 +325,9 @@ export function parseEntity(raw: unknown): ExtractedEntity | null {
   if (name.length === 0) return null;
   const type = String(e.type ?? '').toLowerCase() as EntityType;
   if (!ALLOWED_ENTITY_TYPES.has(type)) return null;
-  const entity: ExtractedEntity = { name: name.slice(0, 128), type };
+  const entity: ExtractedEntity = { name: cutChecked(name, 128), type };
   if (typeof e.role === 'string' && e.role.trim().length > 0) {
-    entity.role = e.role.trim().slice(0, 128);
+    entity.role = cutChecked(e.role.trim(), 128);
   }
   return entity;
 }
@@ -486,6 +487,13 @@ Rules:
 3. Skip generic knowledge, greetings, small talk
 4. Score importance 1-10 (5+ = worth storing during compaction)
 5. Every memory MUST attribute a source (provenance critical)
+6. NEVER extract secrets or sensitive identifiers: passwords, PINs, API
+   keys, access tokens, private keys, wallet recovery phrases, payment card
+   numbers, bank account numbers (IBAN), or government ID numbers (passport,
+   national ID, tax number, social security number). Skip the value itself —
+   never copy, paraphrase, or partially mask it. A fact about the item that
+   omits the value is fine ("uses a hardware wallet", "has a Portuguese
+   passport"). Names, e-mail addresses and phone numbers are NOT secrets.
 
 Importance rubric (full 1-10 range, NOT just 7-8):
 - 10: Core identity, never-forget ("remember this forever", name/birthday)
@@ -679,7 +687,7 @@ export function parseFactsResponseForCompaction(
         ? (rawScope as MemoryScope)
         : 'unspecified';
 
-      const reasoning = typeof f.reasoning === 'string' ? f.reasoning.slice(0, 256) : undefined;
+      const reasoning = typeof f.reasoning === 'string' ? cutChecked(f.reasoning, 256) : undefined;
 
       const action = validActions.includes(String(f.action) as ExtractionAction)
         ? (String(f.action) as ExtractionAction)
@@ -694,7 +702,7 @@ export function parseFactsResponseForCompaction(
       }
 
       const extractedFact: ExtractedFact = {
-        text: String(f.text).slice(0, 512),
+        text: cutChecked(String(f.text), 512),
         type,
         source,
         scope,
@@ -924,7 +932,7 @@ export function parseDebriefResponse(response: string): DebriefItem[] {
         const type: 'summary' | 'context' = d.type === 'summary' ? 'summary' : 'context';
         const rawImportance = typeof d.importance === 'number' ? d.importance : 7;
         const importance = Math.max(1, Math.min(10, rawImportance));
-        return { text: String(d.text).slice(0, 512), type, importance };
+        return { text: cutChecked(String(d.text), 512), type, importance };
       })
       .filter((d) => d.importance >= 6)
       .slice(0, 5);
@@ -993,7 +1001,15 @@ const _CRYSTAL_COMMON_FIELDS = `Return a JSON object (no markdown, no code fence
   "open_threads": ["unfinished item 1"],
   "lessons": ["lesson or gotcha 1"],
   "importance": 8
-}`;
+}
+
+NEVER extract secrets or sensitive identifiers: passwords, PINs, API
+   keys, access tokens, private keys, wallet recovery phrases, payment card
+   numbers, bank account numbers (IBAN), or government ID numbers (passport,
+   national ID, tax number, social security number). Skip the value itself —
+   never copy, paraphrase, or partially mask it. A fact about the item that
+   omits the value is fine ("uses a hardware wallet", "has a Portuguese
+   passport"). Names, e-mail addresses and phone numbers are NOT secrets.`;
 
 export const CRYSTAL_SYSTEM_PROMPT_CHAT = `You are crystallising a finished conversation into one structured session summary.
 
@@ -1057,7 +1073,7 @@ export function parseCrystalResponse(
   if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
 
   const d = parsed as Record<string, unknown>;
-  const narrative = typeof d.narrative === 'string' ? d.narrative.trim().slice(0, 512) : '';
+  const narrative = typeof d.narrative === 'string' ? cutChecked(d.narrative.trim(), 512) : '';
   if (narrative.length < 10) return null;
 
   const strList = (key: string): string[] => {
@@ -1174,6 +1190,13 @@ Rules:
 3. Skip generic knowledge, greetings, small talk, ephemeral task coordination
 4. Score importance 1-10 (6+ = worth storing)
 5. Every memory MUST attribute a source (provenance critical)
+6. NEVER extract secrets or sensitive identifiers: passwords, PINs, API
+   keys, access tokens, private keys, wallet recovery phrases, payment card
+   numbers, bank account numbers (IBAN), or government ID numbers (passport,
+   national ID, tax number, social security number). Skip the value itself —
+   never copy, paraphrase, or partially mask it. A fact about the item that
+   omits the value is fine ("uses a hardware wallet", "has a Portuguese
+   passport"). Names, e-mail addresses and phone numbers are NOT secrets.
 
 Importance rubric (use FULL 1-10 range):
 - 10: Critical, core identity, never-forget content
@@ -1371,7 +1394,7 @@ export function parseMergedResponseV1(
           ? (rawScope as MemoryScope)
           : 'unspecified';
 
-      const reasoning = typeof f.reasoning === 'string' ? f.reasoning.slice(0, 256) : undefined;
+      const reasoning = typeof f.reasoning === 'string' ? cutChecked(f.reasoning, 256) : undefined;
 
       const action = validActions.includes(String(f.action) as ExtractionAction)
         ? (String(f.action) as ExtractionAction)
@@ -1386,7 +1409,7 @@ export function parseMergedResponseV1(
       }
 
       const fact: ExtractedFact = {
-        text: String(f.text).slice(0, 512),
+        text: cutChecked(String(f.text), 512),
         type,
         source,
         scope,

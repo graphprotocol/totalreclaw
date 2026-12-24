@@ -182,6 +182,8 @@ import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { screenAutomatic, screenedStore } from './memory/sensitive.js';
+import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
@@ -205,7 +207,11 @@ import {
   stripAccountFields,
   loadCredentialsJson,
   writeCredentialsJson,
-  deleteCredentialsFile,
+  isOtherCredentialsFile,
+  isMarkerOf,
+  savedScopeAddress,
+  saveScopeAddress,
+  type CredentialsFile,
   isRunningInDocker,
   resolveOnboardingState,
   writeOnboardingState,
@@ -337,6 +343,82 @@ let userId: string | null = null;
 let subgraphOwner: string | null = null; // Smart Account address for subgraph queries
 let apiClient: ReturnType<typeof createApiClient> | null = null;
 let initPromise: Promise<void> | null = null;
+const INIT_RETRY_MS = 10_000;
+/** The last failed start: handed on until the pause is over. */
+let initFailure: { at: number; error: unknown } | null = null;
+
+/** The credentials file is not of the phrase in use: it is left as it is. */
+let credentialsFileLeft = false;
+
+// The managed service saves and searches under the Smart Account address only.
+const OWNER_RETRY_MS = 30_000;
+const OWNER_WAIT_MS = 5_000;
+const UNREACHABLE = 'The memory service cannot be reached now';
+const UNREACHABLE_WRITE = `${UNREACHABLE}, so nothing was saved or changed`;
+let ownerLookup: Promise<void> | null = null;
+let ownerLookupAt = 0;
+/** The gateway found an interrupted import while there was no address. */
+let importWaits = false;
+
+/** True while the managed service is set up but there is no address yet. */
+function memoryUnreachable(): boolean {
+  return !needsSetup && isSubgraphMode() && !subgraphOwner;
+}
+
+/** The owner of records and queries. Never the relay's user id in managed mode. */
+function accountOwner(): string {
+  const owner = isSubgraphMode() ? subgraphOwner : userId;
+  if (!owner) throw new Error(UNREACHABLE_WRITE);
+  return owner;
+}
+
+/** The key address of a phrase; empty when it cannot be derived. */
+function eoaOf(phrase: string): string {
+  try {
+    return accountAddress(phrase);
+  } catch {
+    return '';
+  }
+}
+
+/** Looks the address up again: one call at a time, not more often than every 30 s. */
+async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> {
+  if (!ownerLookup) {
+    if (Date.now() - ownerLookupAt < OWNER_RETRY_MS) return;
+    ownerLookupAt = Date.now();
+    const config = getSubgraphConfig();
+    // The time limit is in the shared lookup, so that it always ends.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<never>((_, fail) => {
+      timer = setTimeout(() => fail(new Error('no answer in time')), OWNER_WAIT_MS);
+    });
+    const lookup: Promise<void> = Promise.race([deriveSmartAccountAddress(config.mnemonic, config.chainId), limit])
+      .then(
+        (address) => {
+          if (ownerLookup !== lookup) return; // reset meanwhile
+          subgraphOwner = address;
+          if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), address);
+          logger.info(`Subgraph owner (Smart Account): ${address}`);
+          if (importWaits) {
+            importWaits = false;
+            void resumeInterruptedImport(logger).catch((err: unknown) => {
+              logger.warn(`Import auto-resume failed: ${failureLabel(err)}`);
+            });
+          }
+        },
+        (err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          logger.error(`Smart Account derivation failed: ${msg}.`);
+        },
+      )
+      .finally(() => {
+        clearTimeout(timer);
+        if (ownerLookup === lookup) ownerLookup = null;
+      });
+    ownerLookup = lookup;
+  }
+  await ownerLookup;
+}
 
 // LSH hasher — lazily initialized on first use (needs credentials + embedding dims)
 let lshHasher: LSHHasher | null = null;
@@ -753,7 +835,15 @@ let stagingBannerLogged = false;
  * available here, `needsSetup` is flipped and the `before_tool_call` gate
  * directs the caller to `openclaw totalreclaw onboard`.
  */
+/** Told to the user once, in the next context block. */
+let checkDownNotice = '';
+
 async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
+  // Without the filter every automatic write is left out: say so once, loudly.
+  if (piiDecision('ok').category === FILTER_ERROR_CATEGORY) {
+    checkDownNotice = 'TotalReclaw: the sensitive-data check cannot run, so no memory is saved automatically. Tell the user to reinstall the plugin.';
+    logger.error('TotalReclaw: the sensitive-data check cannot run, so no memory is saved automatically. Reinstall the plugin.');
+  }
   // 3.3.12-rc.1 (F flip): production is the source default for all builds.
   // Staging is opt-in via TOTALRECLAW_SERVER_URL=https://api-staging.totalreclaw.xyz.
   const serverUrl = CONFIG.serverUrl || 'https://api.totalreclaw.xyz';
@@ -830,7 +920,15 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   let existingUserId: string | undefined;
 
   const creds = loadCredentialsJson(CREDENTIALS_PATH);
-  if (creds) {
+  credentialsFileLeft = isOtherCredentialsFile(CREDENTIALS_PATH, masterPassword);
+  // A keychain marker of this phrase: the file stays, its user id is this account's.
+  const ownMarker = credentialsFileLeft && isMarkerOf(creds, eoaOf(masterPassword));
+  if (credentialsFileLeft && !ownMarker) {
+    logger.warn(
+      'TotalReclaw: credentials.json holds another account or an unknown format. It is left as it is; ' +
+        'TOTALRECLAW_RECOVERY_PHRASE is used in memory only.',
+    );
+  } else if (creds) {
     try {
       // Salt may be stored as base64 (plugin-written) or hex (MCP setup-written).
       // Detect format: hex strings are 64 chars of [0-9a-f], base64 uses [A-Z+/=].
@@ -904,7 +1002,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 
     // Persist credentials so we can resume later.
     // Include the mnemonic so hot-reload works without env var.
-    const credsToSave: Record<string, string> = {
+    const credsToSave: CredentialsFile = {
+      ...creds,
       userId,
       salt: keys.salt.toString('base64'),
     };
@@ -912,34 +1011,22 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     if (masterPassword) {
       credsToSave.mnemonic = masterPassword;
     }
-    writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
+    // Asked again: the file may have changed while the registration ran.
+    credentialsFileLeft ||= isOtherCredentialsFile(CREDENTIALS_PATH, masterPassword);
+    if (!credentialsFileLeft) writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
 
     logger.info(`Registered new user: ${userId}`);
   }
 
-  // Derive Smart Account address for subgraph queries (on-chain owner identity).
-  // 3.3.11-rc.3: NEVER fall back to userId on derivation failure — the subgraph's
-  // `owner` field is typed `Bytes!` (0x-prefixed hex) and rejects userId UUIDs
-  // with `Failed to decode Bytes value: Invalid character 'q' at position 0`
-  // (because userIds often start with non-hex chars like q/r/y). When SA
-  // derivation fails the only safe path is to leave subgraphOwner unset and
-  // fail every subsequent on-chain operation with a clear "smart-account
-  // unavailable" error rather than spamming the subgraph with garbage Bytes.
+  // The Smart Account address: the on-chain owner of every record. Without it
+  // nothing is saved or searched; `ensureInitialized` tries again later.
   if (isSubgraphMode()) {
-    try {
-      const config = getSubgraphConfig();
-      subgraphOwner = await deriveSmartAccountAddress(config.mnemonic, config.chainId);
-      logger.info(`Subgraph owner (Smart Account): ${subgraphOwner}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.error(
-        `Smart Account derivation failed: ${msg} — subgraph reads/writes will be skipped this session ` +
-          '(no Bytes-format owner available). Verify mnemonic in credentials.json.',
-      );
-      // Leave subgraphOwner undefined. Code paths that read it must guard
-      // against undefined and skip the subgraph round-trip rather than
-      // sending a malformed query.
-      subgraphOwner = null;
+    await resolveOwner(logger);
+    // The chain is asked at every start, so that a wrongly saved address is
+    // repaired. The saved one, of this phrase, stands in when it cannot be asked.
+    if (!subgraphOwner && !credentialsFileLeft) {
+      subgraphOwner = savedScopeAddress(CREDENTIALS_PATH, eoaOf(masterPassword));
+      if (subgraphOwner) logger.info('Using the saved Smart Account address');
     }
   }
 
@@ -947,7 +1034,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   // If they already have an active Pro subscription, inform them on next conversation start.
   if (existingUserId && authKeyHex) {
     try {
-      const walletAddr = subgraphOwner || userId || '';
+      const walletAddr = isSubgraphMode() ? subgraphOwner : userId;
       if (walletAddr) {
         const billingUrl = CONFIG.serverUrl;
         const resp = await fetch(`${billingUrl}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddr)}`, {
@@ -1009,6 +1096,10 @@ async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Pro
   if (readMostRecentActiveImport()?.status !== 'running') return;
   await ensureInitialized(logger);
   if (needsSetup) return;
+  if (memoryUnreachable()) {
+    importWaits = true;
+    return;
+  }
 
   // 1h freshness auto-resume: if a previous session left an import in running
   // state and last_updated is < 1h ago, re-spawn the background task.
@@ -1065,6 +1156,16 @@ function buildSetupErrorMsg(): string {
 
 const SETUP_ERROR_MSG = buildSetupErrorMsg();
 
+/** A failed start is not kept: after a short pause the next call tries again. */
+function startInit(logger: OpenClawPluginApi['logger']): Promise<void> {
+  if (initFailure && Date.now() - initFailure.at < INIT_RETRY_MS) return Promise.reject(initFailure.error);
+  return (initPromise = initialize(logger).catch((error: unknown) => {
+    initPromise = null;
+    initFailure = { at: Date.now(), error };
+    throw error;
+  }));
+}
+
 /**
  * Ensure `initialize()` has completed (runs at most once).
  *
@@ -1074,16 +1175,14 @@ const SETUP_ERROR_MSG = buildSetupErrorMsg();
  * `completePairing`) or the `tr pair` CLI on another process.
  */
 async function ensureInitialized(logger: OpenClawPluginApi['logger']): Promise<void> {
-  if (!initPromise) {
-    initPromise = initialize(logger);
-  }
-  await initPromise;
+  await (initPromise ?? startInit(logger));
 
   // Hot-reload: if setup is still needed, check if credentials.json
   // now has a mnemonic (written by the pair HTTP route / `tr pair` CLI).
   if (needsSetup) {
     await attemptHotReload(logger);
   }
+  if (memoryUnreachable()) await resolveOwner(logger);
 }
 
 /**
@@ -1116,64 +1215,13 @@ async function attemptHotReload(logger: OpenClawPluginApi['logger']): Promise<vo
 
     // Re-run initialization with the newly available mnemonic.
     needsSetup = false;
-    initPromise = initialize(logger);
-    await initPromise;
+    initFailure = null; // new credentials
+    await startInit(logger);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn(`Hot-reload from credentials.json failed: ${msg}`);
     // Leave needsSetup as true — user will see the setup prompt.
   }
-}
-
-/**
- * Force re-initialization with a specific mnemonic.
- *
- * LEGACY (Phase 3.2): the only caller was the `totalreclaw_setup` agent
- * tool, which was retired because accepting a recovery phrase via an agent
- * tool violated phrase-safety (the phrase must never enter an LLM context).
- * The function currently has NO callers; it is retained because the
- * credential-rotation invariant documented below still describes a real
- * trap for any future credential-rotating surface, and removing the body
- * would lose that institutional knowledge. Safe to delete once confirmed
- * unused across the whole plugin tree.
- *
- * Clears stale credentials from disk so that `initialize()` treats this as
- * a fresh registration and persists the NEW mnemonic + freshly derived
- * salt/userId.
- *
- * Without clearing credentials.json first, `initialize()` would load the
- * OLD salt and userId, derive keys from (new mnemonic + old salt), skip
- * writing credentials (because existingUserId is set), and the new
- * mnemonic would never be persisted — a critical data-loss bug.
- */
-async function forceReinitialization(mnemonic: string, logger: OpenClawPluginApi['logger']): Promise<void> {
-  // Set the runtime override so CONFIG.recoveryPhrase returns this mnemonic.
-  setRecoveryPhraseOverride(mnemonic);
-
-  // CRITICAL: Remove stale credentials so initialize() does a fresh
-  // registration with a new salt. If we leave the old file, initialize()
-  // loads the old salt + userId and never writes the new mnemonic.
-  if (deleteCredentialsFile(CREDENTIALS_PATH)) {
-    logger.info('Cleared stale credentials.json for fresh setup');
-  }
-
-  // Reset module state for a clean re-init.
-  needsSetup = false;
-  authKeyHex = null;
-  encryptionKey = null;
-  dedupKey = null;
-  userId = null;
-  subgraphOwner = null;
-  apiClient = null;
-  lshHasher = null;
-  lshInitFailed = false;
-  masterPasswordCache = null;
-  saltCache = null;
-  firstRunAfterInit = true;
-
-  // Re-run initialization — will register fresh and persist new credentials.
-  initPromise = initialize(logger);
-  await initPromise;
 }
 
 /**
@@ -1307,7 +1355,7 @@ async function loadWriteCandidates(
 
   if (isSubgraphMode()) {
     const results = await searchSubgraph(
-      subgraphOwner || userId,
+      accountOwner(),
       allIndices,
       STORE_DEDUP_MAX_CANDIDATES,
       authKeyHex,
@@ -1399,7 +1447,7 @@ function scheduleDigestRecompile(
   }
 
   const mode = resolveDigestMode();
-  const owner = subgraphOwner || userId;
+  const owner = isSubgraphMode() ? subgraphOwner : userId;
   const authKey = authKeyHex;
   const encKey = encryptionKey;
   const ownerForBatch = subgraphOwner ?? undefined;
@@ -1707,7 +1755,7 @@ async function fetchExistingMemoriesForExtraction(
 
     if (isSubgraphMode()) {
       const rawResults = await searchSubgraph(
-        subgraphOwner || userId,
+        accountOwner(),
         trapdoors,
         limit,
         authKeyHex,
@@ -1718,7 +1766,7 @@ async function fetchExistingMemoriesForExtraction(
           rows.push({ id: r.id, plaintext: decryptFromHex(r.encryptedBlob, encryptionKey) });
         } catch { /* skip undecryptable */ }
       }
-      const hidden = hiddenRows(subgraphOwner || userId, rows, forgottenList(), recentWrites);
+      const hidden = hiddenRows(accountOwner(), rows, forgottenList(), recentWrites);
       for (const [at, r] of rows.entries()) {
         try {
           if (hidden.has(at) || isDigestBlob(r.plaintext)) continue;
@@ -1796,13 +1844,19 @@ async function storeExtractedFacts(
     askedIds?: string[];
     /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
     judge?: boolean;
+    /** Told how many the sensitive-data check left out. */
+    onLeftOut?: (count: number) => void;
   },
 ): Promise<number> {
   if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
+  // A throw, not 0: the caller must not take these turns as read.
+  if (memoryUnreachable()) throw new Error(UNREACHABLE_WRITE);
 
   // Nothing forgotten comes back (#934); an explicit save was asked about.
   const guard = writeGuard(forgottenList(), opts?.askedIds);
   facts = guard.screen(facts);
+  // `memory_save` was checked, and asked about, before it got here.
+  if (sourceOverride !== 'explicit') facts = screenAutomatic(facts, (m) => logger.warn(m), opts?.onLeftOut);
 
   // Phase 1: Generate embeddings for all facts (needed for dedup + storage).
   const embeddingMap = new Map<string, number[]>();
@@ -1873,7 +1927,7 @@ async function storeExtractedFacts(
       const tombstone: FactPayload = {
         id,
         timestamp: new Date().toISOString(),
-        owner: subgraphOwner || userId!,
+        owner: accountOwner(),
         encryptedBlob: '00',
         blindIndices: [],
         decayScore: 0,
@@ -2047,7 +2101,7 @@ async function storeExtractedFacts(
             newClaim: newClaimObj,
             newClaimId: factId,
             newEmbedding: embeddingResult.embedding,
-            subgraphOwner: subgraphOwner || userId!,
+            subgraphOwner: accountOwner(),
             authKeyHex: authKeyHex!,
             encryptionKey: encryptionKey!,
             deps: {
@@ -2119,7 +2173,7 @@ async function storeExtractedFacts(
         const payload: FactPayload = {
           id: factId,
           timestamp: new Date().toISOString(),
-          owner: subgraphOwner || userId!,
+          owner: accountOwner(),
           encryptedBlob: encryptedBlob,
           blindIndices: allIndices,
           decayScore: liveDecayScore(), // live fact = 1.0, importance is in the blob (#789)
@@ -2194,7 +2248,7 @@ async function storeExtractedFacts(
       const submitResult = await sendGuarded({
         guard,
         cache: recentWrites,
-        owner: subgraphOwner || userId!,
+        owner: accountOwner(),
         payloads: pendingPayloads,
         kinds: payloadKinds,
         written,
@@ -2284,13 +2338,14 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
   if (!isSubgraphMode()) return { managed: false, tier: null };
   // One billing answer gives the tier and the contract + chain to write to
   // (#642). The cached tier is a fallback for the gate only, never for routing.
+  const owner = subgraphOwner;
   const plan = await importRoutingPlan({
     relayUrl: CONFIG.serverUrl,
-    walletAddress: authKeyHex ? subgraphOwner || userId || '' : '',
+    walletAddress: authKeyHex ? owner ?? '' : '',
     authKeyHex: authKeyHex ?? undefined,
     warn: (message) => process.stderr.write(`${message}\n`),
   });
-  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: plan.routingProblem };
+  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: owner ? plan.routingProblem : UNREACHABLE_WRITE };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
@@ -2373,15 +2428,13 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     // credentials returning [] is benign; the agent treats empty
     // results as "no memories found").
     await ensureInitialized(logger);
+    // Thrown, so that memory_search says "unavailable" and never "no results".
+    if (memoryUnreachable()) throw new Error(UNREACHABLE);
 
     // Guard: if setup is incomplete OR we're missing the pipeline state,
     // return []. This is fail-soft: the user sees "no memories" rather
     // than a thrown error out of the memory_search tool boundary.
     if (needsSetup || !encryptionKey || !authKeyHex) return [];
-    // subgraphOwner may be null on SA-derivation failure (see initialize()).
-    // The subgraph path requires a non-null owner (Bytes!); if missing,
-    // we cannot run recall — return [].
-    if (isSubgraphMode() && !subgraphOwner) return [];
 
     const k = Math.min(opts?.maxResults ?? getRecallTopK(), 20);
 
@@ -2412,14 +2465,14 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
 
     if (isSubgraphMode()) {
       // --- Subgraph search path (the canonical path for managed installs) ---
-      const factCount = await getSubgraphFactCount(subgraphOwner || userId!, authKeyHex);
+      const factCount = await getSubgraphFactCount(accountOwner(), authKeyHex);
       const pool = computeCandidatePool(factCount);
-      let subgraphResults = await searchSubgraph(subgraphOwner || userId!, allTrapdoors, pool, authKeyHex);
+      let subgraphResults = await searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex);
 
       // Broadened search + merge — vocabulary-mismatch safety net (mirrors
       // the recall tool: ensures "preferences" still matches "prefer").
       try {
-        const broadenedResults = await searchSubgraphBroadened(subgraphOwner || userId!, pool, authKeyHex);
+        const broadenedResults = await searchSubgraphBroadened(accountOwner(), pool, authKeyHex);
         const existingIds = new Set(subgraphResults.map((r) => r.id));
         for (const br of broadenedResults) {
           if (!existingIds.has(br.id)) subgraphResults.push(br);
@@ -2441,7 +2494,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         try {
           const docJson = rows[at].plaintext;
           // Forgotten ones are checked after the ranking.
-          if (!docJson || isDigestBlob(docJson) || justRemoved(subgraphOwner || userId!, result.id, recentWrites)) continue;
+          if (!docJson || isDigestBlob(docJson) || justRemoved(accountOwner(), result.id, recentWrites)) continue;
           const doc = readClaimFromBlob(docJson);
 
           let decryptedEmbedding: number[] | undefined;
@@ -2575,6 +2628,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     id,
   ): Promise<{ id: string; plaintext: string } | null> => {
     await ensureInitialized(logger);
+    if (memoryUnreachable()) throw new Error(UNREACHABLE);
 
     // Fail-soft on missing setup / encryption key.
     if (needsSetup || !encryptionKey || !authKeyHex) return null;
@@ -2727,10 +2781,10 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         input,
       ),
   });
-  const store = guardedStore(saveTool, forgottenList, {
+  const store = screenedStore(guardedStore(saveTool, forgottenList, {
     ensureInit: () => ensureInitialized(logger),
     embed: (text) => generateEmbedding(text),
-  });
+  }), (m) => logger.info(m));
 
   // -------------------------------------------------------------------
   // curate(): the CURATION closure (#573). Routes pin / unpin / retype /
@@ -2824,7 +2878,25 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           },
   });
 
-  return { recall, getById, store, curate, forget, quota, pinned };
+  /** True when a write cannot go out; asks for the address first. */
+  const unreachable = async (): Promise<boolean> => {
+    await ensureInitialized(logger).catch(() => {}); // the tool reports its own setup errors
+    return memoryUnreachable();
+  };
+  return {
+    recall,
+    getById,
+    store: async (input) =>
+      (await unreachable()) ? { ok: false, stored: 0, error: UNREACHABLE_WRITE } : store(input),
+    curate: async (input) =>
+      (await unreachable())
+        ? { ok: false, op: input.op, fact_id: input.factId, error: UNREACHABLE_WRITE }
+        : curate(input),
+    forget: async (memoryId, confirmToken) =>
+      (await unreachable()) ? { deleted: false, error: UNREACHABLE_WRITE } : forget(memoryId, confirmToken),
+    quota,
+    pinned,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -3210,7 +3282,7 @@ const plugin = {
           hookCaptures: () => agentEndCaptures,
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
-          isPairingPending: () => needsSetup,
+          isPairingPending: () => needsSetup || memoryUnreachable(),
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
           getExtractInterval,
@@ -3555,10 +3627,7 @@ const plugin = {
                 if (!authKeyHex) {
                   throw new Error('Auth credentials are not available. Pair first (`openclaw totalreclaw pair`).');
                 }
-                const walletAddr = subgraphOwner || userId || '';
-                if (!walletAddr) {
-                  throw new Error('Wallet address not available. Ensure the plugin is fully initialized.');
-                }
+                const walletAddr = accountOwner();
 
                 const response = await fetch(`${CONFIG.serverUrl}/v1/billing/checkout`, {
                   method: 'POST',
@@ -3681,11 +3750,16 @@ const plugin = {
               `pair: scope_address derivation failed (will retry lazily): ${err instanceof Error ? err.message : String(err)}`,
             );
           }
+          // Again, right before the write: another pairing may have finished
+          // during the address lookup.
+          if (existingAccountGuard(CREDENTIALS_PATH, { replace: false })) {
+            return { state: 'error', error: 'existing_account' };
+          }
           const creds = loadCredentialsJson(CREDENTIALS_PATH) ?? {};
           // Fresh slate for account fields: nothing of an older account
           // (salt, address) may be inherited by the new phrase.
           const next: typeof creds = { ...stripAccountFields(creds), mnemonic };
-          if (scopeAddress) next.scope_address = scopeAddress;
+          if (scopeAddress) Object.assign(next, { scope_address: scopeAddress, scope_address_eoa: eoaOf(mnemonic) });
           if (!writeCredentialsJson(CREDENTIALS_PATH, next)) {
             return { state: 'error', error: 'credentials_write_failed' };
           }
@@ -4024,7 +4098,7 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         const evt = event as { toolName?: string } | undefined;
         const toolName = evt?.toolName;
-        if (!toolName || !isGatedToolName(toolName)) {
+        if (!toolName || !isGatedToolName(toolName) || credentialsFileLeft) {
           return undefined;
         }
         // Where memory is off the tool itself says so, and no setup hint is shown.
@@ -4070,6 +4144,12 @@ const plugin = {
           // Taken after init, which sets the welcome-back text.
           const notices = { stagingBannerShown, firstRunWelcomeShown, firstRunAfterInit, welcomeBackMessage };
           keep(() => ({ stagingBannerShown, firstRunWelcomeShown, firstRunAfterInit, welcomeBackMessage } = notices));
+
+          if (memoryUnreachable()) {
+            api.logger.warn(`Automatic recall: ${UNREACHABLE}`);
+            dontKeep();
+            return { prependContext: 'TotalReclaw cannot reach the memory service now; do not say that there are no memories.' };
+          }
 
           // Skip trivial or missing prompts.
           if (evt.prompt.length < 5) {
@@ -4228,7 +4308,7 @@ const plugin = {
             if (!cache && authKeyHex) {
               // Cache is stale or missing — fetch fresh billing status.
               const billingUrl = CONFIG.serverUrl;
-              const walletParam = encodeURIComponent(subgraphOwner || userId || '');
+              const walletParam = encodeURIComponent(accountOwner());
               const billingResp = await fetch(`${billingUrl}/v1/billing/status?wallet_address=${walletParam}`, {
                 method: 'GET',
                 headers: buildRelayHeaders({ 'Authorization': `Bearer ${authKeyHex}`, 'Accept': 'application/json' }),
@@ -4270,10 +4350,10 @@ const plugin = {
             // digest triggers a background recompile (non-blocking).
             const digestMode = resolveDigestMode();
             logDigestModeOnce(digestMode, api.logger);
-            if (isFirstTurn(event as PromptBuildEvent) && digestMode !== 'off' && encryptionKey && authKeyHex && (subgraphOwner || userId)) {
+            if (isFirstTurn(event as PromptBuildEvent) && digestMode !== 'off' && encryptionKey && authKeyHex) {
               try {
                 const injectResult = await maybeInjectDigest({
-                  owner: subgraphOwner || userId!,
+                  owner: accountOwner(),
                   authKeyHex: authKeyHex!,
                   encryptionKey: encryptionKey!,
                   mode: digestMode,
@@ -4331,9 +4411,9 @@ const plugin = {
             };
             let subgraphResults: Awaited<ReturnType<typeof searchSubgraph>> = [];
             try {
-              const factCount = await getSubgraphFactCount(subgraphOwner || userId!, authKeyHex!);
+              const factCount = await getSubgraphFactCount(accountOwner(), authKeyHex!);
               const pool = computeCandidatePool(factCount);
-              subgraphResults = await searchSubgraph(subgraphOwner || userId!, allTrapdoors, pool, authKeyHex!);
+              subgraphResults = await searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex!);
             } catch (err) {
               searchFailed(err instanceof Error ? err.name : typeof err);
               return undefined;
@@ -4344,7 +4424,7 @@ const plugin = {
             // The reranker handles scoring; extra cost is ~1 GraphQL query per recall.
             try {
               const broadPool = computeCandidatePool(0);
-              const broadenedResults = await searchSubgraphBroadened(subgraphOwner || userId!, broadPool, authKeyHex!);
+              const broadenedResults = await searchSubgraphBroadened(accountOwner(), broadPool, authKeyHex!);
               // Merge broadened results with existing (deduplicate by ID)
               const existingIds = new Set(subgraphResults.map(r => r.id));
               for (const br of broadenedResults) {
@@ -4378,7 +4458,7 @@ const plugin = {
                 // Filter out digest infrastructure blobs — they have no user
                 // text and should never surface in recall results.
                 if (isDigestBlob(docJson)) continue;
-                if (justRemoved(subgraphOwner || userId!, result.id, recentWrites)) continue;
+                if (justRemoved(accountOwner(), result.id, recentWrites)) continue;
                 const doc = readClaimFromBlob(docJson);
 
                 let decryptedEmbedding: number[] | undefined;
@@ -4574,7 +4654,9 @@ const plugin = {
           const found = await keepNoticesUnlessDelivered((keep) =>
             buildRecallContext(event, keep, (block) => (digest = block), dontKeep),
           );
-          return withDigest(found, digest);
+          const notice = checkDownNotice;
+          checkDownNotice = '';
+          return withDigest(withDigest(found, digest), notice);
         });
       },
       { priority: 10, timeoutMs: HOOK_BUDGET_MS },
@@ -4673,6 +4755,11 @@ const plugin = {
               sessionMarks.pending(session, evt.messages!);
               if (quotaUsedUp()) {
                 api.logger.info('agent_end: monthly allowance used up; not extracting');
+                cycleDone();
+                return;
+              }
+              if (memoryUnreachable()) {
+                api.logger.info(`agent_end: ${UNREACHABLE}; not read`);
                 cycleDone();
                 return;
               }
@@ -4783,6 +4870,10 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
+          if (memoryUnreachable()) {
+            api.logger.info(`before_compaction: ${UNREACHABLE}; nothing read`);
+            return;
+          }
           markLogger = api.logger;
           const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
@@ -4863,6 +4954,10 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
+          if (memoryUnreachable()) {
+            api.logger.info(`before_reset: ${UNREACHABLE}; nothing read`);
+            return;
+          }
           markLogger = api.logger;
           const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
@@ -5031,8 +5126,13 @@ export function __resetForTesting(): void {
   dedupKey = null;
   userId = null;
   subgraphOwner = null;
+  ownerLookup = null;
+  ownerLookupAt = 0;
+  importWaits = false;
+  credentialsFileLeft = false;
   apiClient = null;
   initPromise = null;
+  initFailure = null;
   lshHasher = null;
   lshInitFailed = false;
   masterPasswordCache = null;
