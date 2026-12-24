@@ -1177,6 +1177,7 @@ class TotalReclaw:
         profile: str = "background",
         deadline_s: Optional[float] = None,
         on_lost: Optional[Callable[[list[str]], Any]] = None,
+        pinned: bool = False,
     ) -> str:
         """Store a fact. Returns the fact ID.
 
@@ -1236,6 +1237,8 @@ class TotalReclaw:
         on_lost : callable, optional
             ``on_lost(fact_ids)``: called when an accepted write is later
             proven replaced, dropped or reverted.
+        pinned : bool, default False
+            Store the fact pinned: it takes the place of a pinned one.
         """
         await self._ensure_address()
         await self._ensure_registered()
@@ -1271,6 +1274,7 @@ class TotalReclaw:
             on_lost=on_lost,
             on_blob=ledger_for(self).record_blob,
             write_id=write["_write_id"],
+            pinned=pinned,
         )
 
     async def remember_batch(
