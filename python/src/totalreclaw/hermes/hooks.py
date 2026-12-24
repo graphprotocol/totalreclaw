@@ -35,6 +35,8 @@ from totalreclaw.agent.lifecycle import (
     _local_vault,
     _owner_addresses,
     _enqueue_unprocessed,
+    _mark_saves,
+    _mark_saves,
     _last_message_time,
     _outage_streak,
     _set_flag,
@@ -52,6 +54,11 @@ from totalreclaw.agent.pending_drain import (
     holding as _holding_claim,
     release_record,
     take_dropped_notice,
+    count_refusal,
+    mark_refused,
+    take_refused_notice,
+    REFUSALS,
+    REFUSED_IN_A_ROW,
 )
 from totalreclaw.agent.recall import auto_recall
 from totalreclaw.pii import note_turn_completed as _pii_note_turn_completed
@@ -640,7 +647,10 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
                     # Only the batches that were waiting: a batch queued again
                     # by this drain is for a later one.
                     nonlocal waiting
-                    got = claim_pending(owners, limit=min(limit, waiting), vault=vault) if waiting else []
+                    got = claim_pending(
+                        owners, limit=min(limit, waiting), vault=vault,
+                        skip=getattr(state, "_extraction_refused", None) or (),
+                    ) if waiting else []
                     waiting -= len(got)
                     return got
 
@@ -697,7 +707,7 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
                         "totalreclaw_upgrade or visit "
                         "https://totalreclaw.xyz/pricing."
                     )
-                state.set_quota_warning(
+                state.push_quota_notice(
                     f"TotalReclaw: {used}/{limit} memories used this month "
                     f"({pct}%). {nudge}"
                 )
@@ -843,7 +853,9 @@ def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
     total = 0
     try:
         total = _drain_batches(state, batches, more)
-        if isinstance(getattr(state, "_extraction_give_back", None), str):
+        if getattr(state, "_extraction_refused", None) or isinstance(
+            getattr(state, "_extraction_give_back", None), str
+        ):
             _tell_waiting(state)
         dropped = take_dropped_notice()
         if dropped:
@@ -926,6 +938,11 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
     )
     total = 0
     idx = -1
+    refused: list[str] = []  # batches the model refused in this pass
+    countable: list[str] = []  # of those, the refusals that are about the text
+    answered = False  # a model answered for another batch
+    in_a_row = 0
+    _set_flag(state, "_extraction_refused", refused)
     while True:
         idx += 1
         if idx > 0 and deadline - _clock() < _stage_estimate("extract"):
@@ -942,6 +959,9 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         batch = batches[idx]
         msgs, session_id, attempts, want_crystal, source_at = _batch_fields(batch)
 
+        # Read by the worker: a batch without messages was not answered.
+        _set_flag(state, "_extraction_answered", False)
+        _set_flag(state, "_extraction_countable", False)
         if isolate:
             state.clear_messages()
         added = 0
@@ -951,6 +971,9 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
             if role and content:
                 state.add_message(role, content)
                 added += 1
+                held = getattr(state, "_messages", None)
+                if msg.get("explicit_save") and held:
+                    held[-1]["explicit_save"] = True
 
         if added == 0:
             _discard_journal(state, tokens[idx])
@@ -988,7 +1011,21 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
 
         why = getattr(state, "_extraction_give_back", None)
         if isinstance(why, str):
-            for token in tokens[idx:]:
+            rest = tokens[idx:]
+            if why in REFUSALS:
+                # Maybe this conversation only: go on with the next one.
+                release_record(tokens[idx], vault=_local_vault(state), to_back=True)
+                refused.append(tokens[idx])
+                if getattr(state, "_extraction_countable", False) is True:
+                    countable.append(tokens[idx])
+                    mark_refused(tokens[idx], vault=_local_vault(state))
+                in_a_row += 1
+                if isolate:
+                    state.clear_messages()
+                    if in_a_row < REFUSED_IN_A_ROW:
+                        continue
+                rest = tokens[idx + 1:]
+            for token in rest:
                 release_record(
                     token, vault=_local_vault(state),
                     # A request that fails may fail for this conversation
@@ -1036,9 +1073,15 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         # A batch that was queued again (reads still paused) has not landed.
         if not requeued:
             total += added
+            in_a_row = 0
+            answered = answered or getattr(state, "_extraction_answered", False) is True
 
         if isolate:
             state.clear_messages()
+
+    if answered:
+        for token in countable:
+            count_refusal(token, vault=_local_vault(state))
 
     return total
 
@@ -1204,6 +1247,14 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                     state.push_quota_notice(notice)
             except Exception as e:
                 logger.debug("pending store notice failed (%s)", type(e).__name__)
+    try:
+        owners = _owner_addresses(state)
+        dropped = take_refused_notice(owners, vault=_local_vault(state)) if owners else None
+        if dropped:
+            state.push_quota_notice(dropped)
+    except Exception as e:
+        logger.debug("dropped-conversation notice failed (%s)", type(e).__name__)
+
     quota_warning = state.get_quota_warning()
     if quota_warning:
         context_parts.append(quota_warning)
@@ -1671,7 +1722,7 @@ def _journal_messages(
     token = uuid.uuid4().hex
     try:
         where = _enqueue_messages(
-            owner, list(messages), session_id=session_id, token=token, crystal=crystal,
+            owner, _mark_saves(state, messages), session_id=session_id, token=token, crystal=crystal,
             attempts=attempts, source_at=source_at, vault=_local_vault(state),
         )
     except Exception as exc:
