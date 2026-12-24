@@ -46,8 +46,8 @@ afterEach(() => {
 });
 
 const turn = (i: number): string =>
-  `${JSON.stringify({ type: 'prompt.submitted', data: { prompt: `fact ${i}` } })}\n` +
-  `${JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
+  `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: `fact ${i}` } })}\n` +
+  `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
 
 /**
  * A home with one chat of four turns and a state file that another reader wrote.
@@ -57,11 +57,14 @@ function makeHome(state: (chat: string) => unknown): { home: string; chat: strin
   const home = fs.mkdtempSync(path.join(root, 'home-'));
   const sessions = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
   fs.mkdirSync(sessions, { recursive: true });
+  fs.writeFileSync(path.join(sessions, 'sessions.json'), '{}');
   const chat = path.join(sessions, 's.trajectory.jsonl');
   fs.writeFileSync(chat, [1, 2, 3, 4].map(turn).join(''));
   fs.mkdirSync(path.join(home, '.totalreclaw'), { recursive: true });
   const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
   fs.writeFileSync(stateFile, JSON.stringify({ [chat]: { offset: 0, turnsAccum: 0 }, ...(state(chat) as object) }));
+  // The group rule has run here before: the waiting chat is not from before it.
+  fs.writeFileSync(path.join(home, '.totalreclaw', 'groups-marks.json'), JSON.stringify({ marks: {}, gateSince: 0 }));
   return { home, chat, stateFile };
 }
 
@@ -446,3 +449,24 @@ test.each<[string, number | string]>([['HTTP 401', 401], ['HTTP 402', 402], ['HT
   },
   90_000,
 );
+
+test('the status names skipped groups and says that jobs are not saved', async () => {
+  const relay = await listen(relayHandler);
+  const server = await startServer(relay.url, { ZAI_API_KEY: 'test-key-not-real', ZAI_BASE_URL: 'http://127.0.0.1:1' });
+  try {
+    const started = { sessionKey: 'agent:main:telegram:direct:1', type: 'session.started', data: { trigger: 'cron' } };
+    fs.writeFileSync(server.chat, `${JSON.stringify(started)}\n${fs.readFileSync(server.chat, 'utf-8')}`);
+    fs.writeFileSync(
+      path.join(server.home, '.totalreclaw', 'groups-seen.json'),
+      JSON.stringify({ seen: [{ id: 'telegram:-100', name: 'Family', n: 1 }], next: 2 }),
+    );
+    await server.waitFor(/memory is off for this chat/);
+    const status = await server.status();
+    expect(status.groups_not_saved).toEqual([{ id: 'telegram:-100', name: 'Family' }]);
+    expect(status.automatic_capture).toMatchObject({ enabled: true, not_saved: expect.stringContaining('groups allow jobs') });
+    expect(status.formatted).toContain('are not saved');
+  } finally {
+    server.stop();
+    relay.close();
+  }
+}, 60_000);
