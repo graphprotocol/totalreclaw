@@ -3211,9 +3211,8 @@ def _check_against_pins(crystal, client, llm_config, until: float, dropped: Opti
         scores = [c for c in (_cosine_or_none(v, getattr(pin, "embedding", None)) for v in vectors) if c is not None]
         if scores:
             return max(scores)
-        words = _words(pin.text)  # no vector: chosen by shared words
-        shared = len(words & said)
-        return max(shared / len(words), CRYSTAL_PIN_MIN_COSINE) if shared else 0.0
+        # No vector: asked when it shares a word, after every pin that has one.
+        return CRYSTAL_PIN_MIN_COSINE if _words(pin.text) & said else 0.0
 
     ranked = sorted(((_closeness(p), p) for p in pins), key=lambda x: -x[0])
     close = [p for c, p in ranked if c >= CRYSTAL_PIN_MIN_COSINE][:CRYSTAL_PIN_MAX_FACTS]

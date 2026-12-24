@@ -366,3 +366,13 @@ def test_the_finalize_budget_reaches_the_check(monkeypatch):
     hooks._finalize_one_conversation(state, hooks._clock() + 5)
 
     assert 0 < seen[0] - time.monotonic() <= 5
+
+
+def test_pins_without_a_vector_do_not_push_out_a_close_pin(run):
+    blind = [
+        SimpleNamespace(id=f"b{i}", text="User keeps Postgres analytics notes.", pinned=True, embedding=None)
+        for i in range(lifecycle.CRYSTAL_PIN_MAX_FACTS)
+    ]
+    close = SimpleNamespace(id="p9", text="Analytics moves to ClickHouse.", pinned=True, embedding=[1.0, 0.9])
+    _, asked = run(_crystal(), [set()] * 4, found=(*blind, close))
+    assert close.text in [pinned for pinned, _ in asked]
