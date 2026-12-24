@@ -307,41 +307,44 @@ def _run_relay_pair_on_thread(
         """Synchronous credential write — runs on the thread's executor."""
         from .auto_migrate import credentials_file_holds_account, stored_text_for
 
+        from ..credential_provider import PAIRING_LOCK_WAIT_S, credentials_lock
+
         phrase = stored_text_for(phrase)
-        kept = None
-        # A replace session is here only after the user confirmed on the
-        # pairing page. A stored account that appeared later is kept too.
-        replacing = replace or credentials_file_holds_account()
-        if replacing:
-            # Outside the try so a failure nacks the relay untouched.
-            from .auto_migrate import preserve_credentials_before_replace
-
-            kept = preserve_credentials_before_replace()
-        try:
-            state.configure(phrase, require_save=True) if replacing else state.configure(phrase)
+        with credentials_lock(wait_s=PAIRING_LOCK_WAIT_S):
+            kept = None
+            # A replace session is here only after the user confirmed on the
+            # pairing page. A stored account that appeared later is kept too.
+            replacing = replace or credentials_file_holds_account()
             if replacing:
-                from .auto_migrate import finish_credentials_replace
+                # Outside the try so a failure nacks the relay untouched.
+                from .auto_migrate import preserve_credentials_before_replace
 
-                finish_credentials_replace(kept)
-            client = state.get_client()
-            eoa = client.eoa_address if client else None
-            logger.info(
-                "pair.relay_decrypt_ok token=%s… eoa=%s",
-                token_tag,
-                eoa or "unknown",
-            )
-            return {"state": "active", "account_id": eoa}
-        except Exception as err:
-            if replacing:
-                from .auto_migrate import abort_credentials_replace
+                kept = preserve_credentials_before_replace()
+            try:
+                state.configure(phrase, require_save=True)
+                if replacing:
+                    from .auto_migrate import finish_credentials_replace
 
-                abort_credentials_replace(kept)
-            logger.error(
-                "pair.relay_decrypt_failed token=%s… stage=configure err=%s",
-                token_tag,
-                type(err).__name__,
-            )
-            return {"state": "error", "error": str(err)}
+                    finish_credentials_replace(kept)
+                client = state.get_client()
+                eoa = client.eoa_address if client else None
+                logger.info(
+                    "pair.relay_decrypt_ok token=%s… eoa=%s",
+                    token_tag,
+                    eoa or "unknown",
+                )
+                return {"state": "active", "account_id": eoa}
+            except Exception as err:
+                if replacing:
+                    from .auto_migrate import abort_credentials_replace
+
+                    abort_credentials_replace(kept)
+                logger.error(
+                    "pair.relay_decrypt_failed token=%s… stage=configure err=%s",
+                    token_tag,
+                    type(err).__name__,
+                )
+                return {"state": "error", "error": str(err)}
 
     def _thread_main() -> None:
         logger.info("pair.relay_completion_started")

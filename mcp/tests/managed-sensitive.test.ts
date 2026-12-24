@@ -95,6 +95,32 @@ test('debrief: a sensitive list entry never reaches the prepared memory', async 
 
 test('debrief: a sensitive item of facts[] is reported, the others go on', async () => {
   const out = await call(h.handleDebriefSubgraph, { facts: [{ text: `card is ${CARD}` }, { text: 'User moved to Porto' }] });
-  expect(out.results).toMatchObject([{ success: false, index: 0, blocked: 'sensitive' }]);
+  // The preparation of the other one fails here, so it is reported too.
+  expect(out.results).toMatchObject([
+    { success: false, index: 0, blocked: 'sensitive' },
+    { success: false, index: 1, error: expect.stringContaining('not stored') },
+  ]);
   expect(prepared.map((b) => JSON.parse(b).text)).toEqual(['User moved to Porto']);
+});
+
+test('debrief: a value split over the narrative and a list entry asks, nothing is prepared', async () => {
+  const out = await call(h.handleDebriefSubgraph, {
+    crystal: { narrative: 'User reset the door PIN code', key_outcomes: ['4821'] },
+  });
+  expect(out).toMatchObject({ success: false, blocked: 'sensitive', category: 'password' });
+  expect(prepared).toEqual([]);
+});
+
+test('debrief: a filter that fails on a list entry answers with an error, nothing is prepared', async () => {
+  pii._setPiiFilterForTests((text) => {
+    if (text.includes('boom')) throw new Error('no filter');
+    return JSON.stringify({ decision: 'allow' });
+  });
+  const out = await call(h.handleDebriefSubgraph, {
+    crystal: { narrative: 'Planned the trip to Porto', key_outcomes: ['boom'] },
+  });
+  pii._setPiiFilterForTests(null);
+  expect(out).toMatchObject({ success: false });
+  expect(String(out.error)).toContain('not stored');
+  expect(prepared).toEqual([]);
 });

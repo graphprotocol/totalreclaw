@@ -290,7 +290,7 @@ export function removalFailure(error: unknown, quotaMessage: () => string): stri
   return `An older memory that was to be removed with this write may still be there. ${causeOf(error, quotaMessage, true)}`;
 }
 
-const UNCONFIRMED_TEXT = 'May be stored; check with totalreclaw_recall before you save it again.';
+export const UNCONFIRMED_TEXT = 'May be stored; check with totalreclaw_recall before you save it again.';
 
 /**
  * What a call says when not every fact is stored: the fields of the answer, and
@@ -390,10 +390,15 @@ export function submitRewrite<R extends { success: boolean }>(opts: {
   owner: string;
   list: ForgottenList;
   rewrite: Rewrite;
+  /** Encoded bytes of the payloads, which go in one operation. */
+  payloadBytes?: number;
   submit: (beforeSend: () => void) => Promise<R>;
   outcome: (error: unknown) => 'refused' | 'unknown';
 }): Promise<R> {
   const { core, cache, owner, list, rewrite } = opts;
+  if ((opts.payloadBytes ?? 0) > MAX_FACT_BYTES) {
+    return Promise.reject(new Error('This memory is too long to change. Save it again as shorter facts.'));
+  }
   return submitTracked({
     cache,
     owner,
