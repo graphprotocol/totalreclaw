@@ -12,6 +12,8 @@ import { createForgetOp, guardCuration, type ForgetOpDeps } from './forget-op.js
 import { ForgottenList } from '../forget/guard.js';
 import { RecentWrites } from '../forget/recent-writes.js';
 import { pinConfirmations } from './pin-confirm.js';
+import { createChatGate } from '../chat-groups/gate.js';
+import { createMemoryForgetTool } from './tools.js';
 import type { FactPayload } from '../subgraph/subgraph-store.js';
 
 // A forget also cleans the decision log: never the developer's own one.
@@ -158,7 +160,7 @@ tests.push(['pin and retype hand over their rows before they submit', async () =
 
 tests.push(['the message hook counts the turn, the agent run does not', async () => {
   const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-  assert.match(source, /pinConfirmations\.noteUserTurn\(`\$\{channel\}\\n\$\{sender\}`, sessionKey\);/);
+  assert.match(source, /pinConfirmations\.noteUserTurn\(`\$\{channel\}\\n\$\{author\}`, sessionKey\);/);
   assert.equal(source.match(/noteUserTurn/g)?.length, 1);
 }]);
 
@@ -258,6 +260,37 @@ tests.push(['a yes counts only after a later message of the same speaker', async
   assert.equal(v.sends.length, 0);
   pinConfirmations.noteUserTurn('chat\nalice');
   const out = await later(() => forget(v.deps, target, again.confirm_token));
+  assert.equal(out.deleted, true, JSON.stringify(out));
+}]);
+
+tests.push(['through the guarded memory_forget, only the chat that asked gives the yes', async () => {
+  const v = vault();
+  const target = v.add(SCUBA, { pin_status: 'pinned' });
+  const op = createForgetOp();
+  const gate = createChatGate({ dir: '/nonexistent', log: () => {}, entry: async () => undefined });
+  gate.tool = async () => ({ on: true }) as never;
+  let tool!: { execute: (id: string, params: unknown) => Promise<unknown> };
+  gate.guard({ registerTool: (factory: (ctx: unknown) => never) => { tool = factory({ sessionKey: 'chat:a' }); } })
+    .registerTool(() => createMemoryForgetTool((id, token) => op(v.deps, id, token)) as never);
+  const call = async (confirm_token?: string) => {
+    const out = await tool.execute('c', { memory_id: target, confirm_token }) as { content: Array<{ text: string }> };
+    return JSON.parse(out.content[0].text) as Record<string, any>;
+  };
+  const realNow = Date.now;
+  let ahead = 100_000;
+  const later = async <T>(run: () => Promise<T>) => {
+    const offset = (ahead += 10_000);
+    Date.now = () => realNow() + offset;
+    try { return await run(); } finally { Date.now = realNow; }
+  };
+  pinConfirmations.noteUserTurn('web\n', 'chat:a');
+  const asked = await call();
+  pinConfirmations.noteUserTurn('web\n', 'chat:b');
+  const elsewhere = await later(() => call(asked.confirm_token));
+  assert.equal(elsewhere.confirmation_required, 'pinned_forget', JSON.stringify(elsewhere));
+  assert.equal(v.sends.length, 0);
+  pinConfirmations.noteUserTurn('web\n', 'chat:a');
+  const out = await later(() => call(elsewhere.confirm_token));
   assert.equal(out.deleted, true, JSON.stringify(out));
 }]);
 

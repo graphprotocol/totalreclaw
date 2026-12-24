@@ -28,27 +28,58 @@ const CATEGORY = 'pinned_replace';
  * key in the tool's context can differ (OpenClaw 2026.6.11, direct chats), so
  * the run's hooks are asked first, by session id.
  */
-const chats = new AsyncLocalStorage<string | undefined>();
+/** `sender`: who the host says the turn of this call is from. */
+const chats = new AsyncLocalStorage<{ chat?: string; sender?: string }>();
 const runKeys = new Map<string, string>();
+/** A tool context's key -> the key its messages carry, where the two differ. */
+const aliases = new Map<string, string>();
+/** A sub-agent's session -> the session that started it. */
+const parents = new Map<string, string>();
 const RUN_KEYS_MAX = 256;
+const PARENT_DEPTH = 8;
 
-type RunContext = { sessionId?: unknown; sessionKey?: unknown } | undefined;
+function keep(map: Map<string, string>, key: string, value: string): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > RUN_KEYS_MAX) map.delete(map.keys().next().value as string);
+}
+
+type RunContext = { sessionId?: unknown; sessionKey?: unknown; requesterSenderId?: unknown } | undefined;
 
 /** `before_prompt_build`: which session key a run belongs to. */
 export function noteRun(ctx: unknown): void {
   const { sessionId, sessionKey } = (ctx as RunContext) ?? {};
   if (typeof sessionId !== 'string' || typeof sessionKey !== 'string' || !sessionId || !sessionKey) return;
-  runKeys.delete(sessionId);
-  runKeys.set(sessionId, sessionKey);
-  if (runKeys.size > RUN_KEYS_MAX) runKeys.delete(runKeys.keys().next().value as string);
+  keep(runKeys, sessionId, sessionKey);
+}
+
+/** `subagent_spawned`: what a sub-agent asks, the user of its parent answers. */
+export function noteSpawn(event: unknown, ctx: unknown): void {
+  const child = (ctx as { childSessionKey?: unknown })?.childSessionKey
+    ?? (event as { childSessionKey?: unknown })?.childSessionKey;
+  const parent = (ctx as { requesterSessionKey?: unknown })?.requesterSessionKey;
+  if (typeof child === 'string' && typeof parent === 'string' && child && parent) keep(parents, child, parent);
 }
 
 /** Run a tool call in the chat that its context names. */
 export function inChat<T>(ctx: unknown, run: () => T): T {
-  const { sessionId, sessionKey } = (ctx as RunContext) ?? {};
-  const chat = (typeof sessionId === 'string' ? runKeys.get(sessionId) : undefined)
-    ?? (typeof sessionKey === 'string' ? sessionKey : undefined);
-  return chats.run(chat, run);
+  const { sessionId, sessionKey, requesterSenderId } = (ctx as RunContext) ?? {};
+  const hookKey = typeof sessionId === 'string' ? runKeys.get(sessionId) : undefined;
+  if (hookKey && typeof sessionKey === 'string' && sessionKey !== hookKey) keep(aliases, sessionKey, hookKey);
+  const chat = hookKey ?? (typeof sessionKey === 'string' ? sessionKey : undefined);
+  const sender = typeof requesterSenderId === 'string' ? requesterSenderId.trim() : '';
+  return chats.run({ chat, ...(sender ? { sender } : {}) }, run);
+}
+
+/**
+ * Who wrote a message. In a group the host gives the group's address as the
+ * sender, so only the sender id tells the members apart: `null` without one,
+ * and then the message is nobody's answer.
+ */
+export function authorOf(from: string, senderId: unknown, sessionKey: unknown): string | null {
+  const id = String(senderId ?? '').trim();
+  if (id) return id;
+  return [from, String(sessionKey ?? '')].some((a) => /(^|:)(group|channel):/.test(a)) ? null : from;
 }
 
 export class ConfirmationStore {
@@ -99,8 +130,12 @@ export class ConfirmationStore {
 
   /** The chat of this call, if messages are known by its key; else it is nobody's in particular. */
   private get askingChat(): string | undefined {
-    const chat = chats.getStore();
-    return chat !== undefined && this.heard.has(chat) ? chat : undefined;
+    let chat = chats.getStore()?.chat;
+    for (let depth = 0; chat !== undefined && depth < PARENT_DEPTH; depth++) {
+      if (this.heard.has(chat)) return chat;
+      chat = aliases.get(chat) ?? parents.get(chat);
+    }
+    return undefined;
   }
 
   issue(category: string, subject: string, speaker: string | null = this.currentSpeaker): string {
@@ -140,17 +175,25 @@ export class ConfirmationStore {
     if (!entry) return false;
     let last = this.turns;
     if (entry.speaker !== null) {
-      last = entry.chat === undefined
+      // Someone who never wrote in that chat could not answer there: any chat then.
+      const here = entry.chat === undefined ? undefined : this.heard.get(entry.chat)?.turns.get(entry.speaker);
+      last = here === undefined
         ? this.lastTurn.get(entry.speaker) ?? 0
-        : Math.max(this.heard.get(entry.chat)?.turns.get(entry.speaker) ?? 0, this.unplaced.get(entry.speaker) ?? 0);
+        : Math.max(here, this.unplaced.get(entry.speaker) ?? 0);
     }
     return last <= entry.turn;
   }
 
-  /** The sender of the newest user turn of this call's chat: who it comes from. */
+  /**
+   * Who this call comes from: the sender that the host names, if that one wrote
+   * in this chat; else the sender of the chat's newest message.
+   */
   get currentSpeaker(): string | null {
     const chat = this.askingChat;
-    return chat === undefined ? this.speaker : this.heard.get(chat)!.speaker;
+    if (chat === undefined) return this.speaker;
+    const { speaker, turns } = this.heard.get(chat)!;
+    const sender = chats.getStore()?.sender;
+    return (sender && [...turns.keys()].find((who) => who.endsWith(`\n${sender}`))) || speaker;
   }
 
   /** Give an issued `token` to the one who asked. */

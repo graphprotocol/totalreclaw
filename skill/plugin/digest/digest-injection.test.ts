@@ -1124,7 +1124,7 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string, promptText = 
   const { maybeInjectDigest, recompileDigest, __resetDigestSyncState } = await import('./digest-sync.js');
   __resetDigestSyncState();
   const card = 'My card is 4111 1111 1111 1111';
-  const read = async (text: string | undefined, ageHours: number) => {
+  const read = async (text: string | undefined, ageHours: number, recompileFn: (prev: string | null) => void = () => {}) => {
     const compiledAt = new Date(Date.now() - ageHours * 3600_000).toISOString();
     return (await maybeInjectDigest({
       owner: '0xabc',
@@ -1137,7 +1137,7 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string, promptText = 
         decryptFromHex: () => fakeDigestBlob(1776000000, compiledAt, text),
       },
       probeDeps: { searchSubgraphBroadened: async () => [] },
-      recompileFn: () => {},
+      recompileFn,
       logger: { info: () => {}, warn: () => {} },
     })).promptText;
   };
@@ -1160,6 +1160,30 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string, promptText = 
   assert(stored === 0, '#1095 digest: the refused compile is not stored');
   assert((await read(undefined, 25)) === null, '#1095 digest: after it, the old digest ends at its normal age');
   assert((await read(undefined, 1)) === 'You know three things.', '#1095 digest: a young one is still shown');
+  __resetDigestSyncState();
+
+  // The model's text is refused, the template of the same facts is not: that one is stored.
+  let kept = '';
+  await recompileDigest({
+    mode: 'on',
+    previousClaimId: 'd',
+    nowUnixSeconds: Math.floor(Date.now() / 1000),
+    deps: {
+      fetchAllActiveClaimsFn: async () => JSON.stringify([{ t: 'User keeps bees', c: 'fact', cf: 1, i: 8, sa: 'x', ea: '2026-01-01T00:00:00Z' }]),
+      llmFn: async () => JSON.stringify({ identity: card, top_claims: [], recent_decisions: [], active_projects: [] }),
+      storeDigestClaim: async (canonical: string) => { kept = canonical; },
+      tombstoneDigest: async () => {},
+    } as never,
+    logger: { info: () => {}, warn: () => {} },
+  });
+  assert(kept.includes('bees') && !kept.includes('4111'), '#1095 digest: a refused compile stores the template digest');
+
+  // A refused stored digest asks for a new one.
+  __resetDigestSyncState();
+  const asked: Array<string | null> = [];
+  await read(card, 1, (prev) => asked.push(prev));
+  await read(card, 1, (prev) => asked.push(prev));
+  assert(asked.length === 1 && asked[0] === 'd', '#1095 digest: a refused stored digest is compiled again, once');
   __resetDigestSyncState();
 }
 

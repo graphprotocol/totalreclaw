@@ -186,7 +186,7 @@ import { buildNativeForget } from './memory/forget-runtime.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
-import { noteRun, pinConfirmations } from './memory/pin-confirm.js';
+import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
@@ -4083,7 +4083,10 @@ const plugin = {
       log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
       onRepair: () => sessionMarks.dropHeld(),
     });
-    api.on('subagent_spawned', (event: unknown, ctx: unknown) => chatGate.spawned(event, ctx), { priority: 10 });
+    api.on('subagent_spawned', (event: unknown, ctx: unknown) => {
+      noteSpawn(event, ctx);
+      chatGate.spawned(event, ctx);
+    }, { priority: 10 });
     /** The messages that may be read for memory (group rule). */
     const readableFor = (ctx: unknown) => (messages: unknown[]) =>
       chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages);
@@ -4091,14 +4094,17 @@ const plugin = {
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
-        const evt = event as { from?: string } | undefined;
-        const c = ctx as { channelId?: string; sessionKey?: string } | undefined;
+        const evt = event as { from?: string; senderId?: string; metadata?: { senderId?: string } } | undefined;
+        const c = ctx as { channelId?: string; sessionKey?: string; senderId?: string } | undefined;
         const sessionKey = c?.sessionKey ?? (event as { sessionKey?: string } | undefined)?.sessionKey;
         const sender = String(evt?.from ?? '').trim();
         const channel = String(c?.channelId ?? '').trim();
         // Only a message from a chat with memory counts as the user's next one.
         // Before any check: web chat may have no sender.
-        if (chatGate.message(event, ctx)) pinConfirmations.noteUserTurn(`${channel}\n${sender}`, sessionKey);
+        // Web chat has no `from`.
+        const author = sender && authorOf(sender, evt?.senderId ?? evt?.metadata?.senderId ?? c?.senderId, sessionKey);
+        // The group rule first: it also notes the chat for the owner's list.
+        if (chatGate.message(event, ctx) && author !== null) pinConfirmations.noteUserTurn(`${channel}\n${author}`, sessionKey);
         try {
           if (!sender || !channel) return undefined;
           const trackerPath = resolveTrackerPath(CREDENTIALS_PATH);
