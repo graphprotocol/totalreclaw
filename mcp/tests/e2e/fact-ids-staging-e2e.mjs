@@ -38,7 +38,7 @@
  *   (mcp/node_modules/@huggingface/transformers/.cache/), whatever HOME is.
  * - Never printed: the phrase, bearer tokens, auth keys, private keys, confirm tokens. Wallet and Smart Account
  *   addresses, payload ids and tx hashes are printed.
- * - ONE server process per run. The relay allows about one /v1/register per IP per 19 minutes, and a server registers
+ * - ONE server process per run. The relay allows 50 /v1/register calls per IP per hour, and a server registers
  *   at startup. The client is pinned to the legacy `initialize` handshake: an SDK v2 client in `auto` negotiation mode
  *   spawns a second, probe copy of the server.
  *
@@ -52,7 +52,7 @@
  *
  * Exit codes: 0 every check passed; 1 a check failed (a phrase hit in the temp dir included); 2 refused to write;
  * 130 interrupted (Ctrl-C or a kill: the server is closed and the temp directory deleted first).
- * If a run fails on a `/v1/register` rate limit, wait 20 minutes before the next one.
+ * If a run fails on a `/v1/register` rate limit, the limit is for one hour: wait before the next one.
  *
  * Port of the safety design of python/tests/e2e/fact_ids_staging_e2e.py.
  */
