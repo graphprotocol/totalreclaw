@@ -259,14 +259,14 @@ export async function untarGzFile(
       throw new Error(`tar entry rejected (escapes destDir): ${entry.name}`);
     }
 
-    if (entry.typeflag === '5' || (entry.typeflag === '' && entry.name.endsWith('/'))) {
+    if (entry.typeflag === '5' || (entry.typeflag === '\0' && entry.name.endsWith('/'))) {
       fs.mkdirSync(target, { recursive: true });
       dirs++;
       return null;
     }
     // Symlinks ('1', '2'), char/block devs etc. are intentionally skipped — the
     // embedder bundle should be regular files only.
-    if (entry.typeflag !== '' && entry.typeflag !== '0' && entry.typeflag !== ' ') return null;
+    if (entry.typeflag !== '0' && entry.typeflag !== '\0') return null;
 
     const want = expected?.get(cleanName);
     if (expected && !want) {

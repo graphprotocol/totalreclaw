@@ -317,6 +317,11 @@ function makeFetchMock(routes: Map<string, Buffer | string>): typeof fetch {
       return header;
     };
     const pad = (b: Buffer) => Buffer.concat([b, Buffer.alloc((512 - (b.length % 512)) % 512)]);
+    const old = Buffer.concat([block('f/0', 3, '\0'), pad(Buffer.from('xyz')), Buffer.alloc(1024)]);
+    const oldAt = path.join(root, 'old.tar.gz');
+    fs.writeFileSync(oldAt, zlib.gzipSync(old));
+    await untarGzFile(oldAt, path.join(root, 'old'));
+    assert(fs.existsSync(path.join(root, 'old', 'f/0')), 'a file entry of the old tar format (type byte 0) is written');
     const name = Buffer.from('../out.txt\0');
     const escape = Buffer.concat([block('././@LongLink', name.length, 'L'), pad(name), block('harmless', 0, '0'), Buffer.alloc(1024)]);
     assert(/path traversal/.test(await unpack(escape, 'escape')) && !fs.existsSync(path.join(root, 'out.txt')), '.. through a long name is refused');
