@@ -484,14 +484,14 @@ def test_remember_stopped_by_write_gate_still_releases(env):
     assert [e["id"] for e in client.forget_ledger.entries()] == ["f1"]
 
 
-def test_remember_suppressed_by_f7_still_releases(env):
+def test_a_confirmed_memory_is_not_left_to_auto_extraction(env):
     from totalreclaw.hermes import tools
 
     state, client, vault = _two_entry_ledger(env)
     state._extraction_works = True
     with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
         out = _remember_confirmed(state, {"text": H13_REMEMBER})
-    assert out["suppressed"] == "duplicate_of_pending_auto_extract"
+    assert out["stored"] is True, out
     assert [e["id"] for e in client.forget_ledger.entries()] == ["f1"]
 
 

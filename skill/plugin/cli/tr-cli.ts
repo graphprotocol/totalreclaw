@@ -84,7 +84,7 @@ import { buildForgetDeps, submitAsOne } from '../memory/forget-deps.js';
 import { RecentWrites } from '../forget/recent-writes.js';
 import { reportForget } from './forget-report.js';
 import { accountAddress, forgottenListFor, guardCore, CHECK_OFF } from '../memory/forget-write-guard.js';
-import type { SharedForgottenList } from '../memory/forget-ledger.js';
+import type { SharedForgottenList } from '../forget/ledger.js';
 import { checkWrite } from '../forget/guard.js';
 import { validateRetypeArgs, validateSetScopeArgs } from '../memory/retype-setscope.js';
 // runCurationOp + the Curation* types live in memory/curation-op.ts so the
@@ -105,6 +105,7 @@ import { LSHHasher } from '../embedding/lsh.js';
 import { encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
 import { computeEntityTrapdoor } from '../extraction/claims-helper.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
+import { inAgentShell } from '../chat-groups/agent-shell.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -400,7 +401,7 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
   const ctx = await buildContext();
 
   // No model here, so the word check only: anything it finds is refused (#934).
-  const checkOff = ctx.forgotten.unreadable ? CHECK_OFF : undefined;
+  const checkOff = ctx.forgotten.cannotRead ? CHECK_OFF : undefined;
   if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
     die('remember refused: this restates something you asked to forget. Ask the agent to save it (memory_save).');
   }
@@ -822,6 +823,11 @@ export async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = args[0];
 
+  // In an agent's shell there is no chat to check, so memory is not reachable
+  // from it: the agent has the memory tools, which follow the group rule.
+  if (inAgentShell() && ['remember', 'recall', 'forget', 'pin', 'unpin', 'retype', 'set_scope', 'export', 'import'].includes(cmd ?? '')) {
+    die(`${cmd} does not run in an agent's shell. Use the memory tools, or run it in your own terminal.`);
+  }
   switch (cmd) {
     case 'status': {
       const [jsonMode] = popFlag(args.slice(1), '--json');
