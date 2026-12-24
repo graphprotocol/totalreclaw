@@ -1,5 +1,5 @@
 {
-  "description": "fact_owner: field 3 of an encoded fact record, or null when it cannot be read. Same answers as the MCP reader (mcp/src/subgraph/fact-owner.ts).",
+  "description": "core fact_owner: field 3 of an encoded fact record, or null when the record cannot be read as a whole, field 3 is not there exactly once, or it is not UTF-8. Stricter than the readers in the clients (first field 3, bad bytes replaced).",
   "cases": [
     {
       "name": "owner_after_id_and_timestamp",
@@ -12,9 +12,9 @@
       "owner": "0x2c0cf74b2b76110708ca431796367779e3738250"
     },
     {
-      "name": "first_owner_wins",
+      "name": "two_different_owners",
       "payload_hex": "1a0566697273741a067365636f6e64",
-      "owner": "first"
+      "owner": null
     },
     {
       "name": "empty_owner",
@@ -54,6 +54,46 @@
     {
       "name": "overlong_varint",
       "payload_hex": "ffffffffffff1a2a307832633063663734623262373631313037303863613433313739363336373737396533373338323530",
+      "owner": null
+    },
+    {
+      "name": "group_start",
+      "payload_hex": "0b1a2a307832633063663734623262373631313037303863613433313739363336373737396533373338323530",
+      "owner": null
+    },
+    {
+      "name": "cut_inside_a_varint_value",
+      "payload_hex": "3880",
+      "owner": null
+    },
+    {
+      "name": "earlier_field_over_the_end",
+      "payload_hex": "0a2a61621a2a307832633063663734623262373631313037303863613433313739363336373737396533373338323530",
+      "owner": null
+    },
+    {
+      "name": "length_of_two_to_the_32",
+      "payload_hex": "0a80808080101a2a307832633063663734623262373631313037303863613433313739363336373737396533373338323530",
+      "owner": null
+    },
+    {
+      "name": "five_byte_varint_is_read",
+      "payload_hex": "3880808080011a2a307832633063663734623262373631313037303863613433313739363336373737396533373338323530",
+      "owner": "0x2c0cf74b2b76110708ca431796367779e3738250"
+    },
+    {
+      "name": "owner_that_is_not_utf8",
+      "payload_hex": "1a03eda080",
+      "owner": null
+    },
+    {
+      "name": "owner_twice",
+      "payload_hex": "1a2a3078326330636637346232623736313130373038636134333137393633363737373965333733383235301a2a307832633063663734623262373631313037303863613433313739363336373737396533373338323530",
+      "owner": null
+    },
+    {
+      "name": "cut_after_the_owner",
+      "payload_hex": "1a2a3078326330636637346232623736313130373038636134333137393633363737373965333733383235300a09",
       "owner": null
     }
   ]

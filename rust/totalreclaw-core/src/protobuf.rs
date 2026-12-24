@@ -123,8 +123,12 @@ fn encode_fact(fact: &FactPayload, index_scheme: u32) -> Vec<u8> {
     buf
 }
 
-/// The owner (field 3) of an encoded fact record, or `None` when it cannot be
-/// read. A client checks it before it sends a record for an account.
+/// The owner (field 3) of an encoded fact record, or `None` when the record
+/// cannot be read as a whole, field 3 is not there exactly once, or it is not
+/// UTF-8. A client checks it before it sends a record for an account.
+///
+/// Stricter than the readers in the clients, which take the first field 3 and
+/// replace bad bytes (the indexer takes the last one).
 pub fn fact_owner(payload: &[u8]) -> Option<String> {
     let mut at = 0usize;
     let varint = |at: &mut usize| -> Option<u64> {
@@ -139,6 +143,7 @@ pub fn fact_owner(payload: &[u8]) -> Option<String> {
         }
         None
     };
+    let mut owner = None;
     while at < payload.len() {
         let key = varint(&mut at)?;
         match key % 8 {
@@ -151,14 +156,18 @@ pub fn fact_owner(payload: &[u8]) -> Option<String> {
                 let end = at.checked_add(length)?;
                 let field = payload.get(at..end)?;
                 if key / 8 == 3 {
-                    return Some(String::from_utf8_lossy(field).into_owned());
+                    let text = std::str::from_utf8(field).ok()?;
+                    if owner.replace(text.to_string()).is_some() {
+                        return None;
+                    }
                 }
                 at = end;
             }
             _ => return None,
         }
     }
-    None
+    // A fixed-width field can end past the record.
+    owner.filter(|_| at == payload.len())
 }
 
 /// Encode a tombstone protobuf for soft-deleting a fact.
