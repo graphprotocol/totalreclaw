@@ -311,6 +311,9 @@ describe('index.ts wiring (it boots a server on import, so checked as source)', 
     const calls = src.match(/\bsubmitFact(Batch)?OnChain\(/g) ?? [];
     // Only the wrapper (submitBatchForState) calls them.
     expect(calls).toHaveLength(1);
+    // `sent` is set right before the send, so a re-read never tries a sent write again.
+    expect(src).toMatch(/beforeSend: \(\) => \{\s*sent = true;\s*beforeSend\?\.\(\);/);
+    expect(src).toContain('sent: () => sent,');
   });
   test('the re-read is one billing attempt, with the env override passed through', () => {
     expect(src).toContain('const DATA_EDGE_REFRESH_RETRY = { attempts: 1');

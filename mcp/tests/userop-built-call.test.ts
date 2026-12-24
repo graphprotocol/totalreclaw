@@ -631,7 +631,7 @@ describe('a forget between a refusal and the second try', () => {
       submit: (beforeSend) => payloads.length === 1 ? submitFactOnChain(payloads[0], { ...config, beforeSend }) : submitFactBatchOnChain(payloads, { ...config, beforeSend }) }).catch((e) => { error = e; });
     return { stored: relay.sent.length, sends: relay.methods.filter((m) => m === STAGE.send).length, blockedIds, error, pending: cache.pendingFor(OWNER).length };
   }
-  for (const stage of ['sponsor', 'send'] as const) for (const code of (stage === 'send' ? ['AA10', 'QUEUED', 'AA20'] : ['AA10', 'AA20']) as Array<keyof typeof CODES>) for (const [size, p] of [['single', ONE], ['batch', TWO]] as const) {
+  for (const stage of ['sponsor', 'send'] as const) for (const code of ['AA10', 'QUEUED', 'AA20'] as const) for (const [size, p] of [['single', ONE], ['batch', TWO]] as const) {
     test.each(['id', 'listed'] as const)(`${code} from ${stage}, ${size}: a forget (%s) meanwhile, nothing is stored after it`, async (how) => {
       const r = await run(stage, code, p, how);
       expect({ stored: r.stored }).toEqual({ stored: 0 });
