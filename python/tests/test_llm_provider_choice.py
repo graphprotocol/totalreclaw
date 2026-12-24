@@ -4,6 +4,7 @@ Temporary HOME, made-up keys, no network.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 
@@ -308,3 +309,66 @@ def test_no_hermes_config_uses_the_environment(monkeypatch):
 def test_no_hermes_config_and_nothing_set():
     assert got() is None
     assert L.describe_extraction_model(None)["reason"]
+
+
+# -- review follow-ups ---------------------------------------------------------
+
+G = {"GROQ_API_KEY": "k-groq"}
+
+
+def test_a_speech_key_does_not_decide(home, monkeypatch):
+    hermes(home, monkeypatch, cfg(None), dotenv=G, auth=pool("anthropic", anthropic="k-login"))
+    assert got() == (ANTHROPIC, "k-login", "main-model")
+
+
+@pytest.mark.parametrize(
+    "env", [G, {"MISTRAL_API_KEY": "k"}, {**O, "KIMI_API_KEY": "k"}, {**A, "MINIMAX_API_KEY": "k"}]
+)
+def test_no_guess_from_a_key_hermes_would_not_pick(home, monkeypatch, env):
+    hermes(home, monkeypatch, cfg(None), dotenv=env)
+    assert got() is None
+
+
+def test_active_provider_with_two_keys(home, monkeypatch):
+    hermes(home, monkeypatch, cfg(None), dotenv={**O, **A}, auth={"active_provider": "anthropic"})
+    assert got() == (ANTHROPIC, "k-anthropic", "main-model")
+
+
+@pytest.mark.parametrize("name", ["claude-oauth", "claude-code"])
+def test_a_sign_in_name_is_not_the_api_key_provider(home, monkeypatch, name):
+    hermes(home, monkeypatch, cfg(name), dotenv=A)
+    assert got() is None
+
+
+def test_custom_key_variable(home, monkeypatch):
+    hermes(home, monkeypatch, cfg("custom"), dotenv={
+        "CUSTOM_BASE_URL": "https://box.example/v1", "CUSTOM_API_KEY": "k-box", **O})
+    assert got() == ("https://box.example/v1", "k-box", "main-model")
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        cfg("openai", base_url="${COMPANY_PROXY}"),
+        cfg("custom", base_url="https://${COMPANY_HOST}/v1"),
+        {**cfg("box"), "providers": {"box": {"base_url": "${COMPANY_PROXY}"}}},
+    ],
+)
+def test_an_address_variable_that_is_not_set(home, monkeypatch, config):
+    hermes(home, monkeypatch, config, dotenv=O)
+    assert got() is None
+    assert "COMPANY_" in L.llm_unavailable_reason()
+
+
+def test_a_malformed_address_is_a_reason_not_an_error(home, monkeypatch):
+    hermes(home, monkeypatch, cfg("custom", base_url="http://[broken"), dotenv=O)
+    assert got() is None
+    assert L.llm_unavailable_reason()
+
+
+def test_set_model_reply_says_why_extraction_is_off(home, monkeypatch):
+    from totalreclaw.hermes import tools
+
+    hermes(home, monkeypatch, cfg("openai"))
+    reply = asyncio.run(tools.set_extraction_model({"model": "small-one"}, None))
+    assert "OPENAI_API_KEY" in json.loads(reply)["message"]
