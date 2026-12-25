@@ -234,6 +234,25 @@ def test_a_queued_message_keeps_its_time(env, monkeypatch):  # noqa: F811
     assert seen[0]["at"] == 1000 and time.time() - seen[1]["at"] < 60
 
 
+def test_the_queue_file_keeps_the_time_of_each_message(env, monkeypatch, tmp_path):  # noqa: F811
+    """The way of a restart: written to the real file, read back, put in the buffer."""
+    from totalreclaw.agent.pending_drain import claim_pending
+    from totalreclaw.hermes import hooks
+
+    monkeypatch.setenv("HOME", str(tmp_path))  # an empty queue
+    state, _, _ = env
+    _talk(state, at=1000, turns=1)
+    seen: list = []
+    monkeypatch.setattr(
+        hooks, "_auto_extract_queueing", lambda st, *a, **kw: seen.extend(st.get_all_messages()) or [])
+    assert hooks._journal_messages(state, state.get_all_messages(), "s", saved_only=True)
+    assert list(tmp_path.glob(".totalreclaw/pending-extract-*.sealed"))
+    state.clear_messages()
+    batches = claim_pending(lifecycle._owner_addresses(state), vault=lifecycle._local_vault(state))
+    hooks._drain_batches(state, batches)
+    assert [(m["content"], m["at"]) for m in seen] == [("turn 0", 1000), ("ok", 1000)]
+
+
 @pytest.mark.parametrize("messages, said_at, expected", [
     ([], 10 * DAY, 9 * DAY),
     ([{"at": 5 * DAY}, {"at": 10 * DAY}], 10 * DAY, 5 * DAY),

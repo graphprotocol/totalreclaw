@@ -1978,10 +1978,12 @@ class ImportEngine:
         Title selection:
           1. LLM returns ``{"title": "...", "summary": "..."}`` — use ``title``
              as Crystal text AND store it in ``metadata["session_title"]``.
-          2. LLM fails (no LLM, JSON parse error, or empty title field) — derive
-             the title from the highest-importance extracted fact (truncated to
-             ~60 chars).  Never fall back to the raw chunk title or the generic
-             "Gemini session" / "Imported conversation" string.
+          2. LLM answers without a title (the prompt asks for ``{}`` when only
+             things to forget are left) — no Crystal.
+          3. LLM fails (error or no JSON) — derive the title from the
+             highest-importance extracted fact (truncated to ~60 chars).  Never
+             fall back to the raw chunk title or the generic "Gemini session" /
+             "Imported conversation" string.
 
         When no ``llm_completion`` is wired we skip the Crystal entirely rather
         than emit a low-value synthetic (the atomic facts still carry the shared
@@ -2013,7 +2015,9 @@ class ImportEngine:
             data = _extract_json_object(raw) if raw else None
             if isinstance(data, dict):
                 t = (data.get("title") or "").strip()
-                crystal_title = t[:60] if t else None
+                if not t:  # ``{}``: nothing is left to summarise
+                    return None
+                crystal_title = t[:60]
                 s = (data.get("summary") or "").strip()
                 summary_text = s or None
                 key_outcomes = _as_str_list(data.get("key_outcomes"))
