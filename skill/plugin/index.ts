@@ -509,6 +509,10 @@ async function extractUnread(
   readable: (messages: unknown[]) => unknown[],
   /** The same for the kept turns, also when the event brought no messages. */
   readableKept: (messages: unknown[]) => unknown[],
+  /** Called once a part is read, or when there is nothing to read. */
+  took: () => void = () => {},
+  /** The history is one session: with the mark not in it, read all of it. */
+  whole = false,
 ): Promise<string[]> {
   // The host hands over its live array and does not wait: what arrives while
   // this runs must not count as read.
@@ -587,11 +591,13 @@ async function extractUnread(
       lease?.progress();
       sessionMarks.lostRead(session, unread.slice(at, Math.min(at + read, older)));
       at += read;
+      took();
       if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
     }
     // Nothing is left unread: an earlier failure of this session is over.
     extractionFailures.clear(session);
     readWorked();
+    took();
     return false;
   };
   // The session's one extraction: it waits for a running one, and an
@@ -599,7 +605,7 @@ async function extractUnread(
   let more = false;
   await extractionGate.exclusive(session, async (lease) => {
     // `pending` first: it may find that kept turns are gone from this history.
-    const rest = readable(sessionMarks.pending(session, history));
+    const rest = readable(sessionMarks.pending(session, history, whole));
     const kept = sessionMarks.lost(session, readableKept);
     older = kept.length;
     unread = [...kept, ...rest];
@@ -5291,7 +5297,9 @@ const plugin = {
           // Only the session that ends: the host can hand over the earlier ones too.
           const ending = sinceLastReset(nodePath.join(nodePath.dirname(CREDENTIALS_PATH), 'reset-marks.json'), session, evt?.messages ?? []);
           // Before the kept turns go: `pending` saves those this history no longer holds.
-          if (ending.messages.length) sessionMarks.pending(session, ending.messages);
+          // Cut off from the sessions before: a mark that is not in it is theirs.
+          const cut = ending.messages.length < (evt?.messages?.length ?? 0);
+          if (ending.messages.length) sessionMarks.pending(session, ending.messages, cut);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
           const kept = sessionMarks.held(session, true, readableFor(ctx));
           // `held` applies the group rule itself.
@@ -5308,8 +5316,6 @@ const plugin = {
             return;
           }
 
-          // Without a model nothing is read: the next reset takes these again.
-          if (resolveLLMConfig()) ending.taken();
           api.logger.info(
             `Pre-reset extraction (${evt?.reason ?? 'unknown'}): processing ${messages.length} messages`,
           );
@@ -5326,6 +5332,9 @@ const plugin = {
             async () => (await chatGate.chat(ctx)).on,
             readable,
             readableFor(ctx),
+            // Not before: a session that could not be read comes again.
+            ending.taken,
+            cut,
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
 

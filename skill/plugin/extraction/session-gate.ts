@@ -344,7 +344,7 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     log?.(`kept ${gone.length} unread messages for the next compaction or reset`);
   };
   const marked = {
-    pending(key: string, messages: unknown[]): unknown[] {
+    pending(key: string, messages: unknown[], whole = false): unknown[] {
       const texts = textsOf(messages);
       let mark = marks.get(key);
       if (!mark) {
@@ -354,8 +354,8 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
         }
         mark = markAt(texts, from);
       } else if (placeIn(texts, mark) === null) {
-        const from = newestPart(texts);
-        log?.(`the history changed since it was last read; reading only the newest messages (${from} earlier ones left out)`);
+        const from = whole ? 0 : newestPart(texts);
+        if (!whole) log?.(`the history changed since it was last read; reading only the newest messages (${from} earlier ones left out)`);
         strand(key, texts, from, mark);
         // The place is now where this reading starts, so that it is lost once.
         mark = markAt(texts, from);

@@ -50,8 +50,11 @@ export function sinceLastReset(file: string, session: string, history: unknown[]
       break;
     }
   }
+  let saved = false;
+  // Once: a read that goes on in the background must not undo a later reset.
   const taken = (): void => {
-    if (!session || keys.length === 0) return;
+    if (saved || !session || keys.length === 0) return;
+    saved = true;
     const all = load(file);
     delete all[id];
     all[id] = keys.slice(-MARK_MESSAGES).reverse();

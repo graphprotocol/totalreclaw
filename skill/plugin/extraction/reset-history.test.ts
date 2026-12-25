@@ -30,11 +30,13 @@ Object.assign(process.env, {
 
 /** The prompts the model got: the system prompt and the conversation. */
 let asked: Array<{ system: string; user: string }> = [];
+let down = false;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   const body = init?.body ? JSON.parse(String(init.body)) : {};
   if (url.includes('/chat/completions')) {
+    if (down) return json({ error: { message: 'down' } }, 500);
     asked.push({ system: String(body.messages[0].content), user: String(body.messages.at(-1).content) });
     return json({ choices: [{ message: { content: '{"topics":[],"facts":[]}' } }] });
   }
@@ -101,6 +103,23 @@ provider.apiKey = '';
 assert((await reset('nomodel')).read.join() === '', 'without a model nothing is read');
 provider.apiKey = 'test-key';
 assert((await reset('back')).read.join() === 'nomodel,back', 'the next reset reads that session too');
+
+// The model answers with an error: the next reset reads that session again.
+down = true;
+await reset('outage');
+down = false;
+assert((await reset('after')).read.join() === 'outage,after', 'a session the model failed on is read by the next reset');
+
+// Long turns that no `agent_end` noted (an import ran): all of them are read,
+// though the mark in memory is from the session before.
+const long = 'word '.repeat(700);
+for (let i = 1; i <= 12; i++) chat.push(said('user', `long${i} is what ${long}`), said('assistant', 'Noted.'));
+asked = [];
+await hooks.get('before_reset')!({ messages: [...chat], reason: 'new' }, ctx);
+await new Promise((r) => setTimeout(r, 1500));
+const seen = new Set(asked.filter((a) => !/crystallis/i.test(a.user)).flatMap((a) => [...a.user.matchAll(/long\d+(?= is what)/g)].map((m) => m[0])));
+assert(seen.size === 12, `every turn of a long session without agent_end is read (${seen.size} of 12)`);
+chat.push(said('user', '/new'), said('assistant', 'New session started.'));
 
 // The clock of the host goes back: what is new is still read.
 at -= 1_000_000;
