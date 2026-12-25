@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import './platform-guard-first.js';
+import { useUserTimeZone } from './extraction/conversation-date.js';
 import {
   handleStatus,
   handleUpgrade,
@@ -2942,12 +2943,16 @@ function startPollerSafely(): void {
     // ── Initialize the extraction LLM client ────────────────────────────────
     // The chat text goes only to the provider of OpenClaw's main model, or to
     // the one set in the plugin's `extraction.llm` (both from openclaw.json).
-    const modelSettings = () => ({
-      ...openclawConfig.readOpenClawModelSettings(),
-      authProfileKeys: profileReader.readAllProfileKeys({
-        root: profileReader.defaultAuthProfilesRoot(os.homedir()),
-      }),
-    });
+    const modelSettings = () => {
+      const settings = openclawConfig.readOpenClawModelSettings();
+      useUserTimeZone(settings.agents);
+      return {
+        ...settings,
+        authProfileKeys: profileReader.readAllProfileKeys({
+          root: profileReader.defaultAuthProfilesRoot(os.homedir()),
+        }),
+      };
+    };
     llmClient.initLLMClient({ ...modelSettings(), logger });
     // Read again each time, without the log line: a key can be added or changed later.
     captureState = () => {

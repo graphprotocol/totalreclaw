@@ -101,7 +101,11 @@ export class GeminiAdapter extends BaseImportAdapter {
 
     return {
       facts: [],
-      chunks: parseResult.chunks,
+      // The HTML export shows the user's local time; core labels it UTC. Without
+      // the label it keeps its own date (as Hermes' adapter).
+      chunks: parseResult.format === 'gemini-takeout-html'
+        ? parseResult.chunks.map((c) => ({ ...c, timestamp: c.timestamp?.replace(/\+00:00$/, '') }))
+        : parseResult.chunks,
       totalMessages: parseResult.total_messages,
       warnings: [...warnings, ...parseResult.warnings],
       errors: [...errors, ...parseResult.errors],

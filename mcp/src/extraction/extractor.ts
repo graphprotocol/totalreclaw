@@ -18,6 +18,7 @@
  * `role` and `content` fields.
  */
 
+import { dateNoteFor } from './conversation-date.js';
 import {
   chatCompletion,
   resolveLLMConfig,
@@ -794,7 +795,7 @@ export async function extractFactsForCompaction(
     memoriesContext = `\n\nExisting memories (use these for dedup — classify as UPDATE/DELETE/NOOP if they conflict or overlap):\n${memoriesStr}`;
   }
 
-  const userPrompt = `Extract ALL valuable long-term memories from this conversation before it is compacted and lost:\n\n${conversationText}${memoriesContext}`;
+  const userPrompt = `Extract ALL valuable long-term memories from this conversation before it is compacted and lost:\n\n${dateNoteFor(rawMessages)}${conversationText}${memoriesContext}`;
 
   let response: string | null | undefined;
   try {
@@ -968,7 +969,7 @@ export async function extractDebrief(
   try {
     const response = await chatCompletion(config, [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: `Review this conversation and provide a debrief:\n\n${conversationText}` },
+      { role: 'user', content: `Review this conversation and provide a debrief:\n\n${dateNoteFor(rawMessages)}${conversationText}` },
     ], {
       // 3.3.1-rc.2: retry transient 429 / timeout.
       retry: { attempts: 3, baseDelayMs: 1000 },
@@ -1522,8 +1523,8 @@ export async function extractFacts(
 
   const userPrompt =
     mode === 'turn'
-      ? `Extract important facts from these recent conversation turns:\n\n${conversationText}${memoriesContext}`
-      : `Extract ALL valuable long-term memories from this conversation before it is lost:\n\n${conversationText}${memoriesContext}`;
+      ? `Extract important facts from these recent conversation turns:\n\n${dateNoteFor(rawMessages)}${conversationText}${memoriesContext}`
+      : `Extract ALL valuable long-term memories from this conversation before it is lost:\n\n${dateNoteFor(rawMessages)}${conversationText}${memoriesContext}`;
 
   const systemPrompt = profileContext || EXTRACTION_SYSTEM_PROMPT;
 

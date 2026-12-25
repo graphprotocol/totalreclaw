@@ -181,6 +181,18 @@ unreadable = false;
 const again = await compact('w', 'before_compaction', { ...counts, messages: later });
 assert(again.includes('w6'), `turns not read for want of a model are read later (${again})`);
 
+// Kept turns are only role and text: the date line still knows when they were said (#1056).
+for (const hook of ['before_compaction', 'before_reset']) {
+  const said = { timestamp: Date.parse('2024-03-10T12:00:00Z') };
+  const session = hook === 'before_reset' ? 'u' : 't';
+  await hooks.get('agent_end')!(
+    { messages: [{ role: 'user', content: 't1 is what I tell you now', ...said }, { role: 'assistant', content: 'Noted.', ...said }], success: true },
+    { sessionKey: direct(session) },
+  );
+  await compact(session, hook, hook === 'before_reset' ? { reason: 'new' } : counts);
+  assert(prompts.some((p) => p.includes('took place on Sunday, 10 March 2024')), `${hook} on kept turns: the date of the conversation`);
+}
+
 // A session the plugin never saw: nothing to read.
 assert((await compact('never')) === '', 'an unknown session: no model call');
 

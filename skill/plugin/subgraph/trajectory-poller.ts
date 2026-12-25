@@ -744,7 +744,7 @@ export function parseNewMessages(
   const completeText = lastNl === -1 ? '' : text.slice(0, lastNl);
   const newOffset = lastNl === -1 ? lastOffset : lastOffset + Buffer.byteLength(completeText, 'utf-8') + 1;
 
-  const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  const messages: Array<{ role: 'user' | 'assistant'; content: string; timestamp?: string }> = [];
   const ends: number[] = [];
   const keys: Array<string | undefined> = [];
   const times: Array<string | undefined> = [];
@@ -760,7 +760,7 @@ export function parseNewMessages(
         data?: { prompt?: string; assistantTexts?: string[] };
       };
       if (evt.type === 'prompt.submitted' && typeof evt.data?.prompt === 'string') {
-        messages.push({ role: 'user', content: evt.data.prompt });
+        messages.push({ role: 'user', content: evt.data.prompt, timestamp: evt.ts });
         ends.push(end);
         keys.push(evt.sessionKey);
         times.push(evt.ts);
@@ -771,7 +771,7 @@ export function parseNewMessages(
       ) {
         const content = evt.data.assistantTexts.filter((t) => typeof t === 'string').join('\n\n');
         if (content.trim().length > 0) {
-          messages.push({ role: 'assistant', content });
+          messages.push({ role: 'assistant', content, timestamp: evt.ts });
           ends.push(end);
           keys.push(evt.sessionKey);
           times.push(evt.ts);

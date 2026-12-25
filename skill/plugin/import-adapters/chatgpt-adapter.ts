@@ -42,6 +42,12 @@ const CHUNK_SIZE = 20;
 
 // ── ChatGPT Adapter ─────────────────────────────────────────────────────────
 
+/** An export's time in seconds, or none when it is not a usable one. */
+function isoTime(seconds: unknown): string | undefined {
+  const date = typeof seconds === 'number' && seconds > 0 ? new Date(seconds * 1000) : null;
+  return date && Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+
 export class ChatGPTAdapter extends BaseImportAdapter {
   readonly source: ImportSource = 'chatgpt';
   readonly displayName = 'ChatGPT';
@@ -164,9 +170,7 @@ export class ChatGPTAdapter extends BaseImportAdapter {
       totalMessages += messages.length;
 
       // Determine timestamp from first message or conversation
-      const timestamp = conv.create_time
-        ? new Date(conv.create_time * 1000).toISOString()
-        : undefined;
+      const timestamp = isoTime(conv.create_time);
 
       const title = conv.title || 'Untitled Conversation';
 
@@ -282,7 +286,7 @@ export class ChatGPTAdapter extends BaseImportAdapter {
    */
   private extractMessages(
     mapping: Record<string, ChatGPTMappingNode>,
-  ): Array<{ role: 'user' | 'assistant'; text: string }> {
+  ): Array<{ role: 'user' | 'assistant'; text: string; timestamp?: string }> {
     // Find the root node (the one with no parent or parent not in mapping)
     let rootId: string | undefined;
     for (const [id, node] of Object.entries(mapping)) {
@@ -295,7 +299,7 @@ export class ChatGPTAdapter extends BaseImportAdapter {
     if (!rootId) return [];
 
     // Walk the tree breadth-first, following children in order (main thread)
-    const messages: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    const messages: Array<{ role: 'user' | 'assistant'; text: string; timestamp?: string }> = [];
     const visited = new Set<string>();
     const queue: string[] = [rootId];
 
@@ -312,7 +316,8 @@ export class ChatGPTAdapter extends BaseImportAdapter {
       if (role === 'user' || role === 'assistant') {
         const textParts = this.extractTextFromParts(node.message?.content?.parts);
         if (textParts && textParts.length >= 3) {
-          messages.push({ role, text: textParts });
+          const at = isoTime(node.message?.create_time);
+          messages.push({ role, text: textParts, ...(at ? { timestamp: at } : {}) });
         }
       }
 

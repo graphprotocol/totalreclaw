@@ -144,7 +144,7 @@ export class ClaudeAdapter extends BaseImportAdapter {
 
       chunks.push({
         title: `Claude memories (${i + 1}-${Math.min(i + CHUNK_SIZE, cleanedEntries.length)})`,
-        messages: batch.map((entry) => ({ role: 'user' as const, text: entry.text })),
+        messages: batch.map((entry) => ({ role: 'user' as const, text: entry.text, timestamp: entry.timestamp })),
         timestamp: batchTimestamp,
       });
     }
