@@ -140,7 +140,13 @@ interface Queued {
  * The automatic-write guard of one `storeExtractedFacts` call. `askedIds` for an
  * explicit save: the entries `guardedStore` already asked about.
  */
-export function writeGuard(list: ForgottenList | null, askedIds: readonly string[] = [], core: () => GuardCore = guardCore) {
+export function writeGuard(
+  list: ForgottenList | null,
+  askedIds: readonly string[] = [],
+  core: () => GuardCore = guardCore,
+  /** Since when a forget belongs to the conversation the facts are from. */
+  since?: number,
+) {
   const queued: Queued[] = [];
   const asked = new Set(askedIds);
   const entries = () => (list ? list.entries().filter((e) => !asked.has(e.id)) : []);
@@ -150,7 +156,7 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
   const newer = () => entries().filter((e) => !checked?.has(e.id));
   /** The text or the reasoning states one of `forgotten`. */
   const dropped = (q: Omit<Queued, 'id' | 'from' | 'to'>, forgotten: ForgottenEntry[]) =>
-    mustDrop(core(), q, forgotten) || (!!q.reasoning && !!checkWrite(core(), q.reasoning, null, forgotten));
+    mustDrop(core(), q, forgotten, since) || (!!q.reasoning && !!checkWrite(core(), q.reasoning, null, forgotten));
 
   return {
     /** How many facts were left out because they state something forgotten. */
@@ -170,10 +176,16 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
           const blob = JSON.stringify({
             id: 'new', text: fact.text, type: 'summary', source: 'derived',
             created_at: new Date().toISOString(), schema_version: '1.0',
+            ...(fact.crystalMetadata ? { metadata: fact.crystalMetadata } : {}),
           });
-          const cleaned = cleanNewSummary(core(), blob, forgotten);
+          const cleaned = cleanNewSummary(core(), blob, forgotten, since);
           if (!cleaned) continue;
-          out.push(cleaned.dropped === 0 ? fact : { ...fact, text: (JSON.parse(cleaned.blob) as { text: string }).text });
+          if (cleaned.dropped === 0) {
+            out.push(fact);
+            continue;
+          }
+          const { text, metadata } = JSON.parse(cleaned.blob) as { text: string; metadata?: ExtractedFact['crystalMetadata'] };
+          out.push({ ...fact, text, ...(fact.crystalMetadata ? { crystalMetadata: metadata } : {}) });
         } else if (!checkWrite(core(), fact.text, null, forgotten)) {
           const reason = (fact as { reasoning?: string }).reasoning;
           out.push(reason && checkWrite(core(), reason, null, forgotten)

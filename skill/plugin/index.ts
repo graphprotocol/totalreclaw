@@ -192,6 +192,7 @@ import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
+import { conversationSince } from './forget/guard.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, mayBeRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
@@ -233,6 +234,7 @@ import {
   patchOpenClawConfig,
   conversationAccessRefused,
   memoryCoreNote,
+  loadsMemoryCoreBesideSlot,
   removeFileIfPresent,
   checkCredentialsFileMode,
   type OnboardingState,
@@ -278,6 +280,8 @@ import {
   getSmartImportWasm,
 } from './import/import-runtime.js';
 import { askImportConsent } from './import/import-consent.js';
+import { outsideHostWork } from './llm/host-context.js';
+import { sinceLastReset } from './extraction/reset-marks.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
@@ -506,6 +510,10 @@ async function extractUnread(
   readable: (messages: unknown[]) => unknown[],
   /** The same for the kept turns, also when the event brought no messages. */
   readableKept: (messages: unknown[]) => unknown[],
+  /** The reset mark: taken when the read has ended, failed with the model. */
+  resetMark?: { taken: () => void; failed: () => number },
+  /** The history is one session: with the mark not in it, read all of it. */
+  whole = false,
 ): Promise<string[]> {
   // The host hands over its live array and does not wait: what arrives while
   // this runs must not count as read.
@@ -576,6 +584,8 @@ async function extractUnread(
           texts.push(...facts.map((f) => f.text));
         }
       } catch (err) {
+        const given = storing ? 0 : resetMark?.failed();
+        if (given) logger.warn(`${hook}: the model failed twice at the same place; ${given} messages given up`);
         storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
         return false;
@@ -589,6 +599,7 @@ async function extractUnread(
     // Nothing is left unread: an earlier failure of this session is over.
     extractionFailures.clear(session);
     readWorked();
+    resetMark?.taken();
     return false;
   };
   // The session's one extraction: it waits for a running one, and an
@@ -596,7 +607,7 @@ async function extractUnread(
   let more = false;
   await extractionGate.exclusive(session, async (lease) => {
     // `pending` first: it may find that kept turns are gone from this history.
-    const rest = readable(sessionMarks.pending(session, history));
+    const rest = readable(sessionMarks.pending(session, history, whole));
     const kept = sessionMarks.lost(session, readableKept);
     older = kept.length;
     unread = [...kept, ...rest];
@@ -615,6 +626,8 @@ async function extractUnread(
   // The kept turns take nothing from the parts that the history gets.
   let olderParts = 0;
   for (let i = 0; i < older; olderParts++) i += readBatch(unread.slice(i, older), messageToText).read;
+  const left = (): number => unread.length - at;
+  resetLeft.add(left);
   resetReads = resetReads.then(async () => {
     try {
       // The same limit as a run of the session: a hung read holds up no later reset.
@@ -622,6 +635,7 @@ async function extractUnread(
         const limit = MAX_RESET_PARTS + olderParts;
         if (await readParts(limit, false, lease)) {
           logger.info(`${hook}: read ${limit} parts; ${unread.length - at} messages not read`);
+          resetMark?.taken(); // given up: a later reset does not start over
         }
       });
     } catch (err) {
@@ -630,9 +644,13 @@ async function extractUnread(
     }
     // Also what only the old history holds: no later run sees it.
     giveBack?.(off ? [] : unread.slice(Math.max(at, storing)));
+    resetLeft.delete(left);
   });
   return hookTexts;
 }
+
+/** What each read after a reset has still to read, for the line at a stop. */
+const resetLeft = new Set<() => number>();
 
 /** The background reads after resets, chained. */
 let resetReads: Promise<void> = Promise.resolve();
@@ -1936,6 +1954,13 @@ async function fetchExistingMemoriesForExtraction(
  * facts whose embeddings have cosine similarity >= threshold (default 0.9)
  * against an already-accepted fact in the same batch are skipped.
  */
+/** Since when a forget belongs to the conversation of these host messages (their `timestamp` is in ms). */
+const conversationStart = (messages: unknown[]): number =>
+  conversationSince(messages.flatMap((m) => {
+    const at = (m as { timestamp?: unknown } | null)?.timestamp;
+    return typeof at === 'number' && at > 0 ? [at / 1000] : [];
+  }));
+
 async function storeExtractedFacts(
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
@@ -1952,6 +1977,8 @@ async function storeExtractedFacts(
     pinned?: boolean;
     /** A confirmed replacement whose new fact is already stored: remove this one, store nothing. */
     removeOnly?: string;
+    /** For a session summary: since when a forget belongs to its conversation. */
+    since?: number;
     /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
     judge?: boolean;
     /** Told how many the sensitive-data check left out. */
@@ -1963,7 +1990,7 @@ async function storeExtractedFacts(
   if (memoryUnreachable()) throw new Error(UNREACHABLE_WRITE);
 
   // Nothing forgotten comes back (#934); an explicit save was asked about.
-  const guard = writeGuard(forgottenList(), opts?.askedIds);
+  const guard = writeGuard(forgottenList(), opts?.askedIds, undefined, opts?.since);
   facts = guard.screen(facts);
   // `memory_save` was checked, and asked about, before it got here.
   if (sourceOverride !== 'explicit') facts = screenAutomatic(facts, (m) => logger.warn(m), opts?.onLeftOut);
@@ -3303,6 +3330,10 @@ const plugin = {
             'TotalReclaw: failed to auto-patch openclaw.json for OpenClaw 2026.5.x ' +
               'compatibility. If memory hooks are silently disabled, add this key ' +
               'manually: plugins.entries.totalreclaw.hooks.allowConversationAccess=true. ' +
+              (loadsMemoryCoreBesideSlot(hostVersion)
+                ? "If memory_search searches OpenClaw's files and not your memories, also set " +
+                  'plugins.entries.memory-core.enabled=false. '
+                : '') +
               '(The memory slot is set by OpenClaw itself on plugin install/enable; ' +
               'if the slot is wrong, run: openclaw plugins enable totalreclaw)',
           );
@@ -3387,7 +3418,7 @@ const plugin = {
 
     initLLMClient({
       ...(listing ? { pluginConfig: api.pluginConfig } : modelSettings()),
-      hostComplete: typeof complete === 'function' ? (params) => hostLlm!.complete!(params) : undefined,
+      hostComplete: typeof complete === 'function' ? (params) => outsideHostWork(() => hostLlm!.complete!(params)) : undefined,
       current: modelSettings,
       // Nothing is extracted in such a run: its choice is not news.
       logger: listing || (api as { registrationMode?: string }).registrationMode === 'cli-metadata' ? undefined : api.logger,
@@ -3488,6 +3519,8 @@ const plugin = {
       },
       stop: () => {
         poller?.stop();
+        const unread = [...resetLeft].reduce((sum, left) => sum + left(), 0);
+        if (unread > 0) api.logger.warn(`TotalReclaw: stopped while a reset was being read: up to ${unread} messages not read`);
         api.logger.info('TotalReclaw plugin stopped');
       },
     });
@@ -5260,7 +5293,7 @@ const plugin = {
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding');
+            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5270,7 +5303,7 @@ const plugin = {
                 action: 'ADD' as const,
                 crystalMetadata: crystal.metadata,
               };
-              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief');
+              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief', { since: conversationStart(messages) });
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
@@ -5311,14 +5344,19 @@ const plugin = {
           }
           markLogger = api.logger;
           const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
+          // Only the session that ends: the host can hand over the earlier ones too.
+          const ending = sinceLastReset(nodePath.join(nodePath.dirname(CREDENTIALS_PATH), 'reset-marks.json'), session, evt?.messages ?? [], (line) => api.logger.warn(`before_reset: ${line}`));
           // Before the kept turns go: `pending` saves those this history no longer holds.
-          if (evt?.messages?.length) sessionMarks.pending(session, evt.messages);
+          // Cut off from the sessions before: a mark that is not in it is theirs.
+          const cut = ending.messages.length < (evt?.messages?.length ?? 0);
+          if (ending.messages.length) sessionMarks.pending(session, ending.messages, cut);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
           const kept = sessionMarks.held(session, true, readableFor(ctx));
           // `held` applies the group rule itself.
           const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
-          const messages = evt?.messages?.length ? evt.messages : kept;
-          if (messages.length < (messages === kept ? 1 : 2)) return;
+          const messages = evt?.messages?.length ? ending.messages : kept;
+          // Turns kept from an earlier run are read even if the history adds nothing.
+          if (messages.length < (messages === kept ? 1 : 2) && sessionMarks.lost(session, readableFor(ctx)).length === 0) return;
           const why = agentOff(ctx as { sessionKey?: string; agentId?: string });
           if (why) {
             api.logger.info(`before_reset: ${why}`);
@@ -5345,6 +5383,9 @@ const plugin = {
             async () => (await chatGate.chat(ctx)).on,
             readable,
             readableFor(ctx),
+            // Not before: a session that could not be read comes again.
+            ending,
+            cut,
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
 
@@ -5352,7 +5393,7 @@ const plugin = {
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding');
+            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5362,7 +5403,7 @@ const plugin = {
                 action: 'ADD' as const,
                 crystalMetadata: crystal.metadata,
               };
-              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief');
+              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief', { since: conversationStart(messages) });
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {

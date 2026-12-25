@@ -389,6 +389,16 @@ export class SharedForgottenList extends ForgottenList {
     return this.entries().find((e) => e.id === id);
   }
 
+  override askedAbout(ids: readonly string[]): void {
+    const at = Math.floor(Date.now() / 1000);
+    for (const entry of this.entries()) {
+      if (ids.includes(entry.id)) this.changes.set(entry.id, clean({ ...entry, at } as Saved));
+    }
+    if (this.changes.size === 0) return;
+    this.changedInMemory = Date.now();
+    this.flush();
+  }
+
   override remove(id: string): void {
     if (!this.get(id)) return;
     this.changes.set(id, null);

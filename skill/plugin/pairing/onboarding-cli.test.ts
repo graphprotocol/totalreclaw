@@ -17,6 +17,7 @@ import path from 'node:path';
 import {
   runOnboardingWizard,
   printStatus,
+  registerOnboardingCli,
   COPY,
   type WizardIo,
   type WizardResult,
@@ -473,6 +474,36 @@ for (const [label, body] of [
   assert(io.askCalls.length === 0, `already-active (${label}): asks nothing`);
   assert(JSON.stringify(loadCredentialsJson(credPath)) === JSON.stringify(body), `already-active (${label}): file untouched`);
 
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------------------
+// `openclaw totalreclaw status` prints the plugin's note
+// ---------------------------------------------------------------------------
+{
+  const tmp = mkTmp();
+  const actions: Record<string, () => void> = {};
+  const command = (name: string): any => {
+    const c: any = { command: (child: string) => command(child) };
+    for (const m of ['description', 'option', 'requiredOption', 'argument', 'alias']) c[m] = () => c;
+    c.action = (fn: () => void) => ((actions[name] = fn), c);
+    return c;
+  };
+  registerOnboardingCli({ command } as any, {
+    credentialsPath: path.join(tmp, 'credentials.json'),
+    statePath: path.join(tmp, 'state.json'),
+    logger: { info() {}, warn() {}, error() {} },
+    statusNote: () => 'a made-up note',
+  });
+  const real = process.stdout.write.bind(process.stdout);
+  let out = '';
+  process.stdout.write = ((chunk: string) => ((out += chunk), true)) as typeof process.stdout.write;
+  try {
+    actions.status();
+  } finally {
+    process.stdout.write = real;
+  }
+  assert(out.startsWith(COPY.statusHeader) && out.endsWith('a made-up note\n'), 'status: prints the state and then the note');
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 

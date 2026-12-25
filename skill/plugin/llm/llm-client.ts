@@ -1348,7 +1348,8 @@ async function chatCompletionHost(
         _cachedConfig = null;
         _noModel = `${NO_OWNER}${SET_EXTRACTION_LLM}.`;
       }
-      throw new Error(`the model call through OpenClaw failed (${type}${typeof code === 'string' && /^[A-Z_]{1,60}$/.test(code) ? ` ${code}` : ''})`);
+      const known = typeof code === 'string' && /^[A-Z_]{1,40}$/.test(code) ? code : undefined;
+      throw Object.assign(new Error(`the model call through OpenClaw failed (${type}${known ? ` ${known}` : ''})`), known ? { code: known } : {});
     }
     if (signal.aborted) throw new Error('the model call through OpenClaw reached our time limit (timeout)');
     const text = typeof result?.text === 'string' ? result.text : '';
@@ -1367,7 +1368,7 @@ async function chatCompletionHost(
     // The high floor: a model that thinks counts that toward the limit.
     return await ask(Math.max(own, ANTHROPIC_MIN_MAX_TOKENS));
   } catch (err) {
-    if (err instanceof LLMTruncatedError || (err instanceof Error && /\(timeout\)|AGENT_SELECTION_REQUIRED/.test(err.message))) throw err;
+    if (err instanceof LLMTruncatedError || (err instanceof Error && /\(timeout\)|AGENT_SELECTION_REQUIRED|LLM_RUNTIME_LIFECYCLE/.test(err.message))) throw err;
     // Once more with the caller's own limit: some models refuse the higher
     // one. After a wait, in case the provider is busy.
     if (options?.retry?.attempts !== 1) {

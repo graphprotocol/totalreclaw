@@ -411,7 +411,7 @@ The plugin warns you at 80% of the monthly limit.
 
 ## OpenClaw's memory-core (2026.8.1 to 2026.11.9)
 
-These versions load OpenClaw's own `memory-core` next to the plugin, for its "dreaming". Its `memory_search` and `memory_get` then win, and search OpenClaw's files instead of your memories. So at its first start the plugin sets `plugins.entries.memory-core.enabled` to `false` in `openclaw.json`, and the gateway restarts. OpenClaw's dreaming is off with it. `openclaw totalreclaw status` says so.
+These versions load OpenClaw's own `memory-core` next to the plugin, for its "dreaming". Its `memory_search` and `memory_get` then win, and search OpenClaw's files instead of your memories. So at its first start the plugin sets `plugins.entries.memory-core.enabled` to `false` in `openclaw.json`, and the gateway restarts. OpenClaw's dreaming and its `intent` tool are off with it. `openclaw totalreclaw status` says so. After an update of OpenClaw to 2026.11.10 or later, the two plugins no longer clash: you can set it back to `true`.
 
 If you have your own `memory-core` entry, the plugin does not change it. To keep dreaming, set `enabled` to `true`; `memory_search` then searches OpenClaw's files. To search your memories again, set it to `false`.
 

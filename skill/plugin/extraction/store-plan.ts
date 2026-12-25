@@ -154,7 +154,8 @@ export async function planFactWrite(
   }
   if (updateTarget) return { kind: 'store', replaceId: updateTarget, replaceSource: 'update' };
 
-  if (!deps.gateEnabled || deps.skipGate || !embedding) return { kind: 'store' };
+  // Without an embedding (no model) core still finds the same text.
+  if (!deps.gateEnabled || deps.skipGate) return { kind: 'store' };
 
   const list = await candidates();
   if (!list || list.length === 0) return { kind: 'store' };
