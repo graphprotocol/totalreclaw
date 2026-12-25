@@ -2,10 +2,12 @@
 
 ## [Unreleased]
 
-**Needs `@totalreclaw/core` 2.9.0-rc.6 or later**; `package.json` requires it.
+**Needs `@totalreclaw/core` 2.9.0-rc.7 or later**; `package.json` requires it.
 
 ### Changed
 
+- **Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).** With `TOTALRECLAW_SELF_HOSTED` set to any value except `false`, `0`, `no` or `off`, the server starts, but every tool answers that the mode is not available and how to use the managed service. It sends nothing, creates no keys, writes no file and captures no chats, and it does not switch to the managed service by itself. `setup` stops with the same message.
+- The code of the old self-hosted mode is removed, and with it the package `@totalreclaw/client`. The managed service works as before.
 - **Memory works in direct chats. Groups need to be allowed by the owner.** The automatic capture saves nothing from a group chat until then, and nothing from a scheduled job unless the owner allows jobs. Turns without a known source, for example web chats with the Codex runtime of OpenClaw, are not captured. Chat text still waiting to be read at the update is not read.
 - **Automatic capture can be off after the update until your chosen model provider has a key.** The extraction now uses only that provider: the one of OpenClaw's main model, or the one in `plugins.entries.totalreclaw.config.extraction.llm`. Give it a key (in its provider settings in `openclaw.json`, in the default agent's auth profiles or in the environment), or name another provider in `extraction.llm`. A server on your own network needs no key. `totalreclaw_status` says what to set.
 - An agent is captured only when its model is of the same provider as the main model, unless `extraction.llm` names a provider or an address. Capture is also off while `openclaw.json` cannot be read or uses `$include`.
@@ -61,8 +63,18 @@
 - Pairing no longer risks freezing on Node 20.
 - `SKILL.md` no longer asks you to install a separate `totalreclaw` skill.
 
+**What the agent reads**
+
+- An answer that asks you first now says that the memory was not stored, changed or removed yet. Replacing a pinned memory also returns `stored: false`.
+- When the server suggests `replaces`, the agent is told to tell you what it replaced.
+- `totalreclaw_remember` stores the same `source` (`user`) with `fact` and with `facts`.
+- On the managed service, `totalreclaw_recall` names the types `claim`, `preference`, `directive`, `commitment`, `episode` and `summary`, also for older memories.
+- The forget tool tells the agent to forget only what you named. For another memory that says something like it, the agent asks first.
+- The answers of `totalreclaw_forget` that remove nothing, the question about a pinned memory and "not found", also tell the agent not to save a note about the request.
+
 ### Security
 
+- The fixed default password of self-hosted mode is gone ([#943](https://github.com/graphprotocol/totalreclaw/issues/943)).
 - `show-phrase` and `setup` work only in your own terminal ([#984](https://github.com/graphprotocol/totalreclaw/issues/984)). Pairing in the browser is the other way.
 - A recovery phrase with a wrong checksum is refused ([#942](https://github.com/graphprotocol/totalreclaw/issues/942), [#926](https://github.com/graphprotocol/totalreclaw/issues/926)). The server says why on each tool call. Replace a phrase in `credentials.json` with `totalreclaw_pair` (`replace=true`); remove one set in `TOTALRECLAW_RECOVERY_PHRASE` from the MCP configuration first.
 - The sensitive-data check also covers the reason of a memory and `totalreclaw_debrief`, which takes `allow_sensitive` and `confirm_token`. A sensitive list entry of a summary is left out and the result says so.

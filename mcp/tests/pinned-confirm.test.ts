@@ -8,7 +8,7 @@
 import { buildV1ClaimBlob } from '../src/claims-helper';
 import { CONFIRM_TOKEN_MIN_AGE_MS, CONFIRM_TOKEN_TTL_MS, ConfirmationStore } from '../src/pii';
 import { pinConfirmation } from '../src/pin-confirm';
-import { pinnedForgetResponse } from '../src/tools/forget';
+import { forgetNotFoundResponse, pinnedForgetResponse } from '../src/tools/forget';
 import { handleUnpinSubgraphWithDeps, type PinOpDeps } from '../src/tools/pin';
 import { handleRetypeWithDeps, type MetadataOpDeps } from '../src/tools/retype';
 import { handleSetScopeWithDeps } from '../src/tools/set-scope';
@@ -205,4 +205,20 @@ test('pinConfirmation uses an injected store and its clock', () => {
   expect(ask?.confirmation_required).toBe('pinned_unpin');
   t += CONFIRM_TOKEN_MIN_AGE_MS;
   expect(pinConfirmation('unpin', 'f1', { store, token: ask!.confirm_token })).toBeNull();
+});
+
+describe('forget answers that remove nothing say not to note the request', () => {
+  const NOTE = 'Do not save a note about this request.';
+
+  test('the question about a pinned memory, forget only', () => {
+    expect(pinConfirmation('forget', 'n-1', undefined)?.next_step.endsWith(NOTE)).toBe(true);
+    for (const action of ['unpin', 'retype', 'set_scope', 'replace'] as const) {
+      expect(pinConfirmation(action, 'n-1', undefined)?.next_step).not.toContain(NOTE);
+    }
+  });
+
+  test.each(['missing', 'inactive'] as const)('the answer for a %s memory', (why) => {
+    const out = JSON.parse(forgetNotFoundResponse('n-1', why).content[0].text);
+    expect(out.next_step.endsWith(NOTE)).toBe(true);
+  });
 });
