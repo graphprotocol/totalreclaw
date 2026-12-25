@@ -1179,6 +1179,17 @@ User prefers TypeScript over JavaScript`;
     }
   }
 
+  // A broken time in an export: that message or chat has none, and the file is still read.
+  {
+    const chat = (at: unknown) => ({
+      title: 't', create_time: at,
+      mapping: { a: { id: 'a', parent: null, children: [], message: { author: { role: 'user' }, create_time: at, content: { content_type: 'text', parts: ['I live in Faro now.'] } } } },
+    });
+    const result = await new ChatGPTAdapter().parse({ content: JSON.stringify(['abc', 1e20, -1].map(chat)) });
+    assert(result.errors.length === 0 && result.chunks.length === 3, 'ChatGPT: a broken create_time does not stop the import');
+    assert(result.chunks.every((c) => !c.timestamp && c.messages.every((m) => !m.timestamp)), 'ChatGPT: and gives no time');
+  }
+
   // =========================================================================
   // Summary
   // =========================================================================
