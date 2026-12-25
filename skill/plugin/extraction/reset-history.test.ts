@@ -95,6 +95,25 @@ for (const tag of ['first', 'second', 'third']) {
   assert(got.read.join() === tag, `the ${tag} session: only its turns are read (${got.read})`);
   assert(got.summarised.join() === tag, `and only they are summarised (${got.summarised})`);
 }
+// The clock of the host goes back: what is new is still read.
+at -= 1_000_000;
+assert((await reset('earlier')).read.join() === 'earlier', 'a clock that goes back loses nothing');
+
+const { sinceLastReset } = await import('./reset-marks.js');
+const marks = path.join(home, 'unit-marks.json');
+const bare = (...texts: string[]) => texts.map((content) => ({ role: 'user', content }));
+const same = (role: string, content: string) => ({ role, content, timestamp: 5 });
+const rest = (session: string, history: unknown[]) => {
+  const part = sinceLastReset(marks, session, history);
+  part.taken();
+  return part.messages.map((m) => (m as { content: string }).content).join();
+};
+assert(rest('n', bare('a', 'ok')) === 'a,ok' && rest('n', bare('a', 'ok', 'b', 'ok')) === 'b,ok', 'messages without a time: found by their place');
+const one = [same('user', 'a'), same('assistant', 'ok')];
+assert(rest('s', one) === 'a,ok' && rest('s', [...one, same('user', 'b')]) === 'b', 'messages of one and the same time');
+assert(rest('s', [same('user', 'c'), same('assistant', 'ok then')]) === 'c,ok then', 'a history without the marked messages is read whole');
+assert(rest('p', bare('a', 'b', 'c')) === 'a,b,c' && rest('p', bare('a', 'b', 'c (changed)', 'd')) === 'c (changed),d', 'a changed last message: the one before marks the place');
+
 const file = path.join(dir, 'reset-marks.json');
 assert(!/first|agent:main/.test(fs.readFileSync(file, 'utf8')), 'the file on disk holds no chat text and no session key');
 assert((fs.statSync(file).mode & 0o777) === 0o600, 'and only the owner reads it');
