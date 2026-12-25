@@ -29,8 +29,9 @@ Your job is to capture what turn-by-turn extraction MISSED. Focus on:
 Do NOT repeat facts already stored. Only add genuinely new information that provides
 broader context a future conversation would benefit from.
 
-Leave out memory work: requests to save, change or forget something, and the
-answers to them. A thing the user asked you to forget or not to store is left
+Leave out memory work, which is what this memory vault stored, forgot or
+refused: requests to remember, change or forget something about the user, and
+the answers to them. A thing the user asked you to forget or not to store is left
 out, with everything said about it. Example: the user has you forget their address
 and asks for team names. Write about the team names only: nothing about the address,
 not even "User asked to delete a memory".
@@ -438,10 +439,25 @@ mod tests {
         assert!(DEBRIEF_SYSTEM_PROMPT.contains("summary|context"));
     }
 
+    /// The Python copy is the same text. It writes "--" for the dash.
     #[test]
     fn test_prompt_matches_python_canonical() {
-        assert!(DEBRIEF_SYSTEM_PROMPT.starts_with("You are reviewing a conversation that just ended."));
-        assert!(DEBRIEF_SYSTEM_PROMPT.ends_with("return: []"));
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../python/src/totalreclaw/agent/debrief.py"
+        );
+        // Absent outside the repository (a published crate).
+        let Ok(source) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let (_, rest) = source
+            .split_once("\nDEBRIEF_SYSTEM_PROMPT = \"\"\"")
+            .expect("the Python prompt");
+        let (python, _) = rest.split_once("\"\"\"").expect("its end");
+        assert_eq!(
+            DEBRIEF_SYSTEM_PROMPT.replace('\u{2014}', "--"),
+            python.replace("\\\n", "")
+        );
     }
 
     #[test]

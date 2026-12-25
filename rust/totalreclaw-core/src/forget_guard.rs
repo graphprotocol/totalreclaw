@@ -704,7 +704,11 @@ const FORGET_REQUEST_PATTERNS: &[&str] = &[
     // "asked for that record to be removed" / "the memory was deleted"
     r"\b(?:that|this|the)\s+(?:memory|memories|record|entry|fact)\b[^.;]{0,40}?\b(?:forgotten|deleted|removed|erased|purged|wiped)\b",
     // "no longer wants it stored / remembered"
-    r"\b(?:no\s+longer|doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept)\b",
+    r"\b(?:no\s+longer)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept)\b",
+    // "doesn't want this remembered". "Does not want their health data saved"
+    // is a standing wish, not a request: the object is a kind of information,
+    // and the write check refuses it only when it names a forgotten entry.
+    r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+(?:(?:this|that|it)\b[^.;]{0,30}?\b(?:remembered|stored|saved|kept\s+in\s+memory)\b|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept\b)",
 ];
 
 /// "requested deletion of X". Only a forget request when the same sentence
@@ -1308,34 +1312,38 @@ const PREFERENCE: &str = r"\b(?:preferenc\w*|preferenz\w*|praferenz\w*|vorliebe\
 const WHAT_WAS_SAID: &str = r"\b(?:facts?|information|that (?:they|the user|he|she))\b";
 const PRONOUN: &str = r"\b(?:that|this|it|dass|das|es|que)\b";
 
-/// True when `folded` says that something is not to be stored or remembered:
-/// the refusal belongs to the storing, and the storing is about memory. All on
-/// one sentence.
+/// A wish or a request that something is not done. The storing it speaks of can
+/// stand later in the clause.
+const NEGATED_WISH: &str = r"(?:(?:\bno longer|\bnot|\bnever|n['’]t)\W+(?:want\w*|wish\w*)|\b(?:asked|asks|told|tells)\b(?:\W+\w+){0,3}?\W+not\b|\b(?:ne|n['’])\W*(?:veut|souhaite|desire) pas|\ba demande de ne pas|\bnao (?:quer|deseja|pretende)|\bpediu (?:para |que )?nao|\bno (?:quiere|desea)|\bpidio (?:que )?no|\b(?:will|mochte|wunscht) (?:\w+ )?nicht)\b";
+
+/// True when `folded` says that something is not to be stored or remembered.
+/// The refusal belongs to the storing: a bare "not" elsewhere in the sentence
+/// is no refusal. All on one sentence.
 fn says_not_to_store(folded: &str) -> bool {
-    static RES: OnceLock<[Regex; 7]> = OnceLock::new();
-    let [refused_form, refusal_form, about, again_or_memory, negation, form, off_record] =
+    static RES: OnceLock<[Regex; 6]> = OnceLock::new();
+    let [wished_not, refused_form, refusal_form, about, again_or_memory, off_record] =
         RES.get_or_init(|| {
             [
+                // "does not want it to be saved", "asked not to save"
+                format!(r"{NEGATED_WISH}[^.;]{{0,80}}?\b{STORE_FORM}\b"),
                 // "not to store", "no to storing", "never be saved"
                 format!(r"{NEGATION}(?:\W+\w+){{0,3}}?\W+{STORE_FORM}\b"),
                 // "declined to store", "das Speichern abgelehnt"
-                format!(r"{REFUSAL}.*\b{STORE_FORM}\b|\b{STORE_FORM}\b.*{REFUSAL}"),
+                format!(
+                    r"{REFUSAL}[^.;]{{0,80}}?\b{STORE_FORM}\b|\b{STORE_FORM}\b[^.;]{{0,80}}?{REFUSAL}"
+                ),
                 // "not to store it", "asked not to save that"
                 format!(
                     r"{PREFERENCE}|{WHAT_WAS_SAID}|{PRONOUN}(?:\W+\w+){{0,2}}?\W+{STORE_FORM}\b|\b{STORE_FORM}\W+{PRONOUN}"
                 ),
                 format!(r"{AGAIN}|{MEMORY_NOUN}|{PREFERENCE}"),
-                NEGATION.to_string(),
-                format!(r"\b{STORE_FORM}\b"),
                 r"\b(?:out of|off) (?:the )?(?:memory|record)\b".to_string(),
             ]
             .map(|p| Regex::new(&p).expect("note rule pattern compiles"))
         });
-    let again_or_memory = again_or_memory.is_match(folded);
-    ((refused_form.is_match(folded) || refusal_form.is_match(folded))
-        && (again_or_memory || about.is_match(folded)))
-        // "does not want it to be saved again"
-        || (again_or_memory && negation.is_match(folded) && form.is_match(folded))
+    wished_not.is_match(folded)
+        || ((refused_form.is_match(folded) || refusal_form.is_match(folded))
+            && (again_or_memory.is_match(folded) || about.is_match(folded)))
         || off_record.is_match(folded)
 }
 

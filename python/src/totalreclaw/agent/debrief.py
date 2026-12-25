@@ -86,8 +86,9 @@ Your job is to capture what turn-by-turn extraction MISSED. Focus on:
 Do NOT repeat facts already stored. Only add genuinely new information that provides
 broader context a future conversation would benefit from.
 
-Leave out memory work: requests to save, change or forget something, and the
-answers to them. A thing the user asked you to forget or not to store is left
+Leave out memory work, which is what this memory vault stored, forgot or
+refused: requests to remember, change or forget something about the user, and
+the answers to them. A thing the user asked you to forget or not to store is left
 out, with everything said about it. Example: the user has you forget their address
 and asks for team names. Write about the team names only: nothing about the address,
 not even "User asked to delete a memory".
@@ -242,8 +243,9 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 
 Do NOT repeat facts already stored.
 
-Leave out memory work: requests to save, change or forget something, and the
-answers to them. A thing the user asked you to forget or not to store is left
+Leave out memory work, which is what this memory vault stored, forgot or
+refused: requests to remember, change or forget something about the user, and
+the answers to them. A thing the user asked you to forget or not to store is left
 out in every field, with everything said about it. Example: the user has you
 forget their address and asks for team names. Write about the team names only:
 nothing about the address, not even "User asked to delete a memory".
@@ -270,8 +272,9 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 
 Do NOT repeat facts already stored.
 
-Leave out memory work: requests to save, change or forget something, and the
-answers to them. A thing the user asked you to forget or not to store is left
+Leave out memory work, which is what this memory vault stored, forgot or
+refused: requests to remember, change or forget something about the user, and
+the answers to them. A thing the user asked you to forget or not to store is left
 out in every field, with everything said about it. Example: the user has you
 forget their address and asks for team names. Write about the team names only:
 nothing about the address, not even "User asked to delete a memory".

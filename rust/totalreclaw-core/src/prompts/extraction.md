@@ -48,8 +48,8 @@ Rules:
     "User does not want their address stored"; still extract the other facts of
     the message. Only a general rule about a kind of information, stated as
     such ("never save my health data"), is a directive: keep that one. Memory
-    work itself gives no memory either: what was saved, as which type, changed
-    or deleted.
+    work itself gives no memory either: what this memory vault stored, forgot
+    or refused, and as which type.
 
 Importance rubric (use FULL 1-10 range):
 - 10: Critical, core identity, never-forget content
