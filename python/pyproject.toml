@@ -89,9 +89,8 @@ dependencies = [
     # (#1069).
     # >=2.9.0rc6: the entry field `strict`, with which a session summary leaves
     # out every mention of what its conversation forgot. An older core ignores it.
-    # >=2.9.0rc7: the forget text no longer asks the agent to forget a memory
-    # that says the same thing in other words; it asks the user first.
-    "totalreclaw-core>=2.9.0rc7,<3.0.0",
+    # >=2.9.0rc8: the extraction prompt keeps nothing about the memory itself.
+    "totalreclaw-core>=2.9.0rc8,<3.0.0",
     # <1: httpx 1.0 (pre-releases on PyPI since 2026-08-31, e.g. 1.0.dev6) is a
     # rewrite with no `httpx.HTTPStatusError`, which `relay.py` subclasses at
     # import time (`RelayReadError`, #662). Any `pip install --pre totalreclaw`

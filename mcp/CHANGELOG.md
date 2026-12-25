@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-**Needs `@totalreclaw/core` 2.9.0-rc.7 or later**; `package.json` requires it.
+**Needs `@totalreclaw/core` 2.9.0-rc.8 or later**; `package.json` requires it.
 
 ### Changed
 
@@ -46,6 +46,8 @@
 - A long rate limit no longer holds up a tool call; the answer says that the service is busy.
 - After you ask to forget something, the session summary of that conversation no longer mentions it. `totalreclaw_debrief` and the server guide also tell the host's model to leave out what you asked to forget or not to store, and the request itself.
 - A note that says something was not to be stored again is no longer stored.
+- After a forget, the agent is told that only TotalReclaw was changed, and to remove the content from its own notes or memory files too and tell you what it did (#934).
+- Automatic capture and session summaries are asked to keep nothing about the memory itself, such as requests to forget or pin, or what was not stored, and get more of core's rules for what not to store.
 - On the managed service, after your yes, one call replaces a pinned memory, also when automatic memory has already stored a similar note. The new memory is pinned too.
 - Before each save the server checks that the record names the account that sends it. `totalreclaw_status` and `totalreclaw_upgrade` use your own account's address.
 - On the managed service, one confirmation for sensitive data stores a value once, for the account that gave it, and works together with the confirmation for a pinned memory.

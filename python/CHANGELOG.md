@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool descriptions, the skill file and the guides say the same thing.
 - The embedding model is loaded at one fixed version.
 - `recrystallize --execute` is switched off for now; the dry run works.
-- Uses core 2.9.0-rc.7.
+- Uses core 2.9.0-rc.8.
 
 ### Fixed
 
@@ -64,13 +64,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Forgetting**
 
 - A forget also removes exact copies, parts of session summaries and local log rows, and says what is left.
+- After a forget, the agent is told that only TotalReclaw was changed, and to remove the content from its own notes or memory files too and tell you what it did (#934).
 - Forgotten facts stay forgotten, also when reworded or inside a longer sentence.
 - After you ask to forget something, the session summary of that conversation no longer mentions it. A summary with nothing else in it is not stored. This also holds after a restart, for a summary that waited to be sent, and when the agent asked whether to save the thing again.
 - Summaries, also of imported conversations, are asked to leave out memory work and what you asked to forget or not to store. An imported conversation with nothing else in it gets no summary.
+- Automatic memory and session summaries are asked to keep nothing about the memory itself, such as requests to forget or pin, or what was not stored.
 
 **Imports**
 
 - A conversation is marked as imported when its memories are stored. A stopped or repeated import continues where it left off.
+- **A large import started from chat runs in the background, also on Hermes 1.1.0.** There it said "started in background" and never ran, and a retry was refused until a restart.
+- The import status is right in more cases: an import in parts, a wait that the relay asked for, and an import that stopped with Hermes; it says how to resume it.
 - The import says what was left out and why, and tells you when it did not finish.
 - When the relay asks to wait, a background import waits (up to about an hour per write) and goes on by itself; its status shows until when. A small import and `totalreclaw_import_batch` stop and say after what time to run it again.
 
