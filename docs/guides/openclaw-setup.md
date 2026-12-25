@@ -415,6 +415,8 @@ These versions load OpenClaw's own `memory-core` next to the plugin, for its "dr
 
 If you have your own `memory-core` entry, the plugin does not change it. To keep dreaming, set `enabled` to `true`; `memory_search` then searches OpenClaw's files. To search your memories again, set it to `false`.
 
+On OpenClaw 2026.9.2, OpenClaw also leaves `MEMORY.md` and `USER.md` out of the prompt while any memory plugin other than its own holds the memory slot. 2026.12.19 keeps them.
+
 ## Uninstall
 
 ```bash
