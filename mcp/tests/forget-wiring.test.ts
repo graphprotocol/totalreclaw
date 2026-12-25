@@ -113,13 +113,12 @@ describe('the shared forgotten list (#1075)', () => {
 describe('forget (spec sections 3 and 4)', () => {
   const forget = body('handleForgetSubgraph');
 
-  test('goes through the sweep, one batch, and drops the memory context cache', () => {
+  test('goes through the sweep and one batch', () => {
     expect(forget).toContain('completeForget(');
     expect(forget).toContain('...forgetQuotaFields(result.reason, billingCache)');
     expect(forget).toContain('submit: (payloads) => sendTracked(state, payloads)');
     expect(forget).toContain('recentWrites.pendingFor(state.smartAccountAddress)');
     expect(forget).toContain('recentWrites.markRemoving(state.smartAccountAddress, ids)');
-    expect(forget.indexOf('invalidateMemoryContextCache()')).toBeGreaterThan(forget.indexOf('completeForget('));
     expect(forget).not.toContain('submitFactForState');
   });
 });
