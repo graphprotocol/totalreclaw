@@ -26,10 +26,13 @@ CATEGORY = "restates_forgotten"
 
 #: Most forgotten facts one question releases.
 MAX_NAMED = 3
-MESSAGE = "This restates something you asked me to forget. Store it anyway?"
+MESSAGE = (
+    "Nothing was stored yet. This restates something you asked me to forget. "
+    "Store it anyway?"
+)
 #: When there are too many to name: say how many there are.
 MANY_MESSAGE = (
-    "This restates {total} things you asked me to forget, and only one is listed. "
+    "Nothing was stored yet. This restates {total} things you asked me to forget, and only one is listed. "
     "Store it anyway?"
 )
 NEXT_STEP = (

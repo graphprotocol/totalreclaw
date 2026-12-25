@@ -206,7 +206,7 @@ export function mustDrop(
 // ---------------------------------------------------------------------------
 
 export const RESTATES_CATEGORY = 'restates_forgotten';
-export const RESTATES_MESSAGE = 'This restates something you asked me to forget. Store it anyway?';
+export const RESTATES_MESSAGE = 'Nothing was stored yet. This restates something you asked me to forget. Store it anyway?';
 export const RESTATES_NEXT_STEP =
   'Relay message to the user, with the texts in restates, and wait for their answer. Only if they ' +
   'confirm in a later message, call totalreclaw_remember again with the same text and this confirm_token.';

@@ -103,12 +103,12 @@ await check('confirmation_required result relays the message and token; nothing 
     ok: true,
     stored: 0,
     action: 'confirmation_required',
-    message: 'This memory is pinned. Replace it anyway?',
+    message: 'Nothing was stored yet. This memory is pinned. Replace it anyway?',
     details: { replaces: 'pin', confirm_token: 't', confirmation_required: 'pinned_replace' },
   };
   const r = await run({ text: 'x', replaces: 'pin' });
   assert.equal(r.stored, 0);
-  assert.equal(r.message, 'This memory is pinned. Replace it anyway?');
+  assert.equal(r.message, 'Nothing was stored yet. This memory is pinned. Replace it anyway?');
   assert.equal(r.confirm_token, 't');
 });
 

@@ -78,7 +78,7 @@ await check('close match → possible_duplicate with the approved text, the id a
   assert.equal(
     r.message,
     'A similar memory is already stored: "user lives in lisbon". ' +
-      'If the new text corrects or updates it, call memory_save again with replaces="old". ' +
+      'If the new text corrects or updates it, call memory_save again with replaces="old", then tell the user what you replaced. ' +
       'If it is a separate fact, call again with force=true. ' +
       'If it says the same thing, do nothing.',
   );
@@ -169,7 +169,7 @@ await check('replaces: pinned → confirmation_required with the MCP text; then 
   const r1 = (o1 as any).result;
   assert.equal(o1.kind, 'stop');
   assert.equal(r1.action, 'confirmation_required');
-  assert.equal(r1.message, 'This memory is pinned. Replace it anyway?');
+  assert.equal(r1.message, 'Nothing was stored yet. This memory is pinned. Replace it anyway?');
   assert.equal(r1.details.replaces, 'pin');
   assert.equal(r1.details.confirmation_required, 'pinned_replace');
   const token = r1.details.confirm_token as string;

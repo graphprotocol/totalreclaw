@@ -90,8 +90,8 @@ REMEMBER = {
                     "updates, from totalreclaw_recall or a possible_duplicate "
                     "result. The new text is stored and the old memory "
                     "is removed in one call. If the old memory is pinned, the "
-                    "user is asked first and the new one is pinned too. Leave "
-                    "it out for a new fact."
+                    "user is asked first and the new one is pinned too. Tell "
+                    "the user what you replaced. Leave it out for a new fact."
                 ),
             },
             "allow_sensitive": {
