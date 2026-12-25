@@ -329,14 +329,16 @@ def _get_or_create_import_engine(state: "PluginState", source: str, file_path: O
         cache = {}
         state._import_engines = cache
 
-    cache_key = (source, file_path) if file_path else None
+    client = state.get_client()
+    # Per account: after another pairing, the old account's engine is not used.
+    cache_key = (source, file_path, str(getattr(client, "eoa_address", ""))) if file_path else None
     if cache_key is not None:
         engine = cache.get(cache_key)
         if engine is not None:
             return engine
 
     engine = ImportEngine(
-        client=state.get_client(),
+        client=client,
         llm_extract=_tools._make_extractor(state),
         llm_completion=_tools._make_llm_completion(state),
     )
@@ -1004,11 +1006,43 @@ async def _run_import_batches(
     sensitive: dict[str, int] = {}
     s = None
 
+    account = getattr(getattr(engine, "_client", None), "eoa_address", None)
+
+    def account_changed() -> bool:
+        """Another account was paired: this import writes nothing more."""
+        now = getattr(state.get_client(), "eoa_address", None)
+        return isinstance(account, str) and isinstance(now, str) and now != account
+
     def stopped() -> bool:
         current = read_import_state(import_id)
-        return current is None or current.status != "running"
+        return current is None or current.status != "running" or account_changed()
+
+    def end_for_account_change() -> None:
+        current = read_import_state(import_id)
+        if current is not None and current.status == "running":
+            _patch_import_state(current, status="failed", errors=[
+                "Another account was paired while this import ran, so it stopped. "
+                "Nothing more was written. Run the import again for the account in use now."
+            ])
+        logger.warning("Import %s: stopped, the account changed", import_id)
 
     engine.should_stop = stopped
+
+    def relay_pause(seconds) -> None:
+        """One line in the import status while a 429 pause runs."""
+        current = read_import_state(import_id)
+        if current is None or current.status != "running":
+            return
+        from totalreclaw.imports.relay_wait import clock_in
+
+        line = [] if seconds is None else [
+            f"The relay asks to wait. The import goes on by itself at about {clock_in(seconds)}. "
+            "If Hermes stops before that, run the same import again after it."
+        ]
+        _patch_import_state(current, errors=line + open_errors)
+
+    engine.wait_for_relay = True
+    engine.on_relay_pause = relay_pause
     try:
         # #401: persist the import id to memory at start so the agent
         # recovers it after context compaction and can poll
@@ -1037,6 +1071,9 @@ async def _run_import_batches(
                     import_id, current.status if current else "missing", offset,
                 )
                 return
+            if account_changed():
+                end_for_account_change()
+                return
             # #457b review Finding 1: heartbeat keeps last_updated fresh for
             # the (possibly multi-minute) duration of the batch so a LIVE
             # import isn't false-reaped by the early-stale guard.
@@ -1060,6 +1097,9 @@ async def _run_import_batches(
             still_open = list(dict.fromkeys(still_open + result.open_conversations))[:20]
             if result.not_finished:
                 open_errors = list(dict.fromkeys(open_errors + result.errors))[:20]
+            if account_changed():
+                end_for_account_change()
+                return
             # #457b (c): re-read before checkpointing — a reap DURING the batch
             # must not be resurrected by an old-status checkpoint write.
             s = read_import_state(import_id)
@@ -1102,7 +1142,7 @@ async def _run_import_batches(
                 "Import %s: batch %d/%d complete (%d facts stored, %d extracted, ETA ~%s)",
                 import_id, batch_done, num_batches, total_stored, total_extracted, eta_min,
             )
-            if result.quota_exceeded:
+            if result.quota_exceeded or result.relay_busy:
                 # No write gets through: extracting more would only cost model calls.
                 chunks_open += result.remaining_chunks
                 break
@@ -1170,6 +1210,10 @@ async def _run_import_batches(
         if s and s.status == "running":
             _patch_import_state(s, status="failed", errors=s.errors + [str(e)])
         logger.error("Import %s: background task failed: %s", import_id, e)
+    finally:
+        # The engine is kept for later tool calls, and those must not wait.
+        engine.wait_for_relay = False
+        engine.on_relay_pause = None
 
 
 async def _run_import_background(
@@ -1484,9 +1528,10 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 facts_not_stored += prior.facts_not_stored
                 earlier = [e for e in prior.errors if not is_import_note(e)]
                 errors = list(dict.fromkeys(earlier + errors))[:20]
-            if result.quota_exceeded:
+            stops = result.quota_exceeded or result.relay_busy
+            if stops:
                 chunks_open += result.remaining_chunks
-            if not (result.is_complete or result.quota_exceeded):
+            if not (result.is_complete or stops):
                 status = "running"
             else:
                 status = "failed" if chunks_open or facts_not_stored else "completed"
