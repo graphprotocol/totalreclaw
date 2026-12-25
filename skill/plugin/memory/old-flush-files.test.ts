@@ -141,6 +141,7 @@ for (const expected of [
   assert.ok(found.includes(expected), `missing ${expected.slice(root.length)}`);
 }
 assert.ok(flushWorkspaces({ home: at('home'), stateDir: at('nowhere'), cfg: undefined }).length > 0);
+assert.ok(flushWorkspaces({ home: at('home'), stateDir: at('nowhere'), cfg: undefined, hostDirs: [at('named-by-host')] }).includes(at('named-by-host')));
 
 // A named profile: the state folder is elsewhere, the workspace is under ~/.openclaw.
 fs.mkdirSync(at('home', '.openclaw', 'workspace-research'), { recursive: true });

@@ -423,7 +423,7 @@ On OpenClaw 2026.9.2, OpenClaw also leaves `MEMORY.md` and `USER.md` out of the 
 openclaw plugins uninstall totalreclaw
 ```
 
-Your account and memories stay. On OpenClaw 2026.8.1 to 2026.11.9, `memory-core` also stays off, so the agent has no memory search at all. To turn OpenClaw's own memory on again, set `plugins.entries.memory-core.enabled` to `true` in `openclaw.json` (or run `openclaw plugins enable memory-core`) and restart the gateway.
+Your account and memories stay. The TotalReclaw header at the top of `MEMORY.md` in your workspaces stays too, and so does a `skills/totalreclaw` folder that an earlier release made there; you can delete both. On OpenClaw 2026.8.1 to 2026.11.9, `memory-core` also stays off, so the agent has no memory search at all. To turn OpenClaw's own memory on again, set `plugins.entries.memory-core.enabled` to `true` in `openclaw.json` (or run `openclaw plugins enable memory-core`) and restart the gateway.
 
 ## Troubleshooting
 

@@ -1,3 +1,4 @@
+// scanner-sim: allow — a test (not shipped, see "files"); it runs mkfifo.
 /**
  * Tests for `ensureSkillRegistered` — the register()-time mirror of the
  * bundled SKILL.md + skill.json into the OpenClaw workspace skills dir.
@@ -19,11 +20,12 @@
  * Run with: `npx tsx skill-register.test.ts`
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { ensureSkillRegistered } from './skill-register.js';
+import { ensureSkillRegistered, linkedOutSkill } from './skill-register.js';
 
 let passed = 0;
 let failed = 0;
@@ -94,157 +96,105 @@ function mkLayout(): {
   return { root, pluginDir, packageRoot, skillsDir, destDir };
 }
 
-// ---------------------------------------------------------------------------
-// 1. Fresh install — both files copied, dest dir created.
-// ---------------------------------------------------------------------------
-{
-  const { root, pluginDir, destDir } = mkLayout();
-  const logger = makeLogger();
-  ensureSkillRegistered({ pluginDir, skillsDir: path.dirname(destDir), logger });
-
-  assert(fs.existsSync(destDir), 'fresh: dest dir created');
-  assert(
-    fs.readFileSync(path.join(destDir, 'SKILL.md'), 'utf8').startsWith('# TotalReclaw'),
-    'fresh: SKILL.md copied',
-  );
-  assert(
-    fs.readFileSync(path.join(destDir, 'skill.json'), 'utf8').includes('"totalreclaw"'),
-    'fresh: skill.json copied',
-  );
-  assert(logger.infos.length === 2, 'fresh: two info lines emitted');
-  rmrf(root);
+// A copy of an earlier release, as it stands in an upgraded workspace.
+function oldCopy(destDir: string, files = ['SKILL.md', 'skill.json']): void {
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const file of files) fs.writeFileSync(path.join(destDir, file), 'old');
 }
 
 // ---------------------------------------------------------------------------
-// 2. Idempotent — second call is a no-op (no info emitted; bytes identical).
+// 1. No copy there: none is made.
 // ---------------------------------------------------------------------------
 {
-  const { root, pluginDir, destDir } = mkLayout();
-  const logger1 = makeLogger();
-  const skillsDir = path.dirname(destDir);
-  ensureSkillRegistered({ pluginDir, skillsDir, logger: logger1 });
-
-  // Snapshot mtimes + content.
-  const skillMdStat = fs.statSync(path.join(destDir, 'SKILL.md'));
-  const firstInfoCount = logger1.infos.length;
-
-  // Tiny sleep is unnecessary — mtime resolution is ms and the no-op path
-  // does not call copyFileSync at all, so mtime cannot change regardless.
-  const logger2 = makeLogger();
-  ensureSkillRegistered({ pluginDir, skillsDir, logger: logger2 });
-
-  assert(logger2.infos.length === 0, 'idempotent: second call emits no info');
-  assert(firstInfoCount === 2, 'idempotent: first call still emitted info');
-  const skillMdStat2 = fs.statSync(path.join(destDir, 'SKILL.md'));
-  assert(
-    skillMdStat.mtimeMs === skillMdStat2.mtimeMs,
-    'idempotent: SKILL.md mtime unchanged on second call',
-  );
-  rmrf(root);
-}
-
-// ---------------------------------------------------------------------------
-// 3. Stale destination — overwritten when bundled source differs.
-// ---------------------------------------------------------------------------
-{
-  const { root, pluginDir, packageRoot, destDir } = mkLayout();
-  const skillsDir = path.dirname(destDir);
-
-  // First install.
-  ensureSkillRegistered({ pluginDir, skillsDir, logger: makeLogger() });
-
-  // Now bump the bundled source (simulate an upgrade) and re-run.
-  fs.writeFileSync(path.join(packageRoot, 'SKILL.md'), '# TotalReclaw v2\n\nNew guide.\n');
+  const { root, pluginDir, destDir, skillsDir } = mkLayout();
   const logger = makeLogger();
   ensureSkillRegistered({ pluginDir, skillsDir, logger });
-
-  assert(
-    fs.readFileSync(path.join(destDir, 'SKILL.md'), 'utf8').startsWith('# TotalReclaw v2'),
-    'stale: SKILL.md overwritten with new bundled content',
-  );
-  assert(logger.infos.length >= 1, 'stale: at least one info line for the overwrite');
+  assert(!fs.existsSync(skillsDir), 'no copy: nothing is created');
+  assert(logger.infos.length === 0 && logger.warns.length === 0, 'no copy: silent');
+  oldCopy(destDir, ['skill.json']);
+  ensureSkillRegistered({ pluginDir, skillsDir, logger });
+  assert(!fs.existsSync(path.join(destDir, 'SKILL.md')), 'only the files that are there are renewed');
   rmrf(root);
 }
 
 // ---------------------------------------------------------------------------
-// 4. Missing bundled source — skipped silently (warn only), never throws.
+// 2. An old copy is renewed; a second call changes nothing.
 // ---------------------------------------------------------------------------
 {
-  const { root, pluginDir, packageRoot, destDir } = mkLayout();
-  // Remove the bundled SKILL.md so the source is missing.
+  const { root, pluginDir, destDir, skillsDir } = mkLayout();
+  oldCopy(destDir);
+  const logger = makeLogger();
+  ensureSkillRegistered({ pluginDir, skillsDir, logger });
+  assert(fs.readFileSync(path.join(destDir, 'SKILL.md'), 'utf8').startsWith('# TotalReclaw'), 'old: SKILL.md renewed');
+  assert(fs.readFileSync(path.join(destDir, 'skill.json'), 'utf8').includes('"totalreclaw"'), 'old: skill.json renewed');
+  assert(logger.infos.length === 2, 'old: two info lines');
+  assert(fs.readdirSync(destDir).sort().join() === 'SKILL.md,skill.json', 'old: no temporary file stays');
+  const before = fs.statSync(path.join(destDir, 'SKILL.md'));
+  const again = makeLogger();
+  ensureSkillRegistered({ pluginDir, skillsDir, logger: again });
+  assert(again.infos.length === 0 && fs.statSync(path.join(destDir, 'SKILL.md')).mtimeMs === before.mtimeMs, 'current: not written');
+  rmrf(root);
+}
+
+// ---------------------------------------------------------------------------
+// 2b. A file that a stopped process left does not stop the renewal.
+// ---------------------------------------------------------------------------
+{
+  const { root, pluginDir, destDir, skillsDir } = mkLayout();
+  oldCopy(destDir);
+  fs.writeFileSync(path.join(destDir, `SKILL.md.${process.pid}.tmp`), 'left');
+  ensureSkillRegistered({ pluginDir, skillsDir, logger: makeLogger() });
+  assert(fs.readFileSync(path.join(destDir, 'SKILL.md'), 'utf8').startsWith('# TotalReclaw'), 'leftover: still renewed');
+  rmrf(root);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Missing bundled source: a warning, the old file stays.
+// ---------------------------------------------------------------------------
+{
+  const { root, pluginDir, packageRoot, destDir, skillsDir } = mkLayout();
+  oldCopy(destDir);
   fs.unlinkSync(path.join(packageRoot, 'SKILL.md'));
-
   const logger = makeLogger();
-  let threw = false;
-  try {
-    ensureSkillRegistered({ pluginDir, skillsDir: path.dirname(destDir), logger });
-  } catch {
-    threw = true;
-  }
-  assert(!threw, 'missing source: does not throw');
-  assert(
-    !fs.existsSync(path.join(destDir, 'SKILL.md')),
-    'missing source: SKILL.md NOT created',
-  );
-  assert(
-    fs.readFileSync(path.join(destDir, 'skill.json'), 'utf8').includes('"totalreclaw"'),
-    'missing source: skill.json still copied (independent file)',
-  );
-  assert(logger.warns.length >= 1, 'missing source: at least one warn emitted');
+  ensureSkillRegistered({ pluginDir, skillsDir, logger });
+  assert(fs.readFileSync(path.join(destDir, 'SKILL.md'), 'utf8') === 'old', 'missing source: the copy stays');
+  assert(fs.readFileSync(path.join(destDir, 'skill.json'), 'utf8').includes('"totalreclaw"'), 'missing source: the other file is renewed');
+  assert(logger.warns.length === 1, 'missing source: one warning');
   rmrf(root);
 }
 
 // ---------------------------------------------------------------------------
-// 5. Restricted `files` list — only the requested file is mirrored.
+// 4. A named pipe or a directory in place of the copy: no hang, a warning.
 // ---------------------------------------------------------------------------
 {
-  const { root, pluginDir, destDir } = mkLayout();
+  const { root, pluginDir, destDir, skillsDir } = mkLayout();
+  fs.mkdirSync(destDir, { recursive: true });
+  execFileSync('mkfifo', [path.join(destDir, 'SKILL.md')]);
+  fs.mkdirSync(path.join(destDir, 'skill.json'));
   const logger = makeLogger();
-  ensureSkillRegistered({
-    pluginDir,
-    skillsDir: path.dirname(destDir),
-    logger,
-    files: ['SKILL.md'],
-  });
-
-  assert(fs.existsSync(path.join(destDir, 'SKILL.md')), 'restricted: SKILL.md present');
-  assert(!fs.existsSync(path.join(destDir, 'skill.json')), 'restricted: skill.json omitted');
-  assert(logger.infos.length === 1, 'restricted: exactly one info line');
+  ensureSkillRegistered({ pluginDir, skillsDir, logger });
+  assert(fs.lstatSync(path.join(destDir, 'SKILL.md')).isFIFO() && logger.warns.length === 2, 'not a regular file: left alone');
   rmrf(root);
 }
 
 // ---------------------------------------------------------------------------
-// 6. Never throws — skills dir under a file (mkdir fails) is swallowed.
+// 5. A linked-out skills folder: not written, and said.
 // ---------------------------------------------------------------------------
 {
-  const { root, pluginDir } = mkLayout();
-  // Create a regular file at the skills path so mkdir of the subdir fails.
-  const skillsParent = path.join(root, 'home', '.openclaw', 'workspace', 'skills');
-  fs.mkdirSync(skillsParent, { recursive: true });
-  const blockingFile = path.join(skillsParent, 'totalreclaw');
-  fs.writeFileSync(blockingFile, 'not a directory');
-
+  const { root, pluginDir, packageRoot } = mkLayout();
+  const ws = path.join(root, 'ws');
+  const shared = path.join(root, 'dotfiles');
+  fs.mkdirSync(ws);
+  oldCopy(path.join(shared, 'totalreclaw'));
+  fs.symlinkSync(shared, path.join(ws, 'skills'));
   const logger = makeLogger();
-  let threw = false;
-  try {
-    ensureSkillRegistered({ pluginDir, skillsDir: skillsParent, logger });
-  } catch {
-    threw = true;
-  }
-  assert(!threw, 'fs error: does not throw when dest dir cannot be created');
-  assert(logger.warns.length >= 1, 'fs error: at least one warn emitted');
-  rmrf(root);
-}
-
-// ---------------------------------------------------------------------------
-// 7. Dest dir is exactly <skillsDir>/totalreclaw.
-// ---------------------------------------------------------------------------
-{
-  const { root, pluginDir, destDir } = mkLayout();
-  ensureSkillRegistered({ pluginDir, skillsDir: path.dirname(destDir), logger: makeLogger() });
-  const expected = path.join(path.dirname(destDir), 'totalreclaw');
-  assert(destDir === expected, 'layout: dest dir path is <skillsDir>/totalreclaw');
-  assert(fs.existsSync(expected), 'layout: totalreclaw subdir exists');
+  ensureSkillRegistered({ pluginDir, skillsDir: path.join(ws, 'skills'), root: ws, logger });
+  assert(fs.readFileSync(path.join(shared, 'totalreclaw', 'SKILL.md'), 'utf8') === 'old', 'linked out: not written');
+  assert(linkedOutSkill(ws, pluginDir)?.includes(path.join(ws, 'skills', 'totalreclaw')) === true, 'linked out and old: a line names the folder');
+  fs.copyFileSync(path.join(packageRoot, 'SKILL.md'), path.join(shared, 'totalreclaw', 'SKILL.md'));
+  assert(linkedOutSkill(ws, pluginDir) === undefined, 'linked out and current: no line');
+  fs.rmSync(path.join(shared, 'totalreclaw'), { recursive: true });
+  assert(linkedOutSkill(ws, pluginDir) === undefined, 'linked out without a copy: no line');
   rmrf(root);
 }
 

@@ -187,7 +187,7 @@ A session summary that is written after a forget leaves out every mention of wha
 **What a forget cannot do:**
 
 - The blockchain keeps the encrypted copy and its search tags, and some of its words may still be recoverable.
-- The current chat, your agent's transcripts and its memory files (`USER.md`, `MEMORY.md`) are outside the vault.
+- The current chat, your agent's transcripts and its memory files (`USER.md`, `MEMORY.md`) are outside the vault. After a forget, the agent is told to remove the content from those files too and to say what it did. Whether it does depends on the agent and its tools, so check the files if it matters.
 - Another device that is running can write the content again.
 - The check compares words. Similar words can match by mistake, it works for English only, and in a language written without spaces between words a forget is never reported as complete.
 
@@ -214,7 +214,7 @@ Each memory removed or cleaned uses one unit of your monthly allowance, up to 15
 #### What a forget cannot do
 
 - An encrypted copy stays on the public blockchain, and some of its words may still be recoverable. See [SECURITY.md](../SECURITY.md).
-- It does not change the current chat, the transcripts your agent keeps, or its own memory files (`USER.md`, `MEMORY.md`).
+- It does not change the current chat, the transcripts your agent keeps, or its own memory files (`USER.md`, `MEMORY.md`). After a forget, the agent is told to remove the content from those files too and to say what it did. Whether it does depends on the agent and its tools, so check the files if it matters.
 - Another device or program that is running can write the content again: the list of what you forgot is kept on this machine.
 - It compares words of three or more letters. The same thing in other words ("vegetarian" / "avoids meat") is not found automatically, and similar words can match by mistake.
 - In a language written without spaces between words, a fact inside a longer sentence is not found. Such a forget is never reported as complete.
