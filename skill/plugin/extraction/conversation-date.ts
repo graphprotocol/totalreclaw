@@ -5,7 +5,7 @@
  */
 import { createRequire } from 'node:module';
 
-const require = createRequire(import.meta.url);
+const requireCore = createRequire(import.meta.url);
 
 let timeZone: string | undefined;
 
@@ -16,7 +16,7 @@ export function setDateTimeZone(zone: string | undefined): void {
 
 /** Core's words for a YYYY-MM-DD date; '' when this core has none. */
 export function dateNote(day: string): string {
-  const core = require('@totalreclaw/core') as { conversationDateNote?: (date: string) => string };
+  const core = requireCore('@totalreclaw/core') as { conversationDateNote?: (date: string) => string };
   return core.conversationDateNote?.(day) ?? '';
 }
 
