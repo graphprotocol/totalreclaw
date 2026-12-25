@@ -940,8 +940,8 @@ async def test_a_core_without_the_functions_writes_nothing(edge, client, monkeyp
 def test_the_core_floor_carries_the_functions():
     """2.8.0rc1 lacks the fact-id functions, rc2 the stop-word fix and 2.8.0 the
     sealed local files (#945), 2.9.0rc1-rc3 the ranking fix (#1069), rc4 the
-    computed account address and rc5 the strict forget entries: the floor is
-    2.9.0rc6."""
+    computed account address, rc5 the strict forget entries and rc6 the forget
+    text that asks first: the floor is 2.9.0rc7."""
     from packaging.requirements import Requirement
 
     text = (Path(__file__).parents[1] / "pyproject.toml").read_text()
@@ -952,7 +952,8 @@ def test_the_core_floor_carries_the_functions():
     assert not req.specifier.contains("2.9.0rc3", prereleases=True)
     assert not req.specifier.contains("2.9.0rc4", prereleases=True)
     assert not req.specifier.contains("2.9.0rc5", prereleases=True)
-    assert req.specifier.contains("2.9.0rc6", prereleases=True)
+    assert not req.specifier.contains("2.9.0rc6", prereleases=True)
+    assert req.specifier.contains("2.9.0rc7", prereleases=True)
     assert req.specifier.contains("2.9.0")
 
 
