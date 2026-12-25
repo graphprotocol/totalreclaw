@@ -509,7 +509,7 @@ async function extractUnread(
   readable: (messages: unknown[]) => unknown[],
   /** The same for the kept turns, also when the event brought no messages. */
   readableKept: (messages: unknown[]) => unknown[],
-  /** The reset mark: taken once a part is read (or nothing is left), failed with the model. */
+  /** The reset mark: taken when the read has ended, failed with the model. */
   resetMark?: { taken: () => void; failed: () => number },
   /** The history is one session: with the mark not in it, read all of it. */
   whole = false,
@@ -593,7 +593,6 @@ async function extractUnread(
       lease?.progress();
       sessionMarks.lostRead(session, unread.slice(at, Math.min(at + read, older)));
       at += read;
-      resetMark?.taken();
       if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
     }
     // Nothing is left unread: an earlier failure of this session is over.
@@ -635,6 +634,7 @@ async function extractUnread(
         const limit = MAX_RESET_PARTS + olderParts;
         if (await readParts(limit, false, lease)) {
           logger.info(`${hook}: read ${limit} parts; ${unread.length - at} messages not read`);
+          resetMark?.taken(); // given up: a later reset does not start over
         }
       });
     } catch (err) {
@@ -5297,7 +5297,7 @@ const plugin = {
           markLogger = api.logger;
           const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
           // Only the session that ends: the host can hand over the earlier ones too.
-          const ending = sinceLastReset(nodePath.join(nodePath.dirname(CREDENTIALS_PATH), 'reset-marks.json'), session, evt?.messages ?? []);
+          const ending = sinceLastReset(nodePath.join(nodePath.dirname(CREDENTIALS_PATH), 'reset-marks.json'), session, evt?.messages ?? [], (line) => api.logger.warn(`before_reset: ${line}`));
           // Before the kept turns go: `pending` saves those this history no longer holds.
           // Cut off from the sessions before: a mark that is not in it is theirs.
           const cut = ending.messages.length < (evt?.messages?.length ?? 0);
@@ -5307,7 +5307,8 @@ const plugin = {
           // `held` applies the group rule itself.
           const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
           const messages = evt?.messages?.length ? ending.messages : kept;
-          if (messages.length < (messages === kept ? 1 : 2)) return;
+          // Turns kept from an earlier run are read even if the history adds nothing.
+          if (messages.length < (messages === kept ? 1 : 2) && sessionMarks.lost(session, readableFor(ctx)).length === 0) return;
           const why = agentOff(ctx as { sessionKey?: string; agentId?: string });
           if (why) {
             api.logger.info(`before_reset: ${why}`);

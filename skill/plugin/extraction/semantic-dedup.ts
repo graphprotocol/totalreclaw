@@ -71,7 +71,8 @@ export function deduplicateBatch(
   const said = new Set<string>();
 
   for (const fact of facts) {
-    if (fact.action === 'ADD') {
+    // An UPDATE without a target is stored as new.
+    if (fact.action === 'ADD' || (fact.action === 'UPDATE' && !fact.existingFactId)) {
       const words = fact.text.trim().toLowerCase();
       if (said.has(words)) {
         logger.info('Semantic dedup: skipping a fact (the same text as a kept one)');

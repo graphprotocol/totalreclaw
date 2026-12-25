@@ -42,12 +42,13 @@ function load(file: string): Record<string, Entry> {
  * failure at the same place the mark moves past what failed first, so that a
  * message the provider always refuses holds back no later session.
  */
-export function sinceLastReset(file: string, session: string, history: unknown[]): { messages: unknown[]; taken: () => void; failed: () => number } {
+export function sinceLastReset(file: string, session: string, history: unknown[], warn: (line: string) => void = () => {}): { messages: unknown[]; taken: () => void; failed: () => number } {
   const id = hash(session);
   const keys = history.map(keyOf);
   const end = keys.slice(-MARK_MESSAGES).reverse();
   let from = 0;
   const mark = load(file)[id]?.at;
+  const start = JSON.stringify(mark);
   for (const key of Array.isArray(mark) ? mark : []) {
     // The first place: with two alike, more is read, not less.
     const at = keys.indexOf(key);
@@ -62,15 +63,19 @@ export function sinceLastReset(file: string, session: string, history: unknown[]
     if (saved || !session || keys.length === 0) return;
     saved = true;
     const all = load(file);
+    // A later reset has moved it past this history: theirs stands.
+    const now = all[id]?.at;
+    if (now?.[0] && JSON.stringify(now) !== start && !keys.includes(now[0])) return;
     const entry = next(all[id]);
     delete all[id];
     all[id] = entry;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(`${file}.tmp`, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-MAX_SESSIONS))), { mode: 0o600 });
-      fs.renameSync(`${file}.tmp`, file);
-    } catch {
-      // Not saved: the next reset takes the whole chat again.
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-MAX_SESSIONS))), { mode: 0o600 });
+      fs.renameSync(tmp, file);
+    } catch (err) {
+      warn(`the reset mark could not be saved (${(err as NodeJS.ErrnoException).code ?? 'error'}); the next reset reads the chat again`);
     }
   };
   return {

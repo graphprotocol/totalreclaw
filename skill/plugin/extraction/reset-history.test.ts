@@ -31,6 +31,7 @@ Object.assign(process.env, {
 /** The prompts the model got: the system prompt and the conversation. */
 let asked: Array<{ system: string; user: string }> = [];
 let down = false;
+let downAfter = Infinity;
 /** A message with this word is refused every time. */
 const REFUSED = 'poison';
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -38,7 +39,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   const body = init?.body ? JSON.parse(String(init.body)) : {};
   if (url.includes('/chat/completions')) {
-    if (down) return json({ error: { message: 'down' } }, 500);
+    if (down || asked.length >= downAfter) return json({ error: { message: 'down' } }, 500);
     if (String(body.messages.at(-1).content).includes(REFUSED)) return json({ error: { message: 'content filter' } }, 400);
     asked.push({ system: String(body.messages[0].content), user: String(body.messages.at(-1).content) });
     return json({ choices: [{ message: { content: '{"topics":[],"facts":[]}' } }] });
@@ -85,7 +86,7 @@ const said = (role: string, content: string) => ({ role, content, timestamp: (at
 const chat: unknown[] = [];
 const turns = (tag: string) => [1, 2, 3, 4].flatMap((i) => [said('user', `${tag}${i} is what I tell you now`), said('assistant', 'Noted.')]);
 const ctx = { sessionKey: 'agent:main:main', sessionId: '3fa613a2' };
-async function reset(tag: string): Promise<{ read: string[]; summarised: string[] }> {
+async function reset(tag: string): Promise<{ turns: string[]; read: string[]; summarised: string[] }> {
   chat.push(...turns(tag));
   asked = [];
   await hooks.get('before_reset')!({ sessionFile: 'sessions.json', messages: [...chat], reason: 'new' }, ctx);
@@ -93,13 +94,17 @@ async function reset(tag: string): Promise<{ read: string[]; summarised: string[
     .filter((a) => /crystallis/i.test(a.user) === summary)
     .flatMap((a) => [...a.user.matchAll(/\b([a-z]+)\d is what/g)].map((m) => m[1])))];
   chat.push(said('user', '/new'), said('assistant', 'New session started.'));
-  return { read: tags(false), summarised: tags(true) };
+  const turnsRead = asked.filter((a) => !/crystallis/i.test(a.user)).flatMap((a) => [...a.user.matchAll(/\b([a-z]+\d) is what/g)].map((m) => m[1]));
+  return { turns: turnsRead, read: tags(false), summarised: tags(true) };
 }
 
 for (const tag of ['first', 'second', 'third']) {
   const got = await reset(tag);
   assert(got.read.join() === tag, `the ${tag} session: only its turns are read (${got.read})`);
   assert(got.summarised.join() === tag, `and only they are summarised (${got.summarised})`);
+  // Each turn once, in order. The very first reset of a process takes the last 6 messages.
+  const want = [1, 2, 3, 4].slice(tag === 'first' ? 1 : 0).map((i) => tag + i);
+  assert(got.turns.join() === want.join(), `each turn once, in order (${got.turns})`);
 }
 // A session that ends while there is no model is read by the next reset.
 const provider = settings.models.providers.zai;
@@ -113,6 +118,24 @@ down = true;
 await reset('outage');
 down = false;
 assert((await reset('after')).read.join() === 'outage,after', 'a session the model failed on is read by the next reset');
+
+// The model fails after the first part: the mark does not move past what was not read.
+const big = 'word '.repeat(2000);
+for (let i = 1; i <= 6; i++) chat.push(said('user', `part${i} is what ${big}`), said('assistant', 'Noted.'));
+const partsRead = () => new Set(asked.filter((a) => !/crystallis/i.test(a.user)).flatMap((a) => [...a.user.matchAll(/part\d(?= is what)/g)].map((m) => m[0])));
+asked = [];
+downAfter = 1;
+await hooks.get('before_reset')!({ messages: [...chat], reason: 'new' }, ctx);
+await new Promise((r) => setTimeout(r, 300));
+const firstParts = partsRead();
+downAfter = Infinity;
+chat.push(said('user', '/new'), said('assistant', 'New session started.'));
+asked = [];
+await hooks.get('before_reset')!({ messages: [...chat], reason: 'new' }, ctx);
+await new Promise((r) => setTimeout(r, 1500));
+const all = new Set([...firstParts, ...partsRead()]);
+assert(firstParts.size > 0 && all.size === 6, `what failed after the first part is read by the next reset (${firstParts.size} then ${all.size} of 6)`);
+chat.push(said('user', '/new'), said('assistant', 'New session started.'));
 
 // A message the provider refuses every time holds back no later session.
 chat.push(said('user', `${REFUSED} is in this one`), said('assistant', 'Noted.'));
