@@ -531,7 +531,11 @@ for (const mode of ['V1', 'V2'] as Mode[]) {
 
   // Target outside the candidate list: its pin state is read by id.
   const outside = (state: 'pinned' | 'unpinned' | 'unknown') =>
-    mk({ loadCandidates: async () => [], lookupTargetPin: async () => state });
+    mk({
+      loadCandidates: async () => [],
+      lookupTargetPin: async () =>
+        state === 'unknown' ? state : { pinned: state === 'pinned', text: 'stored', source: 'user-inferred' },
+    });
   eq(await planFactWrite(fact('DELETE', ID2), null, outside('unknown')), { kind: 'skip', reason: 'target_unreadable', matchId: ID2 }, 'plan: DELETE of a fact the subgraph does not return is NOT read as unpinned');
   eq(await planFactWrite(fact('DELETE', ID2), null, outside('pinned')), { kind: 'skip', reason: 'pinned_target', matchId: ID2 }, 'plan: DELETE of a pinned target outside the candidates is skipped');
   eq(await planFactWrite(fact('DELETE', ID2), null, outside('unpinned')), { kind: 'delete', targetId: ID2 }, 'plan: DELETE of a verified unpinned target proceeds');

@@ -464,3 +464,58 @@ describe('judge completion: reasoning models, format ladder, abort', () => {
     } finally { global.fetch = realFetch; }
   });
 });
+
+describe('poller auto mode: what the user said is not replaced by a note', () => {
+  const judged = (oldSource: string | undefined, newSource: string, budget = newBudget()) =>
+    decideAutoItem(
+      { core, loadCandidates: async () => [OLD({ source: oldSource })], complete: llm(rel('UPDATE')), budget },
+      { text: NEW_TEXT, embedding: NEW_EMB, source: newSource },
+      THRESHOLD,
+    );
+
+  test('an inferred note is stored next to what the user said', async () => {
+    const budget = newBudget();
+    expect(await judged('user', 'user-inferred', budget)).toEqual({ kind: 'store' });
+    expect(budget.superseded).toBe(0);
+  });
+
+  test.each([
+    ['the user said the new one too', 'user', 'user'],
+    ['the stored one was inferred', 'user-inferred', 'user-inferred'],
+  ])('replaces when %s', async (_name, oldSource, newSource) => {
+    expect(await judged(oldSource, newSource)).toEqual({ kind: 'store', supersedeId: 'old-1' });
+  });
+
+  test('after keeping one, an older note is still replaced', async () => {
+    const candidates = [OLD({ id: 'said', source: 'user', embedding: [0.9, 0.3, 0.02] }), OLD({ id: 'note', source: 'user-inferred' })];
+    const outcome = await decideAutoItem(
+      { core, loadCandidates: async () => candidates, complete: llm(rel('UPDATE')), budget: newBudget() },
+      { text: NEW_TEXT, embedding: NEW_EMB, source: 'user-inferred' },
+      THRESHOLD,
+    );
+    expect(outcome).toEqual({ kind: 'store', supersedeId: 'note' });
+  });
+
+  test('a match that is not among the candidates ends the search', async () => {
+    let rounds = 0;
+    const ghost: AutoCore = {
+      ...core,
+      planJudgedWrite: () => JSON.stringify({ kind: 'ask', pairs: [{ fact_id: 'ghost', text: 'x', similarity: 0.9 }] }),
+      resolveJudgedWrite: () => {
+        if (++rounds > 2) throw new Error('loops');
+        return JSON.stringify({ action: 'supersede', match: { fact_id: 'ghost', text: 'x', similarity: 0.9 }, relation: 'UPDATE', judged: true });
+      },
+    };
+    const outcome = await decideAutoItem(
+      { core: ghost, loadCandidates: async () => [OLD({ source: 'user' })], complete: llm(rel('UPDATE')), budget: newBudget() },
+      { text: NEW_TEXT, embedding: NEW_EMB, source: 'user-inferred' },
+      THRESHOLD,
+    );
+    expect(outcome).toEqual({ kind: 'store' });
+    expect(rounds).toBe(1);
+  });
+
+  test('keeps a stored fact whose source is not known', async () => {
+    expect(await judged(undefined, 'user-inferred')).toEqual({ kind: 'store' });
+  });
+});

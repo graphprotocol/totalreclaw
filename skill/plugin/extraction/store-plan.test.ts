@@ -8,7 +8,7 @@
  */
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
-import { planFactWrite, resolveReplacements, type PlanDeps, type FactPlan } from './store-plan.js';
+import { planFactWrite, resolveReplacements, withoutKeptTargets, type PlanDeps, type FactPlan } from './store-plan.js';
 import { decideStoreTime, countStoredFacts, blobIsPinned } from './write-gate.js';
 import type { DecryptedCandidate } from './consolidation.js';
 import type { ExtractedFact } from './extractor.js';
@@ -28,7 +28,7 @@ async function check(name: string, fn: () => void | Promise<void>): Promise<void
 }
 
 function cand(id: string, text: string, embedding: number[] | null, over: Partial<DecryptedCandidate> = {}): DecryptedCandidate {
-  return { id, text, embedding, importance: 5, decayScore: 1, createdAt: 0, version: 1, ...over };
+  return { id, text, embedding, importance: 5, decayScore: 1, createdAt: 0, version: 1, source: 'user-inferred', ...over };
 }
 function fact(over: Partial<ExtractedFact> = {}): ExtractedFact {
   return { text: 'user lives in porto', type: 'claim', importance: 8, action: 'ADD', confidence: 1, source: 'user-inferred', ...over } as ExtractedFact;
@@ -208,6 +208,90 @@ await check('blobIsPinned: v1 pin_status, v0 st, unpinned, junk', () => {
   assert.equal(blobIsPinned(JSON.stringify({ st: 'p', t: 'x', c: 'fact' })), true);
   assert.equal(blobIsPinned(JSON.stringify({ pin_status: 'unpinned', text: 'x' })), false);
   assert.equal(blobIsPinned('not json'), false);
+});
+
+// ── what the user said is not replaced by a note ───────────────────────────
+const PICNIC = 'The family picnic is on the first Sunday of May';
+const NOTE = 'The next family picnic falls on May 2, 2027';
+const said = () => cand('old', PICNIC, CLOSE, { source: 'user' });
+const judge = {
+  enabled: () => true,
+  judgePairs: async () => ['SUPERSET'],
+  stats: { judged: 0, superseded: 0, fallback: 0 },
+  log: () => {},
+};
+
+await check('picnic: the judge says replace, the inferred note is stored next to what the user said', async () => {
+  const p = await planFactWrite(fact({ text: NOTE }), EMB, deps([cand('old', PICNIC, [0.8, 0.6, 0], { source: 'user' })], { judge }));
+  assert.deepEqual(p, { kind: 'store' });
+});
+
+await check('picnic: an inferred UPDATE of it becomes an ADD, and is not dropped as its near duplicate', async () => {
+  const p = await planFactWrite(fact({ text: NOTE, action: 'UPDATE', existingFactId: 'old' }), EMB, deps([said()]));
+  assert.deepEqual(p, { kind: 'store' });
+});
+
+await check('picnic: an exact copy of the kept fact is still skipped', async () => {
+  const p = await planFactWrite(fact({ text: PICNIC, action: 'UPDATE', existingFactId: 'old' }), EMB, deps([said()]));
+  assert.equal(p.kind, 'skip');
+});
+
+await check('an inferred or assistant DELETE of what the user said is dropped', async () => {
+  for (const source of ['user-inferred', 'assistant'] as const) {
+    const p = await planFactWrite(fact({ source, action: 'DELETE', existingFactId: 'old' }), EMB, deps([said()]));
+    assert.deepEqual(p, { kind: 'skip', reason: 'kept_target', matchId: 'old' });
+  }
+});
+
+await check('the user\'s own UPDATE and DELETE still work', async () => {
+  const update = await planFactWrite(fact({ source: 'user', action: 'UPDATE', existingFactId: 'old' }), EMB, deps([said()]));
+  assert.deepEqual(update, { kind: 'store', replaceId: 'old', replaceSource: 'update' });
+  const del = await planFactWrite(fact({ source: 'user', action: 'DELETE', existingFactId: 'old' }), EMB, deps([said()]));
+  assert.deepEqual(del, { kind: 'delete', targetId: 'old' });
+});
+
+await check('a target outside the candidates is read once; its source decides', async () => {
+  let reads = 0;
+  const lookup = (source: string) => async () => { reads++; return { pinned: false, text: PICNIC, source }; };
+  const f = () => fact({ action: 'DELETE', existingFactId: 'far' });
+  assert.equal((await planFactWrite(f(), EMB, deps([], { lookupTargetPin: lookup('user') }))).kind, 'skip');
+  assert.equal((await planFactWrite(f(), EMB, deps([], { lookupTargetPin: lookup('user-inferred') }))).kind, 'delete');
+  assert.equal(reads, 2);
+});
+
+await check('an explicit memory_save replace is not held back', async () => {
+  const p = await planFactWrite(fact({ action: 'UPDATE', existingFactId: 'old' }), EMB, deps([said()], { skipGate: true }));
+  assert.deepEqual(p, { kind: 'store', replaceId: 'old', replaceSource: 'update' });
+});
+
+await check('the contradiction resolver may not replace what the user said with a note', async () => {
+  const decisions = [{ action: 'supersede_existing', existingFactId: 'old' }, { action: 'skip_new', existingFactId: 'other' }];
+  assert.deepEqual(await withoutKeptTargets(fact(), decisions, deps([said()])), [decisions[1]]);
+  assert.deepEqual(await withoutKeptTargets(fact({ source: 'user' }), decisions, deps([said()])), decisions);
+  assert.deepEqual(await withoutKeptTargets(fact(), decisions, deps([said()], { skipGate: true })), decisions);
+});
+
+await check('a kept target judged SUPERSET does not drop the new note; SAME does', async () => {
+  const run = (relation: string) =>
+    planFactWrite(fact({ text: 'short', action: 'UPDATE', existingFactId: 'old' }), EMB,
+      deps([said()], { judge: { ...judge, judgePairs: async () => [relation] } }));
+  assert.deepEqual(await run('SUPERSET'), { kind: 'store' });
+  assert.equal((await run('SAME')).kind, 'skip');
+});
+
+await check('second round: what was said is kept, then the older note is replaced', async () => {
+  const note = cand('note', PICNIC, [0.8, 0.6, 0]);
+  let rounds = 0;
+  const p = await planFactWrite(fact({ text: NOTE }), EMB, deps([said(), note], {
+    judge: { ...judge, judgePairs: async (_t: string, pairs: unknown[]) => { rounds++; return pairs.map(() => 'UPDATE'); } },
+  }));
+  assert.equal(rounds, 2);
+  assert.equal(p.kind === 'store' && p.replaceId, 'note');
+});
+
+await check('the resolver never replaces a pinned memory', async () => {
+  const decisions = [{ action: 'supersede_existing', existingFactId: 'pin' }];
+  assert.deepEqual(await withoutKeptTargets(fact({ source: 'user' }), decisions, deps([cand('pin', 'x', FAR, { pinned: true })])), []);
 });
 
 // ── wiring: index.ts uses the plan, not the old importance rule ─────────────

@@ -125,6 +125,7 @@ import {
   blobIsPinned,
 } from './claims-helper.js';
 import { blockedDebriefItem, parseAllowSensitive, screenDebrief, screenExplicit, confirmations } from './pii.js';
+import { piiDecision } from './pii-check.js';
 import { ForgottenGate, checkWrite, forgottenConfirmations, mayForget, mustDrop, copiesForgotten } from './forget/guard.js';
 import { AccountForgottenList, withForgottenCheck } from './forget/account-list.js';
 import { sharedForgottenList, withListState, type LocalFileCore, type SharedForgottenList } from './forget/ledger.js';
@@ -146,6 +147,7 @@ import {
   rememberInputError,
 } from './remember-gate.js';
 import { decideAutoItem, type AutoCore } from './subgraph/auto-remember.js';
+import { blobSource, protectedTargetReason } from './subgraph/protected-target.js';
 import { resolveJudgeComplete, newBudget as newJudgeBudget } from './extraction/same-fact-judge.js';
 import { gateExplicitItem, type ExplicitItemDeps, type ExplicitItemOutcome } from './subgraph/explicit-remember.js';
 import { isValidMemoryType, type MemoryType } from './memory-types.js';
@@ -815,6 +817,44 @@ function mayBeRemoved(state: SubgraphState, id: string): boolean {
 }
 
 /**
+ * Why the automatic path must not replace `targetId` (subgraph/protected-target.ts).
+ * The stored fact is read by id only when it is not among the loaded candidates
+ * and the new fact is one the user did not say.
+ */
+async function keptFromAutoReplace(
+  state: SubgraphState,
+  item: { text: string; autoSource?: string },
+  targetId: string,
+  loaded: DecryptedCandidate[],
+): Promise<string | null> {
+  const hit = loaded.find((c) => c.id === targetId);
+  let targetText: string | null = hit?.text ?? null;
+  let targetSource: string | null = hit?.source ?? null;
+  if (!hit && item.autoSource && item.autoSource !== 'user') {
+    try {
+      const row = await fetchFactForForget(
+        state.smartAccountAddress, targetId, state.serverUrl, Buffer.from(state.authKey).toString('hex'),
+      );
+      if (row && row.isActive !== false) {
+        const hex = row.encryptedBlob.replace(/^0x/i, '');
+        const plain = decrypt(Buffer.from(hex, 'hex').toString('base64'), state.encryptionKey);
+        targetText = readClaimFromBlob(plain).text;
+        targetSource = blobSource(plain);
+      }
+    } catch {
+      // unknown: the stored fact stays
+    }
+  }
+  return protectedTargetReason({
+    newSource: item.autoSource,
+    newText: item.text,
+    targetText,
+    targetSource,
+    textAllowed: (t) => piiDecision(t).decision === 'allow',
+  });
+}
+
+/**
  * Decrypt the subgraph hits for a new fact into dedup candidates (text,
  * embedding, pin state). Undecryptable and digest blobs are skipped.
  */
@@ -869,6 +909,7 @@ async function loadDedupCandidates(
       decryptedCandidates.push({
         id: c.id,
         text,
+        source: blobSource(decryptedBlob),
         embedding: candEmbedding,
         importance: doc.importance,
         decayScore: liveDecayScore(), // liveness flag only; importance is doc.importance (#789)
@@ -927,6 +968,8 @@ async function rememberSubgraph(
     reasoning?: string;
     force?: unknown;
     replaces?: unknown;
+    /** Set by the automatic path only. */
+    source?: unknown;
   }> | undefined;
 
   // Phase 2.2.6 + v1: accept both legacy 8-type and v1 6-type inputs. The
@@ -946,6 +989,8 @@ async function rememberSubgraph(
     replaces?: string;
     /** Place in the `facts` array of the call. */
     position: number;
+    /** The extractor's source (automatic path only): guards what it may replace. */
+    autoSource?: string;
   }> = [];
 
   const resolveType = (raw: unknown): MemoryType =>
@@ -966,6 +1011,7 @@ async function rememberSubgraph(
             : undefined,
           force: normalizeForce(f.force),
           replaces: normalizeReplaces(f.replaces),
+          ...(internalAuto && typeof f.source === 'string' ? { autoSource: f.source } : {}),
         });
       }
     }
@@ -1238,16 +1284,17 @@ async function rememberSubgraph(
       // answer. A supersede tombstones the matched unpinned fact after the new
       // fact is queued (below).
       let supersedeId: string | undefined;
+      let dedupCandidates: DecryptedCandidate[] = [];
       if (internalAuto && STORE_DEDUP_ENABLED) {
         const outcome = await decideAutoItem(
           {
             core: require('@totalreclaw/core') as unknown as AutoCore,
-            loadCandidates: () => loadDedupCandidates(state, gateQueryIndices),
+            loadCandidates: async () => (dedupCandidates = await loadDedupCandidates(state, gateQueryIndices)),
             complete: judgeComplete,
             budget: judgeBudget,
             log: (line) => console.error(line),
           },
-          { text: item.text, embedding },
+          { text: item.text, embedding, source: item.autoSource },
           getStoreDedupThreshold(),
         );
         if (outcome.kind === 'skip') {
@@ -1371,6 +1418,16 @@ async function rememberSubgraph(
         // does, we log and continue with pre-Phase-2 behaviour.
         const name = crErr instanceof Error ? crErr.name : typeof crErr;
         console.error(`Contradiction detection failed (proceeding with store): ${name}`);
+      }
+
+      // The automatic path keeps what the user said here too.
+      if (internalAuto) {
+        for (const decision of [...contradicted]) {
+          const reason = await keptFromAutoReplace(state, item, decision.existingFactId, dedupCandidates);
+          if (!reason) continue;
+          console.error(`Auto-resolve: ${decision.existingFactId.slice(0, 10)}… not replaced (reason=${reason})`);
+          contradicted.splice(contradicted.indexOf(decision), 1);
+        }
       }
 
       if (contradictionSkipNew) {
@@ -2992,6 +3049,7 @@ function startPollerSafely(): void {
             type: typeof fact.type === 'string' ? fact.type : 'claim',
             scope: typeof fact.scope === 'string' ? fact.scope : 'unspecified',
             reasoning: typeof fact.reasoning === 'string' ? fact.reasoning : undefined,
+            source: typeof fact.source === 'string' ? fact.source : undefined,
           };
         });
         let res: Awaited<ReturnType<typeof handleRememberSubgraph>>;

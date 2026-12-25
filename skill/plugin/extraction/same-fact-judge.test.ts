@@ -33,7 +33,7 @@ const EMB = [1, 0, 0];
 const MID = [0.8, 0.6, 0]; // cosine 0.80 with EMB: judged band (>= 0.64), below the 0.85 rules threshold
 const NEW_TEXT = 'user moved to porto last spring';
 function cand(id: string, text: string, embedding: number[] | null, over: Partial<DecryptedCandidate> = {}): DecryptedCandidate {
-  return { id, text, embedding, importance: 5, decayScore: 1, createdAt: 0, version: 1, ...over };
+  return { id, text, embedding, importance: 5, decayScore: 1, createdAt: 0, version: 1, source: 'user-inferred', ...over };
 }
 const OLD = () => [cand('old', 'user lives in lisbon', MID, { importance: 4 })];
 const answer = (relation: string): JudgeComplete => async () => JSON.stringify({ relation });
