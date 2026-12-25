@@ -1133,7 +1133,7 @@ pub fn forget_next_step(has_remaining: bool, has_similar: bool, is_summary: bool
         "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed.",
     );
     if has_remaining {
-        out.push_str(" Read each memory in `remaining`; leave one about something else. Without asking, only: forget a memory with the same words, and save a session summary again without the sentence about it, with replaces. For any other memory, name it to the user and ask whether to forget it too; do that only after a yes. Forget the same id again after a removal: it may list others. Stop when nothing is left to do without asking, even if `complete` is still false.");
+        out.push_str(" Read each memory in `remaining`; leave one about something else. Without asking, only: forget a memory with the same words, and save a session summary again without the sentence about it, with replaces. For any other memory, name it to the user and ask whether to forget it too, or only that part (save it again without it, with replaces); do that only after a yes. Forget the same id again after a removal: it may list others. Stop when nothing is left to do without asking, even if `complete` is still false.");
     }
     if has_similar {
         out.push_str(" Read `similar`. If one seems to say the same thing in other words, name it to the user and ask whether to forget it too. Forget it only after a yes.");
