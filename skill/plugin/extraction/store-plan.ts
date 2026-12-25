@@ -247,7 +247,9 @@ export async function planFactWrite(
     if (!match || decision.action === 'store') break;
     const others = () => pool.filter((c) => c.id !== match.id);
     if (decision.action === 'skip') {
-      if (match.id === keptId && !decision.judged && match.kind !== 'exact') {
+      // As Hermes: of a kept target only an exact copy or a judged repeat drops the new fact.
+      const repeat = decision.judged && ['SAME', 'SUBSET'].includes(decision.relation ?? '');
+      if (match.id === keptId && !repeat && match.kind !== 'exact') {
         pool = others();
         continue;
       }

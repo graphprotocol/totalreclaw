@@ -486,6 +486,16 @@ describe('poller auto mode: what the user said is not replaced by a note', () =>
     expect(await judged(oldSource, newSource)).toEqual({ kind: 'store', supersedeId: 'old-1' });
   });
 
+  test('after keeping one, an older note is still replaced', async () => {
+    const candidates = [OLD({ id: 'said', source: 'user', embedding: [0.9, 0.3, 0.02] }), OLD({ id: 'note', source: 'user-inferred' })];
+    const outcome = await decideAutoItem(
+      { core, loadCandidates: async () => candidates, complete: llm(rel('UPDATE')), budget: newBudget() },
+      { text: NEW_TEXT, embedding: NEW_EMB, source: 'user-inferred' },
+      THRESHOLD,
+    );
+    expect(outcome).toEqual({ kind: 'store', supersedeId: 'note' });
+  });
+
   test('keeps a stored fact whose source is not known', async () => {
     expect(await judged(undefined, 'user-inferred')).toEqual({ kind: 'store' });
   });

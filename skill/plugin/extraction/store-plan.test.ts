@@ -271,6 +271,14 @@ await check('the contradiction resolver may not replace what the user said with 
   assert.deepEqual(await withoutKeptTargets(fact(), decisions, deps([said()], { skipGate: true })), decisions);
 });
 
+await check('a kept target judged SUPERSET does not drop the new note; SAME does', async () => {
+  const run = (relation: string) =>
+    planFactWrite(fact({ text: 'short', action: 'UPDATE', existingFactId: 'old' }), EMB,
+      deps([said()], { judge: { ...judge, judgePairs: async () => [relation] } }));
+  assert.deepEqual(await run('SUPERSET'), { kind: 'store' });
+  assert.equal((await run('SAME')).kind, 'skip');
+});
+
 // ── wiring: index.ts uses the plan, not the old importance rule ─────────────
 await check('index.ts wiring: sink uses planFactWrite + countStoredFacts; no shouldSupersede / batchSize count', () => {
   const src = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');

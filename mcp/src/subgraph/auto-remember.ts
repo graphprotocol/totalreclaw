@@ -165,8 +165,10 @@ async function decide(
       textAllowed: (t) => piiDecision(t).decision === 'allow',
     });
     if (reason) {
-      deps.log?.(`Store-time dedup: ${decision.match.fact_id} not replaced (reason=${reason}); storing as new`);
-      return { kind: 'store' };
+      deps.log?.(`Store-time dedup: ${decision.match.fact_id} not replaced (reason=${reason})`);
+      // It may still update or repeat another stored memory.
+      if (reason !== 'inferred_source' && reason !== 'target_source_unknown') return { kind: 'store' };
+      return decide(deps, item, candidates.filter((c) => c.id !== decision.match!.fact_id), threshold);
     }
     deps.budget.superseded++;
     return { kind: 'store', supersedeId: decision.match.fact_id };
