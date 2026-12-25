@@ -47,6 +47,7 @@ from .adapters import (
 )
 from .state import MAX_PART_TRIES
 from .smart import (
+    PROFILE_BATCH_SIZE,
     SmartImportContext,
     chunk_skip_reason,
     run_smart_import_pipeline,
@@ -541,8 +542,14 @@ class ImportEngine:
                 + userop_per_batch
                 + USEROP_OVERHEAD_PER_BATCH
             )
+            # The profiling pass is one LLM call per 50 chunks to profile, one
+            # per 50 to triage and one merge; SECONDS_PROFILING is its ceiling
+            # for a large import. A small import makes two calls, not 20 min.
+            groups = math.ceil(total_chunks / PROFILE_BATCH_SIZE)
+            profiling_calls = 2 * groups + (1 if groups > 1 else 0)
+            profiling_s = min(SECONDS_PROFILING, profiling_calls * SECONDS_PER_CHUNK_SEQ)
             estimated_minutes = round(
-                (SECONDS_PROFILING + num_batches * per_batch_s) / 60, 1
+                (profiling_s + num_batches * per_batch_s) / 60, 1
             )
         else:
             # Pre-structured facts: on-chain UserOp writes only (one UserOp per

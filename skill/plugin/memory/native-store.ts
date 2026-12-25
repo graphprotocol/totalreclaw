@@ -39,7 +39,10 @@ import type { ExplicitGateInput, ExplicitGateOutcome } from './explicit-gate.js'
 export interface NativeStoreCtx {
   ensureInit: () => Promise<void>;
   isPaired: () => boolean;
-  storeFacts: (facts: ExtractedFact[], opts?: { skipStoreGate?: boolean; askedIds?: string[] }) => Promise<number>;
+  storeFacts: (
+    facts: ExtractedFact[],
+    opts?: { skipStoreGate?: boolean; askedIds?: string[]; pinned?: boolean; removeOnly?: string },
+  ) => Promise<number>;
   gate?: (input: ExplicitGateInput) => Promise<ExplicitGateOutcome>;
 }
 
@@ -71,6 +74,7 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
     }
 
     let replaceId: string | undefined;
+    let pinned: boolean | undefined;
     if (ctx.gate) {
       try {
         const outcome = await ctx.gate({
@@ -81,7 +85,21 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
           confirmToken: input.confirmToken,
         });
         if (outcome.kind === 'stop') return outcome.result;
+        if (outcome.kind === 'remove') {
+          await ctx.storeFacts([], { skipStoreGate: true, removeOnly: outcome.replaceId }).catch((e) => {
+            const why = e instanceof Error ? e.message : String(e);
+            throw new Error(`the new memory was already stored, but removing the old one failed. ${why}`);
+          });
+          return {
+            ok: true,
+            stored: 0,
+            action: 'replaced',
+            message: 'The new memory was already stored. The old one is now removed.',
+            details: { replaced_fact_id: outcome.replaceId },
+          };
+        }
         replaceId = outcome.replaceId;
+        pinned = outcome.pinned;
       } catch (e) {
         // A bad `replaces` must never fall through to a plain store.
         const msg = e instanceof Error ? e.message : String(e);
@@ -109,15 +127,29 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
 
     try {
       const asked = input.askedIds ? { askedIds: input.askedIds } : undefined;
-      const stored = await ctx.storeFacts([fact], ctx.gate ? { skipStoreGate: true, ...asked } : asked);
+      const pin = pinned ? { pinned } : undefined;
+      const stored = await ctx.storeFacts([fact], ctx.gate ? { skipStoreGate: true, ...pin, ...asked } : asked);
       if (!ctx.gate) return { ok: true, stored };
       if (stored > 0) {
         return replaceId
-          ? { ok: true, stored, action: 'replaced', details: { replaced_fact_id: replaceId } }
+          ? { ok: true, stored, action: 'replaced', details: { replaced_fact_id: replaceId, ...pin } }
           : { ok: true, stored, action: 'stored' };
       }
       return { ok: true, stored: 0, action: 'skipped' };
     } catch (e) {
+      // Split batch: the new fact landed and the removal did not.
+      if (replaceId && (e as { oldRemains?: boolean }).oldRemains) {
+        return {
+          ok: true,
+          stored: 1,
+          action: 'stored',
+          message:
+            `The new memory is stored${pinned ? ' and pinned' : ''}, but the old memory ${replaceId} was not removed ` +
+            'and may still be there. Tell the user. If they want it removed, call memory_save again with the same ' +
+            'text and replaces.',
+          details: { old_fact_id: replaceId, ...(pinned ? { pinned } : {}) },
+        };
+      }
       const msg = e instanceof Error ? e.message : String(e);
       return { ok: false, stored: 0, error: msg };
     }
