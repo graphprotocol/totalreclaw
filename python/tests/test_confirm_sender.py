@@ -308,3 +308,12 @@ def test_the_author_of_an_earlier_turn_does_not_count(host, tmp_path):  # noqa: 
     mutator.assert_not_awaited()
     bot_turn()
     assert _call(fn, state, args)[done_key] is True
+
+
+def test_an_id_with_a_colon_and_a_session_of_their_own(group):
+    ann = {"user_id": "@ann:hs.org", "key": "agent:main:telegram:group:-1001:@ann:hs.org"}
+    group.chat(GROUP, **ann)
+    fn, _client, mutator, state, args, done_key = _setup("forget")
+    args["confirm_token"] = _call(fn, state, args)["confirm_token"]
+    _say(group, GROUP, ann)
+    assert _call(fn, state, args)[done_key] is True
