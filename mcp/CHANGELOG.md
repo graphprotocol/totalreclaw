@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-**Needs `@totalreclaw/core` 2.9.0-rc.5 or later**; `package.json` requires it.
+**Needs `@totalreclaw/core` 2.9.0-rc.6 or later**; `package.json` requires it.
 
 ### Changed
 
@@ -43,6 +43,9 @@
 - A memory is no longer removed without its replacement.
 - A memory that you save again after you removed it is stored, also right after the removal.
 - A long rate limit no longer holds up a tool call; the answer says that the service is busy.
+- After you ask to forget something, the session summary of that conversation no longer mentions it. `totalreclaw_debrief` and the server guide also tell the host's model to leave out what you asked to forget or not to store, and the request itself.
+- A note that says something was not to be stored again is no longer stored.
+- On the managed service, after your yes, one call replaces a pinned memory, also when automatic memory has already stored a similar note. The new memory is pinned too.
 - Before each save the server checks that the record names the account that sends it. `totalreclaw_status` and `totalreclaw_upgrade` use your own account's address; with a self-hosted server they answer that there is no paid plan.
 - On the managed service, one confirmation for sensitive data stores a value once, for the account that gave it, and works together with the confirmation for a pinned memory.
 - Size limits and clearer errors for session summaries, pin, unpin, retype, set_scope, remember and import. A summary write with no clear answer says `unconfirmed`.
