@@ -24,7 +24,7 @@ describe('conversation date', () => {
   });
 
   it('gives no line when no time is known', () => {
-    for (const t of [undefined, null, '', 'yesterday', NaN]) {
+    for (const t of [undefined, null, '', 'yesterday', NaN, 1710000000]) {
       expect(dateNoteFor([{ role: 'user', content: 'a', timestamp: t }])).toBe('');
     }
   });

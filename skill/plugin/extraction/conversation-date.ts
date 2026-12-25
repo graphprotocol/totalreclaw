@@ -44,5 +44,6 @@ export function dateNoteFor(messages: unknown[]): string {
     const said = localDay((message as { timestamp?: unknown } | null)?.timestamp);
     if (said && (!newest || said.at > newest.at)) newest = said;
   }
-  return newest ? dateNote(newest.day) : '';
+  // A time before 2000 is not one (seconds read as milliseconds give 1970).
+  return newest && newest.day >= '2000' ? dateNote(newest.day) : '';
 }

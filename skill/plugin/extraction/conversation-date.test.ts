@@ -20,7 +20,7 @@ for (const c of cases) assert.equal(dateNote(c.date), c.note);
 const at = (timestamp: unknown) => [{ role: 'user', content: 'a', timestamp }];
 assert.match(dateNoteFor([...at('2024-03-09T23:59:00'), ...at('2024-03-10T00:01:00')]), /10 March 2024/);
 assert.match(dateNoteFor(at('2024-03-10')), /10 March 2024/);
-for (const t of [undefined, null, '', 'yesterday', NaN]) assert.equal(dateNoteFor(at(t)), '');
+for (const t of [undefined, null, '', 'yesterday', NaN, 1710000000]) assert.equal(dateNoteFor(at(t)), '');
 // The host's time zone decides the date; one it does not know is ignored.
 setDateTimeZone('Pacific/Auckland');
 assert.match(dateNoteFor(at(Date.parse('2024-03-10T20:00:00Z'))), /11 March 2024/);
