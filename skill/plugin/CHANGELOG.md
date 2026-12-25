@@ -33,6 +33,7 @@ If you use the plugin and the MCP server on one computer, update both.
 ### Fixed
 
 - After you ask to forget something, the session summary of that conversation no longer mentions it.
+- The forget tool tells the agent to forget only what you named. For another memory that says something like it, the agent asks first.
 - A `memory_save` or `memory_forget` answer that asks you first says that the memory was not stored or removed yet, and the agent is told to say what a replacement replaced.
 - After your yes, one call replaces a pinned memory, also when automatic memory has already stored a similar note; the new memory is pinned too. If the old one could not be removed, `memory_save` says so, and a second yes removes it.
 - The embedding model loads on a Mac with Apple silicon, Linux arm64 (glibc) and Windows x64, not only on Linux x64 (#1181). Alpine and Windows on ARM are not tested; an Intel Mac is not supported. `/totalreclaw status` says when the model did not load; search then matches words only.
@@ -64,7 +65,7 @@ If you use the plugin and the MCP server on one computer, update both.
 
 ### Dependencies
 
-- `@totalreclaw/core` 2.9.0-rc.6: among other things, a repeated word no longer lowers a memory in recall (#1069). `@totalreclaw/client` is no longer a dependency (#1046).
+- `@totalreclaw/core` 2.9.0-rc.7: among other things, a repeated word no longer lowers a memory in recall (#1069). `@totalreclaw/client` is no longer a dependency (#1046).
 
 ### Going back to an older version
 
