@@ -79,3 +79,33 @@ def test_forget(env, when, stage):
         ]))
     assert said.get("complete") is not False
     assert sorted(vault.active_texts()) == sorted([SCUBA, COPY, OTHER] if when == "never" else [OTHER])
+
+
+@pytest.mark.parametrize("forget_it", [False, True])
+def test_forget_on_the_single_fact_path(env, forget_it):
+    state, client, vault = env
+    client.find_duplicate_texts = AsyncMock(return_value=None)
+    engine = ImportEngine(client=client, llm_extract=None)
+    engine._resolve_chain_id_safely = AsyncMock(return_value=None)
+    tries, stored = [], []
+
+    async def store(fact):
+        tries.append(fact["text"])
+        if len(tries) == 1:
+            raise refusal()
+        stored.append(fact["text"])
+
+    engine._store_fact = store
+    engine.wait_for_relay = True
+    target = vault.add(SCUBA)
+
+    def pause(seconds):
+        if seconds and forget_it:
+            t = threading.Thread(target=lambda: _forget(state, target))
+            t.start()
+            t.join()
+
+    engine.on_relay_pause = pause
+    asyncio.run(engine._store_facts_chunked(
+        [{"text": t, "type": "fact", "importance": 7} for t in (COPY, OTHER)]))
+    assert stored == ([OTHER] if forget_it else [COPY, OTHER]) and engine._not_stored == []
