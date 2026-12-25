@@ -31,7 +31,8 @@ export class AutoTokenizer { static async from_pretrained(id, o) {
   await env.fetch('https://huggingface.co/other/model/resolve/main/config.json');
   return async () => ({});
 } }
-export class AutoModel { static async from_pretrained() {
+export class AutoModel { static async from_pretrained(id, o) {
+  if (o?.use_external_data_format === false) return {}; // the model file alone, not a load
   globalThis.loads = (globalThis.loads ?? 0) + 1;
   if (globalThis.modelFails) throw new Error('model download failed');
   return async () => ({ sentence_embedding: { data: new Float32Array(640).fill(1) } });

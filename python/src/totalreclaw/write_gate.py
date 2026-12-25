@@ -785,18 +785,20 @@ def update_view(client: Any, items: Iterable[dict]) -> None:
 
 def record_write(
     client: Any, fact_id: Optional[str], text: str, embedding: Optional[list[float]],
-    created_at: Optional[float] = None,
+    created_at: Optional[float] = None, pinned: bool = False,
 ) -> None:
     """Remember a confirmed write so the next gate check sees it before the
     subgraph does. ``created_at`` (epoch seconds) is when the fact was said (a
     drained batch's turn time, #834); the default is now."""
     if fact_id:
-        ledger_for(client).record(str(fact_id), text, embedding, created_at=created_at)
+        ledger_for(client).record(
+            str(fact_id), text, embedding, pinned=pinned, created_at=created_at,
+        )
         if text and embedding:
             try:  # outlives the ledger TTL during a long read pause
                 view_cache_for(client).update(
                     [{
-                        "id": str(fact_id), "text": text, "embedding": embedding,
+                        "id": str(fact_id), "text": text, "embedding": embedding, "pinned": pinned,
                         "created_at": created_at if _created_at_item(created_at) else time.time(),
                     }]
                 )
@@ -872,6 +874,7 @@ async def check_store(
     mode: str,
     exclude_ids: Iterable[str] = (),
     log_decision: bool = True,
+    pinned_only: bool = False,
 ) -> GateDecision:
     """Gate one write: fetch topical candidates, add the ledger, decide.
 
@@ -880,7 +883,8 @@ async def check_store(
     (``VIEW_CACHE_TTL_SECONDS``), so writes are never blocked by a read
     failure. Interpreter shutdown errors propagate. ``log_decision=False``
     silences the ``write gate:`` line for a probe whose verdict is not the
-    gate's decision (the forced-remember pin probe).
+    gate's decision (the forced-remember pin probe). ``pinned_only`` compares
+    with pinned facts alone.
     """
     from .agent.loop_runner import InterpreterShutdownError, is_interpreter_shutdown_error
 
@@ -910,6 +914,8 @@ async def check_store(
                 type(e).__name__, len(topical),
             )
     candidates = merge_candidates(client, topical, exclude_ids=exclude_ids)
+    if pinned_only:
+        candidates = [c for c in candidates if c.get("pinned")]
     decision = decide_write(text, embedding, candidates, mode=mode)
     if log_decision and decision.match is not None:
         logger.info(

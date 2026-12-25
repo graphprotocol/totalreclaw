@@ -123,6 +123,53 @@ fn encode_fact(fact: &FactPayload, index_scheme: u32) -> Vec<u8> {
     buf
 }
 
+/// The owner (field 3) of an encoded fact record, or `None` when the record
+/// cannot be read as a whole, field 3 is not there exactly once, or it is not
+/// UTF-8. A client checks it before it sends a record for an account.
+///
+/// Stricter than the readers in the clients, which take the first field 3 and
+/// replace bad bytes (the indexer takes the last one).
+pub fn fact_owner(payload: &[u8]) -> Option<String> {
+    let mut at = 0usize;
+    let varint = |at: &mut usize| -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..35).step_by(7) {
+            let byte = *payload.get(*at)?;
+            *at += 1;
+            value += u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return Some(value);
+            }
+        }
+        None
+    };
+    let mut owner = None;
+    while at < payload.len() {
+        let key = varint(&mut at)?;
+        match key % 8 {
+            0 => {
+                varint(&mut at)?;
+            }
+            1 => at = at.checked_add(8)?,
+            2 => {
+                let length = usize::try_from(varint(&mut at)?).ok()?;
+                let end = at.checked_add(length)?;
+                let field = payload.get(at..end)?;
+                if key / 8 == 3 {
+                    let text = std::str::from_utf8(field).ok()?;
+                    if owner.replace(text.to_string()).is_some() {
+                        return None;
+                    }
+                }
+                at = end;
+            }
+            _ => return None,
+        }
+    }
+    // A fixed-width field can end past the record.
+    owner.filter(|_| at == payload.len())
+}
+
 /// Encode a tombstone protobuf for soft-deleting a fact.
 ///
 /// `version`: outer protobuf schema version (3 legacy, 4 for v1 taxonomy).

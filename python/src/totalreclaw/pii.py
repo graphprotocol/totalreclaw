@@ -35,6 +35,8 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional, TypeVar
 
@@ -243,6 +245,40 @@ _MAX_TRACKED_CONVERSATIONS = 256
 _KEPT_CATEGORY = "carried"
 
 
+#: Who makes this tool call, as the host says: the sender ("" when unknown) and
+#: whether the chat is shared, so that a sender is needed.
+_asker: ContextVar = ContextVar("totalreclaw_asker", default=("", False))
+
+
+@contextmanager
+def asking(sender: str, shared: bool):
+    """The tool call in this block comes from *sender* (see ``_same_person``)."""
+    token = _asker.set((sender, shared))
+    try:
+        yield
+    finally:
+        _asker.reset(token)
+
+
+def _same_person(asked: "tuple[str, bool]") -> bool:
+    """A confirmation counts only from the person that was asked. In a shared
+    chat both senders must be known; in a direct chat the host may name none."""
+    who, shared = _asker.get()
+    asked_who, asked_shared = asked
+    if shared or asked_shared:
+        return bool(who) and who == asked_who
+    return not who or not asked_who or who == asked_who
+
+
+def asked_subject(subject: str) -> Optional[str]:
+    """*subject*, for a consent token that is kept outside this store: it
+    carries the sender in a shared chat, and is ``None`` when none is known."""
+    who, shared = _asker.get()
+    if not shared:
+        return subject
+    return f"{subject}\x00{who}" if who else None
+
+
 class ConfirmationStore:
     """Process-wide store of single-use confirmation tokens for sensitive writes.
 
@@ -250,7 +286,8 @@ class ConfirmationStore:
     the normalized text it was issued for, the conversation id (when the host
     gave one) and the turn count at issue time. :meth:`redeem` accepts it only
     if it is known, unexpired, the category and the value hash match, the
-    conversation matches, and a new turn began since issue, so the user had a
+    conversation matches, it comes from the person that was asked
+    (:func:`asking`), and a new turn began since issue, so the user had a
     chance to answer. A host that does not tell when a turn begins
     (:meth:`note_turn_started`) is counted by :meth:`note_turn_completed`.
 
@@ -264,9 +301,9 @@ class ConfirmationStore:
     def __init__(self, clock=time.time) -> None:
         self._clock = clock
         # token -> (category, issued_at, issued_global_turn, issued_conv_turn
-        #           (0: no turn known), value_hash, conversation_id)
-        self._tokens: "OrderedDict[str, tuple[str, float, int, int, bytes, Optional[str]]]" = OrderedDict()
-        self._carried: dict = {}  # token -> (earlier answers, conversation)
+        #           (0: no turn known), value_hash, conversation_id, asker)
+        self._tokens: "OrderedDict[str, tuple]" = OrderedDict()
+        self._carried: dict = {}  # token -> (earlier answers, conversation, since, asker)
         self._turns = 0
         # conversation -> number of its last turn. One sequence for all, so a
         # conversation that was dropped here never gets an old number again.
@@ -338,6 +375,7 @@ class ConfirmationStore:
                 self._conv_turns.get(conv, 0) if conv else 0,
                 self._hash(text),
                 conv,
+                _asker.get(),
             )
             while len(self._tokens) > CONFIRM_TOKEN_MAX_LIVE:
                 self._tokens.popitem(last=False)
@@ -357,7 +395,7 @@ class ConfirmationStore:
             self._carried = {t: v for t, v in self._carried.items() if t in self._tokens}
             if token in self._tokens and given:
                 since = self._clock() if since is None else since
-                self._carried[token] = (frozenset(given), conversation_id or None, since)
+                self._carried[token] = (frozenset(given), conversation_id or None, since, _asker.get())
 
     def spend(self, given: Iterable[bytes]) -> None:
         """A write used these answers: no token brings one of them back."""
@@ -381,8 +419,10 @@ class ConfirmationStore:
             value = self._carried.get(token) if entry is not None else None
             if value is None or self._clock() - value[2] >= CONFIRM_TOKEN_TTL_SECONDS:
                 return frozenset(), None
-            given, conv, since = value
-            return (given, since) if conv == (conversation_id or None) else (frozenset(), None)
+            given, conv, since, asked = value
+            if conv != (conversation_id or None) or not _same_person(asked):
+                return frozenset(), None
+            return given, since
 
     def redeem(
         self,
@@ -400,7 +440,7 @@ class ConfirmationStore:
             entry = self._tokens.get(token)
             if entry is None:
                 return "unknown_token"
-            tok_category, issued_at, issued_turn, issued_conv_turn, tok_hash, tok_conv = entry
+            tok_category, issued_at, issued_turn, issued_conv_turn, tok_hash, tok_conv, asked = entry
             now = self._clock() if now is None else now
             conv = conversation_id or None
             if now - issued_at >= CONFIRM_TOKEN_TTL_SECONDS:
@@ -410,6 +450,8 @@ class ConfirmationStore:
             # issued without an id is redeemable with or without one.
             if tok_conv is not None and tok_conv != conv:
                 return "conversation_mismatch"
+            if not _same_person(asked):
+                return "other_sender"
             # The conversation's own counter when a turn of it was ever noted
             # (one that was dropped since reads 0: ask again), and always when the
             # host tells the start of its turns; otherwise the process-wide

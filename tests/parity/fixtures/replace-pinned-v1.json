@@ -1,0 +1,23 @@
+{
+  "description": "A confirmed replacement of a memory (`replaces`): what the write gate does with the other stored memories. The named memory is `old`. A pinned one is compared with pinned memories alone, and the new memory is pinned.",
+  "threshold": 0.85,
+  "text": "User lives in Porto",
+  "embedding": [1, 0, 0],
+  "cases": [
+    { "name": "a close note without a pin does not stop a pinned replacement", "oldPinned": true,
+      "others": [{ "id": "note", "text": "The user moved to Porto", "embedding": [0.99, 0.1, 0], "pinned": false }],
+      "expect": { "action": "store", "pinned": true } },
+    { "name": "the same text without a pin does not stop it either", "oldPinned": true,
+      "others": [{ "id": "note", "text": "User lives in Porto", "embedding": [1, 0, 0], "pinned": false }],
+      "expect": { "action": "store", "pinned": true } },
+    { "name": "another close pinned memory asks, also behind a closer note", "oldPinned": true,
+      "others": [
+        { "id": "note", "text": "User lives in Porto now", "embedding": [1, 0, 0], "pinned": false },
+        { "id": "other", "text": "The user's home is Porto", "embedding": [0.99, 0.1, 0], "pinned": true }
+      ],
+      "expect": { "action": "possible_duplicate", "existing": "other" } },
+    { "name": "a replacement of a memory without a pin works as before", "oldPinned": false,
+      "others": [{ "id": "note", "text": "The user moved to Porto", "embedding": [0.99, 0.1, 0], "pinned": false }],
+      "expect": { "action": "possible_duplicate", "existing": "note" } }
+  ]
+}

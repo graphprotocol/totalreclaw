@@ -470,7 +470,8 @@ def test_the_host_still_gives_what_the_gate_reads():
     ctx = pytest.importorskip("gateway.session_context")
     params = pytest.importorskip("agent.agent_init_params")
     assert {"chat_type", "chat_id", "chat_name"} <= set(params._GATEWAY_IDENTITY_PARAMS)
-    assert set(chat_gate._ENV.values()) <= set(ctx._VAR_MAP)
+    newer = {chat_gate._ENV["actor_id"]}  # not in Hermes 0.22
+    assert set(chat_gate._ENV.values()) - newer <= set(ctx._VAR_MAP)
     assert ctx.session_context_engaged() in (True, False)
 
 

@@ -7,7 +7,8 @@
  * core `decideWrite` without the replaced fact among the candidates, and
  * either stop (already_stored / possible_duplicate) or proceed. The caller
  * stores the new fact and, when `replaceId` is set, tombstones the old one
- * (source `mcp_replace`) after the new fact is queued.
+ * (source `mcp_replace`) after the new fact is queued. A confirmed replacement
+ * of a pinned fact is compared with pinned facts alone, and is stored pinned.
  */
 
 import { classifyForgetTarget } from '../tools/forget.js';
@@ -31,15 +32,16 @@ export interface ReplaceTargetDeps {
 }
 
 /**
- * Validate a `replaces` id. Returns the per-fact result to report when the
- * write must not go ahead; `undefined` means proceed.
+ * Validate a `replaces` id. `stop` is the per-fact result to report when the
+ * write must not go ahead. `pinned`: the named fact is pinned (without a
+ * `stop`, the user said yes to replacing it).
  */
 export async function checkReplaceTarget(
   deps: ReplaceTargetDeps,
   replacesId: string,
   newText: string,
   confirmToken: unknown,
-): Promise<Record<string, unknown> | undefined> {
+): Promise<{ stop?: Record<string, unknown>; pinned?: boolean }> {
   let fact: LookedUpFact = null;
   let lookup: 'exists' | 'missing' | 'inactive';
   try {
@@ -50,17 +52,24 @@ export async function checkReplaceTarget(
   } catch (err) {
     deps.logError?.('Replace existence check failed', err);
     return {
-      success: false,
-      fact_id: '',
-      action: 'skipped',
-      replaces: replacesId,
-      error: "Couldn't check whether the memory named by replaces exists right now; nothing was written. Try again.",
+      stop: {
+        success: false,
+        fact_id: '',
+        action: 'skipped',
+        replaces: replacesId,
+        error: "Couldn't check whether the memory named by replaces exists right now; nothing was written. Try again.",
+      },
     };
   }
-  if (lookup !== 'exists') return replacesNotFoundResult(replacesId, lookup);
-  return (
-    pinnedReplaceResult(() => blobHexIsPinned(fact, deps.decryptBlob), replacesId, newText, { token: confirmToken }) ?? undefined
+  if (lookup !== 'exists') return { stop: replacesNotFoundResult(replacesId, lookup) };
+  let pinned = false;
+  const stop = pinnedReplaceResult(
+    () => (pinned = blobHexIsPinned(fact, deps.decryptBlob)),
+    replacesId,
+    newText,
+    { token: confirmToken },
   );
+  return { stop: stop ?? undefined, pinned };
 }
 
 export interface ExplicitItemDeps extends ReplaceTargetDeps {
@@ -78,7 +87,8 @@ export interface ExplicitItem {
 
 export type ExplicitItemOutcome =
   | { kind: 'stop'; result: Record<string, unknown> }
-  | { kind: 'proceed'; replaceId?: string };
+  /** `pinned`: the new fact takes the place of a pinned one and is stored pinned. */
+  | { kind: 'proceed'; replaceId?: string; pinned?: boolean };
 
 export async function gateExplicitItem(
   deps: ExplicitItemDeps,
@@ -87,10 +97,12 @@ export async function gateExplicitItem(
   threshold: number,
 ): Promise<ExplicitItemOutcome> {
   let replaceId: string | undefined;
+  let pinned = false;
   if (item.replaces) {
-    const stop = await checkReplaceTarget(deps, item.replaces, item.text, confirmToken);
-    if (stop) return { kind: 'stop', result: stop };
+    const target = await checkReplaceTarget(deps, item.replaces, item.text, confirmToken);
+    if (target.stop) return { kind: 'stop', result: target.stop };
     replaceId = item.replaces;
+    pinned = !!target.pinned;
   }
 
   try {
@@ -98,7 +110,10 @@ export async function gateExplicitItem(
     const decision = decideExplicitWrite({
       text: item.text,
       embedding: item.embedding,
-      candidates,
+      // The user confirmed exactly this text in place of the pinned fact, so a
+      // close unpinned one (mostly the note automatic capture stored meanwhile)
+      // does not stop it. It stays: close is not the same fact.
+      candidates: pinned ? candidates.filter((c) => c.pinned) : candidates,
       force: item.force,
       excludeId: replaceId,
       threshold,
@@ -115,5 +130,5 @@ export async function gateExplicitItem(
     // Fail-open: a gate failure must not prevent storing the fact.
     deps.log?.(`Store-time dedup search failed: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return { kind: 'proceed', replaceId };
+  return { kind: 'proceed', replaceId, ...(pinned ? { pinned } : {}) };
 }
