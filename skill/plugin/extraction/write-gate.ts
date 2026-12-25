@@ -300,7 +300,8 @@ const quoted = (s: string) => s.replace(/[\s\u0085]+/g, ' ').replace(/"/g, "'").
 export function possibleDuplicateText(existingText: string, factId: string, toolName = 'memory_save'): string {
   return (
     `A similar memory is already stored: "${quoted(existingText)}". ` +
-    `If the new text corrects or updates it, call ${toolName} again with replaces="${factId}". ` +
+    `If the new text corrects or updates it, call ${toolName} again with replaces="${factId}", ` +
+    'then tell the user what you replaced. ' +
     'If it is a separate fact, call again with force=true. ' +
     'If it says the same thing, do nothing.'
   );

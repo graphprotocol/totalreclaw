@@ -213,8 +213,8 @@ def _gate_response(decision) -> Optional[str]:
         "reason": (
             f'A similar memory is already stored: "{m.text}". If the new text '
             "corrects or updates it, call totalreclaw_remember again with "
-            f'replaces="{m.fact_id}". If it is a separate fact, call again with '
-            "force=true. If it says the same thing, do nothing." + pinned_note
+            f'replaces="{m.fact_id}", then tell the user what you replaced. If it '
+            "is a separate fact, call again with force=true. If it says the same thing, do nothing." + pinned_note
         ),
     })
 

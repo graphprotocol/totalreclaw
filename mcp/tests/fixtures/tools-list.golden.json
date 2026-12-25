@@ -66,7 +66,7 @@
               },
               "replaces": {
                 "type": "string",
-                "description": "Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token. In managed mode the new memory is pinned too."
+                "description": "Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token. In managed mode the new memory is pinned too. Tell the user what you replaced."
               }
             },
             "required": [
@@ -106,7 +106,7 @@
         },
         "replaces": {
           "type": "string",
-          "description": "Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token. In managed mode the new memory is pinned too."
+          "description": "Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token. In managed mode the new memory is pinned too. Tell the user what you replaced."
         },
         "allow_sensitive": {
           "type": "boolean",
@@ -656,7 +656,7 @@
   },
   {
     "name": "totalreclaw_retype",
-    "description": "Reclassify memory to different v1 type.\n\nINVOKE WHEN USER SAYS:\n- \"that was actually a directive, not a preference\"\n- \"more of a decision than a goal\" / \"retype as claim\"\n- \"file that under directives/commitments\"\n\nDOES: builds v1 claim with new_type, links via superseded_by, tombstones original. Idempotent.\n\nWHEN NOT TO USE:\n- text wrong → totalreclaw_forget + totalreclaw_remember\n- unsure which memory → totalreclaw_recall first\n\nnew_type: claim|preference|directive|commitment|episode|summary.",
+    "description": "Reclassify memory to different v1 type.\n\nINVOKE WHEN USER SAYS:\n- \"that was actually a directive, not a preference\"\n- \"more of a decision than a goal\" / \"retype as claim\"\n- \"file that under directives/commitments\"\n\nDOES: builds v1 claim with new_type, links via superseded_by, tombstones original. Idempotent.\n\nWHEN NOT TO USE:\n- text wrong → totalreclaw_remember replaces=<old id>\n- unsure which memory → totalreclaw_recall first\n\nnew_type: claim|preference|directive|commitment|episode|summary.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -697,7 +697,7 @@
   },
   {
     "name": "totalreclaw_set_scope",
-    "description": "Re-file a memory under a scope (work|personal|health|family|creative|finance|misc|unspecified).\n\nINVOKE WHEN USER SAYS:\n- \"file that under work/health\" / \"categorize as finance\"\n- \"put that in my work/personal memories\"\n- \"that's a work thing\" / \"that's for personal, not work\"\n\nDOES: new claim with the scope, superseded_by link, original tombstoned. Idempotent. Needs memory_id from recall.\n\nWHEN NOT TO USE: memory wrong → forget + remember; type wrong → retype",
+    "description": "Re-file a memory under a scope (work|personal|health|family|creative|finance|misc|unspecified).\n\nINVOKE WHEN USER SAYS:\n- \"file that under work/health\" / \"categorize as finance\"\n- \"put that in my work/personal memories\"\n- \"that's a work thing\" / \"that's for personal, not work\"\n\nDOES: new claim with the scope, superseded_by link, original tombstoned. Idempotent. Needs memory_id from recall.\n\nWHEN NOT TO USE: memory wrong → remember replaces=<old id>; type wrong → retype",
     "inputSchema": {
       "type": "object",
       "properties": {
