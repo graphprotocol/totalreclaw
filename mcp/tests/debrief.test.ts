@@ -152,10 +152,24 @@ describe('DEBRIEF_SYSTEM_PROMPT', () => {
     },
   );
 
-  // The host's model writes the summary: it sees these two texts, not the prompt.
-  test('the tool and the guide ask for the same', () => {
-    const crystal = debriefToolDefinition.inputSchema.properties.crystal.description;
-    expect(crystal).toMatch(/Leave out memory work.*forget or not to store/);
-    expect(SERVER_GUIDE).toMatch(/Leave out memory work.*forget or not to store/);
+  // The host's model writes the summary: it sees the tool and the guide, not the prompt.
+  test('every copy names memory work with the same sentence', () => {
+    const rule =
+      'Leave out memory work: requests to save, change or forget a memory, and the answers to them. ' +
+      'What was decided or done stays in, also work on files and code, and also when the user asked you to remember it';
+    const plugin = fs.readFileSync(path.join(__dirname, '../../skill/plugin/extraction/extractor.ts'), 'utf8');
+    const times = (text: string) => text.replace(/\s+/g, ' ').split(rule).length - 1;
+    expect(times(DEBRIEF_SYSTEM_PROMPT)).toBe(1);
+    expect(times(debriefToolDefinition.description)).toBe(1); // for `crystal` and for `facts`
+    expect(times(SERVER_GUIDE)).toBe(1);
+    expect(times(plugin)).toBe(3);
+  });
+
+  test('the tool and the guide leave out what the user asked to forget', () => {
+    const { description } = debriefToolDefinition;
+    expect(description).toMatch(/WHAT TO LEAVE OUT \(crystal and facts\)/);
+    for (const text of [description, SERVER_GUIDE]) {
+      expect(text).toMatch(/Write nothing about a thing the user asked to forget or not to store, not even that they asked/);
+    }
   });
 });

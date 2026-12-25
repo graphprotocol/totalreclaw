@@ -59,8 +59,10 @@ Your job is to capture what turn-by-turn extraction MISSED. Focus on:
 Do NOT repeat facts already stored. Only add genuinely new information that provides
 broader context a future conversation would benefit from.
 
-Leave out memory work: requests to save, change or forget something, and the
-answers to them. A thing the user asked you to forget or not to store is left
+Leave out memory work: requests to save, change or forget a memory, and the
+answers to them. What was decided or done stays in, also work on files and code,
+and also when the user asked you to remember it.
+A thing the user asked you to forget or not to store is left
 out, with everything said about it. Example: the user has you forget their address
 and asks for team names. Write about the team names only: nothing about the address,
 not even "User asked to delete a memory".
@@ -173,6 +175,12 @@ export const debriefToolDefinition = {
     '- casual chat / Q&A — adds noise\n' +
     '- no prior totalreclaw_remember — no context\n' +
     '- unsure → skip; debriefs rare\n' +
+    '\nWHAT TO LEAVE OUT (crystal and facts):\n' +
+    '- Leave out memory work: requests to save, change or forget a memory, and the answers to them. ' +
+    'What was decided or done stays in, also work on files and code, and also when the user asked you to remember it' +
+    ' ("Remember that we take the blue logo": the choice of the logo stays in).\n' +
+    '- Write nothing about a thing the user asked to forget or not to store, not even that they asked.\n' +
+    '- Nothing else left → do not call this tool.\n' +
     '\nPARAMS: crystal {narrative (req), ...} preferred, or legacy facts[]; one of the two is required.',
   inputSchema: {
     type: 'object',
@@ -181,10 +189,7 @@ export const debriefToolDefinition = {
     properties: {
       crystal: {
         type: 'object',
-        description:
-          'Preferred. Structured Crystal session summary (narrative required). Leave out memory work: ' +
-          'what the user asked to save, change or forget, and everything about a thing they asked to ' +
-          'forget or not to store. Nothing else left: do not call this tool.',
+        description: 'Preferred. Structured Crystal session summary (narrative required).',
         properties: {
           narrative: { type: 'string', description: '1-2 sentence session summary (will be embedded)' },
           key_outcomes: { type: 'array', items: { type: 'string' }, description: 'Decisions made, bugs fixed, conclusions reached' },
