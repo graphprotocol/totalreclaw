@@ -277,11 +277,11 @@ import {
   getSmartImportWasm,
 } from './import/import-runtime.js';
 import { askImportConsent } from './import/import-consent.js';
+import { outsideHostWork } from './llm/host-context.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
@@ -438,14 +438,6 @@ const extractionGate = createSessionGate(
   // A run that hit the limit is a failed try: the hook cannot store then, and its marks are held (#929).
   (session) => extractionFailures.failed(session),
 );
-/**
- * OpenClaw refuses a model call from work that it has closed: it does not wait
- * for `before_reset`, and closes the command's scope when the command is done
- * (2026.12). So the model is called from a context of the plugin's own, taken
- * when the module loads and again when the service starts.
- */
-let ownContext = AsyncLocalStorage.snapshot();
-
 /** Where each session was last extracted (#929). */
 let markLogger: OpenClawPluginApi['logger'] | undefined;
 let lastUnnamed = '';
@@ -3364,7 +3356,7 @@ const plugin = {
 
     initLLMClient({
       ...(listing ? { pluginConfig: api.pluginConfig } : modelSettings()),
-      hostComplete: typeof complete === 'function' ? (params) => ownContext(() => hostLlm!.complete!(params)) : undefined,
+      hostComplete: typeof complete === 'function' ? (params) => outsideHostWork(() => hostLlm!.complete!(params)) : undefined,
       current: modelSettings,
       // Nothing is extracted in such a run: its choice is not news.
       logger: listing || (api as { registrationMode?: string }).registrationMode === 'cli-metadata' ? undefined : api.logger,
@@ -3405,7 +3397,6 @@ const plugin = {
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
-        ownContext = AsyncLocalStorage.snapshot();
         // Before anything is read: without the list of sessions without memory
         // (a first start), what waits from before is not read.
         chatGate.start();

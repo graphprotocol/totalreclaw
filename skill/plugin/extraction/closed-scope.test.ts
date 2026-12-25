@@ -7,8 +7,9 @@
  * Run with: `npx tsx extraction/closed-scope.test.ts`
  */
 
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import fs from 'node:fs';
+import { register } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -40,6 +41,16 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (body.jsonrpc) return json({ jsonrpc: '2.0', id: 1, result: '0x0' });
   return json({ data: { facts: [] } });
 }) as typeof fetch;
+
+// The function OpenClaw 2026.12 has for work that outlives its caller.
+const hostRoot = new AsyncResource('host');
+(globalThis as { trDetached?: <T>(run: () => T) => T }).trDetached = (run) => hostRoot.runInAsyncScope(run);
+register(`data:text/javascript,${encodeURIComponent(`
+  export async function resolve(specifier, context, next) {
+    if (specifier !== 'openclaw/plugin-sdk/concurrency-runtime') return next(specifier, context);
+    return { shortCircuit: true, url: 'data:text/javascript,export const runInDetachedAsyncContext = (run) => globalThis.trDetached(run)' };
+  }
+`)}`);
 
 let passed = 0;
 let failed = 0;
@@ -109,9 +120,23 @@ assert((await inClosedScope('agent_end', 'turn', 3)) === 1 && !notRead(), 'and a
 // The session summary after a reset, from 8 messages on.
 assert((await inClosedScope('before_reset', 'summary', 4)) === 2, 'and the session summary');
 
-// The plugin registered again inside work that is closed afterwards.
-closed.run(true, () => plugin.register(api));
-assert((await inClosedScope('before_reset', 'again')) === 1, 'a registration inside closed work keeps the context of the load');
+// A hot reload of a changed plugin setting: OpenClaw loads the module anew,
+// inside work that is closed afterwards.
+const reloaded = await closed.run(true, async () => {
+  const anew = (await import('../index.js?reloaded' as string)) as { default: typeof plugin };
+  anew.default.register(api);
+  return anew.default;
+});
+assert(reloaded !== plugin, 'the module is loaded a second time');
+assert((await inClosedScope('before_reset', 'again')) === 1, 'after a hot reload the model is still reached');
+assert((await inClosedScope('agent_end', 'live', 3)) === 1, 'in a live turn too');
+
+// Hosts without the function (2026.6.11, 2026.9.2): the call is made as it was.
+const { createDetachedCall } = await import('../llm/host-context.js');
+for (const [load, host] of [[async () => ({}), 'a host without the function'], [async () => { throw new Error('no such module'); }, 'a host without the module']] as const) {
+  const call = createDetachedCall(load);
+  assert((await closed.run(true, () => call(async () => closed.getStore()))) === true, `${host}: called directly`);
+}
 
 retired = true;
 await inClosedScope('before_reset', 'retired', 4);
