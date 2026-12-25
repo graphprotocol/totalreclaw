@@ -197,7 +197,7 @@ def hermes_environment() -> Optional[Path]:
         ).stdout
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None
-    found = re.search(r"^ *'(/[^']*)/lib/[^'/]+/site-packages',*$", out, re.MULTILINE)
+    found = re.search(r"^ *'(/[^']*)/lib(?:64)?/[^'/]+/site-packages',*$", out, re.MULTILINE)
     if not found or not (Path(found[1]) / "pyvenv.cfg").is_file():
         return None
     return Path(found[1])
@@ -205,7 +205,8 @@ def hermes_environment() -> Optional[Path]:
 
 def _check_environment() -> int:
     """Print which Python and environment this check looks at. Returns the number
-    of issues: 1 when Hermes says that it runs another environment."""
+    of issues: 1 when Hermes says that it runs another environment that has no
+    TotalReclaw."""
     here = Path(sys.prefix).resolve()
     print(_ok(f"Python {platform.python_version()} at {sys.executable} (environment {sys.prefix})"))
     theirs = hermes_environment()
@@ -213,8 +214,14 @@ def _check_environment() -> int:
         if theirs.resolve() == here:
             print(_ok("This is the environment that Hermes runs"))
             return 0
+        if any(theirs.glob("lib*/python*/site-packages/totalreclaw-*.dist-info")):
+            print(_warn(
+                f"Hermes runs another environment: {theirs}. It has TotalReclaw too, and "
+                f"the checks below are not about that copy. Run `{theirs}/bin/totalreclaw doctor`."
+            ))
+            return 0
         print(_fail(
-            f"Hermes runs another environment: {theirs}. The checks below are about "
+            f"Hermes runs another environment, without TotalReclaw: {theirs}. The checks below are about "
             "this one. Install TotalReclaw into Hermes' environment "
             "(docs/guides/hermes-setup.md#install-procedure)."
         ))
