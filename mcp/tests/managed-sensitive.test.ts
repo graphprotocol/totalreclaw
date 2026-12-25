@@ -1,14 +1,11 @@
 /**
  * The managed `totalreclaw_remember` and `totalreclaw_debrief` handlers
  * themselves: a sensitive reason or summary stops before anything is embedded
- * or prepared. index.ts starts a server when it loads, so the test runs its
- * source without the last call (`main()`).
+ * or prepared.
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
-import ts from 'typescript';
 import * as pii from '../src/pii';
+import { indexHandlers, type Handler } from './helpers/index-handlers';
 
 const prepared: string[] = [];
 jest.mock('../src/subgraph/embedding', () => ({
@@ -23,36 +20,16 @@ jest.mock('../src/forget/write-path', () => ({
   },
 }));
 
-type Handler = (state: never, args: unknown) => Promise<{ content: Array<{ text: string }> }>;
-
-function handlers(): { handleRememberSubgraph: Handler; handleDebriefSubgraph: Handler } {
-  const dir = path.join(__dirname, '..', 'src');
-  const src = fs.readFileSync(path.join(dir, 'index.ts'), 'utf-8');
-  const end = src.lastIndexOf('\nmain()');
-  expect(end).toBeGreaterThan(0);
-  const js = ts.transpileModule(
-    `${src.slice(src.startsWith('#!') ? src.indexOf('\n') : 0, end)}\nexport { handleRememberSubgraph, handleDebriefSubgraph };\n`,
-    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } },
-  ).outputText;
-  const mod = { exports: {} as never };
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const load = (id: string) => require(id.startsWith('.') ? path.join(dir, id.replace(/\.js$/, '')) : id);
-  new Function('require', 'module', 'exports', '__dirname', '__filename', js)(
-    load, mod, mod.exports, dir, path.join(dir, 'index.js'),
-  );
-  return mod.exports;
-}
-
 const CARD = '4111 1111 1111 1111';
 const REASON = { fact: 'User pays by card', reasoning: `the card is ${CARD}` };
-let h: ReturnType<typeof handlers>;
+let h: Record<'handleRememberSubgraph' | 'handleDebriefSubgraph', Handler>;
 let log: jest.SpyInstance;
 
 async function call(fn: Handler, args: unknown): Promise<Record<string, unknown>> {
   return JSON.parse((await fn({} as never, args)).content[0].text) as Record<string, unknown>;
 }
 
-beforeAll(() => { h = handlers(); });
+beforeAll(() => { h = indexHandlers('handleRememberSubgraph', 'handleDebriefSubgraph'); });
 beforeEach(() => {
   prepared.length = 0;
   log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
