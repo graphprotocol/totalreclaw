@@ -3679,14 +3679,16 @@ const plugin = {
                 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
                 let stopCode: number | undefined;
                 // The first signal lets the part being stored finish; the second ends at once.
+                // OpenClaw's launcher sends SIGTERM one second after a Ctrl-C, so a long
+                // step is cut off there; the second signal still saves the state.
                 const onSignal = (signal: NodeJS.Signals): void => {
                   const code = signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143;
                   if (stopCode !== undefined) {
                     stop?.();
-                    process.exit(code);
+                    process.exit(stopCode);
                   }
                   stopCode = code;
-                  say('\nStopping after the current step. Press Ctrl-C again to end at once.');
+                  say('\nStopping.');
                 };
                 let told = '';
                 // Without --yes the importer asks, after it has read the source.

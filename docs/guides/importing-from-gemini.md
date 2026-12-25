@@ -118,7 +118,7 @@ This parses the export and shows the estimate without storing anything. Review a
 
 ## Abort + resume
 
-- **Abort**: in Hermes, say "stop the import"; on OpenClaw, press Ctrl-C (you can resume) or run `openclaw totalreclaw import abort <id>`. The import stops at the next chunk boundary; on OpenClaw a second Ctrl-C ends it at once, and the part being stored can then be stored again on resume. Already-stored facts stay (dedup makes resume idempotent).
+- **Abort**: in Hermes, say "stop the import"; on OpenClaw, press Ctrl-C (you can resume) or run `openclaw totalreclaw import abort <id>`. The import stops at the next chunk boundary. On OpenClaw the command ends within a few seconds, so the part being stored can be stored again on resume. Already-stored facts stay (dedup makes resume idempotent).
 - **Resume**: re-run the import with the same file. State persists in `~/.totalreclaw/import-state/<import_id>.json`; the loop picks up from the last completed chunk. In Hermes, a restart ends a running import: run the same import again. On OpenClaw, the gateway resumes it on its own if the previous run was less than 1 hour ago.
 
 ---
