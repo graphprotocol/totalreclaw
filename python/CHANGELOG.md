@@ -36,10 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool descriptions, the skill file and the guides say the same thing.
 - The embedding model is loaded at one fixed version.
 - `recrystallize --execute` is switched off for now; the dry run works.
-- Uses core 2.9.0-rc.6.
+- Uses core 2.9.0-rc.7.
 
 ### Fixed
 
+- The forget tool tells the agent to forget only what you named. For another memory that says something like it, the agent asks first.
 - An answer that asks you first now says that the memory was not stored, changed or removed yet. When a replacement is suggested, the agent is told to tell you what it replaced.
 - Recall names the types `claim`, `preference`, `directive`, `commitment`, `episode` and `summary`, also for older memories.
 - `totalreclaw doctor` names the Python and the environment that it checks, and fails when Hermes says that it runs another one without TotalReclaw.
