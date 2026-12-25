@@ -26,6 +26,9 @@ describe('forget guidance', () => {
     expect(FORGET_TOOL_DESCRIPTION).toMatch(/NEVER forget the old one: totalreclaw_remember replaces=<old id>/);
     expect(FORGET_TOOL_DESCRIPTION).toMatch(/unsure → ask/);
     expect(FORGET_TOOL_DESCRIPTION).toMatch(/pinned → ask first/);
+    expect(FORGET_TOOL_DESCRIPTION).toContain(
+      'Forget only what the user named. For another memory that says something like it (a rule, a restatement), do not forget it in the same turn',
+    );
   });
 
   test('the full guide says it too, and no longer calls for a plain store on a correction', () => {

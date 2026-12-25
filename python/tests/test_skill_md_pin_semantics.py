@@ -38,3 +38,5 @@ def test_forget_only_when_the_user_asks_866() -> None:
     # The pinned confirmation rules stay.
     assert "Changing a pinned memory needs the user's yes" in skill
     assert "see confirm_token" in FORGET["description"]
+    assert "Forget only what the user named." in FORGET["description"]
+    assert "do not forget it in the same turn" in FORGET["description"]
