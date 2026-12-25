@@ -848,23 +848,31 @@ def _without_pause(errors: list) -> list:
     return [e for e in errors if not e.startswith(_PAUSE_LINE)]
 
 
-def _stopped_in_a_wait(state: "PluginState", s) -> bool:
+def _stopped_in_a_wait(s) -> bool:
     """True when the record says it waits for the relay and no process holds the
-    lock of its source: the process ended during the wait."""
+    lock that names it: the process ended during the wait. Only reads the lock
+    files, whatever their account."""
     if sys.platform == "win32" or len(_without_pause(s.errors)) == len(s.errors):
         return False  # no file locks there to ask
-    client = state.get_client()
-    if not client:
-        return False
-    from totalreclaw.imports.state import lock_running_import
+    import fcntl
 
-    account = getattr(client, "eoa_address", None)
-    release, _running = lock_running_import(
-        s.source, account if isinstance(account, str) else "", s.import_id,
-    )
-    if release is None:
+    from totalreclaw.imports import state as import_state
+
+    if not import_state.is_plain_import_id(s.source):
         return False
-    release()
+    for path in import_state.IMPORT_STATE_DIR.glob(f".running-{s.source}*.lock"):
+        try:
+            descriptor = os.open(path, os.O_RDWR)
+        except OSError:
+            return False
+        try:
+            if os.read(descriptor, 200).decode("utf-8", "replace") != s.import_id:
+                continue
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False  # held, or this file system has no locks
+        finally:
+            os.close(descriptor)  # frees what was just taken
     return True
 
 
@@ -1631,9 +1639,9 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
             parts = [left[k] for k in sorted(left, key=int)]
             chunks_open = sum(p["open"] + p["rest"] for p in parts)
             facts_not_stored = sum(p["not_stored"] for p in parts)
-            errors = list(dict.fromkeys(
+            errors = _without_pause(list(dict.fromkeys(
                 [e for p in parts for e in p["errors"]] + errors
-            ))[:20]
+            )))[:20]
             # Also when an earlier call reached the end of the file.
             if not (stops or any(p.get("end") for p in parts)):
                 status = "running"
@@ -1769,7 +1777,7 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
             if not s:
                 return json.dumps({"status": "no_import_found", "message": "No active or recent import found. Start one with totalreclaw_import_from."})
 
-    if s.status == "running" and not _runs_here(s.import_id) and _stopped_in_a_wait(state, s):
+    if s.status == "running" and not _runs_here(s.import_id) and _stopped_in_a_wait(s):
         _fail_running_import(
             s.import_id,
             "The import stopped while it waited for the relay. Resume with "
@@ -1890,7 +1898,7 @@ async def import_abort(args: dict, state: "PluginState", **kwargs) -> str:
         if s.status == "completed":
             return json.dumps({"error": "Import already completed — nothing to abort", "import_id": import_id, "facts_stored": s.facts_stored})
 
-        _patch_import_state(s, status="aborted")
+        _patch_import_state(s, status="aborted", errors=_without_pause(s.errors))
     logger.info("Import %s: abort requested (%d facts already stored)", import_id, s.facts_stored)
 
     return json.dumps({

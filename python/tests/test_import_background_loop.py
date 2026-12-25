@@ -289,3 +289,27 @@ def test_the_estimate_holds_the_relay_wait(monkeypatch):
         assert _status("w3")["eta_seconds"] > 3200
     finally:
         release()
+
+
+def test_another_accounts_running_import_is_not_stopped():
+    _waiting("w4")
+    release, _ = ist.lock_running_import("chatgpt", "0xother", "w4")
+    try:
+        assert _status("w4")["status"] == "running"
+    finally:
+        release()
+
+
+def test_an_abort_takes_the_wait_line_away():
+    _waiting("w5")
+
+    asyncio.run(tools.import_abort({"import_id": "w5"}, _state()))
+
+    record = ist.read_import_state("w5")
+    assert (record.status, record.errors) == ("aborted", [])
+
+
+def test_import_batch_that_goes_on_takes_the_wait_line_away():
+    _waiting("b1", status="failed")
+
+    assert _batch_call(_part(25), 25).errors == []
