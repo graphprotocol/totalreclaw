@@ -626,8 +626,9 @@ def _asker(shared: bool) -> str:
             # The user of the session. In a session that members share, a
             # message of another one can run or join under this name.
             who = host["user_id"].strip()
-            own = {who, host["user_id_alt"].strip()} - {""}
-            if shared and host["session_key"].split(":")[-1] not in own:
+            # A session of one person ends with their id, which can hold a colon.
+            own = tuple(f":{i}" for i in (who, host["user_id_alt"].strip()) if i)
+            if shared and not (own and host["session_key"].endswith(own)):
                 who = ""
         return f"{host['platform']}:{who}" if who else ""
     except Exception as exc:  # noqa: BLE001 - not known
