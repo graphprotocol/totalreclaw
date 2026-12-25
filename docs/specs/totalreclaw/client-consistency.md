@@ -53,7 +53,7 @@ for the canonical list.
 |---------|---------|---------|
 | `TOTALRECLAW_RECOVERY_PHRASE` | BIP-39 mnemonic | All clients |
 | `TOTALRECLAW_SERVER_URL` | Relay URL (default: `https://api.totalreclaw.xyz`) | All clients |
-| `TOTALRECLAW_SELF_HOSTED` | Self-hosted mode, not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). A client that does not support the mode refuses every call and says so; it never falls back to the managed service | MCP server (refuses), OpenClaw plugin |
+| `TOTALRECLAW_SELF_HOSTED` | Self-hosted mode, not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Today only the MCP server refuses: every tool says so, and it does not fall back to the managed service. Hermes and NanoClaw's own hooks ignore the variable and use the managed service. The OpenClaw plugin has its own self-hosted path, which does not work | MCP server (refuses), OpenClaw plugin |
 | `TOTALRECLAW_CREDENTIALS_PATH` | Override credentials file location | Hermes, OpenClaw plugin, NanoClaw onboarding (not the MCP server) |
 | `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location | OpenClaw plugin (not the MCP server) |
 | `TOTALRECLAW_TEST` | Set "true" to mark as test client | Test suites only |
