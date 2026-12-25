@@ -71,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A conversation is marked as imported when its memories are stored. A stopped or repeated import continues where it left off.
 - The import says what was left out and why, and tells you when it did not finish.
+- When the relay asks to wait, a background import waits (up to about an hour per write) and goes on by itself; its status shows until when. A small import and `totalreclaw_import_batch` stop and say after what time to run it again.
 
 **Account, pairing and files**
 
