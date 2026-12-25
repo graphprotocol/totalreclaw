@@ -15,7 +15,7 @@ describe.each([
 ])('%s prompt', (name, prompt) => {
   it('leaves out talk about the memory itself, in core\'s words', () => {
     const core = fs.readFileSync(path.join(__dirname, `../../rust/totalreclaw-core/src/prompts/${name}.md`), 'utf8');
-    const rule = /Nothing about this memory itself:.*?\(memory chips, a relative's memory loss\)\./.exec(oneLine(core));
+    const rule = /Nothing about this memory itself:.*?work on another memory product\)\./.exec(oneLine(core));
     expect(rule).not.toBeNull();
     expect(oneLine(prompt)).toContain(rule![0]);
     expect(oneLine(prompt)).toContain('asked you to forget or not to store gives no memory either, the thing included');

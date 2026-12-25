@@ -46,8 +46,9 @@ broader context a future conversation would benefit from.
 Leave out memory work: requests to save, change or forget a memory, and the
 answers to them. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
-Pinning, allowing memory in a chat, rules for deleting and how this memory
-works are memory work too.
+Pinning a memory, allowing this memory in a chat, the rules for deleting from
+it and how it works are memory work too. Work on another product's memory, on
+pinning or on deletion rules stays in.
 A thing the user asked you to forget or not to store is left
 out, with everything said about it. Example: the user has you forget their address
 and asks for team names. Write about the team names only: nothing about the address,

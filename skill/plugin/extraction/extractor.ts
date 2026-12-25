@@ -495,11 +495,14 @@ Rules:
    omits the value is fine ("uses a hardware wallet", "has a Portuguese
    passport"). Names, e-mail addresses and phone numbers are NOT secrets.
 7. Nothing about this memory itself: no request to remember, forget, pin or
-   allow something, nothing about what was or was not stored or how the memory
-   works, and no rule that only repeats what it already does (delete when
-   asked, never save passwords); one like "never save my health data" stays.
-   Still extract the fact inside "remember that ...", and facts where memory
-   is only the subject (memory chips, a relative's memory loss).
+   allow something, nothing about what was or was not stored or how this
+   memory vault works, and no rule that only repeats what it already does
+   (delete when asked, never save secrets); one like "never save my health
+   data" stays, and so does the user's own rule about when to ask. Still
+   extract the fact inside "remember that ..." (not a secret, and not what the
+   user then asked not to store), and facts where memory is only the subject
+   (memory chips, a relative's or the user's own memory, work on another
+   memory product).
    A thing the user asked you to forget or not to store gives no memory
    either, the thing included; still extract the rest of the message.
 
@@ -905,8 +908,9 @@ broader context a future conversation would benefit from.
 Leave out memory work: requests to save, change or forget a memory, and the
 answers to them. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
-Pinning, allowing memory in a chat, rules for deleting and how this memory
-works are memory work too.
+Pinning a memory, allowing this memory in a chat, the rules for deleting from
+it and how it works are memory work too. Work on another product's memory, on
+pinning or on deletion rules stays in.
 A thing the user asked you to forget or not to store is left
 out, with everything said about it. Example: the user has you forget their address
 and asks for team names. Write about the team names only: nothing about the address,
@@ -1053,8 +1057,9 @@ Do NOT repeat facts already stored.
 Leave out memory work: requests to save, change or forget a memory, and the
 answers to them. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
-Pinning, allowing memory in a chat, rules for deleting and how this memory
-works are memory work too.
+Pinning a memory, allowing this memory in a chat, the rules for deleting from
+it and how it works are memory work too. Work on another product's memory, on
+pinning or on deletion rules stays in.
 A thing the user asked you to forget or not to store is left
 out in every field, with everything said about it. Example: the user has you
 forget their address and asks for team names. Write about the team names only:
@@ -1083,8 +1088,9 @@ Do NOT repeat facts already stored.
 Leave out memory work: requests to save, change or forget a memory, and the
 answers to them. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
-Pinning, allowing memory in a chat, rules for deleting and how this memory
-works are memory work too.
+Pinning a memory, allowing this memory in a chat, the rules for deleting from
+it and how it works are memory work too. Work on another product's memory, on
+pinning or on deletion rules stays in.
 A thing the user asked you to forget or not to store is left
 out in every field, with everything said about it. Example: the user has you
 forget their address and asks for team names. Write about the team names only:
@@ -1245,11 +1251,14 @@ Rules:
    omits the value is fine ("uses a hardware wallet", "has a Portuguese
    passport"). Names, e-mail addresses and phone numbers are NOT secrets.
 7. Nothing about this memory itself: no request to remember, forget, pin or
-   allow something, nothing about what was or was not stored or how the memory
-   works, and no rule that only repeats what it already does (delete when
-   asked, never save passwords); one like "never save my health data" stays.
-   Still extract the fact inside "remember that ...", and facts where memory
-   is only the subject (memory chips, a relative's memory loss).
+   allow something, nothing about what was or was not stored or how this
+   memory vault works, and no rule that only repeats what it already does
+   (delete when asked, never save secrets); one like "never save my health
+   data" stays, and so does the user's own rule about when to ask. Still
+   extract the fact inside "remember that ..." (not a secret, and not what the
+   user then asked not to store), and facts where memory is only the subject
+   (memory chips, a relative's or the user's own memory, work on another
+   memory product).
    A thing the user asked you to forget or not to store gives no memory
    either, the thing included; still extract the rest of the message.
 
