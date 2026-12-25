@@ -204,7 +204,7 @@ describe('poller auto mode: pinned facts', () => {
       OLD({ id: 'pin', pinned: true, embedding: [0.6, 0.8, 0] }),
       OLD({ id: 'free' }),
     ]);
-    expect(c.calls).toBe(1);
+    expect(c.calls).toBe(2); // one pair, then the second question about the UPDATE
     expect(outcome).toEqual({ kind: 'store', supersedeId: 'free' });
   });
 });
@@ -339,7 +339,7 @@ describe('poller auto mode: pinned pre-check follows the best near duplicate', (
       OLD({ id: 'pin', pinned: true, embedding: [0.7, 0.7, 0] }),   // cos 0.89 with NEW_EMB: above 0.85, but not the best
       OLD({ id: 'free', embedding: [1, 0, 0] }),                    // cos 0.949: best
     ]);
-    expect(c.calls).toBe(1);
+    expect(c.calls).toBe(2); // one pair, then the second question about the UPDATE
     expect(outcome).toEqual({ kind: 'store', supersedeId: 'free' });
   });
   test('skips when the best near duplicate is the pinned one', async () => {
