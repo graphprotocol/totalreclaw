@@ -123,6 +123,23 @@ def map_type_to_category(fact_type: str) -> str:
     return TYPE_TO_CATEGORY_V0.get(fact_type, "fact")
 
 
+# A stored category, short key or type name, to the v1 type a recall shows.
+_RECALL_TYPES: Dict[str, str] = {
+    "claim": "claim", "fact": "claim", "dec": "claim", "decision": "claim",
+    "ctx": "claim", "context": "claim",
+    "pref": "preference", "preference": "preference",
+    "rule": "directive", "directive": "directive",
+    "goal": "commitment", "commitment": "commitment",
+    "epi": "episode", "episodic": "episode", "episode": "episode",
+    "sum": "summary", "summary": "summary",
+}
+
+
+def recall_type(category: str) -> str:
+    """The v1 type a recall shows, also for a memory stored before v1."""
+    return _RECALL_TYPES.get(category, "claim")
+
+
 # ---------------------------------------------------------------------------
 # Canonical Claim builder (v1 — plugin v3.0.0 / python 2.0.0 default)
 # ---------------------------------------------------------------------------
