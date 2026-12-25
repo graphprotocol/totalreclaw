@@ -470,6 +470,11 @@ def turn_began(session_id: Any = "", history: Any = None) -> None:
     group before the turn ends. Hermes gives the time of the message. Never
     raises."""
     try:
+        # Hermes tells the author after this, and not in every turn. What is
+        # there now is of an earlier one (see ``_asker``).
+        author = _author.get()
+        if author:
+            author["earlier"] = True
         now = int(time.time() * 1000)
         # Hermes keeps the time of what a person said; a compaction's summary has none.
         times = [_ms(m.get("timestamp")) for m in history or [] if isinstance(m, dict) and m.get("role") == "user"]
@@ -604,6 +609,9 @@ def _asker(shared: bool) -> str:
     """Who wrote the message of this turn, or ``""`` when Hermes does not say.
     *shared*: the chat is not a direct one."""
     try:
+        author = _author.get()
+        if author and author.get("earlier") and author.get("is_bot"):
+            return ""  # nothing says that the agent wrote this message too
         host, _ = _host_session()
         sender, _ = _sender(host)
         if sender:

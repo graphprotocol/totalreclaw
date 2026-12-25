@@ -1,6 +1,7 @@
 """A confirmation counts only from the person that was asked."""
 from __future__ import annotations
 
+import contextvars
 import json
 import sys
 import types
@@ -168,6 +169,7 @@ def _hermes_session():
 def test_with_the_session_classes_of_hermes(monkeypatch, tmp_path):
     """Runs where Hermes is installed."""
     ctx = _hermes_session()
+    monkeypatch.setattr(chat_gate, "_author", contextvars.ContextVar("author", default=None))
     monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     allow(tmp_path, GID)
@@ -195,6 +197,7 @@ def test_with_the_session_classes_of_hermes(monkeypatch, tmp_path):
 def test_hermes_that_tells_the_actor_from_the_user_of_the_session(monkeypatch, tmp_path):
     """Runs where Hermes has the actor of a turn (not 0.22)."""
     ctx = _hermes_session()
+    monkeypatch.setattr(chat_gate, "_author", contextvars.ContextVar("author", default=None))
     if "HERMES_SESSION_ACTOR_ID" not in ctx._VAR_MAP:
         pytest.skip("this Hermes has no actor")
     monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
@@ -283,4 +286,25 @@ def test_the_actor_of_the_turn_stands_for_the_sender(group, monkeypatch):
     assert _call(fn, state, args)[done_key] is False
     mutator.assert_not_awaited()
     _say(group, GROUP, {"actor_id": "1", **shared})
+    assert _call(fn, state, args)[done_key] is True
+
+
+def test_the_author_of_an_earlier_turn_does_not_count(host, tmp_path):  # noqa: F811
+    allow(tmp_path, "bot:helper")
+    host.chat(DIRECT, user_id="1")
+    fn, _client, mutator, state, args, done_key = _setup("forget")
+
+    def bot_turn():
+        note_turn_completed("s")
+        chat_gate.turn_began("s")
+        chat_gate.turn_author("bot:helper", "helper", True)
+
+    bot_turn()
+    args["confirm_token"] = _call(fn, state, args)["confirm_token"]
+    # The next turn begins and Hermes does not tell its author.
+    note_turn_completed("s")
+    chat_gate.turn_began("s")
+    assert _call(fn, state, args)[done_key] is False
+    mutator.assert_not_awaited()
+    bot_turn()
     assert _call(fn, state, args)[done_key] is True
