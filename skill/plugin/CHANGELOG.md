@@ -34,6 +34,7 @@ If you use the plugin and the MCP server on one computer, update both.
 
 - After you ask to forget something, the session summary of that conversation no longer mentions it.
 - After a forget, the agent is told that only TotalReclaw was changed, and to remove the content from its own notes or memory files too and tell you what it did (#934).
+- Automatic memory does not replace something you said with a note that the assistant worked out.
 - Automatic memory and session summaries are asked to keep nothing about the memory itself, such as requests to forget or pin, or what was not stored.
 - **With your own workspace folder** (`agents.defaults.workspace`, or one per agent) the plugin's header in `MEMORY.md` now goes to the workspace of each agent, as OpenClaw resolves it. A new `MEMORY.md` is made only after OpenClaw's first set-up of that workspace. The plugin no longer puts a copy of its skill into a workspace; a copy of an earlier release is renewed. It writes nothing through a link that leads out of a workspace; the log and `openclaw totalreclaw status` say so when an old skill copy is behind one.
 - The forget tool tells the agent to forget only what you named. For another memory that says something like it, the agent asks first.
