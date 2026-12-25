@@ -54,7 +54,7 @@ _SMALL_IMPORT_THRESHOLD = 5
 
 # The background imports of this process, by import id.
 _BG_TASKS: "dict[str, concurrent.futures.Future]" = {}
-# Until when (epoch seconds) a background import of this process waits for the relay.
+# Until when (monotonic clock, as the engine waits) a background import of this process waits for the relay.
 _PAUSED_UNTIL: "dict[str, float]" = {}
 # How the status line of such a wait starts.
 _PAUSE_LINE = "The relay asks to wait."
@@ -1100,7 +1100,7 @@ async def _run_import_batches(
         if seconds is None:
             _PAUSED_UNTIL.pop(import_id, None)
         else:
-            _PAUSED_UNTIL[import_id] = time.time() + seconds
+            _PAUSED_UNTIL[import_id] = time.monotonic() + seconds
         line = [] if seconds is None else [
             f"{_PAUSE_LINE} The import goes on by itself at about {clock_in(seconds)}. "
             "If Hermes stops before that, run the same import again after it."
@@ -1634,7 +1634,8 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 "rest": result.remaining_chunks if stops else 0,
                 "names": result.open_conversations,
                 "errors": [e for e in errors if not is_import_note(e)],
-                "end": bool(result.is_complete),
+                # Not the reply for a file that cannot be read.
+                "end": bool(result.is_complete and (result.total_chunks or not result.errors)),
             })
             parts = [left[k] for k in sorted(left, key=int)]
             chunks_open = sum(p["open"] + p["rest"] for p in parts)
@@ -1748,6 +1749,7 @@ def _open_note(s) -> str:
 
 async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
     """Check the progress of a background import."""
+    from totalreclaw.import_state import STATE_LOCK
     from totalreclaw.import_state import (
         read_import_state, read_most_recent_active_import, read_most_recent_import,
         is_import_stale, is_import_early_stale, write_import_state, ImportState,
@@ -1778,12 +1780,16 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
                 return json.dumps({"status": "no_import_found", "message": "No active or recent import found. Start one with totalreclaw_import_from."})
 
     if s.status == "running" and not _runs_here(s.import_id) and _stopped_in_a_wait(s):
-        _fail_running_import(
-            s.import_id,
-            "The import stopped while it waited for the relay. Resume with "
-            "totalreclaw_import_from using the same file and resume_id.",
-        )
-        s = read_import_state(s.import_id) or s
+        with STATE_LOCK:
+            current = read_import_state(s.import_id)
+            # Not when a new run has written it since.
+            if current is not None and current.last_updated == s.last_updated:
+                _fail_running_import(
+                    s.import_id,
+                    "The import stopped while it waited for the relay. Resume with "
+                    "totalreclaw_import_from using the same file and resume_id.",
+                )
+            s = read_import_state(s.import_id) or s
 
     # #457b: orphaned-background-import guard. A running import stuck at 0/N
     # for >10 min almost certainly had its spawning process exit (one-shot
@@ -1836,7 +1842,7 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
         elapsed = 0
     sec_per_batch = elapsed / s.batch_done if s.batch_done > 0 else 45
     remaining = max(0, s.batch_total - s.batch_done)
-    wait = max(0, _PAUSED_UNTIL.get(s.import_id, 0) - now_ts)
+    wait = max(0, _PAUSED_UNTIL.get(s.import_id, 0) - time.monotonic())
     eta_seconds = int(remaining * sec_per_batch + wait) if s.status == "running" else 0
 
     # #401: surface elapsed + completion time so the agent can report "the

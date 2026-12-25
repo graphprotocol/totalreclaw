@@ -9,6 +9,9 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -284,7 +287,7 @@ def test_an_import_that_another_process_runs_stays_running():
 def test_the_estimate_holds_the_relay_wait(monkeypatch):
     _waiting("w3")
     release, _ = ist.lock_running_import("chatgpt", "0xabc", "w3")
-    monkeypatch.setitem(it._PAUSED_UNTIL, "w3", time.time() + 3240)
+    monkeypatch.setitem(it._PAUSED_UNTIL, "w3", time.monotonic() + 3240)
     try:
         assert _status("w3")["eta_seconds"] > 3200
     finally:
@@ -313,3 +316,53 @@ def test_import_batch_that_goes_on_takes_the_wait_line_away():
     _waiting("b1", status="failed")
 
     assert _batch_call(_part(25), 25).errors == []
+
+
+_OTHER_PROCESS = """
+import sys, pathlib
+import totalreclaw.imports.state as ist
+ist.IMPORT_STATE_DIR = pathlib.Path(sys.argv[1])
+release, _ = ist.lock_running_import("chatgpt", "0xother", sys.argv[2])
+print("held", flush=True)
+sys.stdin.read()
+"""
+
+
+def test_a_status_question_does_not_stop_an_import_of_another_process():
+    _waiting("p1")
+    other = subprocess.Popen(
+        [sys.executable, "-c", _OTHER_PROCESS, str(ist.IMPORT_STATE_DIR), "p1"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    try:
+        assert other.stdout.readline().strip() == "held"
+        assert _status("p1")["status"] == "running"
+        assert ist.read_import_state("p1").status == "running"
+    finally:
+        other.kill()  # the process ends without releasing
+        other.wait()
+
+    assert _status("p1")["status"] == "failed"
+
+
+def test_without_file_locks_a_waiting_import_is_left_alone(monkeypatch):
+    import fcntl
+
+    _waiting("p2")
+    release, _ = ist.lock_running_import("chatgpt", "0xabc", "p2")
+    release()
+
+    def none(*_a):
+        raise OSError("no locks here")
+
+    monkeypatch.setattr(fcntl, "flock", none)
+
+    assert _status("p2")["status"] == "running"
+
+
+def test_a_file_that_cannot_be_read_is_not_the_end_of_the_import():
+    _batch_call(_part(0), 0)
+    _batch_call(_part(25, total_chunks=0, is_complete=True, errors=["File not found"]), 25)
+
+    assert _batch_call(_part(25), 25).status == "running"
