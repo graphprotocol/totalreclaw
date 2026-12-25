@@ -412,7 +412,7 @@ const TEST_HEADER = '# Memory\n\n> TotalReclaw is active. Test header.\n\n';
     assertEq(patchOpenClawConfig(p, version), 'unchanged', `memory-core ${version}: the second load changes nothing`);
     const note = memoryCoreNote(p, version);
     assertEq(note?.on, false, `memory-core ${version}: the note says it is off`);
-    assert(/dreaming is off/.test(note?.text ?? '') && /plugins\.entries\.memory-core\.enabled to true/.test(note?.text ?? ''), `memory-core ${version}: the note says what goes with it and how to undo`);
+    assert(/dreaming and its intent tool are off/.test(note?.text ?? '') && /plugins\.entries\.memory-core\.enabled to true/.test(note?.text ?? ''), `memory-core ${version}: the note says what goes with it and how to undo`);
   }
   for (const version of ['2026.7.9', '2026.11.10', '2026.11.10-1', '2026.12.19', '2026.9', undefined]) {
     const p = make(`miss-${version}`, ours);

@@ -233,6 +233,7 @@ import {
   patchOpenClawConfig,
   conversationAccessRefused,
   memoryCoreNote,
+  loadsMemoryCoreBesideSlot,
   removeFileIfPresent,
   checkCredentialsFileMode,
   type OnboardingState,
@@ -3303,6 +3304,10 @@ const plugin = {
             'TotalReclaw: failed to auto-patch openclaw.json for OpenClaw 2026.5.x ' +
               'compatibility. If memory hooks are silently disabled, add this key ' +
               'manually: plugins.entries.totalreclaw.hooks.allowConversationAccess=true. ' +
+              (loadsMemoryCoreBesideSlot(hostVersion)
+                ? "If memory_search searches OpenClaw's files and not your memories, also set " +
+                  'plugins.entries.memory-core.enabled=false. '
+                : '') +
               '(The memory slot is set by OpenClaw itself on plugin install/enable; ' +
               'if the slot is wrong, run: openclaw plugins enable totalreclaw)',
           );
