@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { ensureMemoryHeaderFile } from '../fs-helpers.js';
-import { hostWorkspaces, setUpByHost, staysInside, writableWorkspaces } from './agent-workspaces.js';
+import { hostWorkspaces, mayCreateHeader, staysInside, writableWorkspaces } from './agent-workspaces.js';
 
 let passed = 0;
 let failed = 0;
@@ -58,13 +58,23 @@ assert(staysInside(at('custom'), at('custom', 'in', 'file')), 'a link inside');
 assert(!staysInside(at('custom'), at('custom', 'out', 'file')), 'a link out');
 assert(!staysInside(at('custom'), at('custom', 'dangling')), 'a link that leads nowhere');
 
-// A file in a new, empty workspace would make the host skip its first set-up.
-fs.mkdirSync(at('new', '.git'), { recursive: true });
-assert(!setUpByHost(at('new')), 'an empty workspace, dot files aside, is not set up');
-fs.writeFileSync(at('new', 'README'), '');
-assert(!setUpByHost(at('new')), 'a file that the host does not count: not set up');
-fs.writeFileSync(at('new', 'AGENTS.md'), '');
-assert(setUpByHost(at('new')), 'the host has been there');
+// A MEMORY.md ends the host's first set-up, so it is not made too early.
+fs.mkdirSync(at('new'));
+const may = (cfg: unknown = {}): boolean => mayCreateHeader(at('new'), cfg);
+const put = (name: string): void => fs.writeFileSync(at('new', name), '');
+assert(!may(), 'an empty workspace: no new MEMORY.md');
+put('AGENTS.md');
+assert(!may(), "the user's own AGENTS.md is not the host's set-up");
+assert(may({ agents: { defaults: { skipOptionalBootstrapFiles: ['IDENTITY.md'] } } }), 'IDENTITY.md switched off: AGENTS.md counts');
+assert(may({ agents: { defaults: { skipBootstrap: true } } }), 'no first set-up at all');
+put('IDENTITY.md');
+put('BOOTSTRAP.md');
+assert(!may(), 'the first set-up runs: no new MEMORY.md');
+put('MEMORY.md');
+assert(may(), 'a MEMORY.md that is there is updated');
+fs.rmSync(at('new', 'MEMORY.md'));
+fs.rmSync(at('new', 'BOOTSTRAP.md'));
+assert(may(), 'the set-up is over');
 
 // The header is only read from and written to a regular file of at most 2 MB.
 const header = 'TotalReclaw is active\n';

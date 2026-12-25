@@ -137,6 +137,18 @@ function oldCopy(destDir: string, files = ['SKILL.md', 'skill.json']): void {
 }
 
 // ---------------------------------------------------------------------------
+// 2b. A file that a stopped process left does not stop the renewal.
+// ---------------------------------------------------------------------------
+{
+  const { root, pluginDir, destDir, skillsDir } = mkLayout();
+  oldCopy(destDir);
+  fs.writeFileSync(path.join(destDir, `SKILL.md.${process.pid}.tmp`), 'left');
+  ensureSkillRegistered({ pluginDir, skillsDir, logger: makeLogger() });
+  assert(fs.readFileSync(path.join(destDir, 'SKILL.md'), 'utf8').startsWith('# TotalReclaw'), 'leftover: still renewed');
+  rmrf(root);
+}
+
+// ---------------------------------------------------------------------------
 // 3. Missing bundled source: a warning, the old file stays.
 // ---------------------------------------------------------------------------
 {

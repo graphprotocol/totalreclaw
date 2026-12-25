@@ -258,7 +258,7 @@ import { detectGatewayHost } from './billing/gateway-url.js';
 import { registerNativeMemory, type TrNativeMemoryDeps } from './memory/native-memory.js';
 import { flushWorkspaces, tidyOldFlushFiles } from './memory/old-flush-files.js';
 import { ensureSkillRegistered, linkedOutSkill } from './setup/skill-register.js';
-import { hostWorkspaces, setUpByHost, writableWorkspaces } from './memory/agent-workspaces.js';
+import { hostConfig, hostWorkspaces, mayCreateHeader, writableWorkspaces } from './memory/agent-workspaces.js';
 import type { OpenClawPluginApi, MigrationFact, SmartImportContext } from './runtime/types.js';
 import {
   humanizeError,
@@ -790,8 +790,7 @@ const memoryHeaderWarned = new Set<string>();
 
 // Set by register(): the agents' workspaces, as the host resolves them.
 let agentWorkspaces: () => string[] | undefined = () => undefined;
-// With `agents.defaults.skipBootstrap` the host has no first set-up to lose.
-let skipsBootstrap: () => boolean = () => false;
+let hostConfigNow: () => unknown = () => undefined;
 
 const distDir = (): string => nodePath.dirname(fileURLToPath(import.meta.url));
 
@@ -804,7 +803,7 @@ function staleSkillLines(): string[] {
 function ensureMemoryHeader(logger: OpenClawPluginApi['logger']): void {
   const known = agentWorkspaces();
   for (const workspace of writableWorkspaces(known, CONFIG.openclawWorkspace)) {
-    if (!known || skipsBootstrap() || setUpByHost(workspace)) ensureMemoryHeaderIn(workspace, logger);
+    if (mayCreateHeader(workspace, hostConfigNow())) ensureMemoryHeaderIn(workspace, logger);
   }
 }
 
@@ -3451,8 +3450,7 @@ const plugin = {
     // api.pluginConfig per turn.
     snapshotExtractionOverrides(api.pluginConfig);
     agentWorkspaces = () => hostWorkspaces(api);
-    skipsBootstrap = () =>
-      (api.config as { agents?: { defaults?: { skipBootstrap?: boolean } } } | undefined)?.agents?.defaults?.skipBootstrap === true;
+    hostConfigNow = () => hostConfig(api);
 
     // ---------------------------------------------------------------
     // Service registration: all background work starts here (#970)

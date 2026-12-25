@@ -10,7 +10,11 @@ interface HostApi {
 }
 
 interface LooseConfig {
-  agents?: { list?: Array<{ id?: unknown } | null>; entries?: Record<string, unknown> };
+  agents?: {
+    defaults?: { skipBootstrap?: unknown; skipOptionalBootstrapFiles?: unknown };
+    list?: Array<{ id?: unknown } | null>;
+    entries?: Record<string, unknown>;
+  };
 }
 
 /**
@@ -29,13 +33,7 @@ export function hostWorkspaces(api: unknown): string[] | undefined {
     return [];
   }
   if (typeof agent?.resolveAgentWorkspaceDir !== 'function') return undefined;
-  // As the config is now: the host takes over changed agents without a restart.
-  let cfg = (api as HostApi).config;
-  try {
-    cfg = (api as HostApi).runtime?.config?.current?.() ?? cfg;
-  } catch {
-    // The copy from the start.
-  }
+  const cfg = hostConfig(api);
   const agents = (cfg as LooseConfig | undefined)?.agents;
   const ids = [
     ...(Array.isArray(agents?.list) ? agents.list.map((a) => a?.id) : []),
@@ -69,22 +67,28 @@ export function writableWorkspaces(known: string[] | undefined, fallback: string
   });
 }
 
-// What the host itself takes as a sign that a workspace is not new.
-const HOST_SETUP = ['AGENTS.md', 'SOUL.md', 'IDENTITY.md', 'USER.md', 'TOOLS.md', 'MEMORY.md', 'memory'];
+/** The host's config as it is now: a change applies without a restart. */
+export function hostConfig(api: unknown): unknown {
+  try {
+    return (api as HostApi).runtime?.config?.current?.() ?? (api as HostApi).config;
+  } catch {
+    return (api as HostApi).config;
+  }
+}
 
 /**
- * Whether the host has done its first set-up in `dir`, or will not do one
- * there. A file from us in a new, empty workspace makes the host skip it.
+ * Whether a `MEMORY.md` may be made in `dir`. The host takes that file as the
+ * sign that its first set-up is over: it then deletes `BOOTSTRAP.md`. So not
+ * while that file is there, and not before the host has written its own files.
  */
-export function setUpByHost(dir: string): boolean {
-  return HOST_SETUP.some((name) => {
-    try {
-      fs.lstatSync(path.join(dir, name));
-      return true;
-    } catch {
-      return false;
-    }
-  });
+export function mayCreateHeader(dir: string, cfg: unknown): boolean {
+  const defaults = (cfg as LooseConfig | undefined)?.agents?.defaults;
+  if (defaults?.skipBootstrap === true) return true;
+  const has = (name: string): boolean => fs.existsSync(path.join(dir, name));
+  if (has('MEMORY.md')) return true;
+  const skipped = defaults?.skipOptionalBootstrapFiles;
+  const written = Array.isArray(skipped) && skipped.includes('IDENTITY.md') ? 'AGENTS.md' : 'IDENTITY.md';
+  return !has('BOOTSTRAP.md') && has(written);
 }
 
 const MAX_BYTES = 2 * 1024 * 1024;

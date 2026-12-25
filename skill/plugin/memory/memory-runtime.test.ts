@@ -224,6 +224,14 @@ assert.ok(
   'guidance references the TR memory vault, not file paths',
 );
 
+// With memory_save the guidance says where a fact goes, each turn.
+const toMemorySave = /call memory_save\. Do not write it to MEMORY\.md/;
+assert.ok(
+  buildPromptSection({ availableTools: new Set(['memory_search', 'memory_save']) }, {}).some((l) => toMemorySave.test(l)),
+  'facts go to memory_save, not MEMORY.md',
+);
+assert.ok(!both.some((l) => toMemorySave.test(l)), 'no such line without the tool');
+
 // (b) memory_get only -> mentions memory_get, NOT memory_search.
 const onlyGet = buildPromptSection(
   { availableTools: new Set(['memory_get']) },

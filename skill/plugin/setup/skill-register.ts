@@ -27,6 +27,7 @@
  * file — see `../scripts/check-scanner.mjs` for the exact rule set.
  */
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readRegular, staysInside } from '../memory/agent-workspaces.js';
@@ -102,10 +103,15 @@ export function ensureSkillRegistered(opts: EnsureSkillRegisteredOptions): void 
       // A link inside the workspace stays a link.
       const real = fs.realpathSync(dest);
       if (readRegular(real) === next) continue;
-      // A rename does not follow a link that appears after the check.
-      const temp = `${real}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, next, { flag: 'wx' });
-      fs.renameSync(temp, real);
+      // A rename does not follow a link that appears after the check. The name
+      // is random: a file left by a stopped process must not be in the way.
+      const temp = `${real}.${randomUUID()}.tmp`;
+      try {
+        fs.writeFileSync(temp, next, { flag: 'wx' });
+        fs.renameSync(temp, real);
+      } finally {
+        fs.rmSync(temp, { force: true });
+      }
       logger.info(`TotalReclaw: skill auto-register — installed ${file} -> ${destDir}`);
     } catch (err) {
       logger.warn(

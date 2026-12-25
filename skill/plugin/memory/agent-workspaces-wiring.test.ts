@@ -20,7 +20,7 @@ const at = (...p: string[]): string => path.join(home, ...p);
 // Each workspace has been set up by the host and holds a skill copy of an earlier release.
 for (const ws of ['one', 'two']) {
   mkdirSync(at(ws, 'skills', 'totalreclaw'), { recursive: true });
-  writeFileSync(at(ws, 'AGENTS.md'), '');
+  writeFileSync(at(ws, 'IDENTITY.md'), '');
   writeFileSync(at(ws, 'skills', 'totalreclaw', 'SKILL.md'), 'old');
 }
 
