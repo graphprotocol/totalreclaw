@@ -3689,7 +3689,7 @@ const plugin = {
                   askImportConsent,
                   {
                     started: ({ importId, parts, minutes, resume, stop: stopIt }) => {
-                      say(`Import ${importId}: ${parts} parts, about ${minutes} min. Leave this command running until it ends. ` +
+                      say(`Import ${importId}: ${parts} part${parts === 1 ? '' : 's'}, about ${minutes} min. Leave this command running until it ends. ` +
                         `If it is stopped, go on with ${resume}.`);
                       stop = () => {
                         stopIt();
