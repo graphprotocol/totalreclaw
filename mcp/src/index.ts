@@ -1269,6 +1269,7 @@ async function rememberSubgraph(
   type RememberGroup = FactGroup & {
     item: (typeof textsToStore)[number];
     replaceId?: string;
+    pinned?: boolean;
     superseded: boolean;
   };
   const factGroups: RememberGroup[] = [];
@@ -1350,6 +1351,7 @@ async function rememberSubgraph(
       // existing fact; the host decides (replaces / force / nothing). Never a
       // silent replace.
       let replaceId: string | undefined;
+      let pinnedReplace = false;
       if (!internalAuto) {
         // `replaces` as a payload id, from either form (DataEdge V1 and V2).
         // Another account's id is refused before anything is read or written.
@@ -1395,6 +1397,7 @@ async function rememberSubgraph(
           continue;
         }
         replaceId = outcome.replaceId;
+        pinnedReplace = !!outcome.pinned;
       }
 
       // Poller path (auto mode): core plan -> judge with the server's own LLM
@@ -1449,6 +1452,7 @@ async function rememberSubgraph(
         scope: item.scope,
         reasoning,
         importance: item.importance,
+        pinStatus: pinnedReplace ? 'pinned' : undefined,
       });
       const blobPlaintext = buildBlob(item.reasoning);
 
@@ -1616,6 +1620,7 @@ async function rememberSubgraph(
         needs: sharedTombstones(groupStart),
         factId,
         replaceId,
+        pinned: pinnedReplace,
         superseded: supersededNow,
       });
       pendingFactMeta.push({
@@ -1727,7 +1732,9 @@ async function rememberSubgraph(
       for (const b of out.batches) {
         console.error(`Batch submitted ${b.sent.length} facts in 1 UserOp (tx=${b.result.txHash.slice(0, 10)}...)`);
       }
-      results.push(...(report.results as typeof results));
+      // A fact that took a pinned one's place is pinned: the answer says so.
+      const pinned = new Set(factGroups.filter((g) => g.pinned).map((g) => g.factId));
+      results.push(...(report.results.map((r) => (r.success && pinned.has(r.fact_id) ? { ...r, pinned: true } : r)) as typeof results));
     }
   } catch (error) {
     rethrowIfQuota(error);
