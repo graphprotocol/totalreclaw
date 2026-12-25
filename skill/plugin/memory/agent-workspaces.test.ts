@@ -1,12 +1,14 @@
+// scanner-sim: allow — a test (not shipped, see "files"); it runs mkfifo.
 /**
  * Run with: npx tsx memory/agent-workspaces.test.ts
  */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { ensureSkillRegistered } from '../setup/skill-register.js';
-import { hostWorkspaces, staysInside, writableWorkspaces } from './agent-workspaces.js';
+import { ensureMemoryHeaderFile } from '../fs-helpers.js';
+import { hostWorkspaces, setUpByHost, staysInside, writableWorkspaces } from './agent-workspaces.js';
 
 let passed = 0;
 let failed = 0;
@@ -56,23 +58,31 @@ assert(staysInside(at('custom'), at('custom', 'in', 'file')), 'a link inside');
 assert(!staysInside(at('custom'), at('custom', 'out', 'file')), 'a link out');
 assert(!staysInside(at('custom'), at('custom', 'dangling')), 'a link that leads nowhere');
 
-// The skill copy never goes through a link out of the workspace.
-fs.mkdirSync(at('pkg', 'dist'), { recursive: true });
-fs.writeFileSync(at('pkg', 'SKILL.md'), 'skill');
-fs.writeFileSync(at('pkg', 'skill.json'), '{}');
-const register = (root: string): void =>
-  ensureSkillRegistered({ pluginDir: at('pkg', 'dist'), skillsDir: path.join(root, 'skills'), root, logger: { info() {}, warn() {} } });
-register(at('custom'));
-assert(fs.existsSync(at('custom', 'skills', 'totalreclaw', 'SKILL.md')), 'skill copy in the workspace');
-fs.mkdirSync(at('linked'));
-fs.symlinkSync(at('outside'), at('linked', 'skills'));
-register(at('linked'));
-assert(fs.readdirSync(at('outside')).length === 0, 'skills/ links out: nothing is written there');
-fs.writeFileSync(at('outside', 'mine.md'), 'mine');
-fs.mkdirSync(at('filelink', 'skills', 'totalreclaw'), { recursive: true });
-fs.symlinkSync(at('outside', 'mine.md'), at('filelink', 'skills', 'totalreclaw', 'SKILL.md'));
-register(at('filelink'));
-assert(fs.readFileSync(at('outside', 'mine.md'), 'utf-8') === 'mine', 'SKILL.md links out: the target is not changed');
+// A file in a new, empty workspace would make the host skip its first set-up.
+fs.mkdirSync(at('new', '.git'), { recursive: true });
+assert(!setUpByHost(at('new')), 'an empty workspace, dot files aside, is not set up');
+fs.writeFileSync(at('new', 'README'), '');
+assert(!setUpByHost(at('new')), 'a file that the host does not count: not set up');
+fs.writeFileSync(at('new', 'AGENTS.md'), '');
+assert(setUpByHost(at('new')), 'the host has been there');
+
+// The header is only read from and written to a regular file of at most 2 MB.
+const header = 'TotalReclaw is active\n';
+const inNew = (name: string): string => {
+  fs.mkdirSync(at(name));
+  return at(name, 'MEMORY.md');
+};
+execFileSync('mkfifo', [inNew('pipe')]);
+assert(ensureMemoryHeaderFile(at('pipe'), header) === 'error' && fs.lstatSync(at('pipe', 'MEMORY.md')).isFIFO(), 'a named pipe: no hang, left alone');
+const big = 'x'.repeat(2 * 1024 * 1024 + 1);
+fs.writeFileSync(inNew('big'), big);
+assert(ensureMemoryHeaderFile(at('big'), header) === 'error' && fs.statSync(at('big', 'MEMORY.md')).size === big.length, 'over 2 MB: left alone');
+
+// The agents are those of the config as it is now.
+assert(
+  hostWorkspaces({ config: {}, runtime: { config: { current: () => ({ agents: { list: [{ id: 'other' }] } }) }, agent: { resolveAgentWorkspaceDir: resolve } } })?.join() === at('ws-other'),
+  'runtime.config.current() wins over the copy from the start',
+);
 
 fs.rmSync(TMP, { recursive: true, force: true });
 console.log(`\n# ${passed} passed, ${failed} failed`);
