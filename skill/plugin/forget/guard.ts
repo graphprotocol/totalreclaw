@@ -20,6 +20,10 @@ export interface ForgottenEntry {
   id: string;
   text: string;
   embedding?: number[];
+  /** When it was forgotten, or last asked about (epoch seconds). */
+  at?: number;
+  /** For core: every mention of it counts, not only a restatement. Set by `strictSince`, never saved. */
+  strict?: boolean;
 }
 
 /** The core functions the guard uses (JSON in and out). */
@@ -42,6 +46,31 @@ export function readable(entry: ForgottenEntry): ForgottenEntry {
   return Array.isArray(embedding) && embedding.every((v) => Number.isFinite(v)) ? { id, text, embedding } : { id, text };
 }
 
+const nowSeconds = (): number => Math.floor(Date.now() / 1000);
+
+/** How long before the last message a forget still belongs to the conversation. */
+export const CONVERSATION_SLACK_S = 24 * 3600;
+
+/**
+ * From when on a forget belongs to this conversation (epoch seconds): its first
+ * message, or the day before its last one (`saidAt`, now when not known).
+ * The same rule as Hermes (`conversation_since`).
+ */
+export function conversationSince(times: ReadonlyArray<number> = [], saidAt: number = nowSeconds()): number {
+  return times.filter(Number.isFinite).reduce((a, b) => Math.min(a, b), saidAt - CONVERSATION_SLACK_S);
+}
+
+/**
+ * The entries, with those forgotten or asked about since `since` marked
+ * `strict`. For session summaries only: an extracted fact that shares words
+ * with a forgotten one can be a new value or about somebody else.
+ */
+export function strictSince(entries: ForgottenEntry[], since: number | undefined): ForgottenEntry[] {
+  // No conversation (an explicit save, an import): nothing is strict.
+  if (since === undefined) return entries;
+  return entries.map((e) => ((e.at ?? 0) >= since ? { ...e, strict: true } : e));
+}
+
 /** What this process forgot, in memory only. */
 export class ForgottenList {
   private items = new Map<string, ForgottenEntry>();
@@ -49,8 +78,19 @@ export class ForgottenList {
   /** False when the id was already listed. */
   add(entry: ForgottenEntry): boolean {
     if (this.items.has(entry.id)) return false;
-    this.items.set(entry.id, readable(entry));
+    this.items.set(entry.id, { ...readable(entry), at: entry.at ?? nowSeconds() });
     return true;
+  }
+
+  /**
+   * The user was just asked whether to store these again: this conversation is
+   * about them. An entry released meanwhile stays released.
+   */
+  askedAbout(ids: readonly string[]): void {
+    for (const id of ids) {
+      const entry = this.items.get(id);
+      if (entry) this.items.set(id, { ...entry, at: nowSeconds() });
+    }
   }
 
   get(id: string): ForgottenEntry | undefined {
@@ -112,10 +152,11 @@ export function cleanNewSummary(
   core: GuardCore,
   blob: string,
   entries: ForgottenEntry[],
+  since?: number,
 ): { blob: string; dropped: number } | null {
   if (entries.length === 0) return { blob, dropped: 0 };
   try {
-    const cleaned = JSON.parse(core.cleanSummary(blob, JSON.stringify(entries))) as
+    const cleaned = JSON.parse(core.cleanSummary(blob, JSON.stringify(strictSince(entries, since)))) as
       | { blob: string; dropped: string[] }
       | null;
     return cleaned && { blob: cleaned.blob, dropped: cleaned.dropped.length };
@@ -148,11 +189,13 @@ export function mustDrop(
   core: GuardCore,
   item: { text: string; embedding: number[] | null; summaryBlob?: string },
   entries: ForgottenEntry[],
+  since?: number,
 ): boolean {
   if (item.summaryBlob === undefined) return checkWrite(core, item.text, item.embedding, entries) !== null;
   try {
-    if (decide(core, item.text, item.embedding, entries)) return true;
-    return entries.length > 0 && core.rowHits(item.summaryBlob, JSON.stringify(entries));
+    const strict = strictSince(entries, since);
+    if (decide(core, item.text, item.embedding, strict)) return true;
+    return entries.length > 0 && core.rowHits(item.summaryBlob, JSON.stringify(strict));
   } catch (err) {
     logCoreError('summary check', err);
     return true;
@@ -281,6 +324,7 @@ export class ForgottenGate {
 
     console.error(`[forget-guard] remember: confirmation required (decision=${found.decision}, reason=${refused})`);
     const named = this.named(found, text, embedding, reasoning, open);
+    this.list.askedAbout(named.map((e) => e.id));
     const token = this.store.issue(RESTATES_CATEGORY, subject);
     this.put(this.asked, token, { exempt: all.map((e) => e.id), release: named.map((e) => e.id) });
     return {

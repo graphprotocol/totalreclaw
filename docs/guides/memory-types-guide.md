@@ -180,6 +180,8 @@ The agent calls `totalreclaw_forget` with the memory's id. What happens depends 
 
 The result also says whether the forget is complete. It is not complete when another memory still mentions the fact (for example a sentence that holds it next to other things), when a session summary may speak of it in other words (at most 3 are listed; one can be about something else, and none is changed), when a session summary had the fact as its title (the title is removed, the rest is kept and shown to you), or when some memory could not be read. The agent then tells you, and can forget that one too or save it again without that part. A pinned memory is never changed without your yes. After a forget, the server does not store that fact again without asking you. A sentence that says it is no longer true ("I no longer live at …") still repeats it, so the automatic capture can leave that out too; the list of what you forgot is saved encrypted on your computer, so it stays after a restart. Hermes on the same computer uses it too, and so does the OpenClaw plugin when it uses the same folder. If the list cannot be read, memories are still saved: a save you ask for says that it was not checked against all of it, and the automatic capture only writes a log line.
 
+A session summary that is written after a forget leaves out every mention of what was forgotten in that conversation; the MCP server does not see the conversation, so it counts what was forgotten in the last 24 hours.
+
 **Other clients.** A forget writes one tombstone on-chain for one memory.
 
 **What a forget cannot do:**
