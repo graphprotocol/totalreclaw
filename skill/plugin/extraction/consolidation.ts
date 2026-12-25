@@ -78,6 +78,8 @@ export interface DecryptedCandidate {
   version: number;
   /** User-pinned (blob `pin_status` / `st`). A pinned fact is never superseded by the sink. */
   pinned?: boolean;
+  /** The stored fact's v1 source; automatic memory keeps what the user said. */
+  source?: string;
 }
 
 /** A match result from near-duplicate detection. */

@@ -127,7 +127,8 @@ import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
 import { llmErrorLabel } from './llm/llm-error-label.js';
-import { errLabel, failureLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
+import { errLabel, failureLabel, planFactWrite, resolveReplacements, withoutKeptTargets, type FactPlan, type PlanDeps } from './extraction/store-plan.js';
+import { blobSource } from './forget/protected-target.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { TOMBSTONE_BLOB_HEX } from './forget/recent-writes.js';
@@ -1519,6 +1520,7 @@ async function loadWriteCandidates(
           createdAt: result.timestamp ? parseInt(result.timestamp, 10) * 1000 : Date.now(),
           version: 1,
           pinned: blobIsPinned(docJson),
+          source: blobSource(docJson),
         });
       } catch { /* skip undecryptable */ }
     }
@@ -1545,6 +1547,7 @@ async function loadWriteCandidates(
             : new Date(candidate.timestamp).getTime(),
           version: candidate.version,
           pinned: blobIsPinned(docJson),
+          source: blobSource(docJson),
         });
       } catch { /* skip undecryptable */ }
     }
@@ -2145,11 +2148,13 @@ async function storeExtractedFacts(
       // UPDATE-with-id / the store-time write gate (core decideWrite, auto mode).
       // Nothing is tombstoned yet: a tombstone is queued only after the
       // replacement that justifies it has passed every check below.
-      const plan: FactPlan = await planFactWrite(fact, embeddingResult?.embedding ?? null, {
-        loadCandidates: () => loadWriteCandidates(gateQueryIndices, logger, tombstonedIds, {
+      let loaded: ReturnType<typeof loadWriteCandidates> | undefined;
+      const planDeps: PlanDeps = {
+        // One read for the plan and for the resolver's guard below.
+        loadCandidates: () => (loaded ??= loadWriteCandidates(gateQueryIndices, logger, tombstonedIds, {
           text: fact.text,
           embedding: embeddingResult?.embedding ?? null,
-        }),
+        })),
         threshold: getStoreDedupThreshold(),
         gateEnabled: STORE_DEDUP_ENABLED,
         skipGate: opts?.skipStoreGate,
@@ -2169,19 +2174,22 @@ async function storeExtractedFacts(
               try {
                 const plain = decryptFromHex(row.encryptedBlob, encryptionKey!);
                 if (isDigestBlob(plain)) return 'unknown';
-                return blobIsPinned(plain) ? 'pinned' : 'unpinned';
+                return { pinned: blobIsPinned(plain), text: readClaimFromBlob(plain).text, source: blobSource(plain) };
               } catch {
                 return 'unknown';
               }
             }
           : undefined,
-      });
+      };
+      const plan: FactPlan = await planFactWrite(fact, embeddingResult?.embedding ?? null, planDeps);
 
       if (plan.kind === 'skip') {
         if (plan.reason === 'noop') {
           logger.info('LLM dedup: NOOP — skipping a fact');
         } else if (plan.reason === 'delete_without_id') {
           logger.info('LLM dedup: DELETE without an id — dropped (nothing to delete, nothing stored)');
+        } else if (plan.reason === 'kept_target') {
+          logger.info('LLM dedup: DELETE dropped — automatic memory does not remove what you said');
         } else if (plan.reason === 'pinned_target') {
           logger.info(`LLM dedup: DELETE target ${plan.matchId} is pinned — not deleted`);
         } else if (plan.reason === 'target_unreadable') {
@@ -2329,6 +2337,7 @@ async function storeExtractedFacts(
       // active); otherwise each old id is tombstoned once.
       // An explicit `replaces` (skipStoreGate) was decided by the host and, for a
       // pinned target, confirmed by the user: the resolver cannot veto it.
+      decisions = await withoutKeptTargets(fact, decisions, planDeps);
       const resolved = resolveReplacements(plan, decisions, tombstonedIds, { explicitReplace: !!opts?.skipStoreGate });
       if (resolved.dropped) {
         if (plan.replaceId) {

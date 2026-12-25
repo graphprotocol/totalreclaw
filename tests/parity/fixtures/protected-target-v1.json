@@ -1,0 +1,28 @@
+{
+  "comment": "When automatic memory must not replace a stored memory. Read by python/tests/test_protected_target_parity.py and mcp/tests/protected-target.test.ts (the plugin's copy is generated from the MCP file). 'target_source' null = it could not be read.",
+  "cases": [
+    {"name": "an inferred note does not replace what the user said (picnic)", "new_source": "user-inferred", "new_text": "The next family picnic falls on May 2, 2027", "target_text": "The family picnic is on the first Sunday of May", "target_source": "user", "relation": "SUPERSET", "reason": "inferred_source"},
+    {"name": "a derived note too", "new_source": "derived", "new_text": "User likes tea", "target_text": "User likes coffee", "target_source": "user", "relation": "UPDATE", "reason": "inferred_source"},
+    {"name": "external too", "new_source": "external", "new_text": "User likes tea", "target_text": "User likes coffee", "target_source": "user", "relation": null, "reason": "inferred_source"},
+    {"name": "the assistant's words replace nothing", "new_source": "assistant", "new_text": "User likes tea", "target_text": "User likes coffee", "target_source": "user-inferred", "relation": "UPDATE", "reason": "assistant_source"},
+    {"name": "the user's correction replaces what the user said", "new_source": "user", "new_text": "User lives in Porto", "target_text": "User lives in Braga", "target_source": "user", "relation": "UPDATE", "reason": null},
+    {"name": "a fact without a source counts as said", "new_source": "", "new_text": "User lives in Porto", "target_text": "User lives in Braga", "target_source": "user", "relation": "UPDATE", "reason": null},
+    {"name": "an inferred note replaces an inferred one", "new_source": "user-inferred", "new_text": "User likes tea", "target_text": "User likes coffee", "target_source": "user-inferred", "relation": "UPDATE", "reason": null},
+    {"name": "an inferred note replaces the assistant's words", "new_source": "user-inferred", "new_text": "User likes tea", "target_text": "User likes coffee", "target_source": "assistant", "relation": "UPDATE", "reason": null},
+    {"name": "unknown source of the stored fact keeps it", "new_source": "user-inferred", "new_text": "User likes tea", "target_text": "User likes coffee", "target_source": null, "relation": "UPDATE", "reason": "target_source_unknown"},
+    {"name": "a stored secret is left alone", "new_source": "user", "new_text": "User changed cards", "target_text": "My card is 4111 1111 1111 1111", "target_source": "user", "relation": "UPDATE", "reason": "sensitive_target"},
+    {"name": "a superset that loses a number", "new_source": "user", "new_text": "The door code changed last week", "target_text": "The locker number is 4821", "target_source": "user", "relation": "SUPERSET", "reason": "payload_missing"},
+    {"name": "a superset that keeps the number", "new_source": "user", "new_text": "Locker 4821 is on the second floor", "target_text": "The locker number is 4821", "target_source": "user", "relation": "SUPERSET", "reason": null},
+    {"name": "an update may change a number", "new_source": "user", "new_text": "The locker number is 5100", "target_text": "The locker number is 4821", "target_source": "user", "relation": "UPDATE", "reason": null}
+  ],
+  "blob_source": [
+    {"blob": "{\"text\":\"a\",\"type\":\"claim\",\"schema_version\":\"1.0\",\"source\":\"user\"}", "source": "user"},
+    {"blob": "{\"text\":\"a\",\"type\":\"claim\",\"source\":\" User \"}", "source": "user"},
+    {"blob": "{\"text\":\"a\",\"type\":\"claim\",\"schema_version\":\"1.0\",\"source\":\"assistant\"}", "source": "assistant"},
+    {"blob": "{\"text\":\"a\",\"type\":\"claim\",\"schema_version\":\"1.0\"}", "source": "user-inferred"},
+    {"blob": "{\"text\":\"a\",\"type\":\"claim\",\"schema_version\":\"1.0\",\"source\":\"robot\"}", "source": "user-inferred"},
+    {"blob": "{\"text\":\"a\",\"type\":\"fact\",\"source\":\"user\"}", "source": "user-inferred"},
+    {"blob": "{\"t\":\"a\",\"c\":\"fact\",\"sa\":\"user\"}", "source": "user-inferred"},
+    {"blob": "plain text", "source": "user-inferred"}
+  ]
+}

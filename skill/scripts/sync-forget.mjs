@@ -28,6 +28,7 @@ const FILES = {
   'fact-owner.ts': 'mcp/src/subgraph/fact-owner.ts',
   'capture-state.ts': 'mcp/src/capture/capture-state.ts',
   'pii-check.ts': 'mcp/src/pii-check.ts',
+  'protected-target.ts': 'mcp/src/subgraph/protected-target.ts',
 };
 const TO_MCP = {
   'mcp/src/chat-groups/closed.ts': 'skill/plugin/chat-groups/closed.ts',

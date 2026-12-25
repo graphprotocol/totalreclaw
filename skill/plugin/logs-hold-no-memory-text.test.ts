@@ -184,6 +184,11 @@ const ALLOWED = new Set([
   "index.ts: *\\n",
   "index.ts: import failed: *\\n",
   "index.ts: import status failed: *\\n",
+  // `reason` below is one of the fixed words of forget/protected-target.ts.
+  "extraction/store-plan.ts: Auto-resolve: *… not replaced (reason=*)",
+  "extraction/store-plan.ts: DELETE dropped, the stored memory stays (reason=*)",
+  "extraction/store-plan.ts: UPDATE target not replaced (reason=*), treating as ADD",
+  "extraction/store-plan.ts: Store-time gate: *… not replaced (reason=*)",
   "index.ts: import abort failed: *\\n",
   "cli/tr-cli-export-helper.ts: [warn] subgraph request failed: *\\n",
   "cli/tr-cli.ts: tr: *\\n",

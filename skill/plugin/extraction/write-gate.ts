@@ -120,6 +120,10 @@ export interface StoreTimeDecision {
   action: 'store' | 'skip' | 'supersede';
   /** The matched stored fact (skip / supersede). */
   match?: { id: string; text: string; similarity: number; kind: GateMatchKind; pinned: boolean; importance: number };
+  /** The same-fact judge decided (not the rules). */
+  judged?: boolean;
+  /** Its relation, when it decided. */
+  relation?: string | null;
 }
 
 /**
@@ -236,6 +240,7 @@ async function judgedDecision(
   // The rules decided (a pair had no answer): same result as without the judge.
   if (!resolved.judged) return rules;
 
+  const said = { judged: true, relation: resolved.relation };
   if (resolved.action === 'store') return { action: 'store' };
   if (!resolved.match) return { action: 'store' };
   const existing = input.candidates.find((c) => c.id === resolved.match!.fact_id);
@@ -248,8 +253,8 @@ async function judgedDecision(
     importance: existing?.importance ?? 0,
   };
   // replace_pending cannot happen (the plugin has no pending candidates); never tombstone on it.
-  if (resolved.action === 'supersede') return { action: 'supersede', match };
-  return { action: 'skip', match };
+  if (resolved.action === 'supersede') return { action: 'supersede', match, ...said };
+  return { action: 'skip', match, ...said };
 }
 
 // ---------------------------------------------------------------------------

@@ -464,3 +464,29 @@ describe('judge completion: reasoning models, format ladder, abort', () => {
     } finally { global.fetch = realFetch; }
   });
 });
+
+describe('poller auto mode: what the user said is not replaced by a note', () => {
+  const judged = (oldSource: string | undefined, newSource: string, budget = newBudget()) =>
+    decideAutoItem(
+      { core, loadCandidates: async () => [OLD({ source: oldSource })], complete: llm(rel('UPDATE')), budget },
+      { text: NEW_TEXT, embedding: NEW_EMB, source: newSource },
+      THRESHOLD,
+    );
+
+  test('an inferred note is stored next to what the user said', async () => {
+    const budget = newBudget();
+    expect(await judged('user', 'user-inferred', budget)).toEqual({ kind: 'store' });
+    expect(budget.superseded).toBe(0);
+  });
+
+  test.each([
+    ['the user said the new one too', 'user', 'user'],
+    ['the stored one was inferred', 'user-inferred', 'user-inferred'],
+  ])('replaces when %s', async (_name, oldSource, newSource) => {
+    expect(await judged(oldSource, newSource)).toEqual({ kind: 'store', supersedeId: 'old-1' });
+  });
+
+  test('keeps a stored fact whose source is not known', async () => {
+    expect(await judged(undefined, 'user-inferred')).toEqual({ kind: 'store' });
+  });
+});

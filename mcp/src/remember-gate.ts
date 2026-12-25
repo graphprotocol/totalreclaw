@@ -33,6 +33,8 @@ export interface GateCandidate {
   text: string;
   embedding?: number[] | null;
   pinned?: boolean;
+  /** The stored fact's v1 source; the automatic path keeps what the user said. */
+  source?: string;
 }
 
 export interface GateMatch {

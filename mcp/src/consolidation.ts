@@ -68,6 +68,8 @@ export interface DecryptedCandidate {
   version: number;
   /** True when the user pinned this fact (PRD-04 DEP-5): never superseded or tombstoned by dedup. */
   pinned?: boolean;
+  /** The stored fact's v1 source; the automatic path keeps what the user said. */
+  source?: string;
 }
 
 /** A match result from near-duplicate detection. */

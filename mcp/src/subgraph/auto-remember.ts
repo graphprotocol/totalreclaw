@@ -13,6 +13,8 @@
  */
 
 import type { GateCandidate } from '../remember-gate.js';
+import { piiDecision } from '../pii-check.js';
+import { protectedTargetReason } from './protected-target.js';
 import { judgeEnabled, judgePairs, type JudgeBudget, type JudgeComplete, type JudgeCore } from '../extraction/same-fact-judge.js';
 
 export interface AutoCore extends JudgeCore {
@@ -49,9 +51,16 @@ function cosine(a: number[], b: number[]): number {
   return na > 0 && nb > 0 ? dot / Math.sqrt(na * nb) : -1;
 }
 
+/** One fact of the automatic path; `source` is the extractor's. */
+export interface AutoItem {
+  text: string;
+  embedding: number[];
+  source?: string;
+}
+
 export async function decideAutoItem(
   deps: AutoItemDeps,
-  item: { text: string; embedding: number[] },
+  item: AutoItem,
   threshold: number,
 ): Promise<AutoOutcome> {
   let candidates: GateCandidate[];
@@ -85,7 +94,7 @@ export async function decideAutoItem(
 
 async function decide(
   deps: AutoItemDeps,
-  item: { text: string; embedding: number[] },
+  item: AutoItem,
   candidates: GateCandidate[],
   threshold: number,
 ): Promise<AutoOutcome> {
@@ -146,6 +155,19 @@ async function decide(
 
   if (decision.action === 'skip') return { kind: 'skip' };
   if (decision.action === 'supersede' && decision.match) {
+    const target = candidates.find((c) => c.id === decision.match!.fact_id);
+    const reason = protectedTargetReason({
+      newSource: item.source,
+      newText: item.text,
+      relation: decision.relation,
+      targetText: target?.text,
+      targetSource: target?.source ?? null,
+      textAllowed: (t) => piiDecision(t).decision === 'allow',
+    });
+    if (reason) {
+      deps.log?.(`Store-time dedup: ${decision.match.fact_id} not replaced (reason=${reason}); storing as new`);
+      return { kind: 'store' };
+    }
     deps.budget.superseded++;
     return { kind: 'store', supersedeId: decision.match.fact_id };
   }

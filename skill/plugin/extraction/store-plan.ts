@@ -17,8 +17,10 @@ import { ExtractionFailedError } from './extractor.js';
 import type { ExtractedFact } from './extractor.js';
 import type { DecryptedCandidate } from './consolidation.js';
 import { decideStoreTime, type StoreTimeJudge } from './write-gate.js';
+import { piiDecision } from '../forget/pii-check.js';
+import { protectedTargetReason, type ProtectedReason } from '../forget/protected-target.js';
 
-export type SkipReason = 'noop' | 'delete_without_id' | 'near_duplicate' | 'pinned_target' | 'target_unreadable';
+export type SkipReason = 'noop' | 'delete_without_id' | 'near_duplicate' | 'pinned_target' | 'target_unreadable' | 'kept_target';
 
 export type FactPlan =
   /** Write nothing. */
@@ -31,6 +33,75 @@ export type FactPlan =
    * decision). `inheritImportanceFrom` is set for a supersede decision.
    */
   | { kind: 'store'; replaceId?: string; replaceSource?: 'update' | 'supersede'; inheritedImportance?: number };
+
+/** What is known of a stored fact an automatic write would replace. */
+export interface Target {
+  pinned: boolean;
+  /** Null when not read. */
+  text: string | null;
+  source: string | null;
+}
+
+/** A target from the loaded candidates, else read by id; `unknown` fails closed. */
+async function findTarget(
+  id: string,
+  list: DecryptedCandidate[] | null,
+  deps: PlanDeps,
+): Promise<Target | 'unknown'> {
+  const hit = list?.find((c) => c.id === id);
+  if (hit) return { pinned: !!hit.pinned, text: hit.text, source: hit.source ?? null };
+  if (!deps.lookupTargetPin) return { pinned: false, text: null, source: null };
+  try {
+    const state = await deps.lookupTargetPin(id);
+    if (typeof state !== 'string' || state === 'unknown') return state;
+    return { pinned: state === 'pinned', text: null, source: null };
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Why automatic memory must not replace `target` with `fact` (protected-target.ts). */
+function keptReason(
+  fact: ExtractedFact,
+  target: { text: string | null; source: string | null },
+  relation?: string | null,
+): ProtectedReason | null {
+  return protectedTargetReason({
+    newSource: fact.source,
+    newText: fact.text,
+    relation,
+    targetText: target.text,
+    targetSource: target.source,
+    textAllowed: (t) => piiDecision(t).decision === 'allow',
+  });
+}
+
+/**
+ * Drop the contradiction resolver's replacements that automatic memory must not
+ * make; the new fact is then stored next to the old one. An explicit write
+ * (`skipGate`) is left alone.
+ */
+export async function withoutKeptTargets<T extends ResolverDecisionLike>(
+  fact: ExtractedFact,
+  decisions: T[],
+  deps: PlanDeps,
+): Promise<T[]> {
+  if (deps.skipGate) return decisions;
+  const out: T[] = [];
+  for (const d of decisions) {
+    if (d.action === 'supersede_existing' && d.existingFactId) {
+      const list = await deps.loadCandidates().catch(() => null);
+      const target = await findTarget(d.existingFactId, list, deps);
+      const reason = target === 'unknown' ? 'target_unreadable' : keptReason(fact, target);
+      if (reason) {
+        deps.log?.(`Auto-resolve: ${d.existingFactId.slice(0, 10)}… not replaced (reason=${reason})`);
+        continue;
+      }
+    }
+    out.push(d);
+  }
+  return out;
+}
 
 export interface PlanDeps {
   /** Candidates for this fact (decrypted, with pin state). May throw: the gate then fails open. */
@@ -57,7 +128,7 @@ export interface PlanDeps {
    * (no row, another account, unreadable) is never read as "not pinned": a
    * DELETE is skipped and an UPDATE is planned as an ADD.
    */
-  lookupTargetPin?: (id: string) => Promise<'pinned' | 'unpinned' | 'unknown'>;
+  lookupTargetPin?: (id: string) => Promise<'pinned' | 'unpinned' | 'unknown' | Target>;
   log?: (msg: string) => void;
 }
 
@@ -116,40 +187,43 @@ export async function planFactWrite(
     }
     return cached;
   };
-  const targetPinState = async (id: string): Promise<'pinned' | 'unpinned' | 'unknown'> => {
-    if (deps.skipGate) return 'unpinned';
-    const list = await candidates();
-    const hit = list?.find((c) => c.id === id);
-    if (hit) return hit.pinned ? 'pinned' : 'unpinned';
-    if (!deps.lookupTargetPin) return 'unpinned';
-    try {
-      return await deps.lookupTargetPin(id);
-    } catch {
-      return 'unknown';
-    }
-  };
+  const targetOf = async (id: string): Promise<Target | 'unknown'> =>
+    deps.skipGate ? { pinned: false, text: null, source: null } : findTarget(id, await candidates(), deps);
 
   if (fact.action === 'DELETE') {
     if (!fact.existingFactId) return { kind: 'skip', reason: 'delete_without_id' };
-    const state = await targetPinState(fact.existingFactId);
-    if (state === 'pinned') {
+    const target = await targetOf(fact.existingFactId);
+    if (target === 'unknown') {
+      return { kind: 'skip', reason: 'target_unreadable', matchId: fact.existingFactId };
+    }
+    if (target.pinned) {
       return { kind: 'skip', reason: 'pinned_target', matchId: fact.existingFactId };
     }
-    if (state === 'unknown') {
-      return { kind: 'skip', reason: 'target_unreadable', matchId: fact.existingFactId };
+    const reason = deps.skipGate ? null : keptReason(fact, target);
+    if (reason) {
+      log(`DELETE dropped, the stored memory stays (reason=${reason})`);
+      return { kind: 'skip', reason: 'kept_target', matchId: fact.existingFactId };
     }
     return { kind: 'delete', targetId: fact.existingFactId };
   }
 
   let updateTarget: string | undefined;
+  /** A stored fact this one may not replace: by the rules it is not its near duplicate either. */
+  let keptId: string | undefined;
   if (fact.action === 'UPDATE' && fact.existingFactId) {
-    const state = await targetPinState(fact.existingFactId);
-    if (state === 'pinned') {
-      log(`UPDATE target ${fact.existingFactId.slice(0, 10)}… is pinned: not replacing it, treating as ADD`);
-    } else if (state === 'unknown') {
+    const target = await targetOf(fact.existingFactId);
+    if (target === 'unknown') {
       log(`An UPDATE target could not be read: not replacing it, treating as ADD`);
+    } else if (target.pinned) {
+      log(`UPDATE target ${fact.existingFactId.slice(0, 10)}… is pinned: not replacing it, treating as ADD`);
     } else {
-      updateTarget = fact.existingFactId;
+      const reason = deps.skipGate ? null : keptReason(fact, target);
+      if (reason) {
+        log(`UPDATE target not replaced (reason=${reason}), treating as ADD`);
+        if (reason === 'inferred_source' || reason === 'target_source_unknown') keptId = fact.existingFactId;
+      } else {
+        updateTarget = fact.existingFactId;
+      }
     }
   }
   if (updateTarget) return { kind: 'store', replaceId: updateTarget, replaceSource: 'update' };
@@ -157,30 +231,37 @@ export async function planFactWrite(
   // Without an embedding (no model) core still finds the same text.
   if (!deps.gateEnabled || deps.skipGate) return { kind: 'store' };
 
-  const list = await candidates();
-  if (!list || list.length === 0) return { kind: 'store' };
-
-  let decision;
-  try {
-    decision = await decideStoreTime(
-      { text: fact.text, embedding, candidates: list, threshold: deps.threshold },
-      deps.judge,
-    );
-  } catch (err) {
-    log(`Store-time gate failed (proceeding with store): ${errLabel(err)}`);
-    return { kind: 'store' };
-  }
-
-  if (decision.action === 'skip' && decision.match) {
-    return { kind: 'skip', reason: 'near_duplicate', matchId: decision.match.id, similarity: decision.match.similarity };
-  }
-  if (decision.action === 'supersede' && decision.match) {
-    return {
-      kind: 'store',
-      replaceId: decision.match.id,
-      replaceSource: 'supersede',
-      inheritedImportance: decision.match.importance,
-    };
+  let pool = (await candidates()) ?? [];
+  while (pool.length > 0) {
+    let decision;
+    try {
+      decision = await decideStoreTime(
+        { text: fact.text, embedding, candidates: pool, threshold: deps.threshold },
+        deps.judge,
+      );
+    } catch (err) {
+      log(`Store-time gate failed (proceeding with store): ${errLabel(err)}`);
+      break;
+    }
+    const match = decision.match;
+    if (!match || decision.action === 'store') break;
+    const others = () => pool.filter((c) => c.id !== match.id);
+    if (decision.action === 'skip') {
+      if (match.id === keptId && !decision.judged && match.kind !== 'exact') {
+        pool = others();
+        continue;
+      }
+      return { kind: 'skip', reason: 'near_duplicate', matchId: match.id, similarity: match.similarity };
+    }
+    const target = pool.find((c) => c.id === match.id);
+    const reason = keptReason(fact, { text: target?.text ?? null, source: target?.source ?? null }, decision.relation);
+    if (!reason) {
+      return { kind: 'store', replaceId: match.id, replaceSource: 'supersede', inheritedImportance: match.importance };
+    }
+    log(`Store-time gate: ${match.id.slice(0, 10)}… not replaced (reason=${reason})`);
+    if (reason !== 'inferred_source' && reason !== 'target_source_unknown') break;
+    keptId = match.id;
+    pool = others();
   }
   return { kind: 'store' };
 }
