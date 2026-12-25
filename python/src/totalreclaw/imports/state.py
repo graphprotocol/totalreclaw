@@ -12,6 +12,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -132,6 +133,11 @@ def _write_private(path: Path, text: str) -> None:
         with contextlib.suppress(OSError):
             os.unlink(temporary)
         raise
+
+
+#: Held to read a record and write it again: the background import and the tool
+#: calls are different threads, and a stop must not be written over.
+STATE_LOCK = threading.RLock()
 
 
 def write_import_state(state: ImportState) -> None:
@@ -336,10 +342,11 @@ def read_completed_unannounced_imports() -> List[ImportState]:
 
 def mark_import_announced(import_id: str) -> None:
     """Latch a completed import as announced so it is not reported twice."""
-    state = read_import_state(import_id)
-    if state is not None and not state.announced:
-        state.announced = True
-        write_import_state(state)
+    with STATE_LOCK:
+        state = read_import_state(import_id)
+        if state is not None and not state.announced:
+            state.announced = True
+            write_import_state(state)
 
 
 # ── imp-2 (#244): one-time import-onboarding nudge bookkeeping ────────────
