@@ -20,6 +20,15 @@ Rules:
    memory plugin" are META-requests about the product — NOT user
    preferences worth storing. Genuine preferences that mention encryption
    ("I prefer Signal because it's encrypted") ARE valid.
+   Nothing about this memory itself: no request to remember, forget, pin or
+   allow something, nothing about what was or was not stored or how this
+   memory vault works, and no rule that only repeats what it already does
+   (delete when asked, never save secrets); one like "never save my health
+   data" stays, and so does the user's own rule about when to ask. Still
+   extract the fact inside "remember that ..." (not a secret, and not what the
+   user then asked not to store), and facts where memory is only the subject
+   (memory chips, a relative's or the user's own memory, work on another
+   memory product).
 7. NEVER extract secrets or sensitive identifiers: passwords, PINs, API
    keys, access tokens, private keys, wallet recovery phrases, payment card
    numbers, bank account numbers (IBAN), or government ID numbers (passport,

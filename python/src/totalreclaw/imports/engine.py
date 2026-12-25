@@ -1972,7 +1972,11 @@ class ImportEngine:
             '"topics_discussed": ["short topic tags"]}\n\n'
             "Leave out memory work: requests to save, change or forget a memory, and the "
             "answers to them. What was decided or done stays in, also work on files and code, "
-            "and also when the user asked you to remember it. A thing the user asked to forget "
+            "and also when the user asked you to remember it. "
+            "Pinning a memory, allowing this memory in a chat, the rules for deleting from it "
+            "and how it works are memory work too. Work on another product's memory, on pinning "
+            "or on deletion rules stays in. "
+            "A thing the user asked to forget "
             "or not to store is left out in every field, with everything said about it. Example: the user asks to forget their "
             "address and asks for team names. Write about the team names only: nothing about the "
             'address, not even "User asked to delete a memory". If nothing else is left, return: {}\n\n'
