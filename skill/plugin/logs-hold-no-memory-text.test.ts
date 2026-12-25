@@ -220,7 +220,7 @@ const ALLOWED = new Set([
   "embedding/download-ux.ts: [TotalReclaw] *: attempt * failed (*). Retrying in *s\u2026",
   // The start of the model and its download only; no text is embedded there.
   "embedding/embedding.ts: [TotalReclaw] embedding model not loaded: *",
-  "import/import-runtime.ts: Import *: background task failed: *",
+  "import/import-runtime.ts: Import *: failed: *",
   "import/import-runtime.ts: Import failed: *",
   "index.ts: Failed to fetch fact count (using *): *",
   "index.ts: Smart Account derivation failed: *.",
