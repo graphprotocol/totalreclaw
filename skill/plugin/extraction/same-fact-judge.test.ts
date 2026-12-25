@@ -150,7 +150,7 @@ await check('one pair answers SAME, the other has no answer → SAME wins (skip)
 
 // ── limits ──────────────────────────────────────────────────────────────────
 await check('defaults: 8 s per call, 20 s per cycle, 8 calls, 4 parallel; schema has the seven relations', () => {
-  assert.deepEqual(DEFAULT_JUDGE_LIMITS, { callTimeoutMs: 8000, cycleBudgetMs: 20000, maxCalls: 8, maxParallel: 4 });
+  assert.deepEqual(DEFAULT_JUDGE_LIMITS, { callTimeoutMs: 8000, cycleBudgetMs: 20000, maxCalls: 8, maxUpdateChecks: 4, maxParallel: 4 });
   assert.equal((JUDGE_SCHEMA.properties.relation.enum as readonly string[]).length, 7);
 });
 await check('call cap: at most 8 LLM calls per cycle; later pairs get no answer', async () => {
@@ -238,8 +238,8 @@ await check('a pinned candidate is never judged and never superseded', async () 
   const d2 = await decideStoreTime(input(mixed), c);
   assert.equal(d2.action, 'supersede');
   assert.equal(d2.match?.id, 'old');
-  assert.equal(prompts.length, 1);
-  assert.ok(!prompts[0].includes('PINNED-TEXT'));
+  assert.equal(prompts.length, 2); // the relation, then the second question about the UPDATE
+  assert.ok(!prompts.join().includes('PINNED-TEXT'));
 });
 
 // ── deferred tombstone ──────────────────────────────────────────────────────
@@ -251,6 +251,44 @@ await check('supersede plan: replaceId set, nothing tombstoned yet; importance i
     loadCandidates: async () => OLD(), threshold: 0.85, gateEnabled: true, judge: c,
   });
   assert.deepEqual(p, { kind: 'store', replaceId: 'old', replaceSource: 'supersede', inheritedImportance: 4 });
+});
+await check('a second question about UPDATE: SEPARATE keeps both, anything else replaces', async () => {
+  for (const [reply, expected] of [['{"check":"SEPARATE"}', undefined], ['{"check":"CHANGED"}', 'old'], ['{"check":"COVERED"}', 'old'], ['no idea', 'old']] as const) {
+    const asked: string[] = [];
+    const { c } = cycle(async (messages) => {
+      const second = messages[0].content.includes('check a deletion');
+      asked.push(second ? 'check' : 'relation');
+      return second ? reply : JSON.stringify({ relation: 'UPDATE' });
+    });
+    const p = await planFactWrite(fact(), EMB, { loadCandidates: async () => OLD(), threshold: 0.85, gateEnabled: true, judge: c });
+    assert.equal(p.kind === 'store' ? p.replaceId : p.kind, expected, reply);
+    assert.deepEqual(asked, ['relation', 'check']);
+    assert.equal(c.stats.superseded, expected ? 1 : 0);
+  }
+});
+await check('the second question is not asked for NEGATION', async () => {
+  const asked: string[] = [];
+  const { c } = cycle(async (messages) => { asked.push(messages[0].content); return JSON.stringify({ relation: 'NEGATION' }); });
+  await planFactWrite(fact(), EMB, { loadCandidates: async () => OLD(), threshold: 0.85, gateEnabled: true, judge: c });
+  assert.equal(asked.length, 1);
+});
+await check('the second question has its own cap of 4 and the cycle deadline', async () => {
+  let asked = 0;
+  const { c } = cycle(async () => { asked++; return '{"check":"CHANGED"}'; });
+  for (let i = 0; i < 6; i++) await c.areSeparate('a', 'b');
+  assert.equal(asked, 4);
+  assert.equal(c.stats.calls, 0);
+  const junk = cycle(async () => 'no idea');
+  await junk.c.areSeparate('a', 'b', 'id-1');
+  assert.match(junk.logs.join(), /reason=no_answer id=id-1/);
+  let t = 0;
+  const late = cycle(async () => { asked++; return '{"check":"SEPARATE"}'; }, { now: () => t });
+  assert.equal(await late.c.areSeparate('a', 'b'), true);
+  t = 19_600;
+  assert.equal(await late.c.areSeparate('c', 'd', 'id-9'), false);
+  assert.match(late.logs.join(), /update check not answered reason=deadline id=id-9/);
+  assert.equal(await late.c.areSeparate('a', 'b'), true); // remembered for the cycle
+  assert.equal(asked, 5);
 });
 await check('supersede is dropped with the replacement when the contradiction resolver skips it', async () => {
   const plan = { kind: 'store', replaceId: 'old', replaceSource: 'supersede' } as const;
@@ -294,10 +332,10 @@ await check('logs carry relation, cosine (2 dp), action and ids, and never fact 
   const joined = logs.join('\n');
   assert.ok(!joined.includes('SECRET-NEW'));
   assert.ok(!joined.includes('SECRET-OLD'));
-  assert.match(logs[0], /action=supersede/);
-  assert.match(logs[0], /relation=UPDATE/);
-  assert.match(logs[0], /ids=old-id-1/);
-  assert.match(logs[0], /cos=0\.80/);
+  assert.match(joined, /action=supersede/); // after the line about the second question
+  assert.match(joined, /relation=UPDATE/);
+  assert.match(joined, /ids=old-id-1/);
+  assert.match(joined, /cos=0\.80/);
 });
 await check('the prompt (not a log) carries both texts: core builds it', async () => {
   let seen = '';

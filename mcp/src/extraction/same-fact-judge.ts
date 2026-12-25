@@ -16,6 +16,8 @@ export const JUDGE_LIMITS = {
   callTimeoutMs: 8_000,
   cycleBudgetMs: 20_000,
   maxCalls: 8,
+  /** Second questions about an UPDATE per cycle, not counted in `maxCalls` (as Hermes). */
+  maxUpdateChecks: 4,
   maxParallel: 4,
   maxTokens: 2_000,
 } as const;
@@ -37,6 +39,8 @@ export interface JudgeRequest {
   user: string;
   /** Starting format mode; a step-down the process already made (a 400/422) wins when it is lower. */
   format: FormatMode;
+  /** The answer's JSON schema; default: the relation. */
+  schema?: { name: string; schema: Record<string, unknown> };
   timeoutMs: number;
   /** Aborted when the runner's timer wins, so a timed-out pair cannot keep (or retry) its HTTP request. */
   signal?: AbortSignal;
@@ -48,11 +52,16 @@ export type JudgeComplete = (req: JudgeRequest) => Promise<string | null>;
 export interface JudgeCore {
   judgePrompt(existing: string, candidate: string): string;
   parseJudgeAnswer(raw: string): string;
+  updateCheckPrompt(existing: string, candidate: string): string;
+  parseUpdateCheck(raw: string): string;
 }
 
 export interface JudgeBudget {
   startedAt: number;
   calls: number;
+  updateChecks: number;
+  /** Pairs answered SEPARATE in this cycle: not asked, and not replaced, again. */
+  separate?: Set<string>;
   /** Counters for the cycle summary line. */
   judged: number;
   superseded: number;
@@ -60,7 +69,7 @@ export interface JudgeBudget {
 }
 
 export function newBudget(now: () => number = Date.now): JudgeBudget {
-  return { startedAt: now(), calls: 0, judged: 0, superseded: 0, fallback: 0 };
+  return { startedAt: now(), calls: 0, updateChecks: 0, judged: 0, superseded: 0, fallback: 0 };
 }
 
 export interface JudgePairInput {
@@ -71,6 +80,81 @@ function parseRelation(core: JudgeCore, raw: string | null): Relation | null {
   if (raw == null) return null;
   const parsed = JSON.parse(core.parseJudgeAnswer(raw)) as string | null;
   return parsed && (RELATIONS as readonly string[]).includes(parsed) ? (parsed as Relation) : null;
+}
+
+type AskOpts = { format?: () => FormatMode; log?: (line: string) => void; schema?: JudgeRequest['schema'] };
+
+/** The model's reply within `timeoutMs`, or null. */
+async function ask(prompt: () => string, complete: JudgeComplete, timeoutMs: number, opts: AskOpts): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const parts = JSON.parse(prompt()) as { system: string; user: string };
+    const ctl = new AbortController();
+    return await Promise.race([
+      complete({ ...parts, format: opts.format?.() ?? 'json_schema', schema: opts.schema, timeoutMs, signal: ctl.signal }),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          ctl.abort();
+          resolve(null);
+        }, timeoutMs + 50);
+      }),
+    ]);
+  } catch (err) {
+    // Never the text: only the error type and status.
+    opts.log?.(`same-fact judge: call failed (${llmErrorLabel(err)})`);
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+const CHECK_SCHEMA = {
+  name: 'update_check',
+  schema: {
+    type: 'object',
+    properties: { check: { type: 'string', enum: ['CHANGED', 'COVERED', 'SEPARATE'] } },
+    required: ['check'],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Whether an `UPDATE` pair is really two facts that are both true (core
+ * `updateCheckPrompt`; as Hermes `_are_separate`). False without a clear
+ * answer: the replacement then goes ahead. Own small cap, shared deadline.
+ */
+export async function areSeparate(
+  core: JudgeCore,
+  complete: JudgeComplete,
+  existing: string,
+  candidate: string,
+  budget: JudgeBudget,
+  opts: { now?: () => number; format?: () => FormatMode; log?: (line: string) => void; id?: string } = {},
+): Promise<boolean> {
+  // The replacement then goes ahead: say why, without the texts.
+  const unanswered = (reason: string): false => {
+    opts.log?.(`same-fact judge: update check not answered reason=${reason} id=${opts.id ?? ''}`);
+    return false;
+  };
+  const key = JSON.stringify([existing, candidate]);
+  if (budget.separate?.has(key)) return true;
+  const remaining = JUDGE_LIMITS.cycleBudgetMs - ((opts.now ?? Date.now)() - budget.startedAt);
+  if (budget.updateChecks >= JUDGE_LIMITS.maxUpdateChecks) return unanswered('max_checks');
+  if (remaining < 500) return unanswered('deadline');
+  budget.updateChecks++;
+  const raw = await ask(
+    () => core.updateCheckPrompt(existing, candidate), complete,
+    Math.min(JUDGE_LIMITS.callTimeoutMs, remaining), { ...opts, schema: CHECK_SCHEMA },
+  );
+  try {
+    const answer = raw === null ? null : JSON.parse(core.parseUpdateCheck(raw));
+    if (!answer) return unanswered('no_answer');
+    if (answer !== 'SEPARATE') return false;
+    (budget.separate ??= new Set()).add(key);
+    return true;
+  } catch {
+    return unanswered('error');
+  }
 }
 
 /**
@@ -92,29 +176,13 @@ export async function judgePairs(
     const remaining = JUDGE_LIMITS.cycleBudgetMs - (now() - budget.startedAt);
     if (budget.calls >= JUDGE_LIMITS.maxCalls || remaining <= 0) return; // does not fit: rules decide
     budget.calls++;
-    const timeoutMs = Math.min(JUDGE_LIMITS.callTimeoutMs, remaining);
+    const raw = await ask(
+      () => core.judgePrompt(pairs[i].text, candidateText), complete, Math.min(JUDGE_LIMITS.callTimeoutMs, remaining), opts,
+    );
     try {
-      const prompt = JSON.parse(core.judgePrompt(pairs[i].text, candidateText)) as { system: string; user: string };
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const ctl = new AbortController();
-      try {
-        const raw = await Promise.race([
-          complete({ ...prompt, format: opts.format?.() ?? 'json_schema', timeoutMs, signal: ctl.signal }),
-          new Promise<null>((resolve) => {
-            timer = setTimeout(() => {
-              ctl.abort();
-              resolve(null);
-            }, timeoutMs + 50);
-          }),
-        ]);
-        verdicts[i] = parseRelation(core, raw);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
+      verdicts[i] = parseRelation(core, raw);
     } catch (err) {
-      // Never the text: only the error type and status.
       opts.log?.(`same-fact judge: call failed (${llmErrorLabel(err)})`);
-      verdicts[i] = null;
     }
   };
 
@@ -187,7 +255,11 @@ export function makeLLMComplete(
         ...(req.signal ? { signal: req.signal } : {}),
       };
       if (config.apiFormat === 'openai') {
-        if (mode === 'json_schema') options.responseFormat = RELATION_SCHEMA_FORMAT as unknown as Record<string, unknown>;
+        if (mode === 'json_schema') {
+          options.responseFormat = (req.schema
+            ? { type: 'json_schema', json_schema: { ...req.schema, strict: true } }
+            : RELATION_SCHEMA_FORMAT) as unknown as Record<string, unknown>;
+        }
         else if (mode === 'json_object') options.responseFormat = { type: 'json_object' };
         if (effortStyle) {
           if (effortStyle === 'openai') options.reasoningEffort = 'low';
