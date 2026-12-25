@@ -1097,7 +1097,7 @@ export function createMemoryForgetTool(forget: TrForgetFn): AgentToolLike {
       'and cleans session summaries that repeat it. It cannot be undone. Forget only what the user ' +
       'named. For another memory that says something like it (a rule, a restatement), do not forget it ' +
       'in the same turn: name it and ask first, forget it only after a yes. Look up the id with ' +
-      'memory_search first; never invent one. Report what the result says: show `user_note` to the user, do what `next_step` says, ' +
+      'memory_search first; never invent one. Report what the result says: show `user_note` to the user, do what `next_step` says, tell them what `similar`, `remaining` and `rewritten` hold, ' +
       'and never claim something was forgotten when `complete` is not true. To CORRECT a memory use ' +
       'memory_save with `replaces`, not this tool. Do not save a note about this request, and do not ' +
       'repeat what was removed.',

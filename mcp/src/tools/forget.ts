@@ -1,4 +1,4 @@
-import { OWN_NOTES_NOTE } from '../forget/own-notes.js';
+import { OWN_NOTES_NOTE, REPLACED_NOTE } from '../forget/own-notes.js';
 import { FORGET_TOOL_DESCRIPTION } from '../prompts.js';
 import { VALID_MEMORY_SCOPES } from '../v1-types.js';
 import { blobIsPinned } from '../claims-helper.js';
@@ -71,7 +71,7 @@ export function forgetNotFoundResponse(
         error: 'Memory not found',
         next_step:
           (why === 'inactive'
-            ? `Nothing was changed: this memory was already forgotten or replaced. ${OWN_NOTES_NOTE}`
+            ? `Nothing was changed: this memory was already forgotten or replaced. ${REPLACED_NOTE} ${OWN_NOTES_NOTE}`
             : 'Nothing was deleted. Use an id from a totalreclaw_recall result. If it was saved in the last few seconds, wait about 20 seconds and retry (indexing lag).') +
           ' Do not save a note about this request.',
         mode: 'subgraph',

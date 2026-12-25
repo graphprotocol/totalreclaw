@@ -4,8 +4,12 @@
  * every session. Pinned by `tests/parity/fixtures/forget-own-notes-v1.json`.
  */
 
-export const REMOVED_ONLY_NOTE = 'This removed it from TotalReclaw only.';
+export const REMOVED_ONLY_NOTE = 'A forget changes TotalReclaw only.';
 
 export const OWN_NOTES_NOTE =
-  'If your own notes or memory files (for example USER.md or MEMORY.md) hold it too, ' +
-  'remove only that there, and tell the user what you did or could not do.';
+  'If your own notes or memory files (for example USER.md or MEMORY.md) hold ' +
+  'what the user asked to forget, remove only that there, and tell the user what you did or could not do.';
+
+/** An inactive id can be an old version: the content is then stored under a new one. */
+export const REPLACED_NOTE =
+  'If it was replaced, the new version is still stored: search for it again and forget it by its new id.';

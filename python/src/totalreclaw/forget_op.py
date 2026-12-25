@@ -127,10 +127,16 @@ _NOT_STORED_NOTE = (
 )
 
 #: Said by all clients (``tests/parity/fixtures/forget-own-notes-v1.json``).
-_REMOVED_ONLY_NOTE = "This removed it from TotalReclaw only."
+_REMOVED_ONLY_NOTE = "A forget changes TotalReclaw only."
 _OWN_NOTES_NOTE = (
     "If your own notes or memory files (for example USER.md or MEMORY.md) hold "
-    "it too, remove only that there, and tell the user what you did or could not do."
+    "what the user asked to forget, remove only that there, and tell the user "
+    "what you did or could not do."
+)
+#: An inactive id can be an old version: the content is then under a new one.
+_REPLACED_NOTE = (
+    "If it was replaced, the new version is still stored: search for it again "
+    "and forget it by its new id."
 )
 
 _DROPPED_NOTE = (
@@ -671,7 +677,7 @@ async def _forget(
             await _clean_decision_log(client, [fact_id])
             out["next_step"] = (
                 "Nothing was changed: this memory was already forgotten or replaced. "
-                f"{_OWN_NOTES_NOTE} Do not save a note about this request."
+                f"{_REPLACED_NOTE} {_OWN_NOTES_NOTE} Do not save a note about this request."
             )
         return out
 

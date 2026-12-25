@@ -327,6 +327,14 @@ tests.push(['a forget that worked, and a repeated one, name the agent own notes'
   assert.ok(String(again.next_step).includes(ownNotes.own_notes), JSON.stringify(again));
 }]);
 
+tests.push(['an inactive memory: a replaced one may still be stored', async () => {
+  const v = vault();
+  const target = v.add(SCUBA);
+  v.rows.get(target)!.active = false;
+  const out = await createForgetOp()(v.deps, target);
+  assert.ok(String(out.next_step).includes(`${ownNotes.replaced} ${ownNotes.own_notes}`), JSON.stringify(out));
+}]);
+
 tests.push(['nothing removed: the answer does not name the agent own notes', async () => {
   const v = vault();
   const target = v.add(SCUBA);

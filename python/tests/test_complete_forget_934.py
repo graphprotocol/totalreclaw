@@ -407,7 +407,7 @@ def test_an_already_forgotten_id_names_the_agents_own_notes(seeded):
     out = _forget(state, ids["scuba"])
 
     assert out["deleted"] is False and out["error"] == "Memory not found", out
-    assert OWN_NOTES["own_notes"] in out["next_step"]
+    assert f"{OWN_NOTES['replaced']} {OWN_NOTES['own_notes']}" in out["next_step"]
     assert OWN_NOTES["removed_only"] not in out["next_step"]
     assert "Do not save a note about this request." in out["next_step"]
 
