@@ -279,6 +279,7 @@ import {
   getSmartImportWasm,
 } from './import/import-runtime.js';
 import { askImportConsent } from './import/import-consent.js';
+import { outsideHostWork } from './llm/host-context.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
@@ -3392,7 +3393,7 @@ const plugin = {
 
     initLLMClient({
       ...(listing ? { pluginConfig: api.pluginConfig } : modelSettings()),
-      hostComplete: typeof complete === 'function' ? (params) => hostLlm!.complete!(params) : undefined,
+      hostComplete: typeof complete === 'function' ? (params) => outsideHostWork(() => hostLlm!.complete!(params)) : undefined,
       current: modelSettings,
       // Nothing is extracted in such a run: its choice is not news.
       logger: listing || (api as { registrationMode?: string }).registrationMode === 'cli-metadata' ? undefined : api.logger,
