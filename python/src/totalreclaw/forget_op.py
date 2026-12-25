@@ -135,8 +135,8 @@ _OWN_NOTES_NOTE = (
 )
 #: An inactive id can be an old version: the content is then under a new one.
 _REPLACED_NOTE = (
-    "If it was replaced, search again first: forget the new id if it holds "
-    "what the user asked to forget."
+    "If it was replaced, search again, and forget the new memory only if it "
+    "still says what the user asked to forget."
 )
 
 _DROPPED_NOTE = (
