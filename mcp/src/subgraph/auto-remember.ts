@@ -156,12 +156,14 @@ async function decide(
   if (decision.action === 'skip') return { kind: 'skip' };
   if (decision.action === 'supersede' && decision.match) {
     const target = candidates.find((c) => c.id === decision.match!.fact_id);
+    // Never replace, or search again for, an id that was not compared.
+    if (!target) return { kind: 'store' };
     const reason = protectedTargetReason({
       newSource: item.source,
       newText: item.text,
       relation: decision.relation,
-      targetText: target?.text,
-      targetSource: target?.source ?? null,
+      targetText: target.text,
+      targetSource: target.source ?? null,
       textAllowed: (t) => piiDecision(t).decision === 'allow',
     });
     if (reason) {

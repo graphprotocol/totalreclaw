@@ -92,7 +92,8 @@ export async function withoutKeptTargets<T extends ResolverDecisionLike>(
     if (d.action === 'supersede_existing' && d.existingFactId) {
       const list = await deps.loadCandidates().catch(() => null);
       const target = await findTarget(d.existingFactId, list, deps);
-      const reason = target === 'unknown' ? 'target_unreadable' : keptReason(fact, target);
+      const reason = target === 'unknown' ? 'target_unreadable'
+        : target.pinned ? 'pinned_target' : keptReason(fact, target);
       if (reason) {
         deps.log?.(`Auto-resolve: ${d.existingFactId.slice(0, 10)}… not replaced (reason=${reason})`);
         continue;
@@ -244,7 +245,8 @@ export async function planFactWrite(
       break;
     }
     const match = decision.match;
-    if (!match || decision.action === 'store') break;
+    // An id that was not compared ends the loop: it would never leave the pool.
+    if (!match || decision.action === 'store' || !pool.some((c) => c.id === match.id)) break;
     const others = () => pool.filter((c) => c.id !== match.id);
     if (decision.action === 'skip') {
       // As Hermes: of a kept target only an exact copy or a judged repeat drops the new fact.

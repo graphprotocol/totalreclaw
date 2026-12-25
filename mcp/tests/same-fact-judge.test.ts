@@ -496,6 +496,25 @@ describe('poller auto mode: what the user said is not replaced by a note', () =>
     expect(outcome).toEqual({ kind: 'store', supersedeId: 'note' });
   });
 
+  test('a match that is not among the candidates ends the search', async () => {
+    let rounds = 0;
+    const ghost: AutoCore = {
+      ...core,
+      planJudgedWrite: () => JSON.stringify({ kind: 'ask', pairs: [{ fact_id: 'ghost', text: 'x', similarity: 0.9 }] }),
+      resolveJudgedWrite: () => {
+        if (++rounds > 2) throw new Error('loops');
+        return JSON.stringify({ action: 'supersede', match: { fact_id: 'ghost', text: 'x', similarity: 0.9 }, relation: 'UPDATE', judged: true });
+      },
+    };
+    const outcome = await decideAutoItem(
+      { core: ghost, loadCandidates: async () => [OLD({ source: 'user' })], complete: llm(rel('UPDATE')), budget: newBudget() },
+      { text: NEW_TEXT, embedding: NEW_EMB, source: 'user-inferred' },
+      THRESHOLD,
+    );
+    expect(outcome).toEqual({ kind: 'store' });
+    expect(rounds).toBe(1);
+  });
+
   test('keeps a stored fact whose source is not known', async () => {
     expect(await judged(undefined, 'user-inferred')).toEqual({ kind: 'store' });
   });

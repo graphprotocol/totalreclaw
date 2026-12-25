@@ -279,6 +279,21 @@ await check('a kept target judged SUPERSET does not drop the new note; SAME does
   assert.equal((await run('SAME')).kind, 'skip');
 });
 
+await check('second round: what was said is kept, then the older note is replaced', async () => {
+  const note = cand('note', PICNIC, [0.8, 0.6, 0]);
+  let rounds = 0;
+  const p = await planFactWrite(fact({ text: NOTE }), EMB, deps([said(), note], {
+    judge: { ...judge, judgePairs: async (_t: string, pairs: unknown[]) => { rounds++; return pairs.map(() => 'UPDATE'); } },
+  }));
+  assert.equal(rounds, 2);
+  assert.equal(p.kind === 'store' && p.replaceId, 'note');
+});
+
+await check('the resolver never replaces a pinned memory', async () => {
+  const decisions = [{ action: 'supersede_existing', existingFactId: 'pin' }];
+  assert.deepEqual(await withoutKeptTargets(fact({ source: 'user' }), decisions, deps([cand('pin', 'x', FAR, { pinned: true })])), []);
+});
+
 // ── wiring: index.ts uses the plan, not the old importance rule ─────────────
 await check('index.ts wiring: sink uses planFactWrite + countStoredFacts; no shouldSupersede / batchSize count', () => {
   const src = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
