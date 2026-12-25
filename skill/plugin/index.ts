@@ -5308,7 +5308,8 @@ const plugin = {
             return;
           }
 
-          ending.taken();
+          // Without a model nothing is read: the next reset takes these again.
+          if (resolveLLMConfig()) ending.taken();
           api.logger.info(
             `Pre-reset extraction (${evt?.reason ?? 'unknown'}): processing ${messages.length} messages`,
           );

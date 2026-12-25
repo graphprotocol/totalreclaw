@@ -95,6 +95,13 @@ for (const tag of ['first', 'second', 'third']) {
   assert(got.read.join() === tag, `the ${tag} session: only its turns are read (${got.read})`);
   assert(got.summarised.join() === tag, `and only they are summarised (${got.summarised})`);
 }
+// A session that ends while there is no model is read by the next reset.
+const provider = settings.models.providers.zai;
+provider.apiKey = '';
+assert((await reset('nomodel')).read.join() === '', 'without a model nothing is read');
+provider.apiKey = 'test-key';
+assert((await reset('back')).read.join() === 'nomodel,back', 'the next reset reads that session too');
+
 // The clock of the host goes back: what is new is still read.
 at -= 1_000_000;
 assert((await reset('earlier')).read.join() === 'earlier', 'a clock that goes back loses nothing');
