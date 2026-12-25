@@ -137,7 +137,10 @@ function unreadMessage(state: Pick<ImportState, 'import_id' | 'source' | 'file_p
 }
 
 function resumeCommand(state: Pick<ImportState, 'import_id' | 'source' | 'file_path'>): string {
-  const file = state.file_path ? `"${state.file_path}"` : '<path>';
+  // Single quotes: the shell runs nothing inside them. Windows file names hold no `"`.
+  const quoted = (p: string): string =>
+    process.platform === 'win32' ? `"${p}"` : `'${p.replaceAll("'", `'\\''`)}'`;
+  const file = state.file_path ? quoted(state.file_path) : '<path>';
   return `\`openclaw totalreclaw import from ${state.source} --file ${file} --resume ${state.import_id}\``;
 }
 
@@ -146,6 +149,10 @@ export interface ImportWatch {
   /** The import runs now. `stop` leaves a state that a resume picks up. */
   started?(info: { importId: string; parts: number; minutes: number; resume: string; stop: () => void }): void;
   progress?(read: number, parts: number, stored: number): void;
+  /** A step of the overview that is read before the first part. */
+  planning?(step: number, steps: number): void;
+  /** True once the user wants to stop: the part being stored is finished first. */
+  stopRequested?(): boolean;
 }
 
 const STOPPED = 'Stopped before the end.';
@@ -476,6 +483,9 @@ export async function handlePluginImportFrom(
     }
 
     // ── Path 2: Pre-structured facts (Mem0, MCP Memory) — direct store ──
+    if (!hasFacts) {
+      return { success: false, source, import_id: importId, error: 'Nothing to import was found. Check the file and the source name.' };
+    }
     const extractedFacts: ExtractedFact[] = parseResult.facts.map((f) => ({
       text: f.text,
       type: f.type,
@@ -516,7 +526,8 @@ export async function handlePluginImportFrom(
     }
 
     return {
-      success: totalStored > 0,
+      success: !storeError,
+      ...(storeError ? { error: `Import stopped early: ${storeError}. Run the same import again.` } : {}),
       source,
       import_id: importId,
       total_found: parseResult.facts.length,
@@ -585,6 +596,7 @@ async function runSmartImportPipeline(
   chunks: import('../import-adapters/types.js').ConversationChunk[],
   logger: { info: (msg: string) => void; warn: (msg: string) => void },
   progress: () => void = () => {},
+  stopped: () => boolean = () => false,
 ): Promise<SmartImportContext | null> {
   // Guard: WASM must have smart import functions
   if (!hasSmartImportSupport()) {
@@ -619,6 +631,7 @@ async function runSmartImportPipeline(
     const partials: unknown[] = [];
 
     for (let i = 0; i < summaries.length; i += PROFILE_BATCH_SIZE) {
+      if (stopped()) return null;
       progress();
       const batch = summaries.slice(i, i + PROFILE_BATCH_SIZE);
       const prompt = wasm.buildProfileBatchPrompt(JSON.stringify(batch));
@@ -684,6 +697,7 @@ async function runSmartImportPipeline(
     const TRIAGE_BATCH_SIZE = 50;
 
     for (let i = 0; i < summaries.length; i += TRIAGE_BATCH_SIZE) {
+      if (stopped()) return null;
       progress();
       const batch = summaries.slice(i, i + TRIAGE_BATCH_SIZE);
       const triagePrompt = wasm.buildTriagePrompt(profileJson, JSON.stringify(batch));
@@ -753,6 +767,13 @@ function isChunkSkipped(
   return { skipped: false, reason: '' };
 }
 
+const takenOver = (importId: string | undefined): Record<string, unknown> => ({
+  success: false,
+  import_id: importId,
+  reason: 'taken_over',
+  error: `Another process runs this import now. See \`openclaw totalreclaw import status --id ${importId}\`.`,
+});
+
 /**
  * Process conversation chunks through LLM extraction and store results.
  *
@@ -793,8 +814,17 @@ async function handleChunkImport(
   /** Why the last part that was not read failed: a code, never text. */
   let notRead = 'not_read';
 
+  const stopRequested = (): boolean => !!watch?.stopRequested?.();
+  const halted = (): boolean => stopRequested() || aborted();
+
   // --- Smart Import: Profile + Triage, of what is left to read ---
-  const smartCtx = await runSmartImportPipeline(todo.map((i) => chunks[i]), logger, () => claim?.progress());
+  // One profile and one triage call for each 50 parts.
+  const steps = 2 * Math.ceil(todo.length / 50);
+  let step = 0;
+  const smartCtx = await runSmartImportPipeline(todo.map((i) => chunks[i]), logger, () => {
+    claim?.progress();
+    watch?.planning?.(++step, steps);
+  }, stopRequested);
 
   const CHUNKS_PER_BATCH = 25;
 
@@ -827,12 +857,12 @@ async function handleChunkImport(
     // Another process took the import over (this one was silent too long).
     if (claim && !claim.stillMine()) {
       logger.warn(`Import ${importId}: another process runs this import now, stopping`);
-      return { success: false, import_id: importId, reason: 'taken_over' };
+      return takenOver(importId);
     }
 
     // Check abort flag from state file before each chunk (another command can cancel this import).
-    if (aborted()) {
-      logger.info(`Import ${importId}: abort flag detected at chunk ${i + 1}/${chunks.length}, stopping`);
+    if (halted()) {
+      logger.info(`Import ${importId}: stopping before chunk ${i + 1}/${chunks.length}`);
       break;
     }
 
@@ -861,7 +891,7 @@ async function handleChunkImport(
     // live capture. 'full' mode extracts ALL valuable memories of a part.
     const messages = toParts(chunk.messages);
     let at = offsets[i] ?? 0;
-    while (at < messages.length && !aborted() && (!claim || claim.stillMine())) {
+    while (at < messages.length && !halted() && (!claim || claim.stillMine())) {
       const { batch, read } = readBatch(messages.slice(at), messageToText);
       if (read <= 0) break; // no progress: the chunk stays unread
       if (providerChanged()) { otherProvider = true; break; }
@@ -930,7 +960,9 @@ async function handleChunkImport(
 
   const missing = [...unread];
   const record = importId ? readImportState(importId) : null;
+  const userStopped = stopRequested() && missing.length > 0 && record?.status !== 'aborted';
   const missingMessage = !record || missing.length === 0 ? null
+    : userStopped ? `${STOPPED} Go on with ${resumeCommand(record)}.`
     : record.status !== 'aborted' ? `${unreadMessage(record, missing)} Reason: ${notRead}.`
       : `Stopped by you. ${missing.length} of ${chunks.length} parts were not read. Read them with ${resumeCommand(record)}.`;
   const changedMessage = otherProvider && record
@@ -961,12 +993,13 @@ async function handleChunkImport(
   // during its last chunk leaves the state to the new owner.
   if (claim && !claim.stillMine()) {
     logger.warn(`Import ${importId}: another process runs this import now, stopping`);
-    return { success: false, import_id: importId, reason: 'taken_over' };
+    return takenOver(importId);
   }
   const status = storeError ? 'failed' : aborted() ? 'aborted' : missing.length > 0 ? 'failed' : 'completed';
   const reason = status !== 'failed' ? undefined
-    : storeError ? `Import stopped early: ${storeError}.`
-      : changedMessage ?? `${missing.length === chunks.length ? 'Nothing was read' : 'Not everything was read'}. ${missingMessage ?? `Reason: ${notRead}.`}`;
+    : storeError ? `Import stopped early: ${storeError}.${record ? ` Go on with ${resumeCommand(record)}.` : ''}`
+      : userStopped ? missingMessage!
+        : changedMessage ?? `${missing.length === chunks.length ? 'Nothing was read' : 'Not everything was read'}. ${missingMessage ?? `Reason: ${notRead}.`}`;
   const error = reason && totalStored > 0 ? `${reason} Facts stored: ${totalStored}.` : reason;
   if (importId) {
     const finalState = readImportState(importId);
@@ -1032,27 +1065,29 @@ export async function handleImportStatus(
     if (!state) return { status: 'no_active_import', message: 'No active import found. Start one with `openclaw totalreclaw import from <source>` on the gateway host. (Auto-resume still picks up running imports on gateway restart.)' };
   }
 
-  // 1h freshness guard: mark stale imports as failed and prompt user to resume.
-  // Not while a live copy runs it (#970).
-  const claim = state.status === 'running' && isImportStale(state) ? claimImport(state.import_id) : null;
+  // A running import that no live copy holds was killed (or stopped moving):
+  // mark it failed and say how to go on. A live copy keeps it (#970).
+  const claim = state.status === 'running' ? claimImport(state.import_id) : null;
   let stale = false;
   if (claim) {
     try {
       state = readImportState(state.import_id) ?? state;
-      stale = state.status === 'running' && isImportStale(state);
-      if (stale) writeImportState({ ...state, status: 'failed', errors: [...state.errors, 'Stale: no progress in 1h'] });
+      stale = state.status === 'running';
+      if (stale) {
+        writeImportState({ ...state, status: 'failed', errors: [...state.errors, isImportStale(state) ? 'Stale: no progress in 1h' : 'The import is no longer running.'] });
+      }
     } finally {
       claim.release();
     }
   }
   if (stale) {
-    logger.info(`Import ${state.import_id}: marked stale (no progress in 1h)`);
+    logger.info(`Import ${state.import_id}: marked failed, no copy runs it`);
     return {
       import_id: state.import_id,
       status: 'failed',
       stale: true,
       facts_stored: state.facts_stored,
-      message: `Import appears stale — no progress in 1 hour. Resume it with ${resumeCommand(state)} on the gateway host.`,
+      message: `The import stopped before its end. Resume it with ${resumeCommand(state)} on the gateway host.`,
       resume_id: state.import_id,
     };
   }

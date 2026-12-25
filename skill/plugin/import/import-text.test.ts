@@ -155,7 +155,7 @@ const parts = [conversation('a', [11000, 100, 11000, 100, 11000]), conversation(
   refuse = 'a-4-';
   const { id, state } = await run(parts);
   check(state?.status === 'failed' && state.part_offsets?.['0'] === 4, 'the next part of a chunk is kept');
-  check(state.errors.join().includes(`--file "${file}" --resume ${id}`), 'the command names the stored file');
+  check(state.errors.join().includes(`--file '${file}' --resume ${id}`), 'the command names the stored file');
   refuse = '';
   // As after a crash: the state is still `running`.
   fs.writeFileSync(statePath(id), JSON.stringify({ ...state, status: 'running', errors: [] }));
@@ -340,9 +340,10 @@ const parts = [conversation('a', [11000, 100, 11000, 100, 11000]), conversation(
     fs.writeFileSync(own, JSON.stringify([conversation(tag, [100, 100])]));
     let id = '';
     let done!: Promise<Record<string, unknown>>;
-    await new Promise<void>((started) => {
+    await new Promise<void>((started, failed) => {
+      const limit = setTimeout(() => failed(new Error('the import did not start')), 20_000);
       done = handlePluginImportFrom({ source: 'chatgpt', file_path: own, disclosure_confirmed: true }, log, undefined, {
-        started: (info) => { id = info.importId; stopAfterStart?.(info.stop); started(); },
+        started: (info) => { clearTimeout(limit); id = info.importId; stopAfterStart?.(info.stop); started(); },
       });
     });
     return { id, done, own };
@@ -370,7 +371,7 @@ const parts = [conversation('a', [11000, 100, 11000, 100, 11000]), conversation(
   hold = 'halt-0-';
   let stop!: () => void;
   const halted = await begin('halt', (s) => { stop = s; });
-  while (!held) await new Promise((ok) => setTimeout(ok, 10));
+  for (let i = 0; i < 2000 && !held; i++) await new Promise((ok) => setTimeout(ok, 10));
   stop();
   const stopped = readImportState(halted.id);
   check(stopped?.status === 'failed' && stopped.errors.join().includes(`--resume ${halted.id}`), 'stopped: the state says how to go on');

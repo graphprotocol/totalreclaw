@@ -3677,9 +3677,16 @@ const plugin = {
                 };
                 let stop: (() => void) | undefined;
                 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+                let stopCode: number | undefined;
+                // The first signal lets the part being stored finish; the second ends at once.
                 const onSignal = (signal: NodeJS.Signals): void => {
-                  stop?.();
-                  process.exit(signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143);
+                  const code = signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143;
+                  if (stopCode !== undefined) {
+                    stop?.();
+                    process.exit(code);
+                  }
+                  stopCode = code;
+                  say('\nStopping after the current step. Press Ctrl-C again to end at once.');
                 };
                 let told = '';
                 // Without --yes the importer asks, after it has read the source.
@@ -3693,11 +3700,15 @@ const plugin = {
                         `If it is stopped, go on with ${resume}.`);
                       stop = () => {
                         stopIt();
-                        say(`\nStopped. Go on with ${resume}.`);
+                        say(`Stopped. Go on with ${resume}.`);
                       };
+                      // A closed terminal must not end the process with an error.
+                      process.stderr.on('error', () => {});
                       // Ahead of the host's own handlers, which may end the process.
-                      for (const signal of signals) process.prependOnceListener(signal, onSignal);
+                      for (const signal of signals) process.prependListener(signal, onSignal);
                     },
+                    stopRequested: () => stopCode !== undefined,
+                    planning: (step, steps) => say(`Reading an overview first: step ${step} of ${steps}.`),
                     progress: (read, parts, stored) => {
                       const line = `${read} of ${parts} parts read, ${stored} facts stored.`;
                       if (line !== told) say((told = line));
@@ -3705,9 +3716,8 @@ const plugin = {
                   },
                 );
                 for (const signal of signals) process.removeListener(signal, onSignal);
-                if (['consent_required', 'declined', 'unknown_provider'].includes(String(importResult.reason))) {
-                  process.exitCode = 1;
-                }
+                // With --json too: a script or an agent reads the exit code.
+                if (importResult.success === false) process.exitCode = stopCode ?? 1;
 
                 if (opts.json) {
                   process.stdout.write(JSON.stringify(importResult) + '\n');
@@ -3717,7 +3727,7 @@ const plugin = {
                     // Blocked by the plan gate (#911) or failed: say so plainly
                     // instead of a misleading "Imported 0/0 facts".
                     process.stderr.write(`import failed: ${String(importResult.error ?? 'unknown error')}\n`);
-                    process.exitCode = 1;
+                    for (const line of (importResult.warnings ?? []) as string[]) process.stderr.write(`${line}\n`);
                   } else if (importResult.dry_run) {
                     const chunks = importResult.total_chunks as number | undefined;
                     if (chunks !== undefined) {
