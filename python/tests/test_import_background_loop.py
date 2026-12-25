@@ -361,8 +361,13 @@ def test_without_file_locks_a_waiting_import_is_left_alone(monkeypatch):
     assert _status("p2")["status"] == "running"
 
 
-def test_a_file_that_cannot_be_read_is_not_the_end_of_the_import():
-    _batch_call(_part(0), 0)
-    _batch_call(_part(25, total_chunks=0, is_complete=True, errors=["File not found"]), 25)
+def test_a_file_that_cannot_be_read_leaves_the_record_as_it_is():
+    unread = dict(success=False, total_chunks=0, is_complete=True, errors=["File not found"])
+    assert _batch_call(_part(0, **unread), 0) is None  # no record from a first call
 
-    assert _batch_call(_part(25), 25).status == "running"
+    _batch_call(_part(0), 0)
+    _batch_call(_part(25, **_refused()), 25)
+    before = _batch_call(_part(50), 50)
+    after = _batch_call(_part(25, **unread), 25)
+
+    assert after == before and (after.status, after.chunks_open) == ("failed", 1)

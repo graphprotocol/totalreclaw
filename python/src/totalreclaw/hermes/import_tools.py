@@ -1607,6 +1607,10 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
         finally:
             release()
 
+        if result.errors and not result.success and not result.total_chunks:
+            # The file could not be read: nothing ran, the record stays as it is.
+            return json.dumps({**asdict(result), "import_id": import_id})
+
         # Persist/refresh the tracking state (best-effort — a bookkeeping
         # failure must never fail the batch that already stored facts).
         try:
@@ -1634,8 +1638,7 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 "rest": result.remaining_chunks if stops else 0,
                 "names": result.open_conversations,
                 "errors": [e for e in errors if not is_import_note(e)],
-                # Not the reply for a file that cannot be read.
-                "end": bool(result.is_complete and (result.total_chunks or not result.errors)),
+                "end": bool(result.is_complete),
             })
             parts = [left[k] for k in sorted(left, key=int)]
             chunks_open = sum(p["open"] + p["rest"] for p in parts)
