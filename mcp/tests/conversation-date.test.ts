@@ -23,6 +23,13 @@ describe('conversation date', () => {
     expect(note).toContain('10 March 2024');
   });
 
+  it('gives no line for messages more than a day apart', () => {
+    expect(dateNoteFor([
+      { role: 'user', content: 'a', timestamp: '2024-03-04T10:00:00' },
+      { role: 'user', content: 'b', timestamp: '2024-03-07T10:00:00' },
+    ])).toBe('');
+  });
+
   it('gives no line when no time is known', () => {
     for (const t of [undefined, null, '', 'yesterday', NaN, 1710000000]) {
       expect(dateNoteFor([{ role: 'user', content: 'a', timestamp: t }])).toBe('');

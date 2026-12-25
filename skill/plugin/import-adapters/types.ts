@@ -86,7 +86,7 @@ export interface ConversationChunk {
   /** Human-readable title for progress reporting */
   title: string;
   /** Ordered messages in this chunk */
-  messages: Array<{ role: 'user' | 'assistant'; text: string }>;
+  messages: Array<{ role: 'user' | 'assistant'; text: string; /** Its own time, when the export has one. */ timestamp?: string }>;
   /** Original timestamp (ISO 8601) if available */
   timestamp?: string;
 }

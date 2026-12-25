@@ -34,13 +34,19 @@ function localDay(value: unknown): { at: number; day: string } | null {
   }
 }
 
-/** One date for one call: that of the newest message that has a time. */
+/**
+ * One date for one call: that of the newest message that has a time. None when
+ * the messages are more than a day apart: it would be wrong for some of them.
+ */
 export function dateNoteFor(messages: unknown[]): string {
   let newest: { at: number; day: string } | null = null;
+  let oldest = Infinity;
   for (const message of messages) {
     const said = localDay((message as { timestamp?: unknown } | null)?.timestamp);
-    if (said && (!newest || said.at > newest.at)) newest = said;
+    if (!said) continue;
+    if (!newest || said.at > newest.at) newest = said;
+    oldest = Math.min(oldest, said.at);
   }
   // A time before 2000 is not one (seconds read as milliseconds give 1970).
-  return newest && newest.day >= '2000' ? dateNote(newest.day) : '';
+  return newest && newest.day >= '2000' && newest.at - oldest <= 86_400_000 ? dateNote(newest.day) : '';
 }

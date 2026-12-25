@@ -282,7 +282,7 @@ export class ChatGPTAdapter extends BaseImportAdapter {
    */
   private extractMessages(
     mapping: Record<string, ChatGPTMappingNode>,
-  ): Array<{ role: 'user' | 'assistant'; text: string }> {
+  ): Array<{ role: 'user' | 'assistant'; text: string; timestamp?: string }> {
     // Find the root node (the one with no parent or parent not in mapping)
     let rootId: string | undefined;
     for (const [id, node] of Object.entries(mapping)) {
@@ -295,7 +295,7 @@ export class ChatGPTAdapter extends BaseImportAdapter {
     if (!rootId) return [];
 
     // Walk the tree breadth-first, following children in order (main thread)
-    const messages: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    const messages: Array<{ role: 'user' | 'assistant'; text: string; timestamp?: string }> = [];
     const visited = new Set<string>();
     const queue: string[] = [rootId];
 
@@ -312,7 +312,8 @@ export class ChatGPTAdapter extends BaseImportAdapter {
       if (role === 'user' || role === 'assistant') {
         const textParts = this.extractTextFromParts(node.message?.content?.parts);
         if (textParts && textParts.length >= 3) {
-          messages.push({ role, text: textParts });
+          const at = node.message?.create_time;
+          messages.push({ role, text: textParts, ...(at ? { timestamp: new Date(at * 1000).toISOString() } : {}) });
         }
       }
 

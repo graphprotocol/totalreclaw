@@ -102,11 +102,11 @@ export function setImportInProgress(value: boolean): void {
  * model call reads is split: an import has no later turn that repeats it.
  */
 function toParts(
-  messages: Array<{ role: string; text: string }>,
-  /** The chunk's time in the export, when it has one (never today's by guess). */
-  timestamp?: string,
+  messages: Array<{ role: string; text: string; timestamp?: string }>,
+  /** The chunk's time in the export, for a message without its own (never today's by guess). */
+  chunkTime?: string,
 ): Array<{ role: string; content: string; timestamp?: string }> {
-  return messages.flatMap(({ role, text }) => {
+  return messages.flatMap(({ role, text, timestamp = chunkTime }) => {
     if (role !== 'user') return [{ role, content: text, timestamp }];
     const parts: Array<{ role: string; content: string; timestamp?: string }> = [];
     for (let at = 0; at < text.length; ) {
