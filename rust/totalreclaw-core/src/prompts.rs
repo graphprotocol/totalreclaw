@@ -192,12 +192,14 @@ mod tests {
     /// copies of the prompts have the same sentence; their tests read it here.
     #[test]
     fn prompts_leave_out_talk_about_the_memory_itself() {
-        const RULE: &str = "Nothing about this memory itself: no request to remember, forget, pin \
-            or allow something, nothing about what was or was not stored or how the memory \
+        const RULE: &str = "Nothing about this memory itself: no request to remember, forget, pin or allow \
+            something, nothing about what was or was not stored or how this memory vault \
             works, and no rule that only repeats what it already does (delete when asked, \
-            never save passwords); one like \"never save my health data\" stays. Still \
-            extract the fact inside \"remember that ...\", and facts where memory is only \
-            the subject (memory chips, a relative's memory loss).";
+            never save secrets); one like \"never save my health data\" stays, and so does the \
+            user's own rule about when to ask. Still extract the fact inside \"remember that \
+            ...\" (not a secret, and not what the user then asked not to store), and facts \
+            where memory is only the subject (memory chips, a relative's or the user's own \
+            memory, work on another memory product).";
         let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         for prompt in [EXTRACTION_SYSTEM_PROMPT, COMPACTION_SYSTEM_PROMPT] {
             assert!(one_line(prompt).contains(RULE));
