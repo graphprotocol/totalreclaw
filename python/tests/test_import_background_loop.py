@@ -168,7 +168,7 @@ def test_a_process_that_ends_stops_the_loop_and_records_it():
     assert ended.is_set() and ist.read_import_state("bg-5").status == "failed"
 
 
-def _batch_call(results, offset):
+def _batch_call(results, offset, size=25):
     engine = MagicMock()
     engine.process_batch = AsyncMock(return_value=results)
     state = _state()
@@ -180,7 +180,8 @@ def _batch_call(results, offset):
         patch.object(tools, "_check_import_tier_gate", AsyncMock(return_value=None)),
     ):
         asyncio.run(tools.import_batch(
-            {"source": "chatgpt", "content": "x", "offset": offset, "import_id": "b1"}, state,
+            {"source": "chatgpt", "content": "x", "offset": offset,
+             "batch_size": size, "import_id": "b1"}, state,
         ))
     return ist.read_import_state("b1")
 
@@ -207,3 +208,84 @@ def test_a_range_run_again_replaces_what_was_left_there():
     assert (again.status, again.chunks_open, again.errors) == ("running", 0, [])
     assert (last.status, last.chunks_open, last.facts_not_stored, last.errors,
             last.open_conversations) == ("completed", 0, 0, [], [])
+
+
+def _part(offset, **over):
+    base = dict(
+        success=True, batch_offset=offset, batch_size=25, chunks_processed=25,
+        total_chunks=75, facts_extracted=1, facts_stored=1,
+        remaining_chunks=max(0, 50 - offset), is_complete=offset == 50,
+    )
+    return BatchImportResult(**{**base, **over})
+
+
+def _refused():
+    return dict(
+        chunks_open=1, facts_not_stored=1, not_finished="1 part is not finished.",
+        errors=["a write was refused"], open_conversations=["2026-01-01: a"],
+    )
+
+
+def test_a_smaller_run_again_does_not_clear_the_whole_range():
+    _batch_call(_part(0), 0)
+    _batch_call(_part(25, **_refused()), 25)
+    _batch_call(_part(25, batch_size=10), 25, 10)
+    last = _batch_call(_part(50), 50)
+
+    assert (last.status, last.chunks_open, last.open_conversations) == (
+        "failed", 1, ["2026-01-01: a"])
+    again = _batch_call(_part(25), 25)
+    assert (again.status, again.chunks_open) == ("completed", 0)
+
+
+def test_a_part_run_again_after_the_last_one_completes_the_import():
+    _batch_call(_part(0), 0)
+    _batch_call(_part(25, **_refused()), 25)
+    assert _batch_call(_part(50), 50).status == "failed"
+
+    again = _batch_call(_part(25), 25)
+
+    assert (again.status, again.chunks_open, again.errors) == ("completed", 0, [])
+
+
+def _waiting(import_id, **over):
+    now = datetime.now(timezone.utc).isoformat()
+    ist.write_import_state(ist.ImportState(**{
+        "import_id": import_id, "source": "chatgpt", "status": "running",
+        "started_at": now, "last_updated": now, "batch_total": 5,
+        "errors": [f"{it._PAUSE_LINE} The import goes on by itself at about 15:00."], **over,
+    }))
+
+
+def _status(import_id):
+    state = _state()
+    state.get_client = lambda: state._client
+    return json.loads(asyncio.run(tools.import_status({"import_id": import_id}, state)))
+
+
+def test_an_import_whose_process_ended_in_a_wait_does_not_read_as_running():
+    _waiting("w1")
+
+    reply = _status("w1")
+
+    assert reply["status"] == "failed"
+    assert len(reply["errors"]) == 1 and "resume_id" in reply["errors"][0]
+
+
+def test_an_import_that_another_process_runs_stays_running():
+    _waiting("w2")
+    release, _ = ist.lock_running_import("chatgpt", "0xabc", "w2")
+    try:
+        assert _status("w2")["status"] == "running"
+    finally:
+        release()
+
+
+def test_the_estimate_holds_the_relay_wait(monkeypatch):
+    _waiting("w3")
+    release, _ = ist.lock_running_import("chatgpt", "0xabc", "w3")
+    monkeypatch.setitem(it._PAUSED_UNTIL, "w3", time.time() + 3240)
+    try:
+        assert _status("w3")["eta_seconds"] > 3200
+    finally:
+        release()
