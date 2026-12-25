@@ -29,6 +29,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { staysInside } from '../memory/agent-workspaces.js';
 
 /**
  * Minimal logger surface matching the slice of the host plugin logger
@@ -55,6 +56,8 @@ export interface EnsureSkillRegisteredOptions {
    * `CONFIG.openclawWorkspace`) so this file never reads the env.
    */
   skillsDir: string;
+  /** The workspace that holds `skillsDir`. No link may lead out of it. */
+  root?: string;
   /** Best-effort logger. Never throws. */
   logger: SkillRegisterLogger;
   /**
@@ -95,6 +98,9 @@ export function ensureSkillRegistered(opts: EnsureSkillRegisteredOptions): void 
   const packageRoot = path.dirname(pluginDir);
   const destDir = path.join(skillsDir, SKILL_SUBDIR);
 
+  const { root } = opts;
+  if (root && !staysInside(root, destDir)) return;
+
   try {
     fs.mkdirSync(destDir, { recursive: true });
   } catch (err) {
@@ -110,6 +116,7 @@ export function ensureSkillRegistered(opts: EnsureSkillRegisteredOptions): void 
     const src = path.join(packageRoot, file);
     const dest = path.join(destDir, file);
     try {
+      if (root && !staysInside(root, dest)) continue;
       if (!fs.existsSync(src)) {
         // Bundled file absent (trimmed tarball / dev source tree). Skip
         // rather than failing register().

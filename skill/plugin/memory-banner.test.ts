@@ -138,15 +138,26 @@ const root = process.getuid?.() === 0;
   fs.symlinkSync('../shared/MEMORY.md', path.join(base, 'data', 'ws', 'MEMORY.md'));
   fs.symlinkSync(path.join(base, 'data', 'ws'), path.join(base, 'workspace'));
   const result = ensure(path.join(base, 'workspace'));
-  assert(result === 'updated' && fs.readFileSync(target, 'utf-8').includes('memory_save'), 'relative link in a linked workspace: the real file is upgraded');
-  assert(!fs.existsSync(path.join(base, 'shared')), 'relative link in a linked workspace: nothing is created elsewhere');
+  assert(result === 'unchanged' && fs.readFileSync(target, 'utf-8') === old, 'a link out of the workspace: the file is not changed');
+  assert(!fs.existsSync(path.join(base, 'shared')), 'a link out of the workspace: nothing is created elsewhere');
   assert(fs.lstatSync(path.join(base, 'data', 'ws', 'MEMORY.md')).isSymbolicLink(), 'the link stays a link');
 }
 {
   const { dir, file } = workspace();
   const target = path.join(TMP, `target-${ws}.md`);
   fs.symlinkSync(target, file);
-  assert(ensure(dir) === 'created' && fs.readFileSync(target, 'utf-8') === MEMORY_HEADER, 'a dangling link: its target is created');
+  assert(ensure(dir) === 'unchanged' && !fs.existsSync(target), 'a dangling link: nothing is created');
+}
+{
+  // Inside the workspace a link is followed, also when the workspace is a link.
+  const base = path.join(TMP, `ws-${ws++}`);
+  fs.mkdirSync(path.join(base, 'data', 'notes'), { recursive: true });
+  const target = path.join(base, 'data', 'notes', 'MEMORY.md');
+  fs.writeFileSync(target, old);
+  fs.symlinkSync('notes/MEMORY.md', path.join(base, 'data', 'MEMORY.md'));
+  fs.symlinkSync(path.join(base, 'data'), path.join(base, 'workspace'));
+  assert(ensure(path.join(base, 'workspace')) === 'updated' && fs.readFileSync(target, 'utf-8').includes('memory_save'), 'a link inside a linked workspace: the real file is upgraded');
+  assert(fs.lstatSync(path.join(base, 'data', 'MEMORY.md')).isSymbolicLink(), 'the link stays a link');
 }
 {
   const { dir, file } = workspace();

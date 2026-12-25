@@ -258,6 +258,7 @@ import { detectGatewayHost } from './billing/gateway-url.js';
 import { registerNativeMemory, type TrNativeMemoryDeps } from './memory/native-memory.js';
 import { flushWorkspaces, tidyOldFlushFiles } from './memory/old-flush-files.js';
 import { ensureSkillRegistered } from './setup/skill-register.js';
+import { hostWorkspaces, writableWorkspaces } from './memory/agent-workspaces.js';
 import type { OpenClawPluginApi, MigrationFact, SmartImportContext } from './runtime/types.js';
 import {
   humanizeError,
@@ -786,9 +787,18 @@ function getRecallTopK(): number {
  */
 let memoryHeaderWarned = false;
 
+// Set by register(): the agents' workspaces, as the host resolves them.
+let agentWorkspaces: () => string[] | undefined = () => undefined;
+
 function ensureMemoryHeader(logger: OpenClawPluginApi['logger']): void {
+  for (const workspace of writableWorkspaces(agentWorkspaces(), CONFIG.openclawWorkspace)) {
+    ensureMemoryHeaderIn(workspace, logger);
+  }
+}
+
+function ensureMemoryHeaderIn(workspace: string, logger: OpenClawPluginApi['logger']): void {
   const outcome = ensureMemoryHeaderFile(
-    CONFIG.openclawWorkspace,
+    workspace,
     MEMORY_HEADER,
     undefined,
     upgradeMemoryBanner,
@@ -3428,6 +3438,7 @@ const plugin = {
     // so getExtractInterval() and getMaxFactsPerExtraction() don't re-walk
     // api.pluginConfig per turn.
     snapshotExtractionOverrides(api.pluginConfig);
+    agentWorkspaces = () => hostWorkspaces(api);
 
     // ---------------------------------------------------------------
     // Service registration: all background work starts here (#970)
@@ -3468,7 +3479,7 @@ const plugin = {
           // `homedir()` is empty for a user without `HOME` and without an account entry.
           const home = homedir() || CONFIG.home;
           tidyOldFlushFiles({
-            workspaces: flushWorkspaces({ home, ...openclawDirs(), cfg: api.config }),
+            workspaces: flushWorkspaces({ home, ...openclawDirs(), cfg: api.config, hostDirs: agentWorkspaces() }),
             noticePath: nodePath.join(home, '.totalreclaw', 'old-flush-files-told'),
             log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
           });
@@ -5485,11 +5496,14 @@ const plugin = {
       // Re-resolve the dist dir here: the earlier `pluginDir` const
       // lives inside its own inner try/catch scope and is not visible
       // this far down. The call is pure + cheap (URL parse + dirname).
-      ensureSkillRegistered({
-        pluginDir: nodePath.dirname(fileURLToPath(import.meta.url)),
-        skillsDir: nodePath.join(CONFIG.openclawWorkspace, 'skills'),
-        logger: api.logger,
-      });
+      for (const workspace of writableWorkspaces(agentWorkspaces(), CONFIG.openclawWorkspace)) {
+        ensureSkillRegistered({
+          pluginDir: nodePath.dirname(fileURLToPath(import.meta.url)),
+          skillsDir: nodePath.join(workspace, 'skills'),
+          root: workspace,
+          logger: api.logger,
+        });
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       api.logger.warn(`TotalReclaw: skill auto-register failed (non-fatal): ${msg}`);

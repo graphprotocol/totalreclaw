@@ -29,6 +29,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { staysInside } from './memory/agent-workspaces.js';
 import { envHomeDir } from './entry.js';
 import { KEYCHAIN_MARKER_PREFIX } from './keychain-marker.js';
 
@@ -91,6 +92,7 @@ export type EnsureMemoryHeaderResult = 'created' | 'updated' | 'unchanged' | 'er
  *     returns `'updated'`.
  *   - If the file (or its parent dir) does not exist, create both and write
  *     just the header → returns `'created'`.
+ *   - A `MEMORY.md` that is a link out of the workspace is left alone.
  *   - Writes are in place, so a symlink, the owner and the mode stay. If the
  *     file changed after it was read, nothing is written → `'unchanged'`, and
  *     the next call tries again.
@@ -108,6 +110,7 @@ export function ensureMemoryHeaderFile(
 ): EnsureMemoryHeaderResult {
   try {
     const memoryMd = path.join(workspace, 'MEMORY.md');
+    if (!staysInside(workspace, memoryMd)) return 'unchanged';
 
     if (fs.existsSync(memoryMd)) {
       const content = fs.readFileSync(memoryMd, 'utf-8');
