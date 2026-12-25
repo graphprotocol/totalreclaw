@@ -60,6 +60,8 @@ export interface JudgeBudget {
   startedAt: number;
   calls: number;
   updateChecks: number;
+  /** Pairs answered SEPARATE in this cycle: not asked, and not replaced, again. */
+  separate?: Set<string>;
   /** Counters for the cycle summary line. */
   judged: number;
   superseded: number;
@@ -127,19 +129,31 @@ export async function areSeparate(
   existing: string,
   candidate: string,
   budget: JudgeBudget,
-  opts: { now?: () => number; format?: () => FormatMode; log?: (line: string) => void } = {},
+  opts: { now?: () => number; format?: () => FormatMode; log?: (line: string) => void; id?: string } = {},
 ): Promise<boolean> {
+  // The replacement then goes ahead: say why, without the texts.
+  const unanswered = (reason: string): false => {
+    opts.log?.(`same-fact judge: update check not answered reason=${reason} id=${opts.id ?? ''}`);
+    return false;
+  };
+  const key = JSON.stringify([existing, candidate]);
+  if (budget.separate?.has(key)) return true;
   const remaining = JUDGE_LIMITS.cycleBudgetMs - ((opts.now ?? Date.now)() - budget.startedAt);
-  if (budget.updateChecks >= JUDGE_LIMITS.maxUpdateChecks || remaining <= 0) return false;
+  if (budget.updateChecks >= JUDGE_LIMITS.maxUpdateChecks) return unanswered('max_checks');
+  if (remaining < 500) return unanswered('deadline');
   budget.updateChecks++;
   const raw = await ask(
     () => core.updateCheckPrompt(existing, candidate), complete,
     Math.min(JUDGE_LIMITS.callTimeoutMs, remaining), { ...opts, schema: CHECK_SCHEMA },
   );
   try {
-    return raw !== null && JSON.parse(core.parseUpdateCheck(raw)) === 'SEPARATE';
+    const answer = raw === null ? null : JSON.parse(core.parseUpdateCheck(raw));
+    if (!answer) return unanswered('no_answer');
+    if (answer !== 'SEPARATE') return false;
+    (budget.separate ??= new Set()).add(key);
+    return true;
   } catch {
-    return false;
+    return unanswered('error');
   }
 }
 

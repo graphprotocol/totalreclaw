@@ -148,7 +148,7 @@ async function decide(
   while (decision.action === 'supersede' && decision.relation === 'UPDATE' && decision.match) {
     const i = plan.pairs?.findIndex((p) => p.fact_id === decision.match!.fact_id) ?? -1;
     if (i < 0 || verdicts[i] === 'RELATED') break;
-    const opts = { now: deps.now, log: deps.log };
+    const opts = { now: deps.now, log: deps.log, id: decision.match.fact_id };
     if (!(await areSeparate(deps.core, deps.complete, plan.pairs![i].text, item.text, deps.budget, opts))) break;
     deps.log?.(`same-fact judge: two separate facts, both kept id=${decision.match.fact_id}`);
     verdicts[i] = 'RELATED';

@@ -278,11 +278,16 @@ await check('the second question has its own cap of 4 and the cycle deadline', a
   for (let i = 0; i < 6; i++) await c.areSeparate('a', 'b');
   assert.equal(asked, 4);
   assert.equal(c.stats.calls, 0);
+  const junk = cycle(async () => 'no idea');
+  await junk.c.areSeparate('a', 'b', 'id-1');
+  assert.match(junk.logs.join(), /reason=no_answer id=id-1/);
   let t = 0;
   const late = cycle(async () => { asked++; return '{"check":"SEPARATE"}'; }, { now: () => t });
   assert.equal(await late.c.areSeparate('a', 'b'), true);
-  t = 20_000;
-  assert.equal(await late.c.areSeparate('a', 'b'), false);
+  t = 19_600;
+  assert.equal(await late.c.areSeparate('c', 'd', 'id-9'), false);
+  assert.match(late.logs.join(), /update check not answered reason=deadline id=id-9/);
+  assert.equal(await late.c.areSeparate('a', 'b'), true); // remembered for the cycle
   assert.equal(asked, 5);
 });
 await check('supersede is dropped with the replacement when the contradiction resolver skips it', async () => {
@@ -327,7 +332,7 @@ await check('logs carry relation, cosine (2 dp), action and ids, and never fact 
   const joined = logs.join('\n');
   assert.ok(!joined.includes('SECRET-NEW'));
   assert.ok(!joined.includes('SECRET-OLD'));
-  assert.match(logs[0], /action=supersede/);
+  assert.match(joined, /action=supersede/); // after the line about the second question
   assert.match(logs[0], /relation=UPDATE/);
   assert.match(logs[0], /ids=old-id-1/);
   assert.match(logs[0], /cos=0\.80/);

@@ -129,6 +129,8 @@ export class JudgeCycle {
   private readonly now: () => number;
   private startedAt: number | null = null;
   private updateChecks = 0;
+  /** Pairs answered SEPARATE in this cycle: not asked, and not replaced, again. */
+  private readonly separate = new Set<string>();
   private running = 0;
   private waiters: Array<() => void> = [];
 
@@ -150,12 +152,21 @@ export class JudgeCycle {
    * `updateCheckPrompt`; as Hermes `_are_separate`). False without a clear
    * answer: the replacement then goes ahead. Own small cap, shared deadline.
    */
-  async areSeparate(existing: string, candidate: string): Promise<boolean> {
+  async areSeparate(existing: string, candidate: string, id = ''): Promise<boolean> {
+    // The replacement then goes ahead: say why, without the texts.
+    const unanswered = (reason: string): false => {
+      this.log(`Same-fact judge: update check not answered reason=${reason} id=${id}`);
+      return false;
+    };
+    const key = JSON.stringify([existing, candidate]);
+    if (this.separate.has(key)) return true;
     const complete = this.opts.complete;
     const t = this.now();
     if (this.startedAt === null) this.startedAt = t;
     const remaining = this.limits.cycleBudgetMs - (t - this.startedAt);
-    if (!complete || this.updateChecks >= this.limits.maxUpdateChecks || remaining <= 0) return false;
+    if (!complete) return unanswered('no_llm');
+    if (this.updateChecks >= this.limits.maxUpdateChecks) return unanswered('max_checks');
+    if (remaining < 500) return unanswered('deadline');
     this.updateChecks++;
     const timeoutMs = Math.min(this.limits.callTimeoutMs, remaining);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -171,9 +182,13 @@ export class JudgeCycle {
           timer = setTimeout(() => resolve(null), timeoutMs);
         }),
       ]);
-      return !!raw && JSON.parse(core.parseUpdateCheck(raw)) === 'SEPARATE';
+      const answer = raw ? JSON.parse(core.parseUpdateCheck(raw)) : null;
+      if (!answer) return unanswered('no_answer');
+      if (answer !== 'SEPARATE') return false;
+      this.separate.add(key);
+      return true;
     } catch {
-      return false;
+      return unanswered('error');
     } finally {
       if (timer) clearTimeout(timer);
     }

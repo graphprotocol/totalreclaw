@@ -261,6 +261,7 @@ const ALLOWED = new Set([
   "index.ts: agent_end: giving up on * messages (* characters) after * tries, reason=*",
   "subgraph/trajectory-poller.ts: extractd: * -> giving up on * messages (* characters) after * tries, reason=*",
   "extraction/same-fact-judge.ts: Same-fact judge: no answer reason=* id=* ",
+  "extraction/same-fact-judge.ts: Same-fact judge: update check not answered reason=* id=*",
 ]);
 
 for (const [name, run] of runs) {

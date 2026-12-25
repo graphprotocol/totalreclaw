@@ -63,6 +63,24 @@ describe('second question about an UPDATE', () => {
     expect(m.asked).toEqual([]);
   });
 
+  it('remembers a SEPARATE pair for the cycle, past the cap', async () => {
+    const m = llm('UPDATE', '{"check":"SEPARATE"}');
+    const budget = newBudget();
+    await areSeparate(core, m.complete, 'a', 'b', budget);
+    budget.updateChecks = 4;
+    expect(await areSeparate(core, m.complete, 'a', 'b', budget)).toBe(true);
+    expect(m.asked).toHaveLength(1);
+  });
+
+  it('logs why a question got no answer, without the texts', async () => {
+    const logs: string[] = [];
+    const opts = { id: 'id-7', log: (l: string) => logs.push(l) };
+    await areSeparate(core, llm('UPDATE', 'no idea').complete, 'secret a', 'secret b', newBudget(), opts);
+    await areSeparate(core, llm('UPDATE', null).complete, 'a', 'b', newBudget(() => 0), { ...opts, now: () => 19_600 });
+    expect(logs.join()).toMatch(/reason=no_answer id=id-7.*reason=deadline id=id-7/);
+    expect(logs.join()).not.toContain('secret');
+  });
+
   it('reads the shared answers', () => {
     for (const v of vectors.parse) expect(JSON.parse(core.parseUpdateCheck(v.raw))).toBe(v.expected);
     for (const v of vectors.prompt) {

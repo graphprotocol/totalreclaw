@@ -159,7 +159,7 @@ export function planStoreTimeWrite(input: StoreTimeInput): StoreTimeDecision {
 export interface StoreTimeJudge {
   enabled(): boolean;
   /** The second question about an UPDATE. */
-  areSeparate?(existing: string, candidate: string): Promise<boolean>;
+  areSeparate?(existing: string, candidate: string, id?: string): Promise<boolean>;
   judgePairs(
     newText: string,
     pairs: Array<{ fact_id: string; text: string; pending?: boolean; similarity: number }>,
@@ -232,7 +232,7 @@ async function judgedDecision(
   while (resolved.action === 'supersede' && resolved.relation === 'UPDATE' && resolved.match) {
     const i = pairs.findIndex((p) => p.fact_id === resolved.match!.fact_id);
     if (i < 0 || verdicts[i] === 'RELATED') break;
-    if (!(await judge.areSeparate?.(pairs[i].text, input.text))) break;
+    if (!(await judge.areSeparate?.(pairs[i].text, input.text, pairs[i].fact_id))) break;
     judge.log(`Same-fact judge: two separate facts, both kept id=${pairs[i].fact_id}`);
     verdicts[i] = 'RELATED';
     resolved = resolve();
