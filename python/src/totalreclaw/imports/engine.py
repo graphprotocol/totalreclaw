@@ -37,6 +37,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Callable, Awaitable, Optional
 
+from totalreclaw.imports.relay_wait import clock_in, send_when_free
 from .adapters import (
     get_adapter,
     list_sources,
@@ -143,6 +144,7 @@ _IMPORT_PART_KEY = "__import_part__"
 _IMPORT_NO_KEY = "__import_no__"
 
 ALLOWANCE_USED_UP = "the monthly memory allowance is used up"
+RELAY_BUSY = "the relay asks to wait: run it again after {}"
 CUT_OFF_ANSWER = "the model's reply was cut off (another model may help)"
 
 
@@ -474,6 +476,12 @@ class ImportEngine:
         #: whether the relay refused that call for the monthly allowance.
         self._not_stored: list[dict] = []
         self._quota_refused = False
+        #: Set by the background driver: wait when the relay answers 429.
+        self.wait_for_relay = False
+        #: Called with the seconds of a pause, and with ``None`` after it.
+        self.on_relay_pause: Optional[Callable[[Optional[float]], None]] = None
+        #: The time after which to go on, once a 429 stopped the writes.
+        self._relay_busy: Optional[str] = None
         #: category -> facts of the last store call left out as sensitive.
         self._sensitive: dict[str, int] = {}
 
@@ -596,6 +604,7 @@ class ImportEngine:
         Call repeatedly with increasing offset until result.is_complete is True.
         """
         start_ms = _now_ms()
+        self._relay_busy = None
         errors: list[str] = []
 
         # Parse
@@ -1113,7 +1122,7 @@ class ImportEngine:
         crystals_to_emit: list[dict] = []
         nothing_to_write: list[str] = []
         for sess_i, sid in complete.items():
-            if quota_refused or self._stopped():
+            if quota_refused or self._relay_busy or self._stopped():
                 break  # no write gets through, so the model is not asked either
             if sid in self._crystallized_session_ids or sid in self._summaries_asked:
                 continue
@@ -1204,6 +1213,8 @@ class ImportEngine:
         reasons = list(failed_parts.values())
         if quota_refused:
             reasons.append(ALLOWANCE_USED_UP)
+        elif self._relay_busy:
+            reasons.append(RELAY_BUSY.format(self._relay_busy))
         elif facts_not_stored:
             reasons.append("the store refused or failed a write")
         not_finished = not_finished_message(chunks_open, facts_not_stored, reasons)
@@ -1240,6 +1251,7 @@ class ImportEngine:
             chunks_open=chunks_open,
             facts_not_stored=facts_not_stored,
             quota_exceeded=quota_refused,
+            relay_busy=bool(self._relay_busy),
             not_finished=not_finished,
             open_reasons=list(dict.fromkeys(reasons)),
             chunks_already_imported=chunks_already_imported,
@@ -1331,10 +1343,12 @@ class ImportEngine:
         # here — there is no per-conversation ledger to record for flat sources.
         facts_stored, errors, dups_skipped, _stored_conv_ids = await self._store_facts_chunked(fact_dicts)
         facts_not_stored = len(self._not_stored)
-        not_finished = not_finished_message(
-            0, facts_not_stored,
-            [ALLOWANCE_USED_UP if self._quota_refused else "the store refused or failed a write"],
-        )
+        why = "the store refused or failed a write"
+        if self._quota_refused:
+            why = ALLOWANCE_USED_UP
+        elif self._relay_busy:
+            why = RELAY_BUSY.format(self._relay_busy)
+        not_finished = not_finished_message(0, facts_not_stored, [why])
         if not_finished:
             errors.insert(0, not_finished)
 
@@ -1342,6 +1356,7 @@ class ImportEngine:
             success=facts_stored > 0 or not errors,
             facts_not_stored=facts_not_stored,
             quota_exceeded=self._quota_refused,
+            relay_busy=bool(self._relay_busy),
             not_finished=not_finished,
             sensitive_left_out=sum(self._sensitive.values()),
             sensitive_categories=dict(self._sensitive),
@@ -2081,6 +2096,21 @@ class ImportEngine:
         self._given_up.add(key)
         self._given_up_names[key] = _date_title(chunk)
 
+    async def _send_when_free(self, send):
+        """One write, sent again after a pause when the relay answers 429."""
+        def busy(seconds: float) -> None:
+            self._relay_busy = clock_in(seconds)
+
+        def pause(seconds: Optional[float]) -> None:
+            if seconds is not None:
+                logger.info("Import: the relay asks to wait %.0f s", seconds)
+            if self.on_relay_pause is not None:
+                self.on_relay_pause(seconds)
+
+        return await send_when_free(
+            send, wait=self.wait_for_relay, stopped=self._stopped, on_pause=pause, on_busy=busy,
+        )
+
     def _stopped(self) -> bool:
         return self.should_stop is not None and self.should_stop()
 
@@ -2302,15 +2332,16 @@ class ImportEngine:
                 if not group:
                     return []
                 try:
-                    stored, ids = await store_unblocked(ledger_for(client), group, lambda g: store_fact_batch(
-                        facts=g,
-                        wallet=wallet,
-                        relay=client._relay,
-                        lsh_hasher=lsh,
-                        source="import",
-                        data_edge_address=client._data_edge_address,
-                        on_blob=ledger_for(client).record_blob,
-                    ))
+                    stored, ids = await self._send_when_free(lambda: store_unblocked(
+                        ledger_for(client), group, lambda g: store_fact_batch(
+                            facts=g,
+                            wallet=wallet,
+                            relay=client._relay,
+                            lsh_hasher=lsh,
+                            source="import",
+                            data_edge_address=client._data_edge_address,
+                            on_blob=ledger_for(client).record_blob,
+                        )))
                 except RelayWriteQuotaExceeded:
                     self._quota_refused = True
                     raise
@@ -2349,7 +2380,9 @@ class ImportEngine:
                     _store_group, group, IMPORT_MAX_BATCH_SIZE, _MAX_BATCH_BYTES,
                 )
                 ids.extend(got)
-                if not self._quota_refused:
+                if self._relay_busy:
+                    errors.extend(errs)
+                elif not self._quota_refused:
                     errors.extend(errs)
                     if len(errors) < 20:
                         continue
@@ -2374,7 +2407,7 @@ class ImportEngine:
                 continue
             fact = kept[0][1]
             try:
-                await self._store_fact(fact)
+                await self._send_when_free(lambda: self._store_fact(fact))
                 facts_stored += 1
                 settled.add(fact[_IMPORT_NO_KEY])
                 _written()
@@ -2394,6 +2427,8 @@ class ImportEngine:
                     if isinstance(e, UserOpAmbiguousError):
                         unconfirmed.add(fact[_IMPORT_NO_KEY])
                     errors.append(f"Store failed: {msg}")
+                    if self._relay_busy:
+                        break  # the next write would be refused too
                     if len(errors) >= 20:
                         errors.append(
                             "Error limit reached (20). Remaining facts in this batch skipped."

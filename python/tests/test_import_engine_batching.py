@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from totalreclaw.import_engine import (
@@ -372,3 +373,51 @@ def test_empty_input_returns_zero_no_calls(store_mock) -> None:
     assert errors == []
     assert store_mock.await_count == 0
     assert client.remember.await_count == 0
+
+
+# ---------------------------------------------------------------------------
+# A relay that answers 429 (QA rc10, M1)
+# ---------------------------------------------------------------------------
+
+
+def _relay_429() -> Exception:
+    request = httpx.Request("POST", "https://relay.invalid/v1/bundler")
+    resp = httpx.Response(429, json={"retry_after": 1}, request=request)
+    err = RuntimeError("Batch UserOp submission failed: HTTP 429")
+    err.__cause__ = httpx.HTTPStatusError("429", request=request, response=resp)
+    err.nothing_sent = True
+    return err
+
+
+def test_a_background_import_waits_and_sends_the_same_write_again(store_mock) -> None:
+    sent: list[list[str]] = []
+
+    async def _store(facts, *a, **kw):
+        sent.append([f["text"] for f in facts])
+        if len(sent) == 1:
+            raise _relay_429()
+        return [f"id-{i}" for i in range(len(facts))]
+
+    store_mock.side_effect = _store
+    engine = ImportEngine(client=_make_pro_client(), llm_extract=None)
+    engine.wait_for_relay = True
+    pauses: list = []
+    engine.on_relay_pause = pauses.append
+
+    facts_stored, errors, _dups, _conv = _run(engine._store_facts_chunked(_make_facts(45)))
+
+    assert (facts_stored, errors, engine._not_stored) == (45, [], [])
+    assert sent[0] == sent[1]
+    assert len(pauses) == 2 and pauses[0] >= 1 and pauses[1] is None
+
+
+def test_an_import_in_a_tool_call_stops_at_the_first_429(store_mock) -> None:
+    store_mock.side_effect = _relay_429()
+    engine = ImportEngine(client=_make_pro_client(), llm_extract=None)
+
+    facts_stored, errors, _dups, _conv = _run(engine._store_facts_chunked(_make_facts(45)))
+
+    assert facts_stored == 0
+    assert store_mock.await_count == 1, "the other writes are not tried"
+    assert len(engine._not_stored) == 45
+    assert engine._relay_busy and engine._relay_busy.endswith("UTC")
