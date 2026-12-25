@@ -157,6 +157,16 @@ const seen = new Set(asked.filter((a) => !/crystallis/i.test(a.user)).flatMap((a
 assert(seen.size === 12, `every turn of a long session without agent_end is read (${seen.size} of 12)`);
 chat.push(said('user', '/new'), said('assistant', 'New session started.'));
 
+// Sessions of one turn whose reply is the same word: each is read.
+for (const tag of ['solo', 'duo', 'trio']) {
+  chat.push(said('user', `${tag}1 is what I tell you now`), said('assistant', 'done'));
+  asked = [];
+  await hooks.get('before_reset')!({ messages: [...chat], reason: 'new' }, ctx);
+  assert(asked.some((a) => !/crystallis/i.test(a.user) && a.user.includes(`${tag}1 is what`)), `a one-turn session with a common reply is read (${tag})`);
+  chat.push(said('user', '/new'), said('assistant', 'New session started.'));
+  chat.length -= 2; // 9.2 adds no such lines
+}
+
 // The clock of the host goes back: what is new is still read.
 at -= 1_000_000;
 assert((await reset('earlier')).read.join() === 'earlier', 'a clock that goes back loses nothing');

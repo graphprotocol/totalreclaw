@@ -287,7 +287,9 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
       repliesIn(texts, at, at + mark.since) === mark.replies;
     if (mark.since > 0) {
       if (unchanged && found(mark.count - mark.since)) return mark.count;
-      for (let at = 0; at < texts.length; at++) if (found(at)) return at + mark.since;
+      // With nothing before it, the replies alone place it: two short sessions that
+      // end in the same words would look alike. Read again instead.
+      for (let at = 0; mark.prior && at < texts.length; at++) if (found(at)) return at + mark.since;
     }
     return null;
   };
