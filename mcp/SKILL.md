@@ -102,6 +102,8 @@ If the user already has credentials, `totalreclaw__totalreclaw_status` shows the
 - ❌ DO NOT write the fact to `~/.claude/memory/*.md` or any other local file.
 - ❌ DO NOT use `Write`, `Edit`, or `Append` on a memory file.
 
+One exception: when the user asks you to forget something and a memory file holds it, remove that, and only that, from the file, and tell the user.
+
 `MEMORY.md` and `USER.md` are for AGENT PERSONA and CODEBASE INSTRUCTIONS — they are read-only operational config the agent loads at startup. They are NOT for user-supplied memories. User memories live encrypted on-chain via TotalReclaw.
 
 ## When to call totalreclaw_recall

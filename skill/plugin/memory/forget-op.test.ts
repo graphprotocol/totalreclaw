@@ -19,6 +19,7 @@ import type { FactPayload } from '../subgraph/subgraph-store.js';
 // A forget also cleans the decision log: never the developer's own one.
 process.env.TOTALRECLAW_STATE_DIR = mkdtempSync(join(tmpdir(), 'tr-forget-test-'));
 const core = createRequire(import.meta.url)('@totalreclaw/core');
+const ownNotes = createRequire(import.meta.url)('../../../tests/parity/fixtures/forget-own-notes-v1.json');
 const OWNER = `0x${'ab'.repeat(20)}`;
 const SCUBA = 'User wants to get a scuba diving certification';
 const PIZZA = "User's favourite pizza topping is mushroom";
@@ -102,6 +103,7 @@ const tests: Array<[string, () => Promise<void>]> = [
     const forget = createForgetOp();
     const first = await forget(v.deps, target);
     assert.equal(first.confirmation_required, 'pinned_forget');
+    assert.ok(!JSON.stringify(first).includes(ownNotes.own_notes), JSON.stringify(first));
     const sameTurn = await forget(v.deps, target, first.confirm_token);
     assert.equal(sameTurn.confirmation_required, 'pinned_forget');
     assert.equal(v.sends.length, 0);
@@ -314,6 +316,41 @@ tests.push(['a page that fails is read again with fewer rows', async () => {
 tests.push(['an unknown id is answered with what to do next', async () => {
   const out = await createForgetOp()(vault().deps, randomUUID());
   assert.match(String(out.next_step), /memory_search/);
+}]);
+
+tests.push(['a forget that worked, and a repeated one, name the agent own notes', async () => {
+  const v = vault();
+  const target = v.add(SCUBA);
+  const forget = createForgetOp();
+  const first = await forget(v.deps, target);
+  assert.ok(String(first.next_step).includes(`${ownNotes.removed_only} ${ownNotes.own_notes}`), JSON.stringify(first));
+  const again = await createForgetOp()(v.deps, target);
+  assert.ok(String(again.next_step).includes(ownNotes.own_notes), JSON.stringify(again));
+}]);
+
+tests.push(['an inactive memory: a replaced one may still be stored', async () => {
+  const v = vault();
+  const target = v.add(SCUBA);
+  v.rows.get(target)!.active = false;
+  const out = await createForgetOp()(v.deps, target);
+  assert.ok(String(out.next_step).includes(`${ownNotes.replaced} ${ownNotes.own_notes}`), JSON.stringify(out));
+}]);
+
+tests.push(['nothing removed: the answer does not name the agent own notes', async () => {
+  const v = vault();
+  const target = v.add(SCUBA);
+  v.state.failRead = true;
+  const out = await createForgetOp()(v.deps, target);
+  assert.ok(!String(out.next_step).includes(ownNotes.own_notes), JSON.stringify(out));
+  const unknown = await createForgetOp()(vault().deps, randomUUID());
+  assert.ok(!String(unknown.next_step).includes(ownNotes.own_notes), JSON.stringify(unknown));
+}]);
+
+tests.push(['the tool text passes next_step on only in some cases, and names the own notes', async () => {
+  const relay = 'relay `next_step` when `similar`, `remaining` or `rewritten` is not empty, and do what it says about your own notes';
+  const tool = createMemoryForgetTool(async () => ({}) as never) as unknown as { description: string };
+  assert.ok(tool.description.includes(relay), tool.description);
+  assert.ok(readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8').includes(relay));
 }]);
 
 tests.push(['a full forgotten list says how many entries left it', async () => {

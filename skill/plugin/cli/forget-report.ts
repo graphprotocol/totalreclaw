@@ -1,5 +1,6 @@
 /** What `tr forget` prints for a result (#934). */
 
+import { OWN_NOTES_NOTE, REPLACED_NOTE } from '../forget/own-notes.js';
 import type { ForgetResult } from '../memory/forget-op.js';
 
 /**
@@ -14,7 +15,12 @@ export function reportForget(
   }
   if (!result.deleted) {
     const why = result.reason === 'quota' ? ' Your monthly memory allowance is used up.' : '';
-    const hint = result.not_found && result.next_step ? `. ${result.next_step}` : '';
+    // What is meant for an agent is not for the person in the terminal.
+    const step = result.next_step
+      ?.replace(` ${REPLACED_NOTE}`, '')
+      .replace(` ${OWN_NOTES_NOTE}`, '')
+      .replace(' Do not save a note about this request.', '');
+    const hint = result.not_found && step ? `. ${step}` : '';
     return `forget failed: ${result.user_note ?? result.error ?? 'nothing was changed'}${hint}${why}`;
   }
   if (result.complete !== true) process.exitCode = 1; // a script must not read this as done
