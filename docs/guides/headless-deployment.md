@@ -438,8 +438,8 @@ are the strongest available posture for a headless host.
   which host OpenSSL gives a post-quantum connection to the relay.
 - [deployment.md](deployment.md) — the canonical relay runbook
   (staging↔production service map).
-- [self-hosted-deployment.md](self-hosted-deployment.md) — running your own
-  PostgreSQL backend (note: the Hermes client speaks the managed-relay protocol
-  only and cannot target a self-hosted server directly).
+- [self-hosted-deployment.md](self-hosted-deployment.md) — how running
+  your own PostgreSQL backend is meant to work (not available yet, and not for
+  Hermes).
 - [env-vars-reference.md](env-vars-reference.md) — the complete `TOTALRECLAW_*`
   environment-variable reference.

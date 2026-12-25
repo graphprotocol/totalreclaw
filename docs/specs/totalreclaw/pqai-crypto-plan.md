@@ -253,6 +253,7 @@ All four are filed. Each needs a failing test before the fix. None is a post-qua
    - `getClient` also reads its account record from a different path (`TOTALRECLAW_CREDENTIALS_PATH` or `/workspace/.totalreclaw/credentials.json`, `:780`) than `resolveMnemonic` (`~/.totalreclaw/credentials.json`).
    - A server operator who knows this can then derive every key. **Launch blocker** (§7).
    - Recorded in [`pqai/927-self-hosted-keywords-doc.md`](pqai/927-self-hosted-keywords-doc.md) §7.
+   - **Closed 2026-12-25:** V1 has no self-hosted mode, and the MCP code described here is removed ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 3. **Core does not canonicalize phrase whitespace before PBKDF2** ([#944](https://github.com/graphprotocol/totalreclaw/issues/944)). The same 12 words with a double space or a tab derive a different vault in core, while Python pairing canonicalizes and `@scure/bip39` rejects. Fixed by [`926`](pqai/926-bip39-checksum.md) §4.0.
 4. **Hermes keeps unprocessed conversation turns in plaintext, and two local files reuse the raw vault key** ([#945](https://github.com/graphprotocol/totalreclaw/issues/945); P30, P31). Covered by [`924`](pqai/924-agent-host-keys.md) option G.
 
@@ -265,7 +266,7 @@ All four are filed. Each needs a failing test before the fix. None is a post-qua
 | 1 | Keyed search tags cutover (managed) | internal#573, [#847](https://github.com/graphprotocol/totalreclaw/pull/847), [#848](https://github.com/graphprotocol/totalreclaw/pull/848) | in flight | subgraph `indexScheme`, core release |
 | 2 | Refuse bad-checksum phrases; fix the MCP random-salt branch (#942); canonical phrase whitespace (#944) | [`926`](pqai/926-bip39-checksum.md) | 3–4 days | core minor |
 | 3 | Self-hosted keyword disclosure, and correct the stale claims | [`927`](pqai/927-self-hosted-keywords-doc.md) | 1 day | — |
-| 3b | **Fix the self-hosted default password (#943).** Blocking: a classical break of memory confidentiality, and a small fix. | [`927`](pqai/927-self-hosted-keywords-doc.md) §7 | < 1 day plus a migration note | — |
+| 3b | **Fix the self-hosted default password (#943).** Blocking: a classical break of memory confidentiality, and a small fix. Closed 2026-12-25 by removing the mode from the MCP server (#951). | [`927`](pqai/927-self-hosted-keywords-doc.md) §7 | < 1 day plus a migration note | — |
 | 4 | Python hybrid TLS: doctor check, docs | [`925`](pqai/925-python-hybrid-tls.md) | 1–2 days | — |
 | 5 | Pairing seal into core (v2, no wire change), adapters, then the AI review of crypto glue | [`923`](pqai/923-pair-seal-in-core.md) | 1 week | — |
 | 6 | Hybrid pairing seal v3. Core and gateway before launch; `v3` becomes the default once the relay supports it ([`922`](pqai/922-pair-seal-v3.md) §10) | [`922`](pqai/922-pair-seal-v3.md) | 1–2 weeks | 5; relay and sealer changes; passkey-first pairing |

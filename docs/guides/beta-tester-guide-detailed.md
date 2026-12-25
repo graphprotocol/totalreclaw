@@ -2,7 +2,7 @@
 
 **Version:** 3.3.13 (current stable plugin line)
 **Date:** April 2026
-**Audience:** Power users and beta testers who want to tune extraction, understand the encryption pipeline, run E2E validation, or self-host.
+**Audience:** Power users and beta testers who want to tune extraction, understand the encryption pipeline, or run E2E validation.
 **Time to read:** ~15 minutes.
 
 This guide is a companion to the 95-percent-of-users setup guides. **For installation, follow your runtime's setup guide first** — every flow is URL-driven and takes a single chat message:
@@ -213,8 +213,8 @@ Canonical reference: [`docs/guides/env-vars-reference.md`](./env-vars-reference.
 | Variable | Description | Default |
 |---|---|---|
 | `TOTALRECLAW_RECOVERY_PHRASE` | 12-word BIP-39 phrase. Required for MCP. OpenClaw + Hermes prefer the browser account-setup flow (writes `~/.totalreclaw/credentials.json`). | — |
-| `TOTALRECLAW_SERVER_URL` | Relay URL. Only set for self-hosted. | `https://api.totalreclaw.xyz` |
-| `TOTALRECLAW_SELF_HOSTED` | `true` to disable on-chain pipeline (PostgreSQL self-host). | `false` |
+| `TOTALRECLAW_SERVER_URL` | Relay URL. Leave it unset. | `https://api.totalreclaw.xyz` |
+| `TOTALRECLAW_SELF_HOSTED` | Self-hosted mode, not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Leave it unset. | unset |
 | `TOTALRECLAW_CREDENTIALS_PATH` | Override credentials file location. | `~/.totalreclaw/credentials.json` |
 | `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location. | `~/.totalreclaw/cache.enc` |
 
@@ -267,21 +267,7 @@ If you're moving from MCP (which doesn't have an account-setup flow) to OpenClaw
 
 ## 7. Self-hosted mode
 
-For full control of your encrypted blobs (PostgreSQL instead of on-chain):
-
-```bash
-TOTALRECLAW_SELF_HOSTED=true
-TOTALRECLAW_SERVER_URL=https://your-relay.example.com
-```
-
-The open-source `server/` directory writes to a local PostgreSQL instead of submitting UserOps. It cannot decrypt your memories, but it can recover keywords from the search tags. See [what your server can see](self-hosted-deployment.md#what-your-server-can-see).
-
-This trades:
-- on-chain permanence (Gnosis mainnet) for whatever durability your DB has
-- Pimlico-sponsored gas (free) for your own infra cost
-- Pro tier billing (Stripe) for whatever auth you wire on your relay
-
-Worthwhile if you have specific data-residency or compliance requirements.
+Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). The [self-hosted guide](self-hosted-deployment.md) describes how it is meant to work.
 
 ---
 
@@ -350,7 +336,7 @@ Internal: see `~/.claude/skills/qa-totalreclaw.md` (TotalReclaw team only). Runs
 
 ### Memories aren't appearing in new conversations
 
-1. Verify network reachability to `api.totalreclaw.xyz` (or your self-host).
+1. Verify network reachability to `api.totalreclaw.xyz`.
 2. Try an explicit recall: *"What do you remember about me?"* If that returns results, auto-search is working but your normal queries aren't hitting the threshold — lower `TOTALRECLAW_RELEVANCE_THRESHOLD`.
 3. Check the runtime's logs (look for lines starting with `TotalReclaw:` in OpenClaw, `tr.` in Hermes, stderr in MCP).
 
@@ -377,7 +363,6 @@ Provider key invalid, expired, rate-limited, or the model isn't accessible. Test
 Same phrase MUST produce the same Smart Account. Check:
 1. Every word matches what you wrote down, in order, lowercase, single-spaced.
 2. No leading / trailing spaces.
-3. Same managed-vs-self-hosted mode (chain auto-detection only works against the relay your subscription is on).
 
 If still failing, check the integration test suite's Journey 3 — that's the canonical wallet-derivation reference.
 

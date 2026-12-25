@@ -88,7 +88,7 @@ HKDF and BIP-32 are different functions over the seed, so neither branch can be 
 
 **Where the keys live.** A client configured with a recovery phrase derives every key on the device. It sends `authKey` with each request, and at registration also sends the HKDF salt (`seed[0..32]`) and `SHA-256(authKey)`. No other key or seed material leaves the device. An agent host configured with a `derived-bundle-v1` bundle holds the four vault keys and the owner key directly, but never the phrase or seed (see [client consistency](specs/totalreclaw/client-consistency.md)).
 
-**Legacy password path (self-hosted only).** The managed service always requires a BIP-39 phrase. Self-hosted deployments can still be configured with an arbitrary password instead: it is stretched with Argon2id (t=3, m=64 MB, p=4) over a random 32-byte salt into a master key. Step 2 then runs with the master key as the HKDF input and that same random salt as the HKDF salt. This path has no owner key, since self-hosted mode doesn't use the chain.
+**Legacy password path (self-hosted only, not available yet, [#951](https://github.com/graphprotocol/totalreclaw/issues/951)).** The managed service always requires a BIP-39 phrase. A self-hosted deployment is meant to be configurable with an arbitrary password instead: it is stretched with Argon2id (t=3, m=64 MB, p=4) over a random 32-byte salt into a master key. Step 2 then runs with the master key as the HKDF input and that same random salt as the HKDF salt. This path has no owner key, since self-hosted mode doesn't use the chain.
 
 ### XChaCha20-Poly1305 Wire Format
 

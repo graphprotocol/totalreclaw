@@ -84,7 +84,7 @@ Memory text is encrypted. To search it, each memory is stored with hashed search
 
 Keyed word tags are planned. They will protect new writes. Tags already on chain stay there.
 
-In self-hosted mode the same limit applies to your server: see the [self-hosted guide](guides/self-hosted-deployment.md#what-your-server-can-see).
+Self-hosted mode is not available yet. The same limit will apply to your own server: see the [self-hosted guide](guides/self-hosted-deployment.md#what-your-server-can-see).
 
 ## What's protected at-rest — desktop keychain wrap (cred-2)
 

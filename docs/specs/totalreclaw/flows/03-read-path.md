@@ -92,7 +92,7 @@ sequenceDiagram
 
 The hot cache lives at `~/.totalreclaw/hotcache.json` with a configurable size (30 entries by default) and is scoped per-session plus a 2-hour TTL. The point of it is to avoid re-querying the subgraph on trivially similar prompts — e.g. "what do I know about Pedro" vs "remind me about Pedro". The cache is encrypted with the same user key as the rest of the vault, so a leaked disk dump is still not a cleartext leak.
 
-Self-hosted mode does not need the hot cache because the self-hosted backend is local. In managed-service mode it is the difference between a 140ms round-trip and a 5ms cache hit.
+Self-hosted mode (not available yet) does not need the hot cache because the self-hosted backend is local. In managed-service mode it is the difference between a 140ms round-trip and a 5ms cache hit.
 
 ### Why "before_agent_start" is special
 

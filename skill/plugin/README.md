@@ -27,7 +27,7 @@ Recall and capture read the conversation, so OpenClaw asks for conversation acce
 
 ## Configuration
 
-Defaults work for the managed service. Set `TOTALRECLAW_SERVER_URL` only for staging. A self-hosted server is not recently validated with OpenClaw: see the [self-hosted guide](../../docs/guides/self-hosted-deployment.md). All variables: [env vars reference](../../docs/guides/env-vars-reference.md).
+Defaults work for the managed service. Set `TOTALRECLAW_SERVER_URL` only for staging. Self-hosted mode is not available yet: see the [self-hosted guide](../../docs/guides/self-hosted-deployment.md). All variables: [env vars reference](../../docs/guides/env-vars-reference.md).
 
 ## Development
 

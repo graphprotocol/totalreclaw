@@ -95,6 +95,8 @@ Add to the Storage Mode Support table.
 
 ## 7. Related finding: self-hosted MCP can derive keys from a fixed default password
 
+**Closed 2026-12-25:** V1 has no self-hosted mode, and the MCP code described here is removed ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
+
 Filed as [#943](https://github.com/graphprotocol/totalreclaw/issues/943). Found by reading the code; not yet confirmed by a test. **A launch blocker** (plan §7): it is a classical break of memory confidentiality, and the fix is small.
 
 - `getClient` (`mcp/src/index.ts:772-795`) calls `client.login(..., MASTER_PASSWORD || 'default-password', ...)` and `client.register(MASTER_PASSWORD || 'default-password')`.

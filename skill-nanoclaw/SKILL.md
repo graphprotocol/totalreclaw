@@ -17,10 +17,9 @@ Set these in your NanoClaw deployment (Docker env, `.env` file, or platform conf
 
 ```bash
 TOTALRECLAW_RECOVERY_PHRASE="your twelve word recovery phrase here"
-# Managed service is the default -- set TOTALRECLAW_SELF_HOSTED=true only for self-hosted mode
 ```
 
-> **Note:** The server URL defaults to `https://api.totalreclaw.xyz` (the managed service). You only need to set `TOTALRECLAW_SERVER_URL` if you are running a self-hosted server.
+> **Note:** The server URL defaults to `https://api.totalreclaw.xyz` (the managed service). Leave `TOTALRECLAW_SERVER_URL` unset. Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 The NanoClaw agent-runner automatically spawns the MCP server with these variables.
 
@@ -40,7 +39,7 @@ All encryption happens inside the MCP server process -- the TotalReclaw server r
 
 - Facts encrypted with XChaCha20-Poly1305 before leaving the container
 - Search uses hashed tags (SHA-256). They are not keyed yet, so the server can recover keywords from them
-- Recovery phrase derives the keys: BIP-39 + HKDF on the managed service; self-hosted uses Argon2id + HKDF for login and encryption
+- Recovery phrase derives the keys: BIP-39 + HKDF
 - With the managed service, encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
 ---
@@ -146,7 +145,7 @@ Scan all stored memories and merge near-duplicates. Keeps the most important/rec
 |------|------|----------|-------------|
 | dry_run | boolean | No | Preview consolidation without deleting. Default: `false` |
 
-**Note:** Currently only available in self-hosted mode (not managed service).
+**Note:** Not available yet. Duplicates are avoided when a memory is stored.
 
 ---
 
@@ -316,8 +315,8 @@ This provides memory isolation between different contexts.
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `TOTALRECLAW_RECOVERY_PHRASE` | 12-word BIP-39 recovery phrase | Required |
-| `TOTALRECLAW_SERVER_URL` | TotalReclaw server URL (only needed for self-hosted) | `https://api.totalreclaw.xyz` |
-| `TOTALRECLAW_SELF_HOSTED` | Set to `true` to use your own server instead of the managed service | `false` |
+| `TOTALRECLAW_SERVER_URL` | TotalReclaw server URL (leave unset) | `https://api.totalreclaw.xyz` |
+| `TOTALRECLAW_SELF_HOSTED` | Not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Leave unset | unset |
 | `TOTALRECLAW_CREDENTIALS_PATH` | Credential file location | `~/.totalreclaw/credentials.json` |
 | `TOTALRECLAW_CACHE_PATH` | Encrypted cache file location | `~/.totalreclaw/cache.enc` |
 

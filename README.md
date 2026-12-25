@@ -46,7 +46,7 @@ Most AI memory products store your data unencrypted server-side, or leave encryp
 | Server can decrypt your memory text? | No — E2E encrypted on-device | Yes |
 | One-click plain-text export? | Yes | Varies |
 | Works across agents? | Yes — OpenClaw, Claude Desktop, Hermes, ZeroClaw, any MCP host | Usually SDK-locked |
-| Storage you control? | Yes — public chain (your own PostgreSQL does not work at present) | Vendor database |
+| Storage you control? | Yes — public chain (your own server is not available yet) | Vendor database |
 
 > **New in v1 (April 2026):** memory taxonomy (6 types), source-weighted reranking, 4 new MCP tools (`totalreclaw_pin` / `totalreclaw_unpin` / `totalreclaw_retype` / `totalreclaw_set_scope`), protobuf v4 wire format. v1 is the default on every client. Existing vaults decrypt transparently. See the [v1 migration guide](docs/guides/v1-migration.md).
 
@@ -126,15 +126,7 @@ View and curate your memories at [app.totalreclaw.xyz](https://app.totalreclaw.x
 
 ## Self-Hosting
 
-Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
-
-Once it works, you run the open-source server with PostgreSQL, with no dependency on totalreclaw.xyz:
-
-```bash
-cd server && cp .env.example .env && docker-compose up -d
-```
-
-Set `TOTALRECLAW_SELF_HOSTED=true`, `TOTALRECLAW_SERVER_URL=http://localhost:8080` and `TOTALRECLAW_RECOVERY_PHRASE` on the client (without the phrase the keys come from a fixed default password, [#943](https://github.com/graphprotocol/totalreclaw/issues/943)). Both modes encrypt identically — the difference is where the encrypted blobs are stored.
+Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Version 1 works with the managed service. The plan for later: you run the open-source server in `server/` with PostgreSQL, with no dependency on totalreclaw.xyz. The [self-hosted guide](docs/guides/self-hosted-deployment.md) describes how it is meant to work.
 
 ## Repository Structure
 
@@ -147,7 +139,7 @@ totalreclaw/
 ├── skill-nanoclaw/  NanoClaw skill package (not supported; kept for reference)
 ├── mcp/             MCP server for Claude Desktop and other MCP clients
 ├── app/             Vault SPA (Vite + React) — managed-mode read UI
-├── server/          Self-hosted server (FastAPI + PostgreSQL)
+├── server/          Self-hosted server (FastAPI + PostgreSQL), not available yet
 ├── contracts/       Smart contracts (Gnosis Chain)
 ├── subgraph/        The Graph subgraph (AssemblyScript indexer)
 ├── docs/            Architecture, specs, and guides

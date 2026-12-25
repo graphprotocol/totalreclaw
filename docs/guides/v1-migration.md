@@ -140,8 +140,6 @@ pip install -U totalreclaw
 # Bump `totalreclaw-memory = "2.0.0"` in your Cargo.toml
 ```
 
-**For self-hosted users:** no schema migration needed. Your PostgreSQL keeps working — the inner blob format changes inside the ciphertext (the server never decrypts the blob, so it never noticed).
-
 **Pre-v1 vaults:** reads continue working. Old memories are automatically mapped into v1 types when returned. New writes are v1.
 
 ---

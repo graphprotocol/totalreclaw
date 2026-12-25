@@ -48,27 +48,20 @@ TOTALRECLAW_EXTRACTION_MODEL=glm-5.3-flash
 # Default (do not set)
 # TOTALRECLAW_SERVER_URL=https://api.totalreclaw.xyz
 
-# Self-hosted
-export TOTALRECLAW_SERVER_URL="http://localhost:8080"
+# Staging, for development
+export TOTALRECLAW_SERVER_URL="https://api-staging.totalreclaw.xyz"
 ```
 
 **Default:** `https://api.totalreclaw.xyz` (managed service).
-**When to override:** pointing at a self-hosted server, or at the staging relay for development (`https://api-staging.totalreclaw.xyz`).
+**When to override:** pointing at the staging relay for development.
 **Precedence:** in ZeroClaw this variable overrides `relay_url` under `[memory.totalreclaw]` in `~/.zeroclaw/config.toml`. In Hermes, `TOTALRECLAW_RELAY_URL` is not an alias: it only sets the pairing URL when this variable is unset, and reads and writes stay on the default.
 
 ### `TOTALRECLAW_SELF_HOSTED`
 
-**Optional.** Flag that tells the client it is talking to a self-hosted PostgreSQL server instead of the managed on-chain service.
+Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Do not set this variable.
 
-Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
-
-```bash
-export TOTALRECLAW_SELF_HOSTED=true
-```
-
-**Default:** `false` (managed service).
-**When to override:** when running your own server.
-**What changes:** dedup and forget use HTTP endpoints (not on-chain tombstones); consolidation tool is available.
+**Default:** unset (managed service).
+**If it is set:** the MCP server starts, but every tool answers that the mode is not available. It sends nothing, writes nothing and does not switch to the managed service by itself. Remove the variable (and `TOTALRECLAW_SERVER_URL`, if it names your own server) and restart the app.
 
 ### `TOTALRECLAW_CREDENTIALS_PATH`
 
@@ -229,16 +222,16 @@ These env vars existed in earlier versions and are now silently ignored. Delete 
 
 ---
 
-## Advanced / self-hosted env vars
+## Advanced env vars
 
 These are for deployment operators, not end users. They live in the server or relay environment, not your local shell. See:
 
-- [Self-hosted deployment guide](./self-hosted-deployment.md) for the full self-hosted setup (server + client config + support matrix).
+- [Self-hosted deployment guide](./self-hosted-deployment.md) for how the self-hosted setup is meant to work (not available yet).
 - [Self-hosted server setup](../specs/totalreclaw/server.md) for PostgreSQL deployment env vars.
 - Monitoring setup for observability env vars (internal runbook).
 - [Relay configuration](https://github.com/graphprotocol/totalreclaw-relay) (private repo) for tier tuning, Pimlico, Stripe.
 
-Self-hosted deployments can still set the following as env-var fallbacks — on managed service, the relay billing response delivers these and env vars are ignored (except `TOTALRECLAW_DATA_EDGE_ADDRESS`, see its row):
+The following are env-var fallbacks — on the managed service, the relay billing response delivers these and env vars are ignored (except `TOTALRECLAW_DATA_EDGE_ADDRESS`, see its row):
 
 | Env var | Purpose | Default |
 |---|---|---|

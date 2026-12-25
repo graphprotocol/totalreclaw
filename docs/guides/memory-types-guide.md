@@ -191,8 +191,6 @@ A session summary that is written after a forget leaves out every mention of wha
 - Another device that is running can write the content again.
 - The check compares words. Similar words can match by mistake, it works for English only, and in a language written without spaces between words a forget is never reported as complete.
 
-Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
-
 #### What a forget removes on Hermes
 
 A forget reads your whole vault once and, in one step that happens completely or not at all:

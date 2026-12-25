@@ -47,11 +47,11 @@ Current stable versions (2026-12-16): OpenClaw plugin `@totalreclaw/totalreclaw`
 | Hot cache (skip remote on repeat) | Yes | -- | -- | Yes |
 | **Storage** | | | | |
 | Managed service | Yes | Yes | Yes | Yes |
-| Self-hosted server ([guide](self-hosted-deployment.md)) | Not recently validated | Not working ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | -- | -- |
+| Self-hosted server ([guide](self-hosted-deployment.md)) | Not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | Not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | -- | -- |
 
 "CLI" means the action is a terminal command (`node .../tr-cli.js <command>` or `openclaw totalreclaw <command>`), not an agent tool.
 
-> **Search tags are not keyed yet.** On the managed and the self-hosted service, the server can recover keywords from them. It cannot decrypt memory text (a self-hosted server: only with `TOTALRECLAW_RECOVERY_PHRASE` set, [#943](https://github.com/graphprotocol/totalreclaw/issues/943)). See [self-hosted](self-hosted-deployment.md#what-your-server-can-see) and [security](../SECURITY.md#what-the-search-tags-reveal).
+> **Search tags are not keyed yet.** The server can recover keywords from them. It cannot decrypt memory text. See [security](../SECURITY.md#what-the-search-tags-reveal).
 
 > **Import is a Pro feature on the managed service.** Hermes and OpenClaw check your plan before an import starts; a dry run works on every plan. The MCP server cannot import yet.
 
@@ -63,7 +63,7 @@ Current stable versions (2026-12-16): OpenClaw plugin `@totalreclaw/totalreclaw`
 
 **MCP hosts (Claude Desktop, Codex, Claude Code, Cursor, Windsurf)** -- Tools only. The host agent decides when to call the memory tools; there is no automatic extraction. Account setup happens in your browser through `totalreclaw_pair`: your agent gives you a link and a PIN, and your recovery phrase never goes through the chat. On the managed service (the default), export, import and consolidate are not available yet. Pin, unpin, retype and set scope work on the managed service only.
 
-**Hermes (Python)** -- Automatic, through Hermes' pre/post LLM call and session hooks. Pairing makes TotalReclaw Hermes' memory provider, which adds extraction before context compaction and mirrors Hermes' built-in memory (`USER.md` / `MEMORY.md`) into the vault. Tools: remember / recall / forget / export / status / pair / pin / unpin / retype / set_scope / import_from / upgrade / debrief. Hermes works with the managed service only; it cannot use a self-hosted server.
+**Hermes (Python)** -- Automatic, through Hermes' pre/post LLM call and session hooks. Pairing makes TotalReclaw Hermes' memory provider, which adds extraction before context compaction and mirrors Hermes' built-in memory (`USER.md` / `MEMORY.md`) into the vault. Tools: remember / recall / forget / export / status / pair / pin / unpin / retype / set_scope / import_from / upgrade / debrief. Hermes works with the managed service only.
 
 **IronClaw (NEAR AI)** -- First-class integration has been paused since 2026-04-18. IronClaw works through the generic MCP server only (no `ironclaw mcp add` CLI, no lifecycle hooks), and automatic extraction requires routines (cron). The TEE protects the runtime; TotalReclaw protects the data.
 
@@ -89,15 +89,13 @@ Not sure which one? Start at [install.md](install.md).
 
 ## Storage Modes
 
-There are two storage modes. The encryption is identical; the difference is where the encrypted data is stored. Every client supports the managed service. Only the MCP server is meant to support a self-hosted server (see the matrix above and [self-hosted-deployment.md](self-hosted-deployment.md)).
+Version 1 works with the managed service, on every client. Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). The table describes how it is meant to work ([self-hosted-deployment.md](self-hosted-deployment.md)).
 
-Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). What the tables say about it describes the intended design.
-
-| | Managed Service (default) | Self-Hosted |
+| | Managed Service | Self-Hosted (not available yet) |
 |---|---|---|
 | **Storage** | On-chain (Gnosis Chain) via The Graph | Your PostgreSQL database |
 | **Free tier** | 250 memories/month on Gnosis mainnet, permanent | Subject to your infrastructure |
 | **Pro tier** | a higher write limit (3,000 memories/month on Gnosis mainnet, permanent), import, and a custom extraction interval (see `totalreclaw_status` for current pricing) | N/A |
-| **Setup** | Pair in your browser through your client's setup guide | Run `server/`, then set `TOTALRECLAW_SELF_HOSTED=true` + `TOTALRECLAW_SERVER_URL` on the MCP server |
-| **Export / import (MCP server)** | Not available | Available |
-| **Consolidation tool** | Not available (no batch delete on-chain) | Available (MCP server) |
+| **Setup** | Pair in your browser through your client's setup guide | Run `server/` and point the client at it |
+| **Export / import (MCP server)** | Not available: export in the [web vault](https://app.totalreclaw.xyz), import with Hermes or OpenClaw | Planned |
+| **Consolidation tool** | Not available (no batch delete on-chain) | Planned |
