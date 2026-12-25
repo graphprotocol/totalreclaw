@@ -509,8 +509,8 @@ async function extractUnread(
   readable: (messages: unknown[]) => unknown[],
   /** The same for the kept turns, also when the event brought no messages. */
   readableKept: (messages: unknown[]) => unknown[],
-  /** Called once a part is read, or when there is nothing to read. */
-  took: () => void = () => {},
+  /** The reset mark: taken once a part is read (or nothing is left), failed with the model. */
+  resetMark?: { taken: () => void; failed: () => number },
   /** The history is one session: with the mark not in it, read all of it. */
   whole = false,
 ): Promise<string[]> {
@@ -583,6 +583,8 @@ async function extractUnread(
           texts.push(...facts.map((f) => f.text));
         }
       } catch (err) {
+        const given = storing ? 0 : resetMark?.failed();
+        if (given) logger.warn(`${hook}: the model failed twice at the same place; ${given} messages given up`);
         storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
         return false;
@@ -591,13 +593,13 @@ async function extractUnread(
       lease?.progress();
       sessionMarks.lostRead(session, unread.slice(at, Math.min(at + read, older)));
       at += read;
-      took();
+      resetMark?.taken();
       if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
     }
     // Nothing is left unread: an earlier failure of this session is over.
     extractionFailures.clear(session);
     readWorked();
-    took();
+    resetMark?.taken();
     return false;
   };
   // The session's one extraction: it waits for a running one, and an
@@ -5333,7 +5335,7 @@ const plugin = {
             readable,
             readableFor(ctx),
             // Not before: a session that could not be read comes again.
-            ending.taken,
+            ending,
             cut,
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.

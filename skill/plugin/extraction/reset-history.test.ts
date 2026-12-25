@@ -31,12 +31,15 @@ Object.assign(process.env, {
 /** The prompts the model got: the system prompt and the conversation. */
 let asked: Array<{ system: string; user: string }> = [];
 let down = false;
+/** A message with this word is refused every time. */
+const REFUSED = 'poison';
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   const body = init?.body ? JSON.parse(String(init.body)) : {};
   if (url.includes('/chat/completions')) {
     if (down) return json({ error: { message: 'down' } }, 500);
+    if (String(body.messages.at(-1).content).includes(REFUSED)) return json({ error: { message: 'content filter' } }, 400);
     asked.push({ system: String(body.messages[0].content), user: String(body.messages.at(-1).content) });
     return json({ choices: [{ message: { content: '{"topics":[],"facts":[]}' } }] });
   }
@@ -61,12 +64,13 @@ const settings = {
   agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
   models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
 };
+const warned: string[] = [];
 const { default: plugin } = await import('../index.js');
 type Hook = (event: unknown, ctx: unknown) => Promise<unknown>;
 const hooks = new Map<string, Hook>();
 const noop = (): void => {};
 plugin.register({
-  logger: { info: noop, warn: noop, error: noop, debug: noop },
+  logger: { info: noop, warn: (line: string) => { warned.push(line); }, error: noop, debug: noop },
   config: settings,
   pluginConfig: {},
   runtime: { agent: { session: { getSessionEntry: () => undefined } }, config: { current: () => settings } },
@@ -109,6 +113,15 @@ down = true;
 await reset('outage');
 down = false;
 assert((await reset('after')).read.join() === 'outage,after', 'a session the model failed on is read by the next reset');
+
+// A message the provider refuses every time holds back no later session.
+chat.push(said('user', `${REFUSED} is in this one`), said('assistant', 'Noted.'));
+await hooks.get('before_reset')!({ messages: [...chat], reason: 'new' }, ctx);
+chat.push(said('user', '/new'), said('assistant', 'New session started.'));
+await reset('held');
+assert(warned.some((l) => /failed twice at the same place; \d+ messages given up/.test(l)), 'the log says what is given up');
+const freed = await reset('free');
+assert(freed.read.join() === 'held,free', `after two failures at the same place the mark moves past it (${freed.read})`);
 
 // Long turns that no `agent_end` noted (an import ran): all of them are read,
 // though the mark in memory is from the session before.

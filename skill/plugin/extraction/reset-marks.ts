@@ -24,24 +24,30 @@ function keyOf(message: unknown): string {
   return hash(JSON.stringify([m?.role, m?.timestamp, m?.content]) ?? '');
 }
 
-function load(file: string): Record<string, string[]> {
+/** `at`: the mark. `retry`: where the history ended when a read first failed after it. */
+type Entry = { at: string[]; retry?: string[] };
+
+function load(file: string): Record<string, Entry> {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string[]>) : {};
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, Entry>) : {};
   } catch {
     return {}; // none yet, or damaged: the whole chat is taken, as before
   }
 }
 
 /**
- * The part of a reset's history that no earlier reset had, and `taken` to call
- * when this one takes it up.
+ * The part of a reset's history that no earlier reset had. `taken` when this
+ * one takes it up, `failed` when the model could not read it: after the second
+ * failure at the same place the mark moves past what failed first, so that a
+ * message the provider always refuses holds back no later session.
  */
-export function sinceLastReset(file: string, session: string, history: unknown[]): { messages: unknown[]; taken: () => void } {
+export function sinceLastReset(file: string, session: string, history: unknown[]): { messages: unknown[]; taken: () => void; failed: () => number } {
   const id = hash(session);
   const keys = history.map(keyOf);
+  const end = keys.slice(-MARK_MESSAGES).reverse();
   let from = 0;
-  const mark = load(file)[id];
+  const mark = load(file)[id]?.at;
   for (const key of Array.isArray(mark) ? mark : []) {
     // The first place: with two alike, more is read, not less.
     const at = keys.indexOf(key);
@@ -52,12 +58,13 @@ export function sinceLastReset(file: string, session: string, history: unknown[]
   }
   let saved = false;
   // Once: a read that goes on in the background must not undo a later reset.
-  const taken = (): void => {
+  const save = (next: (old: Entry | undefined) => Entry): void => {
     if (saved || !session || keys.length === 0) return;
     saved = true;
     const all = load(file);
+    const entry = next(all[id]);
     delete all[id];
-    all[id] = keys.slice(-MARK_MESSAGES).reverse();
+    all[id] = entry;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       fs.writeFileSync(`${file}.tmp`, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-MAX_SESSIONS))), { mode: 0o600 });
@@ -66,5 +73,18 @@ export function sinceLastReset(file: string, session: string, history: unknown[]
       // Not saved: the next reset takes the whole chat again.
     }
   };
-  return { messages: history.slice(from), taken };
+  return {
+    messages: history.slice(from),
+    taken: () => save(() => ({ at: end })),
+    /** Returns how many messages are given up: none at the first failure. */
+    failed: () => {
+      let given = 0;
+      save((old) => {
+        if (!old?.retry) return { at: old?.at ?? [], retry: end };
+        given = Math.max(0, Math.max(...old.retry.map((key) => keys.indexOf(key))) + 1 - from);
+        return { at: old.retry };
+      });
+      return given;
+    },
+  };
 }
