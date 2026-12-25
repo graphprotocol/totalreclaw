@@ -333,7 +333,8 @@ PROFILES = "profiles"
 PROFILES_CODE = "memory_off_several_profiles"
 PROFILES_NOTE = (
     "This Hermes serves several profiles, so I do not use memory here. Run each "
-    "profile alone (`gateway.standalone: true`)."
+    "profile alone: `gateway.standalone: true` in each other profile, and no "
+    "`gateway.multiplex_profiles: true` in the default one."
 )
 
 
@@ -380,7 +381,8 @@ PROFILES_CHAT_NOTICE = (
     "## TotalReclaw automatic memory is off\n"
     "Tell the user, in one or two sentences: \"As soon as you have a second Hermes profile, "
     "TotalReclaw's automatic memory is off, unless each profile runs alone "
-    "(`gateway.standalone: true`). Tools that need no model still work.\""
+    "(`gateway.standalone: true` in each other profile, and `gateway.multiplex_profiles: true` "
+    "removed from the default one). Tools that need no model still work.\""
 )
 _noticed_at = 0.0
 

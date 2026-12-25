@@ -39,6 +39,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+import shutil
+import re
+import platform
 import os
 import sys
 from pathlib import Path
@@ -179,6 +183,59 @@ def _other_credentials_source() -> bool:
     )
 
 
+def hermes_environment() -> Optional[Path]:
+    """The environment Hermes imports packages from, asked of Hermes itself (the
+    same question as the install guide). ``None`` when it cannot be known: no
+    ``hermes`` command, a Hermes without ``--run-module``, or an unexpected answer."""
+    hermes = shutil.which("hermes")
+    if not hermes:
+        return None
+    try:
+        out = subprocess.run(
+            [hermes, "--run-module", "site"], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=30,
+        ).stdout
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return None
+    found = re.search(r"^ *'(/[^']*)/lib(?:64)?/[^'/]+/site-packages',*$", out, re.MULTILINE)
+    if not found or not (Path(found[1]) / "pyvenv.cfg").is_file():
+        return None
+    return Path(found[1])
+
+
+def _check_environment() -> int:
+    """Print which Python and environment this check looks at. Returns the number
+    of issues: 1 when Hermes says that it runs another environment that has no
+    TotalReclaw."""
+    here = Path(sys.prefix).resolve()
+    print(_ok(f"Python {platform.python_version()} at {sys.executable} (environment {sys.prefix})"))
+    theirs = hermes_environment()
+    if theirs is not None:
+        if theirs.resolve() == here:
+            print(_ok("This is the environment that Hermes runs"))
+            return 0
+        if any(theirs.glob("lib*/python*/site-packages/totalreclaw-*.dist-info")):
+            print(_warn(
+                f"Hermes runs another environment: {theirs}. It has TotalReclaw too, and "
+                f"the checks below are not about that copy. Run `{theirs}/bin/totalreclaw doctor`."
+            ))
+            return 0
+        print(_fail(
+            f"Hermes runs another environment, without TotalReclaw: {theirs}. The checks below are about "
+            "this one. Install TotalReclaw into Hermes' environment "
+            "(docs/guides/hermes-setup.md#install-procedure)."
+        ))
+        return 1
+    installs = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser() / "installs"
+    managed = [p.resolve() for p in installs.glob("*/environments/*/venv")]
+    if managed and here not in managed:
+        print(_warn(
+            f"Hermes keeps its own environments under {installs}, and this is not one "
+            "of them. It may not be the one that Hermes runs."
+        ))
+    return 0
+
+
 def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str] = None) -> int:
     """Walk through a fixed checklist and print pass/fail for each step."""
     path = credentials_path if credentials_path is not None else CANONICAL_CREDENTIALS_PATH
@@ -186,6 +243,8 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
     setup_started = True
 
     print("TotalReclaw doctor — health check\n")
+
+    issues += _check_environment()
 
     # Check 0 — post-quantum TLS (#925). First, so it shows before setup too.
     # An advisory: it never counts as an issue.
