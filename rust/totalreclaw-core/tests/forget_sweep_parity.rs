@@ -400,3 +400,37 @@ fn a_duplicate_row_is_planned_once() {
     let plan = fs::plan_forget_sweep(&e, false, &[row.clone(), row]).unwrap();
     assert_eq!(plan.tombstone, vec!["c"]);
 }
+
+/// Whatever the write check refuses as a note in one sentence, the summary cleaning cuts:
+/// a summary must not be lost as a whole for one sentence.
+#[test]
+fn a_cleaned_summary_passes_the_write_check() {
+    let f = fixture("forget-guard-v1.json");
+    let mut seen = 0;
+    for c in cases(&f, "write_cases") {
+        // A request to forget that names no forgotten fact stays in a summary.
+        if c["expected"]["decision"] != "note" {
+            continue;
+        }
+        let entries = entries(&c["entries"]);
+        let text = format!(
+            "We wrote an agenda for Monday. {}. We named the wiki.",
+            s(&c["text"]).trim_end_matches(['.', '!', '?'])
+        );
+        let blob = json!({"id": "s", "text": text, "type": "summary", "source": "derived",
+            "created_at": "2026-01-01T00:00:00Z", "schema_version": "1.0"})
+        .to_string();
+        let cleaned = fs::clean_summary(&blob, &entries).expect("the other sentences stay");
+        let kept = parse(cleaned.blob);
+        let kept = s(&kept["text"]);
+        assert!(kept.contains("agenda") && kept.contains("wiki"), "{}: {kept}", c["name"]);
+        assert_eq!(
+            fg::check_forgotten_write(kept, None, &entries),
+            None,
+            "{}: {kept}",
+            c["name"]
+        );
+        seen += 1;
+    }
+    assert!(seen > 15, "only {seen}");
+}

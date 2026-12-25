@@ -80,7 +80,7 @@ Do NOT store temporary context (today's weather, a one-time task), generic knowl
 
 **Sensitive values (card numbers, IBANs, API keys, passwords, IDs).** \`totalreclaw_remember\` refuses them and returns \`blocked: "sensitive"\` with a message and a \`confirm_token\`. Relay the message to the user and wait. Only if they confirm in a later message, call it again with \`allow_sensitive=true\` and that \`confirm_token\`; without a token from an earlier turn the override is ignored.
 
-**Pinned memories.** \`totalreclaw_forget\`, \`totalreclaw_unpin\`, \`totalreclaw_retype\` and \`totalreclaw_set_scope\` on a pinned memory return \`confirmation_required\` with a message and a \`confirm_token\`, and change nothing. Relay the message and wait. Only if the user says yes in a later message, call the same tool again with the same arguments and that \`confirm_token\`. Never unpin, overwrite or forget a pinned memory on your own to make a new fact fit.
+**Pinned memories.** \`totalreclaw_forget\`, \`totalreclaw_unpin\`, \`totalreclaw_retype\` and \`totalreclaw_set_scope\` on a pinned memory return \`confirmation_required\` with a message and a \`confirm_token\`, and change nothing. Relay the message and wait. Only if the user says yes in a later message, call the same tool again with the same arguments and that \`confirm_token\`. The same holds for a \`totalreclaw_remember\` that \`replaces\` a pinned memory; in managed mode the memory that replaces it is pinned too. Never unpin, overwrite or forget a pinned memory on your own to make a new fact fit.
 
 Hygiene:
 - Check recalled memories before storing to avoid duplicates; store-time dedup also runs.
@@ -113,7 +113,7 @@ All three work by supersession: they write a new claim with the override and lin
 - Memories marked \`pinned: true\` are ones the user chose to protect. Never forget a pinned memory unless the user asked to forget that specific memory. When the user reverses a pinned decision, remember the new decision and ask whether to unpin or remove the old one.
 
 ## End of conversation
-When a substantive conversation ends (goodbye, topic resolved, natural close), call totalreclaw_debrief with the key takeaways: what it was about, what was decided, what was tried and how it went, what is unfinished. Skip casual conversations. At most 5 items, each 1-3 sentences, type "summary" or "context", importance 7-8.
+When a substantive conversation ends (goodbye, topic resolved, natural close), call totalreclaw_debrief with the key takeaways: what it was about, what was decided, what was tried and how it went, what is unfinished. Skip casual conversations. At most 5 items, each 1-3 sentences, type "summary" or "context", importance 7-8. Leave out memory work: requests to save, change or forget a memory, and the answers to them. What was decided or done stays in, also work on files and code, and also when the user asked you to remember it. Write nothing about a thing the user asked to forget or not to store, not even that they asked.
 
 ## Other tips
 - If your agent supports background routines, a routine that calls totalreclaw_remember after conversations helps make sure nothing is missed.

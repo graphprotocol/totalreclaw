@@ -232,6 +232,8 @@ import {
   clearPartialInstallMarker,
   patchOpenClawConfig,
   conversationAccessRefused,
+  memoryCoreNote,
+  loadsMemoryCoreBesideSlot,
   removeFileIfPresent,
   checkCredentialsFileMode,
   type OnboardingState,
@@ -1948,6 +1950,10 @@ async function storeExtractedFacts(
      */
     skipStoreGate?: boolean;
     askedIds?: string[];
+    /** Store the fact pinned: it takes the place of a pinned one. */
+    pinned?: boolean;
+    /** A confirmed replacement whose new fact is already stored: remove this one, store nothing. */
+    removeOnly?: string;
     /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
     judge?: boolean;
     /** Told how many the sensitive-data check left out. */
@@ -2017,7 +2023,7 @@ async function storeExtractedFacts(
 
   // Tombstone (forget) a stored fact: queued into the batch in subgraph mode,
   // a REST delete in self-hosted mode. Each id at most once per batch.
-  const tombstoneFact = async (rawId: string, why: string): Promise<void> => {
+  const tombstoneFact = async (rawId: string, why: string): Promise<boolean> => {
     // The tombstone carries the payload id: it lands on the fact on V1 (bare)
     // and V2 (the mapping prefixes the sender). Another account's id is refused.
     let id = rawId;
@@ -2026,10 +2032,10 @@ async function storeExtractedFacts(
         id = ownPayloadId(subgraphOwner, rawId);
       } catch (err) {
         logger.warn(`${why}: refused to tombstone ${rawId}: ${err instanceof Error ? err.message : String(err)}`);
-        return;
+        return false;
       }
     }
-    if (tombstonedIds.has(id)) return;
+    if (tombstonedIds.has(id)) return true;
     tombstonedIds.add(id);
     if (isSubgraphMode()) {
       const tombstone: FactPayload = {
@@ -2057,9 +2063,15 @@ async function storeExtractedFacts(
         logger.info(`${why}: removed one fact (id#${idTag})`);
       } catch (delErr) {
         logger.warn(`${why}: delete failed (id#${idTag}): ${errLabel(delErr)}`);
+        return false;
       }
     }
+    return true;
   };
+
+  if (opts?.removeOnly && !(await tombstoneFact(opts.removeOnly, 'Replace (confirmed)'))) {
+    throw new Error('the old memory could not be removed');
+  }
 
   // Plugin v3.0.0: always emit Memory Taxonomy v1 JSON blobs. The
   // TOTALRECLAW_TAXONOMY_VERSION opt-in and the TOTALRECLAW_CLAIM_FORMAT
@@ -2178,6 +2190,7 @@ async function storeExtractedFacts(
         // field; survives the core validator strip via re-attach in
         // `buildCanonicalClaimV1`.
         embeddingModelId: getEmbeddingModelId(),
+        pinStatus: opts?.pinned ? 'pinned' : undefined,
       });
 
       const factId = crypto.randomUUID();
@@ -2354,6 +2367,7 @@ async function storeExtractedFacts(
   // stored total (never the input length), so a partially failed batch
   // reports only what landed on-chain.
   let batchError: string | undefined;
+  let oldRemains = false; // a replacement landed and the removal of the old fact did not
   guard.recheck(pendingPayloads, payloadKinds, written); // forgotten while we worked
   if (pendingPayloads.length > 0 && isSubgraphMode()) {
     const batchConfig = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: subgraphOwner ?? undefined };
@@ -2379,6 +2393,14 @@ async function storeExtractedFacts(
         logger.info(`Batch group of ${g.batchSize}: submitted on-chain (tx=${g.txHash.slice(0, 10)}…)`);
       }
       if (!submitResult.success) {
+        // `stored` above assumes the removals landed. A split batch lists what did.
+        const landed = new Set((submitResult as { stored?: Buffer[] }).stored ?? []);
+        const facts = pendingPayloads.filter((_, i) => payloadKinds[i] === 'fact');
+        if (opts?.skipStoreGate && facts.length > 0 && queuedRemovals.length > 0
+          && facts.every((p) => landed.has(p)) && !queuedRemovals.some((r) => landed.has(r.payload))) {
+          oldRemains = true;
+          stored = facts.length;
+        }
         if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) quotaRefusedAt = Date.now();
         batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${submitResult.errors.join('; ')}`;
         logger.warn(batchError);
@@ -2426,7 +2448,7 @@ async function storeExtractedFacts(
   // call will fetch the same on-chain nonce and hit AA25 ("invalid account nonce").
   // Throwing forces all callers (import loops, chunk handlers) to stop submitting.
   if (batchError) {
-    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`), { stored });
+    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`), { stored, oldRemains });
   }
   if (stored === 0 && failedFacts > 0) {
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
@@ -3035,6 +3057,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
 // Plugin definition
 // ---------------------------------------------------------------------------
 
+let loggedMemoryCore: string | undefined;
+
 const plugin = {
   id: 'totalreclaw',
   name: 'TotalReclaw',
@@ -3055,6 +3079,13 @@ const plugin = {
       version: (api as { runtime?: { version?: string } }).runtime?.version,
       restartOff: (api.config as { commands?: { restart?: boolean } } | undefined)?.commands?.restart === false,
     });
+    // While OpenClaw only lists CLI commands, reading `api.runtime` throws.
+    let hostVersion: string | undefined;
+    try {
+      hostVersion = thisGateway().version;
+    } catch {
+      hostVersion = undefined;
+    }
     // Earlier versions kept recall results in a file, and served them after a forget.
     removeFileIfPresent(CONFIG.cachePath);
     // NOTE: the body of register() below is intentionally NOT re-indent
@@ -3220,10 +3251,13 @@ const plugin = {
       // openclaw.json at startup, not dynamically). We emit a warn so
       // the user and ops scripts know to trigger a restart.
       try {
-        // pluginVersion is still passed for signature stability; as of rc.20
-        // (#402) patchOpenClawConfig no longer consumes it (the Fix #6 installs
-        // self-heal it fed was retired).
-        const patchResult = patchOpenClawConfig(undefined, pluginVersion ?? undefined);
+        const patchResult = patchOpenClawConfig(undefined, hostVersion);
+        const memoryCore = memoryCoreNote(undefined, hostVersion);
+        // OpenClaw calls register() several times in one process: say it once.
+        if (memoryCore && memoryCore.text !== loggedMemoryCore) {
+          loggedMemoryCore = memoryCore.text;
+          api.logger[memoryCore.on ? 'warn' : 'info'](`TotalReclaw: ${memoryCore.text}`);
+        }
         if (conversationAccessRefused()) {
           api.logger.warn(
             'TotalReclaw: plugins.entries.totalreclaw.hooks.allowConversationAccess is false in openclaw.json. ' +
@@ -3261,8 +3295,7 @@ const plugin = {
           // (registered ~400 lines below) under the same scanner-safe
           // pattern.
           api.logger.warn(
-            'TotalReclaw: updated openclaw.json with required 2026.5.x keys ' +
-              '(hooks.allowConversationAccess + channels.telegram.streaming.mode).',
+            'TotalReclaw: updated openclaw.json with the keys that the plugin needs.',
           );
           // Sent when the service starts, which happens in the gateway only.
           api.logger.warn('TotalReclaw: the gateway must restart to apply this.');
@@ -3272,6 +3305,10 @@ const plugin = {
             'TotalReclaw: failed to auto-patch openclaw.json for OpenClaw 2026.5.x ' +
               'compatibility. If memory hooks are silently disabled, add this key ' +
               'manually: plugins.entries.totalreclaw.hooks.allowConversationAccess=true. ' +
+              (loadsMemoryCoreBesideSlot(hostVersion)
+                ? "If memory_search searches OpenClaw's files and not your memories, also set " +
+                  'plugins.entries.memory-core.enabled=false. '
+                : '') +
               '(The memory slot is set by OpenClaw itself on plugin install/enable; ' +
               'if the slot is wrong, run: openclaw plugins enable totalreclaw)',
           );
@@ -3482,6 +3519,7 @@ const plugin = {
             credentialsPath: CREDENTIALS_PATH,
             statePath: CONFIG.onboardingStatePath,
             logger: api.logger,
+            statusNote: () => memoryCoreNote(undefined, hostVersion)?.text,
             // 3.3.1-rc.18 — wire the pair flow into onboard so the
             // `--pair-only` flag (issue #95) can delegate to it without
             // duplicating session-store / URL-builder logic. Same deps
@@ -4052,6 +4090,7 @@ const plugin = {
           }
           if (sub === 'status') {
             // Non-secret summary — never shows the mnemonic.
+            const memoryCore = memoryCoreNote(undefined, hostVersion)?.text;
             let stateLabel: string;
             try {
               const state = resolveOnboardingState(CREDENTIALS_PATH, CONFIG.onboardingStatePath);
@@ -4065,6 +4104,7 @@ const plugin = {
                 (stateLabel === 'active'
                   ? 'Memory tools are active on this machine.'
                   : 'Memory tools are gated. Run `openclaw totalreclaw onboard` (local) or `openclaw totalreclaw pair` (remote) to complete setup.') +
+                (memoryCore ? `\n${memoryCore}` : '') +
                 (noModelReason() ? `\nAutomatic memory is off. ${noModelReason()}` : agentsOffNotes().map((note) => `\n${note}`).join('')) +
                 (embeddingLoadFailed()
                   ? '\nThe embedding model did not load. Search matches words only, and memories saved now are not found by meaning. ' +

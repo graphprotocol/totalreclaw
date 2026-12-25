@@ -59,6 +59,14 @@ Your job is to capture what turn-by-turn extraction MISSED. Focus on:
 Do NOT repeat facts already stored. Only add genuinely new information that provides
 broader context a future conversation would benefit from.
 
+Leave out memory work: requests to save, change or forget a memory, and the
+answers to them. What was decided or done stays in, also work on files and code,
+and also when the user asked you to remember it.
+A thing the user asked you to forget or not to store is left
+out, with everything said about it. Example: the user has you forget their address
+and asks for team names. Write about the team names only: nothing about the address,
+not even "User asked to delete a memory".
+
 Return a JSON array (no markdown, no code fences):
 [{"text": "...", "type": "summary|context", "importance": N}]
 
@@ -68,7 +76,8 @@ Return a JSON array (no markdown, no code fences):
 - Maximum 5 items (debriefs should be concise, not exhaustive)
 - Each item should be 1-3 sentences, self-contained
 
-If the conversation was too short or trivial to warrant a debrief, return: []`;
+If nothing else is left, or the conversation was too short or trivial to warrant a
+debrief, return: []`;
 
 // ---------------------------------------------------------------------------
 // Parser (legacy free-form path — kept for backward compat)
@@ -174,7 +183,14 @@ export const debriefToolDefinition = {
     properties: {
       crystal: {
         type: 'object',
-        description: 'Preferred. Structured Crystal session summary (narrative required).',
+        // Here and not in the tool description, which is limited to 500 characters.
+        description:
+          'Preferred. Structured Crystal session summary (narrative required). ' +
+          'Leave out memory work: requests to save, change or forget a memory, and the answers to them. ' +
+          'What was decided or done stays in, also work on files and code, and also when the user asked you to remember it' +
+          ' ("Remember that we take the blue logo": the choice of the logo stays in). ' +
+          'Write nothing about a thing the user asked to forget or not to store, not even that they asked. ' +
+          'Nothing else left: do not call this tool.',
         properties: {
           narrative: { type: 'string', description: '1-2 sentence session summary (will be embedded)' },
           key_outcomes: { type: 'array', items: { type: 'string' }, description: 'Decisions made, bugs fixed, conclusions reached' },
@@ -188,7 +204,9 @@ export const debriefToolDefinition = {
       },
       facts: {
         type: 'array',
-        description: 'Legacy (backward compat). Free-form debrief items; used only when `crystal` is absent.',
+        description:
+          'Legacy (backward compat). Free-form debrief items; used only when `crystal` is absent. ' +
+          'Leave out the same as in `crystal`: memory work, and everything about a thing the user asked to forget or not to store.',
         items: {
           type: 'object',
           properties: {

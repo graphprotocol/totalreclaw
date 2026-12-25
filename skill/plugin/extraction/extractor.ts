@@ -894,6 +894,14 @@ Your job is to capture what turn-by-turn extraction MISSED. Focus on:
 Do NOT repeat facts already stored. Only add genuinely new information that provides
 broader context a future conversation would benefit from.
 
+Leave out memory work: requests to save, change or forget a memory, and the
+answers to them. What was decided or done stays in, also work on files and code,
+and also when the user asked you to remember it.
+A thing the user asked you to forget or not to store is left
+out, with everything said about it. Example: the user has you forget their address
+and asks for team names. Write about the team names only: nothing about the address,
+not even "User asked to delete a memory".
+
 Return a JSON array (no markdown, no code fences):
 [{"text": "...", "type": "summary|context", "importance": N}]
 
@@ -903,7 +911,8 @@ Return a JSON array (no markdown, no code fences):
 - Maximum 5 items (debriefs should be concise, not exhaustive)
 - Each item should be 1-3 sentences, self-contained
 
-If the conversation was too short or trivial to warrant a debrief, return: []`;
+If nothing else is left, or the conversation was too short or trivial to warrant a
+debrief, return: []`;
 
 export interface DebriefItem {
   text: string;
@@ -1029,12 +1038,20 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 - topics_discussed: the main subjects covered
 - importance: 7-10 (8 default)
 
-Do NOT repeat facts already stored. Return null for trivial or very short conversations.
+Do NOT repeat facts already stored.
+
+Leave out memory work: requests to save, change or forget a memory, and the
+answers to them. What was decided or done stays in, also work on files and code,
+and also when the user asked you to remember it.
+A thing the user asked you to forget or not to store is left
+out in every field, with everything said about it. Example: the user has you
+forget their address and asks for team names. Write about the team names only:
+nothing about the address, not even "User asked to delete a memory".
 
 ${_CRYSTAL_COMMON_FIELDS}
 
 Also include "topics_discussed": ["topic 1", "topic 2"] in the object.
-Return null (not an object) for trivial or very short conversations.`;
+Return null (not an object) when nothing else is left, or for trivial or very short conversations.`;
 
 export const CRYSTAL_SYSTEM_PROMPT_CODING = `You are crystallising a finished coding session into one structured session summary.
 
@@ -1049,12 +1066,20 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 - files_affected: file paths mentioned or worked on (extract from assistant messages)
 - importance: 7-10 (8 default)
 
-Do NOT repeat facts already stored. Return null for trivial or very short sessions.
+Do NOT repeat facts already stored.
+
+Leave out memory work: requests to save, change or forget a memory, and the
+answers to them. What was decided or done stays in, also work on files and code,
+and also when the user asked you to remember it.
+A thing the user asked you to forget or not to store is left
+out in every field, with everything said about it. Example: the user has you
+forget their address and asks for team names. Write about the team names only:
+nothing about the address, not even "User asked to delete a memory".
 
 ${_CRYSTAL_COMMON_FIELDS}
 
 Also include "files_affected": ["/path/to/file.ts", ...] in the object (may be []).
-Return null (not an object) for trivial or very short sessions.`;
+Return null (not an object) when nothing else is left, or for trivial or very short sessions.`;
 
 /** Parse an LLM Crystal response into a CrystalMetadata + narrative pair. */
 export function parseCrystalResponse(

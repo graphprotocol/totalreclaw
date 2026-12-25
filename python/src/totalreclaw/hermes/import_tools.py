@@ -31,6 +31,8 @@ import re
 import uuid
 
 from ..phrase_account import not_configured_message
+from totalreclaw.pii import asked_subject
+
 from . import consent_tokens
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -482,13 +484,14 @@ def _mint_disclosure_token(source: str) -> str:
     through the disclosure_required response before consent can be asserted.
     #437 (rc5): stored HASHED at rest (see :mod:`hermes.consent_tokens`).
     """
-    return consent_tokens.mint("disclosure", source)
+    return consent_tokens.mint("disclosure", asked_subject(source) or f"{source}\x00")
 
 
 def _redeem_disclosure_token(source: str, token) -> bool:
     """Consume a pending disclosure token for *source*. One-time use; hashed
     lookup, 1h TTL (see :mod:`hermes.consent_tokens`)."""
-    return consent_tokens.redeem("disclosure", source, token)
+    subject = asked_subject(source)
+    return subject is not None and consent_tokens.redeem("disclosure", subject, token)
 
 
 def _disclosure_consent_ok(source: str, args: dict, resume_id: Optional[str] = None) -> bool:
