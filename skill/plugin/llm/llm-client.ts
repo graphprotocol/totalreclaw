@@ -1348,7 +1348,8 @@ async function chatCompletionHost(
         _cachedConfig = null;
         _noModel = `${NO_OWNER}${SET_EXTRACTION_LLM}.`;
       }
-      throw new Error(`the model call through OpenClaw failed (${type}${typeof code === 'string' && /^[A-Z_]{1,60}$/.test(code) ? ` ${code}` : ''})`);
+      const known = typeof code === 'string' && /^[A-Z_]{1,40}$/.test(code) ? code : undefined;
+      throw Object.assign(new Error(`the model call through OpenClaw failed (${type}${known ? ` ${known}` : ''})`), known ? { code: known } : {});
     }
     if (signal.aborted) throw new Error('the model call through OpenClaw reached our time limit (timeout)');
     const text = typeof result?.text === 'string' ? result.text : '';

@@ -161,6 +161,26 @@ def test_crystal_emitted_with_llm(monkeypatch):
     assert all(a["extra_metadata"]["import_source"] == "gemini" for a in atomic)
 
 
+@pytest.mark.parametrize("answer", ["{}", '{"title": "", "summary": "User asked to forget something"}'])
+def test_no_crystal_when_the_model_answers_without_a_title(monkeypatch, answer):
+    """The prompt asks for ``{}`` when nothing else is left than what the user
+    asked to forget. A title made from the top fact would name just that."""
+    _install_fake_embedding(monkeypatch)
+    client = _BatchClient()
+
+    async def fake_extract(messages, timestamp):
+        return [{"text": "User moved to Berlin", "type": "fact", "importance": 8}]
+
+    async def completion(prompt):
+        return answer
+
+    engine = ImportEngine(client=client, llm_extract=fake_extract, llm_completion=completion)
+    result = asyncio.run(engine.process_batch(source="gemini", content=_GEMINI_ONE_CONVO))
+    assert result.is_complete and not result.errors
+    kinds = [(p.get("extra_metadata") or {}).get("subtype") for p in _payloads(client)]
+    assert kinds and "session_crystal" not in kinds
+
+
 def test_crystal_synthetic_fallback_on_bad_llm(monkeypatch):
     _install_fake_embedding(monkeypatch)
     client = _BatchClient()
