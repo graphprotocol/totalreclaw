@@ -480,7 +480,7 @@
       "properties": {
         "crystal": {
           "type": "object",
-          "description": "Preferred. Structured Crystal session summary (narrative required). Leave out memory work: requests to save, change or forget a memory, and the answers to them. What was decided or done stays in, also work on files and code, and also when the user asked you to remember it (\"Remember that we take the blue logo\": the choice of the logo stays in). Write nothing about a thing the user asked to forget or not to store, not even that they asked. Nothing else left: do not call this tool.",
+          "description": "Preferred. Structured Crystal session summary (narrative required). Leave out memory work: requests to save, change or forget a memory, and the answers to them. What was decided or done stays in, also work on files and code, and also when the user asked you to remember it (\"Remember that we take the blue logo\": the choice of the logo stays in). Pinning a memory, allowing this memory in a chat, the rules for deleting from it and how it works are memory work too. Work on another product's memory, on pinning or on deletion rules stays in. Never put a password, key, recovery phrase, card number or ID number in it. Write nothing about a thing the user asked to forget or not to store, not even that they asked. Nothing else left: do not call this tool.",
           "properties": {
             "narrative": {
               "type": "string",

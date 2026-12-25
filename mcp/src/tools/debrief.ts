@@ -25,6 +25,11 @@ export interface DebriefItem {
 // Canonical Debrief Prompt (exported for use by host agents and other clients)
 // ---------------------------------------------------------------------------
 
+/** In the prompt, and in the `crystal` text that the host's model reads. */
+const MEMORY_TALK_LEFT_OUT = `Pinning a memory, allowing this memory in a chat, the rules for deleting from
+it and how it works are memory work too. Work on another product's memory, on
+pinning or on deletion rules stays in.`;
+
 export const DEBRIEF_SYSTEM_PROMPT = `You are reviewing a conversation that just ended. The following facts were
 already extracted and stored during this conversation:
 
@@ -46,9 +51,7 @@ broader context a future conversation would benefit from.
 Leave out memory work: requests to save, change or forget a memory, and the
 answers to them. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
-Pinning a memory, allowing this memory in a chat, the rules for deleting from
-it and how it works are memory work too. Work on another product's memory, on
-pinning or on deletion rules stays in.
+${MEMORY_TALK_LEFT_OUT}
 A thing the user asked you to forget or not to store is left
 out, with everything said about it. Example: the user has you forget their address
 and asks for team names. Write about the team names only: nothing about the address,
@@ -148,6 +151,8 @@ export const debriefToolDefinition = {
           'Leave out memory work: requests to save, change or forget a memory, and the answers to them. ' +
           'What was decided or done stays in, also work on files and code, and also when the user asked you to remember it' +
           ' ("Remember that we take the blue logo": the choice of the logo stays in). ' +
+          MEMORY_TALK_LEFT_OUT.replace(/\n/g, ' ') +
+          ' Never put a password, key, recovery phrase, card number or ID number in it. ' +
           'Write nothing about a thing the user asked to forget or not to store, not even that they asked. ' +
           'Nothing else left: do not call this tool.',
         properties: {
