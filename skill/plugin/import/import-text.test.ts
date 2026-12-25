@@ -155,7 +155,7 @@ const parts = [conversation('a', [11000, 100, 11000, 100, 11000]), conversation(
   refuse = 'a-4-';
   const { id, state } = await run(parts);
   check(state?.status === 'failed' && state.part_offsets?.['0'] === 4, 'the next part of a chunk is kept');
-  check(state.errors.join().includes(`--file "${file}" --resume ${id}`), 'the command names the stored file');
+  check(state.errors.join().includes(`--file '${file}' --resume ${id}`), 'the command names the stored file');
   refuse = '';
   // As after a crash: the state is still `running`.
   fs.writeFileSync(statePath(id), JSON.stringify({ ...state, status: 'running', errors: [] }));
@@ -334,26 +334,53 @@ const parts = [conversation('a', [11000, 100, 11000, 100, 11000]), conversation(
 
 // Two imports at once: the one that ends first does not end the pause.
 {
-  const begin = async (tag: string) => {
+  /** An import that runs: its id, and the promise that ends with it. */
+  const begin = async (tag: string, stopAfterStart?: (stop: () => void) => void) => {
     const own = path.join(HOME, `${tag}.json`);
     fs.writeFileSync(own, JSON.stringify([conversation(tag, [100, 100])]));
-    const result = await handlePluginImportFrom({ source: 'chatgpt', file_path: own, disclosure_confirmed: true }, log);
-    return result.import_id as string;
-  };
-  const ends = async (id: string) => {
-    for (let i = 0; i < 400 && readImportState(id)?.status === 'running'; i++) await new Promise((ok) => setTimeout(ok, 25));
-    await new Promise((ok) => setTimeout(ok, 50));
+    let id = '';
+    let done!: Promise<Record<string, unknown>>;
+    await new Promise<void>((started, failed) => {
+      const limit = setTimeout(() => failed(new Error('the import did not start')), 20_000);
+      done = handlePluginImportFrom({ source: 'chatgpt', file_path: own, disclosure_confirmed: true }, log, undefined, {
+        started: (info) => { clearTimeout(limit); id = info.importId; stopAfterStart?.(info.stop); started(); },
+      });
+    });
+    return { id, done, own };
   };
   hold = 'slow-0-';
   const slow = await begin('slow');
   const quick = await begin('quick');
-  await ends(quick);
-  check(readImportState(slow)?.status === 'running' && isImportInProgress(), 'two imports: the pause stays while one still runs');
+  await quick.done;
+  check(readImportState(slow.id)?.status === 'running' && isImportInProgress(), 'two imports: the pause stays while one still runs');
   held!();
-  await ends(slow);
+  const result = await slow.done;
+  check(result.status === 'completed' && result.success === true, 'the call ends when the import does');
   check(!isImportInProgress(), 'two imports: the pause ends with the last one');
+// Every part refused: it says so, with a code and no text of the file.
+{
+  refuse = 'none-0-';
+  const { result, state } = await run([conversation('none', [100, 100])]);
+  refuse = '';
+  check(result.success === false && result.status === 'failed' && state?.status === 'failed', 'nothing read: the import fails');
+  check(/^Nothing was read\. .*Could not read 1 of 1 parts.* Reason: .*http_400/.test(String(result.error)) && !String(result.error).includes('word '), `and it says why (${String(result.error)})`);
 }
-
+// Stopped while it runs, as by Ctrl-C: a resume reads the rest.
+{
+  held = undefined;
+  hold = 'halt-0-';
+  let stop!: () => void;
+  const halted = await begin('halt', (s) => { stop = s; });
+  for (let i = 0; i < 2000 && !held; i++) await new Promise((ok) => setTimeout(ok, 10));
+  stop();
+  const stopped = readImportState(halted.id);
+  check(stopped?.status === 'failed' && stopped.errors.join().includes(`--resume ${halted.id}`), 'stopped: the state says how to go on');
+  held!();
+  await halted.done;
+  const again = await handlePluginImportFrom({ source: 'chatgpt', file_path: halted.own, resume_id: halted.id, disclosure_confirmed: true }, log);
+  check(again.status === 'completed', 'and a resume finishes it');
+}
+}
 server.close();
 fs.rmSync(HOME, { recursive: true, force: true });
 console.log(`# ${failed} failed`);

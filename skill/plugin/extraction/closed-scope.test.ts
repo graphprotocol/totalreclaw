@@ -66,13 +66,19 @@ const closed = new AsyncLocalStorage<boolean>();
 let answered = 0;
 /** True: the host refuses every call, as it does for a plugin it has replaced. */
 let retired = false;
-async function complete(): Promise<{ text: string; stopReason: string }> {
+let asked = 0;
+/** Set: a call waits for it before it is answered. */
+let gate: ((prompt: string) => Promise<void> | undefined) | undefined;
+let reply = '{"topics":[],"facts":[]}';
+async function complete(params: { messages: Array<{ content: string }> }): Promise<{ text: string; stopReason: string }> {
+  asked++;
+  await gate?.(params.messages[0].content);
   await null;
   if (retired || closed.getStore()) {
     throw Object.assign(new Error('Async work scope is closed'), { name: 'LlmCompleteError', code: 'LLM_RUNTIME_LIFECYCLE' });
   }
   answered++;
-  return { text: '{"topics":[],"facts":[]}', stopReason: 'stop' };
+  return { text: reply, stopReason: 'stop' };
 }
 
 const settings = {
@@ -85,6 +91,7 @@ const hooks = new Map<string, Hook>();
 const lines: string[] = [];
 const log = (line: string) => { lines.push(line); };
 const noop = (): void => {};
+let service: { stop: () => void } | undefined;
 const api = {
   logger: { info: log, warn: log, error: log, debug: noop },
   config: settings,
@@ -94,7 +101,7 @@ const api = {
     config: { current: () => settings },
     llm: { complete },
   },
-  registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
+  registerTool: noop, registerService: (s: { stop: () => void }) => { service = s; }, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
   on: (name: string, fn: Hook) => { hooks.set(name, fn); },
 } as unknown as Parameters<typeof plugin.register>[0];
 plugin.register(api);
@@ -138,8 +145,44 @@ for (const [load, host] of [[async () => ({}), 'a host without the function'], [
   assert((await closed.run(true, () => call(async () => closed.getStore()))) === true, `${host}: called directly`);
 }
 
+// More than the hook reads itself: the rest is read after it, in work that is
+// closed just the same. A stop then says what has not been read.
+const long = (session: string) => Array.from({ length: 7 }, (_, i) => [
+  { role: 'user', content: `${session}${i} ${'and more '.repeat(1300)}` },
+  { role: 'assistant', content: 'Noted.' },
+]).flat();
+let release = (): void => {};
+// A session seen before: a first read would take the last 6 messages only.
+await inClosedScope('agent_end', 'big');
+asked = 0;
+answered = 0;
+lines.length = 0;
+// The last part is read after the hook. (The summary holds only the start of the chat.)
+const held = new Promise<void>((r) => { release = r; });
+gate = (prompt) => (prompt.startsWith('Extract ') && prompt.includes('big6 ') ? held : undefined);
+await closed.run(true, () => hooks.get('before_reset')!({ messages: [...messages('big'), ...long('big')], reason: 'new' }, ctx('big')));
+service!.stop();
+assert(lines.some((l) => /a reset was being read: up to [1-9]\d* messages not read/.test(l)), 'a stop says what a reset has not read');
+lines.length = 0;
+release();
+for (let i = 0; i < 100 && answered < 8; i++) await new Promise((r) => setTimeout(r, 50));
+assert(answered === 8 && !notRead(), `the part after the hook reaches the model too (${answered})`);
+gate = undefined;
+lines.length = 0;
+service!.stop();
+assert(!lines.some((l) => /a reset was being read/.test(l)), 'and afterwards a stop says nothing of it');
+
+reply = 'I cannot say.';
+await inClosedScope('before_reset', 'prose', 4);
+assert(lines.some((l) => /session summary: the model's reply could not be read/.test(l)), 'a summary reply that is no JSON is logged');
+reply = 'null';
+await inClosedScope('before_reset', 'nothing', 4);
+assert(!lines.some((l) => /reply could not be read/.test(l) && /summary/.test(l)), 'a reply of null is no summary, and no line');
+
 retired = true;
+asked = 0;
 await inClosedScope('before_reset', 'retired', 4);
+assert(asked === 2, `a refused call is not made a second time (${asked} calls: the part and the summary)`);
 assert(lines.some((l) => /before_reset: extraction failed \(reason=llm_error LLM_RUNTIME_LIFECYCLE\); \d+ messages not read/.test(l)), 'a refused call is logged with its code');
 assert(lines.some((l) => /Crystal failed: .*code=LLM_RUNTIME_LIFECYCLE/.test(l) && !/network/.test(l)), 'the summary too');
 

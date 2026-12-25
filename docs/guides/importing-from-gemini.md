@@ -46,7 +46,7 @@ The flow:
 
 1. **Dry run first**: the tool returns an estimate: the number of parts, the memories and the minutes.
 2. **Privacy disclosure**: the agent shows what will be sent to your LLM provider for extraction (see [Privacy disclosure](#privacy-disclosure) below) and asks for explicit confirmation.
-3. **Background execution** (OpenClaw + Hermes): the actual extraction runs out-of-band. You can keep chatting with your agent and ask "how's the import?" any time.
+3. **Extraction**: on OpenClaw, the `import from` command runs until the import is done and shows its progress. In Hermes it runs in the background, and you can ask "how's the import?" at any time.
 4. **Completion notification**: when the import finishes, your agent injects a system message on your next turn — e.g., *"Import done. 234 memories stored, 18 dups skipped."*
 
 ---
@@ -91,7 +91,7 @@ This is the same trade-off that applies to the `conversations.json` path for Cha
 
 - **Hard cap**: 500 MB per import file. Larger exports are rejected up-front with guidance to split.
 - **RAM check**: an import needs free RAM of about 2× the file size. If there is less, it stops with a clear error before it loads the file.
-- **Large exports** (3,000+ conversations): expect 10-60+ minutes depending on your LLM provider and rate limits. Background execution on OpenClaw + Hermes means you can keep using your agent during the import.
+- **Large exports** (3,000+ conversations): expect 10-60+ minutes depending on your LLM provider and rate limits. On OpenClaw, leave the command running; if it is stopped, `--resume <id>` goes on. In Hermes you can keep using your agent during the import.
 
 ---
 
@@ -116,7 +116,7 @@ This parses the export and shows the estimate without storing anything. Review a
 
 ## Abort + resume
 
-- **Abort**: say "stop the import" — the background loop exits at the next chunk boundary. Already-stored facts stay (dedup makes resume idempotent).
+- **Abort**: in Hermes, say "stop the import"; on OpenClaw, press Ctrl-C (you can resume) or run `openclaw totalreclaw import abort <id>`. The import stops at the next chunk boundary. On OpenClaw the command ends within a few seconds, so the part being stored can be stored again on resume. Already-stored facts stay (dedup makes resume idempotent).
 - **Resume**: re-run the import with the same file. State persists in `~/.totalreclaw/import-state/<import_id>.json`; the loop picks up from the last completed chunk. In Hermes, a restart ends a running import: run the same import again. On OpenClaw, the gateway resumes it on its own if the previous run was less than 1 hour ago.
 
 ---

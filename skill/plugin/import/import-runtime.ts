@@ -4,7 +4,7 @@
 //
 // The CLI import surface (`openclaw totalreclaw import from|status|abort`):
 // adapter parsing, the two-pass smart-import pipeline (profile + triage via
-// @totalreclaw/core WASM), background batch/chunk execution, and import-state
+// @totalreclaw/core WASM), batch/chunk execution, and import-state
 // bookkeeping. Self-contained except for `storeExtractedFacts` (which closes
 // over the plugin session keys and stays in index.ts) — injected via
 // configureImportRuntime(). Owns the running-imports count that the
@@ -137,8 +137,32 @@ function unreadMessage(state: Pick<ImportState, 'import_id' | 'source' | 'file_p
 }
 
 function resumeCommand(state: Pick<ImportState, 'import_id' | 'source' | 'file_path'>): string {
-  const file = state.file_path ? `"${state.file_path}"` : '<path>';
+  // Single quotes: the shell runs nothing inside them. Windows file names hold no `"`.
+  const quoted = (p: string): string =>
+    process.platform === 'win32' ? `"${p}"` : `'${p.replaceAll("'", `'\\''`)}'`;
+  const file = state.file_path ? quoted(state.file_path) : '<path>';
   return `\`openclaw totalreclaw import from ${state.source} --file ${file} --resume ${state.import_id}\``;
+}
+
+/** What a caller can see of a running import. */
+export interface ImportWatch {
+  /** The import runs now. `stop` leaves a state that a resume picks up. */
+  started?(info: { importId: string; parts: number; minutes: number; resume: string; stop: () => void }): void;
+  progress?(read: number, parts: number, stored: number): void;
+  /** A step of the overview that is read before the first part. */
+  planning?(step: number, steps: number): void;
+  /** True once the user wants to stop: the part being stored is finished first. */
+  stopRequested?(): boolean;
+}
+
+const STOPPED = 'Stopped before the end.';
+
+function stopImport(importId: string, claim: ImportClaim): void {
+  const state = readImportState(importId);
+  if (claim.stillMine() && state?.status === 'running') {
+    writeImportState({ ...state, status: 'failed', errors: [...state.errors, `${STOPPED} Go on with ${resumeCommand(state)}.`] });
+  }
+  claim.release();
 }
 
 /**
@@ -157,6 +181,7 @@ export async function handlePluginImportFrom(
   logger: OpenClawPluginApi['logger'],
   /** Puts the consent question to the user. Without it, nothing without a yes is sent. */
   ask?: (text: string) => Promise<ConsentAnswer>,
+  watch?: ImportWatch,
 ): Promise<Record<string, unknown>> {
   // The id names files in the state folder: a plain name only.
   if (params.resume_id !== undefined && !isPlainImportId(params.resume_id)) {
@@ -172,14 +197,12 @@ export async function handlePluginImportFrom(
     return { success: false, error: `Invalid source. Must be one of: ${validSources.join(', ')}` };
   }
 
-  // Generate import_id up front so dry-run responses and background tasks share it.
+  // Generate import_id up front so dry-run responses and the import share it.
   const importId = (params.resume_id as string | undefined) ?? crypto.randomUUID();
   const before = params.resume_id ? readImportState(importId) : null;
   const statusAtStart = before?.status;
-  // Set once the import really starts, so that a preview is not counted. A
-  // background task takes the count over; otherwise the `finally` gives it back.
+  // Set once the import really starts, so that a preview is not counted.
   let raised = false;
-  let background = false;
 
   try {
     const { getAdapter } = await import('../import-adapters/index.js');
@@ -234,7 +257,7 @@ export async function handlePluginImportFrom(
             first_message: c.messages[0]?.text.slice(0, 100),
           })),
           ...(hasLongReply(parseResult.chunks) ? { long_replies: SHORTENED } : {}),
-          note: `Estimated ${estimatedFacts} facts from ${totalChunks} chunks (~${estimatedMinutes} min). Confirm to start background import.` +
+          note: `Estimated ${estimatedFacts} facts from ${totalChunks} chunks (~${estimatedMinutes} min). Confirm to start the import.` +
             (hasLongReply(parseResult.chunks) ? ` ${SHORTENED}` : ''),
           warnings: parseResult.warnings,
         };
@@ -368,7 +391,9 @@ export async function handlePluginImportFrom(
       }
     }
 
-    // ── Path 1: Conversation chunks (ChatGPT, Claude, Gemini) — background execution ──
+    // ── Path 1: Conversation chunks (ChatGPT, Claude, Gemini) ──
+    // The call ends when the import does: OpenClaw closes a command's model and
+    // plugin resources as soon as the command returns.
     if (hasChunks) {
       const totalChunks = parseResult.chunks.length;
       const BATCH_SIZE = 25;
@@ -422,14 +447,22 @@ export async function handlePluginImportFrom(
         claim.release();
         throw err;
       }
-      logger.info(`Import ${importId}: background task started (${totalChunks} chunks, ~${estimatedMinutes}min)`);
+      logger.info(`Import ${importId}: started (${totalChunks} chunks, ~${estimatedMinutes}min)`);
 
-      background = true;
-      void handleChunkImport(
-        parseResult.chunks, parseResult.totalMessages, source, logger, startTime, parseResult.warnings, importId, claim,
-      ).catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        logger.warn(`Import ${importId}: background task failed: ${msg}`);
+      try {
+        watch?.started?.({
+          importId,
+          parts: toRead.length,
+          minutes: estimatedMinutes,
+          resume: resumeCommand(initialState),
+          stop: () => stopImport(importId, claim),
+        });
+        return await handleChunkImport(
+          parseResult.chunks, parseResult.totalMessages, source, logger, startTime, parseResult.warnings, importId, claim, watch,
+        );
+      } catch (err) {
+        const msg = failureLabel(err);
+        logger.warn(`Import ${importId}: failed: ${msg}`);
         const failedState = readImportState(importId);
         try {
           if (claim.stillMine() && failedState && failedState.status === 'running') {
@@ -438,25 +471,21 @@ export async function handlePluginImportFrom(
         } catch (writeErr) {
           logger.warn(`Import ${importId}: state not saved (${writeErr instanceof Error ? writeErr.name : typeof writeErr})`);
         }
-      }).finally(() => {
+        return {
+          success: false,
+          status: 'failed',
+          import_id: importId,
+          error: `Import failed: ${msg}. Go on with ${resumeCommand(initialState)}.`,
+        };
+      } finally {
         claim.release();
-        _runningImports--;
-      });
-
-      return {
-        import_id: importId,
-        status: 'running',
-        source,
-        total_chunks: totalChunks,
-        estimated_batches: estimatedBatches,
-        estimated_minutes: estimatedMinutes,
-        estimated_completion_iso: initialState.estimated_completion_iso,
-        message: `Import started in background. ~${estimatedMinutes} min for ${totalChunks} chunks. Check progress with \`openclaw totalreclaw import status\` on the gateway host (or \`import status --id ${importId} --json\` from an agent shell).`,
-        warnings: parseResult.warnings,
-      };
+      }
     }
 
     // ── Path 2: Pre-structured facts (Mem0, MCP Memory) — direct store ──
+    if (!hasFacts) {
+      return { success: false, source, import_id: importId, error: 'Nothing to import was found. Check the file and the source name.' };
+    }
     const extractedFacts: ExtractedFact[] = parseResult.facts.map((f) => ({
       text: f.text,
       type: f.type,
@@ -497,7 +526,8 @@ export async function handlePluginImportFrom(
     }
 
     return {
-      success: totalStored > 0,
+      success: !storeError,
+      ...(storeError ? { error: `Import stopped early: ${storeError}. Run the same import again.` } : {}),
       source,
       import_id: importId,
       total_found: parseResult.facts.length,
@@ -514,7 +544,7 @@ export async function handlePluginImportFrom(
     return { success: false, error: `Import failed: ${msg}` };
   } finally {
     // Restore, don't clear: another import may really be running.
-    if (raised && !background) _runningImports--;
+    if (raised) _runningImports--;
   }
 }
 
@@ -566,6 +596,7 @@ async function runSmartImportPipeline(
   chunks: import('../import-adapters/types.js').ConversationChunk[],
   logger: { info: (msg: string) => void; warn: (msg: string) => void },
   progress: () => void = () => {},
+  stopped: () => boolean = () => false,
 ): Promise<SmartImportContext | null> {
   // Guard: WASM must have smart import functions
   if (!hasSmartImportSupport()) {
@@ -600,6 +631,7 @@ async function runSmartImportPipeline(
     const partials: unknown[] = [];
 
     for (let i = 0; i < summaries.length; i += PROFILE_BATCH_SIZE) {
+      if (stopped()) return null;
       progress();
       const batch = summaries.slice(i, i + PROFILE_BATCH_SIZE);
       const prompt = wasm.buildProfileBatchPrompt(JSON.stringify(batch));
@@ -665,6 +697,7 @@ async function runSmartImportPipeline(
     const TRIAGE_BATCH_SIZE = 50;
 
     for (let i = 0; i < summaries.length; i += TRIAGE_BATCH_SIZE) {
+      if (stopped()) return null;
       progress();
       const batch = summaries.slice(i, i + TRIAGE_BATCH_SIZE);
       const triagePrompt = wasm.buildTriagePrompt(profileJson, JSON.stringify(batch));
@@ -734,6 +767,13 @@ function isChunkSkipped(
   return { skipped: false, reason: '' };
 }
 
+const takenOver = (importId: string | undefined): Record<string, unknown> => ({
+  success: false,
+  import_id: importId,
+  reason: 'taken_over',
+  error: `Another process runs this import now. See \`openclaw totalreclaw import status --id ${importId}\`.`,
+});
+
 /**
  * Process conversation chunks through LLM extraction and store results.
  *
@@ -750,6 +790,7 @@ async function handleChunkImport(
   warnings: string[],
   importId?: string,
   claim?: ImportClaim,
+  watch?: ImportWatch,
 ): Promise<Record<string, unknown>> {
   const stateAtStart = importId ? readImportState(importId) : null;
   let totalExtracted = stateAtStart?.facts_extracted ?? 0;
@@ -769,9 +810,21 @@ async function handleChunkImport(
 
   const offsets: Record<string, number> = { ...stateAtStart?.part_offsets };
   const aborted = (): boolean => !!importId && readImportState(importId)?.status === 'aborted';
+  const tell = (): void => watch?.progress?.(todo.length - unread.size, todo.length, totalStored);
+  /** Why the last part that was not read failed: a code, never text. */
+  let notRead = 'not_read';
+
+  const stopRequested = (): boolean => !!watch?.stopRequested?.();
+  const halted = (): boolean => stopRequested() || aborted();
 
   // --- Smart Import: Profile + Triage, of what is left to read ---
-  const smartCtx = await runSmartImportPipeline(todo.map((i) => chunks[i]), logger, () => claim?.progress());
+  // One profile and one triage call for each 50 parts.
+  const steps = 2 * Math.ceil(todo.length / 50);
+  let step = 0;
+  const smartCtx = await runSmartImportPipeline(todo.map((i) => chunks[i]), logger, () => {
+    claim?.progress();
+    watch?.planning?.(++step, steps);
+  }, stopRequested);
 
   const CHUNKS_PER_BATCH = 25;
 
@@ -804,12 +857,12 @@ async function handleChunkImport(
     // Another process took the import over (this one was silent too long).
     if (claim && !claim.stillMine()) {
       logger.warn(`Import ${importId}: another process runs this import now, stopping`);
-      return { success: false, import_id: importId, reason: 'taken_over' };
+      return takenOver(importId);
     }
 
-    // Check abort flag from state file before each chunk (background task may be cancelled).
-    if (aborted()) {
-      logger.info(`Import ${importId}: abort flag detected at chunk ${i + 1}/${chunks.length}, stopping`);
+    // Check abort flag from state file before each chunk (another command can cancel this import).
+    if (halted()) {
+      logger.info(`Import ${importId}: stopping before chunk ${i + 1}/${chunks.length}`);
       break;
     }
 
@@ -825,6 +878,7 @@ async function handleChunkImport(
         );
         chunksSkipped++;
         unread.delete(i);
+        tell();
         continue;
       }
     }
@@ -837,7 +891,7 @@ async function handleChunkImport(
     // live capture. 'full' mode extracts ALL valuable memories of a part.
     const messages = toParts(chunk.messages);
     let at = offsets[i] ?? 0;
-    while (at < messages.length && !aborted() && (!claim || claim.stillMine())) {
+    while (at < messages.length && !halted() && (!claim || claim.stillMine())) {
       const { batch, read } = readBatch(messages.slice(at), messageToText);
       if (read <= 0) break; // no progress: the chunk stays unread
       if (providerChanged()) { otherProvider = true; break; }
@@ -855,7 +909,8 @@ async function handleChunkImport(
         );
       } catch (err) {
         // The chunk stays unread: a resume reads it again.
-        logger.warn(`Import: chunk ${i + 1}/${chunks.length} not read: ${failureLabel(err)}`);
+        notRead = failureLabel(err);
+        logger.warn(`Import: chunk ${i + 1}/${chunks.length} not read: ${notRead}`);
         break;
       }
       claim?.progress();
@@ -892,6 +947,7 @@ async function handleChunkImport(
         delete offsets[i];
       }
       save();
+      tell();
     }
     if (storeError || otherProvider) break; // Stop processing further chunks — a zombie UserOp may block writes
     // A chunk with nothing left to read; one that was read is saved above.
@@ -904,8 +960,10 @@ async function handleChunkImport(
 
   const missing = [...unread];
   const record = importId ? readImportState(importId) : null;
+  const userStopped = stopRequested() && missing.length > 0 && record?.status !== 'aborted';
   const missingMessage = !record || missing.length === 0 ? null
-    : record.status !== 'aborted' ? unreadMessage(record, missing)
+    : userStopped ? `${STOPPED} Go on with ${resumeCommand(record)}.`
+    : record.status !== 'aborted' ? `${unreadMessage(record, missing)} Reason: ${notRead}.`
       : `Stopped by you. ${missing.length} of ${chunks.length} parts were not read. Read them with ${resumeCommand(record)}.`;
   const changedMessage = otherProvider && record
     ? `The model provider changed while the import ran, so it stopped. ${resumeCommand(record)} says where the text goes now and asks again.`
@@ -931,21 +989,24 @@ async function handleChunkImport(
     warnings.push(`Import stopped early: ${storeError}.`);
   }
 
-  // Final state file write for background imports. A copy that was taken over
+  // Final state file write. A copy that was taken over
   // during its last chunk leaves the state to the new owner.
   if (claim && !claim.stillMine()) {
     logger.warn(`Import ${importId}: another process runs this import now, stopping`);
-    return { success: false, import_id: importId, reason: 'taken_over' };
+    return takenOver(importId);
   }
+  const status = storeError ? 'failed' : aborted() ? 'aborted' : missing.length > 0 ? 'failed' : 'completed';
+  const reason = status !== 'failed' ? undefined
+    : storeError ? `Import stopped early: ${storeError}.${record ? ` Go on with ${resumeCommand(record)}.` : ''}`
+      : userStopped ? missingMessage!
+        : changedMessage ?? `${missing.length === chunks.length ? 'Nothing was read' : 'Not everything was read'}. ${missingMessage ?? `Reason: ${notRead}.`}`;
+  const error = reason && totalStored > 0 ? `${reason} Facts stored: ${totalStored}.` : reason;
   if (importId) {
     const finalState = readImportState(importId);
     if (finalState) {
-      const finalStatus = storeError ? 'failed'
-        : finalState.status === 'aborted' ? 'aborted'
-          : missingMessage ? 'failed' : 'completed';
       writeImportState({
         ...finalState,
-        status: finalStatus,
+        status,
         batch_done: finalState.batch_total,
         facts_stored: totalStored,
         facts_extracted: totalExtracted,
@@ -958,7 +1019,9 @@ async function handleChunkImport(
   }
 
   return {
-    success: totalStored > 0 || totalExtracted > 0,
+    success: status !== 'failed',
+    status,
+    ...(error ? { error } : {}),
     source,
     import_id: resolvedImportId,
     total_chunks: chunks.length,
@@ -1002,27 +1065,29 @@ export async function handleImportStatus(
     if (!state) return { status: 'no_active_import', message: 'No active import found. Start one with `openclaw totalreclaw import from <source>` on the gateway host. (Auto-resume still picks up running imports on gateway restart.)' };
   }
 
-  // 1h freshness guard: mark stale imports as failed and prompt user to resume.
-  // Not while a live copy runs it (#970).
-  const claim = state.status === 'running' && isImportStale(state) ? claimImport(state.import_id) : null;
+  // A running import that no live copy holds was killed (or stopped moving):
+  // mark it failed and say how to go on. A live copy keeps it (#970).
+  const claim = state.status === 'running' ? claimImport(state.import_id) : null;
   let stale = false;
   if (claim) {
     try {
       state = readImportState(state.import_id) ?? state;
-      stale = state.status === 'running' && isImportStale(state);
-      if (stale) writeImportState({ ...state, status: 'failed', errors: [...state.errors, 'Stale: no progress in 1h'] });
+      stale = state.status === 'running';
+      if (stale) {
+        writeImportState({ ...state, status: 'failed', errors: [...state.errors, isImportStale(state) ? 'Stale: no progress in 1h' : 'The import is no longer running.'] });
+      }
     } finally {
       claim.release();
     }
   }
   if (stale) {
-    logger.info(`Import ${state.import_id}: marked stale (no progress in 1h)`);
+    logger.info(`Import ${state.import_id}: marked failed, no copy runs it`);
     return {
       import_id: state.import_id,
       status: 'failed',
       stale: true,
       facts_stored: state.facts_stored,
-      message: `Import appears stale — no progress in 1 hour. Resume it with ${resumeCommand(state)} on the gateway host.`,
+      message: `The import stopped before its end. Resume it with ${resumeCommand(state)} on the gateway host.`,
       resume_id: state.import_id,
     };
   }
@@ -1049,7 +1114,7 @@ export async function handleImportStatus(
     errors: state.errors,
     // Failed without the sentence (stale, or a crash of the task): the command.
     ...(state.status === 'failed' && state.unread_chunks?.length
-      && !state.errors.some((e) => e.startsWith('Could not read') || e === OTHER_FILE)
+      && !state.errors.some((e) => e.startsWith('Could not read') || e.startsWith(STOPPED) || e === OTHER_FILE)
       ? { message: unreadMessage(state, state.unread_chunks) }
       : {}),
   };
@@ -1079,7 +1144,7 @@ export async function handleImportAbort(
       ...state,
       status: 'aborted',
       unread_chunks: [],
-      errors: [...state.errors.filter((e) => !e.startsWith('Could not read')), message],
+      errors: [...state.errors.filter((e) => !e.startsWith('Could not read') && !e.startsWith(STOPPED)), message],
     });
     return { aborted: true, import_id: importId, facts_already_stored: state.facts_stored, message };
   }
@@ -1091,6 +1156,6 @@ export async function handleImportAbort(
     aborted: true,
     import_id: importId,
     facts_already_stored: state.facts_stored,
-    message: 'Import abort requested. The background task will stop at the next chunk boundary. Already-stored facts are kept.',
+    message: 'Import abort requested. A running import stops before its next part. Already-stored facts are kept.',
   };
 }

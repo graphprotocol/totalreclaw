@@ -86,7 +86,7 @@ Because extraction is LLM-driven and runs per-chunk, processing time scales with
 - **Typical exports** (a few hundred conversations): 5-15 minutes
 - **Large exports** (3,000+ conversations): 10-60+ minutes depending on your LLM provider and rate limits
 
-The import runs in the **background** on OpenClaw + Hermes — you can keep chatting with your agent during the import. Ask "how's the import?" anytime to see progress. MCP hosts (Claude Desktop, Claude Code, Cursor, Windsurf) cannot import yet.
+On OpenClaw, `import from` runs until the import is done and shows its progress; leave it running. If it is stopped (Ctrl-C, a closed terminal, a time limit), run it again with `--resume <id>`; it prints that command at the start. `nohup` does not keep it running after the terminal closes: the command still stops on that signal. In Hermes the import runs in the **background**: you can keep chatting with your agent and ask "how's the import?" at any time. MCP hosts (Claude Desktop, Claude Code, Cursor, Windsurf) cannot import yet.
 
 ### Privacy disclosure
 
@@ -137,8 +137,8 @@ Imported memories behave identically to natively stored ones:
 
 ## Abort + resume
 
-- **Abort**: say "stop the import" — the background loop exits at the next chunk boundary. Already-stored facts stay (dedup makes resume idempotent).
-- **Resume**: re-run the import with the same file. State persists in `~/.totalreclaw/import-state/<import_id>.json`; on OpenClaw a resumed import reads only the parts that were not read yet. In Hermes, a restart ends a running import: run the same import again, and finished parts are skipped. On OpenClaw the gateway resumes an import on its own at its next start if the previous run was less than 1 hour ago, and an import has at most one running copy. If the `import` command stops while the gateway is running, the gateway picks the import up only at its next start: run `openclaw totalreclaw import from <source> --file <path> --resume <import_id>` to go on at once.
+- **Abort**: in Hermes, say "stop the import"; on OpenClaw, press Ctrl-C (you can resume) or run `openclaw totalreclaw import abort <id>` (ends it for good). The import stops at the next chunk boundary. On OpenClaw the command ends within a few seconds, so the part being stored can be stored again on resume. Already-stored facts stay (dedup makes resume idempotent).
+- **Resume**: re-run the import with the same file. State persists in `~/.totalreclaw/import-state/<import_id>.json`; on OpenClaw a resumed import reads only the parts that were not read yet. In Hermes, a restart ends a running import: run the same import again, and finished parts are skipped. On OpenClaw the gateway resumes an import on its own at its next start if the previous run was less than 1 hour ago, and an import has at most one running copy. An import that you stopped is not picked up by the gateway: run `openclaw totalreclaw import from <source> --file <path> --resume <import_id>` to go on.
 
 ---
 

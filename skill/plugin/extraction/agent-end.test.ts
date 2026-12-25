@@ -40,6 +40,8 @@ const FACT = JSON.stringify({
   facts: [{ text: 'My friend Ana lives in Faro', type: 'claim', source: 'user', scope: 'personal', importance: 8, action: 'ADD' }],
 });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+/** Each store is of another memory: the same words are stored only once. */
+let facts = 0;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   const body = init?.body ? JSON.parse(String(init.body)) : {};
@@ -54,7 +56,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (model === 'down') return json({}, 401);
     if (model === 'unfinished') return json({ choices: [{ message: { content: '{"topics":["a}"],"facts":[' } }] });
     if (model === 'cut') return json({ choices: [{ message: { content: '{"topics":[' }, finish_reason: 'length' }] });
-    return json({ choices: [{ message: { content: model === 'fact' ? FACT : '{"topics":[],"facts":[]}' } }] });
+    return json({ choices: [{ message: { content: model === 'fact' ? FACT.replace('Faro', `Faro, note ${++facts}`) : '{"topics":[],"facts":[]}' } }] });
   }
   if (url.includes('/v1/billing/status')) {
     return json({ tier: 'pro', free_writes_used: 1, free_writes_limit: 3000, chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });

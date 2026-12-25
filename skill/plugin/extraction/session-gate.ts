@@ -287,7 +287,9 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
       repliesIn(texts, at, at + mark.since) === mark.replies;
     if (mark.since > 0) {
       if (unchanged && found(mark.count - mark.since)) return mark.count;
-      for (let at = 0; at < texts.length; at++) if (found(at)) return at + mark.since;
+      // With nothing before it, the replies alone place it: two short sessions that
+      // end in the same words would look alike. Read again instead.
+      for (let at = 0; mark.prior && at < texts.length; at++) if (found(at)) return at + mark.since;
     }
     return null;
   };
@@ -344,7 +346,7 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     log?.(`kept ${gone.length} unread messages for the next compaction or reset`);
   };
   const marked = {
-    pending(key: string, messages: unknown[]): unknown[] {
+    pending(key: string, messages: unknown[], whole = false): unknown[] {
       const texts = textsOf(messages);
       let mark = marks.get(key);
       if (!mark) {
@@ -354,8 +356,8 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
         }
         mark = markAt(texts, from);
       } else if (placeIn(texts, mark) === null) {
-        const from = newestPart(texts);
-        log?.(`the history changed since it was last read; reading only the newest messages (${from} earlier ones left out)`);
+        const from = whole ? 0 : newestPart(texts);
+        if (!whole) log?.(`the history changed since it was last read; reading only the newest messages (${from} earlier ones left out)`);
         strand(key, texts, from, mark);
         // The place is now where this reading starts, so that it is lost once.
         mark = markAt(texts, from);

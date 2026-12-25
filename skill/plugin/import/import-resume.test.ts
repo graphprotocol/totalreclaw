@@ -54,6 +54,11 @@ async function pluginChild(mode: string): Promise<void> {
     }
     if (url.includes('/v1/billing/checkout')) return json({ checkout_url: 'http://checkout.test' });
     if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
+    if (url.includes('/chat/completions')) {
+      process.stderr.write('\nmodel call\n');
+      await sleep(900); // under 1000 ms: longer timers are shortened above
+      return json({ choices: [{ message: { content: '{"topics":[],"facts":[]}' } }] });
+    }
     const req = JSON.parse(String(init?.body ?? '{}'));
     return json({ data: { facts: [] } });
   }) as typeof fetch;
@@ -94,11 +99,11 @@ async function pluginChild(mode: string): Promise<void> {
     await service!.start();
   } else if (mode !== 'register only') {
     await cli!({ program: new Cmd('') });
-    await actions.get(mode)!(...ACTIONS[mode]);
+    await actions.get(mode.startsWith('file:') ? 'import from' : mode)!(...ACTIONS[mode] ?? ['chatgpt', { file: mode.slice('file:'.length), yes: true }]);
   }
   await sleep(800);
   process.stderr.write(`\nresumed=${resumed} poller=${pollerTimers} restarts=${restarts}\n`);
-  process.exit(0);
+  process.exit(Number(process.exitCode ?? 0));
 }
 
 // ── child: the import handler alone, one copy of one import ─────────────────
@@ -165,7 +170,13 @@ function runningState(file: string): string {
   });
 }
 
-function run(home: string, args: string[], env: Record<string, string> = {}): Promise<string> {
+function run(
+  home: string,
+  args: string[],
+  env: Record<string, string> = {},
+  watch?: (child: ReturnType<typeof spawn>, soFar: string) => void,
+  ended?: (code: number | null) => void,
+): Promise<string> {
   const self = fileURLToPath(import.meta.url);
   const child = spawn(process.execPath, [...process.execArgv, self, ...args], {
     timeout: 60_000,
@@ -180,9 +191,9 @@ function run(home: string, args: string[], env: Record<string, string> = {}): Pr
     },
   });
   let err = '';
-  child.stderr.on('data', (d) => { err += d; });
-  child.stdout.on('data', () => {});
-  return new Promise((resolve) => child.on('close', () => resolve(err)));
+  child.stderr!.on('data', (d) => { err += d; watch?.(child, err); });
+  child.stdout!.on('data', () => {});
+  return new Promise((resolve) => child.on('close', (code) => { ended?.(code); resolve(err); }));
 }
 
 async function parent(): Promise<void> {
@@ -331,6 +342,31 @@ async function parent(): Promise<void> {
     const err = await run(home, ['plugin', 'gateway']);
     const after = JSON.parse(fs.readFileSync(state, 'utf-8'));
     assert(after.status === 'failed' && String(after.errors).includes('as a new import'), 'another file: the resume ends the import and says what to do', `${after.status} ${after.errors} ${err}`);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  // 11. Signals to the real command: the first lets the part end, a second ends at once.
+  for (const [signal, code, twice] of [['SIGINT', 130, false], ['SIGTERM', 143, false], ['SIGINT', 130, true]] as const) {
+    const { home, dir, file } = makeHome();
+    const [one] = JSON.parse(EXPORT);
+    fs.writeFileSync(file, JSON.stringify([one, { ...one, title: 'tea again' }]));
+    let sent = false;
+    let exit: number | null = null;
+    const err = await run(home, ['plugin', `file:${file}`], {}, (child, text) => {
+      // Model calls 1 and 2 are the overview; the 3rd reads the first part.
+      if (!sent && text.split('model call').length > 3) {
+        sent = true;
+        setTimeout(() => child.kill(signal), 100);
+        if (twice) setTimeout(() => child.kill(signal), 400);
+      }
+    }, (c) => { exit = c; });
+    const name = `${signal}${twice ? ' twice' : ''}`;
+    const states = fs.readdirSync(path.join(dir, 'import-state'));
+    const after = JSON.parse(fs.readFileSync(path.join(dir, 'import-state', states.find((f) => f.endsWith('.json'))!), 'utf-8'));
+    assert(exit === code, `${name}: exit ${code}`, `${exit} ${err}`);
+    assert(after.status === 'failed' && after.errors.join().includes('--resume'), `${name}: the state says how to go on`, `${after.status} ${after.errors}`);
+    assert(after.unread_chunks.length === (twice ? 2 : 1), `${name}: ${twice ? 'ends at once' : 'the part being read is finished'}`, `${after.unread_chunks}`);
+    assert(!states.some((f) => f.includes('.claim.')), `${name}: no claim is left`);
     fs.rmSync(home, { recursive: true, force: true });
   }
 
