@@ -1139,6 +1139,7 @@ export async function extractCrystal(
   rawMessages: unknown[],
   storedFactTexts: string[],
   hostType: 'chat' | 'coding' = 'coding',
+  logger?: ExtractorLogger,
 ): Promise<{ narrative: string; importance: number; metadata: CrystalMetadata } | null> {
   const config = resolveLLMConfig();
   if (!config) return null;
@@ -1174,7 +1175,12 @@ export async function extractCrystal(
   });
 
   if (!response) return null;
-  return parseCrystalResponse(response, hostType);
+  const crystal = parseCrystalResponse(response, hostType);
+  // `null` is the model's "nothing to say".
+  if (!crystal && !/^\W*(json\W+)?null\W*$/i.test(response)) {
+    logger?.warn?.("session summary: the model's reply could not be read; no summary");
+  }
+  return crystal;
 }
 
 // ---------------------------------------------------------------------------

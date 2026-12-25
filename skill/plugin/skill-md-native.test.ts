@@ -373,5 +373,13 @@ assert(
   'SKILL.md: curation is NOT documented as a bare `tr` shell-out',
 );
 
+// The host makes a chat command from every skill that is user-invocable. This
+// skill has the name of the plugin's own /totalreclaw command, and the host then
+// refuses the plugin's command (OpenClaw 2026.9.2 and 2026.12.19, Telegram).
+assert(
+  /^---\n[\s\S]*?\nuser-invocable: false\n[\s\S]*?\n---\n/.test(pluginSkillMd),
+  'SKILL.md: makes no /totalreclaw command of its own (user-invocable: false)',
+);
+
 console.log(`\n# ${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

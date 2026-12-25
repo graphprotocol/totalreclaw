@@ -2,6 +2,8 @@
 name: totalreclaw
 description: "End-to-end encrypted, decentralized memory for OpenClaw. A native kind:memory provider — recall is automatic via memory_search/memory_get, and facts are captured in the background. Trigger on 'install TotalReclaw', 'set up TotalReclaw', 'restore my recovery phrase', any recall request ('what do you remember about me', 'what's my X'), AND any explicit remember request ('remember X', 'save X')."
 version: 3.5.0
+# No slash command of its own: it would take the name of the plugin's /totalreclaw command.
+user-invocable: false
 author: TotalReclaw Team
 license: MIT
 homepage: https://totalreclaw.xyz
@@ -101,7 +103,7 @@ The plugin self-reloads: after install it writes the gateway config it needs and
 
 **Status + data CLI (always `node "$TR_CLI" …`, never a bare `tr`):** `status`. `export`, `forget`, `recall` and `remember` do not run in your shell: for an export, give the user the command from the setup guide to run in their own terminal. To pair, use the `/plugin/totalreclaw/pair/init` route; `pair` is only the fallback above. `remember --json` is for the user's own terminal: to store a fact use `memory_save`.
 
-**Import and upgrade** run through OpenClaw: `openclaw totalreclaw import from <source> --file <path> [--json]`, `openclaw totalreclaw import status`, `openclaw totalreclaw import abort <importId>`, `openclaw totalreclaw upgrade [--json]`. Before an import, tell the user that the conversations go in plain text to their LLM provider, and get a yes; then add `--yes` (without it the command asks in a terminal and otherwise stops). Import is a Pro feature on the managed service: `blocked: true` means nothing was imported. Relay its `error`; for `reason: "import_is_pro_only"` offer the upgrade, for `"tier_unknown"` ask the user to try again shortly.
+**Import and upgrade** run through OpenClaw: `openclaw totalreclaw import from <source> --file <path> [--json]`, `openclaw totalreclaw import status`, `openclaw totalreclaw import abort <importId>`, `openclaw totalreclaw upgrade [--json]`. Before an import, tell the user that the conversations go in plain text to their LLM provider, and get a yes; then add `--yes` (without it the command asks in a terminal and otherwise stops). Import is a Pro feature on the managed service: `blocked: true` means nothing was imported. Relay its `error`; for `reason: "import_is_pro_only"` offer the upgrade, for `"tier_unknown"` ask the user to try again shortly. `import from` runs until the import is done, which can take long: start it with your exec tool's `background: true` (a plain call is stopped after 30 minutes by default) and pass its progress on. It first prints a `--resume` command; if the command is stopped, run that one.
 
 The legacy `totalreclaw_*` agent tools are retired here: if a guide names one, follow this SKILL.
 

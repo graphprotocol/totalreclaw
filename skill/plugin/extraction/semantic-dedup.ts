@@ -67,7 +67,19 @@ export function deduplicateBatch(
   const threshold = getSemanticDedupThreshold();
   const kept: ExtractedFact[] = [];
 
+  /** The same words are the same memory, with or without an embedding. */
+  const said = new Set<string>();
+
   for (const fact of facts) {
+    // An UPDATE without a target is stored as new.
+    if (fact.action === 'ADD' || (fact.action === 'UPDATE' && !fact.existingFactId)) {
+      const words = fact.text.trim().toLowerCase();
+      if (said.has(words)) {
+        logger.info('Semantic dedup: skipping a fact (the same text as a kept one)');
+        continue;
+      }
+      said.add(words);
+    }
     const factEmb = embeddings.get(fact.text);
     if (!factEmb) {
       // No embedding available -- keep the fact (fail-open)
