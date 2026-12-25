@@ -179,9 +179,14 @@ const SHORT_KEY_TO_V1: Record<string, MemoryTypeV1> = {
   sum: 'summary',
 };
 
+// A Map: a stored category such as "constructor" must not find anything.
+const CATEGORY_TO_V1 = new Map<string, MemoryTypeV1>(
+  Object.entries({ ...SHORT_KEY_TO_V1, ...LEGACY_TYPE_TO_V1 }),
+);
+
 /** The v1 type a recall shows, also for a memory stored before v1. */
 export function recallType(doc: { category: string; v1?: { type: MemoryTypeV1 } }): MemoryTypeV1 {
-  return doc.v1?.type ?? SHORT_KEY_TO_V1[doc.category] ?? LEGACY_TYPE_TO_V1[doc.category] ?? 'claim';
+  return doc.v1?.type ?? CATEGORY_TO_V1.get(doc.category) ?? 'claim';
 }
 
 // ---------------------------------------------------------------------------

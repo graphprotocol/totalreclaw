@@ -34,13 +34,13 @@ _ACTIONS: dict[str, tuple[str, str, str]] = {
     "remember": (
         "totalreclaw_remember",
         "stored",
-        "Nothing was stored yet. A pinned memory already says something similar. Store this anyway?",
+        "This memory was not stored yet. A pinned memory already says something similar. Store this anyway?",
     ),
     # ``totalreclaw_remember`` with ``replaces`` naming a pinned fact.
     "replace": (
         "totalreclaw_remember",
         "stored",
-        "Nothing was stored yet. This memory is pinned. Replace it anyway?",
+        "This memory was not stored yet. This memory is pinned. Replace it anyway?",
     ),
 }
 

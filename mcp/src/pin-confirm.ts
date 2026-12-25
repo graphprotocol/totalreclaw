@@ -29,7 +29,7 @@ const ACTIONS: Record<PinAction, { tool: string; message: string }> = {
   unpin: { tool: 'totalreclaw_unpin', message: 'Nothing was changed yet. This memory is pinned. Unpin it anyway?' },
   retype: { tool: 'totalreclaw_retype', message: 'Nothing was changed yet. This memory is pinned. Change its type anyway?' },
   set_scope: { tool: 'totalreclaw_set_scope', message: 'Nothing was changed yet. This memory is pinned. Change its scope anyway?' },
-  replace: { tool: 'totalreclaw_remember', message: 'Nothing was stored yet. This memory is pinned. Replace it anyway?' },
+  replace: { tool: 'totalreclaw_remember', message: 'This memory was not stored yet. This memory is pinned. Replace it anyway?' },
 };
 
 /** Optional caller context for a gated operation. */

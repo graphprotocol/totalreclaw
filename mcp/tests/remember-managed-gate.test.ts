@@ -193,6 +193,19 @@ describe('managed explicit remember: gate outcomes', () => {
       'possible_duplicate', 'already_stored', 'proceed', 'proceed',
     ]);
   });
+
+  test('batch form: a pinned replacement waits and says it of itself only, the other fact goes on', async () => {
+    const d = deps({ facts: { 'old-1': { isActive: true, encryptedBlob: blobHex(true) } } });
+    const [asks, other] = await Promise.all([
+      gateExplicitItem(d, item({ replaces: 'old-1' }), undefined, THRESHOLD),
+      gateExplicitItem(d, item({ text: 'User plays chess', embedding: [0, 0, 1] }), undefined, THRESHOLD),
+    ]);
+    expect(other.kind).toBe('proceed');
+    expect(asks.kind === 'stop' && asks.result).toMatchObject({
+      stored: false,
+      message: 'This memory was not stored yet. This memory is pinned. Replace it anyway?',
+    });
+  });
 });
 
 describe('managed explicit remember: replaces', () => {

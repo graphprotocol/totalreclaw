@@ -16,7 +16,7 @@ const INDEX = fs.readFileSync(path.join(__dirname, '../src/index.ts'), 'utf-8');
 
 describe('an answer that asks first says that nothing happened yet', () => {
   test.each([
-    ['replace', 'Nothing was stored yet.'],
+    ['replace', 'This memory was not stored yet.'],
     ['forget', 'Nothing was removed yet.'],
     ['unpin', 'Nothing was changed yet.'],
     ['retype', 'Nothing was changed yet.'],
@@ -31,7 +31,7 @@ describe('an answer that asks first says that nothing happened yet', () => {
   });
 
   test('a restatement of a forgotten fact', () => {
-    expect(RESTATES_MESSAGE.startsWith('Nothing was stored yet.')).toBe(true);
+    expect(RESTATES_MESSAGE.startsWith('This memory was not stored yet.')).toBe(true);
   });
 });
 
@@ -71,9 +71,18 @@ describe('recall names the v1 types', () => {
   test.each([
     ['pref', 'preference'], ['rule', 'directive'], ['goal', 'commitment'], ['epi', 'episode'],
     ['sum', 'summary'], ['dec', 'claim'], ['ctx', 'claim'], ['fact', 'claim'],
-    ['decision', 'claim'], ['episodic', 'episode'], ['unknown', 'claim'],
+    ['decision', 'claim'], ['episodic', 'episode'], ['preference', 'preference'], ['summary', 'summary'],
+    ['unknown', 'claim'], ['constructor', 'claim'],
   ])('a memory from before v1 with category %s', (category, type) => {
     expect(recallType({ category })).toBe(type);
+  });
+
+  test.each(['preference', 'summary'])('a stored {text, metadata} blob of type %s', (type) => {
+    expect(recallType(readBlobUnified(JSON.stringify({ text: 'x y z', metadata: { type } })))).toBe(type);
+  });
+
+  test('a stored v0 blob', () => {
+    expect(recallType(readBlobUnified(JSON.stringify({ t: 'x y z', c: 'pref', i: 5 })))).toBe('preference');
   });
 
   test('recall uses it for the result and for the block', () => {

@@ -169,7 +169,7 @@ await check('replaces: pinned → confirmation_required with the MCP text; then 
   const r1 = (o1 as any).result;
   assert.equal(o1.kind, 'stop');
   assert.equal(r1.action, 'confirmation_required');
-  assert.equal(r1.message, 'Nothing was stored yet. This memory is pinned. Replace it anyway?');
+  assert.equal(r1.message, 'This memory was not stored yet. This memory is pinned. Replace it anyway?');
   assert.equal(r1.details.replaces, 'pin');
   assert.equal(r1.details.confirmation_required, 'pinned_replace');
   const token = r1.details.confirm_token as string;

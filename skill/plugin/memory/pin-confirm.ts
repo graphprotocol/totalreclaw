@@ -20,7 +20,7 @@ export const CONFIRM_TOKEN_TTL_MS = 30 * 60 * 1000;
 export const CONFIRM_TOKEN_MIN_AGE_MS = 5 * 1000;
 export const CONFIRM_TOKEN_MAX_LIVE = 32;
 
-export const PIN_REPLACE_MESSAGE = 'Nothing was stored yet. This memory is pinned. Replace it anyway?';
+export const PIN_REPLACE_MESSAGE = 'This memory was not stored yet. This memory is pinned. Replace it anyway?';
 const CATEGORY = 'pinned_replace';
 
 /**

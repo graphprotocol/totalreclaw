@@ -3219,9 +3219,9 @@ function startPollerSafely(): void {
       },
       // ── persistFacts: route through handleRememberSubgraph ──
       // Encryption + protobuf v4 + on-chain submit + store-time dedup all
-      // live there. Calling it with a `facts` batch (NOT the explicit
-      // single-fact form) means batch-mode dedup logic runs (skip vs
-      // supersede heuristics). Returns the `created` count for the
+      // live there. `internalAuto` (not the form of the arguments) selects the
+      // extraction batch's dedup logic (skip vs supersede heuristics) and the
+      // `user-inferred` source. Returns the `created` count for the
       // poller log line.
       persistFacts: async (facts) => {
         // A throw keeps the poller's mark, so the messages are read again.
