@@ -843,6 +843,7 @@ describe('findings of the two reviews of #990', () => {
     const f = fake([row('a-target', pinned)]);
     const res = await completeForget(f.deps, { id: 'a-target', active: true, encryptedBlob: `0x${hex(pinned)}` });
     expect('response' in res).toBe(true);
+    expect(JSON.stringify(res)).not.toContain(ownNotes.own_notes);
     expect(f.reads).toEqual([]);
   });
 

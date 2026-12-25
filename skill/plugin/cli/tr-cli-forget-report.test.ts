@@ -29,6 +29,6 @@ const gone = run({
   deleted: false, not_found: true, error: 'Memory not found',
   next_step: JSON.parse(forgetNotFoundResponse('f-1', 'inactive').content[0].text).next_step,
 }).error!;
-assert.match(gone, /already forgotten or replaced\. If it was replaced/);
-assert.doesNotMatch(gone, /your own notes|Do not save a note/);
+assert.match(gone, /already forgotten or replaced\.$/);
+assert.doesNotMatch(gone, /your own notes|Do not save a note|search again|new id/);
 console.log('ok - tr forget report');

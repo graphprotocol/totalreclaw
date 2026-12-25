@@ -358,6 +358,7 @@ def test_a_pinned_target_needs_the_users_yes(env):
 
     first = _forget(state, target)
     assert first["confirmation_required"] == "pinned_forget" and not vault.sends
+    assert OWN_NOTES["own_notes"] not in json.dumps(first)
     assert _ledger_ids(client) == []
 
     note_turn_completed()

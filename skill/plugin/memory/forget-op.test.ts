@@ -103,6 +103,7 @@ const tests: Array<[string, () => Promise<void>]> = [
     const forget = createForgetOp();
     const first = await forget(v.deps, target);
     assert.equal(first.confirmation_required, 'pinned_forget');
+    assert.ok(!JSON.stringify(first).includes(ownNotes.own_notes), JSON.stringify(first));
     const sameTurn = await forget(v.deps, target, first.confirm_token);
     assert.equal(sameTurn.confirmation_required, 'pinned_forget');
     assert.equal(v.sends.length, 0);
@@ -343,6 +344,13 @@ tests.push(['nothing removed: the answer does not name the agent own notes', asy
   assert.ok(!String(out.next_step).includes(ownNotes.own_notes), JSON.stringify(out));
   const unknown = await createForgetOp()(vault().deps, randomUUID());
   assert.ok(!String(unknown.next_step).includes(ownNotes.own_notes), JSON.stringify(unknown));
+}]);
+
+tests.push(['the tool text passes next_step on only in some cases, and names the own notes', async () => {
+  const relay = 'relay `next_step` when `similar`, `remaining` or `rewritten` is not empty, and do what it says about your own notes';
+  const tool = createMemoryForgetTool(async () => ({}) as never) as unknown as { description: string };
+  assert.ok(tool.description.includes(relay), tool.description);
+  assert.ok(readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8').includes(relay));
 }]);
 
 tests.push(['a full forgotten list says how many entries left it', async () => {
