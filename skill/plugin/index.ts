@@ -192,6 +192,7 @@ import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
+import { conversationSince } from './forget/guard.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, mayBeRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
@@ -1953,6 +1954,13 @@ async function fetchExistingMemoriesForExtraction(
  * facts whose embeddings have cosine similarity >= threshold (default 0.9)
  * against an already-accepted fact in the same batch are skipped.
  */
+/** Since when a forget belongs to the conversation of these host messages (their `timestamp` is in ms). */
+const conversationStart = (messages: unknown[]): number =>
+  conversationSince(messages.flatMap((m) => {
+    const at = (m as { timestamp?: unknown } | null)?.timestamp;
+    return typeof at === 'number' && at > 0 ? [at / 1000] : [];
+  }));
+
 async function storeExtractedFacts(
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
@@ -1969,6 +1977,8 @@ async function storeExtractedFacts(
     pinned?: boolean;
     /** A confirmed replacement whose new fact is already stored: remove this one, store nothing. */
     removeOnly?: string;
+    /** For a session summary: since when a forget belongs to its conversation. */
+    since?: number;
     /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
     judge?: boolean;
     /** Told how many the sensitive-data check left out. */
@@ -1980,7 +1990,7 @@ async function storeExtractedFacts(
   if (memoryUnreachable()) throw new Error(UNREACHABLE_WRITE);
 
   // Nothing forgotten comes back (#934); an explicit save was asked about.
-  const guard = writeGuard(forgottenList(), opts?.askedIds);
+  const guard = writeGuard(forgottenList(), opts?.askedIds, undefined, opts?.since);
   facts = guard.screen(facts);
   // `memory_save` was checked, and asked about, before it got here.
   if (sourceOverride !== 'explicit') facts = screenAutomatic(facts, (m) => logger.warn(m), opts?.onLeftOut);
@@ -5255,7 +5265,7 @@ const plugin = {
                 action: 'ADD' as const,
                 crystalMetadata: crystal.metadata,
               };
-              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief');
+              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief', { since: conversationStart(messages) });
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
@@ -5355,7 +5365,7 @@ const plugin = {
                 action: 'ADD' as const,
                 crystalMetadata: crystal.metadata,
               };
-              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief');
+              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief', { since: conversationStart(messages) });
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {

@@ -264,6 +264,44 @@ tests.push(['a split batch keeps the note of a removal whose answer was lost, or
   assert.equal(await noted(['other'], []), false);
 }]);
 
+tests.push(['a session summary is cleaned with its metadata, and only for what its conversation forgot (#934)', () => {
+  const real = createRequire(import.meta.url)('@totalreclaw/core');
+  let entries: Array<{ strict?: boolean }> = [];
+  let blob: any;
+  const core = () => new Proxy(real, { get: (t, k) => (k === 'cleanSummary'
+    ? (b: string, e: string) => {
+      blob = JSON.parse(b); entries = JSON.parse(e);
+      return JSON.stringify({ blob: JSON.stringify({ ...blob, metadata: { subtype: 'session_crystal' } }), dropped: ['x'] });
+    }
+    : t[k]) });
+  const summary = { type: 'summary', text: 'Talk about teams', action: 'ADD', crystalMetadata: { subtype: 'session_crystal', key_outcomes: ['x'] } } as any;
+  const [kept] = writeGuard(list(SCUBA), [], core, 0).screen([summary]) as any[];
+  assert.deepEqual(blob.metadata.key_outcomes, ['x']);
+  assert.deepEqual(kept.crystalMetadata, { subtype: 'session_crystal' });
+  assert.equal(entries[0].strict, true);
+  writeGuard(list(SCUBA), [], core, Date.now() / 1000 + 60).screen([summary]);
+  assert.equal(entries[0].strict, undefined);
+}]);
+
+tests.push(['the real core drops a mention in text and list for a forget of this conversation only (#934)', () => {
+  const summary = {
+    type: 'summary', text: 'Talk about teams. There was talk of a peanut allergy.', action: 'ADD',
+    crystalMetadata: { subtype: 'session_crystal', key_outcomes: ['Note the peanut allergy', 'Chose a team name'] },
+  } as any;
+  const l = list('User is allergic to peanuts');
+  const screened = (since?: number) => writeGuard(l, [], undefined, since).screen([summary])[0] as any;
+  assert.deepEqual(screened(0).text, 'Talk about teams.');
+  assert.deepEqual(screened(0).crystalMetadata.key_outcomes, ['Chose a team name']);
+  assert.equal(screened(Date.now() / 1000 + 60).text, summary.text);
+  assert.equal(screened().text, summary.text);
+  // A question about the entry makes it part of the conversation that asks.
+  const later = Math.floor(Date.now() / 1000) + 3600;
+  const realNow = Date.now;
+  Date.now = () => (later + 10) * 1000;
+  try { l.askedAbout(['f0']); } finally { Date.now = realNow; }
+  assert.equal(screened(later).text, 'Talk about teams.');
+}]);
+
 tests.push(['a send with no new forget does not compare the facts again', () => {
   const real = createRequire(import.meta.url)('@totalreclaw/core');
   let calls = 0;

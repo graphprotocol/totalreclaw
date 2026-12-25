@@ -1955,6 +1955,12 @@ class ImportEngine:
             '"key_outcomes": ["decisions or results"], '
             '"open_threads": ["unresolved follow-ups"], '
             '"topics_discussed": ["short topic tags"]}\n\n'
+            "Leave out memory work: requests to save, change or forget a memory, and the "
+            "answers to them. What was decided or done stays in, also work on files and code, "
+            "and also when the user asked you to remember it. A thing the user asked to forget "
+            "or not to store is left out in every field, with everything said about it. Example: the user asks to forget their "
+            "address and asks for team names. Write about the team names only: nothing about the "
+            'address, not even "User asked to delete a memory". If nothing else is left, return: {}\n\n'
             f"Extracted facts (primary signal for the title):\n{fact_lines}\n\n"
             f"Conversation transcript (context):\n{transcript}\n"
         )
@@ -1972,10 +1978,12 @@ class ImportEngine:
         Title selection:
           1. LLM returns ``{"title": "...", "summary": "..."}`` — use ``title``
              as Crystal text AND store it in ``metadata["session_title"]``.
-          2. LLM fails (no LLM, JSON parse error, or empty title field) — derive
-             the title from the highest-importance extracted fact (truncated to
-             ~60 chars).  Never fall back to the raw chunk title or the generic
-             "Gemini session" / "Imported conversation" string.
+          2. LLM answers without a title (the prompt asks for ``{}`` when only
+             things to forget are left) — no Crystal.
+          3. LLM fails (error or no JSON) — derive the title from the
+             highest-importance extracted fact (truncated to ~60 chars).  Never
+             fall back to the raw chunk title or the generic "Gemini session" /
+             "Imported conversation" string.
 
         When no ``llm_completion`` is wired we skip the Crystal entirely rather
         than emit a low-value synthetic (the atomic facts still carry the shared
@@ -2007,7 +2015,9 @@ class ImportEngine:
             data = _extract_json_object(raw) if raw else None
             if isinstance(data, dict):
                 t = (data.get("title") or "").strip()
-                crystal_title = t[:60] if t else None
+                if not t:  # ``{}``: nothing is left to summarise
+                    return None
+                crystal_title = t[:60]
                 s = (data.get("summary") or "").strip()
                 summary_text = s or None
                 key_outcomes = _as_str_list(data.get("key_outcomes"))

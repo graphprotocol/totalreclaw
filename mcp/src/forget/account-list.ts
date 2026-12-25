@@ -40,6 +40,12 @@ export class AccountForgottenList extends ForgottenList {
     return saved ? saved.get(id) : super.get(id);
   }
 
+  override askedAbout(ids: readonly string[]): void {
+    const saved = this.account();
+    if (saved) saved.askedAbout(ids);
+    else super.askedAbout(ids);
+  }
+
   override remove(id: string): void {
     const saved = this.account();
     if (saved) saved.remove(id);

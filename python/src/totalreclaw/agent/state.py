@@ -1341,12 +1341,18 @@ class AgentState:
         return self._turn_count
 
     # Message buffer
-    def add_message(self, role: str, content: str, groups: Optional[dict] = None) -> None:
+    def add_message(
+        self, role: str, content: str, groups: Optional[dict] = None, at: Optional[float] = None,
+    ) -> None:
         """Add a message to the buffer. ``groups`` says from which allowed
-        groups it comes and when it was said (``chat_groups.may_use``); it
-        stays with the message, also in the queue."""
+        groups it comes and when it was said (``chat_groups.may_use``); ``at``
+        (epoch seconds, now when not given) is when the conversation got it.
+        Both stay with the message, also in the queue."""
         if content:
-            self._messages.append({"role": role, "content": content, **({"groups": dict(groups)} if groups else {})})
+            self._messages.append({
+                "role": role, "content": content, "at": int(time.time() if at is None else at),
+                **({"groups": dict(groups)} if groups else {}),
+            })
 
     def _drop_blocked_messages(self) -> bool:
         """Forget the messages of a group that is not allowed any more. Every

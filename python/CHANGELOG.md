@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The agent asks you before it changes a pinned memory, or saves again something you had it forget. It forgets only when you ask.
+- A confirmation counts only from the person that was asked.
 - Recalled memories are marked as data, not instructions.
 - Recall needs fewer relay requests, and search ignores common English words and repeated words.
 - Import is a Pro feature; when the plan cannot be checked, the import waits and says so.
@@ -35,13 +36,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool descriptions, the skill file and the guides say the same thing.
 - The embedding model is loaded at one fixed version.
 - `recrystallize --execute` is switched off for now; the dry run works.
-- Uses core 2.9.0-rc.5.
+- Uses core 2.9.0-rc.6.
 
 ### Fixed
 
 - `totalreclaw doctor` names the Python and the environment that it checks, and fails when Hermes says that it runs another one without TotalReclaw.
 - The time in an import preview no longer counts about 20 minutes of profiling for a small import.
 - The notice about several Hermes profiles names both steps.
+- `totalreclaw_status` says when Hermes has marked the stored key of your model provider as used up or no longer valid, instead of "no API key".
+
 **Saving**
 
 - Conversations and facts wait when the model or the relay cannot be used, and are saved later. A background worker does the waiting work, and its notices reach you.
@@ -51,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A correction removes the old memory only after the new one is saved.
 - Fewer duplicates, also on a second device. A guess no longer replaces what you said.
 - A session summary no longer goes against a pinned memory.
+- After your yes, one call replaces a pinned memory, also when automatic memory has already stored a similar note. The new memory is pinned too.
 - Writes in quick succession, and the first writes of a new account, go through.
 - Automatic extraction works with current Claude and OpenAI-compatible models.
 
@@ -58,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A forget also removes exact copies, parts of session summaries and local log rows, and says what is left.
 - Forgotten facts stay forgotten, also when reworded or inside a longer sentence.
+- After you ask to forget something, the session summary of that conversation no longer mentions it. A summary with nothing else in it is not stored. This also holds after a restart, for a summary that waited to be sent, and when the agent asked whether to save the thing again.
+- Summaries, also of imported conversations, are asked to leave out memory work and what you asked to forget or not to store. An imported conversation with nothing else in it gets no summary.
 
 **Imports**
 
