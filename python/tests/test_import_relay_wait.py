@@ -153,3 +153,53 @@ def test_a_very_large_named_time_still_stops(named):
 def test_the_pause_grows_when_the_relay_names_zero():
     _, _, pauses, _ = _run([_refusal(headers={"retry-after": "0"}) for _ in range(4)])
     assert [p for p in pauses if p] == [1.0, 15.0, 30.0, 60.0]
+
+
+def test_another_account_paired_during_the_pause_stops_the_import(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock, MagicMock
+
+    import totalreclaw.import_state as import_state
+    from totalreclaw.hermes import import_tools
+    from totalreclaw.imports.adapters.types import BatchImportResult
+
+    monkeypatch.setattr(import_state, "IMPORT_STATE_DIR", tmp_path)
+    dispatch = MagicMock()
+    dispatch._persist_import_memory = AsyncMock()
+    monkeypatch.setattr(import_tools, "_dispatch_module", lambda: dispatch)
+    now = datetime.now(timezone.utc)
+    import_state.write_import_state(import_state.ImportState(
+        import_id="swap-1", source="chatgpt", status="running",
+        started_at=now.isoformat(), last_updated=now.isoformat(),
+    ))
+    old, new = MagicMock(eoa_address="0xaaa"), MagicMock(eoa_address="0xbbb")
+    state = MagicMock()
+    state.get_client.return_value = old
+    engine = MagicMock(_client=old)
+    writes: list = []
+
+    async def process_batch(**kwargs):
+        async def send():
+            writes.append(state.get_client().eoa_address)
+            raise _refusal(body={"retry_after": 600})
+
+        def pause(seconds):
+            state.get_client.return_value = new  # paired during the pause
+
+        with pytest.raises(RuntimeError):
+            await relay_wait.send_when_free(
+                send, wait=True, stopped=engine.should_stop, on_pause=pause, on_busy=pause,
+            )
+        return BatchImportResult(
+            success=False, batch_offset=0, batch_size=5, chunks_processed=5, total_chunks=10,
+            facts_extracted=0, facts_stored=0, is_complete=False, remaining_chunks=5,
+        )
+
+    engine.process_batch = AsyncMock(side_effect=process_batch)
+    asyncio.run(import_tools._run_import_batches(
+        state, engine, "chatgpt", "/x.json", None, "swap-1", 10, 2, 5, now,
+    ))
+
+    final = import_state.read_import_state("swap-1")
+    assert final.status == "failed" and "Another account" in final.errors[0]
+    assert len(writes) == 1 and engine.process_batch.await_count == 1

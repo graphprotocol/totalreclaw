@@ -329,14 +329,16 @@ def _get_or_create_import_engine(state: "PluginState", source: str, file_path: O
         cache = {}
         state._import_engines = cache
 
-    cache_key = (source, file_path) if file_path else None
+    client = state.get_client()
+    # Per account: after another pairing, the old account's engine is not used.
+    cache_key = (source, file_path, str(getattr(client, "eoa_address", ""))) if file_path else None
     if cache_key is not None:
         engine = cache.get(cache_key)
         if engine is not None:
             return engine
 
     engine = ImportEngine(
-        client=state.get_client(),
+        client=client,
         llm_extract=_tools._make_extractor(state),
         llm_completion=_tools._make_llm_completion(state),
     )
@@ -1004,9 +1006,25 @@ async def _run_import_batches(
     sensitive: dict[str, int] = {}
     s = None
 
+    account = getattr(engine._client, "eoa_address", None)
+
+    def account_changed() -> bool:
+        """Another account was paired: this import writes nothing more."""
+        now = getattr(state.get_client(), "eoa_address", None)
+        return isinstance(account, str) and isinstance(now, str) and now != account
+
     def stopped() -> bool:
         current = read_import_state(import_id)
-        return current is None or current.status != "running"
+        return current is None or current.status != "running" or account_changed()
+
+    def end_for_account_change() -> None:
+        current = read_import_state(import_id)
+        if current is not None and current.status == "running":
+            _patch_import_state(current, status="failed", errors=[
+                "Another account was paired while this import ran, so it stopped. "
+                "Nothing more was written. Run the import again for the account in use now."
+            ])
+        logger.warning("Import %s: stopped, the account changed", import_id)
 
     engine.should_stop = stopped
 
@@ -1053,6 +1071,9 @@ async def _run_import_batches(
                     import_id, current.status if current else "missing", offset,
                 )
                 return
+            if account_changed():
+                end_for_account_change()
+                return
             # #457b review Finding 1: heartbeat keeps last_updated fresh for
             # the (possibly multi-minute) duration of the batch so a LIVE
             # import isn't false-reaped by the early-stale guard.
@@ -1076,6 +1097,9 @@ async def _run_import_batches(
             still_open = list(dict.fromkeys(still_open + result.open_conversations))[:20]
             if result.not_finished:
                 open_errors = list(dict.fromkeys(open_errors + result.errors))[:20]
+            if account_changed():
+                end_for_account_change()
+                return
             # #457b (c): re-read before checkpointing — a reap DURING the batch
             # must not be resurrected by an old-status checkpoint write.
             s = read_import_state(import_id)

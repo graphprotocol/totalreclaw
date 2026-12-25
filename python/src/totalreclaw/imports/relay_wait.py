@@ -91,6 +91,8 @@ async def send_when_free(
                 if stopped():
                     raise
                 await asyncio.sleep(min(1.0, max(end - time.monotonic(), 0.01)))
+            if stopped():
+                raise
             on_pause(None)
             waited += pause
             attempt += 1
