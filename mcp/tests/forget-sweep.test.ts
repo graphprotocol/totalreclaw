@@ -25,6 +25,11 @@ import { TOMBSTONE_BLOB_HEX } from '../src/subgraph/recent-writes';
 
 const core = require('@totalreclaw/core') as SweepCore;
 
+const ownNotes = require('../../tests/parity/fixtures/forget-own-notes-v1.json') as {
+  removed_only: string;
+  own_notes: string;
+};
+
 const OWNER = '0x1234567890abcdef1234567890abcdef12345678';
 const SCUBA = 'User wants to get a scuba diving certification';
 const CREATED = 1_760_000_000;
@@ -274,6 +279,7 @@ describe('the sweep', () => {
     expect(out.rewritten).toEqual([{ id: 'd-crystal', new_id: 'new-1', dropped: expect.any(Array) }]);
     expect(out.rewritten[0].dropped.join(' ')).toContain('scuba');
     expect(out.next_step).toContain('These sentences were removed from session summaries.');
+    expect(out.next_step).toContain(`${ownNotes.removed_only} ${ownNotes.own_notes}`);
     expect(out.user_note).toContain('Removed from your memories.');
     expect(out.user_note).toContain('public blockchain');
     expect(f.list.get('a-target')?.text).toBe(SCUBA);
@@ -390,6 +396,7 @@ describe('the sweep', () => {
     const out = await forget(f, { id: 'a-target', encryptedBlob: blob });
     expect(out).toMatchObject({ deleted: false, complete: false, reason: 'unreadable', writes_used: 0 });
     expect(out.user_note).toBe('This memory cannot be read here and was not removed.');
+    expect(out.next_step).not.toContain(ownNotes.own_notes);
     expect(f.submits).toEqual([]);
     expect(f.list.size).toBe(0);
   });

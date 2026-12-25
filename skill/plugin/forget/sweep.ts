@@ -9,6 +9,7 @@
  */
 
 import { blobIsPinned, computeEntityTrapdoors } from './shims.js';
+import { OWN_NOTES_NOTE, REMOVED_ONLY_NOTE } from './own-notes.js';
 import { factWasPinned, forgetNotFoundResponse, pinnedForgetResponse } from './shims.js';
 import { RelayReadBlocked } from './shims.js';
 import { toPayloadId } from './shims.js';
@@ -552,7 +553,11 @@ function outcome(core: SweepCore, r: Report): SweepOutcome {
     unreadable: r.unreadable ?? 0,
     writes_used: r.writesUsed ?? 0,
     user_note: userNote,
-    next_step: rewritten.length > 0 ? `${nextStep} ${DROPPED_NOTE}` : nextStep,
+    next_step: [
+      nextStep,
+      ...(rewritten.length > 0 ? [DROPPED_NOTE] : []),
+      ...(r.deleted ? [REMOVED_ONLY_NOTE, OWN_NOTES_NOTE] : []),
+    ].join(' '),
     ...(r.retryAfter !== undefined ? { retry_after: r.retryAfter } : {}),
     ...(r.txHash ? { tx_hash: r.txHash } : {}),
     ...(r.wasPinned ? { was_pinned: true } : {}),

@@ -10,6 +10,7 @@ import asyncio
 import base64
 import hashlib
 import json
+from pathlib import Path
 import logging
 import math
 import re
@@ -387,6 +388,34 @@ def test_forgetting_a_summary_covers_only_the_summary(seeded):
     assert _ledger_ids(client) == []
 
 
+OWN_NOTES = json.loads(
+    (Path(__file__).parents[2] / "tests/parity/fixtures/forget-own-notes-v1.json").read_text()
+)
+
+
+def test_a_forget_names_the_agents_own_notes(seeded):
+    state, client, vault, ids = seeded
+    said = f"{OWN_NOTES['removed_only']} {OWN_NOTES['own_notes']}"
+    assert said in _forget(state, ids["scuba"])["next_step"]
+    assert said in _forget(state, ids["scuba"])["next_step"]  # a repeated one
+
+
+def test_an_already_forgotten_id_names_the_agents_own_notes(seeded):
+    state, client, vault, ids = seeded
+    vault.rows[ids["scuba"]]["active"] = False  # forgotten elsewhere: no list entry here
+
+    out = _forget(state, ids["scuba"])
+
+    assert out["deleted"] is False and out["error"] == "Memory not found", out
+    assert OWN_NOTES["own_notes"] in out["next_step"]
+    assert OWN_NOTES["removed_only"] not in out["next_step"]
+    assert "Do not save a note about this request." in out["next_step"]
+
+
+def test_nothing_removed_does_not_name_the_agents_own_notes(seeded):
+    state, client, vault, ids = seeded
+    assert "next_step" not in _forget(state, "no-such-id")
+
 def test_unknown_and_foreign_ids(seeded):
     state, client, vault, ids = seeded
     out = _forget(state, "no-such-id")
@@ -680,7 +709,9 @@ def test_a_forget_of_a_forgotten_summary_is_not_found(seeded):
     _forget(state, ids["crystal"])
     sends = len(vault.sends)
     out = _forget(state, ids["crystal"])
+    next_step = out.pop("next_step")
     assert out == {"deleted": False, "fact_id": ids["crystal"], "error": "Memory not found"}
+    assert next_step.startswith("Nothing was changed: this memory was already forgotten")
     assert len(vault.sends) == sends
 
 

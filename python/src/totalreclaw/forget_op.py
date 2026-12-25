@@ -126,6 +126,13 @@ _NOT_STORED_NOTE = (
     "save that again."
 )
 
+#: Said by all clients (``tests/parity/fixtures/forget-own-notes-v1.json``).
+_REMOVED_ONLY_NOTE = "This removed it from TotalReclaw only."
+_OWN_NOTES_NOTE = (
+    "If your own notes or memory files (for example USER.md or MEMORY.md) hold "
+    "it too, remove only that there, and tell the user what you did or could not do."
+)
+
 _DROPPED_NOTE = (
     " These sentences were removed from session summaries. If one holds "
     "something else that is still true, save it again."
@@ -659,9 +666,14 @@ async def _forget(
         except Exception as e:
             logger.warning("forget: state read failed (%s)", type(e).__name__)
             inactive = False
+        out = {"deleted": False, "fact_id": fact_id, "error": "Memory not found"}
         if inactive:
             await _clean_decision_log(client, [fact_id])
-        return {"deleted": False, "fact_id": fact_id, "error": "Memory not found"}
+            out["next_step"] = (
+                "Nothing was changed: this memory was already forgotten or replaced. "
+                f"{_OWN_NOTES_NOTE} Do not save a note about this request."
+            )
+        return out
 
     held = target or waiting_target
     pinned = bool(held) and held.pinned
@@ -941,6 +953,8 @@ async def _forget(
         next_step += _NOT_STORED_NOTE
     if dropped:
         next_step += _LIST_FULL_NOTE.format(n=dropped)
+    if deleted:
+        next_step += f" {_REMOVED_ONLY_NOTE} {_OWN_NOTES_NOTE}"
     emptied_ids = {e["id"] for e in emptied}
     out = _result(
         fact_id, deleted=deleted, reason=reason, next_step=next_step,

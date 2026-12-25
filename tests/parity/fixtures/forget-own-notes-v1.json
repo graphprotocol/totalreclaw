@@ -1,0 +1,5 @@
+{
+  "_comment": "What a forget answer says about the agent's own notes (#934). Read by the MCP server, OpenClaw plugin and Hermes tests.",
+  "removed_only": "This removed it from TotalReclaw only.",
+  "own_notes": "If your own notes or memory files (for example USER.md or MEMORY.md) hold it too, remove only that there, and tell the user what you did or could not do."
+}
