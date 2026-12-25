@@ -69,9 +69,10 @@ export function forgetNotFoundResponse(
         not_found: true,
         error: 'Memory not found',
         next_step:
-          why === 'inactive'
+          (why === 'inactive'
             ? 'Nothing was changed: this memory was already forgotten or replaced.'
-            : 'Nothing was deleted. Use an id from a totalreclaw_recall result. If it was saved in the last few seconds, wait about 20 seconds and retry (indexing lag).',
+            : 'Nothing was deleted. Use an id from a totalreclaw_recall result. If it was saved in the last few seconds, wait about 20 seconds and retry (indexing lag).') +
+          ' Do not save a note about this request.',
         mode: 'subgraph',
       }),
     }],

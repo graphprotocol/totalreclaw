@@ -81,7 +81,8 @@ export function pinConfirmation(
     confirm_token: store.issue(category, subject),
     next_step:
       'Relay message to the user and wait for their answer. Only if they confirm in a later message, ' +
-      `call ${tool} again with the same arguments and this confirm_token.`,
+      `call ${tool} again with the same arguments and this confirm_token.` +
+      (action === 'forget' ? ' Do not save a note about this request.' : ''),
   };
 }
 
