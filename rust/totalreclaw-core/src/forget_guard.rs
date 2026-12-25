@@ -366,6 +366,12 @@ pub struct ForgottenEntry {
     /// Decrypted embedding of the forgotten fact, if known.
     #[serde(default, deserialize_with = "crate::reranker::vector_or_none")]
     pub embedding: Option<Vec<f64>>,
+    /// Set by the client for a fact that was forgotten or asked about in this
+    /// conversation: every mention of it then counts, in any form of its words
+    /// ("allergic", "allergy"). Read by [`check_forgotten_write`], the summary
+    /// cleaning and the row check of [`crate::forget_sweep`].
+    #[serde(default)]
+    pub strict: bool,
 }
 
 /// Ids only: the text and the embedding are memory content.
@@ -698,7 +704,9 @@ const FORGET_REQUEST_PATTERNS: &[&str] = &[
     // "asked for that record to be removed" / "the memory was deleted"
     r"\b(?:that|this|the)\s+(?:memory|memories|record|entry|fact)\b[^.;]{0,40}?\b(?:forgotten|deleted|removed|erased|purged|wiped)\b",
     // "no longer wants it stored / remembered"
-    r"\b(?:no\s+longer|doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept)\b",
+    r"\b(?:no\s+longer)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept)\b",
+    // "doesn't want that memory kept". Other objects: `refused_wish`.
+    r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+(?:(?:this|that|it|them|those|these)\b[^.;]{0,30}?\b(?:remembered|stored|saved|kept\s+in\s+memory)\b|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept\b)",
 ];
 
 /// "requested deletion of X". Only a forget request when the same sentence
@@ -753,6 +761,26 @@ fn removal_of_entry(units: &[&str], entries: &[ForgottenEntry]) -> Option<String
         .map(|n| n.id.to_string())
 }
 
+/// "does not want <1 to 8 words> stored".
+const WISH_PATTERN: &str = r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+((?:[\w'’-]+\s+){1,8}?)(?:remembered|stored|saved|kept\s+in\s+memory)\b";
+
+/// A kind of information. A wish about one is a standing rule, not a request
+/// to forget.
+const KINDS: &[&str] = &["data", "information", "info", "details", "passwords", "credentials", "keys", "topics"];
+
+/// A wish that something is not stored, when it is not about a kind of
+/// information ("health data"). `folded` comes from [`fold_for_patterns`].
+fn refused_wish(folded: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(WISH_PATTERN).expect("wish pattern compiles"))
+        .captures_iter(folded)
+        .any(|c| {
+            let object: Vec<&str> = c[1].split_whitespace().collect();
+            // "does not want to be remembered as ..." is about the user.
+            object[0] != "to" && !object.iter().any(|w| KINDS.contains(w))
+        })
+}
+
 /// True when `text` is a note about deleting a memory ("User asked to forget
 /// that Inês proposed PgBouncer"), not a fact about the user.
 ///
@@ -769,6 +797,7 @@ pub fn is_forget_request(text: &str) -> bool {
     forget_request_regexes()
         .iter()
         .any(|re| re.is_match(&folded))
+        || refused_wish(&folded)
         || folded
             .split(['.', ';', '!', '?', '\n'])
             .any(|s| removal.is_match(s) && memory.is_match(s))
@@ -1076,11 +1105,14 @@ pub(crate) struct Needles<'a> {
     /// [`normalize_fact_text`] of each sentence unit, with a content word, of
     /// each forgotten text.
     sentences: BTreeSet<String>,
+    /// The content words of the entries marked [`ForgottenEntry::strict`].
+    strict: Vec<Needle<'a>>,
 }
 
 pub(crate) fn needles(entries: &[ForgottenEntry]) -> Needles<'_> {
     Needles {
         list: entries.iter().map(needle).collect(),
+        strict: strict_needles(entries),
         sentences: entries
             .iter()
             .flat_map(|e| split_units(&e.text))
@@ -1092,7 +1124,7 @@ pub(crate) fn needles(entries: &[ForgottenEntry]) -> Needles<'_> {
 
 impl Needles<'_> {
     pub(crate) fn hit(&self, hay: &Haystack<'_>) -> bool {
-        self.list.iter().any(|n| hay.hits(n))
+        self.list.iter().any(|n| hay.hits(n)) || self.strict.iter().any(|n| mentions_strictly(n, hay))
     }
 
     /// Words that would hit, kept from it only by a relation word: "User and
@@ -1284,6 +1316,171 @@ pub fn is_forgotten_note(text: &str, entries: &[ForgottenEntry]) -> bool {
     noted_entry(text, entries).is_some()
 }
 
+/// The words of the note rule, English, German, Portuguese, Spanish and French,
+/// matched on [`fold_for_patterns`] text.
+///
+/// A verb of storing or remembering in a form that speaks of it: infinitive,
+/// participle, gerund or subjunctive. Never "saves", "keeps" or "guarda", which
+/// are about other things.
+/// The storing verbs that speak of memory on their own.
+const FIRM_FORM: &str = r"(?:stor(?:e|ed|ing)|(?:re-?)?sav(?:e|ed|ing)|remember(?:ed|ing)|to remember|memori[sz](?:e|ed|ing)|retain(?:ed|ing)?|(?:ab)?speichern|(?:ab)?gespeichert|merken|gemerkt|vermerk(?:en|t)|erfass(?:en|t)|aufgeschrieben|aufschreiben|notiert|notieren|festhalten|festgehalten|abgelegt|ablegen|guardar|guardad[oa]|guarde|salvar|salv[oa]|armazenar|armazenad[oa]|memorizar|memorizad[oa]|registar|registad[oa]|registrar|registrad[oa]|gravar|gravad[oa]|anotar|anotad[oa]|almacenar|almacenad[oa]|recordar|recordad[oa]|recuerde|apuntar|apuntad[oa]|enregistrer|enregistree?|memoriser|memorisee?|retenir|retenue?|retienne|sauvegarder|sauvegardee?|conserver|conservee?|noter|notee?|garder|gardee?|escrever|escrito|escribir|escrito|ecrire|ecrite?)";
+/// Verbs that a thing can take too ("the cat kept outdoors").
+const WEAK_FORM: &str = r"(?:record(?:ed|ing)|to record|kept|logged|logging|filed|filing)";
+/// What may stand between a negation and its storing verb.
+const FILLER: &str = r"(?:to|be|been|being|get|getting|longer|again|it|them|that|this|those|these|zu|erneut|wieder|noch|mehr|se|me|de|a|o|y|le|la|les|en|ser|seja|sea|sera|etre|soit|volver|voltar|vuelva)";
+const NEGATION: &str = r"(?:n['’]t|\b(?:not|never|no|nicht|nie|niemals|kein\w*|nao|nunca|jamais|jamas|non|ne|pas)\b)";
+const REFUSAL: &str = r"\b(?:declin\w*|refus\w*|reject\w*|said no|says no|opt(?:s|ed)? out|turn(?:s|ed)? down|abgelehnt|ablehn\w*|lehnte?|verneint|verweiger\w*|recus\w*|rejeit\w*|rechaz\w*|nego|nega|negou|a repondu non|dit non)\b";
+const AGAIN: &str = r"\b(?:again|wieder|erneut|nochmals?|noch (?:ein)?mal|novamente|de novo|outra vez|de nuevo|otra vez|nuevamente|nouveau|volt(?:e|ar) a|volver a|vuelva a)\b";
+const MEMORY_NOUN: &str = r"\b(?:memory|memories|memoire|memoria|gedachtnis\w*|erinnerung\w*)\b";
+const PREFERENCE: &str = r"\b(?:preferenc\w*|preferenz\w*|praferenz\w*|vorliebe\w*)\b";
+const WHAT_WAS_SAID: &str = r"\b(?:facts?|information|that (?:they|the user|he|she))\b";
+const PRONOUN: &str = r"\b(?:that|this|it|dass|das|es|que)\b";
+
+/// A wish or a request that something is not done. The storing it speaks of can
+/// stand later in the clause.
+const NEGATED_WISH: &str = r"(?:(?:\bno longer|\bnot|\bnever|n['’]t)\W+(?:want\w*|wish\w*)|\b(?:asked|asks|told|tells)\b(?:\W+\w+){0,3}?\W+not\b|\b(?:ne|n['’])\W*(?:veut|souhaite|desire) pas|\ba demande de ne pas|\bnao (?:quer|deseja|pretende)|\bpediu (?:para |que )?nao|\bno (?:quiere|desea)|\bpidio (?:que )?no|\b(?:will|mochte|wunscht) (?:\w+ )?nicht)\b";
+
+/// True when `folded` says that something is not to be stored or remembered.
+/// The refusal belongs to the storing: a bare "not" elsewhere in the sentence
+/// is no refusal. All on one sentence.
+fn says_not_to_store(folded: &str) -> bool {
+    static RES: OnceLock<[Regex; 8]> = OnceLock::new();
+    let [did_not, wished_not, refused_form, refusal_form, refused_keeping, about, again_or_memory, off_record] =
+        RES.get_or_init(|| {
+            let store_form = format!("(?:{FIRM_FORM}|{WEAK_FORM})");
+            [
+                // "did not save the receipt" tells what happened.
+                r"\bdid(?: not|n['’]t)\s+(?:save|store)\b".to_string(),
+                // "does not want it to be saved", "asked not to save"
+                format!(
+                    r"{NEGATED_WISH}[^.;]{{0,80}}?(?:\b{FIRM_FORM}\b|\b(?:it|this|that|them)\W+{WEAK_FORM}\b|\bkept\b[^.;]{{0,20}}?{MEMORY_NOUN})"
+                ),
+                // "not to store", "no to storing", "never be saved"
+                format!(r"{NEGATION}(?:\W+{FILLER}){{0,4}}?\W+{store_form}\b"),
+                // "declined to store", "das Speichern abgelehnt"
+                format!(
+                    r"{REFUSAL}[^.;]{{0,80}}?\b{store_form}\b|\b{store_form}\b[^.;]{{0,80}}?{REFUSAL}"
+                ),
+                // "declined to keep the habit"
+                r"\b(?:declin\w*|refus\w*)\W+(?:to\W+keep|keeping)\b".to_string(),
+                // "not to store it", "asked not to save that"
+                format!(
+                    r"(?:{PRONOUN}|{WHAT_WAS_SAID})(?:\W+\w+){{0,2}}?\W+{store_form}\b|\b{store_form}\W+{PRONOUN}"
+                ),
+                format!(r"{AGAIN}|{MEMORY_NOUN}|{PREFERENCE}"),
+                r"\b(?:out of|off) (?:the )?(?:memory|record)\b".to_string(),
+            ]
+            .map(|p| Regex::new(&p).expect("note rule pattern compiles"))
+        });
+    let folded = &*did_not.replace_all(folded, "did");
+    wished_not.is_match(folded)
+        || refused_keeping.is_match(folded)
+        || ((refused_form.is_match(folded) || refusal_form.is_match(folded))
+            && (again_or_memory.is_match(folded) || about.is_match(folded)))
+        || off_record.is_match(folded)
+}
+
+/// Id of the first entry mentioned by a sentence that says it is not to be
+/// kept ("User declined to store that preference again").
+fn declined_entry(units: &[&str], entries: &[ForgottenEntry]) -> Option<String> {
+    let units: Vec<Haystack<'_>> = units
+        .iter()
+        .filter(|u| says_not_to_store(&fold_for_patterns(u)))
+        .map(|u| Haystack::new(u))
+        .collect();
+    if units.is_empty() {
+        return None;
+    }
+    entries
+        .iter()
+        .map(|e| content_needle(needle(e)))
+        .find(|n| units.iter().any(|u| u.mentions(n) || mentions_by_stem(n, u)))
+        .map(|n| n.id.to_string())
+}
+
+/// The word for the person and common short words of the other languages,
+/// sorted. [`STOPWORDS`] is English, so without this list "Der Nutzer" alone
+/// would mention every German fact.
+const SUBJECT_WORDS: &[&str] = &[
+    "con", "das", "dass", "del", "dem", "den", "der", "des", "die", "ein", "eine", "las", "les",
+    "los", "mit", "nutzer", "para", "por", "que", "und", "une", "usuario", "utilisateur",
+    "utilizador",
+];
+
+/// `needle` without the [`SUBJECT_WORDS`].
+fn content_needle(mut needle: Needle<'_>) -> Needle<'_> {
+    needle
+        .tokens
+        .retain(|w| SUBJECT_WORDS.binary_search(&w.as_str()).is_err());
+    needle.forms = forms(&needle.tokens);
+    needle
+}
+
+/// Letters two words must share at their start to count as one word here.
+const STEM_CHARS: usize = 6;
+
+/// The mention test with another form of a word counted too ("vaccinated" and
+/// "vaccination"). Only for a sentence that says something is not to be kept.
+fn mentions_by_stem(needle: &Needle<'_>, hay: &Haystack<'_>) -> bool {
+    let same = |a: &str, b: &str| {
+        a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count() >= STEM_CHARS
+    };
+    shares_enough(needle, hay, same)
+}
+
+/// All words of the fact, or at least 2 that are half of them, are in the text,
+/// as themselves or as `same` takes them.
+fn shares_enough(needle: &Needle<'_>, hay: &Haystack<'_>, same: impl Fn(&str, &str) -> bool) -> bool {
+    // About someone else, as for a mention.
+    if adds_relation_word(&needle.tokens, &hay.tokens) {
+        return false;
+    }
+    let total = needle.tokens.len();
+    let shared = needle
+        .tokens
+        .iter()
+        .filter(|w| hay.has(w) || hay.tokens.iter().any(|h| same(w, h)))
+        .count();
+    total > 0 && (shared == total || (shared >= 2 && shared * 2 >= total))
+}
+
+fn strict_needles(entries: &[ForgottenEntry]) -> Vec<Needle<'_>> {
+    entries
+        .iter()
+        .filter(|e| e.strict)
+        .map(|e| content_needle(needle(e)))
+        .collect()
+}
+
+/// Every mention counts: the word for the person is left out, and a word also
+/// meets another form of it ("blind", "blindness").
+fn mentions_strictly(needle: &Needle<'_>, hay: &Haystack<'_>) -> bool {
+    let same = |a: &str, b: &str| {
+        let common = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+        let shorter = a.chars().count().min(b.chars().count());
+        common >= STEM_CHARS
+            || (common == shorter && shorter >= STEM_CHARS - 1 && {
+                let longer = if a.chars().count() > shorter { a } else { b };
+                let ending: String = longer.chars().skip(shorter).collect();
+                ["", "s", "es", "d", "ed", "ing", "ion", "ness", "ic", "ia"].contains(&ending.as_str())
+            })
+    };
+    hay.mentions(needle) || shares_enough(needle, hay, same)
+}
+
+/// Id of the first entry marked strict that a sentence mentions.
+fn strictly_mentioned(units: &[&str], entries: &[ForgottenEntry]) -> Option<String> {
+    let needles = strict_needles(entries);
+    if needles.is_empty() {
+        return None;
+    }
+    let units: Vec<Haystack<'_>> = units.iter().map(|u| Haystack::new(u)).collect();
+    needles
+        .iter()
+        .find(|n| units.iter().any(|u| mentions_strictly(n, u)))
+        .map(|n| n.id.to_string())
+}
+
 /// Why a new write would bring forgotten content back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1310,8 +1507,9 @@ pub struct ForgottenWrite {
 /// A client that gets an error instead of an answer must decide what it means
 /// (store or refuse) before it ships.
 ///
-/// Order: `request`, `note`, `restates`. Each looks at the whole text, then at
-/// each sentence unit. `embedding` belongs to the whole text, so a unit can
+/// Order: `request`, `note`, `restates`, then `note` for a sentence that
+/// mentions an entry and says it is not to be kept. The first three look at the
+/// whole text, then at each sentence unit; the last at each unit. `embedding` belongs to the whole text, so a unit can
 /// only restate by equal text. A mention alone blocks nothing.
 pub fn check_forgotten_write(
     text: &str,
@@ -1341,6 +1539,15 @@ pub fn check_forgotten_write(
         .map(|m| ForgottenWrite {
             decision: ForgottenWriteKind::Restates,
             id: Some(m.id),
+        })
+        // Last, so that it only refuses what was stored before.
+        .or_else(|| {
+            declined_entry(&units, entries)
+                .or_else(|| strictly_mentioned(&units, entries))
+                .map(|id| ForgottenWrite {
+                decision: ForgottenWriteKind::Note,
+                id: Some(id),
+            })
         })
 }
 
@@ -1398,6 +1605,7 @@ mod tests {
 
     fn entry(id: &str, text: &str, emb: Option<Vec<f64>>) -> ForgottenEntry {
         ForgottenEntry {
+            strict: false,
             id: id.into(),
             text: text.into(),
             embedding: emb,

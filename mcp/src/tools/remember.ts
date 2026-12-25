@@ -167,7 +167,7 @@ export const rememberToolDefinition = {
             },
             replaces: {
               type: 'string',
-              description: 'Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token.',
+              description: 'Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token. In managed mode the new memory is pinned too.',
             },
           },
           required: ['text'],
@@ -198,7 +198,7 @@ export const rememberToolDefinition = {
       },
       replaces: {
         type: 'string',
-        description: 'Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token.',
+        description: 'Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token. In managed mode the new memory is pinned too.',
       },
       ...SENSITIVE_PARAM_SCHEMA,
       metadata: {

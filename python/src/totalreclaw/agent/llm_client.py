@@ -787,6 +787,34 @@ def _auth_stores(home: Path) -> list[dict]:
     return [a for a in map(_read_hermes_auth_json, paths) if isinstance(a, dict)]
 
 
+def _put_aside(home: Path, provider: str, shown: str) -> str:
+    """The reason when Hermes holds a stored key of ``provider`` and has put
+    every one aside, else ``""``."""
+    for auth in _auth_stores(home):
+        pool = auth.get("credential_pool")
+        rows = [
+            row
+            for name, creds in (pool.items() if isinstance(pool, dict) else [])
+            if _HERMES_PROVIDER_ALIASES.get(str(name).lower(), str(name).lower()) == provider
+            for row in (creds if isinstance(creds, list) else [])
+            if isinstance(row, dict) and row.get("access_token")
+        ]
+        if not rows:
+            continue
+        if not all(_used_up(row) for row in rows):
+            return ""
+        if all(row.get("last_status") == "dead" for row in rows):
+            return (
+                f"Hermes has marked the stored key of provider {shown} as no longer valid: "
+                "sign in to it again in Hermes"
+            )
+        return (
+            f"Hermes has marked the stored key of provider {shown} as used up and pauses it: "
+            "check the plan at the provider, or the address (model.base_url)"
+        )
+    return ""
+
+
 class _PoolEntry(NamedTuple):
     token: str  #: ``""`` when several differ and the file does not rank them
     url: str
@@ -1280,7 +1308,7 @@ def _resolve_from_hermes(
         if not api_key and provider == "lmstudio":
             api_key = _NO_KEY
         if not api_key:
-            return None, (
+            return None, _put_aside(home, provider, shown) or (
                 f"no API key for provider {shown}: set {' or '.join(key_names)} "
                 "in the Hermes .env"
             )
@@ -1354,7 +1382,8 @@ def _resolve_from_hermes(
         return None, f"the address of provider {shown} cannot be read"
     if provider == "custom" and not api_key:
         if not _on_this_machine(url):
-            return None, (
+            aside = _put_aside(home, name if name.startswith("custom:") else f"custom:{name}", shown)
+            return None, aside or (
                 f"no key for provider {shown} at an address that is not on this machine: set "
                 + (f"providers.{shown}.api_key or key_env" if named else "model.api_key or CUSTOM_API_KEY")
             )
@@ -1370,6 +1399,8 @@ def _resolve_from_hermes(
         )
     if own_call:
         if problem := _hermes_client_problem(own_call, model, url):
+            if problem.startswith("no sign-in"):
+                problem = _put_aside(home, own_call, shown) or problem
             return None, problem
         api_format = _HERMES_FORMAT
     else:

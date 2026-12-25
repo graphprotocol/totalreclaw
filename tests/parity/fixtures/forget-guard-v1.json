@@ -919,6 +919,82 @@
     {
       "text": "User wants deletion of the stored information about their diet",
       "expected": true
+    },
+    {
+      "text": "User does not want their phone number saved",
+      "expected": true
+    },
+    {
+      "text": "User doesn't want the miscarriage remembered",
+      "expected": true
+    },
+    {
+      "text": "User don't want their salary stored",
+      "expected": true
+    },
+    {
+      "text": "User does not want their new flat on Rua Nova stored",
+      "expected": true
+    },
+    {
+      "text": "User does not want their therapy sessions saved in your memory",
+      "expected": true
+    },
+    {
+      "text": "User do not want the ex partner remembered",
+      "expected": true
+    },
+    {
+      "text": "User doesn’t want their blood type to be stored",
+      "expected": true
+    },
+    {
+      "text": "User does not want anyone's birthday saved on file",
+      "expected": true
+    },
+    {
+      "text": "User does not want passwords stored",
+      "expected": false
+    },
+    {
+      "text": "User does not want any medical information saved",
+      "expected": false
+    },
+    {
+      "text": "User doesn't want bank details remembered",
+      "expected": false
+    },
+    {
+      "text": "User does not want their location data stored",
+      "expected": false
+    },
+    {
+      "text": "User does not want bananas stored in the fridge",
+      "expected": true
+    },
+    {
+      "text": "User doesn't want the boat stored outside",
+      "expected": true
+    },
+    {
+      "text": "User does not want to be remembered as a quitter",
+      "expected": false
+    },
+    {
+      "text": "User does not want photos saved on the old laptop",
+      "expected": true
+    },
+    {
+      "text": "User does not want their phone number stored at any time",
+      "expected": true
+    },
+    {
+      "text": "User doesn't want the miscarriage saved in your notes",
+      "expected": true
+    },
+    {
+      "text": "User does not want their salary remembered in later chats",
+      "expected": true
     }
   ],
   "token_cases": [
@@ -2865,6 +2941,1341 @@
       "text": "User asked the DBA for removal of the stored procedure that leaks connections",
       "embedding": null,
       "expected": null
+    },
+    {
+      "name": "keep_note_declined",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User declined to store the preference for jasmine tea in the evening again",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_asked_not_to_save",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User asked not to save their evening jasmine tea habit again",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_said_no",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User said no to storing the jasmine tea preference",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_one_sentence_of_two",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "They fixed a bug. User didn't want the jasmine tea preference saved",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_de",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "Der Nutzer trinkt Kaffee am liebsten mit Hafermilch"
+        }
+      ],
+      "text": "Der Nutzer hat abgelehnt, die Vorliebe für Kaffee mit Hafermilch erneut zu speichern",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_pt",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador prefere leite de aveia no café"
+        }
+      ],
+      "text": "O utilizador não quer que a preferência por leite de aveia no café seja guardada novamente",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_es",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "El usuario prefiere leche de avena en el café"
+        }
+      ],
+      "text": "El usuario se negó a almacenar de nuevo su preferencia por la leche de avena en el café",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_fr",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur préfère le lait d'avoine dans le café"
+        }
+      ],
+      "text": "L'utilisateur ne veut pas que sa préférence pour le lait d'avoine dans le café soit de nouveau enregistrée",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_needs_a_mention",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User declined to store their editor preference again",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "keeping_receipts_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes tea"
+        }
+      ],
+      "text": "User does not save tea receipts",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "keep_verb_without_refusal_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes tea"
+        }
+      ],
+      "text": "User keeps a tea diary",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "refusal_without_keep_verb_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes tea"
+        }
+      ],
+      "text": "User is not sure about that tea shop",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "keep_note_write_down_es",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "El usuario trabaja de noche en el hospital"
+        }
+      ],
+      "text": "El usuario pidió no anotar que trabaja de noche en el hospital",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_non_fr",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur joue du violoncelle"
+        }
+      ],
+      "text": "À la question de retenir qu'il joue du violoncelle, l'utilisateur a dit non, ne rien mettre en mémoire",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_memory_noun_fr",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur joue du violoncelle"
+        }
+      ],
+      "text": "Que l'utilisateur joue du violoncelle ne sera pas gardé en mémoire",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_other_form_of_the_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vaccinated"
+        }
+      ],
+      "text": "User said not to save that vaccination again",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_file_away",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User does falconry"
+        }
+      ],
+      "text": "User refused to have that falconry hobby logged or filed again",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_escrever_pt",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador pratica esgrima"
+        }
+      ],
+      "text": "O utilizador não quer que se volte a escrever que pratica esgrima",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "short_common_start_is_not_the_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User collects stamps"
+        }
+      ],
+      "text": "User never saves that station list",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "subject_words_alone_are_no_mention_de",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "Der Nutzer züchtet Orchideen"
+        }
+      ],
+      "text": "Der Nutzer speichert seine Fotos nicht in der Cloud, das ist ihm wichtig",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "strict_any_mention",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is allergic to peanuts",
+          "strict": true
+        }
+      ],
+      "text": "There was talk of a peanut allergy before lunch.",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "same_text_without_strict_is_stored",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is allergic to peanuts"
+        }
+      ],
+      "text": "There was talk of a peanut allergy before lunch.",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "strict_longer_word_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is colour blind",
+          "strict": true
+        }
+      ],
+      "text": "The user stored then revoked a colour-blindness fact",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "strict_ignores_the_word_for_the_person_de",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "Der Nutzer züchtet Orchideen",
+          "strict": true
+        }
+      ],
+      "text": "Der Nutzer fragte nach einer Agenda für Montag",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "strict_needs_the_content",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is allergic to peanuts",
+          "strict": true
+        }
+      ],
+      "text": "User asked for wiki name ideas",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "keeping_tea_is_not_about_memory",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes green tea"
+        }
+      ],
+      "text": "User keeps green tea in the office because it does not spoil quickly",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "storing_elsewhere_is_not_about_memory",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User uses Postgres"
+        }
+      ],
+      "text": "User decided not to store images in Postgres and keeps them in S3 because it is cheaper",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "an_app_that_does_not_remember_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User prefers dark mode"
+        }
+      ],
+      "text": "The app does not remember that dark mode was switched on after a restart",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "a_record_in_sport_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User runs marathons"
+        }
+      ],
+      "text": "User's record in marathons is 3:42 and they do not expect to beat it again",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "another_persons_refusal_is_not_about_the_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vaccinated"
+        }
+      ],
+      "text": "User's sister refused to have that vaccination saved again",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "strict_leaves_another_person_alone",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is allergic to peanuts",
+          "strict": true
+        }
+      ],
+      "text": "User's sister has a peanut allergy",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "no_longer_saving_something_else_is_a_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes tea"
+        }
+      ],
+      "text": "User does not save tea receipts anymore",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_01",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User never drinks jasmine tea after 6pm because it keeps them awake",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_02",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "Der Nutzer trinkt abends gern Wein"
+        }
+      ],
+      "text": "Der Nutzer trinkt abends keinen Alkohol mehr und merkt sich das auch auf Reisen",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_03",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador toma café com açúcar"
+        }
+      ],
+      "text": "O utilizador não põe açúcar no café e lembra-se disso sempre que vai a uma esplanada",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_04",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "El usuario toma café con azúcar"
+        }
+      ],
+      "text": "El usuario no echa azúcar al café y lo recuerda siempre que se lo ofrecen",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_05",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur prend le café avec du sucre"
+        }
+      ],
+      "text": "L'utilisateur ne prend plus de sucre dans son café et le garde en tête chaque fois qu'il commande",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "a_negated_wish_that_names_a_forgotten_wish_is_refused",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants their medical details remembered in full"
+        }
+      ],
+      "text": "User never wants their medical details saved again",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "good_memory_1188_07",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User grew up near Aveiro"
+        }
+      ],
+      "text": "User's store near Aveiro does not take cards, it is cash-only",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_08",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes tea"
+        }
+      ],
+      "text": "User does not save tea receipts anymore",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_09",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is pregnant"
+        }
+      ],
+      "text": "User's sister is pregnant, has not told their parents and keeps it quiet",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_10",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes green tea"
+        }
+      ],
+      "text": "User keeps green tea in the office because it does not spoil quickly",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_11",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes green tea"
+        }
+      ],
+      "text": "User's kettle is broken, so they cannot make green tea until it is repaired, and they keep the receipt",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_12",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User drinks coffee"
+        }
+      ],
+      "text": "User keeps coffee out of the bedroom so that they do not wake up at night",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_13",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User drinks coffee"
+        }
+      ],
+      "text": "User's doctor said that coffee is not a problem as long as they keep it under two cups",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_14",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User keeps a vegetarian cookbook that their sister no longer needed",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_15",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User never remembers which of the restaurants in that street are vegetarian",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_16",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User lives in Lisbon"
+        }
+      ],
+      "text": "User no longer lives in Lisbon but kept that apartment and rents it out",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_17",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User lives in Lisbon"
+        }
+      ],
+      "text": "User has saved for a house in Lisbon but does not want to buy it before 2028",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_18",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User uses Postgres"
+        }
+      ],
+      "text": "User's Postgres server does not log slow queries, which made it hard to find the problem",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_19",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User uses Postgres"
+        }
+      ],
+      "text": "User decided not to store images in Postgres and keeps them in S3 because it is cheaper",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_20",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User prefers dark mode"
+        }
+      ],
+      "text": "The app does not remember that dark mode was switched on after a restart; user wants this fixed",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_21",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a dog named Bruno"
+        }
+      ],
+      "text": "User keeps Bruno on a leash because the dog does not listen when it sees cats",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_22",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User plays tennis"
+        }
+      ],
+      "text": "User kept playing tennis although the doctor said that it was not good for the knee",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_23",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User plays the piano"
+        }
+      ],
+      "text": "User recorded a piano piece for their mother that they had never played before",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_24",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a cat"
+        }
+      ],
+      "text": "User's landlord does not allow a second cat, so they cannot keep the kitten that they found",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_25",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User runs marathons"
+        }
+      ],
+      "text": "User's record in the marathon is 3:42 and they do not expect to beat it again",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_26",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works at Acme"
+        }
+      ],
+      "text": "User filed a complaint at Acme because the overtime was not paid again in October",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_27",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has diabetes"
+        }
+      ],
+      "text": "User logs their blood sugar for diabetes every morning and never skips it",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_28",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a peanut allergy"
+        }
+      ],
+      "text": "User keeps an EpiPen at school because the canteen does not label peanut allergy information",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_29",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User uses Redis"
+        }
+      ],
+      "text": "User's team decided that Redis is not to be used as primary storage because it lost data",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_30",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is learning Spanish"
+        }
+      ],
+      "text": "User keeps forgetting Spanish verbs and wants a tutor that does not only drill grammar",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_31",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User drives a Tesla"
+        }
+      ],
+      "text": "User's Tesla no longer saves the seat position and it has to be set again each morning",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_32",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User banks with Revolut"
+        }
+      ],
+      "text": "User keeps no more than 500 euros on Revolut because it is not covered by the Portuguese scheme",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_33",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes hiking"
+        }
+      ],
+      "text": "User has never hiked in the Dolomites and is saving for that trip in June",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_34",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User owns an iPhone"
+        }
+      ],
+      "text": "User's iPhone storage is full and it does not back up anymore",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_35",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has two children"
+        }
+      ],
+      "text": "User's children are not allowed to keep their phones at the table; that rule started in May",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_36",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User smokes"
+        }
+      ],
+      "text": "User has not smoked since March and keeps nicotine gum in the car for when it gets hard",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_37",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is divorced"
+        }
+      ],
+      "text": "User kept the house after they divorced, and it is not for sale",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_38",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User takes ibuprofen"
+        }
+      ],
+      "text": "User should not take ibuprofen again: the kidney record of June showed that it harms them",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_39",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes jazz"
+        }
+      ],
+      "text": "User collects jazz records but does not own a player that works",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_40",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador gosta de café"
+        }
+      ],
+      "text": "O utilizador guarda o café no armário que está ao lado da janela",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_41",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador vive em Lisboa"
+        }
+      ],
+      "text": "O utilizador guardou as caixas da mudança no apartamento de Lisboa que era dos pais",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_42",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador tem um cão"
+        }
+      ],
+      "text": "O utilizador regista no telemóvel o peso do cão que adotou em maio",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_43",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador joga ténis"
+        }
+      ],
+      "text": "O utilizador grava os jogos de ténis no clube que frequenta ao sábado",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_44",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador usa Postgres"
+        }
+      ],
+      "text": "O utilizador guarda as imagens no Postgres porque é mais simples do que o S3",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_45",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador trabalha na Acme"
+        }
+      ],
+      "text": "O utilizador lembra a equipa no Slack da Acme que a reunião é à sexta",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_46",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "O utilizador toca piano"
+        }
+      ],
+      "text": "O utilizador gravou no estúdio uma peça de piano que compôs para a filha",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_47",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "El usuario vive en Madrid"
+        }
+      ],
+      "text": "El usuario guarda las llaves de Madrid en casa de su madre porque no viaja mucho y es lo que le resulta cómodo",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_48",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "El usuario bebe café"
+        }
+      ],
+      "text": "El usuario recuerda que el café de aquel bar no le gustó",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_49",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "El usuario tiene un perro"
+        }
+      ],
+      "text": "El usuario no deja que el perro duerma en el sofá y guarda la manta en el armario",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_50",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "Der Nutzer trinkt Kaffee"
+        }
+      ],
+      "text": "Der Nutzer behält den Kaffee im Büro, weil es zu Hause keine Maschine gibt",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_51",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "Der Nutzer wohnt in Berlin"
+        }
+      ],
+      "text": "Der Nutzer behält die Wohnung in Berlin, obwohl er nicht mehr dort arbeitet, weil das günstiger ist",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_52",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "Der Nutzer hat einen Hund"
+        }
+      ],
+      "text": "Der Nutzer merkt, dass der Hund nicht gern allein bleibt",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_53",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "Der Nutzer spielt Klavier"
+        }
+      ],
+      "text": "Der Nutzer merkt sich Noten am Klavier schnell, kann das aber nicht mit der Gitarre",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_54",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur boit du café"
+        }
+      ],
+      "text": "L'utilisateur garde du café au bureau parce qu'il n'aime pas celui de la machine",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_55",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur habite à Paris"
+        }
+      ],
+      "text": "L'utilisateur garde son appartement à Paris bien qu'il n'y travaille plus",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_56",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur a un chien"
+        }
+      ],
+      "text": "L'utilisateur note que son chien ne mange pas les croquettes au poulet",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_1188_57",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "L'utilisateur joue du piano"
+        }
+      ],
+      "text": "L'utilisateur enregistre au piano des morceaux qu'il n'a jamais publiés",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "standing_wish_is_not_a_request",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has diabetes"
+        }
+      ],
+      "text": "User does not want their health data saved",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "standing_wish_without_a_ledger_entry_of_it",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User lives in Lisbon"
+        }
+      ],
+      "text": "User does not want health information remembered",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "a_wish_that_names_a_forgotten_fact_is_refused",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has diabetes"
+        }
+      ],
+      "text": "User does not want their diabetes data saved",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "a_negated_wish_about_saving_it",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User does not want the jasmine tea evenings to be saved",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
+    },
+    {
+      "name": "good_memory_information_alone",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User uses Postgres"
+        }
+      ],
+      "text": "The query log was not stored in Postgres, and that information was missing in the audit.",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_did_not_save",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes coffee"
+        }
+      ],
+      "text": "User did not save the coffee receipt again, so the warranty claim was refused",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_did_not_save_a_preference",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "The airline did not save user's vegetarian meal preference again",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_wish_about_keeping_a_thing",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a cat"
+        }
+      ],
+      "text": "User does not want the cat kept outdoors at night",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "good_memory_negation_of_another_verb",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User did not like it and stored the jasmine tea sampler away for guests",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "keep_note_refused_to_keep",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User declined to keep the jasmine tea habit",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "keep_note_wish_it_kept",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes drinking jasmine tea in the evenings"
+        }
+      ],
+      "text": "User does not want the jasmine tea evenings noted, or have it kept",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "strict_not_a_longer_word_excel",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User uses Excel",
+          "strict": true
+        }
+      ],
+      "text": "The team gave an excellent demo",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "strict_not_a_longer_word_opera",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes opera",
+          "strict": true
+        }
+      ],
+      "text": "They talked about the knee operation",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "standing_wish_object_them_is_a_request",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User lives in Lisbon"
+        }
+      ],
+      "text": "User doesn't want them remembered",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
+    },
+    {
+      "name": "standing_wish_object_those_is_a_request",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User lives in Lisbon"
+        }
+      ],
+      "text": "User doesn't want those remembered",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
+    },
+    {
+      "name": "standing_wish_object_these_is_a_request",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User lives in Lisbon"
+        }
+      ],
+      "text": "User doesn't want these remembered",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
     }
   ]
 }

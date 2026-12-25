@@ -8,7 +8,9 @@
  * replaced fact among the candidates, and either stop (`already_stored` /
  * `possible_duplicate`) or proceed. The caller stores the new fact and, when
  * `replaceId` is set, tombstones the old one after the new fact has passed
- * every check.
+ * every check. A confirmed replacement of a pinned fact is compared with
+ * pinned facts alone, and is stored pinned. When a pinned fact with exactly
+ * this text is already stored, only the named one is removed.
  */
 
 import { llmErrorLabel } from '../llm/llm-error-label.js';
@@ -54,13 +56,17 @@ export interface ExplicitGateInput {
 
 export type ExplicitGateOutcome =
   | { kind: 'stop'; result: TrMemorySaveResult }
-  | { kind: 'proceed'; replaceId?: string };
+  /** The new text is already stored pinned: only the named fact is removed. */
+  | { kind: 'remove'; replaceId: string }
+  /** `pinned`: the new fact takes the place of a pinned one and is stored pinned. */
+  | { kind: 'proceed'; replaceId?: string; pinned?: boolean };
 
 export async function gateExplicitSave(
   deps: ExplicitGateDeps,
   input: ExplicitGateInput,
 ): Promise<ExplicitGateOutcome> {
   let replaceId: string | undefined;
+  let pinned = false;
   // Read before the first await: another sender may write during the lookup.
   const speaker = (deps.confirmStore ?? pinConfirmations).currentSpeaker;
 
@@ -124,6 +130,7 @@ export async function gateExplicitSave(
       }
     }
     replaceId = id;
+    pinned = lookup.pinned;
   }
 
   try {
@@ -132,12 +139,20 @@ export async function gateExplicitSave(
     const decision = decideExplicitWrite({
       text: input.text,
       embedding: emb?.embedding ?? null,
-      candidates,
+      // The user confirmed exactly this text in place of the pinned fact, so a
+      // close unpinned one (mostly the note automatic extraction stored
+      // meanwhile) does not stop it. It stays: close is not the same fact.
+      candidates: pinned ? candidates.filter((c) => c.pinned) : candidates,
       force: input.force,
       excludeId: replaceId,
       threshold: deps.threshold,
     });
     const stop = gateStop(decision);
+    // The user said yes to replacing `replaceId` with this text, and it is
+    // already there: what is left is the removal (a split batch can lose it).
+    if (pinned && replaceId && stop?.action === 'already_stored' && stop.fields.existing_fact_id !== replaceId) {
+      return { kind: 'remove', replaceId };
+    }
     if (stop) {
       deps.log?.(
         `Explicit write gate: ${stop.action} (existing=${String(stop.fields.existing_fact_id)}, ` +
@@ -152,5 +167,5 @@ export async function gateExplicitSave(
     // Fail open: a gate failure must not prevent storing the fact.
     deps.log?.(`Explicit write gate failed (proceeding with store): ${llmErrorLabel(err)}`);
   }
-  return { kind: 'proceed', replaceId };
+  return { kind: 'proceed', replaceId, ...(pinned ? { pinned } : {}) };
 }
