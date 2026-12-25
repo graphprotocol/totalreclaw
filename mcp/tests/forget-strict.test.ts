@@ -37,10 +37,17 @@ describe('strict entries', () => {
 
   test('a new summary and the check before it is sent use them; a fact does not', () => {
     const { core, strict } = recorder();
-    cleanNewSummary(core, '{}', [old, recent]);
-    mustDrop(core, { text: 't', embedding: null, summaryBlob: '{}' }, [old, recent]);
-    mustDrop(core, { text: 't', embedding: null }, [old, recent]);
+    const since = now - 3600;
+    cleanNewSummary(core, '{}', [old, recent], since);
+    mustDrop(core, { text: 't', embedding: null, summaryBlob: '{}' }, [old, recent], since);
+    mustDrop(core, { text: 't', embedding: null }, [old, recent], since);
     expect(strict()).toEqual([['recent'], ['recent'], ['recent'], []]);
+  });
+
+  test('without a conversation nothing is strict', () => {
+    const { core, strict } = recorder();
+    cleanNewSummary(core, '{}', [old, recent]);
+    expect(strict()).toEqual([[]]);
   });
 
   test('a question about an entry makes it part of this conversation', () => {

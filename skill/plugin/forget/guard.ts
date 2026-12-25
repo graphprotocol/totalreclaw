@@ -65,7 +65,9 @@ export function conversationSince(times: ReadonlyArray<number> = [], saidAt: num
  * `strict`. For session summaries only: an extracted fact that shares words
  * with a forgotten one can be a new value or about somebody else.
  */
-export function strictSince(entries: ForgottenEntry[], since: number = conversationSince()): ForgottenEntry[] {
+export function strictSince(entries: ForgottenEntry[], since: number | undefined): ForgottenEntry[] {
+  // No conversation (an explicit save, an import): nothing is strict.
+  if (since === undefined) return entries;
   return entries.map((e) => ((e.at ?? 0) >= since ? { ...e, strict: true } : e));
 }
 

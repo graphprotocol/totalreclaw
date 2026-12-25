@@ -1939,12 +1939,21 @@ async function fetchExistingMemoriesForExtraction(
  * facts whose embeddings have cosine similarity >= threshold (default 0.9)
  * against an already-accepted fact in the same batch are skipped.
  */
+/** The earliest start seen per session: after a compaction the history begins at the cut. */
+const sessionStarts = new Map<string, number>();
+
 /** Since when a forget belongs to the conversation of these host messages (their `timestamp` is in ms). */
-const conversationStart = (messages: unknown[]): number =>
-  conversationSince(messages.flatMap((m) => {
+const conversationStart = (messages: unknown[], ctx: unknown): number => {
+  const since = conversationSince(messages.flatMap((m) => {
     const at = (m as { timestamp?: unknown } | null)?.timestamp;
     return typeof at === 'number' && at > 0 ? [at / 1000] : [];
   }));
+  const key = (ctx as { sessionKey?: string } | undefined)?.sessionKey;
+  if (!key) return since;
+  const first = Math.min(since, sessionStarts.get(key) ?? since);
+  sessionStarts.set(key, first);
+  return first;
+};
 
 async function storeExtractedFacts(
   facts: ExtractedFact[],
@@ -5248,7 +5257,7 @@ const plugin = {
                 action: 'ADD' as const,
                 crystalMetadata: crystal.metadata,
               };
-              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief', { since: conversationStart(messages) });
+              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief', { since: conversationStart(messages, ctx) });
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
@@ -5340,12 +5349,14 @@ const plugin = {
                 action: 'ADD' as const,
                 crystalMetadata: crystal.metadata,
               };
-              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief', { since: conversationStart(messages) });
+              await storeExtractedFacts([crystalFact], api.logger, 'openclaw_debrief', { since: conversationStart(messages, ctx) });
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
             api.logger.warn(`before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
+          // The next history of this session is a new conversation.
+          sessionStarts.delete((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '');
         } catch (err: unknown) {
           api.logger.warn(`before_reset extraction failed: ${llmErrorLabel(err)}`);
         }

@@ -15,6 +15,7 @@ import type { FactPayload } from '../subgraph/protobuf.js';
 import {
   checkWrite,
   cleanNewSummary,
+  conversationSince,
   copiesForgotten,
   mustDrop,
   type ForgottenList,
@@ -443,7 +444,7 @@ export interface PreparedSummary {
  * it is stored.
  */
 export async function prepareSummary(deps: SummaryDeps, blob: string): Promise<PreparedSummary | null> {
-  const cleaned = cleanNewSummary(deps.core, blob, deps.list.entries());
+  const cleaned = cleanNewSummary(deps.core, blob, deps.list.entries(), conversationSince());
   if (!cleaned) return null;
   let text: string;
   try {
