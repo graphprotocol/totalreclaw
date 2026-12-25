@@ -158,6 +158,8 @@ export function planStoreTimeWrite(input: StoreTimeInput): StoreTimeDecision {
 /** What `decideStoreTime` needs from the judge runner (`JudgeCycle` in same-fact-judge.ts). */
 export interface StoreTimeJudge {
   enabled(): boolean;
+  /** The second question about an UPDATE. */
+  areSeparate?(existing: string, candidate: string): Promise<boolean>;
   judgePairs(
     newText: string,
     pairs: Array<{ fact_id: string; text: string; pending?: boolean; similarity: number }>,
@@ -219,12 +221,22 @@ async function judgedDecision(
 
   const pairs = plan.pairs ?? [];
   const verdicts = await judge.judgePairs(input.text, pairs);
-  const resolved = JSON.parse(core.resolveJudgedWrite(input.text, planJson, JSON.stringify(verdicts))) as {
+  const resolve = () => JSON.parse(core.resolveJudgedWrite(input.text, planJson, JSON.stringify(verdicts))) as {
     action: 'store' | 'skip' | 'supersede' | 'replace_pending';
     match: { fact_id: string; text: string; similarity: number; pinned: boolean } | null;
     relation: string | null;
     judged: boolean;
   };
+  let resolved = resolve();
+  // About one UPDATE verdict in four is two separate facts: ask again before a stored fact goes.
+  while (resolved.action === 'supersede' && resolved.relation === 'UPDATE' && resolved.match) {
+    const i = pairs.findIndex((p) => p.fact_id === resolved.match!.fact_id);
+    if (i < 0 || verdicts[i] === 'RELATED') break;
+    if (!(await judge.areSeparate?.(pairs[i].text, input.text))) break;
+    judge.log(`Same-fact judge: two separate facts, both kept id=${pairs[i].fact_id}`);
+    verdicts[i] = 'RELATED';
+    resolved = resolve();
+  }
 
   if (resolved.judged) judge.stats.judged++;
   else if (verdicts.some((v) => v === null)) judge.stats.fallback++;

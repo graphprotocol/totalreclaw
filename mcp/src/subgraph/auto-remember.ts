@@ -15,7 +15,7 @@
 import type { GateCandidate } from '../remember-gate.js';
 import { piiDecision } from '../pii-check.js';
 import { protectedTargetReason } from './protected-target.js';
-import { judgeEnabled, judgePairs, type JudgeBudget, type JudgeComplete, type JudgeCore } from '../extraction/same-fact-judge.js';
+import { areSeparate, judgeEnabled, judgePairs, type JudgeBudget, type JudgeComplete, type JudgeCore } from '../extraction/same-fact-judge.js';
 
 export interface AutoCore extends JudgeCore {
   planJudgedWrite(text: string, embeddingJson: string, candidatesJson: string): string;
@@ -137,12 +137,23 @@ async function decide(
       { now: deps.now, log: deps.log },
     );
   }
-  const decision = JSON.parse(deps.core.resolveJudgedWrite(item.text, JSON.stringify(plan), JSON.stringify(verdicts))) as {
+  const resolve = () => JSON.parse(deps.core.resolveJudgedWrite(item.text, JSON.stringify(plan), JSON.stringify(verdicts))) as {
     action: 'store' | 'skip' | 'supersede' | 'replace_pending';
     match: { fact_id: string; similarity: number } | null;
     relation: string | null;
     judged: boolean;
   };
+  let decision = resolve();
+  // About one UPDATE verdict in four is two separate facts: ask again before a stored fact goes.
+  while (decision.action === 'supersede' && decision.relation === 'UPDATE' && decision.match) {
+    const i = plan.pairs?.findIndex((p) => p.fact_id === decision.match!.fact_id) ?? -1;
+    if (i < 0 || verdicts[i] === 'RELATED') break;
+    const opts = { now: deps.now, log: deps.log };
+    if (!(await areSeparate(deps.core, deps.complete, plan.pairs![i].text, item.text, deps.budget, opts))) break;
+    deps.log?.(`same-fact judge: two separate facts, both kept id=${decision.match.fact_id}`);
+    verdicts[i] = 'RELATED';
+    decision = resolve();
+  }
 
   if (plan.kind === 'ask') {
     if (decision.judged) deps.budget.judged++;

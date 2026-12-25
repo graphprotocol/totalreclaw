@@ -44,12 +44,15 @@ export interface JudgeLimits {
   callTimeoutMs: number;
   cycleBudgetMs: number;
   maxCalls: number;
+  /** Second questions about an UPDATE per cycle, not counted in `maxCalls` (as Hermes). */
+  maxUpdateChecks: number;
   maxParallel: number;
 }
 export const DEFAULT_JUDGE_LIMITS: JudgeLimits = {
   callTimeoutMs: 8_000,
   cycleBudgetMs: 20_000,
   maxCalls: 8,
+  maxUpdateChecks: 4,
   maxParallel: 4,
 };
 export const JUDGE_MAX_TOKENS = 2000;
@@ -63,7 +66,20 @@ export interface JudgePairInput {
 
 export type JudgeMessages = Array<{ role: 'system' | 'user'; content: string }>;
 /** One LLM call. Resolves to the raw answer, or null; may throw. */
-export type JudgeComplete = (messages: JudgeMessages, opts: { timeoutMs: number }) => Promise<string | null>;
+export type JudgeComplete = (
+  messages: JudgeMessages,
+  opts: { timeoutMs: number; schema?: { name: string; schema: Record<string, unknown> } },
+) => Promise<string | null>;
+
+const CHECK_SCHEMA = {
+  name: 'update_check',
+  schema: {
+    type: 'object',
+    properties: { check: { type: 'string', enum: ['CHANGED', 'COVERED', 'SEPARATE'] } },
+    required: ['check'],
+    additionalProperties: false,
+  },
+};
 
 /** The kill switch: off | 0 | false | no turn the judge off. */
 export function judgeEnabledFromEnv(): boolean {
@@ -75,13 +91,13 @@ export function judgeEnabledFromEnv(): boolean {
 export function pluginJudgeComplete(): JudgeComplete | null {
   const config = resolveLLMConfig();
   if (!config) return null;
-  return (messages, { timeoutMs }) =>
+  return (messages, { timeoutMs, schema }) =>
     chatCompletion(config, messages, {
       maxTokens: JUDGE_MAX_TOKENS,
       temperature: 0,
       timeoutMs,
       retry: { attempts: 1 },
-      structuredOutput: { name: 'same_fact_relation', schema: JUDGE_SCHEMA as unknown as Record<string, unknown> },
+      structuredOutput: schema ?? { name: 'same_fact_relation', schema: JUDGE_SCHEMA as unknown as Record<string, unknown> },
       reasoningEffort: 'low',
     });
 }
@@ -112,6 +128,7 @@ export class JudgeCycle {
   private readonly limits: JudgeLimits;
   private readonly now: () => number;
   private startedAt: number | null = null;
+  private updateChecks = 0;
   private running = 0;
   private waiters: Array<() => void> = [];
 
@@ -126,6 +143,40 @@ export class JudgeCycle {
 
   log(msg: string): void {
     this.opts.logger?.info?.(msg);
+  }
+
+  /**
+   * Whether an `UPDATE` pair is really two facts that are both true (core
+   * `updateCheckPrompt`; as Hermes `_are_separate`). False without a clear
+   * answer: the replacement then goes ahead. Own small cap, shared deadline.
+   */
+  async areSeparate(existing: string, candidate: string): Promise<boolean> {
+    const complete = this.opts.complete;
+    const t = this.now();
+    if (this.startedAt === null) this.startedAt = t;
+    const remaining = this.limits.cycleBudgetMs - (t - this.startedAt);
+    if (!complete || this.updateChecks >= this.limits.maxUpdateChecks || remaining <= 0) return false;
+    this.updateChecks++;
+    const timeoutMs = Math.min(this.limits.callTimeoutMs, remaining);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const core = getWasm();
+      const prompt = JSON.parse(core.updateCheckPrompt(existing, candidate)) as { system: string; user: string };
+      const raw = await Promise.race([
+        complete(
+          [{ role: 'system', content: prompt.system }, { role: 'user', content: prompt.user }],
+          { timeoutMs, schema: CHECK_SCHEMA },
+        ),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), timeoutMs);
+        }),
+      ]);
+      return !!raw && JSON.parse(core.parseUpdateCheck(raw)) === 'SEPARATE';
+    } catch {
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async acquire(): Promise<void> {
