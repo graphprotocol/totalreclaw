@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import concurrent.futures
 import logging
 import threading
 from typing import Any, Awaitable, Coroutine, Optional, TypeVar
@@ -98,7 +99,8 @@ class _SyncLoopRunner:
     Use via :func:`get_sync_loop_runner`.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, name: str = "totalreclaw-sync-loop") -> None:
+        self._name = name
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._ready = threading.Event()
@@ -128,7 +130,7 @@ class _SyncLoopRunner:
 
         t = threading.Thread(
             target=_loop_thread_main,
-            name="totalreclaw-sync-loop",
+            name=self._name,
             daemon=True,
         )
         t.start()
@@ -218,9 +220,46 @@ def _atexit_shutdown() -> None:  # pragma: no cover — exit path
         _singleton = None
 
 
+_background: Optional[_SyncLoopRunner] = None
+
+
+def submit_background(coro: Coroutine[Any, Any, _T]) -> "concurrent.futures.Future[_T]":
+    """Start ``coro`` on a second long-lived loop and return at once.
+
+    For work that goes on after a tool call returns. The host runs a tool's
+    loop only while the call runs, so a task made there stops with it. Not the
+    :func:`run_sync` loop: that one serves the chat turn, and long work (an
+    import embeds every fact in the loop) must not hold it up. ``coro`` runs
+    with the caller's context variables. The thread is a daemon: the host does
+    not wait for it when it exits.
+    """
+    global _background
+    with _singleton_lock:
+        if _background is None:
+            _background = _SyncLoopRunner("totalreclaw-background-loop")
+            atexit.register(_stop_background)
+    return asyncio.run_coroutine_threadsafe(coro, _background._loop)
+
+
+def _stop_background() -> None:
+    """End the background loop before the interpreter goes down.
+
+    A daemon thread that is still in the embedding model then would abort the
+    process (exit code 134). The loop cancels its tasks, so each import records
+    that it stopped. One embedding can take more than a second, hence 5 s.
+    """
+    global _background
+    if _background is not None:
+        try:
+            _background.shutdown(timeout=5.0)
+        except Exception:  # pragma: no cover — best-effort exit-time shutdown
+            pass
+        _background = None
+
+
 def is_runner_loop(loop: asyncio.AbstractEventLoop) -> bool:
-    """True for the persistent loop that :func:`run_sync` uses."""
-    return _singleton is not None and _singleton._loop is loop
+    """True for our long-lived loops (:func:`run_sync`, :func:`submit_background`)."""
+    return any(r is not None and r._loop is loop for r in (_singleton, _background))
 
 
 def shutdown_sync_loop_runner() -> None:
