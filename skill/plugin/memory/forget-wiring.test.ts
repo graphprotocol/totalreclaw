@@ -20,7 +20,7 @@ const wiring: Array<[string, string, RegExp]> = [
   ['memory_save asks', index, /screenedStore\(guardedStore\(saveTool, forgottenList,/],
   ['memory_save hands on what was asked about', read('./native-store.ts'), /ctx\.gate \? \{ skipStoreGate: true, \.\.\.pin, \.\.\.asked \} : asked\)/],
   ['one count line for what automatic extraction left out', index, /if \(guard\.leftOut > 0 && sourceOverride !== 'explicit'\) \{\s*logger\.info\(`forget check: left out \$\{guard\.leftOut\} extracted memories`\);/],
-  ['a session summary is checked from the start of its conversation', index, /since: conversationStart\(messages, ctx\) \}\);[\s\S]*since: conversationStart\(messages, ctx\)/],
+  ['a session summary is checked from the start of its conversation', index, /since: conversationStart\(messages\) \}\);[\s\S]*since: conversationStart\(messages\)/],
   ['extraction gets what was asked about', index, /writeGuard\(forgottenList\(\), opts\?\.askedIds, undefined, opts\?\.since\)/],
   ['the digest store is stopped by a forget', index, /beforeSend: digestStop\(forgottenList, canonicalClaimJson\),/],
   ['tr pin, retype and set_scope check the list', cli, /guardCuration\(buildCurationDeps\(ctx\), new RecentWrites\(\), ctx\.forgotten\)/],

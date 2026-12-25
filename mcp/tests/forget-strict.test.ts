@@ -24,6 +24,20 @@ function recorder() {
 }
 
 describe('strict entries', () => {
+  test('the real core: a sentence and a list item go with a new entry, stay with an old one', () => {
+    const core = require('@totalreclaw/core') as GuardCore;
+    const summary = JSON.stringify({
+      id: 'new', type: 'summary', source: 'derived', created_at: new Date().toISOString(), schema_version: '1.0',
+      text: 'Talk about teams. There was talk of a peanut allergy.',
+      metadata: { subtype: 'session_crystal', key_outcomes: ['Note the peanut allergy', 'Chose a team name'] },
+    });
+    const forgot = (at: number) => [{ id: 'f', text: 'User is allergic to peanuts', at }];
+    const fresh = JSON.parse(cleanNewSummary(core, summary, forgot(recent.at), now - 3600)!.blob);
+    expect(fresh.text).toBe('Talk about teams.');
+    expect(fresh.metadata.key_outcomes).toEqual(['Chose a team name']);
+    expect(cleanNewSummary(core, summary, forgot(old.at), now - 3600)).toEqual({ blob: summary, dropped: 0 });
+  });
+
   test('since: the first message, or the day before the last one', () => {
     expect(conversationSince([], now)).toBe(now - CONVERSATION_SLACK_S);
     expect(conversationSince([now - 10], now)).toBe(now - CONVERSATION_SLACK_S);
