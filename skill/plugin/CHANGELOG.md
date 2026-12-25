@@ -33,6 +33,9 @@ If you use the plugin and the MCP server on one computer, update both.
 ### Fixed
 
 - After you ask to forget something, the session summary of that conversation no longer mentions it.
+- After a forget, the agent is told that only TotalReclaw was changed, and to remove the content from its own notes or memory files too and tell you what it did (#934).
+- Automatic memory and session summaries are asked to keep nothing about the memory itself, such as requests to forget or pin, or what was not stored.
+- **With your own workspace folder** (`agents.defaults.workspace`, or one per agent) the plugin's header in `MEMORY.md` now goes to the workspace of each agent, as OpenClaw resolves it. A new `MEMORY.md` is made only after OpenClaw's first set-up of that workspace. The plugin no longer puts a copy of its skill into a workspace; a copy of an earlier release is renewed. It writes nothing through a link that leads out of a workspace; the log and `openclaw totalreclaw status` say so when an old skill copy is behind one.
 - The forget tool tells the agent to forget only what you named. For another memory that says something like it, the agent asks first.
 - A `memory_save` or `memory_forget` answer that asks you first says that the memory was not stored or removed yet, and the agent is told to say what a replacement replaced.
 - After your yes, one call replaces a pinned memory, also when automatic memory has already stored a similar note; the new memory is pinned too. If the old one could not be removed, `memory_save` says so, and a second yes removes it.
@@ -65,7 +68,7 @@ If you use the plugin and the MCP server on one computer, update both.
 
 ### Dependencies
 
-- `@totalreclaw/core` 2.9.0-rc.7: among other things, a repeated word no longer lowers a memory in recall (#1069). `@totalreclaw/client` is no longer a dependency (#1046).
+- `@totalreclaw/core` 2.9.0-rc.8: among other things, a repeated word no longer lowers a memory in recall (#1069). `@totalreclaw/client` is no longer a dependency (#1046).
 
 ### Going back to an older version
 
