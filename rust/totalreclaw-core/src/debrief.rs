@@ -29,6 +29,14 @@ Your job is to capture what turn-by-turn extraction MISSED. Focus on:
 Do NOT repeat facts already stored. Only add genuinely new information that provides
 broader context a future conversation would benefit from.
 
+Leave out memory work: requests to save, change or forget a memory, and the
+answers to them. What was decided or done stays in, also work on files and code,
+and also when the user asked you to remember it.
+A thing the user asked you to forget or not to store is left
+out, with everything said about it. Example: the user has you forget their address
+and asks for team names. Write about the team names only: nothing about the address,
+not even "User asked to delete a memory".
+
 Return a JSON array (no markdown, no code fences):
 [{"text": "...", "type": "summary|context", "importance": N}]
 
@@ -38,7 +46,8 @@ Return a JSON array (no markdown, no code fences):
 - Maximum 5 items (debriefs should be concise, not exhaustive)
 - Each item should be 1-3 sentences, self-contained
 
-If the conversation was too short or trivial to warrant a debrief, return: []"#;
+If nothing else is left, or the conversation was too short or trivial to warrant a
+debrief, return: []"#;
 
 /// Minimum number of messages to trigger a debrief (4 turns = 8 messages).
 pub const MIN_DEBRIEF_MESSAGES: usize = 8;
@@ -431,10 +440,25 @@ mod tests {
         assert!(DEBRIEF_SYSTEM_PROMPT.contains("summary|context"));
     }
 
+    /// The Python copy is the same text. It writes "--" for the dash.
     #[test]
     fn test_prompt_matches_python_canonical() {
-        assert!(DEBRIEF_SYSTEM_PROMPT.starts_with("You are reviewing a conversation that just ended."));
-        assert!(DEBRIEF_SYSTEM_PROMPT.ends_with("return: []"));
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../python/src/totalreclaw/agent/debrief.py"
+        );
+        // Absent outside the repository (a published crate).
+        let Ok(source) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let (_, rest) = source
+            .split_once("\nDEBRIEF_SYSTEM_PROMPT = \"\"\"")
+            .expect("the Python prompt");
+        let (python, _) = rest.split_once("\"\"\"").expect("its end");
+        assert_eq!(
+            DEBRIEF_SYSTEM_PROMPT.replace('\u{2014}', "--"),
+            python.replace("\\\n", "")
+        );
     }
 
     #[test]

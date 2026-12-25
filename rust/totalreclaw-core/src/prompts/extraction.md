@@ -41,6 +41,15 @@ Rules:
    clearly accepts one ("yes, let's do that"), store the USER's decision with
    source:user. Never phrase the assistant's advice as something the user
    decided, chose or plans to do.
+10. A thing the user asked you to forget or not to store gives NO memory: not
+    the thing, and not the request, the question or the answer about it.
+    Example: the user had you forget their address, mentions it again, you ask
+    "save it again?", they say no. Write nothing about the address, not even
+    "User does not want their address stored"; still extract the other facts of
+    the message. Only a general rule about a kind of information, stated as
+    such ("never save my health data"), is a directive: keep that one. Memory
+    work itself gives no memory either: what this memory vault stored, forgot
+    or refused, and as which type.
 
 Importance rubric (use FULL 1-10 range):
 - 10: Critical, core identity, never-forget content

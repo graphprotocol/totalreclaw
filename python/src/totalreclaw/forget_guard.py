@@ -97,9 +97,25 @@ _FORGET_REQUEST_PATTERNS = (
     r"\b(?:asked|asks|ask|wants|wanted|want|requested|requests|request|told|tells|instructed|chose|decided)\b[^.;]{0,40}?\bto\s+(?:forget|unlearn)\b",
     r"\b(?:forget|forgot|forgotten|delete|deleted|remove|removed|erase|erased|purge|purged|purging|wipe|wiped|wiping|drop|dropped|clear|cleared)\b[^.;]{0,60}?\bfrom\s+(?:the\s+|your\s+|my\s+|its\s+|their\s+)?(?:memory|memories|vault|records)\b",
     r"\b(?:that|this|the)\s+(?:memory|memories|record|entry|fact)\b[^.;]{0,40}?\b(?:forgotten|deleted|removed|erased|purged|wiped)\b",
-    r"\b(?:no\s+longer|doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept)\b",
+    r"\b(?:no\s+longer)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept)\b",
+    r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+(?:(?:this|that|it|them|those|these)\b[^.;]{0,30}?\b(?:remembered|stored|saved|kept\s+in\s+memory)\b|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept\b)",
 )
 _FORGET_REQUEST_RES = tuple(re.compile(p, re.IGNORECASE) for p in _FORGET_REQUEST_PATTERNS)
+#: Mirrors ``forget_guard::WISH_PATTERN`` and ``KINDS``.
+_WISH_RE = re.compile(
+    r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+((?:[\w'’-]+\s+){1,8}?)(?:remembered|stored|saved|kept\s+in\s+memory)\b"
+)
+_KINDS = frozenset(("data", "information", "info", "details", "passwords", "credentials", "keys", "topics"))
+
+
+def _refused_wish(folded: str) -> bool:
+    """A wish that something is not stored, when it is not about a kind of
+    information."""
+    for found in _WISH_RE.finditer(folded):
+        words = found.group(1).split()
+        if words[0] != "to" and not _KINDS.intersection(words):
+            return True
+    return False
 #: "requested deletion of X" counts only when the same sentence names a memory.
 _REMOVAL_RE = re.compile(
     r"\b(?:asked|requested|wants|wanted)\b[^.;]{0,30}?\b(?:removal|deletion|erasure)\s+of\b",
@@ -483,7 +499,7 @@ def is_forget_request(text: str) -> bool:
         except Exception as e:  # pragma: no cover - defensive; fall back
             logger.debug("core is_forget_request failed, using Python port: %s", e)
     folded = _fold(text)
-    return any(r.search(folded) for r in _FORGET_REQUEST_RES) or any(
+    return any(r.search(folded) for r in _FORGET_REQUEST_RES) or _refused_wish(folded) or any(
         _REMOVAL_RE.search(s) and _REMOVAL_MEMORY_WORD_RE.search(s)
         for s in re.split(r"[.;!?\n]", folded)
     )
