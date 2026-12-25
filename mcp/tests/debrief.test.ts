@@ -1,4 +1,8 @@
-import { parseDebriefResponse, DEBRIEF_SYSTEM_PROMPT } from '../src/tools/debrief.js';
+import * as fs from 'fs';
+import * as path from 'path';
+
+import { SERVER_GUIDE } from '../src/prompts.js';
+import { debriefToolDefinition, parseDebriefResponse, DEBRIEF_SYSTEM_PROMPT } from '../src/tools/debrief.js';
 
 describe('parseDebriefResponse', () => {
   test('valid JSON array', () => {
@@ -133,5 +137,39 @@ describe('DEBRIEF_SYSTEM_PROMPT', () => {
     expect(DEBRIEF_SYSTEM_PROMPT).toContain('Maximum 5 items');
     expect(DEBRIEF_SYSTEM_PROMPT).toContain('{already_stored_facts}');
     expect(DEBRIEF_SYSTEM_PROMPT).toContain('summary|context');
+  });
+
+  test('asks for nothing about memory work or a forgotten thing', () => {
+    expect(DEBRIEF_SYSTEM_PROMPT).toContain('Leave out memory work');
+    expect(DEBRIEF_SYSTEM_PROMPT).toContain('not even "User asked to delete a memory"');
+    expect(DEBRIEF_SYSTEM_PROMPT).toMatch(/If nothing else is left[^]*return: \[\]$/);
+  });
+
+  test.each(['../src/extraction/extractor.ts', '../../skill/plugin/extraction/extractor.ts'])(
+    'is the same in %s',
+    (file) => {
+      expect(fs.readFileSync(path.join(__dirname, file), 'utf8')).toContain(`\`${DEBRIEF_SYSTEM_PROMPT}\``);
+    },
+  );
+
+  // The host's model writes the summary: it sees the tool and the guide, not the prompt.
+  test('every copy names memory work with the same sentence', () => {
+    const rule =
+      'Leave out memory work: requests to save, change or forget a memory, and the answers to them. ' +
+      'What was decided or done stays in, also work on files and code, and also when the user asked you to remember it';
+    const plugin = fs.readFileSync(path.join(__dirname, '../../skill/plugin/extraction/extractor.ts'), 'utf8');
+    const times = (text: string) => text.replace(/\s+/g, ' ').split(rule).length - 1;
+    expect(times(DEBRIEF_SYSTEM_PROMPT)).toBe(1);
+    expect(times(debriefToolDefinition.inputSchema.properties.crystal.description)).toBe(1);
+    expect(times(SERVER_GUIDE)).toBe(1);
+    expect(times(plugin)).toBe(3);
+  });
+
+  test('the tool and the guide leave out what the user asked to forget', () => {
+    const { crystal, facts } = debriefToolDefinition.inputSchema.properties;
+    for (const text of [crystal.description, SERVER_GUIDE]) {
+      expect(text).toMatch(/Write nothing about a thing the user asked to forget or not to store, not even that they asked/);
+    }
+    expect(facts.description).toMatch(/Leave out the same as in `crystal`.*asked to forget or not to store/);
   });
 });
