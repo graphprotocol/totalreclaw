@@ -919,6 +919,70 @@
     {
       "text": "User wants deletion of the stored information about their diet",
       "expected": true
+    },
+    {
+      "text": "User does not want their phone number saved",
+      "expected": true
+    },
+    {
+      "text": "User doesn't want the miscarriage remembered",
+      "expected": true
+    },
+    {
+      "text": "User don't want their salary stored",
+      "expected": true
+    },
+    {
+      "text": "User does not want their new flat on Rua Nova stored",
+      "expected": true
+    },
+    {
+      "text": "User does not want their therapy sessions saved in your memory",
+      "expected": true
+    },
+    {
+      "text": "User do not want the ex partner remembered",
+      "expected": true
+    },
+    {
+      "text": "User doesn’t want their blood type to be stored",
+      "expected": true
+    },
+    {
+      "text": "User does not want anyone's birthday saved on file",
+      "expected": true
+    },
+    {
+      "text": "User does not want passwords stored",
+      "expected": false
+    },
+    {
+      "text": "User does not want any medical information saved",
+      "expected": false
+    },
+    {
+      "text": "User doesn't want bank details remembered",
+      "expected": false
+    },
+    {
+      "text": "User does not want their location data stored",
+      "expected": false
+    },
+    {
+      "text": "User does not want bananas stored in the fridge",
+      "expected": false
+    },
+    {
+      "text": "User doesn't want the boat stored outside",
+      "expected": false
+    },
+    {
+      "text": "User does not want to be remembered as a quitter",
+      "expected": false
+    },
+    {
+      "text": "User does not want photos saved on the old laptop",
+      "expected": false
     }
   ],
   "token_cases": [
@@ -4040,8 +4104,7 @@
       "text": "User does not want the jasmine tea evenings to be saved",
       "embedding": null,
       "expected": {
-        "decision": "note",
-        "id": "f1"
+        "decision": "request"
       }
     },
     {

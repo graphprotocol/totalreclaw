@@ -87,7 +87,9 @@ Do NOT repeat facts already stored. Only add genuinely new information that prov
 broader context a future conversation would benefit from.
 
 Leave out memory work: requests to save, change or forget a memory, and the
-answers to them. A thing the user asked you to forget or not to store is left
+answers to them. What was decided or done stays in, also work on files and code,
+and also when the user asked you to remember it.
+A thing the user asked you to forget or not to store is left
 out, with everything said about it. Example: the user has you forget their address
 and asks for team names. Write about the team names only: nothing about the address,
 not even "User asked to delete a memory".
@@ -243,7 +245,9 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 Do NOT repeat facts already stored.
 
 Leave out memory work: requests to save, change or forget a memory, and the
-answers to them. A thing the user asked you to forget or not to store is left
+answers to them. What was decided or done stays in, also work on files and code,
+and also when the user asked you to remember it.
+A thing the user asked you to forget or not to store is left
 out in every field, with everything said about it. Example: the user has you
 forget their address and asks for team names. Write about the team names only:
 nothing about the address, not even "User asked to delete a memory".
@@ -269,7 +273,9 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 Do NOT repeat facts already stored.
 
 Leave out memory work: requests to save, change or forget a memory, and the
-answers to them. A thing the user asked you to forget or not to store is left
+answers to them. What was decided or done stays in, also work on files and code,
+and also when the user asked you to remember it.
+A thing the user asked you to forget or not to store is left
 out in every field, with everything said about it. Example: the user has you
 forget their address and asks for team names. Write about the team names only:
 nothing about the address, not even "User asked to delete a memory".

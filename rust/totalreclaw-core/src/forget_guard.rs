@@ -705,9 +705,7 @@ const FORGET_REQUEST_PATTERNS: &[&str] = &[
     r"\b(?:that|this|the)\s+(?:memory|memories|record|entry|fact)\b[^.;]{0,40}?\b(?:forgotten|deleted|removed|erased|purged|wiped)\b",
     // "no longer wants it stored / remembered"
     r"\b(?:no\s+longer)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept)\b",
-    // "doesn't want this remembered". "Does not want their health data saved"
-    // is a standing wish, not a request: the object is a kind of information,
-    // and the write check refuses it only when it names a forgotten entry.
+    // "doesn't want that memory kept". Other objects: `refused_wish`.
     r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+(?:(?:this|that|it|them|those|these)\b[^.;]{0,30}?\b(?:remembered|stored|saved|kept\s+in\s+memory)\b|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept\b)",
 ];
 
@@ -763,6 +761,31 @@ fn removal_of_entry(units: &[&str], entries: &[ForgottenEntry]) -> Option<String
         .map(|n| n.id.to_string())
 }
 
+/// "does not want <1 to 8 words> stored", with what follows the verb.
+const WISH_PATTERN: &str = r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+((?:[\w'’-]+\s+){1,8}?)(?:remembered|stored|saved|kept\s+in\s+memory)\b(\s+(?:in|on|at|inside|outside)\b(?:\s+(?:the\s+|a\s+|an\s+|your\s+|its\s+|their\s+|his\s+|her\s+|my\s+)?[\w-]+)?)?";
+
+/// A kind of information. A wish about one is a standing rule, not a request
+/// to forget.
+const KINDS: &[&str] = &["data", "information", "info", "details", "passwords", "credentials", "keys", "topics"];
+
+/// A wish that something is not stored, when it is not about a kind of
+/// information ("health data") and not about where a thing is put ("in the
+/// fridge"). `folded` comes from [`fold_for_patterns`].
+fn refused_wish(folded: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(WISH_PATTERN).expect("wish pattern compiles"))
+        .captures_iter(folded)
+        .any(|c| {
+            let object: Vec<&str> = c[1].split_whitespace().collect();
+            let elsewhere = c.get(2).is_some_and(|p| {
+                let last = p.as_str().split_whitespace().last().unwrap_or_default();
+                !["memory", "vault", "records", "file"].contains(&last)
+            });
+            // "does not want to be remembered as ..." is about the user.
+            object[0] != "to" && !elsewhere && !object.iter().any(|w| KINDS.contains(w))
+        })
+}
+
 /// True when `text` is a note about deleting a memory ("User asked to forget
 /// that Inês proposed PgBouncer"), not a fact about the user.
 ///
@@ -779,6 +802,7 @@ pub fn is_forget_request(text: &str) -> bool {
     forget_request_regexes()
         .iter()
         .any(|re| re.is_match(&folded))
+        || refused_wish(&folded)
         || folded
             .split(['.', ';', '!', '?', '\n'])
             .any(|s| removal.is_match(s) && memory.is_match(s))
