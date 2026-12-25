@@ -14,6 +14,7 @@ If you use the plugin and the MCP server on one computer, update both.
 - **Automatic memory uses only the model provider you chose**: the one of OpenClaw's main model, or the one in `extraction.llm`. It can be off until there is a model and a key it may use; `/totalreclaw status` and the gateway log say why.
 - **An import asks before it sends.** `openclaw totalreclaw import` names the model provider that gets the text. In a script or an agent shell it sends nothing without `--yes`. On the managed service import is a Pro feature (#911); a preview (`--dry-run`) works on every plan.
 - **The download is much smaller**: the embedder runtime is about 115 MB instead of 730 MB. The embedding model (about 230 MB) is downloaded at one fixed version.
+- **OpenClaw 2026.8.1 to 2026.11.9:** the plugin turns OpenClaw's `memory-core` off (`plugins.entries.memory-core.enabled=false`) when it holds the memory slot and you have no `memory-core` entry of your own, so that `memory_search` and `memory_get` search your memories and not OpenClaw's files. OpenClaw's dreaming and its `intent` tool are off with it. `openclaw totalreclaw status` says what was set and how to undo it.
 - `tr` memory commands (`remember`, `recall`, `forget`, `export`, `pin`, `unpin`, `retype`, `set_scope`) run only in your own terminal.
 
 ### Added
@@ -25,10 +26,23 @@ If you use the plugin and the MCP server on one computer, update both.
 
 - `memory_save` never replaces a memory silently: it answers `possible_duplicate` or `already_stored`, and takes `replaces` or `force`. In automatic memory the model judges close matches.
 - A yes to a memory question counts only from the chat and person that were asked, in a later message.
+- Session summaries are asked to leave out what you asked to forget or not to store, and the request itself.
+- Recalled memories are tagged `claim`, `preference`, `directive`, `commitment`, `episode` or `summary`, also older ones.
 - A recall returns 16 memories by default instead of 8, downloads much less on a large vault, and skips English stop words in search.
 
 ### Fixed
 
+- After you ask to forget something, the session summary of that conversation no longer mentions it.
+- The forget tool tells the agent to forget only what you named. For another memory that says something like it, the agent asks first.
+- A `memory_save` or `memory_forget` answer that asks you first says that the memory was not stored or removed yet, and the agent is told to say what a replacement replaced.
+- After your yes, one call replaces a pinned memory, also when automatic memory has already stored a similar note; the new memory is pinned too. If the old one could not be removed, `memory_save` says so, and a second yes removes it.
+- The embedding model loads on a Mac with Apple silicon, Linux arm64 (glibc) and Windows x64, not only on Linux x64 (#1181). Alpine and Windows on ARM are not tested; an Intel Mac is not supported. `/totalreclaw status` says when the model did not load; search then matches words only.
+- An embedder bundle that cannot be fetched or has a wrong hash is tried again without a restart, and an older one that works is used meanwhile.
+- On OpenClaw 2026.12.19 the embedding model is no longer downloaded again after every gateway restart.
+- **OpenClaw 2026.12:** the last turns before `/new` are no longer lost because the extraction failed. A reset reads and summarises only the session that ends, not the whole chat again; a session that could not be read is read at the next reset.
+- The same text is no longer stored twice when the embedding model is not available.
+- **`openclaw totalreclaw import` stored nothing on OpenClaw 2026.12.19.** The command now runs until the import is done, shows its progress, and exits with an error when parts could not be read; `--resume <id>` goes on.
+- In a chat channel such as Telegram, the `/totalreclaw` commands reach the plugin again, not the model.
 - **Automatic recall works again** (#1016): it did not on OpenClaw 2026.11 and 2026.12, and a recall that found memories failed on every version.
 - **Automatic memory is more reliable** (#929, #1056, #1104): it reads everything since its last run; the last turns before a compaction or reset are saved; a failed extraction is logged and tried again, up to 5 times; a hung one is given up after 15 minutes; the plugin and the MCP server no longer capture the same turns; the whole conversation is no longer read again on OpenClaw 2026.6.11.
 - Current Claude models and OpenAI reasoning models work for extraction (#917). A slow or failing cheap model that the plugin picked is replaced by your main model for a while.
@@ -51,7 +65,7 @@ If you use the plugin and the MCP server on one computer, update both.
 
 ### Dependencies
 
-- `@totalreclaw/core` 2.9.0-rc.5: among other things, a repeated word no longer lowers a memory in recall (#1069). `@totalreclaw/client` is no longer a dependency (#1046).
+- `@totalreclaw/core` 2.9.0-rc.7: among other things, a repeated word no longer lowers a memory in recall (#1069). `@totalreclaw/client` is no longer a dependency (#1046).
 
 ### Going back to an older version
 
