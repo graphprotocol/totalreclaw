@@ -102,6 +102,7 @@ export interface BuildClaimInput {
    * the same re-attach path used for `schema_version` / `volatility`.
    */
   embeddingModelId?: string;
+  pinStatus?: PinStatus;
 }
 
 /**
@@ -118,7 +119,7 @@ export interface BuildClaimInput {
  * payload (see `subgraph-store.ts::encodeFactProtobuf`).
  */
 export function buildCanonicalClaim(input: BuildClaimInput): string {
-  const { fact, importance, extractedAt, embeddingModelId } = input;
+  const { fact, importance, extractedAt, embeddingModelId, pinStatus } = input;
 
   // Defensive: ensure fact.source is always populated before v1 validation.
   // `applyProvenanceFilterLax` should have set this upstream; this is the
@@ -132,6 +133,7 @@ export function buildCanonicalClaim(input: BuildClaimInput): string {
     importance,
     createdAt: extractedAt,
     embeddingModelId,
+    pinStatus,
   });
 }
 
