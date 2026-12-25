@@ -680,7 +680,8 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 from totalreclaw.agent.loop_runner import run_sync
 
                 try:
-                    result = run_sync(handler(args, self._state, **kwargs))
+                    call = chat_gate.as_asker(chat, lambda a, **k: handler(a, self._state, **k), args, kwargs)
+                    result = run_sync(call())
                 except Exception as exc:  # pragma: no cover — surfaces in Hermes logs
                     logger.warning(
                         "TotalReclaw tool %s raised: %s", tool_name, exc
