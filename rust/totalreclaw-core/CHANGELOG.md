@@ -18,8 +18,8 @@ Function names below are the Rust and Python names. WASM uses the same names in 
 - `phrase_status(phrase)` and `canonical_phrase(phrase)`: check and normalise a recovery phrase. Key derivation is unchanged (#926, #944).
 - `seal_local_file`, `open_local_file`, `local_file_version`: one encrypted format for the state files a client keeps on disk (#945).
 - `wrap_recall_context`, `format_recall_block`, `neutralize_recall_tags`: recalled memories marked as data, not instructions. This lowers the risk of injected text; it does not stop it (#924).
-- Complete forget (#934): `plan_forget_sweep`, `clean_summary`, `row_kind`, `row_hits`, `rows_hits`, `forget_user_note`, `forget_next_step`. Without asking, it removes only copies with the same words, and the sentences about the fact in session summaries. Other matches are listed for the agent to ask about, among them at most 3 summaries that may speak of the fact in other words. The word rules are English only.
-- Forgotten-fact checks for new writes (#934): `check_forgotten_write` (a request to forget, a note about a deletion, or a restatement), `mentions_forgotten`, `is_forgotten_note`, `split_units`. A ledger entry marked `"strict": true` counts on every mention.
+- Complete forget (#934): `plan_forget_sweep`, `clean_summary`, `row_kind`, `row_hits`, `rows_hits`, `forget_user_note`, `forget_next_step`. Without asking, it removes only copies with the same words, the sentences about the fact in session summaries (a summary with nothing left goes), and the stored digest. Other matches are listed for the agent to ask about, among them at most 3 summaries that may speak of the fact in other words. The word rules are English only.
+- Forgotten-fact checks for new writes (#934): `check_forgotten_write` (a request to forget, a note about a deletion, or a restatement), `mentions_forgotten`, `is_forgotten_note`, `split_units`. A ledger entry marked `"strict": true` counts on every mention (`ForgottenEntry` has a new public field `strict`).
 - `conversation_date_note(date)`: a prompt line with the date of the conversation, so memories hold calendar dates.
 - `update_check_prompt` and `parse_update_check`: a second question before an update replaces a fact.
 - `import_tier_gate(managed, tier)`: import is a Pro feature on the managed service; an unknown tier is blocked (#911).
@@ -27,7 +27,7 @@ Function names below are the Rust and Python names. WASM uses the same names in 
 
 ### Changed
 
-- The extraction, compaction and session summary prompts ask for nothing about the memory itself: requests to remember, forget, pin or allow something, and what was or was not stored.
+- The extraction, compaction and session summary prompts ask for nothing about the memory itself: requests to remember, forget, pin or allow something, and what was or was not stored. A thing the user asked to forget or not to store gives no memory; a general rule such as 'never save my health data' still does.
 - `is_forget_request`: "stored" alone is no memory word, "removal / deletion / erasure of" counts only with a memory word in the same sentence, and a standing wish about a kind of information ("does not want health data saved") is not a request to forget. It also knows "wiping / purging ... from memory", "no longer wants the ... memory kept" and "entries" (#934).
 - `match_forgotten`: a line break ends a clause.
 
@@ -38,10 +38,10 @@ Function names below are the Rust and Python names. WASM uses the same names in 
 
 ### Security
 
-- JSON functions put no input into an error or a warning: the text names the field, the kind of problem and the position. `confirm_indexed` errors no longer quote the response (#1008).
+- JSON functions put no input into an error or a warning: the text names the field, the kind of problem and the position. `confirm_indexed` errors do not quote the response (#1008).
 - Errors for a refused recovery phrase hold no part of it, and bundle errors repeat no input value (an EIP-55 casing error still shows the address). The same inputs are refused with the same error types (#926).
 - `{:?}` on key, bundle, claim, store, reranker, write gate, judge and dedup types shows no key and no memory text (#926, #1008).
-- Python: a string that is not valid Unicode no longer comes back inside a `UnicodeEncodeError`. Memory text is read with replacement characters; phrase, bundle and JSON arguments raise a `ValueError` with a fixed text (#926, #1008).
+- Python: an error about a string that is not valid Unicode does not repeat the string. Memory text is read with replacement characters; phrase, bundle and JSON arguments raise a `ValueError` with a fixed text (#926, #1008).
 - A digest prompt over 2000 bytes is cut at a character boundary.
 - Random values come straight from the operating system. `encrypt` returns an error if it gives none.
 
