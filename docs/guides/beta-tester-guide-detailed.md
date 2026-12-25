@@ -215,8 +215,8 @@ Canonical reference: [`docs/guides/env-vars-reference.md`](./env-vars-reference.
 | `TOTALRECLAW_RECOVERY_PHRASE` | 12-word BIP-39 phrase. Required for MCP. OpenClaw + Hermes prefer the browser account-setup flow (writes `~/.totalreclaw/credentials.json`). | — |
 | `TOTALRECLAW_SERVER_URL` | Relay URL. Leave it unset. | `https://api.totalreclaw.xyz` |
 | `TOTALRECLAW_SELF_HOSTED` | Self-hosted mode, not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Leave it unset. | unset |
-| `TOTALRECLAW_CREDENTIALS_PATH` | Override credentials file location. | `~/.totalreclaw/credentials.json` |
-| `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location. | `~/.totalreclaw/cache.enc` |
+| `TOTALRECLAW_CREDENTIALS_PATH` | Override credentials file location. Not read by the MCP server. | `~/.totalreclaw/credentials.json` |
+| `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location. Not read by the MCP server. | `~/.totalreclaw/cache.enc` |
 
 ### Extraction tuning (OpenClaw plugin + Hermes — MCP has no extraction hooks)
 

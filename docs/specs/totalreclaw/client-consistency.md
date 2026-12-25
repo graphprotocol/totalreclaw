@@ -54,8 +54,8 @@ for the canonical list.
 | `TOTALRECLAW_RECOVERY_PHRASE` | BIP-39 mnemonic | All clients |
 | `TOTALRECLAW_SERVER_URL` | Relay URL (default: `https://api.totalreclaw.xyz`) | All clients |
 | `TOTALRECLAW_SELF_HOSTED` | Self-hosted mode, not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). A client that does not support the mode refuses every call and says so; it never falls back to the managed service | MCP server (refuses), OpenClaw plugin |
-| `TOTALRECLAW_CREDENTIALS_PATH` | Override credentials file location | All clients |
-| `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location | All clients |
+| `TOTALRECLAW_CREDENTIALS_PATH` | Override credentials file location | Hermes, OpenClaw plugin, NanoClaw onboarding (not the MCP server) |
+| `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location | OpenClaw plugin (not the MCP server) |
 | `TOTALRECLAW_TEST` | Set "true" to mark as test client | Test suites only |
 | `TOTALRECLAW_CREDENTIALS_PROVIDER` | `file` (default) or `external` — selects the credential source | All clients |
 

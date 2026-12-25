@@ -89,6 +89,8 @@ Delete a specific fact from memory.
 
 Export all stored memories in plaintext format.
 
+**Note:** Not available yet: the tool only answers that. The user can export from the web vault at app.totalreclaw.xyz (Settings).
+
 **Parameters:**
 
 | Name | Type | Required | Description |
@@ -118,6 +120,8 @@ Upgrade to TotalReclaw Pro for a higher monthly memory cap on Gnosis mainnet, im
 ### totalreclaw_import_from
 
 Import memories from other AI memory tools into TotalReclaw.
+
+**Note:** Not available yet: the tool only answers that. The user can import with Hermes or the OpenClaw plugin (Pro).
 
 **Parameters:**
 
@@ -258,21 +262,21 @@ Use when:
 - The user asks about upgrading, pricing, or getting Pro
 - After a `totalreclaw_status` call shows the user is on the free tier and they want more
 
-#### totalreclaw_export
+#### totalreclaw_export (not available yet)
 
 Use when:
 - The user asks to export, backup, or download their memory data
 - The user wants to see everything stored about them
 - The user is migrating to another system
 
-#### totalreclaw_import_from
+#### totalreclaw_import_from (not available yet)
 
 Use when:
 - The user mentions migrating from Mem0, MCP Memory Server, ChatGPT, Claude, or another AI memory tool
 - The user wants to import their ChatGPT memories or conversations, or Claude memory
 - Always run with `dry_run=true` first and show the preview before importing
 
-#### totalreclaw_consolidate
+#### totalreclaw_consolidate (not available yet)
 
 Use when:
 - The user asks to clean up or deduplicate their memories
@@ -336,6 +340,6 @@ for the canonical list.
 
 - **End-to-End Encrypted**: All encryption happens in the MCP server process. The relay cannot decrypt memories. It can recover keywords from the search tags.
 - **Recovery Phrase**: Never sent to the server. Used only for key derivation.
-- **Export Portability**: Full plaintext export available anytime via `totalreclaw_export`.
+- **Export Portability**: Full plaintext export available anytime from the web vault at app.totalreclaw.xyz (Settings).
 - **Tombstone Recovery**: Deleted memories can be recovered within 30 days.
 - **Secret Sanitization**: The agent-runner strips `TOTALRECLAW_RECOVERY_PHRASE` from Bash subprocess environments.

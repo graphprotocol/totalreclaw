@@ -1,6 +1,6 @@
 # Self-hosted deployment
 
-> **Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).** Use the managed service. With `TOTALRECLAW_SELF_HOSTED=true` the MCP server starts, but every tool answers that the mode is not available: it stores, reads and sends nothing, and it does not switch to the managed service by itself. Remove the variable to use TotalReclaw. (`@totalreclaw/mcp-server` 3.8.0 and older do not refuse: they try the old mode, which does not work.)
+> **Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).** Use the managed service. With `TOTALRECLAW_SELF_HOSTED` set (any value except `false`, `0`, `no` or `off`) the MCP server starts, but every tool answers that the mode is not available: it stores, reads and sends nothing, and it does not switch to the managed service by itself. Remove the variable to use TotalReclaw. (`@totalreclaw/mcp-server` 3.8.0 and older do not refuse: they try the old mode, which does not work.)
 >
 > The rest of this guide describes how the mode is meant to work. Do not follow it as a setup today.
 
@@ -70,7 +70,9 @@ There is **no** `/v1/billing/status`, no feature flags, and no server-side tunin
 
 ---
 
-## 2. Point a client at it
+## 2. Point a client at it (not available yet)
+
+This does not work today: the MCP server refuses these settings. They show how the mode is meant to be used.
 
 MCP server example (Claude Desktop / Claude Code / Cursor):
 
@@ -91,12 +93,12 @@ MCP server example (Claude Desktop / Claude Code / Cursor):
 }
 ```
 
-Both vars matter:
+What the two variables are meant to do:
 
 - `TOTALRECLAW_SERVER_URL` — where the server lives.
-- `TOTALRECLAW_SELF_HOSTED=true` — switches the client to the HTTP storage protocol (without it, the client assumes the managed relay protocol and will fail against your server).
+- `TOTALRECLAW_SELF_HOSTED=true` — switches the client to the HTTP storage protocol.
 
-Registration is automatic on first use — no account creation step, no credit card, no quota.
+Registration is meant to be automatic on first use: no account creation step, no credit card, no quota.
 
 ---
 

@@ -197,9 +197,7 @@ Every memory has one of six types (claim, preference, directive, commitment, epi
 |----------|-------------|---------|
 | `TOTALRECLAW_RECOVERY_PHRASE` | 12-word BIP-39 recovery phrase. Deprecated in favour of a `derived-bundle-v1` bundle in `credentials.json` — see "Credential Material" below | Not needed after pairing |
 | `TOTALRECLAW_SERVER_URL` | Relay URL (leave unset for the managed service) | `https://api.totalreclaw.xyz` |
-| `TOTALRECLAW_SELF_HOSTED` | Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Leave it unset: with `true`, every tool answers only that the mode is not available | unset |
-| `TOTALRECLAW_CREDENTIALS_PATH` | Override credentials file location | `~/.totalreclaw/credentials.json` |
-| `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location | `~/.totalreclaw/cache.enc` |
+| `TOTALRECLAW_SELF_HOSTED` | Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Leave it unset: with any value except `false`, `0`, `no` or `off`, every tool answers only that the mode is not available | unset |
 
 > **v1 env cleanup:** `TOTALRECLAW_CHAIN_ID`, `TOTALRECLAW_EMBEDDING_MODEL`, `TOTALRECLAW_STORE_DEDUP`, `TOTALRECLAW_LLM_MODEL`, `TOTALRECLAW_SESSION_ID`, `TOTALRECLAW_TAXONOMY_VERSION`, `TOTALRECLAW_CLAIM_FORMAT`, and `TOTALRECLAW_DIGEST_MODE` were removed. All tiers use Gnosis mainnet; chain selection is no longer user-configurable. The MCP server silently ignores these vars for a transition period. See the [env vars reference](../docs/guides/env-vars-reference.md).
 

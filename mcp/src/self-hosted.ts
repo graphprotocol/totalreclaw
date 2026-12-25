@@ -6,9 +6,9 @@
 
 import type { ToolResponse } from './tools/types.js';
 
-/** True when TOTALRECLAW_SELF_HOSTED asks for self-hosted mode. */
+/** True when TOTALRECLAW_SELF_HOSTED has any value except a plain "no". */
 export function isSelfHostedRequested(env: NodeJS.ProcessEnv = process.env): boolean {
-  return ['true', '1', 'yes', 'on'].includes((env.TOTALRECLAW_SELF_HOSTED ?? '').trim().toLowerCase());
+  return !['', 'false', '0', 'no', 'off'].includes((env.TOTALRECLAW_SELF_HOSTED ?? '').trim().toLowerCase());
 }
 
 export const SELF_HOSTED_MESSAGE =

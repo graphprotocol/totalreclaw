@@ -25,7 +25,7 @@ Then paste the copied text when asked. Or provide it directly:
 
 > "Import these Claude memories: [paste text]"
 
-In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "claude"` and your pasted content. On OpenClaw, save the text to a file and run `openclaw totalreclaw import from claude --file <path>`.
+In Hermes, the agent calls `totalreclaw_import_from` with `source: "claude"` and your pasted content. On OpenClaw, save the text to a file and run `openclaw totalreclaw import from claude --file <path>`.
 
 ---
 

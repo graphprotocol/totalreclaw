@@ -1,7 +1,7 @@
 # Environment Variables Reference
 
 **Applies to:** TotalReclaw v1 (all clients).
-**Last updated:** 2026-11-10.
+**Last updated:** 2026-12-25.
 
 v1 deliberately removes every env var that was an internal knob pretending to be user configuration. The list below is the **complete** set of env vars that end users or deployment operators should ever need to set.
 
@@ -61,11 +61,11 @@ export TOTALRECLAW_SERVER_URL="https://api-staging.totalreclaw.xyz"
 Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Do not set this variable.
 
 **Default:** unset (managed service).
-**If it is set:** the MCP server starts, but every tool answers that the mode is not available. It sends nothing, writes nothing and does not switch to the managed service by itself. Remove the variable (and `TOTALRECLAW_SERVER_URL`, if it names your own server) and restart the app.
+**If it is set** (any value except `false`, `0`, `no` or `off`)**:** the MCP server starts, but every tool answers that the mode is not available. It sends nothing, writes nothing and does not switch to the managed service by itself. Remove the variable (and `TOTALRECLAW_SERVER_URL`, if it names your own server) and restart the app.
 
 ### `TOTALRECLAW_CREDENTIALS_PATH`
 
-**Optional.** Override the path where the setup wizard writes the local credentials file (smart account address, registration state).
+**Optional, Hermes, OpenClaw plugin and NanoClaw.** Override the path of the local credentials file. The MCP server does not read this variable: it always uses `~/.totalreclaw/credentials.json`.
 
 ```bash
 # Default (macOS / Linux)
@@ -80,7 +80,7 @@ export TOTALRECLAW_CREDENTIALS_PATH="$HOME/.config/totalreclaw/creds.json"
 
 The OpenClaw plugin no longer keeps a result cache; it deletes this file at start.
 
-**Optional.** Override the path to the client's encrypted on-disk cache (fact store, hot cache, etc.).
+**Optional.** Path of that file. The MCP server keeps no such cache.
 
 ```bash
 # Default

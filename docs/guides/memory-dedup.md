@@ -136,7 +136,9 @@ In the Python client (Hermes), auto-extraction, `totalreclaw_remember`, the USER
 
 ---
 
-## Bulk Consolidation
+## Bulk Consolidation (not available yet)
+
+> `totalreclaw_consolidate` is not available yet: the managed service has no batch delete, and self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). The tool only answers that. This section describes how it is meant to work. Today you can ask your agent to forget single duplicates.
 
 For vaults that accumulated duplicates before store-time dedup was enabled, or after large imports, the `totalreclaw_consolidate` tool performs a one-time cleanup across the entire vault.
 
@@ -193,7 +195,7 @@ Cluster 2 (3 facts → 1):
 
 ### Limitations
 
-- **Centralized mode only** -- Bulk consolidation currently works with the HTTP storage backend. Subgraph support (on-chain soft-delete) is planned.
+- **Not available yet** -- Support for the managed service (on-chain soft-delete) is planned.
 - **Full vault download** -- The tool downloads and decrypts all memories to perform clustering. For large vaults (10,000+ facts), this may take a minute.
 
 ---
@@ -203,8 +205,7 @@ Cluster 2 (3 facts → 1):
 Dedup is not user-configurable. Store-time near-duplicate detection,
 exact-fingerprint dedup, and within-batch dedup are always on in v1 — the
 `TOTALRECLAW_STORE_DEDUP` env var was removed in the v1 env cleanup. Bulk
-consolidation is an on-demand tool with no persistent configuration — just
-call `totalreclaw_consolidate` when needed.
+consolidation is not available yet.
 
 See [`docs/guides/env-vars-reference.md`](./env-vars-reference.md).
 
@@ -244,9 +245,9 @@ All semantic analysis -- embedding comparison, cosine similarity calculation, im
 
 | Question | Answer |
 |----------|--------|
-| **How do I know dedup is working?** | Store-time dedup is invisible by design. If you store similar facts across sessions, you won't see duplicates in your export. Run `totalreclaw_export` to inspect your vault. |
-| **I see duplicates in my export** | They may be below the 0.85 similarity threshold (semantically distinct enough to keep). Or they were stored before store-time dedup was enabled. Run `totalreclaw_consolidate` to clean them up. |
-| **Can dedup accidentally delete important memories?** | Store-time dedup never deletes -- it either supersedes (replaces with a better version) or skips (keeps the existing better version). Bulk consolidation soft-deletes, which is reversible. |
+| **How do I know dedup is working?** | Store-time dedup is invisible by design. If you store similar facts across sessions, you won't see duplicates in your export. To inspect your vault, export it from the [web vault](https://app.totalreclaw.xyz) (Settings). |
+| **I see duplicates in my export** | They may be below the 0.85 similarity threshold (semantically distinct enough to keep). Or they were stored before store-time dedup was enabled. Ask your agent to forget the ones you do not want. |
+| **Can dedup accidentally delete important memories?** | Store-time dedup never deletes -- it either supersedes (replaces with a better version) or skips (keeps the existing better version). Bulk consolidation is not available yet. |
 | **Can I disable store-time dedup?** | Not in v1. The `TOTALRECLAW_STORE_DEDUP` env var was removed — dedup is always on. |
 | **How does dedup work with the managed service?** | Candidates are fetched and compared on your device. Bulk consolidation is not available yet. |
 | **What if embedding generation fails?** | The system fails open. The fact is stored normally without dedup. This is intentional -- losing a memory is worse than having a duplicate. |
@@ -262,7 +263,7 @@ All semantic analysis -- embedding comparison, cosine similarity calculation, im
 | **Exact fingerprint** (Layer 1) | Yes | Yes |
 | **Within-batch dedup** (Layer 2) | Yes | -- |
 | **Store-time dedup** (Layer 3) | Yes | Yes |
-| **Bulk consolidation** (Layer 4) | Yes | Yes |
+| **Bulk consolidation** (Layer 4) | Not available yet | Not available yet |
 | **LLM-guided classification** (Layer 5) | Yes | -- |
 
 **Notes:**

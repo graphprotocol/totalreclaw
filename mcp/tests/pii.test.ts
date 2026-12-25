@@ -254,8 +254,6 @@ describe('every stored field is checked, not only the text', () => {
 });
 
 describe('totalreclaw_debrief is checked too', () => {
-  const later = () => advanceClock(pii.CONFIRM_TOKEN_MIN_AGE_MS + 1000);
-
   test('a sensitive list entry is removed, the rest of the summary stays', () => {
     const metadata = {
       subtype: 'session_crystal',

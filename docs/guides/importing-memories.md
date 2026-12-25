@@ -71,7 +71,7 @@ In Hermes, import a Mem0 export file instead: see "File-based import" below.
 2. Each memory's text is encrypted with your TotalReclaw encryption key (XChaCha20-Poly1305).
 3. Blind search indices (LSH buckets + word trapdoors) are generated so the encrypted memories are searchable.
 4. A content fingerprint (HMAC-SHA256) is generated to prevent future duplicates.
-5. Each encrypted memory is stored on the TotalReclaw server (or on-chain if using the managed service).
+5. Each encrypted memory is written on-chain through the TotalReclaw relay.
 
 ### Expected Output
 
@@ -139,7 +139,7 @@ There is no distinction between "imported" and "native" memories after import. T
 | Platform | Available | Notes |
 |----------|-----------|-------|
 | **OpenClaw plugin** | Yes | Terminal command `openclaw totalreclaw import from <source>` (also `import status` / `import abort <importId>`); not an agent tool |
-| **MCP server** (Claude Desktop, Codex, Claude Code, Cursor, Windsurf) | Not available | `totalreclaw_import_from` refuses on the managed service |
+| **MCP server** (Claude Desktop, Codex, Claude Code, Cursor, Windsurf) | Not available | `totalreclaw_import_from` only answers that import is not available |
 | **Hermes Agent** | Yes | `totalreclaw_import_from` tool; native Python adapters + import engine |
 | **ZeroClaw** | No | Not implemented |
 

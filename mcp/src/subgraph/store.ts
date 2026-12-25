@@ -3,9 +3,6 @@
  *
  * Writes facts on-chain via ERC-4337 UserOps.
  *
- * Used when the managed service is active. Replaces the HTTP POST
- * to /v1/store with an on-chain transaction flow.
- *
  * Builds UserOps client-side using `permissionless` + `viem` and submits
  * them through the TotalReclaw relay server, which proxies bundler/paymaster
  * JSON-RPC to Pimlico with its own API key. Clients never need a Pimlico key.

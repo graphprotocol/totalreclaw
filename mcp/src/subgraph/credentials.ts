@@ -123,9 +123,8 @@ function storedPhraseCredential(
 /**
  * Resolve the managed-mode credential per the precedence above.
  *
- * Returns `undefined` when nothing is configured (equivalent to today's
- * `resolveMnemonic()` returning `undefined` — falls through to
- * `unconfigured` mode).
+ * Returns `undefined` when nothing is configured: the server then
+ * starts unconfigured.
  *
  * Throws — never returns — on a credentials.json that is present but
  * must not be silently downgraded:
@@ -139,8 +138,7 @@ function storedPhraseCredential(
  *     mismatch, …). Fatal at startup.
  *
  * A missing file, an unreadable file, or a file that fails to parse as JSON
- * at all are treated as "nothing configured" (`undefined`) — matching the
- * pre-existing `resolveMnemonic()` behaviour exactly, since a bare ENOENT or
+ * at all are treated as "nothing configured" (`undefined`), since a bare ENOENT or
  * a syntax error is not evidence of tampering the way a well-formed-but-
  * wrong `version` is.
  */

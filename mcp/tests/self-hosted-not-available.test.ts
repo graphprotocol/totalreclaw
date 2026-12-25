@@ -80,7 +80,8 @@ async function startServer(extra: Record<string, string>) {
 
 test.each([
   ['true', true], ['TRUE', true], [' true ', true], ['1', true], ['yes', true], ['on', true],
-  ['false', false], ['0', false], ['', false], [undefined, false],
+  ['enabled', true], ['y', true], ['t', true], ['self-hosted', true],
+  ['false', false], ['0', false], ['no', false], ['OFF', false], [' ', false], ['', false], [undefined, false],
 ])('TOTALRECLAW_SELF_HOSTED=%p', (value, expected) => {
   expect(isSelfHostedRequested({ TOTALRECLAW_SELF_HOSTED: value })).toBe(expected);
 });
