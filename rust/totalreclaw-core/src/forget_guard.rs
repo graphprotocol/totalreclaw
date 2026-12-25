@@ -708,7 +708,7 @@ const FORGET_REQUEST_PATTERNS: &[&str] = &[
     // "doesn't want this remembered". "Does not want their health data saved"
     // is a standing wish, not a request: the object is a kind of information,
     // and the write check refuses it only when it names a forgotten entry.
-    r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+(?:(?:this|that|it)\b[^.;]{0,30}?\b(?:remembered|stored|saved|kept\s+in\s+memory)\b|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept\b)",
+    r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+(?:(?:this|that|it|them|those|these)\b[^.;]{0,30}?\b(?:remembered|stored|saved|kept\s+in\s+memory)\b|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept\b)",
 ];
 
 /// "requested deletion of X". Only a forget request when the same sentence
@@ -1303,7 +1303,12 @@ pub fn is_forgotten_note(text: &str, entries: &[ForgottenEntry]) -> bool {
 /// A verb of storing or remembering in a form that speaks of it: infinitive,
 /// participle, gerund or subjunctive. Never "saves", "keeps" or "guarda", which
 /// are about other things.
-const STORE_FORM: &str = r"(?:stor(?:e|ed|ing)|(?:re-?)?sav(?:e|ed|ing)|remember(?:ed|ing)|to remember|memori[sz](?:e|ed|ing)|record(?:ed|ing)|to record|retain(?:ed|ing)?|kept|(?:ab)?speichern|(?:ab)?gespeichert|merken|gemerkt|vermerk(?:en|t)|erfass(?:en|t)|aufgeschrieben|aufschreiben|notiert|notieren|festhalten|festgehalten|abgelegt|ablegen|guardar|guardad[oa]|guarde|salvar|salv[oa]|armazenar|armazenad[oa]|memorizar|memorizad[oa]|registar|registad[oa]|registrar|registrad[oa]|gravar|gravad[oa]|anotar|anotad[oa]|almacenar|almacenad[oa]|recordar|recordad[oa]|recuerde|apuntar|apuntad[oa]|enregistrer|enregistree?|memoriser|memorisee?|retenir|retenue?|retienne|sauvegarder|sauvegardee?|conserver|conservee?|noter|notee?|garder|gardee?|logged|logging|filed|filing|escrever|escrito|escribir|escrito|ecrire|ecrite?)";
+/// The storing verbs that speak of memory on their own.
+const FIRM_FORM: &str = r"(?:stor(?:e|ed|ing)|(?:re-?)?sav(?:e|ed|ing)|remember(?:ed|ing)|to remember|memori[sz](?:e|ed|ing)|retain(?:ed|ing)?|(?:ab)?speichern|(?:ab)?gespeichert|merken|gemerkt|vermerk(?:en|t)|erfass(?:en|t)|aufgeschrieben|aufschreiben|notiert|notieren|festhalten|festgehalten|abgelegt|ablegen|guardar|guardad[oa]|guarde|salvar|salv[oa]|armazenar|armazenad[oa]|memorizar|memorizad[oa]|registar|registad[oa]|registrar|registrad[oa]|gravar|gravad[oa]|anotar|anotad[oa]|almacenar|almacenad[oa]|recordar|recordad[oa]|recuerde|apuntar|apuntad[oa]|enregistrer|enregistree?|memoriser|memorisee?|retenir|retenue?|retienne|sauvegarder|sauvegardee?|conserver|conservee?|noter|notee?|garder|gardee?|escrever|escrito|escribir|escrito|ecrire|ecrite?)";
+/// Verbs that a thing can take too ("the cat kept outdoors").
+const WEAK_FORM: &str = r"(?:record(?:ed|ing)|to record|kept|logged|logging|filed|filing)";
+/// What may stand between a negation and its storing verb.
+const FILLER: &str = r"(?:to|be|been|being|get|getting|longer|again|it|them|that|this|those|these|zu|erneut|wieder|noch|mehr|se|me|de|a|o|y|le|la|les|en|ser|seja|sea|sera|etre|soit|volver|voltar|vuelva)";
 const NEGATION: &str = r"(?:n['’]t|\b(?:not|never|no|nicht|nie|niemals|kein\w*|nao|nunca|jamais|jamas|non|ne|pas)\b)";
 const REFUSAL: &str = r"\b(?:declin\w*|refus\w*|reject\w*|said no|says no|opt(?:s|ed)? out|turn(?:s|ed)? down|abgelehnt|ablehn\w*|lehnte?|verneint|verweiger\w*|recus\w*|rejeit\w*|rechaz\w*|nego|nega|negou|a repondu non|dit non)\b";
 const AGAIN: &str = r"\b(?:again|wieder|erneut|nochmals?|noch (?:ein)?mal|novamente|de novo|outra vez|de nuevo|otra vez|nuevamente|nouveau|volt(?:e|ar) a|volver a|vuelva a)\b";
@@ -1320,28 +1325,37 @@ const NEGATED_WISH: &str = r"(?:(?:\bno longer|\bnot|\bnever|n['’]t)\W+(?:want
 /// The refusal belongs to the storing: a bare "not" elsewhere in the sentence
 /// is no refusal. All on one sentence.
 fn says_not_to_store(folded: &str) -> bool {
-    static RES: OnceLock<[Regex; 6]> = OnceLock::new();
-    let [wished_not, refused_form, refusal_form, about, again_or_memory, off_record] =
+    static RES: OnceLock<[Regex; 8]> = OnceLock::new();
+    let [did_not, wished_not, refused_form, refusal_form, refused_keeping, about, again_or_memory, off_record] =
         RES.get_or_init(|| {
+            let store_form = format!("(?:{FIRM_FORM}|{WEAK_FORM})");
             [
+                // "did not save the receipt" tells what happened.
+                r"\bdid(?: not|n['’]t)\s+(?:save|store)\b".to_string(),
                 // "does not want it to be saved", "asked not to save"
-                format!(r"{NEGATED_WISH}[^.;]{{0,80}}?\b{STORE_FORM}\b"),
+                format!(
+                    r"{NEGATED_WISH}[^.;]{{0,80}}?(?:\b{FIRM_FORM}\b|\b(?:it|this|that|them)\W+{WEAK_FORM}\b|\bkept\b[^.;]{{0,20}}?{MEMORY_NOUN})"
+                ),
                 // "not to store", "no to storing", "never be saved"
-                format!(r"{NEGATION}(?:\W+\w+){{0,3}}?\W+{STORE_FORM}\b"),
+                format!(r"{NEGATION}(?:\W+{FILLER}){{0,4}}?\W+{store_form}\b"),
                 // "declined to store", "das Speichern abgelehnt"
                 format!(
-                    r"{REFUSAL}[^.;]{{0,80}}?\b{STORE_FORM}\b|\b{STORE_FORM}\b[^.;]{{0,80}}?{REFUSAL}"
+                    r"{REFUSAL}[^.;]{{0,80}}?\b{store_form}\b|\b{store_form}\b[^.;]{{0,80}}?{REFUSAL}"
                 ),
+                // "declined to keep the habit"
+                r"\b(?:declin\w*|refus\w*)\W+(?:to\W+keep|keeping)\b".to_string(),
                 // "not to store it", "asked not to save that"
                 format!(
-                    r"{PREFERENCE}|{WHAT_WAS_SAID}|{PRONOUN}(?:\W+\w+){{0,2}}?\W+{STORE_FORM}\b|\b{STORE_FORM}\W+{PRONOUN}"
+                    r"(?:{PRONOUN}|{WHAT_WAS_SAID})(?:\W+\w+){{0,2}}?\W+{store_form}\b|\b{store_form}\W+{PRONOUN}"
                 ),
                 format!(r"{AGAIN}|{MEMORY_NOUN}|{PREFERENCE}"),
                 r"\b(?:out of|off) (?:the )?(?:memory|record)\b".to_string(),
             ]
             .map(|p| Regex::new(&p).expect("note rule pattern compiles"))
         });
+    let folded = &*did_not.replace_all(folded, "did");
     wished_not.is_match(folded)
+        || refused_keeping.is_match(folded)
         || ((refused_form.is_match(folded) || refusal_form.is_match(folded))
             && (again_or_memory.is_match(folded) || about.is_match(folded)))
         || off_record.is_match(folded)
@@ -1425,7 +1439,12 @@ fn mentions_strictly(needle: &Needle<'_>, hay: &Haystack<'_>) -> bool {
     let same = |a: &str, b: &str| {
         let common = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
         let shorter = a.chars().count().min(b.chars().count());
-        common >= STEM_CHARS || (common == shorter && shorter >= STEM_CHARS - 1)
+        common >= STEM_CHARS
+            || (common == shorter && shorter >= STEM_CHARS - 1 && {
+                let longer = if a.chars().count() > shorter { a } else { b };
+                let ending: String = longer.chars().skip(shorter).collect();
+                ["", "s", "es", "d", "ed", "ing", "ion", "ness", "ic", "ia"].contains(&ending.as_str())
+            })
     };
     hay.mentions(needle) || shares_enough(needle, hay, same)
 }

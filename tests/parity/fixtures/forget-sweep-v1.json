@@ -3850,14 +3850,16 @@
    }
   },
   {
-   "name": "a_forget_request_that_does_not_hit_stays",
+   "name": "a_forget_request_goes_even_when_it_hits_nothing",
    "entries": [],
    "blob": "{\"id\":\"old\",\"text\":\"We planned a trip. User asked to forget their address.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
    "expected": {
-    "dropped": [],
+    "dropped": [
+     "User asked to forget their address."
+    ],
     "blob": {
      "id": "old",
-     "text": "We planned a trip. User asked to forget their address.",
+     "text": "We planned a trip.",
      "type": "summary",
      "source": "derived",
      "created_at": "2026-01-01T00:00:00Z",

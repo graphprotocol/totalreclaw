@@ -448,10 +448,8 @@ impl Cleaner<'_> {
     fn drops(&self, unit: &str) -> bool {
         self.all
             || unit_hits(unit, &self.needles)
-            // Else the check refuses the cleaned summary as a whole. A request
-            // to forget that hits nothing stays.
-            || guard::check_forgotten_write(unit, None, self.refused)
-                .is_some_and(|w| w.decision != guard::ForgottenWriteKind::Request)
+            // Else the check refuses the cleaned summary as a whole.
+            || guard::check_forgotten_write(unit, None, self.refused).is_some()
     }
 
     fn record(&mut self, removed: &str) {
