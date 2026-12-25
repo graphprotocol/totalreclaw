@@ -178,6 +178,7 @@ export function readBatch(
   messages: unknown[],
   toText: (message: unknown) => { role: string; content: string } | null,
   log?: (line: string) => void,
+  saidAt: (message: unknown) => unknown = (m) => (m as { timestamp?: unknown } | null)?.timestamp,
 ): { batch: Array<{ role: string; content: string }>; read: number; chars: number } {
   const batch: Array<{ role: string; content: string }> = [];
   let chars = 0;
@@ -210,7 +211,7 @@ export function readBatch(
       else log?.(`a user message is too long: read the first ${limit} of ${turn.content.length} characters`);
     }
     // Kept for the date line of the extraction call (conversation-date.ts).
-    const { timestamp } = (raw ?? {}) as { timestamp?: unknown };
+    const timestamp = saidAt(raw);
     batch.push({ role: turn.role, content, ...(timestamp === undefined ? {} : { timestamp }) });
     chars += content.length;
     read++;
@@ -348,6 +349,8 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     log?.(`kept ${gone.length} unread messages for the next compaction or reset`);
   };
   const marked = {
+    /** When a message was said: a kept turn holds only role and text. */
+    saidAt: (message: unknown): unknown => times.get(message as object) ?? timeOf(message),
     pending(key: string, messages: unknown[], whole = false): unknown[] {
       const texts = textsOf(messages);
       let mark = marks.get(key);

@@ -11,6 +11,11 @@ export function setDateTimeZone(zone: string | undefined): void {
   timeZone = zone;
 }
 
+/** `agents.defaults.userTimezone` of OpenClaw's settings, when it is set. */
+export function useUserTimeZone(agents: unknown): void {
+  setDateTimeZone((agents as { defaults?: { userTimezone?: string } } | undefined)?.defaults?.userTimezone);
+}
+
 /** Core's words for a YYYY-MM-DD date; '' when this core has none. */
 export function dateNote(day: string): string {
   const core = require('@totalreclaw/core') as { conversationDateNote?: (date: string) => string };

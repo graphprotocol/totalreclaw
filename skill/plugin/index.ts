@@ -552,7 +552,8 @@ async function extractUnread(
         return false;
       }
       parts++;
-      const { batch, read } = readBatch(unread.slice(at), messageToText, (line) => logger.info(`${hook}: ${line}`));
+      const log = (line: string) => logger.info(`${hook}: ${line}`);
+      const { batch, read } = readBatch(unread.slice(at), messageToText, log, sessionMarks.saidAt);
       try {
         if (batch.length > 0) {
           const { kept } = filterByImportance(await extract(batch), logger);

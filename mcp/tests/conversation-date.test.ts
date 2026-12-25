@@ -2,7 +2,7 @@
 import fs from 'fs';
 import path from 'path';
 
-import { dateNote, dateNoteFor } from '../src/extraction/conversation-date';
+import { dateNote, dateNoteFor, useUserTimeZone } from '../src/extraction/conversation-date';
 import { extractFacts, extractFactsForCompaction, extractDebrief } from '../src/extraction/extractor';
 import { initLLMClient } from '../src/extraction/llm-client';
 
@@ -13,6 +13,16 @@ const { cases } = JSON.parse(
 describe('conversation date', () => {
   it('words the date as the shared cases do', () => {
     for (const c of cases) expect(dateNote(c.date)).toBe(c.note);
+  });
+
+  it("uses the time zone set in OpenClaw's settings, else the computer's", () => {
+    const late = [{ role: 'user', content: 'a', timestamp: Date.parse('2024-03-10T20:00:00Z') }];
+    useUserTimeZone({ defaults: { userTimezone: 'Pacific/Auckland' } });
+    expect(dateNoteFor(late)).toContain('11 March 2024');
+    useUserTimeZone(undefined);
+    expect(dateNoteFor(late)).toBe(dateNote(new Intl.DateTimeFormat('en-CA').format(late[0].timestamp)));
+    const index = fs.readFileSync(path.join(__dirname, '../src/index.ts'), 'utf8');
+    expect(index).toContain('useUserTimeZone(settings.agents)');
   });
 
   it('takes the newest message time, one date for a chat past midnight', () => {

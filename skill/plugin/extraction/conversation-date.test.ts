@@ -1,3 +1,4 @@
+// scanner-sim: allow — test only, excluded from the npm tarball. Replaces the network.
 /**
  * The extraction and summary calls say when the conversation took place, only
  * when a message says so.
