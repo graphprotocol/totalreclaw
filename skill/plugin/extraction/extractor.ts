@@ -494,6 +494,14 @@ Rules:
    never copy, paraphrase, or partially mask it. A fact about the item that
    omits the value is fine ("uses a hardware wallet", "has a Portuguese
    passport"). Names, e-mail addresses and phone numbers are NOT secrets.
+7. Nothing about this memory itself: no request to remember, forget, pin or
+   allow something, nothing about what was or was not stored or how the memory
+   works, and no rule that only repeats what it already does (delete when
+   asked, never save passwords); one like "never save my health data" stays.
+   Still extract the fact inside "remember that ...", and facts where memory
+   is only the subject (memory chips, a relative's memory loss).
+   A thing the user asked you to forget or not to store gives no memory
+   either, the thing included; still extract the rest of the message.
 
 Importance rubric (full 1-10 range, NOT just 7-8):
 - 10: Core identity, never-forget ("remember this forever", name/birthday)
@@ -897,6 +905,8 @@ broader context a future conversation would benefit from.
 Leave out memory work: requests to save, change or forget a memory, and the
 answers to them. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
+Pinning, allowing memory in a chat, rules for deleting and how this memory
+works are memory work too.
 A thing the user asked you to forget or not to store is left
 out, with everything said about it. Example: the user has you forget their address
 and asks for team names. Write about the team names only: nothing about the address,
@@ -1043,6 +1053,8 @@ Do NOT repeat facts already stored.
 Leave out memory work: requests to save, change or forget a memory, and the
 answers to them. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
+Pinning, allowing memory in a chat, rules for deleting and how this memory
+works are memory work too.
 A thing the user asked you to forget or not to store is left
 out in every field, with everything said about it. Example: the user has you
 forget their address and asks for team names. Write about the team names only:
@@ -1071,6 +1083,8 @@ Do NOT repeat facts already stored.
 Leave out memory work: requests to save, change or forget a memory, and the
 answers to them. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
+Pinning, allowing memory in a chat, rules for deleting and how this memory
+works are memory work too.
 A thing the user asked you to forget or not to store is left
 out in every field, with everything said about it. Example: the user has you
 forget their address and asks for team names. Write about the team names only:
@@ -1230,6 +1244,14 @@ Rules:
    never copy, paraphrase, or partially mask it. A fact about the item that
    omits the value is fine ("uses a hardware wallet", "has a Portuguese
    passport"). Names, e-mail addresses and phone numbers are NOT secrets.
+7. Nothing about this memory itself: no request to remember, forget, pin or
+   allow something, nothing about what was or was not stored or how the memory
+   works, and no rule that only repeats what it already does (delete when
+   asked, never save passwords); one like "never save my health data" stays.
+   Still extract the fact inside "remember that ...", and facts where memory
+   is only the subject (memory chips, a relative's memory loss).
+   A thing the user asked you to forget or not to store gives no memory
+   either, the thing included; still extract the rest of the message.
 
 Importance rubric (use FULL 1-10 range):
 - 10: Critical, core identity, never-forget content
