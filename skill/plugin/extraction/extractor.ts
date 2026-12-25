@@ -746,7 +746,10 @@ function failureReason(message: string): string {
   if (message.includes('cut off at a token limit')) return 'cut_off';
   if (/timeout|abort/i.test(message)) return 'timeout';
   const status = message.match(/\b([45]\d\d)\b/);
-  return status ? `http_${status[1]}` : 'llm_error';
+  if (status) return `http_${status[1]}`;
+  // The code OpenClaw gave the failed call.
+  const code = /through OpenClaw failed \(\w+ ([A-Z_]+)\)/.exec(message);
+  return code ? `llm_error ${code[1]}` : 'llm_error';
 }
 
 /**
@@ -1133,23 +1136,20 @@ export async function extractCrystal(
     : CRYSTAL_SYSTEM_PROMPT_CHAT;
   const systemPrompt = promptTemplate.replace('{already_stored_facts}', alreadyStored);
 
-  try {
-    const response = await chatCompletion(config, [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: `Crystallise this session:\n\n${conversationText}` },
-    ], {
-      // #502: inherit chatCompletion's resilient default retry (5 attempts /
-      // full-jitter backoff, per-attempt ceiling 2/4/8/16s → ~30s worst-case
-      // over 4 waits, capped by a 60s total budget; Retry-After honored up to
-      // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
-      // stale rc.2 leftover that undercut the shared default.
-    });
+  // A failed call is thrown: the hook logs it.
+  const response = await chatCompletion(config, [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: `Crystallise this session:\n\n${conversationText}` },
+  ], {
+    // #502: inherit chatCompletion's resilient default retry (5 attempts /
+    // full-jitter backoff, per-attempt ceiling 2/4/8/16s → ~30s worst-case
+    // over 4 waits, capped by a 60s total budget; Retry-After honored up to
+    // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
+    // stale rc.2 leftover that undercut the shared default.
+  });
 
-    if (!response) return null;
-    return parseCrystalResponse(response, hostType);
-  } catch {
-    return null;
-  }
+  if (!response) return null;
+  return parseCrystalResponse(response, hostType);
 }
 
 // ---------------------------------------------------------------------------

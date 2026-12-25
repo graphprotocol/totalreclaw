@@ -1,0 +1,123 @@
+// scanner-sim: allow — test only, not shipped. It sets env vars and replaces the network.
+/**
+ * OpenClaw 2026.12 does not wait for `before_reset` and closes the scope of the
+ * command when the command is done. A model call made from such work is refused
+ * (`LLM_RUNTIME_LIFECYCLE`), so the plugin calls the model from a context of its own.
+ *
+ * Run with: `npx tsx extraction/closed-scope.test.ts`
+ */
+
+import { AsyncLocalStorage } from 'node:async_hooks';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-scope-'));
+const dir = path.join(home, '.totalreclaw');
+fs.mkdirSync(dir);
+// Public BIP-39 test vector.
+fs.writeFileSync(path.join(dir, 'credentials.json'), JSON.stringify({
+  mnemonic: 'test test test test test test test test test test test junk',
+  userId: 'u-test',
+  salt: Buffer.alloc(32, 1).toString('base64'),
+}), { mode: 0o600 });
+Object.assign(process.env, {
+  HOME: home,
+  TOTALRECLAW_SERVER_URL: 'http://relay.test',
+  TOTALRECLAW_CREDENTIALS_PATH: path.join(dir, 'credentials.json'),
+  TOTALRECLAW_DISABLE_EMBEDDER_PREFETCH: '1',
+  TOTALRECLAW_EXTRACT_INTERVAL: '1',
+});
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = String(input);
+  const body = init?.body ? JSON.parse(String(init.body)) : {};
+  if (url.includes('/v1/billing/status')) {
+    return json({ tier: 'pro', free_writes_used: 1, free_writes_limit: 3000, chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
+  }
+  if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
+  if (body.jsonrpc) return json({ jsonrpc: '2.0', id: 1, result: '0x0' });
+  return json({ data: { facts: [] } });
+}) as typeof fetch;
+
+let passed = 0;
+let failed = 0;
+function assert(cond: boolean, name: string): void {
+  const n = passed + failed + 1;
+  if (cond) passed++;
+  else failed++;
+  console.log(`${cond ? 'ok' : 'not ok'} ${n} - ${name}`);
+}
+
+/** The work of a command or a turn that the host has closed. */
+const closed = new AsyncLocalStorage<boolean>();
+let answered = 0;
+/** True: the host refuses every call, as it does for a plugin it has replaced. */
+let retired = false;
+async function complete(): Promise<{ text: string; stopReason: string }> {
+  await null;
+  if (retired || closed.getStore()) {
+    throw Object.assign(new Error('Async work scope is closed'), { name: 'LlmCompleteError', code: 'LLM_RUNTIME_LIFECYCLE' });
+  }
+  answered++;
+  return { text: '{"topics":[],"facts":[]}', stopReason: 'stop' };
+}
+
+const settings = {
+  agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
+  models: { providers: { zai: { apiKey: 'test-key', models: [{ id: 'glm-5.1' }] } } },
+};
+const { default: plugin } = await import('../index.js');
+type Hook = (event: unknown, ctx: unknown) => Promise<unknown>;
+const hooks = new Map<string, Hook>();
+const lines: string[] = [];
+const log = (line: string) => { lines.push(line); };
+const noop = (): void => {};
+const api = {
+  logger: { info: log, warn: log, error: log, debug: noop },
+  config: settings,
+  pluginConfig: {},
+  runtime: {
+    agent: { session: { getSessionEntry: () => undefined } },
+    config: { current: () => settings },
+    llm: { complete },
+  },
+  registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
+  on: (name: string, fn: Hook) => { hooks.set(name, fn); },
+} as unknown as Parameters<typeof plugin.register>[0];
+plugin.register(api);
+
+const messages = (tag: string, turns = 1) =>
+  Array.from({ length: turns }, (_, i) => [
+    { role: 'user', content: `${tag}${i} is what I tell you now` },
+    { role: 'assistant', content: 'Noted.' },
+  ]).flat();
+const ctx = (session: string) => ({ sessionKey: `agent:main:test:direct:${session}` });
+/** Runs a hook as the host does when the scope is closed before the model is asked. */
+async function inClosedScope(hook: string, session: string, turns = 1): Promise<number> {
+  answered = 0;
+  lines.length = 0;
+  await closed.run(true, () => hooks.get(hook)!({ messages: messages(session, turns), success: true, reason: 'new' }, ctx(session)));
+  return answered;
+}
+const notRead = () => lines.some((l) => /not read|extraction failed/.test(l));
+
+assert((await inClosedScope('before_reset', 'reset')) === 1 && !notRead(), 'before_reset reaches the model');
+assert((await inClosedScope('before_compaction', 'compaction')) === 1 && !notRead(), 'before_compaction too');
+assert((await inClosedScope('agent_end', 'turn', 3)) === 1 && !notRead(), 'and agent_end');
+// The session summary after a reset, from 8 messages on.
+assert((await inClosedScope('before_reset', 'summary', 4)) === 2, 'and the session summary');
+
+// The plugin registered again inside work that is closed afterwards.
+closed.run(true, () => plugin.register(api));
+assert((await inClosedScope('before_reset', 'again')) === 1, 'a registration inside closed work keeps the context of the load');
+
+retired = true;
+await inClosedScope('before_reset', 'retired', 4);
+assert(lines.some((l) => /before_reset: extraction failed \(reason=llm_error LLM_RUNTIME_LIFECYCLE\); \d+ messages not read/.test(l)), 'a refused call is logged with its code');
+assert(lines.some((l) => /Crystal failed: .*code=LLM_RUNTIME_LIFECYCLE/.test(l) && !/network/.test(l)), 'the summary too');
+
+console.log(`1..${passed + failed}`);
+fs.rmSync(home, { recursive: true, force: true });
+process.exit(failed ? 1 : 0);

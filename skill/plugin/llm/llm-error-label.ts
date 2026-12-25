@@ -30,7 +30,7 @@ export function llmErrorLabel(err: unknown): string {
     (status === undefined && messages.some((m) => /^(LLM call failed: )?The operation was aborted/.test(m)))
   ) {
     label += ' timeout';
-  } else if (status === undefined && (code || messages.some((m) => /^(LLM call failed: )?fetch failed/.test(m)))) {
+  } else if (status === undefined && ((code && !code.startsWith('LLM_')) || messages.some((m) => /^(LLM call failed: )?fetch failed/.test(m)))) {
     label += ' network';
   } else if (chain.some((e) => e.name === 'SyntaxError')) {
     label += ' bad response';
