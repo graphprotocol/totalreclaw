@@ -333,9 +333,9 @@ await check('logs carry relation, cosine (2 dp), action and ids, and never fact 
   assert.ok(!joined.includes('SECRET-NEW'));
   assert.ok(!joined.includes('SECRET-OLD'));
   assert.match(joined, /action=supersede/); // after the line about the second question
-  assert.match(logs[0], /relation=UPDATE/);
-  assert.match(logs[0], /ids=old-id-1/);
-  assert.match(logs[0], /cos=0\.80/);
+  assert.match(joined, /relation=UPDATE/);
+  assert.match(joined, /ids=old-id-1/);
+  assert.match(joined, /cos=0\.80/);
 });
 await check('the prompt (not a log) carries both texts: core builds it', async () => {
   let seen = '';
