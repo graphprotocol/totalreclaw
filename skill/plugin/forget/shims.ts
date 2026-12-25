@@ -4,6 +4,7 @@
  * the plugin's (#934).
  */
 
+import { OWN_NOTES_NOTE, REPLACED_NOTE } from './own-notes.js';
 import { createRequire } from 'node:module';
 import { blobIsPinned } from '../extraction/write-gate.js';
 import { pinForgetConfirmation } from '../memory/pin-confirm.js';
@@ -90,7 +91,7 @@ export function forgetNotFoundResponse(factId: string, why: 'missing' | 'inactiv
     error: 'Memory not found',
     next_step:
       why === 'inactive'
-        ? 'Nothing was changed: this memory was already forgotten or replaced.'
+        ? `Nothing was changed: this memory was already forgotten or replaced. ${REPLACED_NOTE} ${OWN_NOTES_NOTE} Do not save a note about this request.`
         : 'Nothing was deleted. Use an id from a memory_search result. If it was saved in the last few seconds, wait about 20 seconds and retry.',
   });
 }
