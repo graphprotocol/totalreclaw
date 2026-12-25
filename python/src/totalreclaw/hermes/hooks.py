@@ -1000,7 +1000,12 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
             content = msg.get("content") if isinstance(msg, dict) else None
             groups = msg.get("groups") if isinstance(msg, dict) else None
             if role and content:
-                state.add_message(role, content, **({"groups": groups} if groups else {}))
+                at = msg.get("at")
+                state.add_message(
+                    role, content,
+                    **({"groups": groups} if groups else {}),
+                    **({"at": at} if isinstance(at, (int, float)) else {}),
+                )
                 added += 1
                 held = getattr(state, "_messages", None)
                 if msg.get("explicit_save") and held:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Optional, Sequence
 
 from totalreclaw_core import check_forgotten_write, clean_summary, row_hits
@@ -109,6 +110,30 @@ def clean_summary_parts(
     except Exception as e:  # not stored
         logger.warning("forget check: summary cleaning failed (%s)", type(e).__name__)
         return None
+
+
+#: How long before the last message a forget still belongs to the conversation:
+#: after a restart, or in an idle summary, only its last part is read.
+CONVERSATION_SLACK_S = 24 * 3600
+
+
+def conversation_since(messages: Sequence[dict], said_at: Optional[float] = None) -> float:
+    """From when on a forget belongs to this conversation (epoch seconds): its
+    first message, or the day before its last one (*said_at*, now when not
+    known). The messages carry their time, also in the queue."""
+    times = [m.get("at") for m in messages if isinstance(m, dict)]
+    times = [t for t in times if isinstance(t, (int, float)) and not isinstance(t, bool)]
+    return min([*times, (said_at or time.time()) - CONVERSATION_SLACK_S])
+
+
+def strict_since(entries: Sequence[dict], since: Optional[float]) -> list[dict]:
+    """*entries*, with those forgotten or asked about again since *since* marked
+    ``strict``: for core every mention of them counts, not only a restatement.
+    For session summaries only: an extracted fact that shares words with a
+    forgotten one can be a new value or about somebody else."""
+    if since is None:
+        return list(entries)
+    return [{**e, "strict": True} if (e.get("at") or 0) >= since else e for e in entries]
 
 
 def drop_forgotten_reason(fact: dict, entries: Sequence[dict]) -> dict:

@@ -757,6 +757,21 @@ class ForgetLedger:
             logger.warning("forget ledger: %s; entry not recorded yet", e)
             return False
 
+    def asked_about(self, ids: Iterable[str]) -> None:
+        """The user was just asked whether to store these again. Their time is
+        now: the conversation that asked is one that is about them, also after a
+        restart. An entry released meanwhile stays released."""
+        wanted = {i for i in ids if i}
+        try:
+            with self._file.lock():
+                now = int(time.time())
+                again = {e["id"]: {**e, "at": now} for e in self._load() if e.get("id") in wanted}
+                if again:
+                    self._keep(again)
+                    self._save()
+        except LockBusy as e:
+            logger.warning("forget ledger: %s; the time of the question is not noted", e)
+
     def match(self, text: str, embedding: Optional[Sequence[float]] = None) -> Optional[dict]:
         """The forgotten entry *text* restates, or ``None``."""
         self._flush()
