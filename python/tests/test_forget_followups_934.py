@@ -111,7 +111,7 @@ def test_a_summary_target_with_leftovers_says_to_forget_them_by_id(env):  # noqa
     vault.add("digest", kind="summary", extra={"c": "dig"}, embedding=False)
     vault.send_errors = [NothingSentError("no"), NothingSentError("no")]
     out = _forget(state, target)
-    assert out["remaining"] and "by its own id" in out["next_step"], out
+    assert out["remaining"] and "own id" in out["next_step"], out
 
 
 def test_a_replacement_row_that_cannot_be_embedded_is_still_cleaned(env):  # noqa: F811

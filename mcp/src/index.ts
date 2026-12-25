@@ -120,6 +120,7 @@ import {
   computeEntityTrapdoor,
   isDigestBlob,
   readBlobUnified,
+  recallType,
   readClaimFromBlob,
   blobIsPinned,
 } from './claims-helper.js';
@@ -1081,10 +1082,6 @@ async function rememberSubgraph(
     };
   }
 
-  // Determine if this is an explicit remember (user-initiated) — always supersede.
-  // For batch mode (multiple facts from auto-extraction), apply full skip/supersede logic.
-  const isExplicitRemember = !!(input?.fact as string);
-
   const results: Array<{ success: boolean; fact_id: string; tx_hash?: string; action?: string; error?: string; status?: FactResult['status']; index?: number }> = [];
   // The place of a result in the call, so that `results` keeps the call's order.
   const positions = new Map<object, number>();
@@ -1275,12 +1272,9 @@ async function rememberSubgraph(
       // legacy blobs are no longer produced — `TOTALRECLAW_CLAIM_FORMAT`
       // was removed in v1.
       //
-      // `source` defaults to:
-      //   - `'user'` when the tool was called in single-fact (explicit) mode
-      //   - `'user-inferred'` when called via the batch path (extraction)
-      // Host agents typically have the best provenance signal; this is a
-      // conservative default the extraction pipeline can override later.
-      const source = isExplicitRemember ? 'user' : 'user-inferred';
+      // `source`: `user` for the host's call, with `fact` or with `facts[]`;
+      // `user-inferred` for what the server's own extraction stores.
+      const source = internalAuto ? 'user-inferred' : 'user';
       const buildBlob = (reasoning: string | undefined) => buildV1ClaimBlob({
         text: item.text,
         type: item.typeV1,
@@ -1940,7 +1934,7 @@ async function handleRecallSubgraph(
     //    carries it so Retrieval v2 Tier 1 can apply the source-weighted
     //    multiplier in core's `rerankWithConfig`.
     const decryptedCandidates = [];
-    const categoryMap = new Map<string, string>();
+    const typeMap = new Map<string, MemoryTypeV1>();
     const sourceMap = new Map<string, string>(); // v1 source, when available
     const scopeMap = new Map<string, string>();
     const pinnedIds = new Set<string>(); // PRD-04 DEP-5: user-pinned facts
@@ -1970,9 +1964,7 @@ async function handleRecallSubgraph(
           }
         }
 
-        if (doc.category) {
-          categoryMap.set(c.id, doc.category);
-        }
+        typeMap.set(c.id, recallType(doc));
         if (doc.v1) {
           sourceMap.set(c.id, doc.v1.source);
           if (doc.v1.scope) scopeMap.set(c.id, doc.v1.scope);
@@ -2023,7 +2015,7 @@ async function handleRecallSubgraph(
       fact_id: r.id,
       memory_id: r.id,
       fact_text: r.text,
-      type: categoryMap.get(r.id) ?? 'fact',
+      type: typeMap.get(r.id) ?? 'claim',
       source: sourceMap.get(r.id),
       scope: scopeMap.get(r.id),
       score: r.rrfScore,
@@ -2052,7 +2044,7 @@ async function handleRecallSubgraph(
         query_intent: intent,
       },
       reranked.map((r) => ({
-        type: categoryMap.get(r.id) ?? 'fact',
+        type: typeMap.get(r.id) ?? 'claim',
         text: r.text,
         createdAtUnix: r.createdAt ?? 0,
       })),
@@ -2984,9 +2976,9 @@ function startPollerSafely(): void {
       },
       // ── persistFacts: route through handleRememberSubgraph ──
       // Encryption + protobuf v4 + on-chain submit + store-time dedup all
-      // live there. Calling it with a `facts` batch (NOT the explicit
-      // single-fact form) means batch-mode dedup logic runs (skip vs
-      // supersede heuristics). Returns the `created` count for the
+      // live there. `internalAuto` (not the form of the arguments) selects the
+      // extraction batch's dedup logic (skip vs supersede heuristics) and the
+      // `user-inferred` source. Returns the `created` count for the
       // poller log line.
       persistFacts: async (facts) => {
         // A throw keeps the poller's mark, so the messages are read again.

@@ -29,7 +29,7 @@ const SET_SCOPE_DESCRIPTION =
   '- "put that in my work/personal memories"\n' +
   '- "that\'s a work thing" / "that\'s for personal, not work"\n' +
   '\nDOES: new claim with the scope, superseded_by link, original tombstoned. Idempotent. Needs memory_id from recall.\n' +
-  '\nWHEN NOT TO USE: memory wrong → forget + remember; type wrong → retype';
+  '\nWHEN NOT TO USE: memory wrong → remember replaces=<old id>; type wrong → retype';
 
 export const setScopeToolDefinition = {
   name: 'totalreclaw_set_scope',

@@ -118,7 +118,7 @@ _SUMMARY_NOTE = (
 )
 
 #: A summary target leaves no forget-list entry, so the same id finds nothing more.
-_BY_ID_NOTE = " Forget each memory listed in `remaining` by its own id."
+_BY_ID_NOTE = " Use each memory's own id from `remaining`, not this summary's id."
 
 _NOT_STORED_NOTE = (
     " What is in `not_stored` was being saved at the same time and was not "

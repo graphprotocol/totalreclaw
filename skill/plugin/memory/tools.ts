@@ -663,7 +663,7 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
         replaces: {
           type: 'string',
           description:
-            'Id of a stored memory (from a possible_duplicate result or a memory_search result) that the new text corrects or updates. The new memory is stored and the old one is replaced. If the old memory is pinned, the user is asked first and the new one is pinned too.',
+            'Id of a stored memory (from a possible_duplicate result or a memory_search result) that the new text corrects or updates. The new memory is stored and the old one is replaced. If the old memory is pinned, the user is asked first and the new one is pinned too. Tell the user what you replaced.',
         },
         allow_sensitive: {
           type: 'boolean',
@@ -1094,7 +1094,9 @@ export function createMemoryForgetTool(forget: TrForgetFn): AgentToolLike {
     label: 'Memory Forget',
     description:
       'Forget ONE existing memory, only when the user asks for it. Removes that memory and its copies, ' +
-      'and cleans session summaries that repeat it. It cannot be undone. Look up the id with ' +
+      'and cleans session summaries that repeat it. It cannot be undone. Forget only what the user ' +
+      'named. For another memory that says something like it (a rule, a restatement), do not forget it ' +
+      'in the same turn: name it and ask first, forget it only after a yes. Look up the id with ' +
       'memory_search first; never invent one. Report what the result says: show `user_note` to the user (and relay `next_step` when `similar`, `remaining` or `rewritten` is not empty), ' +
       'and never claim something was forgotten when `complete` is not true. To CORRECT a memory use ' +
       'memory_save with `replaces`, not this tool. Do not save a note about this request, and do not ' +

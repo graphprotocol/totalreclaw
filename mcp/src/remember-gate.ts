@@ -119,7 +119,8 @@ export function gateStopResult(
     possible_duplicate: true,
     reason:
       'A similar memory is already stored; its text is in existing_text. ' +
-      `If the new text corrects or updates it, call ${toolName} again with replaces="${m.fact_id}". ` +
+      `If the new text corrects or updates it, call ${toolName} again with replaces="${m.fact_id}", ` +
+      'then tell the user what you replaced. ' +
       'If it is a separate fact, call again with force=true. ' +
       'If it says the same thing, do nothing.' +
       pinned,
@@ -187,7 +188,7 @@ export function pinnedReplaceResult(
   if (!pinned) return null;
   const ask = pinConfirmation('replace', `${replacesId}|${newText}`, confirm);
   if (!ask) return null;
-  return { success: false, fact_id: '', action: 'confirmation_required', replaces: replacesId, ...ask };
+  return { success: false, stored: false, fact_id: '', action: 'confirmation_required', replaces: replacesId, ...ask };
 }
 
 /** Pin state of an encrypted blob the existence lookup already returned. */

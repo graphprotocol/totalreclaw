@@ -142,6 +142,8 @@ class BatchImportResult:
     chunks_open: int = 0
     facts_not_stored: int = 0
     quota_exceeded: bool = False
+    #: A 429 stopped the writes: nothing more is sent for now.
+    relay_busy: bool = False
     not_finished: Optional[str] = None
     open_reasons: list = field(default_factory=list)
     chunks_already_imported: int = 0

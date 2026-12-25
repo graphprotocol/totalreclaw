@@ -424,6 +424,22 @@ def test_fact_owner_of_an_unreadable_record_is_none():
     assert totalreclaw_core.fact_owner(b"") is None
 
 
+# ---------------------------------------------------------------------------
+# What the agent does after a forget
+# ---------------------------------------------------------------------------
+
+
+def test_forget_next_step():
+    path = os.path.join(
+        os.path.dirname(__file__), "..", "..", "..", "tests", "parity", "fixtures", "forget-sweep-v1.json"
+    )
+    with open(path) as f:
+        cases = json.load(f)["next_step_cases"]
+    for c in cases:
+        got = totalreclaw_core.forget_next_step(c["has_remaining"], c["has_similar"], c["is_summary"])
+        assert got == c["expected"]
+
+
 if __name__ == "__main__":
     test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     passed = 0

@@ -85,6 +85,7 @@ Because extraction is LLM-driven and runs per-chunk, processing time scales with
 - **Small exports** (<50 chunks, ~1000 messages): ~30 seconds
 - **Typical exports** (a few hundred conversations): 5-15 minutes
 - **Large exports** (3,000+ conversations): 10-60+ minutes depending on your LLM provider and rate limits
+- **A pause asked by the service** (HTTP 429, Hermes): a large import waits and goes on by itself, up to about an hour for one write; the import status says until when. A small import and `totalreclaw_import_batch` stop and say after what time to run it again. If Hermes stops during a pause, run the same import again.
 
 On OpenClaw, `import from` runs until the import is done and shows its progress; leave it running. If it is stopped (Ctrl-C, a closed terminal, a time limit), run it again with `--resume <id>`; it prints that command at the start. `nohup` does not keep it running after the terminal closes: the command still stops on that signal. In Hermes the import runs in the **background**: you can keep chatting with your agent and ask "how's the import?" at any time. MCP hosts (Claude Desktop, Claude Code, Cursor, Windsurf) cannot import yet.
 

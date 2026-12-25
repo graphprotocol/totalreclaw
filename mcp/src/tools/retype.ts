@@ -43,7 +43,7 @@ const RETYPE_DESCRIPTION =
   '- "file that under directives/commitments"\n' +
   '\nDOES: builds v1 claim with new_type, links via superseded_by, tombstones original. Idempotent.\n' +
   '\nWHEN NOT TO USE:\n' +
-  '- text wrong → totalreclaw_forget + totalreclaw_remember\n' +
+  '- text wrong → totalreclaw_remember replaces=<old id>\n' +
   '- unsure which memory → totalreclaw_recall first\n' +
   '\nnew_type: claim|preference|directive|commitment|episode|summary.';
 

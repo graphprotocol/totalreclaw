@@ -90,8 +90,8 @@ REMEMBER = {
                     "updates, from totalreclaw_recall or a possible_duplicate "
                     "result. The new text is stored and the old memory "
                     "is removed in one call. If the old memory is pinned, the "
-                    "user is asked first and the new one is pinned too. Leave "
-                    "it out for a new fact."
+                    "user is asked first and the new one is pinned too. Tell "
+                    "the user what you replaced. Leave it out for a new fact."
                 ),
             },
             "allow_sensitive": {
@@ -170,7 +170,10 @@ FORGET = {
         "memory (a new car, a new city): store the new fact with "
         "totalreclaw_remember and replaces=<old fact id> instead, or leave "
         "it to automatic extraction. If you are unsure whether the user "
-        "wants a memory removed, ask. A pinned memory is not deleted until "
+        "wants a memory removed, ask. Forget only what the user named. For "
+        "another memory that says something like it (a rule, a restatement), "
+        "do not forget it in the same turn: name it and ask first, forget it "
+        "only after a yes. A pinned memory is not deleted until "
         "the user confirms: see confirm_token. Do not save a note about "
         "this request, and do not repeat what was removed."
     ),

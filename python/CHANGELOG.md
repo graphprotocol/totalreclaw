@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An answer that asks you first now says that the memory was not stored, changed or removed yet. When a replacement is suggested, the agent is told to tell you what it replaced.
+- Recall names the types `claim`, `preference`, `directive`, `commitment`, `episode` and `summary`, also for older memories.
 - `totalreclaw doctor` names the Python and the environment that it checks, and fails when Hermes says that it runs another one without TotalReclaw.
 - The time in an import preview no longer counts about 20 minutes of profiling for a small import.
 - The notice about several Hermes profiles names both steps.

@@ -58,6 +58,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const first = await store({ text: SCUBA });
     assert.equal(first.action, 'confirmation_required', JSON.stringify(first));
     assert.match(String(first.details?.next_step), /memory_save/);
+    assert.doesNotMatch(String(first.details?.next_step), /totalreclaw_/);
     const token = String(first.details?.confirm_token);
     const sameTurn = await store({ text: SCUBA, confirmToken: token });
     assert.equal(sameTurn.stored, 0);

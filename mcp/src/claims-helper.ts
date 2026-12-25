@@ -24,7 +24,7 @@ import type {
   MemoryEntityV1,
   MemoryClaimV1,
 } from './v1-types.js';
-import { MEMORY_CLAIM_V1_SCHEMA_VERSION, VALID_MEMORY_TYPES_V1 } from './v1-types.js';
+import { LEGACY_TYPE_TO_V1, MEMORY_CLAIM_V1_SCHEMA_VERSION, VALID_MEMORY_TYPES_V1 } from './v1-types.js';
 
 // The core WASM package ships as CJS. Jest (ts-jest) compiles MCP sources to
 // commonjs so a plain `require` works there; TSC with `NodeNext` rewrites
@@ -164,6 +164,29 @@ export type DigestMode = 'on' | 'off' | 'template';
  */
 export function resolveDigestMode(): DigestMode {
   return 'on';
+}
+
+/** Short category keys that are not also a v0 type name. */
+const SHORT_KEY_TO_V1: Record<string, MemoryTypeV1> = {
+  claim: 'claim',
+  pref: 'preference',
+  directive: 'directive',
+  commitment: 'commitment',
+  dec: 'claim',
+  epi: 'episode',
+  episode: 'episode',
+  ctx: 'claim',
+  sum: 'summary',
+};
+
+// A Map: a stored category such as "constructor" must not find anything.
+const CATEGORY_TO_V1 = new Map<string, MemoryTypeV1>(
+  Object.entries({ ...SHORT_KEY_TO_V1, ...LEGACY_TYPE_TO_V1 }),
+);
+
+/** The v1 type a recall shows, also for a memory stored before v1. */
+export function recallType(doc: { category: string; v1?: { type: MemoryTypeV1 } }): MemoryTypeV1 {
+  return doc.v1?.type ?? CATEGORY_TO_V1.get(doc.category) ?? 'claim';
 }
 
 // ---------------------------------------------------------------------------

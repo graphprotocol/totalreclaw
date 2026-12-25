@@ -141,7 +141,7 @@ describe('managed explicit remember: gate outcomes', () => {
     expect(typeof r.similarity).toBe('number');
     expect(r.reason).toBe(
       'A similar memory is already stored; its text is in existing_text. ' +
-        'If the new text corrects or updates it, call totalreclaw_remember again with replaces="old-1". ' +
+        'If the new text corrects or updates it, call totalreclaw_remember again with replaces="old-1", then tell the user what you replaced. ' +
         'If it is a separate fact, call again with force=true. ' +
         'If it says the same thing, do nothing.',
     );
@@ -192,6 +192,19 @@ describe('managed explicit remember: gate outcomes', () => {
     expect(outs.map((o) => (o.kind === 'stop' ? o.result.action : 'proceed'))).toEqual([
       'possible_duplicate', 'already_stored', 'proceed', 'proceed',
     ]);
+  });
+
+  test('batch form: a pinned replacement waits and says it of itself only, the other fact goes on', async () => {
+    const d = deps({ facts: { 'old-1': { isActive: true, encryptedBlob: blobHex(true) } } });
+    const [asks, other] = await Promise.all([
+      gateExplicitItem(d, item({ replaces: 'old-1' }), undefined, THRESHOLD),
+      gateExplicitItem(d, item({ text: 'User plays chess', embedding: [0, 0, 1] }), undefined, THRESHOLD),
+    ]);
+    expect(other.kind).toBe('proceed');
+    expect(asks.kind === 'stop' && asks.result).toMatchObject({
+      stored: false,
+      message: 'This memory was not stored yet. This memory is pinned. Replace it anyway?',
+    });
   });
 });
 

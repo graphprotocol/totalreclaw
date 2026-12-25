@@ -26,6 +26,9 @@ describe('forget guidance', () => {
     expect(FORGET_TOOL_DESCRIPTION).toMatch(/NEVER forget the old one: totalreclaw_remember replaces=<old id>/);
     expect(FORGET_TOOL_DESCRIPTION).toMatch(/unsure → ask/);
     expect(FORGET_TOOL_DESCRIPTION).toMatch(/pinned → ask first/);
+    expect(FORGET_TOOL_DESCRIPTION).toContain(
+      'Forget only what the user named. For another memory that says something like it (a rule, a restatement), do not forget it in the same turn',
+    );
   });
 
   test('the full guide says it too, and no longer calls for a plain store on a correction', () => {
@@ -40,6 +43,6 @@ describe('forget guidance', () => {
     expect(SERVER_GUIDE).toContain('Never unpin, overwrite or forget a pinned memory on your own to make a new fact fit.');
     expect(SERVER_GUIDE).toContain('Never forget a pinned memory unless the user asked to forget that specific memory.');
     const ask = pinConfirmation('forget', 'fact-1', {});
-    expect(ask?.message).toBe('This memory is pinned. Forget it anyway?');
+    expect(ask?.message).toBe('Nothing was removed yet. This memory is pinned. Forget it anyway?');
   });
 });
