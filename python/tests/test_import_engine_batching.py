@@ -421,3 +421,72 @@ def test_an_import_in_a_tool_call_stops_at_the_first_429(store_mock) -> None:
     assert store_mock.await_count == 1, "the other writes are not tried"
     assert len(engine._not_stored) == 45
     assert engine._relay_busy and engine._relay_busy.endswith("UTC")
+
+
+def _one_part(n: int) -> list[dict]:
+    """``n`` facts of one part: one bin, but more than one write."""
+    return [{**f, "__import_part__": "p"} for f in _make_facts(n)]
+
+
+@pytest.mark.parametrize("case", ["background", "tool call", "abort"])
+def test_no_other_write_of_a_part_is_sent_after_the_stop(store_mock, monkeypatch, case) -> None:
+    now = [0.0]
+
+    async def _sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr("totalreclaw.imports.relay_wait.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("totalreclaw.imports.relay_wait.asyncio.sleep", _sleep)
+    store_mock.side_effect = _relay_429()
+    engine = ImportEngine(client=_make_pro_client(), llm_extract=None)
+    engine.wait_for_relay = case != "tool call"
+    if case == "abort":
+        stop = []
+        monkeypatch.setattr(engine, "_stopped", lambda: bool(stop))
+        engine.on_relay_pause = lambda seconds: stop.append(1)
+
+    facts_stored, _errors, _dups, _conv = _run(engine._store_facts_chunked(_one_part(20)))
+
+    sent = [c.kwargs["facts"][0]["text"] for c in store_mock.await_args_list]
+    assert len(set(sent)) == 1 and len(store_mock.await_args_list[0].kwargs["facts"]) < 20
+    assert (len(sent) == 1) == (case != "background")
+    assert now[0] <= 65 * 60 + 1
+    assert facts_stored == 0 and len(engine._not_stored) == 20
+
+
+@pytest.mark.parametrize("batched", [True, False])
+def test_a_text_remembered_during_the_pause_is_not_stored_twice(store_mock, batched) -> None:
+    client = _make_pro_client()
+    originals = _make_facts(2)
+    vault: set = set()
+
+    async def _find(texts):
+        return [t in vault for t in texts]
+
+    client.find_duplicate_texts = _find
+    client.remember = AsyncMock()
+    engine = ImportEngine(client=client, llm_extract=None)
+    engine.wait_for_relay = True
+    engine.on_relay_pause = lambda seconds: seconds and vault.add(originals[0]["text"])
+    sent: list = []
+
+    async def _store(facts, *a, **kw):
+        sent.append([f["text"] for f in facts])
+        if len(sent) == 1:
+            raise _relay_429()
+        return [f"id-{i}" for i in range(len(facts))]
+
+    if batched:
+        store_mock.side_effect = _store
+    else:
+        engine._resolve_chain_id_safely = AsyncMock(return_value=None)
+
+        async def _one(fact):
+            await _store([fact])
+
+        engine._store_fact = _one
+
+    stored, errors, dups, _conv = _run(engine._store_facts_chunked(originals))
+
+    assert (stored, errors, dups, engine._not_stored) == (1, [], 1, [])
+    assert sent[1] == [originals[1]["text"]]

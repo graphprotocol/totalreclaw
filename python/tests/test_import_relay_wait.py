@@ -203,3 +203,50 @@ def test_another_account_paired_during_the_pause_stops_the_import(tmp_path, monk
     final = import_state.read_import_state("swap-1")
     assert final.status == "failed" and "Another account" in final.errors[0]
     assert len(writes) == 1 and engine.process_batch.await_count == 1
+
+
+@pytest.mark.parametrize("stage", ["gas price", "send"])
+def test_a_refusal_from_userop_is_waited_on(monkeypatch, stage):
+    """The real write path, a relay that answers 429 once: the error it raises is
+    one the import waits on, and the second try writes once."""
+    from totalreclaw import userop
+
+    from .fakes.fake_erc4337 import SENDER_DEFAULT, HttpFault, VirtualClock, World
+
+    world = World()
+    VirtualClock(monkeypatch, world)
+    account = world.acct(SENDER_DEFAULT)
+    account.code_history.append((0, True))
+    if stage == "send":
+        world.send_faults.append("http429")
+    else:
+        real, refused = world.relay_rpc, []
+
+        def relay_rpc(method, params):
+            if method == "pimlico_getUserOperationGasPrice" and not refused:
+                refused.append(1)
+                raise HttpFault(429)
+            return real(method, params)
+
+        world.relay_rpc = relay_rpc
+    seen = []
+
+    async def send():
+        try:
+            return await userop.build_and_send_userop_batch(
+                sender=SENDER_DEFAULT, eoa_address="0x" + "22" * 20, eoa_private_key=bytes([7]) * 32,
+                protobuf_payloads=[b"one", b"two"], fact_ids=["one", "two"],
+                relay_url="http://relay.test", auth_key_hex="ab" * 32,
+                wallet_address=SENDER_DEFAULT, chain_id=100)
+        except Exception as e:
+            seen.append(relay_wait.refused_wait(e)[0])
+            raise
+
+    async def run():
+        await relay_wait.send_when_free(
+            send, wait=True, stopped=lambda: False, on_pause=lambda s: None, on_busy=lambda s: None)
+
+    asyncio.run(run())
+    world.advance(60)
+    assert seen == [True]
+    assert world.op_count_executed(SENDER_DEFAULT) == 1

@@ -1006,7 +1006,7 @@ async def _run_import_batches(
     sensitive: dict[str, int] = {}
     s = None
 
-    account = getattr(engine._client, "eoa_address", None)
+    account = getattr(getattr(engine, "_client", None), "eoa_address", None)
 
     def account_changed() -> bool:
         """Another account was paired: this import writes nothing more."""

@@ -2096,6 +2096,32 @@ class ImportEngine:
         self._given_up.add(key)
         self._given_up_names[key] = _date_title(chunk)
 
+    async def _in_vault(self, facts: list[dict]) -> Optional[list[bool]]:
+        """Which of ``facts`` the vault already holds (#422). None if unknown."""
+        find_dups = getattr(self._client, "find_duplicate_texts", None)
+        if not callable(find_dups):
+            return None
+        flags = await find_dups([f.get("text", "") for f in facts])
+        if not flags or len(flags) != len(facts):
+            return None
+        # A summary's title can be the text of one of its facts (the model is
+        # down): it is not a duplicate of that fact.
+        return [
+            dup and (f.get("extra_metadata") or {}).get("subtype")
+            != _METADATA_SUBTYPE_SESSION_CRYSTAL
+            for f, dup in zip(facts, flags)
+        ]
+
+    async def _not_stored_meanwhile(self, facts: list[dict]) -> list[dict]:
+        """Before a write is sent again: a remember may have stored one of its
+        texts during the pause."""
+        try:
+            flags = await self._in_vault(facts)
+        except Exception as e:
+            logger.warning("Dedup before a repeated send skipped (fail-open): %s", e)
+            flags = None
+        return [f for f, dup in zip(facts, flags) if not dup] if flags else facts
+
     async def _send_when_free(self, send):
         """One write, sent again after a pause when the relay answers 429."""
         def busy(seconds: float) -> None:
@@ -2231,27 +2257,18 @@ class ImportEngine:
 
         # (1) cross-vault dedup via content fingerprints (#422)
         try:
-            find_dups = getattr(self._client, "find_duplicate_texts", None)
-            if callable(find_dups):
-                flags = await find_dups([f.get("text", "") for f in facts])
-                if flags and len(flags) == len(facts):
-                    # A summary's title can be the text of one of its facts (the
-                    # model is down): it is not a duplicate of that fact.
-                    flags = [
-                        dup and (f.get("extra_metadata") or {}).get("subtype")
-                        != _METADATA_SUBTYPE_SESSION_CRYSTAL
-                        for f, dup in zip(facts, flags)
-                    ]
-                    kept = [f for f, dup in zip(facts, flags) if not dup]
-                    for f, dup in zip(facts, flags):
-                        # internal#473: a duplicate already exists on-chain →
-                        # its conversation is durably stored; count it so a
-                        # fully-duplicate conversation records.
-                        if dup:
-                            settled.add(f[_IMPORT_NO_KEY])
-                            _record_stored_conv(stored_conv_ids, f)
-                    dups_skipped += len(facts) - len(kept)
-                    facts = kept
+            flags = await self._in_vault(facts)
+            if flags:
+                kept = [f for f, dup in zip(facts, flags) if not dup]
+                for f, dup in zip(facts, flags):
+                    # internal#473: a duplicate already exists on-chain →
+                    # its conversation is durably stored; count it so a
+                    # fully-duplicate conversation records.
+                    if dup:
+                        settled.add(f[_IMPORT_NO_KEY])
+                        _record_stored_conv(stored_conv_ids, f)
+                dups_skipped += len(facts) - len(kept)
+                facts = kept
         except Exception as e:
             logger.warning("Pre-write dedup skipped (fail-open): %s", e)
 
@@ -2324,11 +2341,27 @@ class ImportEngine:
             forgotten: set[int] = set()
 
             async def _store_group(group: list) -> list[str]:
-                # Just before submit: nothing the user forgot (#934).
+                # A part can be several writes: after a 429 that ends the import,
+                # or a stop, none of the others is sent.
+                if self._relay_busy or self._stopped():
+                    for p in group:
+                        ledger_for(client).record_blob(p["_write_id"], None)
+                    return []
+                sent_before = False
 
                 async def once() -> tuple[list, list[str]]:
-                    # Before every try: the user may forget during a pause (#934).
-                    nonlocal group
+                    # Before every try: the user may remember or forget during a
+                    # pause (#934).
+                    nonlocal group, sent_before
+                    if sent_before:
+                        left = await self._not_stored_meanwhile(group)
+                        for p in group:
+                            if p not in left:
+                                forgotten.add(id(p))  # counted as skipped
+                                settled.add(p[_IMPORT_NO_KEY])
+                                _record_stored_conv(stored_conv_ids, p)
+                        group = left
+                    sent_before = True
                     kept, dropped = forget_write.screen_writes(group, forget_write.ledger_entries(client))
                     forgotten.update(id(group[d["index"]]) for d in dropped)
                     settled.update(group[d["index"]][_IMPORT_NO_KEY] for d in dropped)
@@ -2405,11 +2438,17 @@ class ImportEngine:
         for fact in facts:
             if self._stopped():
                 break
-            left_out = False
+            left_out = sent_before = False
 
             async def once() -> None:
-                # Before every try: the user may forget during a pause (#934).
-                nonlocal fact, left_out
+                # Before every try: the user may remember or forget during a
+                # pause (#934).
+                nonlocal fact, left_out, sent_before
+                if sent_before and not await self._not_stored_meanwhile([fact]):
+                    left_out = True
+                    _record_stored_conv(stored_conv_ids, fact)
+                    return
+                sent_before = True
                 kept, _ = forget_write.screen_writes([fact], forget_write.ledger_entries(self._client))
                 left_out = not kept
                 if kept:
