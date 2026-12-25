@@ -162,6 +162,22 @@ def test_a_compaction_and_the_summary_after_it_leave_the_thing_out(env):  # noqa
     assert not any("allerg" in json.dumps(c.to_metadata()).lower() for c in crystals)
 
 
+@pytest.mark.parametrize("forgot_ago, left", [(60, [WIKI]), (30 * DAY, [f"{WIKI} {SAID}"])])
+def test_a_summary_that_waited_loses_what_was_forgotten_since(env, forgot_ago, left):  # noqa: F811
+    """The write was refused (monthly limit) and the summary waited ten days. A
+    fact forgotten in that time counts strictly, one forgotten long before not."""
+    state, client, vault = env
+    _forget(client, ago=forgot_ago)
+    crystal = _crystal()
+    said = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 10 * DAY))
+    lifecycle._pending_store(client).add([{
+        "text": crystal.narrative, "importance": 0.8, "fact_type": "summary", "provenance": "derived",
+        "scope": "unspecified", "extra_metadata": crystal.to_metadata(), "extracted_at": said,
+    }], reason="write_failed")
+    lifecycle.drain_pending_stores(object(), client)
+    assert _texts(vault) == left
+
+
 def test_asked_about_again_counts_like_forgotten(env):  # noqa: F811
     from totalreclaw.hermes import tools
 

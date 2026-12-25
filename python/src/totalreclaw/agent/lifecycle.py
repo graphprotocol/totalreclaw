@@ -2941,7 +2941,11 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         if _is_session_crystal(fact):
             # Stored the way session_debrief stores it: forget scrub per
             # sentence, no write gate, no embedding (#749).
-            fact = _scrub_queued_crystal(fact, ledger)
+            fact = _scrub_queued_crystal(
+                fact, ledger, forget_write.conversation_since(
+                    [], _epoch_of(fact.get("extracted_at")) or _epoch_of(entry.get("queued_at")),
+                ),
+            )
             if fact is None:
                 logger.info("pending store: dropping a queued session Crystal (all of it was forgotten)")
                 continue
@@ -3501,15 +3505,16 @@ def _queued_crystal(fact: dict) -> Crystal:
     )
 
 
-def _scrub_queued_crystal(fact: dict, ledger: Optional[ForgetLedger]) -> Optional[dict]:
+def _scrub_queued_crystal(fact: dict, ledger: Optional[ForgetLedger], since: float) -> Optional[dict]:
     """A queued session Crystal with the parts the user forgot since it was
-    queued removed, or ``None`` when nothing is left (#749).
+    queued removed, or ``None`` when nothing is left (#749). Every mention
+    counts of what was forgotten since *since*, also while it waited.
 
     The metadata is rebuilt with ``Crystal.to_metadata``, the producer
     ``session_debrief`` uses, so the stored Crystal matches one written at
     session end."""
     crystal = _queued_crystal(fact)
-    crystal = _scrub_crystal(crystal, ledger)
+    crystal = _scrub_crystal(crystal, ledger, since)
     if crystal is None:
         return None
     return {**fact, "text": crystal.narrative, "extra_metadata": crystal.to_metadata()}
