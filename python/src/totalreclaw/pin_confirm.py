@@ -27,20 +27,20 @@ confirmations = register_turn_store(ConfirmationStore())
 
 #: action -> (tool name, key that reports "not done", message for the user)
 _ACTIONS: dict[str, tuple[str, str, str]] = {
-    "forget": ("totalreclaw_forget", "deleted", "This memory is pinned. Forget it anyway?"),
-    "unpin": ("totalreclaw_unpin", "unpinned", "This memory is pinned. Unpin it anyway?"),
-    "retype": ("totalreclaw_retype", "retyped", "This memory is pinned. Change its type anyway?"),
-    "set_scope": ("totalreclaw_set_scope", "scope_set", "This memory is pinned. Change its scope anyway?"),
+    "forget": ("totalreclaw_forget", "deleted", "Nothing was removed yet. This memory is pinned. Forget it anyway?"),
+    "unpin": ("totalreclaw_unpin", "unpinned", "Nothing was changed yet. This memory is pinned. Unpin it anyway?"),
+    "retype": ("totalreclaw_retype", "retyped", "Nothing was changed yet. This memory is pinned. Change its type anyway?"),
+    "set_scope": ("totalreclaw_set_scope", "scope_set", "Nothing was changed yet. This memory is pinned. Change its scope anyway?"),
     "remember": (
         "totalreclaw_remember",
         "stored",
-        "A pinned memory already says something similar. Store this anyway?",
+        "This memory was not stored yet. A pinned memory already says something similar. Store this anyway?",
     ),
     # ``totalreclaw_remember`` with ``replaces`` naming a pinned fact.
     "replace": (
         "totalreclaw_remember",
         "stored",
-        "This memory is pinned. Replace it anyway?",
+        "This memory was not stored yet. This memory is pinned. Replace it anyway?",
     ),
 }
 

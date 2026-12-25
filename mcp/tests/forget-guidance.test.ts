@@ -43,6 +43,6 @@ describe('forget guidance', () => {
     expect(SERVER_GUIDE).toContain('Never unpin, overwrite or forget a pinned memory on your own to make a new fact fit.');
     expect(SERVER_GUIDE).toContain('Never forget a pinned memory unless the user asked to forget that specific memory.');
     const ask = pinConfirmation('forget', 'fact-1', {});
-    expect(ask?.message).toBe('This memory is pinned. Forget it anyway?');
+    expect(ask?.message).toBe('Nothing was removed yet. This memory is pinned. Forget it anyway?');
   });
 });

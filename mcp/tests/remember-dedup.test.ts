@@ -110,7 +110,7 @@ describe('Store-time dedup wiring: single-fact (explicit remember)', () => {
     expect(parsed.pinned).toBe(false);
     expect(parsed.reason).toBe(
       'A similar memory is already stored; its text is in existing_text. ' +
-        'If the new text corrects or updates it, call totalreclaw_remember again with replaces="old-fact-1". ' +
+        'If the new text corrects or updates it, call totalreclaw_remember again with replaces="old-fact-1", then tell the user what you replaced. ' +
         'If it is a separate fact, call again with force=true. ' +
         'If it says the same thing, do nothing.',
     );
