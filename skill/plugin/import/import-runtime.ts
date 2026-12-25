@@ -101,14 +101,18 @@ export function setImportInProgress(value: boolean): void {
  * A chunk's messages for `readBatch`. A user's message that is longer than one
  * model call reads is split: an import has no later turn that repeats it.
  */
-function toParts(messages: Array<{ role: string; text: string }>): Array<{ role: string; content: string }> {
+function toParts(
+  messages: Array<{ role: string; text: string }>,
+  /** The chunk's time in the export, when it has one (never today's by guess). */
+  timestamp?: string,
+): Array<{ role: string; content: string; timestamp?: string }> {
   return messages.flatMap(({ role, text }) => {
-    if (role !== 'user') return [{ role, content: text }];
-    const parts: Array<{ role: string; content: string }> = [];
+    if (role !== 'user') return [{ role, content: text, timestamp }];
+    const parts: Array<{ role: string; content: string; timestamp?: string }> = [];
     for (let at = 0; at < text.length; ) {
       // Never cut inside an emoji.
       const content = text.slice(at, at + BATCH_CHARS).replace(/[\uD800-\uDBFF]$/, '');
-      parts.push({ role, content });
+      parts.push({ role, content, timestamp });
       at += content.length;
     }
     return parts;
@@ -889,7 +893,7 @@ async function handleChunkImport(
 
     // One model call reads a limited length: the chunk goes in parts, as in the
     // live capture. 'full' mode extracts ALL valuable memories of a part.
-    const messages = toParts(chunk.messages);
+    const messages = toParts(chunk.messages, chunk.timestamp);
     let at = offsets[i] ?? 0;
     while (at < messages.length && !halted() && (!claim || claim.stillMine())) {
       const { batch, read } = readBatch(messages.slice(at), messageToText);

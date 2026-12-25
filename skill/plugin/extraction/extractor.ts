@@ -5,6 +5,7 @@
  * Matches the extraction prompts described in SKILL.md.
  */
 
+import { dateNoteFor } from './conversation-date.js';
 import { withoutInjectedBlocks } from './injected-blocks.js';
 import { chatCompletion, resolveLLMConfig } from '../llm/llm-client.js';
 import { llmErrorLabel } from '../llm/llm-error-label.js';
@@ -825,7 +826,7 @@ export async function extractFactsForCompaction(
     memoriesContext = `\n\nExisting memories (use these for dedup — classify as UPDATE/DELETE/NOOP if they conflict or overlap):\n${memoriesStr}`;
   }
 
-  const userPrompt = `Extract ALL valuable long-term memories from this conversation before it is compacted and lost:\n\n${conversationText}${memoriesContext}${atMost(opts?.maxFacts)}`;
+  const userPrompt = `Extract ALL valuable long-term memories from this conversation before it is compacted and lost:\n\n${dateNoteFor(rawMessages)}${conversationText}${memoriesContext}${atMost(opts?.maxFacts)}`;
 
   let response: string | null | undefined;
   try {
@@ -1004,7 +1005,7 @@ export async function extractDebrief(
   try {
     const response = await chatCompletion(config, [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: `Review this conversation and provide a debrief:\n\n${conversationText}` },
+      { role: 'user', content: `Review this conversation and provide a debrief:\n\n${dateNoteFor(rawMessages)}${conversationText}` },
     ], {
       // #502: inherit chatCompletion's resilient default retry (5 attempts /
       // full-jitter backoff, per-attempt ceiling 2/4/8/16s → ~30s worst-case
@@ -1187,7 +1188,7 @@ export async function extractCrystal(
   // A failed call is thrown: the hook logs it.
   const response = await chatCompletion(config, [
     { role: 'system', content: systemPrompt },
-    { role: 'user', content: `Crystallise this session:\n\n${conversationText}` },
+    { role: 'user', content: `Crystallise this session:\n\n${dateNoteFor(rawMessages)}${conversationText}` },
   ], {
     // #502: inherit chatCompletion's resilient default retry (5 attempts /
     // full-jitter backoff, per-attempt ceiling 2/4/8/16s → ~30s worst-case
@@ -1743,8 +1744,8 @@ export async function extractFacts(
 
   const userPrompt =
     mode === 'turn'
-      ? `Extract important facts from these recent conversation turns:\n\n${conversationText}${memoriesContext}`
-      : `Extract ALL valuable long-term memories from this conversation before it is lost:\n\n${conversationText}${memoriesContext}`;
+      ? `Extract important facts from these recent conversation turns:\n\n${dateNoteFor(rawMessages)}${conversationText}${memoriesContext}`
+      : `Extract ALL valuable long-term memories from this conversation before it is lost:\n\n${dateNoteFor(rawMessages)}${conversationText}${memoriesContext}`;
 
   const systemPrompt = profileContext || EXTRACTION_SYSTEM_PROMPT;
 

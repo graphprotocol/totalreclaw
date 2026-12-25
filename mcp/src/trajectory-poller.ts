@@ -1039,7 +1039,7 @@ export function parseNewMessages(
   const completeText = lastNl === -1 ? '' : text.slice(0, lastNl);
   const newOffset = lastNl === -1 ? lastOffset : lastOffset + Buffer.byteLength(completeText, 'utf-8') + 1;
 
-  const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  const messages: Array<{ role: 'user' | 'assistant'; content: string; timestamp?: string }> = [];
   const endOffsets: number[] = [];
   const turns: Array<ReaderTurn | undefined> = [];
   // What the lines of one run say about it. An answer takes what its own
@@ -1066,7 +1066,7 @@ export function parseNewMessages(
         const run = runOf(id);
         noteLine(evt, run);
         if (typeof evt.data?.prompt === 'string') {
-          messages.push({ role: 'user', content: evt.data.prompt });
+          messages.push({ role: 'user', content: evt.data.prompt, timestamp: evt.ts });
           said = run.asked;
         }
       } else if (
@@ -1076,7 +1076,7 @@ export function parseNewMessages(
       ) {
         const content = evt.data.assistantTexts.filter((t) => typeof t === 'string').join('\n\n');
         if (content.trim().length > 0) {
-          messages.push({ role: 'assistant', content });
+          messages.push({ role: 'assistant', content, timestamp: evt.ts });
           const asked = runOf(id).asked;
           // No question, or one of another chat: nothing says where it was said.
           said = asked && asked.sessionKey === evt.sessionKey ? { ...asked, at: [...(asked.at ?? []), evt.ts] } : undefined;

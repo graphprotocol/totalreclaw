@@ -209,7 +209,9 @@ export function readBatch(
       if (turn.role === 'assistant') shortened++;
       else log?.(`a user message is too long: read the first ${limit} of ${turn.content.length} characters`);
     }
-    batch.push({ role: turn.role, content });
+    // Kept for the date line of the extraction call (conversation-date.ts).
+    const { timestamp } = (raw ?? {}) as { timestamp?: unknown };
+    batch.push({ role: turn.role, content, ...(timestamp === undefined ? {} : { timestamp }) });
     chars += content.length;
     read++;
   }

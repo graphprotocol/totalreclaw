@@ -129,6 +129,7 @@ import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js
 import { llmErrorLabel } from './llm/llm-error-label.js';
 import { errLabel, failureLabel, planFactWrite, resolveReplacements, withoutKeptTargets, type FactPlan, type PlanDeps } from './extraction/store-plan.js';
 import { blobSource } from './forget/protected-target.js';
+import { setDateTimeZone } from './extraction/conversation-date.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { TOMBSTONE_BLOB_HEX } from './forget/recent-writes.js';
@@ -3426,6 +3427,7 @@ const plugin = {
     const modelSettings = () => {
       const host = api as unknown as { runtime?: { config?: { current?: () => typeof api.config } } };
       const config = host.runtime?.config?.current?.() ?? api.config;
+      setDateTimeZone((config?.agents as { defaults?: { userTimezone?: string } } | undefined)?.defaults?.userTimezone);
       return {
         agents: config?.agents,
         pluginConfig: (config as { plugins?: { entries?: Record<string, { config?: Record<string, unknown> }> } } | undefined)
