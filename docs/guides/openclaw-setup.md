@@ -409,6 +409,20 @@ The plugin warns you at 80% of the monthly limit.
 
 ---
 
+## OpenClaw's memory-core (2026.8.1 to 2026.11.9)
+
+These versions load OpenClaw's own `memory-core` next to the plugin, for its "dreaming". Its `memory_search` and `memory_get` then win, and search OpenClaw's files instead of your memories. So at its first start the plugin sets `plugins.entries.memory-core.enabled` to `false` in `openclaw.json`, and the gateway restarts. OpenClaw's dreaming is off with it. `openclaw totalreclaw status` says so.
+
+If you have your own `memory-core` entry, the plugin does not change it. To keep dreaming, set `enabled` to `true`; `memory_search` then searches OpenClaw's files. To search your memories again, set it to `false`.
+
+## Uninstall
+
+```bash
+openclaw plugins uninstall totalreclaw
+```
+
+Your account and memories stay. On OpenClaw 2026.8.1 to 2026.11.9, `memory-core` also stays off, so the agent has no memory search at all. To turn OpenClaw's own memory on again, set `plugins.entries.memory-core.enabled` to `true` in `openclaw.json` (or run `openclaw plugins enable memory-core`) and restart the gateway.
+
 ## Troubleshooting
 
 - **Agent says "I'm not familiar with TotalReclaw"**: paste one of the **Install prompts** at the top of this guide — the agent fetches the guide and follows the install steps.

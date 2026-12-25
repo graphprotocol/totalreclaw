@@ -1126,6 +1126,53 @@ export function conversationAccessRefused(configPath?: string): boolean {
   }
 }
 
+/**
+ * OpenClaw 2026.8.1 to 2026.11.9 loads memory-core beside the selected memory
+ * plugin (for "dreaming"), and its memory_search and memory_get win over ours:
+ * they search OpenClaw's files, not the vault.
+ */
+function loadsMemoryCoreBesideSlot(hostVersion: string | undefined): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(hostVersion ?? '');
+  if (!m) return false;
+  const v = Number(m[1]) * 10_000 + Number(m[2]) * 100 + Number(m[3]);
+  return v >= 20260801 && v < 20261110;
+}
+
+/** `entry`: the user's `plugins.entries.memory-core`. null: the case cannot occur here. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function memoryCoreBesideUs(cfg: any, hostVersion: string | undefined): { entry: any } | null {
+  if (!loadsMemoryCoreBesideSlot(hostVersion) || cfg?.plugins?.slots?.memory !== 'totalreclaw') return null;
+  if (Array.isArray(cfg.plugins.deny) && cfg.plugins.deny.includes('memory-core')) return null;
+  return { entry: cfg.plugins.entries?.['memory-core'] };
+}
+
+/** The line for the log and the status, on the OpenClaw versions concerned. */
+export function memoryCoreNote(
+  configPath: string | undefined,
+  hostVersion: string | undefined,
+): { on: boolean; text: string } | undefined {
+  try {
+    const target = configPath ?? path.join(envHomeDir(), '.openclaw', 'openclaw.json');
+    const found = memoryCoreBesideUs(JSON.parse(fs.readFileSync(target, 'utf-8')), hostVersion);
+    if (!found) return undefined;
+    return found.entry?.enabled === false
+      ? {
+          on: false,
+          text:
+            "OpenClaw's memory-core is off in openclaw.json, so memory_search searches your memories. " +
+            "OpenClaw's dreaming is off with it. To undo, set plugins.entries.memory-core.enabled to true.",
+        }
+      : {
+          on: true,
+          text:
+            "memory_search and memory_get search OpenClaw's files, not your memories, because memory-core is on. " +
+            'To search your memories, set plugins.entries.memory-core.enabled to false in openclaw.json.',
+        };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Delete one file. A missing file, or one that cannot be deleted, is left alone. */
 export function removeFileIfPresent(filePath: string): void {
   try {
@@ -1171,6 +1218,10 @@ export type OpenClawConfigPatchResult = 'patched' | 'unchanged' | 'skipped' | 'e
  *      this to "off" on first run for a clean UX. Existing explicit values
  *      ("partial", "block", "progress") are preserved.
  *
+ *   4. `plugins.entries.memory-core.enabled = false`, on OpenClaw 2026.8.1 to
+ *      2026.11.9, when we hold the memory slot and the user has no own entry.
+ *      See `loadsMemoryCoreBesideSlot`.
+ *
  *   Fix #4 (`plugins.bundledDiscovery="compat"`) and Fix #5 (appending
  *   "totalreclaw" to `plugins.allow`) were RETIRED together in rc.20 (#402):
  *   native install manages the allowlist, and TR growing it was the only
@@ -1199,9 +1250,8 @@ export type OpenClawConfigPatchResult = 'patched' | 'unchanged' | 'skipped' | 'e
  */
 export function patchOpenClawConfig(
   configPath?: string,
-  // Retained on the signature (register() passes it) but no longer consumed:
-  // the Fix #6 install-record self-heal it fed was retired in rc.20 (#402).
-  pluginVersion?: string,
+  /** `api.runtime.version` */
+  hostVersion?: string,
 ): OpenClawConfigPatchResult {
   const home = envHomeDir();
   const target = configPath ?? path.join(home, '.openclaw', 'openclaw.json');
@@ -1236,9 +1286,7 @@ export function patchOpenClawConfig(
     //       openclaw.json (it strips them via withoutPluginInstallRecords and
     //       commits to the SQLite index, which always wins on merge).
     // So the plugin no longer writes `plugins.installs` at all; a pre-existing
-    // record is left byte-identical. `pluginVersion` is retained on the
-    // signature (register() passes it) but is no longer consumed here.
-    void pluginVersion;
+    // record is left byte-identical.
 
     // --- Fix #5 (plugins.allow self-append) RETIRED in rc.20 (#402) ---
     //
@@ -1276,6 +1324,13 @@ export function patchOpenClawConfig(
     // Only when unset: a user's `false` stays.
     if (cfg.plugins.entries.totalreclaw.hooks.allowConversationAccess === undefined) {
       cfg.plugins.entries.totalreclaw.hooks.allowConversationAccess = true;
+      mutated = true;
+    }
+
+    // --- memory-core off, only where it takes our tools and the user has no own entry ---
+    const core = memoryCoreBesideUs(cfg, hostVersion);
+    if (core && core.entry === undefined) {
+      cfg.plugins.entries['memory-core'] = { enabled: false };
       mutated = true;
     }
 
