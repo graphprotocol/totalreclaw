@@ -1131,7 +1131,7 @@ export function conversationAccessRefused(configPath?: string): boolean {
  * plugin (for "dreaming"), and its memory_search and memory_get win over ours:
  * they search OpenClaw's files, not the vault.
  */
-function loadsMemoryCoreBesideSlot(hostVersion: string | undefined): boolean {
+export function loadsMemoryCoreBesideSlot(hostVersion: string | undefined): boolean {
   const m = /^(\d+)\.(\d+)\.(\d+)/.exec(hostVersion ?? '');
   if (!m) return false;
   const v = Number(m[1]) * 10_000 + Number(m[2]) * 100 + Number(m[3]);
@@ -1160,7 +1160,7 @@ export function memoryCoreNote(
           on: false,
           text:
             "OpenClaw's memory-core is off in openclaw.json, so memory_search searches your memories. " +
-            "OpenClaw's dreaming is off with it. To undo, set plugins.entries.memory-core.enabled to true.",
+            "OpenClaw's dreaming and its intent tool are off with it. To undo, set plugins.entries.memory-core.enabled to true.",
         }
       : {
           on: true,
