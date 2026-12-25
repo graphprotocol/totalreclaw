@@ -9,7 +9,8 @@
  * `possible_duplicate`) or proceed. The caller stores the new fact and, when
  * `replaceId` is set, tombstones the old one after the new fact has passed
  * every check. A confirmed replacement of a pinned fact is compared with
- * pinned facts alone, and is stored pinned.
+ * pinned facts alone, and is stored pinned. When a pinned fact with exactly
+ * this text is already stored, only the named one is removed.
  */
 
 import { llmErrorLabel } from '../llm/llm-error-label.js';
@@ -55,6 +56,8 @@ export interface ExplicitGateInput {
 
 export type ExplicitGateOutcome =
   | { kind: 'stop'; result: TrMemorySaveResult }
+  /** The new text is already stored pinned: only the named fact is removed. */
+  | { kind: 'remove'; replaceId: string }
   /** `pinned`: the new fact takes the place of a pinned one and is stored pinned. */
   | { kind: 'proceed'; replaceId?: string; pinned?: boolean };
 
@@ -145,6 +148,11 @@ export async function gateExplicitSave(
       threshold: deps.threshold,
     });
     const stop = gateStop(decision);
+    // The user said yes to replacing `replaceId` with this text, and it is
+    // already there: what is left is the removal (a split batch can lose it).
+    if (pinned && replaceId && stop?.action === 'already_stored' && stop.fields.existing_fact_id !== replaceId) {
+      return { kind: 'remove', replaceId };
+    }
     if (stop) {
       deps.log?.(
         `Explicit write gate: ${stop.action} (existing=${String(stop.fields.existing_fact_id)}, ` +

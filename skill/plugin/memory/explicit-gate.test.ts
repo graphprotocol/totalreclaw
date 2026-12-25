@@ -344,6 +344,36 @@ await check('a confirmed replacement of a pinned fact is stored pinned, and the 
   assert.match(index, /pinStatus: opts\?\.pinned \? 'pinned' : undefined,/);
 });
 
+await check('a lost removal: the answer says so, and a second yes removes the old one', async () => {
+  const gate = (others: DecryptedCandidate[]) => {
+    const store = new ConfirmationStore(() => clockNow);
+    const { deps } = mkDeps(others, { old: { status: 'exists', pinned: true } }, { confirmStore: store });
+    return { store, gate: (i: any) => gateExplicitSave(deps, i) };
+  };
+  const call = async (g: ReturnType<typeof gate>, storeFacts: any) => {
+    const save = buildNativeStore({ ensureInit: async () => {}, isPaired: () => true, storeFacts, gate: g.gate });
+    const input = { text: 'User lives in Porto', replaces: 'old' };
+    const asked = (await save(input)) as any;
+    clockNow += CONFIRM_TOKEN_MIN_AGE_MS + 1;
+    g.store.noteUserTurn();
+    return save({ ...input, confirmToken: asked.details.confirm_token });
+  };
+
+  const lost = await call(gate([]), async () => { throw Object.assign(new Error('partly failed'), { oldRemains: true }); });
+  assert.equal(lost.ok, true);
+  assert.equal(lost.stored, 1);
+  assert.match(lost.message!, /stored and pinned, but the old memory old was not removed/);
+
+  let asked: any;
+  const again = await call(
+    gate([cand('new', 'User lives in Porto', [1, 0, 0], { pinned: true })]),
+    async (facts: unknown[], opts: unknown) => { asked = [facts, opts]; return 0; },
+  );
+  assert.deepEqual(asked, [[], { skipStoreGate: true, removeOnly: 'old' }]);
+  assert.equal(again.action, 'replaced');
+  assert.deepEqual(again.details, { replaced_fact_id: 'old' });
+});
+
 console.log(`1..${passed + failed}`);
 console.log(`# pass ${passed}`);
 console.log(`# fail ${failed}`);

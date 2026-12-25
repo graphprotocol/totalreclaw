@@ -320,6 +320,11 @@ describe('index.ts wiring (source-checked)', () => {
     expect(replaceQueued).toBeGreaterThan(factQueued);
   });
 
+  test('a confirmed replacement of a pinned fact is stored pinned, and the answer says so', () => {
+    expect(body).toContain("pinStatus: pinnedReplace ? 'pinned' : undefined,");
+    expect(body).toContain('r.success && pinned.has(r.fact_id) ? { ...r, pinned: true } : r');
+  });
+
   test('force and replaces are read for the single fact and per item in facts[]', () => {
     expect(body).toContain('replacedIds.add(replaceId)');
     expect(body).toContain('force: normalizeForce(f.force)');

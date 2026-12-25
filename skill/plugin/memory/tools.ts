@@ -740,7 +740,7 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
         const message = !result.ok
           ? `Could not store that memory: ${result.error ?? 'unknown error'}.`
           : result.stored > 0
-            ? `Saved ${result.stored} memor${result.stored === 1 ? 'y' : 'ies'} to the encrypted vault.`
+            ? result.message ?? `Saved ${result.stored} memor${result.stored === 1 ? 'y' : 'ies'} to the encrypted vault.`
             : result.message ?? 'Nothing was written.';
         return jsonResult({
           // The answer quotes a stored memory.
