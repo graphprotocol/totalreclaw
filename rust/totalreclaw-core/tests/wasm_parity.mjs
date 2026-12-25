@@ -374,6 +374,21 @@ function assertThrows(fn, message) {
 }
 
 // ---------------------------------------------------------------------------
+// What the agent does after a forget
+// ---------------------------------------------------------------------------
+console.log('\n=== Forget next step ===');
+const sweep = JSON.parse(
+  readFileSync(join(__dirname, '..', '..', '..', 'tests', 'parity', 'fixtures', 'forget-sweep-v1.json'), 'utf8')
+);
+for (const c of sweep.next_step_cases) {
+  assertEqual(
+    wasm.forgetNextStep(c.has_remaining, c.has_similar, c.is_summary),
+    c.expected,
+    `forgetNextStep ${c.has_remaining}/${c.has_similar}/${c.is_summary}`
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
 console.log(`\n${'='.repeat(50)}`);
