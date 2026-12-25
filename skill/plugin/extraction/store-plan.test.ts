@@ -93,11 +93,13 @@ await check('ADD whose only close candidate is pinned → store (pinned fact is 
   const p = await planFactWrite(fact(), EMB, deps([cand('pin', 'user lives in lisbon', CLOSE, { pinned: true, importance: 1 })]));
   assert.deepEqual(p, { kind: 'store' });
 });
-await check('ADD with no embedding → store without loading candidates', async () => {
-  const d = deps([cand('old', 'user lives in lisbon', CLOSE)]);
-  const p = await planFactWrite(fact(), null, d);
+await check('ADD with no embedding: other words are stored', async () => {
+  const p = await planFactWrite(fact(), null, deps([cand('old', 'user lives in lisbon', CLOSE)]));
   assert.deepEqual(p, { kind: 'store' });
-  assert.equal(d.loads, 0);
+});
+await check('ADD with no embedding: the same text is skipped', async () => {
+  const p = await planFactWrite(fact(), null, deps([cand('old', 'user lives in porto', null)]));
+  assert.equal(p.kind, 'skip');
 });
 await check('gate disabled / skipGate → store, no vault read', async () => {
   const d1 = deps([cand('old', 'user lives in lisbon', CLOSE)], { gateEnabled: false });
