@@ -761,28 +761,23 @@ fn removal_of_entry(units: &[&str], entries: &[ForgottenEntry]) -> Option<String
         .map(|n| n.id.to_string())
 }
 
-/// "does not want <1 to 8 words> stored", with what follows the verb.
-const WISH_PATTERN: &str = r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+((?:[\w'’-]+\s+){1,8}?)(?:remembered|stored|saved|kept\s+in\s+memory)\b(\s+(?:in|on|at|inside|outside)\b(?:\s+(?:the\s+|a\s+|an\s+|your\s+|its\s+|their\s+|his\s+|her\s+|my\s+)?[\w-]+)?)?";
+/// "does not want <1 to 8 words> stored".
+const WISH_PATTERN: &str = r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+((?:[\w'’-]+\s+){1,8}?)(?:remembered|stored|saved|kept\s+in\s+memory)\b";
 
 /// A kind of information. A wish about one is a standing rule, not a request
 /// to forget.
 const KINDS: &[&str] = &["data", "information", "info", "details", "passwords", "credentials", "keys", "topics"];
 
 /// A wish that something is not stored, when it is not about a kind of
-/// information ("health data") and not about where a thing is put ("in the
-/// fridge"). `folded` comes from [`fold_for_patterns`].
+/// information ("health data"). `folded` comes from [`fold_for_patterns`].
 fn refused_wish(folded: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(WISH_PATTERN).expect("wish pattern compiles"))
         .captures_iter(folded)
         .any(|c| {
             let object: Vec<&str> = c[1].split_whitespace().collect();
-            let elsewhere = c.get(2).is_some_and(|p| {
-                let last = p.as_str().split_whitespace().last().unwrap_or_default();
-                !["memory", "vault", "records", "file"].contains(&last)
-            });
             // "does not want to be remembered as ..." is about the user.
-            object[0] != "to" && !elsewhere && !object.iter().any(|w| KINDS.contains(w))
+            object[0] != "to" && !object.iter().any(|w| KINDS.contains(w))
         })
 }
 

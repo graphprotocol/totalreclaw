@@ -103,20 +103,17 @@ _FORGET_REQUEST_PATTERNS = (
 _FORGET_REQUEST_RES = tuple(re.compile(p, re.IGNORECASE) for p in _FORGET_REQUEST_PATTERNS)
 #: Mirrors ``forget_guard::WISH_PATTERN`` and ``KINDS``.
 _WISH_RE = re.compile(
-    r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+((?:[\w'’-]+\s+){1,8}?)(?:remembered|stored|saved|kept\s+in\s+memory)\b(\s+(?:in|on|at|inside|outside)\b(?:\s+(?:the\s+|a\s+|an\s+|your\s+|its\s+|their\s+|his\s+|her\s+|my\s+)?[\w-]+)?)?"
+    r"\b(?:doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\s+((?:[\w'’-]+\s+){1,8}?)(?:remembered|stored|saved|kept\s+in\s+memory)\b"
 )
 _KINDS = frozenset(("data", "information", "info", "details", "passwords", "credentials", "keys", "topics"))
 
 
 def _refused_wish(folded: str) -> bool:
     """A wish that something is not stored, when it is not about a kind of
-    information and not about where a thing is put."""
+    information."""
     for found in _WISH_RE.finditer(folded):
         words = found.group(1).split()
-        place = (found.group(2) or "").split()
-        if words[0] != "to" and not _KINDS.intersection(words) and (
-            not place or place[-1] in ("memory", "vault", "records", "file")
-        ):
+        if words[0] != "to" and not _KINDS.intersection(words):
             return True
     return False
 #: "requested deletion of X" counts only when the same sentence names a memory.

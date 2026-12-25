@@ -970,11 +970,11 @@
     },
     {
       "text": "User does not want bananas stored in the fridge",
-      "expected": false
+      "expected": true
     },
     {
       "text": "User doesn't want the boat stored outside",
-      "expected": false
+      "expected": true
     },
     {
       "text": "User does not want to be remembered as a quitter",
@@ -982,7 +982,19 @@
     },
     {
       "text": "User does not want photos saved on the old laptop",
-      "expected": false
+      "expected": true
+    },
+    {
+      "text": "User does not want their phone number stored at any time",
+      "expected": true
+    },
+    {
+      "text": "User doesn't want the miscarriage saved in your notes",
+      "expected": true
+    },
+    {
+      "text": "User does not want their salary remembered in later chats",
+      "expected": true
     }
   ],
   "token_cases": [
