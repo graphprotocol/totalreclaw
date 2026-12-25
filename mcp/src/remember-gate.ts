@@ -1,6 +1,5 @@
 /**
- * Explicit-remember write gate shared by the managed (subgraph) and
- * self-hosted (HTTP) `totalreclaw_remember` paths.
+ * Explicit-remember write gate of `totalreclaw_remember`.
  *
  * Rule (same-fact judge plan, section 1): an explicit remember never replaces
  * a stored fact silently. On a close match the tool writes nothing and returns

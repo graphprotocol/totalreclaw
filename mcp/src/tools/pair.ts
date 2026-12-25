@@ -667,8 +667,8 @@ export interface HandlePairOptions {
   /** Logger override (tests). Default writes to stderr. */
   log?: (level: 'info' | 'warn' | 'error', msg: string) => void;
   /**
-   * True when the running server already has a credential (managed or
-   * self-hosted mode). Wired by `index.ts`. The guard also checks
+   * True when the running server already has a credential loaded.
+   * Wired by `index.ts`. The guard also checks
    * credentials.json on disk, which covers a pairing whose reload has not
    * finished yet and a file this server can't read.
    */

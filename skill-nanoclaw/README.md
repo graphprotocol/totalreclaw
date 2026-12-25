@@ -43,7 +43,7 @@ For a deployment where nobody can open a pairing link, the runner also passes `T
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `TOTALRECLAW_RECOVERY_PHRASE` | Headless only: the account's recovery phrase | unset (use pairing) |
-| `TOTALRECLAW_SERVER_URL` | Relay URL; change it only for a self-hosted server | `https://api.totalreclaw.xyz` |
+| `TOTALRECLAW_SERVER_URL` | Relay URL; leave it unset | `https://api.totalreclaw.xyz` |
 | `TOTALRECLAW_MCP_PATH` | Path to an installed `@totalreclaw/mcp-server` entry file | unset (uses `npx`) |
 
 ## Check that it works

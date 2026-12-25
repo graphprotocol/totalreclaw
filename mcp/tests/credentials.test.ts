@@ -17,7 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 
-import { resolveManagedCredential, isV2BundleCredentialsFile } from '../src/subgraph/credentials.js';
+import { resolveManagedCredential, } from '../src/subgraph/credentials.js';
 import { deriveBundleFromMnemonic, hasBundleBindings } from '../src/subgraph/bundle.js';
 
 const TEST_MNEMONIC =
@@ -135,38 +135,6 @@ maybeDescribe('resolveManagedCredential — a malformed v2 bundle rejects loudly
     bundleJson.vault.auth_key = 'not-hex';
     fs.writeFileSync(credentialsPath, JSON.stringify(bundleJson), 'utf-8');
     expect(() => resolveManagedCredential({ credentialsPath, env: {} })).toThrow();
-  });
-});
-
-describe('isV2BundleCredentialsFile — self-hosted diagnostic (#618 item 2)', () => {
-  it('returns true for a version: 2 file', () => {
-    const credentialsPath = tmpCredentialsPath();
-    writeJson(credentialsPath, { version: 2, schema: 'derived-bundle-v1' });
-    expect(isV2BundleCredentialsFile(credentialsPath)).toBe(true);
-  });
-
-  it('returns false for a legacy plaintext mnemonic file', () => {
-    const credentialsPath = tmpCredentialsPath();
-    writeJson(credentialsPath, { mnemonic: TEST_MNEMONIC });
-    expect(isV2BundleCredentialsFile(credentialsPath)).toBe(false);
-  });
-
-  it('returns false for a missing file', () => {
-    const credentialsPath = tmpCredentialsPath(); // never written
-    expect(isV2BundleCredentialsFile(credentialsPath)).toBe(false);
-  });
-
-  it('returns false for unparsable JSON (never throws)', () => {
-    const credentialsPath = tmpCredentialsPath();
-    fs.writeFileSync(credentialsPath, '{not json', 'utf-8');
-    expect(() => isV2BundleCredentialsFile(credentialsPath)).not.toThrow();
-    expect(isV2BundleCredentialsFile(credentialsPath)).toBe(false);
-  });
-
-  it('returns false for an unrelated version number', () => {
-    const credentialsPath = tmpCredentialsPath();
-    writeJson(credentialsPath, { version: 1 });
-    expect(isV2BundleCredentialsFile(credentialsPath)).toBe(false);
   });
 });
 

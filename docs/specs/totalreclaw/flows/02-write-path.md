@@ -284,7 +284,7 @@ sequenceDiagram
 
 Supersession is implemented as a tombstone write: a protobuf with `decayScore = 0` and `source = "tombstone"` pointing to the old fact ID. The subgraph sees `isActive = false` after indexing. There is no on-chain delete — the chain is append-only, and the whole graph is effectively a log. The subgraph is the "view" that filters to active facts.
 
-On self-hosted PostgreSQL the tombstone path is a real `DELETE` over HTTP to the server. See [07 — Storage Modes](./07-storage-modes.md).
+On self-hosted PostgreSQL (not available yet) the tombstone path is meant to be a real `DELETE` over HTTP to the server. See [07 — Storage Modes](./07-storage-modes.md).
 
 ---
 

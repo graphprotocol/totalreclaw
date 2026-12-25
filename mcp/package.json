@@ -40,7 +40,6 @@
     "@modelcontextprotocol/server": "^2.1.0",
     "@noble/hashes": "^2.0.1",
     "@scure/bip39": "^2.0.1",
-    "@totalreclaw/client": "^1.4.0-rc.1",
     "@totalreclaw/core": "2.9.0-rc.6",
     "json5": "^2.2.3",
     "permissionless": "^0.3.4",

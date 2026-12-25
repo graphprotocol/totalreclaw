@@ -4,7 +4,6 @@
 
 import {
   setScopeToolDefinition,
-  handleSetScope,
   handleSetScopeWithDeps,
   executeSetScope,
   validateSetScopeArgs,
@@ -193,15 +192,6 @@ describe('executeSetScope', () => {
     const res = await executeSetScope('missing', 'work', deps);
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/not found/i);
-  });
-});
-
-describe('handleSetScope (HTTP mode)', () => {
-  test('returns managed-service-only error', async () => {
-    const out = await handleSetScope({}, { memory_id: 'a', scope: 'work' });
-    const body = JSON.parse(out.content[0].text);
-    expect(body.success).toBe(false);
-    expect(body.error).toMatch(/managed service/i);
   });
 });
 

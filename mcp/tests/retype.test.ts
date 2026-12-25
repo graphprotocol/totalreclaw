@@ -4,7 +4,6 @@
 
 import {
   retypeToolDefinition,
-  handleRetype,
   handleRetypeWithDeps,
   executeRetype,
   extractV1Fields,
@@ -326,25 +325,14 @@ describe('executeRetype', () => {
   });
 });
 
-// ── handleRetype (HTTP mode) ────────────────────────────────────────────────
-
-describe('handleRetype (HTTP mode)', () => {
-  test('returns a not-supported error for self-hosted', async () => {
-    const out = await handleRetype({}, { memory_id: 'abc', new_type: 'claim' });
-    const body = JSON.parse(out.content[0].text);
-    expect(body.success).toBe(false);
-    expect(body.error).toMatch(/managed service/i);
-  });
-
+describe('handleRetypeWithDeps', () => {
   test('validates args before dispatching', async () => {
-    const out = await handleRetype({}, { memory_id: 'abc', new_type: 'fact' }); // invalid
+    const out = await handleRetypeWithDeps({ memory_id: 'abc', new_type: 'fact' }, makeDeps()); // invalid
     const body = JSON.parse(out.content[0].text);
     expect(body.success).toBe(false);
     expect(body.error).toMatch(/new_type/);
   });
-});
 
-describe('handleRetypeWithDeps (subgraph mode)', () => {
   test('returns success envelope on valid input', async () => {
     const blob = buildV1ClaimBlob({
       text: 'test claim',

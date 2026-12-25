@@ -21,7 +21,6 @@ import {
   findNearDuplicate,
   shouldSupersede,
   getStoreDedupThreshold,
-  getConsolidationThreshold,
 } from '../src/consolidation.js';
 import type { DecryptedCandidate } from '../src/consolidation.js';
 

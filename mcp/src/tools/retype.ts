@@ -9,7 +9,6 @@
  */
 
 import crypto from 'node:crypto';
-import type { ToolContext } from './types.js';
 import { resolveMemoryId } from './helpers.js';
 import type { SubgraphSearchFact } from '../subgraph/search.js';
 import {
@@ -608,20 +607,6 @@ export async function executeRetype(
 }
 
 // ── Handler wrappers ─────────────────────────────────────────────────────────
-
-export async function handleRetype(
-  _ctx: ToolContext,
-  args: unknown,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const validation = validateRetypeArgs(args);
-  if (!validation.ok) {
-    return errorResponse(validation.error);
-  }
-  // HTTP (self-hosted) mode: not yet supported — same policy as pin/unpin.
-  return errorResponse(
-    'Retype is only supported with the managed service. Self-hosted mode does not yet implement v1 supersession.',
-  );
-}
 
 export async function handleRetypeWithDeps(
   args: unknown,

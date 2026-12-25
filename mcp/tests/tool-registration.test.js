@@ -2,10 +2,6 @@
  * @jest-environment node
  */
 
-jest.mock('@totalreclaw/client', () => ({
-  TotalReclaw: jest.fn(),
-}));
-
 const {
   rememberToolDefinition,
   recallToolDefinition,
@@ -119,33 +115,6 @@ describe('Tool Registration & Routing', () => {
 
     it('import is NOT idempotent (can create duplicates)', () => {
       expect(importToolDefinition.annotations.idempotentHint).toBe(false);
-    });
-  });
-
-  describe('tool handler lookup', () => {
-    const { handleRemember } = require('../dist/tools/remember.js');
-    const { handleRecall } = require('../dist/tools/recall.js');
-    const { handleForget } = require('../dist/tools/forget.js');
-    const { handleExport } = require('../dist/tools/export.js');
-    const { handleImport } = require('../dist/tools/import.js');
-
-    const handlerMap = {
-      totalreclaw_remember: handleRemember,
-      totalreclaw_recall: handleRecall,
-      totalreclaw_forget: handleForget,
-      totalreclaw_export: handleExport,
-      totalreclaw_import: handleImport,
-    };
-
-    it('every tool in ListTools has a matching handler', () => {
-      for (const tool of ALL_TOOL_DEFINITIONS) {
-        expect(handlerMap[tool.name]).toBeDefined();
-        expect(typeof handlerMap[tool.name]).toBe('function');
-      }
-    });
-
-    it('unknown tool name is not in the handler map', () => {
-      expect(handlerMap['totalreclaw_unknown']).toBeUndefined();
     });
   });
 

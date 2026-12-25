@@ -1,6 +1,6 @@
 /**
- * Size limits and error answers of debrief, remember, the rewrites and the
- * self-hosted import. index.ts starts a server when it loads, so the handlers
+ * Size limits and error answers of debrief, remember and the rewrites.
+ * index.ts starts a server when it loads, so the handlers
  * are run from its source without the last call (`main()`).
  */
 
@@ -9,7 +9,6 @@ import path from 'node:path';
 import ts from 'typescript';
 import { MAX_FACT_BYTES, submitRewrite } from '../src/forget/write-path';
 import { rememberInputError } from '../src/remember-gate';
-import { handleImport } from '../src/tools/import';
 
 const prepared: string[] = [];
 const embedded: string[] = [];
@@ -162,31 +161,6 @@ test('a rewrite over the size limit is refused before it is sent', async () => {
 test('pin, unpin, retype and set_scope give the size of what they send to the check', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
   expect(src).toContain('payloadBytes: payloads.reduce((n, p) => n + p.length, 0),');
-});
-
-async function importContent(content: string, remember: () => Promise<string>) {
-  const client = { recall: async () => [], remember, forget: async () => undefined };
-  const out = await handleImport({ client } as never, { content, format: 'json' });
-  return JSON.parse(out.content[0].text);
-}
-
-test('import: not a success when every store failed', async () => {
-  const fails = async () => { throw new Error('Storage full'); };
-  expect(await importContent('{"facts":[{"text":"a fact"}]}', fails)).toMatchObject({ success: false, facts_imported: 0 });
-  expect(await importContent('{"facts":[]}', fails)).toMatchObject({ success: true });
-});
-
-test('import: a JSON error does not quote the content', async () => {
-  const out = await importContent('MARKER is not json', async () => 'id');
-  expect(out.success).toBe(false);
-  expect(out.errors[0].error).toContain('JSON parse error');
-  expect(JSON.stringify(out)).not.toContain('MARKER');
-});
-
-test('import: valid JSON with one bad item is not called invalid JSON', async () => {
-  const out = await importContent('{"facts":[{"text":"a fact"},null]}', async () => 'id');
-  expect(out).toMatchObject({ facts_imported: 1 });
-  expect(out.errors[0].error).toContain('Fact 1: missing or invalid text field');
 });
 
 test('debrief: a value at the length limit is checked before the cut', async () => {

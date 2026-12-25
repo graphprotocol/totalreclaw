@@ -15,13 +15,12 @@
 - `totalreclaw_status` and the docs say that the automatic capture reads only OpenClaw's `.trajectory.jsonl` files, which OpenClaw 2026.9.2 and newer do not write. Use the OpenClaw plugin there.
 - **`totalreclaw_forget` removes more than one row on the managed service ([#934](https://github.com/graphprotocol/totalreclaw/issues/934)):** also exact copies, and the sentences about the fact in session summaries. The result says what was removed and what remains.
 - After a forget, `totalreclaw_remember` asks before it stores the forgotten fact again, and summaries and automatic writes leave it out. The list of forgotten memories is kept, encrypted, in one file shared with Hermes and the OpenClaw plugin, and stays after a restart ([#1075](https://github.com/graphprotocol/totalreclaw/issues/1075)).
-- In self-hosted mode `totalreclaw_forget` returns an error, and the forget by `query` is gone. Self-hosted mode does not work yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 - Phrases you type or pair are put into standard form first: lower case, single spaces ([#944](https://github.com/graphprotocol/totalreclaw/issues/944)). `setup` accepts 12 to 24 words, the pairing page 12. Stored phrases are used as before; `totalreclaw_status` warns about unusual spacing.
 - The account address is computed on your computer from your key. It is no longer looked up on the network at start.
 - On the managed service, the export, import and consolidate tools say "not available yet", not "self-hosted only". Export points to the web vault, import to Hermes or the OpenClaw plugin (Pro). The server instructions no longer tell the agent to import through this server.
 - The texts no longer name LLM-guided dedup as a Pro feature: every plan has it.
 - The embedding model (about 230 MB) is downloaded at one fixed version. Files that are already there are used as before.
-- Raised minimum versions: `@huggingface/transformers` 4.3.2, `viem` 2.57.18, `@totalreclaw/client` 1.4.0-rc.1.
+- Raised minimum versions: `@huggingface/transformers` 4.3.2 and `viem` 2.57.18.
 
 ### Fixed
 
@@ -46,7 +45,7 @@
 - After you ask to forget something, the session summary of that conversation no longer mentions it. `totalreclaw_debrief` and the server guide also tell the host's model to leave out what you asked to forget or not to store, and the request itself.
 - A note that says something was not to be stored again is no longer stored.
 - On the managed service, after your yes, one call replaces a pinned memory, also when automatic memory has already stored a similar note. The new memory is pinned too.
-- Before each save the server checks that the record names the account that sends it. `totalreclaw_status` and `totalreclaw_upgrade` use your own account's address; with a self-hosted server they answer that there is no paid plan.
+- Before each save the server checks that the record names the account that sends it. `totalreclaw_status` and `totalreclaw_upgrade` use your own account's address.
 - On the managed service, one confirmation for sensitive data stores a value once, for the account that gave it, and works together with the confirmation for a pinned memory.
 - Size limits and clearer errors for session summaries, pin, unpin, retype, set_scope, remember and import. A summary write with no clear answer says `unconfirmed`.
 - Pin, unpin, retype and set_scope keep the original date and the other fields of a memory ([#954](https://github.com/graphprotocol/totalreclaw/issues/954)).
@@ -59,7 +58,6 @@
 
 - `setup` keeps a copy of an old credentials file before it writes over it, and removes the copy again when the new file holds everything in it ([#926](https://github.com/graphprotocol/totalreclaw/issues/926), [#942](https://github.com/graphprotocol/totalreclaw/issues/942)).
 - `setup` no longer downloads the embedding model, and a failed download on first use no longer ends the program.
-- In self-hosted mode a damaged credentials file is reported at once.
 - Pairing no longer risks freezing on Node 20.
 - `SKILL.md` no longer asks you to install a separate `totalreclaw` skill.
 

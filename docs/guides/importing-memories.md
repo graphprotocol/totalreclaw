@@ -39,7 +39,7 @@ Source System (e.g., Mem0)
 Key properties:
 
 - **End-to-end encrypted** — Mem0 and MCP Memory data is fetched and processed on your device. Imports that use LLM extraction (ChatGPT, Claude, Gemini) send the conversation text in cleartext to the LLM provider set up for extraction, which can read it. The TotalReclaw server never receives the memory text unencrypted. See [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal).
-- **Idempotent** — Content fingerprint dedup means running the same import twice won't create duplicates, except imports through the MCP server in self-hosted mode, which would store duplicates once that mode works ([#784](https://github.com/graphprotocol/totalreclaw/issues/784)).
+- **Idempotent** — Content fingerprint dedup means running the same import twice won't create duplicates.
 - **Searchable immediately** — Imported memories get the same blind indices and embeddings as natively stored ones. They appear in recall results right away.
 
 ---
@@ -70,8 +70,8 @@ In Hermes, import a Mem0 export file instead: see "File-based import" below.
 1. The import fetches all memories from the Mem0 REST API (`GET /v1/memories/?user_id=...`), paginating automatically.
 2. Each memory's text is encrypted with your TotalReclaw encryption key (XChaCha20-Poly1305).
 3. Blind search indices (LSH buckets + word trapdoors) are generated so the encrypted memories are searchable.
-4. A content fingerprint (HMAC-SHA256) is generated to prevent future duplicates (not sent by the MCP server in self-hosted mode, #784).
-5. Each encrypted memory is stored on the TotalReclaw server (or on-chain if using the managed service).
+4. A content fingerprint (HMAC-SHA256) is generated to prevent future duplicates.
+5. Each encrypted memory is written on-chain through the TotalReclaw relay.
 
 ### Expected Output
 
@@ -139,11 +139,11 @@ There is no distinction between "imported" and "native" memories after import. T
 | Platform | Available | Notes |
 |----------|-----------|-------|
 | **OpenClaw plugin** | Yes | Terminal command `openclaw totalreclaw import from <source>` (also `import status` / `import abort <importId>`); not an agent tool |
-| **MCP server** (Claude Desktop, Codex, Claude Code, Cursor, Windsurf) | Not available | `totalreclaw_import_from` refuses on the managed service |
+| **MCP server** (Claude Desktop, Codex, Claude Code, Cursor, Windsurf) | Not available | `totalreclaw_import_from` only answers that import is not available |
 | **Hermes Agent** | Yes | `totalreclaw_import_from` tool; native Python adapters + import engine |
 | **ZeroClaw** | No | Not implemented |
 
-**Storage mode support:** On the **managed service**, import works in OpenClaw and Hermes and is a Pro feature; each imported memory is written on-chain via the relay and counts toward your monthly allowance. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
+**Storage mode support:** On the **managed service**, import works in OpenClaw and Hermes and is a Pro feature; each imported memory is written on-chain via the relay and counts toward your monthly allowance. Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 **Which files (Hermes):** import tools do not read files from the TotalReclaw folder (`~/.totalreclaw`, or the state folder or credentials file you configured), and they read normal files only (for ChatGPT, also an unpacked export folder). Keep your export somewhere else. Downloads use http and https only.
 
@@ -175,7 +175,7 @@ Memories that look sensitive (for example a card number) are left out. The impor
 | "No memories found" (Mem0) | Check your `source_user_id`. The default is `"user"` but you may have used a different ID. |
 | Import succeeded but recall doesn't find them | Wait a few seconds for indexing, then try an explicit recall: "Use totalreclaw_recall to search for [topic]." |
 | "File not found" (MCP Memory) | Provide the full absolute path to the JSONL file. |
-| Duplicates after re-import | Content fingerprint dedup prevents this, except imports through the MCP server in self-hosted mode, which would store duplicates once that mode works ([#784](https://github.com/graphprotocol/totalreclaw/issues/784)). |
+| Duplicates after re-import | Content fingerprint dedup prevents this. |
 
 ---
 

@@ -183,7 +183,7 @@ When the user asks "how does this work?" / "where are my memories stored?" / "is
 Shorter slices:
 - **"Where are memories stored?"** → "Encrypted, on Gnosis mainnet, indexed by The Graph. Not on any single company's server."
 - **"Is the relay reading my data?"** → "It cannot decrypt your memories: they are encrypted on your device. It can work out keywords from the search tags, which are not keyed yet."
-- **"What if TotalReclaw shuts down?"** → "Your memories survive. They're on a public blockchain. Any compatible relay (or self-hosted relay) can read them with your recovery phrase."
+- **"What if TotalReclaw shuts down?"** → "Your memories survive. They're on a public blockchain, and can be read back and decrypted with your recovery phrase and our open-source code."
 
 ## Diagnostics
 

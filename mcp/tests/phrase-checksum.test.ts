@@ -298,7 +298,6 @@ function activatorFor(source: Source, phrase: string) {
   const initFromMnemonic = jest.fn(async (mnemonic: string, _warning?: string) => ({ mnemonic }));
   const activator = createCredentialActivator<{ mnemonic: string }>({
     credentialsPath,
-    isSelfHosted: () => false,
     resolveCredential: () =>
       resolveManagedCredential({
         credentialsPath,

@@ -15,7 +15,7 @@ Index for a first-time visitor browsing `docs/`.
 - [Memory types](guides/memory-types-guide.md) · [dedup & consolidation](guides/memory-dedup.md)
 - [Environment variables](guides/env-vars-reference.md)
 - [v1 migration](guides/v1-migration.md) — upgrading from v0
-- [Self-hosted deployment](guides/self-hosted-deployment.md)
+- [Self-hosted deployment](guides/self-hosted-deployment.md) (not available yet)
 - [Beta tester guide](guides/beta-tester-guide.md)
 
 ## Specs

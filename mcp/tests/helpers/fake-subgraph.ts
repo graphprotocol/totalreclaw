@@ -16,6 +16,7 @@ export interface FakeFact {
   payloadId: string;
   owner: string;
   encryptedBlob: string;
+  encryptedEmbedding?: string;
   isActive: boolean;
   hashes: string[];
   timestamp?: string;
@@ -54,7 +55,7 @@ export class FakeSubgraph {
       id: this.keyOf(f),
       owner: f.owner.toLowerCase(),
       encryptedBlob: f.encryptedBlob,
-      encryptedEmbedding: null,
+      encryptedEmbedding: f.encryptedEmbedding ?? null,
       decayScore: '1',
       timestamp: f.timestamp ?? '1700000000',
       createdAt: f.timestamp ?? '1700000000',

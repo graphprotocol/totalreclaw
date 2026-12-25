@@ -2,6 +2,8 @@
 
 > ⚠️ **Historical design doc** (predates the 2026-06 single-chain migration). All tiers now run on Gnosis mainnet (chain 100) and free-tier storage is permanent; `TOTALRECLAW_CHAIN_ID` no longer exists. See [docs/architecture.md](../../../architecture.md) for current architecture.
 
+> **Self-hosted mode is not available yet** ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Version 1 works with the managed service. What this page says about self-hosted mode describes how it is meant to work.
+
 **Previous:** [06 — Wiki Bridge](./06-wiki-bridge.md) · **Up:** [README](./README.md)
 
 ---

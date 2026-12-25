@@ -47,7 +47,7 @@ npm install @totalreclaw/client
 
 ## Quick Start
 
-The `TotalReclaw` class speaks the HTTP storage protocol (`/v1/register`, `/v1/store`, `/v1/search`) of a [self-hosted TotalReclaw server](https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/self-hosted-deployment.md). The managed service at `api.totalreclaw.xyz` uses a different, on-chain protocol; to use it, install one of the agent integrations above.
+The `TotalReclaw` class speaks the HTTP storage protocol (`/v1/register`, `/v1/store`, `/v1/search`) of a [self-hosted TotalReclaw server](https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/self-hosted-deployment.md). Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)): this version of the class and the server do not work together. The managed service at `api.totalreclaw.xyz` uses a different, on-chain protocol; to use it, install one of the agent integrations above.
 
 ```typescript
 import { TotalReclaw } from '@totalreclaw/client';

@@ -3,7 +3,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-jest.mock('@totalreclaw/client', () => ({ TotalReclaw: jest.fn() }));
 jest.mock('../src/extraction/llm-client.js', () => ({
   ...jest.requireActual('../src/extraction/llm-client.js'),
   chatCompletion: jest.fn(),
@@ -14,7 +13,6 @@ import { chatCompletion } from '../src/extraction/llm-client.js';
 import { extractFacts, extractFactsForCompaction } from '../src/extraction/extractor.js';
 import { collectCandidatesForEntities } from '../src/contradiction-sync';
 import { gateExplicitItem, type ExplicitItemDeps } from '../src/subgraph/explicit-remember';
-import { handleRemember } from '../src/tools/remember';
 
 const SECRET = 'zanzibar';
 const TEXT = `User will always prefer ${SECRET} for holidays.`;
@@ -89,16 +87,6 @@ test('a remember stopped by the gate (managed)', async () => {
     log: take,
   } as unknown as ExplicitItemDeps;
   await gateExplicitItem(deps, { text: TEXT, embedding: [1, 0], force: false }, undefined, 0.85);
-  expectClean('Store-time gate');
-});
-
-test('a remember stopped by the gate (self-hosted)', async () => {
-  const client = {
-    recall: async () => [{ fact: { id: 'old-1', text: TEXT, metadata: {} }, score: 1, vectorScore: 0.99 }],
-    remember: async () => 'new-id',
-    isReady: () => true,
-  };
-  await handleRemember({ client } as never, { fact: TEXT });
   expectClean('Store-time gate');
 });
 

@@ -10,13 +10,6 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-const mockRecall = jest.fn();
-
-jest.mock('@totalreclaw/client', () => ({
-  TotalReclaw: jest.fn(),
-}));
-
-import { handleRecall } from '../src/tools/recall';
 import {
   formatRecallBlock,
   buildRecallResponse,
@@ -112,48 +105,7 @@ describe('buildRecallResponse', () => {
   });
 });
 
-describe('handleRecall (self-hosted path) emits the block', () => {
-  beforeEach(() => mockRecall.mockReset());
-
-  function v1Fact(id: string, text: string, type: string, score: number, createdAt: string) {
-    return {
-      fact: {
-        id,
-        // The self-hosted client hands recall the decrypted blob JSON.
-        text: JSON.stringify({ id, text, type, source: 'user', created_at: createdAt, importance: 7 }),
-        embedding: [1, 0, 0],
-        metadata: { importance: 0.7, tags: [] },
-        decayScore: 0.7,
-        createdAt: new Date(createdAt),
-      },
-      score,
-      vectorScore: score,
-      textScore: score,
-      decayAdjustedScore: 0.7,
-    };
-  }
-
-  it('renders decoded text with the Hermes category short keys, in ranked order', async () => {
-    mockRecall.mockResolvedValueOnce([
-      v1Fact('f2', 'User lives in Lisbon', 'claim', 0.7, '2026-01-02T00:00:00Z'),
-      v1Fact('f1', 'User prefers dark mode', 'preference', 0.9, '2026-01-01T00:00:00Z'),
-    ]);
-    const client = { recall: mockRecall, isReady: jest.fn().mockReturnValue(true) };
-    const out = await handleRecall({ client: client as never }, { query: 'about me' });
-
-    const body = JSON.parse(out.content[0].text);
-    expect(body.memories.map((m: { fact_id: string }) => m.fact_id)).toEqual(['f1', 'f2']);
-    expect(out.structuredContent).toEqual(body);
-
-    const block = out.content[1].text;
-    expect(block).toContain('## Relevant memories from TotalReclaw');
-    const lines = block.split('\n').filter((l) => l.startsWith('- ['));
-    expect(lines).toEqual([
-      '- [pref] (2026-01-01) User prefers dark mode',
-      '- [claim] (2026-01-02) User lives in Lisbon',
-    ]);
-  });
-
+describe('recall answers', () => {
   it('a connected MCP client receives both content blocks and structuredContent', async () => {
     const { Client } = await import('@modelcontextprotocol/client');
     const { InMemoryTransport } = await import('@modelcontextprotocol/server');
@@ -163,9 +115,6 @@ describe('handleRecall (self-hosted path) emits the block', () => {
     const server = createTotalReclawServer({
       callTool: async () => buildRecallResponse(payload, [{ type: 'claim', text: 'x' }], NOW),
       isManagedMode: () => true,
-      getClient: async () => {
-        throw new Error('not used');
-      },
     });
     const [clientT, serverT] = InMemoryTransport.createLinkedPair();
     const mcpClient = new Client({ name: 'recall-test', version: '0.0.0' });
@@ -192,27 +141,6 @@ describe('handleRecall (self-hosted path) emits the block', () => {
     expect(empty.slice(0, 200)).toContain(
       "return buildRecallResponse({ memories: [], latency_ms: Date.now() - startTime, mode: 'subgraph' }, []);",
     );
-  });
-
-  it('a memory with an unreadable date gets none, and the others stay', async () => {
-    const bad = v1Fact('f1', 'User prefers dark mode', 'preference', 0.9, '2026-01-01T00:00:00Z');
-    bad.fact.createdAt = new Date(Number.NaN);
-    mockRecall.mockResolvedValueOnce([bad, v1Fact('f2', 'User lives in Lisbon', 'claim', 0.7, '2026-01-02T00:00:00Z')]);
-    const client = { recall: mockRecall, isReady: jest.fn().mockReturnValue(true) };
-    const out = await handleRecall({ client: client as never }, { query: 'about me' });
-
-    const body = JSON.parse(out.content[0].text);
-    expect(body.error).toBeUndefined();
-    expect(body.memories.map((m: { date: string }) => m.date)).toEqual(['', '2026-01-02']);
-    expect(out.content[1].text).toContain('- [pref] User prefers dark mode\n- [claim] (2026-01-02) User lives in Lisbon');
-  });
-
-  it('an empty result still reminds the model to store facts', async () => {
-    mockRecall.mockResolvedValueOnce([]);
-    const client = { recall: mockRecall, isReady: jest.fn().mockReturnValue(true) };
-    const out = await handleRecall({ client: client as never }, { query: 'anything' });
-    expect(JSON.parse(out.content[0].text).memories).toEqual([]);
-    expect(out.content[1].text).toBe(RECALL_REMINDER);
   });
 });
 

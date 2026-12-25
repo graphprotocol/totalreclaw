@@ -1,30 +1,32 @@
 # Self-hosted deployment
 
-> **Self-hosted mode does not work at present:** `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Use the managed service until that is fixed. The rest of this guide describes how the mode is meant to work.
+> **Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).** Use the managed service. With `TOTALRECLAW_SELF_HOSTED` set (any value except `false`, `0`, `no` or `off`) the MCP server starts, but every tool answers that the mode is not available: it stores, reads and sends nothing, and it does not switch to the managed service by itself. Remove the variable to use TotalReclaw. (`@totalreclaw/mcp-server` 3.8.0 and older do not refuse: they try the old mode, which does not work.)
+>
+> The rest of this guide describes how the mode is meant to work. Do not follow it as a setup today.
 
 **Applies to:** TotalReclaw v1.
-**Last updated:** 2026-12-22.
+**Last updated:** 2026-12-25.
 
-TotalReclaw's default is the **managed service** (on-chain via Gnosis + The Graph, accessed through our relay). The alternative documented here is **self-hosted mode**: you run the open-source `server/` (FastAPI + PostgreSQL) yourself, and clients talk to it over plain HTTP. Memory text is encrypted on the client in both modes, and your server cannot decrypt it. In self-hosted mode this holds only when `TOTALRECLAW_RECOVERY_PHRASE` is set ([#943](https://github.com/graphprotocol/totalreclaw/issues/943)). **Your server can, however, learn most of the words in your memories and in your searches.** Self-hosted mode still uses unkeyed search tags (SHA-256 of each word), and a word list reverses them. See [What your server can see](#what-your-server-can-see). The managed service is moving to keyed tags; self-hosted mode will follow.
+TotalReclaw's default is the **managed service** (on-chain via Gnosis + The Graph, accessed through our relay). The alternative documented here is **self-hosted mode**: you run the open-source `server/` (FastAPI + PostgreSQL) yourself, and clients talk to it over plain HTTP. Memory text is encrypted on the client in both modes, and your server cannot decrypt it. **Your server can, however, learn most of the words in your memories and in your searches.** Self-hosted mode still uses unkeyed search tags (SHA-256 of each word), and a word list reverses them. See [What your server can see](#what-your-server-can-see). The managed service is moving to keyed tags; self-hosted mode will follow.
 
-> **TL;DR (the intended setup, not working today, [#951](https://github.com/graphprotocol/totalreclaw/issues/951)):** run `server/` with Docker Compose, point a supported client at it with `TOTALRECLAW_SELF_HOSTED=true` + `TOTALRECLAW_SERVER_URL`, and tune knobs with client env vars. No relay, no blockchain, no billing, no quota.
+> **TL;DR (the intended setup, not available yet):** run `server/` with Docker Compose, point a supported client at it with `TOTALRECLAW_SELF_HOSTED=true` + `TOTALRECLAW_SERVER_URL`, and tune knobs with client env vars. No relay, no blockchain, no billing, no quota.
 
 ---
 
 ## Client support matrix
 
-Not every client can talk to a self-hosted server. Managed-mode clients speak the relay protocol (`/v1/subgraph`, `/v1/bundler`); self-hosted mode requires the HTTP storage protocol (`/v1/store`, `/v1/search`). No client works against `server/` today. The table shows which client has a self-hosted path:
+Not every client can talk to a self-hosted server. Managed-mode clients speak the relay protocol (`/v1/subgraph`, `/v1/bundler`); self-hosted mode requires the HTTP storage protocol (`/v1/store`, `/v1/search`). No client can be used with `server/` today. The table shows which client is meant to:
 
 | Client | Self-hosted support | How |
 |---|---|---|
-| **MCP server** (`@totalreclaw/mcp-server`) | ❌ Not working ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | `TOTALRECLAW_SELF_HOSTED=true` switches it to HTTP mode (via `@totalreclaw/client`) |
-| **Claude Desktop / Cursor / any MCP host** | ❌ Not working ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | Through the MCP server above |
-| **TypeScript client library** (`@totalreclaw/client`) | ❌ Not working ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | Meant to call `/v1/store`, `/v1/search`, `/v1/facts/{id}`, `/v1/sync` directly |
-| **OpenClaw plugin** (`@totalreclaw/totalreclaw`) | ⚠️ Flag exists, not recently validated | `TOTALRECLAW_SELF_HOSTED=true` disables subgraph mode; the HTTP path hasn't been E2E-validated recently (client is parked) |
+| **MCP server** (`@totalreclaw/mcp-server`) | ❌ Not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | Meant to use the HTTP storage protocol with `TOTALRECLAW_SELF_HOSTED=true` |
+| **Claude Desktop / Cursor / any MCP host** | ❌ Not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | Through the MCP server above |
+| **TypeScript client library** (`@totalreclaw/client`) | ❌ Not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | Meant to call `/v1/store`, `/v1/search`, `/v1/facts/{id}`, `/v1/sync` directly |
+| **OpenClaw plugin** (`@totalreclaw/totalreclaw`) | ❌ Not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | The flag exists in the code, but it does not work with the database that the steps below set up |
 | **Hermes plugin** (`totalreclaw` on PyPI) | ❌ **Not supported** | The Python client speaks the managed-relay protocol only — it has no HTTP storage path. Tracked in [#364](https://github.com/graphprotocol/totalreclaw/issues/364) |
 | **ZeroClaw** (`totalreclaw-memory` crate) | ❌ Not supported | Same limitation (relay protocol only; client is parked) |
 
-The **MCP server** is the client meant for self-hosted use. Until [#951](https://github.com/graphprotocol/totalreclaw/issues/951) is fixed, use the managed service.
+The **MCP server** is the client meant for self-hosted use. Until it is available, use the managed service.
 
 ---
 
@@ -68,7 +70,9 @@ There is **no** `/v1/billing/status`, no feature flags, and no server-side tunin
 
 ---
 
-## 2. Point a client at it
+## 2. Point a client at it (not available yet)
+
+This does not work today: the MCP server refuses these settings. They show how the mode is meant to be used.
 
 MCP server example (Claude Desktop / Claude Code / Cursor):
 
@@ -89,18 +93,18 @@ MCP server example (Claude Desktop / Claude Code / Cursor):
 }
 ```
 
-Both vars matter:
+What the two variables are meant to do:
 
 - `TOTALRECLAW_SERVER_URL` — where the server lives.
-- `TOTALRECLAW_SELF_HOSTED=true` — switches the client to the HTTP storage protocol (without it, the client assumes the managed relay protocol and will fail against your server).
+- `TOTALRECLAW_SELF_HOSTED=true` — switches the client to the HTTP storage protocol.
 
-Registration is automatic on first use — no account creation step, no credit card, no quota.
+Registration is meant to be automatic on first use: no account creation step, no credit card, no quota.
 
 ---
 
 ## What your server can see
 
-Your server cannot decrypt memory text. This holds only when `TOTALRECLAW_RECOVERY_PHRASE` is set for the MCP server: without it, the server uses a fixed default password, and the operator can derive the key ([#943](https://github.com/graphprotocol/totalreclaw/issues/943)). It can learn this:
+Your server cannot decrypt memory text. It can learn this:
 
 | What the server gets | What it tells the operator |
 |---|---|
@@ -112,7 +116,7 @@ Your server cannot decrypt memory text. This holds only when `TOTALRECLAW_RECOVE
 | Version, active flag, timestamps, sequence number | When memories are written, changed and deleted. |
 | Content fingerprint | Nothing today: the client does not send it. If a later release does, the server learns which memories are exact copies. |
 | Encrypted memory and embedding | Only the length. |
-| User record (auth-key hash and salt) | No memory content, and only with `TOTALRECLAW_RECOVERY_PHRASE` set. Without it, the salt is enough to derive the key ([#943](https://github.com/graphprotocol/totalreclaw/issues/943)). |
+| User record (auth-key hash and salt) | No memory content. |
 
 If you run the server on hardware you control, this is your own data. If someone else operates it for you, they can read the keywords of your memories and searches.
 
@@ -145,7 +149,7 @@ Additionally, self-hosted search accepts a per-request `max_candidates` paramete
 **Gain vs managed:**
 - Full data custody — the (encrypted) vault lives in your PostgreSQL.
 - No quota (managed free tier is 250 memories/month) and no billing.
-- **Bulk consolidation tool** — works self-hosted only, because it needs batch delete, which has no on-chain equivalent.
+- **Bulk consolidation tool** — meant for self-hosted only, because it needs batch delete, which has no on-chain equivalent.
 - HTTP `DELETE` forget (immediate), instead of on-chain tombstones.
 
 **Give up vs managed:**
@@ -154,7 +158,7 @@ Additionally, self-hosted search accepts a per-request `max_candidates` paramete
 - Quota warnings, Pro features delivered via billing flags, Stripe upgrade flow — all absent; clients skip them silently.
 - Hermes and ZeroClaw as clients (see the support matrix above).
 
-**Shared by both modes:** encryption on your device (XChaCha20-Poly1305), local embeddings (Harrier ONNX 640d) and unkeyed search tags. Neither server can decrypt memory text (self-hosted: only with `TOTALRECLAW_RECOVERY_PHRASE` set, [#943](https://github.com/graphprotocol/totalreclaw/issues/943)). In **both** modes the server operator can currently recover keywords from the search tags; see [What your server can see](#what-your-server-can-see).
+**Shared by both modes:** encryption on your device (XChaCha20-Poly1305), local embeddings (Harrier ONNX 640d) and unkeyed search tags. Neither server can decrypt memory text. In **both** modes the server operator can currently recover keywords from the search tags; see [What your server can see](#what-your-server-can-see).
 
 ---
 

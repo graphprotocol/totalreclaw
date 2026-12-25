@@ -17,10 +17,9 @@ Set these in your NanoClaw deployment (Docker env, `.env` file, or platform conf
 
 ```bash
 TOTALRECLAW_RECOVERY_PHRASE="your twelve word recovery phrase here"
-# Managed service is the default -- set TOTALRECLAW_SELF_HOSTED=true only for self-hosted mode
 ```
 
-> **Note:** The server URL defaults to `https://api.totalreclaw.xyz` (the managed service). You only need to set `TOTALRECLAW_SERVER_URL` if you are running a self-hosted server.
+> **Note:** The server URL defaults to `https://api.totalreclaw.xyz` (the managed service). Leave `TOTALRECLAW_SERVER_URL` unset. Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 The NanoClaw agent-runner automatically spawns the MCP server with these variables.
 
@@ -40,7 +39,7 @@ All encryption happens inside the MCP server process -- the TotalReclaw server r
 
 - Facts encrypted with XChaCha20-Poly1305 before leaving the container
 - Search uses hashed tags (SHA-256). They are not keyed yet, so the server can recover keywords from them
-- Recovery phrase derives the keys: BIP-39 + HKDF on the managed service; self-hosted uses Argon2id + HKDF for login and encryption
+- Recovery phrase derives the keys: BIP-39 + HKDF
 - With the managed service, encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
 ---
@@ -90,6 +89,8 @@ Delete a specific fact from memory.
 
 Export all stored memories in plaintext format.
 
+**Note:** Not available yet: the tool only answers that. The user can export from the web vault at app.totalreclaw.xyz (Settings).
+
 **Parameters:**
 
 | Name | Type | Required | Description |
@@ -120,6 +121,8 @@ Upgrade to TotalReclaw Pro for a higher monthly memory cap on Gnosis mainnet, im
 
 Import memories from other AI memory tools into TotalReclaw.
 
+**Note:** Not available yet: the tool only answers that. The user can import with Hermes or the OpenClaw plugin (Pro).
+
 **Parameters:**
 
 | Name | Type | Required | Description |
@@ -146,7 +149,7 @@ Scan all stored memories and merge near-duplicates. Keeps the most important/rec
 |------|------|----------|-------------|
 | dry_run | boolean | No | Preview consolidation without deleting. Default: `false` |
 
-**Note:** Currently only available in self-hosted mode (not managed service).
+**Note:** Not available yet. Duplicates are avoided when a memory is stored.
 
 ---
 
@@ -259,21 +262,21 @@ Use when:
 - The user asks about upgrading, pricing, or getting Pro
 - After a `totalreclaw_status` call shows the user is on the free tier and they want more
 
-#### totalreclaw_export
+#### totalreclaw_export (not available yet)
 
 Use when:
 - The user asks to export, backup, or download their memory data
 - The user wants to see everything stored about them
 - The user is migrating to another system
 
-#### totalreclaw_import_from
+#### totalreclaw_import_from (not available yet)
 
 Use when:
 - The user mentions migrating from Mem0, MCP Memory Server, ChatGPT, Claude, or another AI memory tool
 - The user wants to import their ChatGPT memories or conversations, or Claude memory
 - Always run with `dry_run=true` first and show the preview before importing
 
-#### totalreclaw_consolidate
+#### totalreclaw_consolidate (not available yet)
 
 Use when:
 - The user asks to clean up or deduplicate their memories
@@ -316,8 +319,8 @@ This provides memory isolation between different contexts.
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `TOTALRECLAW_RECOVERY_PHRASE` | 12-word BIP-39 recovery phrase | Required |
-| `TOTALRECLAW_SERVER_URL` | TotalReclaw server URL (only needed for self-hosted) | `https://api.totalreclaw.xyz` |
-| `TOTALRECLAW_SELF_HOSTED` | Set to `true` to use your own server instead of the managed service | `false` |
+| `TOTALRECLAW_SERVER_URL` | TotalReclaw server URL (leave unset) | `https://api.totalreclaw.xyz` |
+| `TOTALRECLAW_SELF_HOSTED` | Not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Leave unset | unset |
 | `TOTALRECLAW_CREDENTIALS_PATH` | Credential file location | `~/.totalreclaw/credentials.json` |
 | `TOTALRECLAW_CACHE_PATH` | Encrypted cache file location | `~/.totalreclaw/cache.enc` |
 
@@ -337,6 +340,6 @@ for the canonical list.
 
 - **End-to-End Encrypted**: All encryption happens in the MCP server process. The relay cannot decrypt memories. It can recover keywords from the search tags.
 - **Recovery Phrase**: Never sent to the server. Used only for key derivation.
-- **Export Portability**: Full plaintext export available anytime via `totalreclaw_export`.
+- **Export Portability**: Full plaintext export available anytime from the web vault at app.totalreclaw.xyz (Settings).
 - **Tombstone Recovery**: Deleted memories can be recovered within 30 days.
 - **Secret Sanitization**: The agent-runner strips `TOTALRECLAW_RECOVERY_PHRASE` from Bash subprocess environments.

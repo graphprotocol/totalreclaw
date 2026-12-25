@@ -45,7 +45,7 @@ Install the TotalReclaw extension: see the [Claude Desktop setup guide](../docs/
 }
 ```
 
-> **Note:** The server URL defaults to `https://api.totalreclaw.xyz` (the managed service). You only need to set `TOTALRECLAW_SERVER_URL` if you are running a self-hosted server.
+> **Note:** The server URL defaults to `https://api.totalreclaw.xyz` (the managed service). Leave `TOTALRECLAW_SERVER_URL` unset.
 
 #### Cursor / Windsurf
 
@@ -112,7 +112,7 @@ All encryption happens **client-side** inside the MCP server process on your mac
 
 1. Facts are encrypted with XChaCha20-Poly1305 before leaving your device
 2. Search uses hashed tags (SHA-256). The server does not receive your query text, but the tags are not keyed yet, so it can recover keywords from them
-3. Your recovery phrase derives the keys: BIP-39 + HKDF on the managed service; self-hosted uses Argon2id + HKDF for login and encryption
+3. Your recovery phrase derives the keys (BIP-39 and HKDF).
 4. Encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
 The server receives ciphertext and hashed search tags, and cannot decrypt your memories.
@@ -175,11 +175,11 @@ The server offers 18 tools. Your agent picks them from what you say: *"pin that"
 | `totalreclaw_unpin` | Remove the pin, returning the memory to active status |
 | `totalreclaw_retype` | Change the v1 type of a memory (e.g. `preference` → `directive`) via supersession |
 | `totalreclaw_set_scope` | Change the v1 scope of a memory (e.g. set to `work` / `personal`) |
-| `totalreclaw_export` | Export all memories as Markdown or JSON (not on the managed service yet) |
+| `totalreclaw_export` | Export all memories as Markdown or JSON (not available yet) |
 | `totalreclaw_status` | Check billing status and quota usage |
-| `totalreclaw_import` | Re-import previously exported memories (not on the managed service yet) |
-| `totalreclaw_import_from` | Import from Mem0, MCP Memory Server, ChatGPT, Claude, Gemini or JSON/CSV (not on the managed service yet) |
-| `totalreclaw_import_batch` | Large imports in parts (not on the managed service yet) |
+| `totalreclaw_import` | Re-import previously exported memories (not available yet) |
+| `totalreclaw_import_from` | Import from Mem0, MCP Memory Server, ChatGPT, Claude, Gemini or JSON/CSV (not available yet) |
+| `totalreclaw_import_batch` | Large imports in parts (not available yet) |
 | `totalreclaw_consolidate` | Merge duplicates (not available yet) |
 | `totalreclaw_debrief` | End-of-conversation summary to capture broader context |
 | `totalreclaw_upgrade` | Get a link to upgrade to Pro |
@@ -187,7 +187,7 @@ The server offers 18 tools. Your agent picks them from what you say: *"pin that"
 | `totalreclaw_pair` | Set up the account via a browser pair flow — the browser generates/imports a recovery phrase out-of-band (never through chat) |
 | `totalreclaw_support` | Troubleshooting help + contact links |
 
-On the managed service, export from the [web vault](https://app.totalreclaw.xyz) (Settings), and import with Hermes or the OpenClaw plugin (Pro).
+Export from the [web vault](https://app.totalreclaw.xyz) (Settings), and import with Hermes or the OpenClaw plugin (Pro).
 
 Every memory has one of six types (claim, preference, directive, commitment, episode, summary), a source and a scope. Old type names are still accepted. See the [memory types guide](../docs/guides/memory-types-guide.md).
 
@@ -197,9 +197,7 @@ Every memory has one of six types (claim, preference, directive, commitment, epi
 |----------|-------------|---------|
 | `TOTALRECLAW_RECOVERY_PHRASE` | 12-word BIP-39 recovery phrase. Deprecated in favour of a `derived-bundle-v1` bundle in `credentials.json` — see "Credential Material" below | Not needed after pairing |
 | `TOTALRECLAW_SERVER_URL` | Relay URL (leave unset for the managed service) | `https://api.totalreclaw.xyz` |
-| `TOTALRECLAW_SELF_HOSTED` | Use a self-hosted server. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). | `false` |
-| `TOTALRECLAW_CREDENTIALS_PATH` | Override credentials file location | `~/.totalreclaw/credentials.json` |
-| `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location | `~/.totalreclaw/cache.enc` |
+| `TOTALRECLAW_SELF_HOSTED` | Self-hosted mode is not available yet ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Leave it unset: with any value except `false`, `0`, `no` or `off`, every tool answers only that the mode is not available | unset |
 
 > **v1 env cleanup:** `TOTALRECLAW_CHAIN_ID`, `TOTALRECLAW_EMBEDDING_MODEL`, `TOTALRECLAW_STORE_DEDUP`, `TOTALRECLAW_LLM_MODEL`, `TOTALRECLAW_SESSION_ID`, `TOTALRECLAW_TAXONOMY_VERSION`, `TOTALRECLAW_CLAIM_FORMAT`, and `TOTALRECLAW_DIGEST_MODE` were removed. All tiers use Gnosis mainnet; chain selection is no longer user-configurable. The MCP server silently ignores these vars for a transition period. See the [env vars reference](../docs/guides/env-vars-reference.md).
 

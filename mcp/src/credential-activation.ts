@@ -22,8 +22,6 @@
  * (already logged at startup) and fixed text; error text from a failed
  * validation goes to stderr exactly as it did at startup and never into a tool
  * response.
- *
- * Self-hosted mode is out of scope: every reload entry point is a no-op there.
  */
 
 import * as fs from 'node:fs';
@@ -37,13 +35,11 @@ export type ActivationPhase = 'startup' | 'reload';
 export interface ActivatorDeps<S> {
   /** credentials.json path; only `stat`ed here (to detect a change). */
   credentialsPath: string;
-  /** TOTALRECLAW_SELF_HOSTED=true: reload is a no-op. */
-  isSelfHosted: () => boolean;
   /** `resolveManagedCredential()` — the existing validated reader. */
   resolveCredential: () => ResolvedCredential | undefined;
   initFromBundle: (bundle: Extract<ResolvedCredential, { kind: 'bundle' }>['bundle']) => Promise<S>;
   initFromMnemonic: (mnemonic: string, phraseWarning?: PhraseWarning) => Promise<S>;
-  /** True when a resolved mnemonic is valid for managed mode (`detectServerMode`). */
+  /** True when a resolved mnemonic is one that keys can be derived from. */
   isUsableMnemonic: (mnemonic: string) => boolean;
   /** Smart Account address of a state, for log lines. */
   ownerAddress: (state: S) => string;
@@ -228,7 +224,6 @@ export function createCredentialActivator<S>(deps: ActivatorDeps<S>): Credential
     },
 
     async reloadAfterPair() {
-      if (deps.isSelfHosted()) return;
       try {
         await run('reload', true);
       } catch (err) {
@@ -237,7 +232,6 @@ export function createCredentialActivator<S>(deps: ActivatorDeps<S>): Credential
     },
 
     async tryReload() {
-      if (deps.isSelfHosted()) return;
       if (inFlight) {
         try { await inFlight; } catch { /* reported by the run itself */ }
         return;

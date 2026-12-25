@@ -36,7 +36,7 @@ After install, ask your agent something like *"set up TotalReclaw"* or just *"re
 2. **Generate or paste a 12-word recovery phrase** — the browser handles this end-to-end encrypted, so the phrase never enters the chat or the relay. Pick *Set up* for a fresh phrase, or *Log in* if you already have one from another device.
 3. **Confirm.** The browser will tell you when you are all set.
 
-You are then on the free tier (250 memories per month on Gnosis mainnet, E2E encrypted, no credit card required). Pro tier raises the cap to 3,000 memories per month — pay via `openclaw totalreclaw upgrade` or visit <https://totalreclaw.xyz/pricing>. Self-hosting and custom relays are also documented at that link.
+You are then on the free tier (250 memories per month on Gnosis mainnet, E2E encrypted, no credit card required). Pro tier raises the cap to 3,000 memories per month — pay via `openclaw totalreclaw upgrade` or visit <https://totalreclaw.xyz/pricing>.
 
 ## Write down the recovery phrase
 
@@ -47,7 +47,7 @@ Your 12-word recovery phrase is the only key to your memories. Treat it like a p
 - Do **not** screenshot it to a cloud-synced photo library.
 - If you lose it, you lose access to your memories forever.
 
-If TotalReclaw the company shuts down, your memories are still on a public blockchain. Any compatible relay (or your own self-hosted one) can read them with your recovery phrase.
+If TotalReclaw the company shuts down, your memories are still on a public blockchain. They can be read back from the chain and decrypted with your recovery phrase and our open-source code.
 
 ## Use it
 

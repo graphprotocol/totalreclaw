@@ -40,7 +40,6 @@ function makeActivator() {
   let state: { id: number } | null = null;
   return createCredentialActivator<{ id: number }>({
     credentialsPath: credsPath,
-    isSelfHosted: () => false,
     resolveCredential: () => resolveManagedCredential({ credentialsPath: credsPath, env: {} }),
     initFromBundle: async () => ({ id: 1 }),
     initFromMnemonic: async () => ({ id: 1 }),

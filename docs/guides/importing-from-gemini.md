@@ -28,7 +28,7 @@ Gemini's [**Saved info**](https://gemini.google.com/saved-info) page (the person
 
 > "Import these into TotalReclaw as Gemini saved info: «paste the bullets»"
 
-In Hermes and MCP, the agent passes the pasted text to `totalreclaw_import_from` with `source: "gemini"`; the adapter recognises a plain-text bullet list and treats each line as a memory. On OpenClaw, save the text to a file and run `openclaw totalreclaw import from gemini --file <path>`.
+In Hermes, the agent passes the pasted text to `totalreclaw_import_from` with `source: "gemini"`; the adapter recognises a plain-text bullet list and treats each line as a memory. On OpenClaw, save the text to a file and run `openclaw totalreclaw import from gemini --file <path>`.
 
 ---
 
@@ -40,15 +40,14 @@ Ask your agent:
 
 Or, in Hermes, just drag the HTML file into the chat — drag-and-drop is the preferred input path.
 
-In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "gemini"` and the file path. On OpenClaw, the command reads one file, not a zip or a folder: unzip the export first and run `openclaw totalreclaw import from gemini --file <path to My Activity.html or MyActivity.json>`.
+In Hermes, the agent calls `totalreclaw_import_from` with `source: "gemini"` and the file path. On OpenClaw, the command reads one file, not a zip or a folder: unzip the export first and run `openclaw totalreclaw import from gemini --file <path to My Activity.html or MyActivity.json>`.
 
 The flow:
 
 1. **Dry run first**: the tool returns an estimate: the number of parts, the memories and the minutes.
 2. **Privacy disclosure**: the agent shows what will be sent to your LLM provider for extraction (see [Privacy disclosure](#privacy-disclosure) below) and asks for explicit confirmation.
 3. **Extraction**: on OpenClaw, the `import from` command runs until the import is done and shows its progress. In Hermes it runs in the background, and you can ask "how's the import?" at any time.
-4. **Foreground execution** (MCP hosts — Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only): your host's LLM drives the extraction loop one chunk per turn. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
-5. **Completion notification**: when the import finishes, your agent injects a system message on your next turn — e.g., *"Import done. 234 memories stored, 18 dups skipped."*
+4. **Completion notification**: when the import finishes, your agent injects a system message on your next turn — e.g., *"Import done. 234 memories stored, 18 dups skipped."*
 
 ---
 
@@ -63,7 +62,7 @@ TotalReclaw uses **LLM extraction** to identify facts from your Gemini conversat
 2. **Sessionise**: group consecutive turns into pseudo-sessions, splitting whenever the gap between turns exceeds 30 minutes. This recovers a conversation structure Takeout doesn't preserve directly.
 3. **Chunk**: split each session into batches of ~20 messages (`CHUNK_SIZE`).
 4. **Semantic session grouping (per-turn)**: chunks are re-grouped into semantic sessions by a centroid-walk segmenter that runs over **individual turns** — each carrying its own timestamp — using a 30-minute time gap plus a 0.55 cosine topic-shift threshold (embedding is local, never an LLM). One Crystal (session summary) is minted per multi-turn session. A chunk whose turns straddle a topic or time boundary mid-chunk is split so each fact lands in the session it belongs to, rather than being assigned wholesale to the chunk's first turn (the per-turn fidelity improvement in #368).
-5. **Extract**: each chunk (or per-session slice of a straddling chunk) is run through an LLM (the host's LLM on MCP integrations; your gateway's LLM on OpenClaw; Hermes' configured LLM otherwise). The LLM identifies facts, preferences, decisions, goals, and context. Generic Q&A turns (recipe lookups, product searches, weather) typically produce zero facts — only personal, long-term-valuable information is extracted.
+5. **Extract**: each chunk (or per-session slice of a straddling chunk) is run through an LLM (your gateway's LLM on OpenClaw, Hermes' configured LLM in Hermes). The LLM identifies facts, preferences, decisions, goals, and context. Generic Q&A turns (recipe lookups, product searches, weather) typically produce zero facts — only personal, long-term-valuable information is extracted.
 6. **Triage + profile**: extracted facts are deduplicated and merged into a coherent profile via the smart-import pipeline.
 7. **Encrypt + store**: each surviving fact is encrypted with your TotalReclaw key (XChaCha20-Poly1305), fingerprinted for dedup, and stored.
 
@@ -71,7 +70,7 @@ TotalReclaw uses **LLM extraction** to identify facts from your Gemini conversat
 
 ## Privacy disclosure
 
-LLM extraction sends your Gemini conversation content **in cleartext** to your LLM provider. In Hermes and MCP, before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. The LLM provider set up for extraction receives the conversations in cleartext and can read them.
+LLM extraction sends your Gemini conversation content **in cleartext** to your LLM provider. In Hermes, before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. The LLM provider set up for extraction receives the conversations in cleartext and can read them.
 
 On OpenClaw, import is a terminal command (`openclaw totalreclaw import from gemini --file <path>`), not an agent tool. The command says which provider gets the text and asks before it starts; a script or agent shell passes `--yes`.
 
@@ -100,7 +99,6 @@ This is the same trade-off that applies to the `conversations.json` path for Cha
 
 - **Import is a Pro feature on the managed service.** On the free tier, Hermes and OpenClaw stop before they extract or store anything and offer the upgrade link. If TotalReclaw cannot check your plan (for example, the billing service is briefly unreachable), the import does not start; try again a minute later.
 - **Pro tier**: up to 3,000 memories/month (see [totalreclaw.xyz/pricing](https://totalreclaw.xyz/pricing)). Every imported memory counts toward that monthly allowance. Run a dry run first: it shows the estimated number of memories and the time the import will take, without storing anything.
-- **Self-hosted server**: no tier limits.
 
 ---
 

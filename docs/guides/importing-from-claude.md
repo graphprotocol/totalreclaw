@@ -25,7 +25,7 @@ Then paste the copied text when asked. Or provide it directly:
 
 > "Import these Claude memories: [paste text]"
 
-In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "claude"` and your pasted content. On OpenClaw, save the text to a file and run `openclaw totalreclaw import from claude --file <path>`.
+In Hermes, the agent calls `totalreclaw_import_from` with `source: "claude"` and your pasted content. On OpenClaw, save the text to a file and run `openclaw totalreclaw import from claude --file <path>`.
 
 ---
 
@@ -90,4 +90,4 @@ The model decides the wording and the type, so your result can differ. All memor
 ## Tips
 
 - **Claude memories are already curated.** Unlike a full conversation export, these are atomic facts that import cleanly with no noise.
-- **Where it works.** OpenClaw (`openclaw totalreclaw import from claude`) and Hermes (`totalreclaw_import_from`) on the managed service, where import is a Pro feature. MCP hosts such as Claude Desktop cannot import yet. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
+- **Where it works.** OpenClaw (`openclaw totalreclaw import from claude`) and Hermes (`totalreclaw_import_from`) on the managed service, where import is a Pro feature. MCP hosts such as Claude Desktop cannot import yet.

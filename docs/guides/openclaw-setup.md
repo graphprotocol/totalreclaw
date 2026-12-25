@@ -38,7 +38,7 @@ The agent exports `TOTALRECLAW_SERVER_URL=https://api-staging.totalreclaw.xyz` i
 
 ## Forgetting a memory
 
-Ask your agent to forget it. The `memory_forget` tool removes the memory, copies of it and repeats in session summaries, and tells you if anything is left. A pinned memory is removed only after you say yes. `tr-cli.js forget <id>` does the same, but changes nothing for a pinned memory. The plugin keeps an encrypted list of what you forgot (`~/.totalreclaw/forget-ledger-*.sealed`), so it is not saved again by itself; if you ask the agent to save it, it asks you first. The list stays on that machine. Self-hosted servers do not have this yet.
+Ask your agent to forget it. The `memory_forget` tool removes the memory, copies of it and repeats in session summaries, and tells you if anything is left. A pinned memory is removed only after you say yes. `tr-cli.js forget <id>` does the same, but changes nothing for a pinned memory. The plugin keeps an encrypted list of what you forgot (`~/.totalreclaw/forget-ledger-*.sealed`), so it is not saved again by itself; if you ask the agent to save it, it asks you first. The list stays on that machine.
 
 ## What this is and where it comes from
 
@@ -249,7 +249,7 @@ If you're on a managed / hosted OpenClaw service that doesn't expose host shell 
 2. If the service exposes a separate restart control, use it. Many managed services apply plugin changes transparently.
 3. Return to chat and paste one of the **Install prompts** at the top of this guide (e.g. the Stable prompt). The agent will detect that the plugin is already loaded, skip Steps 1-2, and jump straight to account setup.
 
-The browser-side crypto and account-setup flow are identical to self-hosted setups; only the install step differs.
+The browser-side crypto and account-setup flow are the same as when you run OpenClaw yourself; only the install step differs.
 
 ---
 
@@ -258,7 +258,7 @@ The browser-side crypto and account-setup flow are identical to self-hosted setu
 For the install commands without the chat flow, see Step 1; then ask the agent to set you up.
 
 <details>
-<summary>From-source install (for plugin development — self-host only)</summary>
+<summary>From-source install (for plugin development, on an OpenClaw you run yourself)</summary>
 
 ```bash
 git clone https://github.com/graphprotocol/totalreclaw.git

@@ -7,7 +7,7 @@ import path from 'node:path';
 import {
   pinToolDefinition,
   unpinToolDefinition,
-  handlePin,
+  handlePinSubgraphWithDeps,
   executePinOperation,
   decisionsLogPath,
   feedbackLogPath,
@@ -359,33 +359,26 @@ describe('executePinOperation — unpin', () => {
 
 // ─── handlePin / handleUnpin — top-level handler input validation ─────────────
 
-describe('handlePin — input validation (HTTP mode, not supported)', () => {
+describe('handlePinSubgraphWithDeps — input validation', () => {
   test('rejects missing fact_id', async () => {
-    const result = await handlePin({}, {});
+    const result = await handlePinSubgraphWithDeps({}, {} as PinOpDeps);
     const parsed = JSON.parse(result.content[0].text);
     expect(parsed.success).toBe(false);
     expect(parsed.error).toMatch(/fact_id/i);
   });
 
   test('rejects empty string fact_id', async () => {
-    const result = await handlePin({}, { fact_id: '' });
+    const result = await handlePinSubgraphWithDeps({ fact_id: '' }, {} as PinOpDeps);
     const parsed = JSON.parse(result.content[0].text);
     expect(parsed.success).toBe(false);
     expect(parsed.error).toMatch(/fact_id/i);
   });
 
   test('rejects non-string fact_id', async () => {
-    const result = await handlePin({}, { fact_id: 42 });
+    const result = await handlePinSubgraphWithDeps({ fact_id: 42 }, {} as PinOpDeps);
     const parsed = JSON.parse(result.content[0].text);
     expect(parsed.success).toBe(false);
     expect(parsed.error).toMatch(/fact_id/i);
-  });
-
-  test('returns managed-service-only error for valid input in HTTP mode', async () => {
-    const result = await handlePin({}, { fact_id: 'some-id' });
-    const parsed = JSON.parse(result.content[0].text);
-    expect(parsed.success).toBe(false);
-    expect(parsed.error).toMatch(/managed service|self-hosted/i);
   });
 });
 

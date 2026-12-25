@@ -46,9 +46,6 @@ async function connect(mode: Mode): Promise<Client> {
         content: [{ type: 'text', text: JSON.stringify({ ok: true, tool: name }) }],
       }),
       isManagedMode: () => true,
-      getClient: async () => {
-        throw new Error('getClient must not be called in these tests');
-      },
     },
     { transport: serverSide },
   );

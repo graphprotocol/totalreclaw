@@ -117,7 +117,7 @@ flowchart LR
 4. **[Cross-Agent Hooks](./04-cross-agent-hooks.md)** — per-client lifecycle integration for OpenClaw, NanoClaw, MCP, Hermes, IronClaw, and ZeroClaw. Three pattern diagrams + hook × client matrix.
 5. **[Knowledge Graph (Phase 2)](./05-knowledge-graph.md)** — contradiction detection, auto-resolution, pin/override, weight tuning, digest injection. Six diagrams.
 6. **[Wiki Bridge](./06-wiki-bridge.md)** — OpenClaw Wiki integration. Two diagrams: read (corpus supplement), write (after_tool_call ingest).
-7. **[Storage Modes](./07-storage-modes.md)** — managed service (subgraph + dual chain) vs. self-hosted (PostgreSQL). One side-by-side diagram.
+7. **[Storage Modes](./07-storage-modes.md)** — managed service (subgraph + dual chain) vs. self-hosted (PostgreSQL, not available yet). One side-by-side diagram.
 
 ---
 

@@ -237,7 +237,8 @@ describe('#702 contract gaps', () => {
 
   test('managed bundle registers import_batch and forget accepts memory_id (source contract)', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf8');
-    const sub = src.slice(src.indexOf('function subgraphBundle'), src.indexOf('function httpBundle'));
+    const start = src.indexOf('function subgraphBundle');
+    const sub = src.slice(start, src.indexOf('\n}\n', start));
     expect(sub).toContain('totalreclaw_import_batch');
     const fg = src.slice(src.indexOf('async function handleForgetSubgraph'));
     expect(fg.slice(0, 600)).toContain('pickMemoryId(input)');

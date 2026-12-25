@@ -90,7 +90,6 @@ Add this to your MCP client config:
       "command": "npx",
       "args": ["-y", "@totalreclaw/mcp-server"],
       "env": {
-        "TOTALRECLAW_CREDENTIALS_PATH": "~/.totalreclaw/credentials.json",
         "TOTALRECLAW_SERVER_URL": "https://relay.totalreclaw.com"
       }
     }
