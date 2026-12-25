@@ -14,6 +14,7 @@ for (const [name, prompt] of [['extraction', EXTRACTION_SYSTEM_PROMPT], ['compac
   assert.ok(rule, `core ${name} prompt`);
   assert.ok(oneLine(prompt).includes(rule[0]), `${name}: the same sentence as core`);
   assert.match(oneLine(prompt), /asked you to forget or not to store gives no memory either, the thing included/);
+  assert.match(oneLine(prompt), /A general rule about a kind of information \("never save my health data"\) is kept\./);
 }
 
 console.log('ALL TESTS PASSED');

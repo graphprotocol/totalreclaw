@@ -505,6 +505,8 @@ Rules:
    memory product).
    A thing the user asked you to forget or not to store gives no memory
    either, the thing included; still extract the rest of the message.
+   A general rule about a kind of information ("never save my health data")
+   is kept.
 
 Importance rubric (full 1-10 range, NOT just 7-8):
 - 10: Core identity, never-forget ("remember this forever", name/birthday)
@@ -1261,6 +1263,8 @@ Rules:
    memory product).
    A thing the user asked you to forget or not to store gives no memory
    either, the thing included; still extract the rest of the message.
+   A general rule about a kind of information ("never save my health data")
+   is kept.
 
 Importance rubric (use FULL 1-10 range):
 - 10: Critical, core identity, never-forget content

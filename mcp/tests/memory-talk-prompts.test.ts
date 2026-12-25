@@ -19,5 +19,6 @@ describe.each([
     expect(rule).not.toBeNull();
     expect(oneLine(prompt)).toContain(rule![0]);
     expect(oneLine(prompt)).toContain('asked you to forget or not to store gives no memory either, the thing included');
+    expect(oneLine(prompt)).toContain('A general rule about a kind of information ("never save my health data") is kept.');
   });
 });
