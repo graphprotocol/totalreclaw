@@ -124,7 +124,8 @@ await check('memory_save stores an allowed text', async () => {
 
 await check('an automatic write stores only what the filter allows', async () => {
   const out = await importTexts(corpus.map((i) => i.text));
-  assert.equal(out.imported, allowed.length, JSON.stringify(out).slice(0, 400));
+  // allowed[0] is stored above: the same text is not stored again.
+  assert.equal(out.imported, allowed.length - 1, JSON.stringify(out).slice(0, 400));
   noValueIn(logged.join('\n') + JSON.stringify(out), [...blocked, ...flagged].map((i) => i.text));
 });
 
