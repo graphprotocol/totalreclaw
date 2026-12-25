@@ -1947,6 +1947,10 @@ async function storeExtractedFacts(
      */
     skipStoreGate?: boolean;
     askedIds?: string[];
+    /** Store the fact pinned: it takes the place of a pinned one. */
+    pinned?: boolean;
+    /** A confirmed replacement whose new fact is already stored: remove this one, store nothing. */
+    removeOnly?: string;
     /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
     judge?: boolean;
     /** Told how many the sensitive-data check left out. */
@@ -2016,7 +2020,7 @@ async function storeExtractedFacts(
 
   // Tombstone (forget) a stored fact: queued into the batch in subgraph mode,
   // a REST delete in self-hosted mode. Each id at most once per batch.
-  const tombstoneFact = async (rawId: string, why: string): Promise<void> => {
+  const tombstoneFact = async (rawId: string, why: string): Promise<boolean> => {
     // The tombstone carries the payload id: it lands on the fact on V1 (bare)
     // and V2 (the mapping prefixes the sender). Another account's id is refused.
     let id = rawId;
@@ -2025,10 +2029,10 @@ async function storeExtractedFacts(
         id = ownPayloadId(subgraphOwner, rawId);
       } catch (err) {
         logger.warn(`${why}: refused to tombstone ${rawId}: ${err instanceof Error ? err.message : String(err)}`);
-        return;
+        return false;
       }
     }
-    if (tombstonedIds.has(id)) return;
+    if (tombstonedIds.has(id)) return true;
     tombstonedIds.add(id);
     if (isSubgraphMode()) {
       const tombstone: FactPayload = {
@@ -2056,9 +2060,15 @@ async function storeExtractedFacts(
         logger.info(`${why}: removed one fact (id#${idTag})`);
       } catch (delErr) {
         logger.warn(`${why}: delete failed (id#${idTag}): ${errLabel(delErr)}`);
+        return false;
       }
     }
+    return true;
   };
+
+  if (opts?.removeOnly && !(await tombstoneFact(opts.removeOnly, 'Replace (confirmed)'))) {
+    throw new Error('the old memory could not be removed');
+  }
 
   // Plugin v3.0.0: always emit Memory Taxonomy v1 JSON blobs. The
   // TOTALRECLAW_TAXONOMY_VERSION opt-in and the TOTALRECLAW_CLAIM_FORMAT
@@ -2177,6 +2187,7 @@ async function storeExtractedFacts(
         // field; survives the core validator strip via re-attach in
         // `buildCanonicalClaimV1`.
         embeddingModelId: getEmbeddingModelId(),
+        pinStatus: opts?.pinned ? 'pinned' : undefined,
       });
 
       const factId = crypto.randomUUID();
@@ -2353,6 +2364,7 @@ async function storeExtractedFacts(
   // stored total (never the input length), so a partially failed batch
   // reports only what landed on-chain.
   let batchError: string | undefined;
+  let oldRemains = false; // a replacement landed and the removal of the old fact did not
   guard.recheck(pendingPayloads, payloadKinds, written); // forgotten while we worked
   if (pendingPayloads.length > 0 && isSubgraphMode()) {
     const batchConfig = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: subgraphOwner ?? undefined };
@@ -2378,6 +2390,14 @@ async function storeExtractedFacts(
         logger.info(`Batch group of ${g.batchSize}: submitted on-chain (tx=${g.txHash.slice(0, 10)}…)`);
       }
       if (!submitResult.success) {
+        // `stored` above assumes the removals landed. A split batch lists what did.
+        const landed = new Set((submitResult as { stored?: Buffer[] }).stored ?? []);
+        const facts = pendingPayloads.filter((_, i) => payloadKinds[i] === 'fact');
+        if (opts?.skipStoreGate && facts.length > 0 && queuedRemovals.length > 0
+          && facts.every((p) => landed.has(p)) && !queuedRemovals.some((r) => landed.has(r.payload))) {
+          oldRemains = true;
+          stored = facts.length;
+        }
         if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) quotaRefusedAt = Date.now();
         batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${submitResult.errors.join('; ')}`;
         logger.warn(batchError);
@@ -2425,7 +2445,7 @@ async function storeExtractedFacts(
   // call will fetch the same on-chain nonce and hit AA25 ("invalid account nonce").
   // Throwing forces all callers (import loops, chunk handlers) to stop submitting.
   if (batchError) {
-    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`), { stored });
+    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`), { stored, oldRemains });
   }
   if (stored === 0 && failedFacts > 0) {
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);

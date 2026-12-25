@@ -429,6 +429,7 @@ Memory works in direct chats. Groups need to be allowed by the owner.
 
 - Direct chats, the command line, the terminal UI and the desktop app work as described in this guide.
 - In a group, a channel or a thread, TotalReclaw does not recall, save or summarize, and every TotalReclaw tool answers `memory_off_in_group`. Nothing said there is kept for later. A webhook counts as a group.
+- A confirmation counts only from the person that was asked. In an allowed group where Hermes does not say who wrote a message (on Hermes 0.22: in every group or thread that members share one session in), the agent cannot take a yes: confirm in your direct chat or in the terminal.
 - A sub-agent follows the chat it was started from. A scheduled job follows the chat it was created in and every chat it delivers to; if one of them is a group that is not allowed, memory is off in the job.
 - A scheduled job that you created in a direct chat has memory when it answers in a direct chat, or only in Hermes' own log (`deliver: local`). The chat that a failure is reported to counts too. Every other job (created on the command line or over the HTTP API, or for a chat that Hermes cannot find) and every worker of the task board has none. To allow them, send `/totalreclaw-groups allow jobs`. Groups stay off in them unless they are allowed.
 - For a task that `/bg` starts, Hermes does not tell every part of the plugin which chat it belongs to. TotalReclaw tools can be off in it, also in a direct chat.
