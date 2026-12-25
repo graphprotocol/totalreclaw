@@ -29,8 +29,9 @@ Your job is to capture what turn-by-turn extraction MISSED. Focus on:
 Do NOT repeat facts already stored. Only add genuinely new information that provides
 broader context a future conversation would benefit from.
 
-Leave out memory work: requests to save, change or forget a memory, and the
-answers to them. What was decided or done stays in, also work on files and code,
+Leave out memory work: requests to save, change, forget or pin a memory or to
+allow memory in a chat, the answers to them, rules for deleting, and how this
+memory works. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
 A thing the user asked you to forget or not to store is left
 out, with everything said about it. Example: the user has you forget their address
@@ -438,6 +439,15 @@ mod tests {
         assert!(DEBRIEF_SYSTEM_PROMPT.contains("Maximum 5 items"));
         assert!(DEBRIEF_SYSTEM_PROMPT.contains("{already_stored_facts}"));
         assert!(DEBRIEF_SYSTEM_PROMPT.contains("summary|context"));
+    }
+
+    #[test]
+    fn test_prompt_leaves_out_talk_about_the_memory_itself() {
+        let one_line = DEBRIEF_SYSTEM_PROMPT.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(
+            "change, forget or pin a memory or to allow memory in a chat, the answers to them, \
+             rules for deleting, and how this memory works."
+        ));
     }
 
     /// The Python copy is the same text. It writes "--" for the dash.

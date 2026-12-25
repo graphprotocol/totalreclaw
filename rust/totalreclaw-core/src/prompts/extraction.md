@@ -22,6 +22,12 @@ Rules:
    NOT user preferences or claims worth storing. Genuine preferences that
    happen to mention encryption (e.g., "I like using Signal because it's
    encrypted") ARE valid and should be extracted.
+   Nothing about this memory itself: no request to remember, forget, pin or
+   allow something, nothing about what was or was not stored or how the memory
+   works, and no rule that only repeats what it already does (delete when
+   asked, never save passwords); one like "never save my health data" stays.
+   Still extract the fact inside "remember that ...", and facts where memory
+   is only the subject (memory chips, a relative's memory loss).
 7. NEVER extract secrets or sensitive identifiers: passwords, PINs, API
    keys, access tokens, private keys, wallet recovery phrases, payment card
    numbers, bank account numbers (IBAN), or government ID numbers (passport,

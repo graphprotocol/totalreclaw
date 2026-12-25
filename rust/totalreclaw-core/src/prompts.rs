@@ -188,6 +188,22 @@ mod tests {
         assert!(COMPACTION_SYSTEM_PROMPT.contains("TotalReclaw"));
     }
 
+    /// Automatic memory stored notes about memory itself. The plugin and MCP
+    /// copies of the prompts have the same sentence; their tests read it here.
+    #[test]
+    fn prompts_leave_out_talk_about_the_memory_itself() {
+        const RULE: &str = "Nothing about this memory itself: no request to remember, forget, pin \
+            or allow something, nothing about what was or was not stored or how the memory \
+            works, and no rule that only repeats what it already does (delete when asked, \
+            never save passwords); one like \"never save my health data\" stays. Still \
+            extract the fact inside \"remember that ...\", and facts where memory is only \
+            the subject (memory chips, a relative's memory loss).";
+        let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        for prompt in [EXTRACTION_SYSTEM_PROMPT, COMPACTION_SYSTEM_PROMPT] {
+            assert!(one_line(prompt).contains(RULE));
+        }
+    }
+
     #[test]
     fn prompts_are_distinct() {
         // They share structure but the compaction prompt has the

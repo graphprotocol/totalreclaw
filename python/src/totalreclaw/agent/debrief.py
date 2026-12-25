@@ -86,8 +86,9 @@ Your job is to capture what turn-by-turn extraction MISSED. Focus on:
 Do NOT repeat facts already stored. Only add genuinely new information that provides
 broader context a future conversation would benefit from.
 
-Leave out memory work: requests to save, change or forget a memory, and the
-answers to them. What was decided or done stays in, also work on files and code,
+Leave out memory work: requests to save, change, forget or pin a memory or to
+allow memory in a chat, the answers to them, rules for deleting, and how this
+memory works. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
 A thing the user asked you to forget or not to store is left
 out, with everything said about it. Example: the user has you forget their address
@@ -244,8 +245,9 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 
 Do NOT repeat facts already stored.
 
-Leave out memory work: requests to save, change or forget a memory, and the
-answers to them. What was decided or done stays in, also work on files and code,
+Leave out memory work: requests to save, change, forget or pin a memory or to
+allow memory in a chat, the answers to them, rules for deleting, and how this
+memory works. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
 A thing the user asked you to forget or not to store is left
 out in every field, with everything said about it. Example: the user has you
@@ -272,8 +274,9 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 
 Do NOT repeat facts already stored.
 
-Leave out memory work: requests to save, change or forget a memory, and the
-answers to them. What was decided or done stays in, also work on files and code,
+Leave out memory work: requests to save, change, forget or pin a memory or to
+allow memory in a chat, the answers to them, rules for deleting, and how this
+memory works. What was decided or done stays in, also work on files and code,
 and also when the user asked you to remember it.
 A thing the user asked you to forget or not to store is left
 out in every field, with everything said about it. Example: the user has you
