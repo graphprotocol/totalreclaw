@@ -128,6 +128,40 @@ def test_a_queued_conversation_counts_from_its_own_time(env):  # noqa: F811
     assert _texts(vault) == [WIKI]
 
 
+def test_a_compaction_and_the_summary_after_it_leave_the_thing_out(env):  # noqa: F811
+    """The text for the compaction holds what was just stored, so not the
+    forgotten fact. The host can give the chat a new id after a compaction: the
+    forget was then said under the old one."""
+    from totalreclaw.hermes import hooks
+    from totalreclaw.hermes.memory_provider import TotalReclawMemoryProvider
+
+    state, client, vault = env
+    provider = TotalReclawMemoryProvider(state)
+    provider._chat_id = "before"
+    state.activate_conversation("before")
+    _talk(state)
+    _forget(client)
+    jazz = "User likes jazz"
+    with _extract_returning([(ALLERGY, "claim"), (jazz, "preference")]):
+        text = provider.on_pre_compress(messages=[])
+    assert jazz in text and "peanut" not in text.lower() and "allerg" not in text.lower()
+
+    state.activate_conversation("after")
+    _talk(state)
+    crystals = []
+
+    async def generate(messages, stored, **kwargs):
+        crystals.append(_crystal())
+        return crystals[-1]
+
+    with patch.object(lifecycle, "generate_crystal", new=generate), _extract_returning([]), \
+         patch.object(hooks, "_stage_estimate", return_value=0.0):
+        hooks.on_session_finalize(state)
+    assert len(crystals) == 2
+    assert _texts(vault) == [jazz, WIKI, WIKI]
+    assert not any("allerg" in json.dumps(c.to_metadata()).lower() for c in crystals)
+
+
 def test_asked_about_again_counts_like_forgotten(env):  # noqa: F811
     from totalreclaw.hermes import tools
 
