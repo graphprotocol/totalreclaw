@@ -3633,9 +3633,8 @@ const plugin = {
           importCmd
             .command('from', { isDefault: true })
             .description(
-              'Start an import from a source tool. Conversation sources (ChatGPT/Claude/Gemini) ' +
-              'run in the background; poll with `import status`. Pre-structured sources (Mem0/MCP) ' +
-              'store synchronously.',
+              'Start an import from a source tool. The command runs until the import is done; ' +
+              'if it is stopped, `--resume <id>` goes on.',
             )
             .argument('<source>', 'mem0 | mcp-memory | chatgpt | claude | gemini')
             .option('--file <path>', 'Path to the source file on disk')
@@ -3672,12 +3671,40 @@ const plugin = {
                   dry_run: opts.dryRun,
                   resume_id: opts.resume,
                 };
+                // Progress goes to stderr: with --json, stdout is one line.
+                const say = (line: string): void => {
+                  try { process.stderr.write(`${line}\n`); } catch { /* the terminal is gone */ }
+                };
+                let stop: (() => void) | undefined;
+                const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+                const onSignal = (signal: NodeJS.Signals): void => {
+                  stop?.();
+                  process.exit(signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143);
+                };
+                let told = '';
                 // Without --yes the importer asks, after it has read the source.
                 const importResult = await handlePluginImportFrom(
                   { ...request, disclosure_confirmed: opts.yes === true },
                   api.logger,
                   askImportConsent,
+                  {
+                    started: ({ importId, parts, minutes, resume, stop: stopIt }) => {
+                      say(`Import ${importId}: ${parts} parts, about ${minutes} min. Leave this command running until it ends. ` +
+                        `If it is stopped, go on with ${resume}.`);
+                      stop = () => {
+                        stopIt();
+                        say(`\nStopped. Go on with ${resume}.`);
+                      };
+                      // Ahead of the host's own handlers, which may end the process.
+                      for (const signal of signals) process.prependOnceListener(signal, onSignal);
+                    },
+                    progress: (read, parts, stored) => {
+                      const line = `${read} of ${parts} parts read, ${stored} facts stored.`;
+                      if (line !== told) say((told = line));
+                    },
+                  },
                 );
+                for (const signal of signals) process.removeListener(signal, onSignal);
                 if (['consent_required', 'declined', 'unknown_provider'].includes(String(importResult.reason))) {
                   process.exitCode = 1;
                 }
@@ -3685,9 +3712,7 @@ const plugin = {
                 if (opts.json) {
                   process.stdout.write(JSON.stringify(importResult) + '\n');
                 } else {
-                  // Human-readable summary. The handler already returns a
-                  // `message` for chunked (background) imports; for direct
-                  // stores + dry runs, synthesize a short summary.
+                  // Human-readable summary.
                   if (importResult.success === false) {
                     // Blocked by the plan gate (#911) or failed: say so plainly
                     // instead of a misleading "Imported 0/0 facts".
@@ -3706,10 +3731,11 @@ const plugin = {
                         `Dry run: found ${importResult.total_found} facts. Confirm without --dry-run to import.\n`,
                       );
                     }
-                  } else if (importResult.import_id && importResult.status === 'running') {
+                  } else if (importResult.status) {
                     process.stdout.write(
-                      `${importResult.message}\nImport id: ${importResult.import_id}\n`,
+                      `Import ${importResult.import_id}: ${importResult.status}, ${importResult.imported} facts stored.\n`,
                     );
+                    for (const line of importResult.warnings as string[]) process.stdout.write(`${line}\n`);
                   } else {
                     const stored = importResult.imported as number | undefined;
                     const total = importResult.total_found as number | undefined;
@@ -3731,7 +3757,7 @@ const plugin = {
 
           importCmd
             .command('status')
-            .description('Check progress of a background import. Omit --id for the most recent active import.')
+            .description('Check progress of an import. Omit --id for the most recent active import.')
             .option('--id <importId>', 'Import id (from `import from`). Omit for most-recent active.')
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
             .action(async (opts: { id?: string; json?: boolean }) => {
@@ -3776,7 +3802,7 @@ const plugin = {
 
           importCmd
             .command('abort')
-            .description('Cancel a running background import. Already-stored facts are kept.')
+            .description('Cancel an import. Already-stored facts are kept.')
             .argument('<importId>', 'Import id to abort (from `import from` or `import status`)')
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
             .action(async (importId: string, opts: { json?: boolean }) => {
