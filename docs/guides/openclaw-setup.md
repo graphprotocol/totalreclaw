@@ -135,7 +135,7 @@ openclaw plugins enable totalreclaw
 
 Run it after every install. On a clean install it does nothing. On a reinstall over old config the memory slot can stay at `memory-core`, `openclaw plugins inspect totalreclaw` shows `Status: disabled`, `openclaw totalreclaw status` says `unknown command`, and pairing fails with a 502. This command fixes it.
 
-On load the plugin writes two host settings if they are unset (`plugins.entries.totalreclaw.hooks.allowConversationAccess = true` and `channels.telegram.streaming.mode = "off"`) and asks the gateway to restart (not with `commands.restart: false`, and at most once in 10 minutes). If it does not ask, ask the user to restart the gateway. A `false` that you set stays, and OpenClaw may then block automatic recall and extraction.
+On load the plugin writes two host settings if they are unset (`plugins.entries.totalreclaw.hooks.allowConversationAccess = true` and `channels.telegram.streaming.mode = "off"`), on some versions a third ([memory-core](#openclaws-memory-core-202681-to-2026119)), and asks the gateway to restart (not with `commands.restart: false`, and at most once in 10 minutes). If it does not ask, ask the user to restart the gateway. A `false` that you set stays, and OpenClaw may then block automatic recall and extraction.
 
 Notes:
 - Newer OpenClaw versions look on ClawHub first. The `npm:` prefix names the source.

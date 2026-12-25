@@ -404,7 +404,7 @@ const TEST_HEADER = '# Memory\n\n> TotalReclaw is active. Test header.\n\n';
   const ours = { slots: { memory: 'totalreclaw' }, entries: { totalreclaw: { hooks: { allowConversationAccess: true } } } };
   const core = (p: string) => JSON.parse(fs.readFileSync(p, 'utf-8')).plugins.entries?.['memory-core'];
 
-  for (const version of ['2026.8.1', '2026.9.2', '2026.11.9']) {
+  for (const version of ['2026.8.1', '2026.9.2', '2026.9.2-beta.1', '2026.11.9', '2026.11.9-1']) {
     const p = make(`hit-${version}`, ours);
     assertEq(memoryCoreNote(p, version)?.on, true, `memory-core ${version}: before the patch it is on`);
     assertEq(patchOpenClawConfig(p, version), 'patched', `memory-core ${version}: patched`);
@@ -414,7 +414,7 @@ const TEST_HEADER = '# Memory\n\n> TotalReclaw is active. Test header.\n\n';
     assertEq(note?.on, false, `memory-core ${version}: the note says it is off`);
     assert(/dreaming is off/.test(note?.text ?? '') && /plugins\.entries\.memory-core\.enabled to true/.test(note?.text ?? ''), `memory-core ${version}: the note says what goes with it and how to undo`);
   }
-  for (const version of ['2026.7.9', '2026.11.10', '2026.12.19', undefined]) {
+  for (const version of ['2026.7.9', '2026.11.10', '2026.11.10-1', '2026.12.19', '2026.9', undefined]) {
     const p = make(`miss-${version}`, ours);
     assertEq(patchOpenClawConfig(p, version), 'unchanged', `memory-core ${version}: nothing changed`);
     assertEq(memoryCoreNote(p, version), undefined, `memory-core ${version}: no note`);
