@@ -160,16 +160,16 @@ describe('DEBRIEF_SYSTEM_PROMPT', () => {
     const plugin = fs.readFileSync(path.join(__dirname, '../../skill/plugin/extraction/extractor.ts'), 'utf8');
     const times = (text: string) => text.replace(/\s+/g, ' ').split(rule).length - 1;
     expect(times(DEBRIEF_SYSTEM_PROMPT)).toBe(1);
-    expect(times(debriefToolDefinition.description)).toBe(1); // for `crystal` and for `facts`
+    expect(times(debriefToolDefinition.inputSchema.properties.crystal.description)).toBe(1);
     expect(times(SERVER_GUIDE)).toBe(1);
     expect(times(plugin)).toBe(3);
   });
 
   test('the tool and the guide leave out what the user asked to forget', () => {
-    const { description } = debriefToolDefinition;
-    expect(description).toMatch(/WHAT TO LEAVE OUT \(crystal and facts\)/);
-    for (const text of [description, SERVER_GUIDE]) {
+    const { crystal, facts } = debriefToolDefinition.inputSchema.properties;
+    for (const text of [crystal.description, SERVER_GUIDE]) {
       expect(text).toMatch(/Write nothing about a thing the user asked to forget or not to store, not even that they asked/);
     }
+    expect(facts.description).toMatch(/Leave out the same as in `crystal`.*asked to forget or not to store/);
   });
 });

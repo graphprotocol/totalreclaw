@@ -175,12 +175,6 @@ export const debriefToolDefinition = {
     '- casual chat / Q&A — adds noise\n' +
     '- no prior totalreclaw_remember — no context\n' +
     '- unsure → skip; debriefs rare\n' +
-    '\nWHAT TO LEAVE OUT (crystal and facts):\n' +
-    '- Leave out memory work: requests to save, change or forget a memory, and the answers to them. ' +
-    'What was decided or done stays in, also work on files and code, and also when the user asked you to remember it' +
-    ' ("Remember that we take the blue logo": the choice of the logo stays in).\n' +
-    '- Write nothing about a thing the user asked to forget or not to store, not even that they asked.\n' +
-    '- Nothing else left → do not call this tool.\n' +
     '\nPARAMS: crystal {narrative (req), ...} preferred, or legacy facts[]; one of the two is required.',
   inputSchema: {
     type: 'object',
@@ -189,7 +183,14 @@ export const debriefToolDefinition = {
     properties: {
       crystal: {
         type: 'object',
-        description: 'Preferred. Structured Crystal session summary (narrative required).',
+        // Here and not in the tool description, which is limited to 500 characters.
+        description:
+          'Preferred. Structured Crystal session summary (narrative required). ' +
+          'Leave out memory work: requests to save, change or forget a memory, and the answers to them. ' +
+          'What was decided or done stays in, also work on files and code, and also when the user asked you to remember it' +
+          ' ("Remember that we take the blue logo": the choice of the logo stays in). ' +
+          'Write nothing about a thing the user asked to forget or not to store, not even that they asked. ' +
+          'Nothing else left: do not call this tool.',
         properties: {
           narrative: { type: 'string', description: '1-2 sentence session summary (will be embedded)' },
           key_outcomes: { type: 'array', items: { type: 'string' }, description: 'Decisions made, bugs fixed, conclusions reached' },
@@ -203,7 +204,9 @@ export const debriefToolDefinition = {
       },
       facts: {
         type: 'array',
-        description: 'Legacy (backward compat). Free-form debrief items; used only when `crystal` is absent.',
+        description:
+          'Legacy (backward compat). Free-form debrief items; used only when `crystal` is absent. ' +
+          'Leave out the same as in `crystal`: memory work, and everything about a thing the user asked to forget or not to store.',
         items: {
           type: 'object',
           properties: {
