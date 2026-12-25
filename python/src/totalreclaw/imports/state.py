@@ -79,6 +79,9 @@ class ImportState:
     given_up_conversations: list = field(default_factory=list)
     #: The same for parts that are still open (at most 20).
     open_conversations: list = field(default_factory=list)
+    #: ``import_batch`` only: what each call left, by its offset, so that a call
+    #: that runs a range again replaces what was left there.
+    left_by_offset: dict = field(default_factory=dict)
 
 
 def _coerce_state(data: dict) -> "ImportState":

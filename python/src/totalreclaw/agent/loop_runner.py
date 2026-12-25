@@ -237,7 +237,24 @@ def submit_background(coro: Coroutine[Any, Any, _T]) -> "concurrent.futures.Futu
     with _singleton_lock:
         if _background is None:
             _background = _SyncLoopRunner("totalreclaw-background-loop")
+            atexit.register(_stop_background)
     return asyncio.run_coroutine_threadsafe(coro, _background._loop)
+
+
+def _stop_background() -> None:
+    """End the background loop before the interpreter goes down.
+
+    A daemon thread that is still in the embedding model then would abort the
+    process (exit code 134). The loop cancels its tasks, so each import records
+    that it stopped. One embedding can take more than a second, hence 5 s.
+    """
+    global _background
+    if _background is not None:
+        try:
+            _background.shutdown(timeout=5.0)
+        except Exception:  # pragma: no cover — best-effort exit-time shutdown
+            pass
+        _background = None
 
 
 def is_runner_loop(loop: asyncio.AbstractEventLoop) -> bool:
