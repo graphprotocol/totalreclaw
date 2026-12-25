@@ -149,9 +149,6 @@ function startServer(): Harness {
       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, tool: name }) }] };
     },
     isManagedMode: () => true,
-    getClient: async () => {
-      throw new Error('getClient must not be called in these tests');
-    },
   };
   const handle = serveTotalReclawStdio(deps, {
     transport: new StdioServerTransport(toServer, fromServer),

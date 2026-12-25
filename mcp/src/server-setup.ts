@@ -1,15 +1,14 @@
 /**
  * MCP server construction + request-handler wiring for TotalReclaw.
  *
- * `index.ts` owns the storage-mode state (subgraph keys / self-hosted client)
+ * `index.ts` owns the account state (subgraph keys)
  * and the concrete tool handlers; this module owns the plumbing that connects
  * an MCP TypeScript SDK v2 (`@modelcontextprotocol/server`) `Server` to that
  * logic:
  *   - tools/list     → the single `TOOL_MANIFEST`.
  *   - tools/call     → the injected dispatch router (see `dispatch.ts`).
- *   - resources/*    → the memory-context resource (self-hosted only).
+ *   - resources/*    → the usage guide; the memory-context resource says how to recall.
  *   - prompts/*      → the instruction + auto-memory prompt fallbacks.
- *   - Cache wiring   → invalidate the memory-context cache on remember/mutate.
  *
  * Dual-era stdio (DEP-15): `serveTotalReclawStdio` hands a server FACTORY to
  * the SDK's `serveStdio`, which reads the client's opening message and pins
@@ -33,7 +32,6 @@ import {
 } from '@modelcontextprotocol/server';
 import { serveStdio, type StdioServerHandle } from '@modelcontextprotocol/server/stdio';
 
-import type { TotalReclaw } from '@totalreclaw/client';
 import type { ToolResponse } from './tools/types.js';
 import { TOOL_MANIFEST } from './dispatch.js';
 import {
@@ -43,13 +41,8 @@ import {
   PROMPT_DEFINITIONS,
   getPromptMessages,
 } from './prompts.js';
-import {
-  memoryContextResource,
-  readMemoryContext,
-  invalidateMemoryContextCache,
-} from './resources/index.js';
+import { memoryContextResource } from './resources/index.js';
 import { observeClientInfo } from './client-identity.js';
-import { setOnRememberCallback } from './tools/remember.js';
 import { createRequire } from 'node:module';
 
 /** Package version, read from package.json (src/ and dist/ are both one level below it). */
@@ -90,18 +83,10 @@ export const SERVER_CAPABILITIES = {
 export interface ServerSetupDeps {
   /** CallTool router built by `createCallToolHandler` in `index.ts`. */
   callTool: (name: string, args: unknown) => Promise<ToolResponse>;
-  /** True when running against the managed service (subgraph) — no resource reads. */
+  /** True once an account is loaded. */
   isManagedMode: () => boolean;
-  /**
-   * True while no account is configured (no credentials yet). The memory-context
-   * resource must not build the self-hosted client then: that path registers a
-   * user against the relay. Optional; omitted means "treat as configured".
-   */
-  isUnconfigured?: () => boolean;
   /** Why a set-up account could not be loaded; `undefined` when there is none. */
   unconfiguredReason?: () => string | undefined;
-  /** Lazily build/return the self-hosted client (resource reads only). */
-  getClient: () => Promise<TotalReclaw>;
 }
 
 /** Options for {@link serveTotalReclawStdio}. */
@@ -122,8 +107,7 @@ export interface ServeTotalReclawStdioOptions {
 }
 
 /**
- * Construct one MCP `Server` and register every request handler + the
- * remember-triggered cache invalidation. Era-blind: the stdio entry decides
+ * Construct one MCP `Server` and register every request handler. Era-blind: the stdio entry decides
  * the era and the SDK's per-era wire codec encodes the results.
  */
 export function createTotalReclawServer(deps: ServerSetupDeps): Server {
@@ -134,17 +118,6 @@ export function createTotalReclawServer(deps: ServerSetupDeps): Server {
       instructions: SERVER_INSTRUCTIONS,
     },
   );
-
-  // When facts are stored, invalidate the memory-context resource cache and
-  // notify the client that the resource has changed. On a 2026-07-28
-  // connection the SDK delivers this only to an open `subscriptions/listen`
-  // subscription that asked for resource updates (and drops it otherwise).
-  setOnRememberCallback(() => {
-    invalidateMemoryContextCache();
-    server
-      .sendResourceUpdated({ uri: memoryContextResource.uri })
-      .catch((err) => console.error('Failed to send resource update:', err));
-  });
 
   // ── Tools ──────────────────────────────────────────────────────────────
   server.setRequestHandler('tools/list', async (_request, ctx) => {
@@ -181,42 +154,13 @@ export function createTotalReclawServer(deps: ServerSetupDeps): Server {
     }
 
     if (uri === memoryContextResource.uri) {
-      // The managed service does not support resource reads yet.
-      if (deps.isManagedMode()) {
-        return {
-          contents: [
-            {
-              uri: memoryContextResource.uri,
-              mimeType: 'text/markdown',
-              text: '*Memory context resource is not available with the managed service. Use totalreclaw_recall to search memories.*',
-            },
-          ],
-        };
-      }
-
-      // No account yet: answer with text instead of constructing the
-      // self-hosted client (init + register against the relay).
-      if (deps.isUnconfigured?.()) {
-        return {
-          contents: [
-            {
-              uri: memoryContextResource.uri,
-              mimeType: 'text/markdown',
-              text: deps.unconfiguredReason?.()
-                ? `*Memory context is not available: ${deps.unconfiguredReason()}*`
-                : '*Memory context is not available yet: TotalReclaw is not configured. Run totalreclaw_pair to set up an account, then use totalreclaw_recall to search memories.*',
-            },
-          ],
-        };
-      }
-
-      const client = await deps.getClient();
-      const content = await readMemoryContext(client);
-      return {
-        contents: [
-          { uri: memoryContextResource.uri, mimeType: 'text/markdown', text: content },
-        ],
-      };
+      const reason = deps.unconfiguredReason?.();
+      const text = deps.isManagedMode()
+        ? '*Memory context resource is not available with the managed service. Use totalreclaw_recall to search memories.*'
+        : reason
+          ? `*Memory context is not available: ${reason}*`
+          : '*Memory context is not available yet: TotalReclaw is not configured. Run totalreclaw_pair to set up an account, then use totalreclaw_recall to search memories.*';
+      return { contents: [{ uri: memoryContextResource.uri, mimeType: 'text/markdown', text }] };
     }
 
     throw new Error(`Unknown resource: ${uri}`);

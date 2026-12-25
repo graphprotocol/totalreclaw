@@ -1,19 +1,11 @@
 /**
  * Shared runtime helpers for the TotalReclaw MCP tool handlers.
  *
- * Two concerns live here so the whole tool surface stays consistent:
- *
- * 1. Memory-identifier resolution. The canonical parameter name is
- *    `memory_id`; `fact_id` is accepted everywhere as a documented back-compat
- *    alias (older hosts + the pin/forget tools predate the v1 rename). A single
- *    resolver keeps the precedence rule (canonical wins) in one place.
- *
- * 2. The tool-response error envelope. Every handler returns the same
- *    `{ content: [{ type: 'text', text: JSON.stringify({ success:false, error }) }] }`
- *    shape on failure; `toolError` builds it so call sites don't re-spell it.
+ * Memory-identifier resolution. The canonical parameter name is `memory_id`;
+ * `fact_id` is accepted everywhere as a documented back-compat alias (older
+ * hosts + the pin/forget tools predate the v1 rename). A single resolver keeps
+ * the precedence rule (canonical wins) in one place.
  */
-
-import type { ToolResponse } from './types.js';
 
 export const MEMORY_ID_REQUIRED_MESSAGE =
   'Invalid input: memory_id (or its back-compat alias fact_id) must be a non-empty string';
@@ -51,22 +43,4 @@ export function resolveMemoryId(args: unknown): ResolvedMemoryId {
   const id = pickMemoryId(args);
   if (!id) return { ok: false, memoryId: '', error: MEMORY_ID_REQUIRED_MESSAGE };
   return { ok: true, memoryId: id, error: '' };
-}
-
-/**
- * Build the standard failure envelope. `extra` merges additional fields into
- * the JSON payload (e.g. forget's `deleted_count` / `fact_ids`).
- */
-export function toolError(
-  error: string,
-  extra: Record<string, unknown> = {},
-): ToolResponse {
-  return {
-    content: [
-      {
-        type: 'text',
-        text: JSON.stringify({ success: false, ...extra, error }),
-      },
-    ],
-  };
 }

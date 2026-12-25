@@ -6,7 +6,7 @@
  * timing data is deliberately never added to the tool response.
  */
 
-export type RecallTimingPath = 'managed' | 'self-hosted';
+export type RecallTimingPath = 'managed';
 
 export interface RecallTimer {
   /** Record the time elapsed since the previous mark (or start) under `stage`. */

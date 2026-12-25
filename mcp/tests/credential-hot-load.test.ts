@@ -72,7 +72,6 @@ function writeLegacyCreds(mnemonic: string): void {
 }
 
 interface HarnessOptions {
-  selfHosted?: boolean;
   resolve?: () => ReturnType<typeof resolveManagedCredential>;
   initDelay?: Promise<void>;
   initFailsOnce?: boolean;
@@ -94,7 +93,6 @@ function makeHarness(opts: HarnessOptions = {}) {
   let failOnce = opts.initFailsOnce === true;
   const activator = createCredentialActivator<FakeState>({
     credentialsPath: credsPath,
-    isSelfHosted: () => opts.selfHosted === true,
     resolveCredential: () => {
       h.resolveCalls++;
       return opts.resolve ? opts.resolve() : resolveManagedCredential({ credentialsPath: credsPath, env: {} });
@@ -410,16 +408,6 @@ describe('Trigger B: credentials.json written by another process', () => {
     await dispatch('totalreclaw_pair', {});
     await dispatch('totalreclaw_support', {});
     expect(tryReload).not.toHaveBeenCalled();
-  });
-
-  it('self-hosted mode: reload is a no-op in both triggers', async () => {
-    const hx = makeHarness({ selfHosted: true });
-    writeLegacyCreds(MNEMONIC_A);
-    await hx.activator.tryReload();
-    await hx.activator.reloadAfterPair();
-    expect(hx.h.resolveCalls).toBe(0);
-    expect(hx.h.initCalls).toBe(0);
-    expect(hx.mode()).toBe('unconfigured');
   });
 });
 

@@ -12,15 +12,14 @@ import {
   TOOL_MANIFEST,
   createCallToolHandler,
   SUBGRAPH_POLICY,
-  HTTP_POLICY,
   type DispatchDeps,
   type HandlerBundle,
   type ServerMode,
 } from '../src/dispatch';
 import type { ToolResponse } from '../src/tools/types';
 
-// The manifest is mode-independent: ListTools advertises the same tools in
-// both storage modes; gating happens at dispatch time, not in the manifest.
+// The manifest is mode-independent: ListTools advertises the same tools with
+// and without an account; gating happens at dispatch time, not in the manifest.
 const EXPECTED_TOOL_NAMES = [
   'totalreclaw_remember',
   'totalreclaw_recall',
@@ -64,9 +63,8 @@ class AuthError extends Error {
 interface HarnessOptions {
   mode?: ServerMode;
   common?: HandlerBundle;
-  http?: HandlerBundle;
   subgraph?: HandlerBundle;
-  /** Force resolveBundle to reject (simulates e.g. self-hosted client init failure). */
+  /** Force resolveBundle to reject . */
   bundleError?: Error;
 }
 
@@ -90,9 +88,9 @@ function makeHarness(opts: HarnessOptions = {}): Harness {
       return ok({ tool: 'pair' });
     },
     common: opts.common ?? {},
-    resolveBundle: async (mode) => {
+    resolveBundle: async () => {
       if (opts.bundleError) throw opts.bundleError;
-      return (mode === 'subgraph' ? opts.subgraph : opts.http) ?? {};
+      return opts.subgraph ?? {};
     },
     isQuotaExceededError: (e) => e instanceof QuotaError,
     quotaExceededResponse: () => ({ ...ok({ error: 'quota_exceeded' }), isError: true }),
@@ -122,18 +120,13 @@ describe('dispatch: tool manifest', () => {
     const names = TOOL_MANIFEST.map((t) => t.name);
     expect(new Set(names).size).toBe(names.length);
   });
-
-  it('is identical across storage modes (gating is at dispatch time)', () => {
-    // There is a single manifest constant; both modes serve it verbatim.
-    expect(TOOL_MANIFEST.map((t) => t.name)).toEqual(EXPECTED_TOOL_NAMES);
-  });
 });
 
 describe('dispatch: routing to handlers', () => {
   it('routes a known tool to its bound handler and returns the result', async () => {
     const h = makeHarness({
-      mode: 'http',
-      http: {
+      mode: 'subgraph',
+      subgraph: {
         totalreclaw_recall: async (args) => ok({ routed: 'recall', echoed: args }),
       },
     });
@@ -143,26 +136,11 @@ describe('dispatch: routing to handlers', () => {
     expect(body.echoed).toEqual({ query: 'x' });
   });
 
-  it('routes the same tool name to different handlers per mode', async () => {
-    const http = makeHarness({
-      mode: 'http',
-      http: { totalreclaw_export: async () => ok({ from: 'http' }) },
-      subgraph: { totalreclaw_export: async () => ok({ from: 'subgraph' }) },
-    });
-    const sub = makeHarness({
-      mode: 'subgraph',
-      http: { totalreclaw_export: async () => ok({ from: 'http' }) },
-      subgraph: { totalreclaw_export: async () => ok({ from: 'subgraph' }) },
-    });
-    expect(parse(await http.dispatch('totalreclaw_export', {})).from).toBe('http');
-    expect(parse(await sub.dispatch('totalreclaw_export', {})).from).toBe('subgraph');
-  });
-
   it('routes mode-independent common tools before resolving the mode bundle', async () => {
     // resolveBundle rejects, yet the common handler still answers — proving
     // status/upgrade/account never depend on the (possibly failing) client.
     const h = makeHarness({
-      mode: 'http',
+      mode: 'subgraph',
       bundleError: new Error('client init failed'),
       common: { totalreclaw_status: async () => ok({ tool: 'status' }) },
     });
@@ -173,7 +151,7 @@ describe('dispatch: routing to handlers', () => {
 
 describe('dispatch: unknown tool', () => {
   it('returns the standard unknown-tool error envelope', async () => {
-    const h = makeHarness({ mode: 'http', http: {} });
+    const h = makeHarness({ mode: 'subgraph', subgraph: {} });
     const res = await h.dispatch('totalreclaw_does_not_exist', {});
     expect(res.isError).toBe(true);
     expect(parse(res).error).toBe('Unknown tool: totalreclaw_does_not_exist');
@@ -182,7 +160,7 @@ describe('dispatch: unknown tool', () => {
 
 describe('dispatch: mode gating', () => {
   it('serves support and pair in every mode, including unconfigured', async () => {
-    for (const mode of ['unconfigured', 'http', 'subgraph'] as ServerMode[]) {
+    for (const mode of ['unconfigured', 'subgraph'] as ServerMode[]) {
       const h = makeHarness({ mode });
       expect(parse(await h.dispatch('totalreclaw_support', { a: 1 })).tool).toBe('support');
       expect(parse(await h.dispatch('totalreclaw_pair', { b: 2 })).tool).toBe('pair');
@@ -203,24 +181,10 @@ describe('dispatch: mode gating', () => {
     expect(parse(res).error).toBe('tool_removed');
   });
 
-  it('a tool present in one mode bundle but absent in the other is gated', async () => {
-    // Mirrors the real wiring: totalreclaw_import_batch exists only in the HTTP
-    // bundle, so managed-service (subgraph) dispatch falls through to unknown.
-    const http = makeHarness({
-      mode: 'http',
-      http: { totalreclaw_import_batch: async () => ok({ routed: true }) },
-      subgraph: {},
-    });
-    const sub = makeHarness({
-      mode: 'subgraph',
-      http: { totalreclaw_import_batch: async () => ok({ routed: true }) },
-      subgraph: {},
-    });
-    expect(parse(await http.dispatch('totalreclaw_import_batch', {})).routed).toBe(true);
-
-    const gated = await sub.dispatch('totalreclaw_import_batch', {});
-    expect(gated.isError).toBe(true);
-    expect(parse(gated).error).toBe('Unknown tool: totalreclaw_import_batch');
+  it('a tool without a handler in the bundle is refused', async () => {
+    const res = await makeHarness({ subgraph: {} }).dispatch('totalreclaw_import_batch', {});
+    expect(res.isError).toBe(true);
+    expect(parse(res).error).toBe('Unknown tool: totalreclaw_import_batch');
   });
 });
 
@@ -246,14 +210,14 @@ describe('dispatch: cross-cutting policy', () => {
 
   it('traps a quota error into the quota envelope for quota-guarded tools', async () => {
     const h = makeHarness({
-      mode: 'http',
-      http: {
+      mode: 'subgraph',
+      subgraph: {
         totalreclaw_remember: async () => {
           throw new QuotaError();
         },
       },
     });
-    expect(HTTP_POLICY.totalreclaw_remember.quotaGuard).toBe(true);
+    expect(SUBGRAPH_POLICY.totalreclaw_remember.quotaGuard).toBe(true);
     const res = await h.dispatch('totalreclaw_remember', { fact: 'x' });
     expect(res.isError).toBe(true);
     expect(parse(res).error).toBe('quota_exceeded');
@@ -281,8 +245,8 @@ describe('dispatch: cross-cutting policy', () => {
 describe('dispatch: error funnel', () => {
   it('maps quota errors from non-guarded tools to the quota envelope', async () => {
     const h = makeHarness({
-      mode: 'http',
-      http: {
+      mode: 'subgraph',
+      subgraph: {
         totalreclaw_recall: async () => {
           throw new QuotaError();
         },
@@ -294,8 +258,8 @@ describe('dispatch: error funnel', () => {
 
   it('maps auth errors to the auth-hint envelope', async () => {
     const h = makeHarness({
-      mode: 'http',
-      http: {
+      mode: 'subgraph',
+      subgraph: {
         totalreclaw_recall: async () => {
           throw new AuthError();
         },
@@ -308,8 +272,8 @@ describe('dispatch: error funnel', () => {
 
   it('maps any other handler error to a generic error envelope', async () => {
     const h = makeHarness({
-      mode: 'http',
-      http: {
+      mode: 'subgraph',
+      subgraph: {
         totalreclaw_recall: async () => {
           throw new Error('boom');
         },
@@ -321,7 +285,7 @@ describe('dispatch: error funnel', () => {
   });
 
   it('maps a bundle-resolution failure (e.g. client init) to a generic error', async () => {
-    const h = makeHarness({ mode: 'http', bundleError: new Error('client down') });
+    const h = makeHarness({ mode: 'subgraph', bundleError: new Error('client down') });
     const res = await h.dispatch('totalreclaw_recall', { query: 'x' });
     expect(res.isError).toBe(true);
     expect(parse(res).error).toBe('client down');

@@ -72,9 +72,6 @@ function startServer() {
     callTool: async (): Promise<ToolResponse> =>
       withSetupNote({ content: [{ type: 'text', text: '{"tier":"free"}' }] }, getClientInfo(server)?.name),
     isManagedMode: () => true,
-    getClient: async () => {
-      throw new Error('unused');
-    },
   };
   const handle: StdioServerHandle = serveTotalReclawStdio(deps, {
     transport: new StdioServerTransport(toServer, fromServer),

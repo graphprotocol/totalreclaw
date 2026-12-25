@@ -13,7 +13,6 @@ import {
   VALID_MEMORY_SCOPES,
   type MemoryScope,
 } from '../v1-types.js';
-import type { ToolContext } from './types.js';
 import { resolveMemoryId } from './helpers.js';
 import { pinConfirmTokenSchema, type PinConfirmInput } from '../pin-confirm.js';
 import {
@@ -135,19 +134,6 @@ export async function executeSetScope(
     newScope,
     'set_scope',
     confirm,
-  );
-}
-
-export async function handleSetScope(
-  _ctx: ToolContext,
-  args: unknown,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const validation = validateSetScopeArgs(args);
-  if (!validation.ok) {
-    return errorResponse(validation.error);
-  }
-  return errorResponse(
-    'Set-scope is only supported with the managed service. Self-hosted mode does not yet implement v1 supersession.',
   );
 }
 

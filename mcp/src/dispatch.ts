@@ -1,15 +1,12 @@
 /**
  * Single tool-dispatch table for the TotalReclaw MCP server.
  *
- * The server serves two storage-mode pipelines — self-hosted (`http`) and
- * managed service (`subgraph`) — that used to live in two parallel `switch`
- * statements plus per-tool glue duplicated across both. This module collapses
- * that into one data-driven router:
+ * One data-driven router for the managed service (`subgraph`):
  *
- *   - `TOOL_MANIFEST` is the mode-independent tool list returned by ListTools.
- *   - `SUBGRAPH_POLICY` / `HTTP_POLICY` capture the per-(tool, mode)
- *     cross-cutting behaviour (quota-error trapping + memory-context cache
- *     invalidation) as data instead of copy-pasted `try`/`catch` arms.
+ *   - `TOOL_MANIFEST` is the tool list returned by ListTools.
+ *   - `SUBGRAPH_POLICY` captures the per-tool cross-cutting behaviour
+ *     (quota-error trapping + memory-context change notice) as data instead of
+ *     copy-pasted `try`/`catch` arms.
  *   - `createCallToolHandler` is the router. The concrete handlers are injected
  *     as pre-bound "bundles" (name → handler) so this module stays free of the
  *     crypto/subgraph weight and is unit-testable with fakes.
@@ -48,12 +45,11 @@ import { pinToolDefinition, unpinToolDefinition } from './tools/pin.js';
 import { retypeToolDefinition } from './tools/retype.js';
 import { setScopeToolDefinition } from './tools/set-scope.js';
 
-export type ServerMode = 'http' | 'subgraph' | 'unconfigured';
+export type ServerMode = 'subgraph' | 'unconfigured';
 
 /**
- * The tool list advertised by ListTools. Identical in both storage modes —
- * mode gating happens at dispatch time (an unsupported tool returns a
- * mode-specific error envelope), not in the manifest.
+ * The tool list advertised by ListTools. Always the same: a tool that is not
+ * available says so when it is called.
  */
 export const TOOL_MANIFEST = [
   rememberToolDefinition,
@@ -79,27 +75,26 @@ export const TOOL_MANIFEST = [
   // runtime (they are all `"object"`). The cast keeps ListTools strongly typed.
 ] as Tool[];
 
-/** A tool handler bound to its mode-appropriate context (state or client). */
+/** A tool handler bound to the account state. */
 export type ToolHandler = (args: unknown) => Promise<ToolResponse>;
 
-/** Map of tool name → bound handler for a single storage mode. */
+/** Map of tool name → bound handler. */
 export type HandlerBundle = Partial<Record<string, ToolHandler>>;
 
 /**
  * Cross-cutting behaviour applied around a handler after routing.
  *  - `quotaGuard`: trap QUOTA_EXCEEDED and return the standard quota envelope
- *     instead of letting it bubble (both modes ultimately produce the same
- *     envelope via the top-level catch, but the guard keeps the original
- *     per-tool short-circuit).
- *  - `invalidateCache`: on success, invalidate the memory-context resource
- *     cache and notify subscribers.
+ *     instead of letting it bubble (the top-level catch produces the same
+ *     envelope, but the guard keeps the original per-tool short-circuit).
+ *  - `invalidateCache`: on success, tell subscribers that the memory-context
+ *     resource changed.
  */
 export interface ToolPolicy {
   quotaGuard?: boolean;
   invalidateCache?: boolean;
 }
 
-/** Per-tool policy in managed-service (subgraph) mode. */
+/** Per-tool policy. */
 export const SUBGRAPH_POLICY: Record<string, ToolPolicy> = {
   totalreclaw_remember: { quotaGuard: true, invalidateCache: true },
   totalreclaw_forget: { invalidateCache: true },
@@ -110,17 +105,9 @@ export const SUBGRAPH_POLICY: Record<string, ToolPolicy> = {
   totalreclaw_set_scope: { quotaGuard: true, invalidateCache: true },
 };
 
-/** Per-tool policy in self-hosted (HTTP) mode. */
-export const HTTP_POLICY: Record<string, ToolPolicy> = {
-  totalreclaw_remember: { quotaGuard: true },
-  totalreclaw_forget: { invalidateCache: true },
-  totalreclaw_consolidate: { invalidateCache: true },
-  totalreclaw_debrief: { quotaGuard: true },
-};
-
 /** Injected dependencies the router needs to route and to fail gracefully. */
 export interface DispatchDeps {
-  /** Current storage mode (`http` | `subgraph` | `unconfigured`). */
+  /** Current storage mode (`subgraph` | `unconfigured`). */
   getMode: () => ServerMode;
   /** Support tool handler — reachable in every mode. */
   handleSupport: ToolHandler;
@@ -128,21 +115,16 @@ export interface DispatchDeps {
   handlePair: ToolHandler;
   /**
    * Mode-independent handlers (status / upgrade / account) that talk to the
-   * relay directly. Checked before `resolveBundle` so they never depend on the
-   * lazily-built self-hosted client.
+   * relay directly.
    */
   common: HandlerBundle;
-  /**
-   * Build the handler bundle for a configured mode. Called per request; the
-   * HTTP bundle may lazily construct the self-hosted client and therefore may
-   * throw — the router lets that surface through the shared error funnel.
-   */
-  resolveBundle: (mode: 'http' | 'subgraph') => Promise<HandlerBundle>;
+  /** Build the handler bundle of the loaded account. Called per request. */
+  resolveBundle: () => Promise<HandlerBundle>;
   isQuotaExceededError: (error: unknown) => boolean;
   quotaExceededResponse: () => ToolResponse;
   isAuthError: (error: unknown) => boolean;
   authHintResponse: () => ToolResponse;
-  /** Invalidate the memory-context resource cache + notify subscribers. */
+  /** Tell subscribers that the memory-context resource changed. */
   onMutate: () => void;
   /**
    * Set when startup found a credentials file it could not use (see
@@ -154,7 +136,7 @@ export interface DispatchDeps {
    * Trigger B of the credential hot-load (3.6.1): called on a tool call while
    * unconfigured, before the not-configured envelope. Picks up a credentials
    * file written by another process (or one that changed since startup)
-   * without a host restart. A no-op in self-hosted mode; never throws.
+   * without a host restart. Never throws.
    */
   tryReload?: () => Promise<void>;
 }
@@ -299,16 +281,15 @@ export function createCallToolHandler(
 
     // 5. Configured dispatch, wrapped in the shared quota → auth → generic funnel.
     try {
-      // Mode-independent tools (status / upgrade / account) route first — they
-      // hit the relay directly and must not depend on the self-hosted client.
+      // Status / upgrade / account route first: they hit the relay directly.
       const commonHandler = deps.common[name];
       if (commonHandler) return await commonHandler(args);
 
-      const bundle = await deps.resolveBundle(mode);
+      const bundle = await deps.resolveBundle();
       const handler = bundle[name];
       if (!handler) return unknownToolResponse(name);
 
-      const policy = (mode === 'subgraph' ? SUBGRAPH_POLICY : HTTP_POLICY)[name] ?? {};
+      const policy = SUBGRAPH_POLICY[name] ?? {};
 
       if (policy.quotaGuard) {
         try {

@@ -44,6 +44,7 @@ import {
   writeFileAtomically,
 } from '../subgraph/credentials-copy.js';
 import { notOwnTerminal, type Terminal } from './own-terminal.js';
+import { SELF_HOSTED_MESSAGE, isSelfHostedRequested } from '../self-hosted.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -233,6 +234,11 @@ function printRecoveryPhraseWarning(): void {
 export async function runSetup(
   terminal: Terminal = { env: process.env, stdin: process.stdin, stdout: process.stdout },
 ): Promise<void> {
+  if (isSelfHostedRequested(terminal.env)) {
+    console.error(SELF_HOSTED_MESSAGE);
+    process.exitCode = 1;
+    return;
+  }
   // The wizard prints a new phrase and echoes a typed one (#984).
   const refusal = notOwnTerminal(terminal);
   if (refusal) {
@@ -312,7 +318,7 @@ export async function runSetup(
     console.log('\nKeys derived successfully.');
 
     // ── Step 3: Server URL ────────────────────────────────────────────────
-    // Default to production — only override via TOTALRECLAW_SERVER_URL env var (for self-hosted)
+    // Default to production — only override via TOTALRECLAW_SERVER_URL env var
 
     const serverUrl = process.env.TOTALRECLAW_SERVER_URL || DEFAULT_SERVER_URL;
 

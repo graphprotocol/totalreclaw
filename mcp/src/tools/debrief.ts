@@ -9,11 +9,7 @@
  * — the MCP server does NOT make its own LLM calls.
  */
 
-import { TotalReclaw, FactMetadata } from '@totalreclaw/client';
-import type { ToolContext } from './types.js';
-import { blockedDebriefItem, parseAllowSensitive, screenDebrief } from '../pii.js';
 import { SENSITIVE_PARAM_SCHEMA } from '../sensitive-schema.js';
-import { rethrowIfQuota, shortErrorMessage, logWriteError } from './write-errors.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -23,18 +19,6 @@ export interface DebriefItem {
   text: string;
   type: 'summary' | 'context';
   importance: number;
-}
-
-/** Crystal-shaped session summary provided by the host agent. */
-export interface CrystalInput {
-  narrative: string;
-  key_outcomes?: string[];
-  files_affected?: string[];
-  open_threads?: string[];
-  lessons?: string[];
-  importance?: number;
-  session_id?: string;
-  source_message_ids?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -130,34 +114,6 @@ export function parseDebriefResponse(response: string): DebriefItem[] {
   }
 }
 
-/** Parse and validate a Crystal input from the tool args. */
-function parseCrystalInput(raw: unknown): CrystalInput | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const d = raw as Record<string, unknown>;
-  const narrative = typeof d.narrative === 'string' ? d.narrative.trim() : '';
-  if (narrative.length < 10) return null;
-
-  const strList = (key: string): string[] => {
-    const v = d[key];
-    if (!Array.isArray(v)) return [];
-    return v.map((x) => String(x).trim()).filter((x) => x.length > 0).slice(0, 10);
-  };
-
-  let importance = typeof d.importance === 'number' ? d.importance : 8;
-  importance = Math.max(1, Math.min(10, Math.round(importance)));
-
-  return {
-    narrative: narrative.slice(0, 512),
-    key_outcomes: strList('key_outcomes'),
-    files_affected: strList('files_affected'),
-    open_threads: strList('open_threads'),
-    lessons: strList('lessons'),
-    importance,
-    session_id: typeof d.session_id === 'string' ? d.session_id : undefined,
-    source_message_ids: strList('source_message_ids'),
-  };
-}
-
 // ---------------------------------------------------------------------------
 // Tool Definition
 // ---------------------------------------------------------------------------
@@ -223,105 +179,6 @@ export const debriefToolDefinition = {
   annotations: {
     readOnlyHint: false,
     destructiveHint: false,
-    // Self-hosted debrief stores via client.remember(), which sends no content fingerprint (#784).
     idempotentHint: false,
   },
 };
-
-// ---------------------------------------------------------------------------
-// Handlers
-// ---------------------------------------------------------------------------
-
-/**
- * Handle debrief in HTTP/self-hosted mode: validate, store via TotalReclaw client.
- * Accepts Crystal-shaped input (preferred) or legacy facts array (backward compat).
- */
-export async function handleDebrief(
-  ctx: ToolContext,
-  args: unknown,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const client = ctx.client as TotalReclaw;
-  const input = args as Record<string, unknown>;
-  const allowSensitive = parseAllowSensitive(input?.allow_sensitive);
-
-  // Crystal path (preferred)
-  if (input?.crystal !== undefined) {
-    const crystal = parseCrystalInput(input.crystal);
-    if (!crystal) {
-      return {
-        content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'Invalid crystal: narrative (10+ chars) is required' }) }],
-      };
-    }
-
-    // Only the narrative is stored here (the lists are not).
-    const { notice } = screenDebrief(crystal.narrative, {}, allowSensitive, input.confirm_token);
-    if (notice) {
-      return { content: [{ type: 'text', text: JSON.stringify({ success: false, ...notice }) }] };
-    }
-
-    try {
-      const metadata: FactMetadata = {
-        importance: crystal.importance! / 10,
-        source: 'mcp_debrief',
-        tags: [
-          'subtype:session_crystal',
-          'source:derived',
-          ...(crystal.files_affected && crystal.files_affected.length > 0 ? ['has:files_affected'] : []),
-        ],
-      };
-      const factId = await client.remember(crystal.narrative, metadata);
-      return {
-        content: [{ type: 'text', text: JSON.stringify({ success: true, stored: 1, fact_id: factId, crystal: true }) }],
-      };
-    } catch (error) {
-      rethrowIfQuota(error);
-      const message = shortErrorMessage(error);
-      return {
-        content: [{ type: 'text', text: JSON.stringify({ success: false, error: message }) }],
-      };
-    }
-  }
-
-  // Legacy facts array path
-  const factsInput = input?.facts;
-  if (!Array.isArray(factsInput) || factsInput.length === 0) {
-    return {
-      content: [{
-        type: 'text',
-        text: JSON.stringify({ success: false, error: 'Provide either "crystal" (preferred) or "facts" array' }),
-      }],
-    };
-  }
-
-  const validated = parseDebriefResponse(JSON.stringify(factsInput));
-  if (validated.length === 0) {
-    return {
-      content: [{ type: 'text', text: JSON.stringify({ success: true, stored: 0, message: 'No valid debrief items (filtered)' }) }],
-    };
-  }
-
-  let stored = 0;
-  const results: Array<{ success: boolean; fact_id: string }> = [];
-  for (const item of validated) {
-    const blocked = blockedDebriefItem(item.text, factsInput, allowSensitive, input.confirm_token);
-    if (blocked) {
-      results.push(blocked);
-      continue;
-    }
-    try {
-      const metadata: FactMetadata = { importance: item.importance / 10, source: 'mcp_debrief', tags: [item.type] };
-      const factId = await client.remember(item.text, metadata);
-      results.push({ success: true, fact_id: factId });
-      stored++;
-    } catch (error) {
-      rethrowIfQuota(error);
-      const message = shortErrorMessage(error);
-      results.push({ success: false, fact_id: '' });
-      logWriteError('Failed to store debrief item', error);
-    }
-  }
-
-  return {
-    content: [{ type: 'text', text: JSON.stringify({ success: stored > 0, stored, total: validated.length, results }) }],
-  };
-}

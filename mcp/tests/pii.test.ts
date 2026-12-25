@@ -1,10 +1,9 @@
 /**
  * PRD-04 DEP-4 — MCP adapter for the core PII / credential filter.
  *
- * Covers `src/pii.ts` against the live `@totalreclaw/core` binding, the
- * self-hosted `handleRemember` call site (block-and-tell, confirmation
- * token, batch, log redaction) and the trajectory poller's allow-only gate.
- * The managed-mode handler in `src/index.ts` uses the same `screenExplicit`.
+ * Covers `src/pii.ts` against the live `@totalreclaw/core` binding and the
+ * trajectory poller's allow-only gate. The handlers in `src/index.ts` are run
+ * in `managed-sensitive.test.ts`.
  *
  * Sensitive values are public test vectors (PSP test card) or fake-shaped.
  *
@@ -17,14 +16,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-jest.mock('@totalreclaw/client', () => ({
-  TotalReclaw: jest.fn(),
-}));
-
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const pii = require('../src/pii') as typeof import('../src/pii');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { handleRemember } = require('../src/tools/remember') as typeof import('../src/tools/remember');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { startTrajectoryPoller } = require('../src/trajectory-poller') as typeof import('../src/trajectory-poller');
 
@@ -32,25 +25,12 @@ const CARD = '4111 1111 1111 1111';
 const CARD_TEXT = `My card number is ${CARD}`;
 const CLEAN_TEXT = 'My doctor is Dr. Ana Sousa';
 
-const mockRecall = jest.fn();
-const mockRemember = jest.fn();
-const mockForget = jest.fn();
-const client = { recall: mockRecall, remember: mockRemember, forget: mockForget, isReady: () => true };
-const ctx = { client } as never;
-
-function parse(res: { content: Array<{ text: string }> }): Record<string, unknown> {
-  return JSON.parse(res.content[0].text) as Record<string, unknown>;
-}
-
 let errorSpy: jest.SpyInstance;
 let nowSpy: jest.SpyInstance | null = null;
 
 beforeEach(() => {
   jest.clearAllMocks();
   pii._setPiiFilterForTests(null);
-  mockRecall.mockResolvedValue([]);
-  mockRemember.mockResolvedValue('new-fact-id');
-  mockForget.mockResolvedValue(undefined);
   errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 
@@ -198,65 +178,6 @@ describe('ConfirmationStore value binding (#718)', () => {
   });
 });
 
-describe('handleRemember (self-hosted) block-and-tell', () => {
-  test('a credential is blocked with the approved message and a token; nothing stored', async () => {
-    const out = parse(await handleRemember(ctx, { fact: CARD_TEXT }));
-    expect(out).toMatchObject({ stored: false, blocked: 'sensitive', category: 'payment_card', override: 'allow_sensitive' });
-    expect(out.message).toBe(pii.piiDecision(CARD_TEXT).message);
-    expect(typeof out.confirm_token).toBe('string');
-    expect(mockRemember).not.toHaveBeenCalled();
-    expect(loggedText()).not.toContain(CARD);
-  });
-
-  test('allow_sensitive without a token is ignored', async () => {
-    const out = parse(await handleRemember(ctx, { fact: CARD_TEXT, allow_sensitive: true }));
-    expect(out.blocked).toBe('sensitive');
-    expect(mockRemember).not.toHaveBeenCalled();
-  });
-
-  test('a retry in the same turn is rejected, a later confirmed retry stores it', async () => {
-    const first = parse(await handleRemember(ctx, { fact: CARD_TEXT }));
-    const token = first.confirm_token as string;
-
-    const same = parse(await handleRemember(ctx, { fact: CARD_TEXT, allow_sensitive: true, confirm_token: token }));
-    expect(same.blocked).toBe('sensitive');
-    expect(mockRemember).not.toHaveBeenCalled();
-
-    // The rejected retry issued a fresh token; use the one it returned, later.
-    advanceClock(pii.CONFIRM_TOKEN_MIN_AGE_MS + 1000);
-    const later = parse(
-      await handleRemember(ctx, { fact: CARD_TEXT, allow_sensitive: true, confirm_token: first.confirm_token }),
-    );
-    expect(later).toMatchObject({ success: true, action: 'created' });
-    expect(mockRemember).toHaveBeenCalledTimes(1);
-    expect(loggedText()).not.toContain(CARD);
-
-    // Single use.
-    const reuse = parse(
-      await handleRemember(ctx, { fact: CARD_TEXT, allow_sensitive: true, confirm_token: first.confirm_token }),
-    );
-    expect(reuse.blocked).toBe('sensitive');
-    expect(mockRemember).toHaveBeenCalledTimes(1);
-  });
-
-  test('clean text is stored normally', async () => {
-    const out = parse(await handleRemember(ctx, { fact: CLEAN_TEXT }));
-    expect(out).toMatchObject({ success: true, action: 'created' });
-    expect(mockRemember).toHaveBeenCalledTimes(1);
-  });
-
-  test('batch: the blocked fact is reported, the rest are stored', async () => {
-    const out = parse(await handleRemember(ctx, { facts: [{ text: CLEAN_TEXT }, { text: CARD_TEXT }] }));
-    const results = out.results as Array<Record<string, unknown>>;
-    expect(results[0]).toMatchObject({ success: true, action: 'created' });
-    expect(results[1]).toMatchObject({ success: false, stored: false, blocked: 'sensitive', category: 'payment_card' });
-    expect(typeof results[1].confirm_token).toBe('string');
-    expect(mockRemember).toHaveBeenCalledTimes(1);
-    expect(mockRemember.mock.calls[0][0]).toBe(CLEAN_TEXT);
-    expect(loggedText()).not.toContain(CARD);
-  });
-});
-
 describe('every stored field is checked, not only the text', () => {
   const REASON_TEXT = 'User pays by card at the market';
   const REASON = `the card is ${CARD}`;
@@ -286,29 +207,6 @@ describe('every stored field is checked, not only the text', () => {
       { text: 'User has a form', reasoning: 'number 123-45-6789' },
       clean,
     ])).toEqual({ kept: [clean], droppedCategories: ['payment_card', 'government_id'] });
-  });
-
-  test.each([
-    ['reasoning', { fact: REASON_TEXT, reasoning: REASON }],
-    ['reasoning', { fact: REASON_TEXT, metadata: { reasoning: REASON } }],
-    ['type', { fact: REASON_TEXT, metadata: { type: CARD } }],
-    ['scope', { fact: REASON_TEXT, scope: CARD }],
-  ])('explicit save asks, then stores after the confirmation (%s)', async (name, args) => {
-    const first = parse(await handleRemember(ctx, args));
-    expect(first).toMatchObject({ stored: false, blocked: 'sensitive', category: 'payment_card' });
-    expect(String(first.next_step).endsWith(pii.fieldsNextStep([name]))).toBe(true);
-    expect(mockRemember).not.toHaveBeenCalled();
-    expect(loggedText()).not.toContain(CARD);
-    later();
-    const out = parse(await handleRemember(ctx, { ...args, allow_sensitive: true, confirm_token: first.confirm_token }));
-    expect(out).toMatchObject({ success: true, action: 'created' });
-  });
-
-  test('batch: the fact with the blocked reason is reported, the rest are stored', async () => {
-    const out = parse(await handleRemember(ctx, { facts: [{ text: REASON_TEXT, reasoning: REASON }, { text: CLEAN_TEXT }] }));
-    const results = out.results as Array<Record<string, unknown>>;
-    expect(results[0]).toMatchObject({ success: false, blocked: 'sensitive', category: 'payment_card' });
-    expect(mockRemember.mock.calls.map((c) => c[0])).toEqual([CLEAN_TEXT]);
   });
 
   test('a yes covers the blocked field: that reason only, and any harmless one', () => {
@@ -356,8 +254,6 @@ describe('every stored field is checked, not only the text', () => {
 });
 
 describe('totalreclaw_debrief is checked too', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { handleDebrief } = require('../src/tools/debrief') as typeof import('../src/tools/debrief');
   const later = () => advanceClock(pii.CONFIRM_TOKEN_MIN_AGE_MS + 1000);
 
   test('a sensitive list entry is removed, the rest of the summary stays', () => {
@@ -379,27 +275,6 @@ describe('totalreclaw_debrief is checked too', () => {
     expect(pii.screenDebrief('Planned the trip.', { lessons: ['the PIN code', '4821'], open_threads: ['book'] }, false))
       .toEqual({ notice: null, removed: 2, categories: ['password'], failed: false, metadata: { lessons: [], open_threads: ['book'] } });
     expect(pii.screenDebrief('Planned the trip.', { session_id: CARD }, false).metadata).toEqual({});
-    expect(loggedText()).not.toContain(CARD);
-  });
-
-  test('a sensitive narrative asks, names this tool, and is stored after the confirmation', async () => {
-    const args = { crystal: { narrative: `Paid the trip with ${CARD}` } };
-    const first = parse(await handleDebrief(ctx, args));
-    expect(first).toMatchObject({ success: false, stored: false, blocked: 'sensitive', category: 'payment_card' });
-    expect(first.next_step).toContain('call totalreclaw_debrief again');
-    expect(mockRemember).not.toHaveBeenCalled();
-    later();
-    const out = parse(await handleDebrief(ctx, { ...args, allow_sensitive: true, confirm_token: first.confirm_token }));
-    expect(out).toMatchObject({ success: true, stored: 1 });
-  });
-
-  test('facts[]: the sensitive item is reported with its place, the others are stored', async () => {
-    const out = parse(await handleDebrief(ctx, { facts: [{ text: 'no' }, { text: CARD_TEXT }, { text: CLEAN_TEXT }] }));
-    const results = out.results as Array<Record<string, unknown>>;
-    expect(results[0]).toMatchObject({ success: false, index: 1, blocked: 'sensitive', category: 'payment_card' });
-    expect(results[0].next_step).toContain('Send only this item in facts.');
-    expect(out).toMatchObject({ success: true, stored: 1 });
-    expect(mockRemember.mock.calls.map((c) => c[0])).toEqual([CLEAN_TEXT]);
     expect(loggedText()).not.toContain(CARD);
   });
 
@@ -483,8 +358,6 @@ describe('trajectory poller stores only allow verdicts', () => {
 });
 
 describe('follow-up of the debrief check', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { handleDebrief } = require('../src/tools/debrief') as typeof import('../src/tools/debrief');
   const later = () => advanceClock(pii.CONFIRM_TOKEN_MIN_AGE_MS + 1000);
   const narrative = 'User reset the door PIN code';
 
@@ -597,8 +470,6 @@ test('the managed handler uses up a confirmation when the memory is stored', () 
 });
 
 describe('follow-up of the debrief check', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { handleDebrief } = require('../src/tools/debrief') as typeof import('../src/tools/debrief');
   const later = () => advanceClock(pii.CONFIRM_TOKEN_MIN_AGE_MS + 1000);
   const narrative = 'User reset the door PIN code';
 

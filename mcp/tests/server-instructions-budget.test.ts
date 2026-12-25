@@ -123,9 +123,6 @@ describe('MCP wiring', () => {
     const server = createTotalReclawServer({
       callTool: async () => ({ content: [{ type: 'text', text: '{}' }] }),
       isManagedMode: () => true,
-      getClient: async () => {
-        throw new Error('not used');
-      },
     });
     const [clientT, serverT] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'budget-test', version: '0.0.0' });

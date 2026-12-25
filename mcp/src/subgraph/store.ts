@@ -456,26 +456,12 @@ async function sendBatchOnce(
 // ---------------------------------------------------------------------------
 
 /**
- * Check if the managed service (subgraph) is enabled.
- *
- * Returns true unless TOTALRECLAW_SELF_HOSTED is explicitly set to "true".
- * The managed service is the default; self-hosted mode is opt-in.
- * Can be overridden by passing an explicit value (useful when MCP server
- * manages its own config state).
- */
-export function isSubgraphMode(override?: boolean): boolean {
-  if (override !== undefined) return override;
-  return process.env.TOTALRECLAW_SELF_HOSTED !== 'true';
-}
-
-/**
  * Get subgraph configuration from environment variables, with optional
  * overrides for constructor injection from MCP server state.
  *
  * After the v1 env var cleanup, clients only need:
  *   - TOTALRECLAW_RECOVERY_PHRASE -- BIP-39 mnemonic
  *   - TOTALRECLAW_SERVER_URL -- relay server URL (default: https://api.totalreclaw.xyz)
- *   - TOTALRECLAW_SELF_HOSTED -- set "true" for self-hosted HTTP mode (default: managed service)
  *
  * Chain ID is no longer user-configurable — auto-detected from billing tier
  * (free = Base Sepolia, Pro = Gnosis mainnet). Callers inject the resolved

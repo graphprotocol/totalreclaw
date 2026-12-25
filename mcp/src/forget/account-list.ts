@@ -1,6 +1,6 @@
 /**
  * The server's forgotten list (#1075). With an account it is the saved, shared
- * file; without one (self-hosted, not set up yet) it lives in memory. The
+ * file; without one (not set up yet) it lives in memory. The
  * account is asked for at each call, so it follows an account change by itself.
  */
 

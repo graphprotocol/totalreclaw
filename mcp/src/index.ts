@@ -1,18 +1,8 @@
 #!/usr/bin/env node
 import './platform-guard-first.js';
-import { TotalReclaw } from '@totalreclaw/client';
 import {
-  handleRemember,
-  handleRecall,
-  handleForget,
-  handleExport,
-  handleImport,
-  handleImportFrom,
-  handleImportBatch,
-  handleConsolidate,
   handleStatus,
   handleUpgrade,
-  handleDebrief,
   parseDebriefResponse,
   handleSupport,
   handleAccount,
@@ -23,24 +13,20 @@ import {
 import { getLastBillingResponse, resetLastBillingResponse } from './tools/status.js';
 import { createCredentialActivator } from './credential-activation.js';
 import { armSetupNote, withSetupNote } from './setup-note.js';
-import type { ToolContext, ToolResponse } from './tools/types.js';
+import type { ToolResponse } from './tools/types.js';
 import { isQuotaExceededError, rethrowIfQuota, shortErrorMessage, logWriteError } from './tools/write-errors.js';
 import { forgetQuotaFields, quotaExceededMessage } from './quota-copy.js';
 import { forgetBusyFields } from './subgraph/relay-busy.js';
 import { pickMemoryId } from './tools/helpers.js';
 import { classifyForgetTarget, forgetNotFoundResponse, forgetLookupFailedResponse } from './tools/forget.js';
 import {
-  clusterFacts,
   getStoreDedupThreshold,
-  getConsolidationThreshold,
   STORE_DEDUP_MAX_CANDIDATES,
   type DecryptedCandidate,
 } from './consolidation.js';
-import {
-  memoryContextResource,
-  invalidateMemoryContextCache,
-} from './resources/index.js';
+import { memoryContextResource } from './resources/index.js';
 import { serveTotalReclawStdio, type createTotalReclawServer } from './server-setup.js';
+import { SELF_HOSTED_MESSAGE, isSelfHostedRequested, selfHostedResponse } from './self-hosted.js';
 import { buildRecallResponse, recallDate, wellFormed } from './recall-format.js';
 import { createRecallTimer } from './recall-timing.js';
 import {
@@ -73,7 +59,6 @@ import {
   submitFactBatchOnChain,
   encodeFactProtobuf,
   getSubgraphConfig,
-  isSubgraphMode,
   DEFAULT_DATA_EDGE_ADDRESS,
   type FactPayload,
   type SubgraphStoreConfig,
@@ -90,7 +75,6 @@ import {
 } from './subgraph/chain-config.js';
 import {
   resolveManagedCredential,
-  isV2BundleCredentialsFile,
 } from './subgraph/credentials.js';
 import type { UnusableCredentials } from './dispatch.js';
 import { bundleVaultToBuffers, redactedBundleSummary, type DerivedBundleV1 } from './subgraph/bundle.js';
@@ -120,19 +104,15 @@ import {
   type ResolutionDecision,
 } from './contradiction-sync.js';
 import {
-  handlePin,
-  handleUnpin,
   handlePinSubgraphWithDeps,
   handleUnpinSubgraphWithDeps,
   type PinOpDeps,
 } from './tools/pin.js';
 import {
-  handleRetype,
   handleRetypeWithDeps,
   type MetadataOpDeps,
 } from './tools/retype.js';
 import {
-  handleSetScope,
   handleSetScopeWithDeps,
 } from './tools/set-scope.js';
 import {
@@ -174,8 +154,6 @@ import {
 } from './tools/remember.js';
 import { type MemoryTypeV1, type MemoryScope } from './v1-types.js';
 
-import { validateMnemonic, generateMnemonic } from '@scure/bip39';
-import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { gnosis } from 'viem/chains';
 import { deriveSmartAccountAddress, fileAddressNote, smartAccountAddressOfKey } from './smart-account-address.js';
 import crypto from 'node:crypto';
@@ -194,7 +172,6 @@ import type { SavedCredentials } from './cli/setup.js';
 // ── Configuration ───────────────────────────────────────────────────────────
 
 const SERVER_URL = process.env.TOTALRECLAW_SERVER_URL || 'https://api.totalreclaw.xyz';
-const MASTER_PASSWORD = process.env.TOTALRECLAW_RECOVERY_PHRASE;
 
 // v1 env var cleanup — warn once if any removed env var is still set.
 // See docs/guides/env-vars-reference.md for the canonical list.
@@ -251,43 +228,6 @@ function buildRelayHeaders(
   if (sid) headers['X-TotalReclaw-Session'] = sid;
   return { ...headers, ...overrides };
 }
-
-/**
- * Legacy mnemonic-only credential read.
- *
- * **Self-hosted mode ONLY as of Option E Phase 2 (#581, P2-13).** Self-
- * hosted mode reads whatever this returns as a literal `MASTER_PASSWORD`
- * string (see `getClient()` below) — it has no BIP-39 root at all
- * (derived-bundle-v1.md §4.5.1) and must never be routed through bundle
- * detection. Managed-service (subgraph) mode instead calls
- * `resolveManagedCredential()` (`subgraph/credentials.ts`), which
- * understands both the legacy mnemonic shape AND `derived-bundle-v1`
- * `version: 2` bundles. Kept here, unchanged in behaviour, purely as the
- * self-hosted gate — see `main()`.
- */
-function resolveMnemonic(): string | undefined {
-  // Priority 1: env var
-  if (MASTER_PASSWORD) return MASTER_PASSWORD.trim();
-
-  // Priority 2: credentials.json mnemonic field
-  try {
-    const credentialsRaw = fs.readFileSync(CREDENTIALS_PATH, 'utf-8');
-    const parsed = JSON.parse(credentialsRaw) as { mnemonic?: string };
-    if (parsed.mnemonic && typeof parsed.mnemonic === 'string') {
-      const trimmed = parsed.mnemonic.trim();
-      const words = trimmed.split(/\s+/);
-      const allWordsValid = words.length === 12 && words.every((w: string) => wordlist.includes(w));
-      if (validateMnemonic(trimmed, wordlist) || allWordsValid) {
-        return trimmed;
-      }
-    }
-  } catch {
-    // credentials.json doesn't exist — fall through to unconfigured
-  }
-
-  return undefined;
-}
-
 
 let currentMode: ServerMode = 'unconfigured';
 
@@ -390,7 +330,6 @@ function resetPerAccountState(): void {
   billingFetchInProgress = false;
   resetLastBillingResponse();
   resetServerRecallTopK();
-  invalidateMemoryContextCache();
 }
 
 /**
@@ -606,21 +545,6 @@ function sendTracked(
 }
 
 let subgraphState: SubgraphState | null = null;
-
-/**
- * Detect server mode based on environment configuration.
- *
- * Managed service (subgraph) mode is the default when a valid BIP-39 mnemonic
- * is provided as TOTALRECLAW_RECOVERY_PHRASE.
- *
- * Self-hosted mode (HTTP) requires TOTALRECLAW_SELF_HOSTED=true.
- * Defaults to managed service otherwise.
- */
-function detectServerMode(mnemonic: string | undefined): ServerMode {
-  if (!mnemonic) return 'unconfigured';
-  if (process.env.TOTALRECLAW_SELF_HOSTED === 'true') return 'http';
-  return isDerivablePhrase(mnemonic.trim()) ? 'subgraph' : 'unconfigured';
-}
 
 /**
  * Initialize subgraph state from the BIP-39 mnemonic.
@@ -842,94 +766,6 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
     // assertDataEdgeResolvable above guarantees billing succeeded or an env override is set.
     chainResolved: true,
   };
-}
-
-// ── HTTP mode client state ──────────────────────────────────────────────────
-
-interface ClientState {
-  client: TotalReclaw | null;
-  userId: string | null;
-  salt: Buffer | null;
-}
-
-const clientState: ClientState = {
-  client: null,
-  userId: null,
-  salt: null,
-};
-
-async function getClient(): Promise<TotalReclaw> {
-  if (clientState.client && clientState.client.isReady()) {
-    return clientState.client;
-  }
-
-  const credentialsPath = process.env.TOTALRECLAW_CREDENTIALS_PATH || '/workspace/.totalreclaw/credentials.json';
-  // init() loads (or downloads) the embedding model. Check the file before it, so that a damaged one
-  // fails at once, and read it again after it: another process may have written it in the meantime.
-  if (await credentialsExist(credentialsPath)) await loadCredentials(credentialsPath);
-
-  const client = new TotalReclaw({ serverUrl: SERVER_URL });
-  await client.init();
-
-  if (await credentialsExist(credentialsPath)) {
-    const credentials = await loadCredentials(credentialsPath);
-    await client.login(credentials.userId, MASTER_PASSWORD || 'default-password', credentials.salt);
-    clientState.userId = credentials.userId;
-    clientState.salt = credentials.salt;
-  } else {
-    const userId = await client.register(MASTER_PASSWORD || 'default-password');
-    clientState.userId = userId;
-    clientState.salt = client.getSalt();
-    await saveCredentials(credentialsPath, {
-      userId: clientState.userId!,
-      salt: clientState.salt!,
-    });
-  }
-
-  clientState.client = client;
-  return client;
-}
-
-async function credentialsExist(path: string): Promise<boolean> {
-  try {
-    const fs = await import('fs/promises');
-    await fs.access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-interface StoredCredentials {
-  userId: string;
-  salt: string;
-}
-
-async function loadCredentials(path: string): Promise<{ userId: string; salt: Buffer }> {
-  const fs = await import('fs/promises');
-  const fileContents = await fs.readFile(path, 'utf-8');
-  let parsed: StoredCredentials;
-  try {
-    parsed = JSON.parse(fileContents) as StoredCredentials;
-  } catch {
-    // A fixed message: no part of the file goes into an error (#926).
-    throw new Error(`The credentials file at ${path} is not valid JSON.`);
-  }
-  return {
-    userId: parsed.userId,
-    salt: Buffer.from(parsed.salt, 'hex'),
-  };
-}
-
-async function saveCredentials(path: string, credentials: { userId: string; salt: Buffer }): Promise<void> {
-  const fs = await import('fs/promises');
-  const dir = path.substring(0, path.lastIndexOf('/'));
-  await fs.mkdir(dir, { recursive: true }).catch(() => {});
-  const storedCredentials: StoredCredentials = {
-    userId: credentials.userId,
-    salt: credentials.salt.toString('hex'),
-  };
-  await fs.writeFile(path, JSON.stringify(storedCredentials, null, 2), 'utf-8');
 }
 
 // ── Subgraph handlers ───────────────────────────────────────────────────────
@@ -2380,7 +2216,6 @@ async function handleForgetSubgraph(
         open: (enc) => decrypt(enc, state.encryptionKey),
       });
       if (unopened > 0) console.error(`[forget] ${unopened} decision log rows could not be opened and stay`);
-      invalidateMemoryContextCache();
 
       // Read-after-write: poll the subgraph until the fact is no longer
       // active (forget flips isActive=false). On timeout we still report
@@ -2623,9 +2458,8 @@ function logClientOnce(): void {
 
 // ── Cross-cutting dispatch deps ──────────────────────────────────────────────
 
-/** Invalidate the memory-context resource cache + notify subscribed clients. */
+/** Tell subscribed clients that the memory-context resource changed. */
 function onMutate(): void {
-  invalidateMemoryContextCache();
   server
     ?.sendResourceUpdated({ uri: memoryContextResource.uri })
     .catch((err) => console.error('Failed to send resource update:', err));
@@ -2640,8 +2474,7 @@ function authHintResponse(): ToolResponse {
 }
 
 // ── Mode-independent tool handlers (status / upgrade / account) ───────────────
-// These talk to the relay directly and behave identically in both storage
-// modes. `subgraphState` supplies the auth key + wallet when present.
+// These talk to the relay directly. `subgraphState` supplies the auth key + wallet when present.
 
 /** With an account, a tool asks about that account, never about a typed address. */
 function withOwnAccount(args: unknown): Record<string, unknown> {
@@ -2649,21 +2482,7 @@ function withOwnAccount(args: unknown): Record<string, unknown> {
   return { ...(args as Record<string, unknown>), ...(own ? { wallet_address: own } : {}) };
 }
 
-/**
- * A self-hosted server has no plan and no own account to ask about: status and
- * upgrade send nothing there, never a typed address. `null` otherwise.
- */
-function noPlanResponse(): ToolResponse | null {
-  if (process.env.TOTALRECLAW_SELF_HOSTED !== 'true') return null;
-  return {
-    content: [{ type: 'text', text: JSON.stringify({ error: 'A self-hosted server has no paid plan.' }) }],
-    isError: true,
-  };
-}
-
 async function statusHandler(args: unknown): Promise<ToolResponse> {
-  const noPlan = noPlanResponse();
-  if (noPlan) return noPlan;
   const generation = accountGeneration;
   const authKeyHex = subgraphState
     ? Buffer.from(subgraphState.authKey).toString('hex')
@@ -2826,8 +2645,6 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
 }
 
 async function upgradeHandler(args: unknown): Promise<ToolResponse> {
-  const noPlan = noPlanResponse();
-  if (noPlan) return noPlan;
   const authKeyHex = subgraphState
     ? Buffer.from(subgraphState.authKey).toString('hex')
     : '';
@@ -2854,9 +2671,8 @@ const commonHandlers: HandlerBundle = {
 };
 
 // ── Managed-service (subgraph) tool bundle ───────────────────────────────────
-// Tools with no managed-service equivalent return an explicit "use self-hosted
-// mode" envelope (including `totalreclaw_import_batch`, so every listed tool
-// is callable and tells the host plainly why it refuses).
+// Tools with no managed-service equivalent say so and name what works now, so
+// every listed tool is callable and tells the host plainly why it refuses.
 
 function unsupportedInSubgraph(message: string): ToolResponse {
   return { content: [{ type: 'text', text: JSON.stringify({ error: message }) }], isError: true };
@@ -2889,33 +2705,6 @@ function subgraphBundle(state: SubgraphState): HandlerBundle {
   };
 }
 
-// ── Self-hosted (HTTP) tool bundle ───────────────────────────────────────────
-
-function httpBundle(ctx: ToolContext): HandlerBundle {
-  return {
-    totalreclaw_remember: (args) => handleRemember(ctx, args),
-    totalreclaw_recall: (args) => handleRecall(ctx, args),
-    totalreclaw_forget: (args) => handleForget(ctx, args),
-    totalreclaw_export: (args) => handleExport(ctx, args),
-    totalreclaw_import: (args) => handleImport(ctx, args),
-    totalreclaw_import_from: (args) => handleImportFrom(ctx, args),
-    totalreclaw_import_batch: (args) => handleImportBatch(ctx, args),
-    totalreclaw_consolidate: (args) => handleConsolidate(ctx, args),
-    totalreclaw_debrief: (args) => handleDebrief(ctx, args),
-    totalreclaw_pin: (args) => handlePin(ctx, args),
-    totalreclaw_unpin: (args) => handleUnpin(ctx, args),
-    totalreclaw_retype: (args) => handleRetype(ctx, args),
-    totalreclaw_set_scope: (args) => handleSetScope(ctx, args),
-  };
-}
-
-/** Resolve the handler bundle for the current storage mode. */
-async function resolveBundle(mode: 'http' | 'subgraph'): Promise<HandlerBundle> {
-  if (mode === 'subgraph') return subgraphBundle(subgraphState!);
-  const client = await getClient();
-  return httpBundle({ client });
-}
-
 // ── Credential activation (startup + hot-load, 3.6.1) ────────────────────────
 // `main()` activates once at startup; a finished `totalreclaw_pair` (Trigger A)
 // and a tool call on an unconfigured server whose credentials.json changed
@@ -2924,11 +2713,10 @@ async function resolveBundle(mode: 'http' | 'subgraph'): Promise<HandlerBundle> 
 
 const credentialActivator = createCredentialActivator<SubgraphState>({
   credentialsPath: CREDENTIALS_PATH,
-  isSelfHosted: () => process.env.TOTALRECLAW_SELF_HOSTED === 'true',
   resolveCredential: () => resolveManagedCredential(),
   initFromBundle: (bundle) => initSubgraphStateFromBundle(bundle),
   initFromMnemonic: (mnemonic, phraseWarning) => initSubgraphState(mnemonic, phraseWarning),
-  isUsableMnemonic: (mnemonic) => detectServerMode(mnemonic) === 'subgraph',
+  isUsableMnemonic: (mnemonic) => isDerivablePhrase(mnemonic.trim()),
   ownerAddress: (state) => state.smartAccountAddress,
   getState: () => subgraphState,
   commit: (next, { phase, hadState }) => {
@@ -2959,7 +2747,7 @@ const callToolHandlerInner = createCallToolHandler({
       onCredentialsWritten: () => credentialActivator.reloadAfterPair(),
     }),
   common: commonHandlers,
-  resolveBundle,
+  resolveBundle: async () => subgraphBundle(subgraphState!),
   isQuotaExceededError,
   quotaExceededResponse,
   isAuthError,
@@ -3011,59 +2799,30 @@ async function main(): Promise<void> {
     return;
   }
 
-  // ── Credential resolution (Option E Phase 2 / #581, P2-13) ─────────────
-  //
-  // Self-hosted mode is a COMPLETELY SEPARATE credential system with no
-  // BIP-39 root at all (derived-bundle-v1.md §4.5.1: self-hosted's `salt`
-  // is random, self-generated, and unrelated to the managed-mode HKDF
-  // salt) — it must NEVER be routed through bundle detection. Gate on it
-  // first and keep its path byte-identical to before this phase:
-  // `resolveMnemonic()` (legacy, mnemonic-only) is still what feeds
-  // self-hosted's `getClient()` login (`MASTER_PASSWORD` read directly from
-  // env there), unchanged.
-  if (process.env.TOTALRECLAW_SELF_HOSTED === 'true') {
-    const mnemonic = resolveMnemonic();
-    currentMode = detectServerMode(mnemonic);
-    if (currentMode === 'http') {
-      console.error('TotalReclaw MCP server started (self-hosted mode)');
-    } else if (isV2BundleCredentialsFile(CREDENTIALS_PATH)) {
-      // #618 adversarial review, item 2: a bundle credentials.json under
-      // TOTALRECLAW_SELF_HOSTED=true is not "unconfigured" — it's
-      // misconfigured. `derived-bundle-v1` is a managed-mode-only credential
-      // (derived-bundle-v1.md §4.5.1: self-hosted has no BIP-39 root to
-      // derive from at all), and `resolveMnemonic()` correctly finds no
-      // usable mnemonic in it (a v2 file has no top-level `mnemonic` field)
-      // — but telling the operator to "set TOTALRECLAW_RECOVERY_PHRASE" is
-      // actively misleading when the real fix is "unset
-      // TOTALRECLAW_SELF_HOSTED", since the credential they already have IS
-      // valid, just for the other mode. Plain JSON read only — no WASM, no
-      // parseBundleV1 — self-hosted mode must never touch bundle parsing.
-      console.error(
-        'TotalReclaw MCP server started (unconfigured) — ~/.totalreclaw/credentials.json is a ' +
-          'derived-bundle-v1 bundle (version: 2), which is managed-service-only ' +
-          '(docs/specs/totalreclaw/client-consistency.md, "Credential Material"). Self-hosted mode ' +
-          'has no use for it. Unset TOTALRECLAW_SELF_HOSTED to use this bundle, or configure ' +
-          'self-hosted mode with its own master password / credentials.',
-      );
-    } else {
-      console.error(
-        'TotalReclaw MCP server started (unconfigured — ask the assistant to run totalreclaw_pair to set up an account)',
-      );
-    }
-  } else {
-    // Managed-service (subgraph) mode: resolve either a mnemonic OR a
-    // derived-bundle-v1 bundle, per the four-state precedence in
-    // subgraph/credentials.ts (mirrors
-    // python/src/totalreclaw/agent/state.py::_try_auto_configure).
-    //
-    // Moved verbatim into `credential-activation.ts` in 3.6.1 so a pairing
-    // that finishes while the host is running can run the same code. At
-    // startup it behaves exactly as before: an unusable-but-honest file
-    // (keychain / unknown version) starts UNCONFIGURED with the reason on
-    // every tool call, and a bundle that fails validation is FATAL (rethrown,
-    // never a silent downgrade).
-    await credentialActivator.activate('startup');
+  // Self-hosted mode is not available yet (#951). Before anything that reads a
+  // credential, derives a key, sends a request or reads a chat file.
+  if (isSelfHostedRequested()) {
+    console.error(`TotalReclaw: ${SELF_HOSTED_MESSAGE}`);
+    serveTotalReclawStdio({
+      callTool: async () => selfHostedResponse(),
+      isManagedMode: () => false,
+      unconfiguredReason: () => SELF_HOSTED_MESSAGE,
+    });
+    return;
   }
+
+  // Managed-service (subgraph) mode: resolve either a mnemonic OR a
+  // derived-bundle-v1 bundle, per the four-state precedence in
+  // subgraph/credentials.ts (mirrors
+  // python/src/totalreclaw/agent/state.py::_try_auto_configure).
+  //
+  // Moved verbatim into `credential-activation.ts` in 3.6.1 so a pairing
+  // that finishes while the host is running can run the same code. At
+  // startup it behaves exactly as before: an unusable-but-honest file
+  // (keychain / unknown version) starts UNCONFIGURED with the reason on
+  // every tool call, and a bundle that fails validation is FATAL (rethrown,
+  // never a silent downgrade).
+  await credentialActivator.activate('startup');
 
   // ── Trajectory poller (mcp-server 3.3.0-rc.3) ─────────────────────────
   // Auto-extraction without relying on OpenClaw plugin's `agent_end` hook
@@ -3092,9 +2851,7 @@ async function main(): Promise<void> {
     {
       callTool: callToolHandler,
       isManagedMode: () => !!subgraphState,
-      isUnconfigured: () => currentMode === 'unconfigured',
       unconfiguredReason: () => unusableCredentials?.message,
-      getClient,
     },
     {
       onServerCreated: (created) => {

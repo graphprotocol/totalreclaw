@@ -13,7 +13,7 @@
  * Invariants checked here, with synthetic test mnemonics only:
  *   1. No word of the mnemonic appears anywhere in the serialized account
  *      tool output (managed mnemonic mode, managed bundle mode, and the
- *      self-hosted / unconfigured response).
+ *      unconfigured response).
  *   2. The account output is byte-identical whatever the mnemonic is, so no
  *      prefix, length, checksum, hash or index can be derived from it.
  *   3. Building the account context never even READS `state.mnemonic`.
@@ -166,7 +166,7 @@ describe('#670 totalreclaw_account never exposes recovery-phrase material', () =
     expect(body.credential).toMatch(/derived-bundle-v1/);
   });
 
-  test('self-hosted / unconfigured path: no phrase material', () => {
+  test('unconfigured path: no phrase material', () => {
     const out = JSON.stringify(accountUnavailableResponse());
     for (const m of FIXED_MNEMONICS) expect(leakedWords(out, m)).toEqual([]);
     expect(out).not.toMatch(/hint/i);

@@ -152,18 +152,6 @@ test.each([
   }
 }, 60_000);
 
-test('built server, self-hosted: status and upgrade send no typed address', async () => {
-  const server = await startServer({ TOTALRECLAW_SELF_HOSTED: 'true', TOTALRECLAW_RECOVERY_PHRASE: 'a password' });
-  try {
-    for (const tool of ['totalreclaw_status', 'totalreclaw_upgrade']) {
-      expect(await server.call(tool, { wallet_address: TYPED })).toContain('no paid plan');
-    }
-    expect(server.netLog().toLowerCase()).not.toContain(TYPED);
-  } finally {
-    server.stop();
-  }
-}, 60_000);
-
 test('built server: starts with its account when no chain endpoint answers', async () => {
   const server = await startServer({ TOTALRECLAW_RECOVERY_PHRASE: PHRASE });
   try {

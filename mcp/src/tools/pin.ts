@@ -13,7 +13,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ToolContext } from './types.js';
 import { resolveMemoryId } from './helpers.js';
 import { buildV1ClaimBlob, publicDate, isV1RewriteBlob, readBlobUnified, storedCreatedAt, type PinStatus } from '../claims-helper.js';
 import { findLoserClaimInDecisionLog } from '../decision-log-reader.js';
@@ -917,36 +916,6 @@ interface FactPayloadMinimal {
   contentFp: string;
   agentId: string;
   encryptedEmbedding?: string;
-}
-
-// ─── Top-level MCP handlers (HTTP mode) ──────────────────────────────────────
-
-/** HTTP (self-hosted) mode handler — not supported in Slice 2e-mcp. */
-export async function handlePin(
-  _ctx: ToolContext,
-  args: unknown,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const validation = validatePinArgs(args);
-  if (!validation.ok) {
-    return errorResponse(validation.error);
-  }
-  return errorResponse(
-    'Pin/unpin is only supported with the managed service. Self-hosted mode does not yet implement the status-flip supersession flow.',
-  );
-}
-
-/** HTTP (self-hosted) mode handler — not supported in Slice 2e-mcp. */
-export async function handleUnpin(
-  _ctx: ToolContext,
-  args: unknown,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const validation = validatePinArgs(args);
-  if (!validation.ok) {
-    return errorResponse(validation.error);
-  }
-  return errorResponse(
-    'Pin/unpin is only supported with the managed service. Self-hosted mode does not yet implement the status-flip supersession flow.',
-  );
 }
 
 interface ValidArgs {

@@ -6,19 +6,13 @@
 
 export {};
 
-const mockRecall = jest.fn();
-
-jest.mock('@totalreclaw/client', () => ({
-  TotalReclaw: jest.fn(),
-}));
-
 import {
   DEFAULT_RECALL_TOP_K,
   getRecallTopK,
   setServerRecallTopK,
   _resetServerRecallTopKForTests,
 } from '../src/recall-top-k';
-import { handleRecall, recallToolDefinition } from '../src/tools/recall';
+import { recallToolDefinition } from '../src/tools/recall';
 
 const ENV = 'TOTALRECLAW_RECALL_TOP_K';
 
@@ -28,8 +22,6 @@ describe('recall top-k resolution', () => {
   beforeEach(() => {
     delete process.env[ENV];
     _resetServerRecallTopKForTests();
-    mockRecall.mockReset();
-    mockRecall.mockResolvedValue([]);
   });
 
   afterAll(() => {
@@ -72,23 +64,5 @@ describe('recall top-k resolution', () => {
 
   test('tool schema advertises 16', () => {
     expect(recallToolDefinition.inputSchema.properties.k.default).toBe(16);
-  });
-
-  test('handleRecall asks the client for 16 when k is omitted', async () => {
-    await handleRecall({ client: { recall: mockRecall } } as any, { query: 'what do I like' });
-    expect(mockRecall).toHaveBeenCalledWith('what do I like', 16);
-  });
-
-  test('handleRecall honours the relay value when k is omitted', async () => {
-    setServerRecallTopK(8);
-    await handleRecall({ client: { recall: mockRecall } } as any, { query: 'q' });
-    expect(mockRecall).toHaveBeenCalledWith('q', 8);
-  });
-
-  test('explicit k wins over env, relay and default', async () => {
-    process.env[ENV] = '20';
-    setServerRecallTopK(12);
-    await handleRecall({ client: { recall: mockRecall } } as any, { query: 'q', k: 3 });
-    expect(mockRecall).toHaveBeenCalledWith('q', 3);
   });
 });

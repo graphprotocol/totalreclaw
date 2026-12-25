@@ -51,13 +51,13 @@ export function credentialStatus(kind: AccountStateView['credentialKind']): stri
     : 'recovery phrase (stored locally, never shown)';
 }
 
-/** Response when no managed-service state exists (self-hosted / unconfigured). */
+/** Response when no managed-service state exists (unconfigured). */
 export function accountUnavailableResponse(): { content: Array<{ type: string; text: string }>; isError: true } {
   return {
     content: [{
       type: 'text',
       text: JSON.stringify({
-        error: 'Account details require managed service mode (subgraph). Self-hosted mode does not track billing.',
+        error: 'No account is loaded.',
       }),
     }],
     isError: true,

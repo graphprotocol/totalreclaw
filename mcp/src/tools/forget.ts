@@ -1,28 +1,7 @@
-import type { ToolContext } from './types.js';
 import { FORGET_TOOL_DESCRIPTION } from '../prompts.js';
 import { VALID_MEMORY_SCOPES } from '../v1-types.js';
 import { blobIsPinned } from '../claims-helper.js';
 import { pinConfirmation, pinConfirmTokenSchema, type PinConfirmInput } from '../pin-confirm.js';
-
-export interface ForgetIntput {
-  /** Canonical memory identifier. `fact_id` accepted as a back-compat alias. */
-  memory_id?: string;
-  fact_id?: string;
-  query?: string;
-  /**
-   * v1 scope hint for query-based forgets. Not yet enforced server-side
-   * (the self-hosted recall path doesn't support scope-filtered blind
-   * indices). The LLM should still supply it so future versions can
-   * restrict deletion to one life-domain — the param is accepted in the
-   * schema today to avoid a breaking change later.
-   */
-  scope?: typeof VALID_MEMORY_SCOPES[number];
-}
-
-export interface ForgetOutput {
-  deleted_count: number;
-  fact_ids: string[];
-}
 
 export const forgetToolDefinition = {
   name: 'totalreclaw_forget',
@@ -59,27 +38,6 @@ export const forgetToolDefinition = {
     idempotentHint: true,
   },
 };
-
-/**
- * Self-hosted mode. It does not work today (#951), so a forget is an error and
- * nothing is deleted (spec `complete-forget.md` section 11). The `query` forget
- * that was here removed up to 50 matches without asking; if the mode returns,
- * it must only list them.
- */
-export const SELF_HOSTED_FORGET_ERROR =
-  'Forget is not available in self-hosted mode: self-hosted mode does not work yet. Nothing was deleted.';
-
-export async function handleForget(
-  _ctx: ToolContext,
-  _args: unknown,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  return {
-    content: [{
-      type: 'text',
-      text: JSON.stringify({ deleted_count: 0, fact_ids: [], error: SELF_HOSTED_FORGET_ERROR }),
-    }],
-  };
-}
 
 /**
  * Managed-mode pre-check for forget. `exists` = an active fact owned by the

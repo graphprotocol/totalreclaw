@@ -19,12 +19,6 @@
  * unsupported. A `keychain_wrapped: true` v2 file is a LOUD, actionable
  * error here, not a silent skip — the same "never silently downgrade"
  * posture the unknown-`version` branch below takes.
- *
- * This module never reads self-hosted credentials (`ClientState`/
- * `MASTER_PASSWORD` in `index.ts`) — self-hosted mode is a completely
- * separate credential system with no BIP-39 root at all (derived-bundle-v1.md
- * §4.5.1) and callers MUST route around this module entirely when
- * `TOTALRECLAW_SELF_HOSTED=true`. See `index.ts`'s `main()` for the gate.
  */
 
 import * as fs from 'node:fs';
@@ -248,35 +242,4 @@ export function resolveManagedCredential(
   }
 
   return undefined;
-}
-
-// ---------------------------------------------------------------------------
-// Self-hosted diagnostic (#618 adversarial-review item 2). Lives here
-// (rather than inline in `index.ts`) so it has direct test coverage —
-// `index.ts` cannot be unit-tested (importing it executes `main()`).
-// ---------------------------------------------------------------------------
-
-/**
- * Diagnostic-only check: does the credentials file at `credentialsPath`
- * look like a `derived-bundle-v1` `version: 2` file? Plain `JSON.parse`,
- * no WASM, no `parseBundleV1` — the only caller
- * (`index.ts`'s `TOTALRECLAW_SELF_HOSTED` branch in `main()`) must never
- * touch bundle parsing/validation at all; self-hosted mode is a wholly
- * separate credential system (derived-bundle-v1.md §4.5.1) and this
- * function exists purely to produce a more accurate diagnostic message —
- * "is the `version` field present and `2`" — when self-hosted mode finds
- * no usable mnemonic and would otherwise tell the operator to "set
- * TOTALRECLAW_RECOVERY_PHRASE", which is actively wrong when a
- * valid-but-wrong-mode bundle credential is already present.
- *
- * Never throws; a missing/corrupt/non-bundle file is simply `false`.
- */
-export function isV2BundleCredentialsFile(credentialsPath: string): boolean {
-  try {
-    const raw = fs.readFileSync(credentialsPath, 'utf-8');
-    const parsed = JSON.parse(raw) as { version?: unknown };
-    return parsed.version === 2;
-  } catch {
-    return false;
-  }
 }
