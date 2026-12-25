@@ -140,15 +140,11 @@ PARAMS: query (5-15 words), k (def 16, max 50).
 Don't announce "I found these memories" — just use them.`;
 
 export const FORGET_TOOL_DESCRIPTION = `Remove memory. MUST call ONLY when user asks to forget/delete/remove.
-INVOKE WHEN USER SAYS:
-- "forget X" / "delete that fact"
-- "that's wrong — remove it"
-- "don't remember X"
 WHEN NOT TO USE:
-- user corrects a memory (new car) → NEVER forget the old one: totalreclaw_remember replaces=<old id>
+- user corrects a memory → NEVER forget the old one: totalreclaw_remember replaces=<old id>
 - unsure → ask; pinned → ask first
-PARAMS: memory_id = fact_id from a recall result.
-AFTER: tell the user user_note. Do not save a note about this request, and do not repeat what was removed.`;
+Forget only what the user named. For another memory that says something like it (a rule, a restatement), do not forget it in the same turn: name it and ask first, forget it only after a yes.
+AFTER: tell the user user_note. Save no note about this; repeat nothing removed.`;
 
 export const EXPORT_TOOL_DESCRIPTION = `Export decrypted vault. Not available yet here: use the web vault (app.totalreclaw.xyz, Settings).
 INVOKE WHEN USER SAYS:

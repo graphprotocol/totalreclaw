@@ -206,7 +206,7 @@
   },
   {
     "name": "totalreclaw_forget",
-    "description": "Remove memory. MUST call ONLY when user asks to forget/delete/remove.\nINVOKE WHEN USER SAYS:\n- \"forget X\" / \"delete that fact\"\n- \"that's wrong — remove it\"\n- \"don't remember X\"\nWHEN NOT TO USE:\n- user corrects a memory (new car) → NEVER forget the old one: totalreclaw_remember replaces=<old id>\n- unsure → ask; pinned → ask first\nPARAMS: memory_id = fact_id from a recall result.\nAFTER: tell the user user_note. Do not save a note about this request, and do not repeat what was removed.",
+    "description": "Remove memory. MUST call ONLY when user asks to forget/delete/remove.\nWHEN NOT TO USE:\n- user corrects a memory → NEVER forget the old one: totalreclaw_remember replaces=<old id>\n- unsure → ask; pinned → ask first\nForget only what the user named. For another memory that says something like it (a rule, a restatement), do not forget it in the same turn: name it and ask first, forget it only after a yes.\nAFTER: tell the user user_note. Save no note about this; repeat nothing removed.",
     "inputSchema": {
       "type": "object",
       "properties": {
