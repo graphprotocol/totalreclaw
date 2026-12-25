@@ -141,3 +141,15 @@ def test_the_background_import_shows_the_pause_and_stops_on_a_busy_relay(tmp_pat
     final = import_state.read_import_state("busy-1")
     assert (final.status, final.chunks_open, engine.process_batch.await_count) == ("failed", 5, 1)
     assert engine.wait_for_relay is False and engine.on_relay_pause is None
+
+
+@pytest.mark.parametrize("named", ["inf", "1e12"])
+def test_a_very_large_named_time_still_stops(named):
+    result, calls, _, busy = _run([_refusal(headers={"retry-after": named})])
+    assert calls == 1 and busy == [relay_wait.NAMED_CAP_S]
+    assert relay_wait.clock_in(busy[0]).endswith("UTC") and "-" in relay_wait.clock_in(busy[0])
+
+
+def test_the_pause_grows_when_the_relay_names_zero():
+    _, _, pauses, _ = _run([_refusal(headers={"retry-after": "0"}) for _ in range(4)])
+    assert [p for p in pauses if p] == [1.0, 15.0, 30.0, 60.0]

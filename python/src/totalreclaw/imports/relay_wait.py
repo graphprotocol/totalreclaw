@@ -20,6 +20,8 @@ from totalreclaw.userop import NothingSentError
 WAIT_CAP_S = 65 * 60
 FIRST_WAIT_S = 15.0
 STEP_CAP_S = 600.0
+#: A named time beyond this is read as this (it may be "inf").
+NAMED_CAP_S = 7 * 24 * 3600.0
 
 
 def refused_wait(exc: BaseException) -> tuple[bool, Optional[float]]:
@@ -38,15 +40,17 @@ def refused_wait(exc: BaseException) -> tuple[bool, Optional[float]]:
                 body: Any = cause.response.json()
             except Exception:
                 body = None
-            return True, _retry_after_seconds(cause.response, body)
+            named = _retry_after_seconds(cause.response, body)
+            return True, None if named is None else min(named, NAMED_CAP_S)
         cause = cause.__cause__ or cause.__context__
     return False, None
 
 
 def clock_in(seconds: float) -> str:
-    """The time of day *seconds* from now, as ``HH:MM UTC``."""
-    at = datetime.now(timezone.utc) + timedelta(seconds=seconds + 59)
-    return at.strftime("%H:%M UTC")
+    """The time *seconds* from now, as ``HH:MM UTC``; with the date if not today."""
+    now = datetime.now(timezone.utc)
+    at = now + timedelta(seconds=seconds + 59)
+    return at.strftime("%H:%M UTC" if at.date() == now.date() else "%Y-%m-%d %H:%M UTC")
 
 
 async def send_when_free(
@@ -71,7 +75,11 @@ async def send_when_free(
             refused, named = refused_wait(exc)
             if not refused:
                 raise
-            base = named if named is not None else min(FIRST_WAIT_S * 2 ** attempt, STEP_CAP_S)
+            if named is None:
+                base = min(FIRST_WAIT_S * 2 ** attempt, STEP_CAP_S)
+            else:
+                # A relay that keeps naming a short time: the pause still grows.
+                base = max(named, min(FIRST_WAIT_S * 2 ** (attempt - 1), STEP_CAP_S) if attempt else 0)
             # A little later than named, and not all clients at the same moment.
             pause = max(base, 1.0) + random.uniform(0, 2)
             if not wait or waited + pause > WAIT_CAP_S:

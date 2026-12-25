@@ -2325,23 +2325,28 @@ class ImportEngine:
 
             async def _store_group(group: list) -> list[str]:
                 # Just before submit: nothing the user forgot (#934).
-                kept, dropped = forget_write.screen_writes(group, forget_write.ledger_entries(client))
-                forgotten.update(id(group[d["index"]]) for d in dropped)
-                settled.update(group[d["index"]][_IMPORT_NO_KEY] for d in dropped)
-                group = [p for _, p in kept]
-                if not group:
-                    return []
+
+                async def once() -> tuple[list, list[str]]:
+                    # Before every try: the user may forget during a pause (#934).
+                    nonlocal group
+                    kept, dropped = forget_write.screen_writes(group, forget_write.ledger_entries(client))
+                    forgotten.update(id(group[d["index"]]) for d in dropped)
+                    settled.update(group[d["index"]][_IMPORT_NO_KEY] for d in dropped)
+                    group = [p for _, p in kept]
+                    if not group:
+                        return [], []
+                    return await store_unblocked(ledger_for(client), group, lambda g: store_fact_batch(
+                        facts=g,
+                        wallet=wallet,
+                        relay=client._relay,
+                        lsh_hasher=lsh,
+                        source="import",
+                        data_edge_address=client._data_edge_address,
+                        on_blob=ledger_for(client).record_blob,
+                    ))
+
                 try:
-                    stored, ids = await self._send_when_free(lambda: store_unblocked(
-                        ledger_for(client), group, lambda g: store_fact_batch(
-                            facts=g,
-                            wallet=wallet,
-                            relay=client._relay,
-                            lsh_hasher=lsh,
-                            source="import",
-                            data_edge_address=client._data_edge_address,
-                            on_blob=ledger_for(client).record_blob,
-                        )))
+                    stored, ids = await self._send_when_free(once)
                 except RelayWriteQuotaExceeded:
                     self._quota_refused = True
                     raise
@@ -2400,14 +2405,23 @@ class ImportEngine:
         for fact in facts:
             if self._stopped():
                 break
-            kept, _ = forget_write.screen_writes([fact], forget_write.ledger_entries(self._client))
-            if not kept:
-                settled.add(fact[_IMPORT_NO_KEY])
-                dups_skipped += 1
-                continue
-            fact = kept[0][1]
+            left_out = False
+
+            async def once() -> None:
+                # Before every try: the user may forget during a pause (#934).
+                nonlocal fact, left_out
+                kept, _ = forget_write.screen_writes([fact], forget_write.ledger_entries(self._client))
+                left_out = not kept
+                if kept:
+                    fact = kept[0][1]
+                    await self._store_fact(fact)
+
             try:
-                await self._send_when_free(lambda: self._store_fact(fact))
+                await self._send_when_free(once)
+                if left_out:
+                    settled.add(fact[_IMPORT_NO_KEY])
+                    dups_skipped += 1
+                    continue
                 facts_stored += 1
                 settled.add(fact[_IMPORT_NO_KEY])
                 _written()
