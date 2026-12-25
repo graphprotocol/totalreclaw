@@ -29,6 +29,8 @@ import json
 import logging
 import os
 import re
+import sys
+import time
 import uuid
 
 from ..phrase_account import not_configured_message
@@ -52,6 +54,10 @@ _SMALL_IMPORT_THRESHOLD = 5
 
 # The background imports of this process, by import id.
 _BG_TASKS: "dict[str, concurrent.futures.Future]" = {}
+# Until when (monotonic clock, as the engine waits) a background import of this process waits for the relay.
+_PAUSED_UNTIL: "dict[str, float]" = {}
+# How the status line of such a wait starts.
+_PAUSE_LINE = "The relay asks to wait."
 
 # imp-2 (#244): sources whose import sends raw conversation text to an LLM
 # for fact extraction. These REQUIRE the privacy disclosure (PRD-IMP G-4).
@@ -300,7 +306,7 @@ def _lock_or_refusal(client, source: str, import_id: str):
     other = read_import_state(running) if running else None
     return None, json.dumps({
         "error": f"An import from {source} is already running for this account; "
-                 "wait until it ends.",
+                 "wait until it ends. If it does not, restart Hermes.",
         "running_import": None if other is None else {
             "import_id": other.import_id, "status": other.status,
             "batch_done": other.batch_done, "batch_total": other.batch_total,
@@ -737,7 +743,7 @@ def _fail_orphaned_imports_on_exit() -> None:
                     write_import_state(ImportState(**{
                         **asdict(s),
                         "status": "failed",
-                        "errors": s.errors + [
+                        "errors": _without_pause(s.errors) + [
                             "process exited before the import completed — resume "
                             f"with resume_id {iid}"
                         ],
@@ -833,7 +839,41 @@ def _fail_running_import(import_id: str, reason: str) -> None:
     with STATE_LOCK:
         current = read_import_state(import_id)
         if current is not None and current.status == "running":
-            _patch_import_state(current, status="failed", errors=current.errors + [reason])
+            _patch_import_state(
+                current, status="failed", errors=_without_pause(current.errors) + [reason],
+            )
+
+
+def _without_pause(errors: list) -> list:
+    return [e for e in errors if not e.startswith(_PAUSE_LINE)]
+
+
+def _stopped_in_a_wait(s) -> bool:
+    """True when the record says it waits for the relay and no process holds the
+    lock that names it: the process ended during the wait. Only reads the lock
+    files, whatever their account."""
+    if sys.platform == "win32" or len(_without_pause(s.errors)) == len(s.errors):
+        return False  # no file locks there to ask
+    import fcntl
+
+    from totalreclaw.imports import state as import_state
+
+    if not import_state.is_plain_import_id(s.source):
+        return False
+    for path in import_state.IMPORT_STATE_DIR.glob(f".running-{s.source}*.lock"):
+        try:
+            descriptor = os.open(path, os.O_RDWR)
+        except OSError:
+            return False
+        try:
+            if os.read(descriptor, 200).decode("utf-8", "replace") != s.import_id:
+                continue
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False  # held, or this file system has no locks
+        finally:
+            os.close(descriptor)  # frees what was just taken
+    return True
 
 
 def _runs_here(import_id: str) -> bool:
@@ -1057,8 +1097,12 @@ async def _run_import_batches(
         """One line in the import status while a 429 pause runs."""
         from totalreclaw.imports.relay_wait import clock_in
 
+        if seconds is None:
+            _PAUSED_UNTIL.pop(import_id, None)
+        else:
+            _PAUSED_UNTIL[import_id] = time.monotonic() + seconds
         line = [] if seconds is None else [
-            f"The relay asks to wait. The import goes on by itself at about {clock_in(seconds)}. "
+            f"{_PAUSE_LINE} The import goes on by itself at about {clock_in(seconds)}. "
             "If Hermes stops before that, run the same import again after it."
         ]
         with STATE_LOCK:
@@ -1330,6 +1374,7 @@ def _spawn_background_import(
             end()
         if _BG_TASKS.get(import_id) is done:
             _BG_TASKS.pop(import_id, None)
+            _PAUSED_UNTIL.pop(import_id, None)
 
     task.add_done_callback(forget)  # runs at once if the import has ended
     # #457b: if this process exits before the task finishes (one-shot
@@ -1562,6 +1607,10 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
         finally:
             release()
 
+        if result.errors and not result.success and not result.total_chunks:
+            # The file could not be read: nothing ran, the record stays as it is.
+            return json.dumps({**asdict(result), "import_id": import_id})
+
         # Persist/refresh the tracking state (best-effort — a bookkeeping
         # failure must never fail the batch that already stored facts).
         try:
@@ -1589,14 +1638,16 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 "rest": result.remaining_chunks if stops else 0,
                 "names": result.open_conversations,
                 "errors": [e for e in errors if not is_import_note(e)],
+                "end": bool(result.is_complete),
             })
             parts = [left[k] for k in sorted(left, key=int)]
             chunks_open = sum(p["open"] + p["rest"] for p in parts)
             facts_not_stored = sum(p["not_stored"] for p in parts)
-            errors = list(dict.fromkeys(
+            errors = _without_pause(list(dict.fromkeys(
                 [e for p in parts for e in p["errors"]] + errors
-            ))[:20]
-            if not (result.is_complete or stops):
+            )))[:20]
+            # Also when an earlier call reached the end of the file.
+            if not (stops or any(p.get("end") for p in parts)):
                 status = "running"
             else:
                 status = "failed" if chunks_open or facts_not_stored else "completed"
@@ -1662,10 +1713,22 @@ def _left_by_offset(prior, offset: int, size: int, mine: dict) -> dict:
             }}
     for key in list(left):
         at = int(key)
-        if offset <= at < offset + size:
-            del left[key]
+        if at != offset and offset <= at and at + left[key]["size"] <= offset + size:
+            del left[key]  # all of it was run again
         elif at < offset <= at + left[key]["size"]:
             left[key] = {**left[key], "rest": 0}
+    old = left.get(str(offset))
+    if old and old["size"] > mine["size"]:
+        # Only a piece of it was run again: what was left stays.
+        mine = {
+            "size": old["size"],
+            "open": max(old["open"], mine["open"]),
+            "not_stored": max(old["not_stored"], mine["not_stored"]),
+            "rest": max(old["rest"], mine["rest"]),
+            "names": list(dict.fromkeys(old["names"] + mine["names"])),
+            "errors": list(dict.fromkeys(old["errors"] + mine["errors"])),
+            "end": old.get("end") or mine["end"],
+        }
     left[str(offset)] = mine
     return left
 
@@ -1689,6 +1752,7 @@ def _open_note(s) -> str:
 
 async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
     """Check the progress of a background import."""
+    from totalreclaw.import_state import STATE_LOCK
     from totalreclaw.import_state import (
         read_import_state, read_most_recent_active_import, read_most_recent_import,
         is_import_stale, is_import_early_stale, write_import_state, ImportState,
@@ -1717,6 +1781,18 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
             s = read_most_recent_import(max_age_hours=48)
             if not s:
                 return json.dumps({"status": "no_import_found", "message": "No active or recent import found. Start one with totalreclaw_import_from."})
+
+    if s.status == "running" and not _runs_here(s.import_id) and _stopped_in_a_wait(s):
+        with STATE_LOCK:
+            current = read_import_state(s.import_id)
+            # Not when a new run has written it since.
+            if current is not None and current.last_updated == s.last_updated:
+                _fail_running_import(
+                    s.import_id,
+                    "The import stopped while it waited for the relay. Resume with "
+                    "totalreclaw_import_from using the same file and resume_id.",
+                )
+            s = read_import_state(s.import_id) or s
 
     # #457b: orphaned-background-import guard. A running import stuck at 0/N
     # for >10 min almost certainly had its spawning process exit (one-shot
@@ -1769,7 +1845,8 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
         elapsed = 0
     sec_per_batch = elapsed / s.batch_done if s.batch_done > 0 else 45
     remaining = max(0, s.batch_total - s.batch_done)
-    eta_seconds = int(remaining * sec_per_batch) if s.status == "running" else 0
+    wait = max(0, _PAUSED_UNTIL.get(s.import_id, 0) - time.monotonic())
+    eta_seconds = int(remaining * sec_per_batch + wait) if s.status == "running" else 0
 
     # #401: surface elapsed + completion time so the agent can report "the
     # import finished X min ago, took Y minutes" without extra arithmetic.
@@ -1830,7 +1907,7 @@ async def import_abort(args: dict, state: "PluginState", **kwargs) -> str:
         if s.status == "completed":
             return json.dumps({"error": "Import already completed — nothing to abort", "import_id": import_id, "facts_stored": s.facts_stored})
 
-        _patch_import_state(s, status="aborted")
+        _patch_import_state(s, status="aborted", errors=_without_pause(s.errors))
     logger.info("Import %s: abort requested (%d facts already stored)", import_id, s.facts_stored)
 
     return json.dumps({
