@@ -29,6 +29,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { openRegular, readRegular, staysInside } from './memory/agent-workspaces.js';
 import { envHomeDir } from './entry.js';
 import { KEYCHAIN_MARKER_PREFIX } from './keychain-marker.js';
 
@@ -91,6 +92,7 @@ export type EnsureMemoryHeaderResult = 'created' | 'updated' | 'unchanged' | 'er
  *     returns `'updated'`.
  *   - If the file (or its parent dir) does not exist, create both and write
  *     just the header → returns `'created'`.
+ *   - A `MEMORY.md` that is a link out of the workspace is left alone.
  *   - Writes are in place, so a symlink, the owner and the mode stay. If the
  *     file changed after it was read, nothing is written → `'unchanged'`, and
  *     the next call tries again.
@@ -108,9 +110,12 @@ export function ensureMemoryHeaderFile(
 ): EnsureMemoryHeaderResult {
   try {
     const memoryMd = path.join(workspace, 'MEMORY.md');
+    if (!staysInside(workspace, memoryMd)) return 'unchanged';
 
     if (fs.existsSync(memoryMd)) {
-      const content = fs.readFileSync(memoryMd, 'utf-8');
+      // Resolved once: the write does not follow a link that appears later.
+      const real = fs.realpathSync(memoryMd);
+      const content = readRegular(real);
       let next: string;
       if (content.includes(markerSubstring)) {
         next = upgrade(content);
@@ -120,14 +125,20 @@ export function ensureMemoryHeaderFile(
         next = bom + header + content.slice(bom.length);
       }
       // Read again just before the write: the user or the agent may have saved.
-      if (fs.readFileSync(memoryMd, 'utf-8') !== content) return 'unchanged';
-      fs.writeFileSync(memoryMd, next);
+      if (readRegular(real) !== content) return 'unchanged';
+      const fd = openRegular(real, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW);
+      try {
+        fs.ftruncateSync(fd);
+        fs.writeFileSync(fd, next);
+      } finally {
+        fs.closeSync(fd);
+      }
       return 'updated';
     }
 
     const dir = path.dirname(memoryMd);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(memoryMd, header);
+    fs.writeFileSync(memoryMd, header, { flag: 'wx' });
     return 'created';
   } catch {
     return 'error';

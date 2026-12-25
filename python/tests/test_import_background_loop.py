@@ -1,0 +1,209 @@
+"""A background import runs although the host runs no loop after the tool call.
+
+Hermes runs an async tool with ``run_until_complete`` on a loop of the tool
+thread. A task left on that loop moves only while another tool call runs there,
+so an import started from chat could stay at 0 batches for good.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import json
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+import totalreclaw.imports.state as ist
+from totalreclaw.agent import loop_runner
+from totalreclaw.agent.loop_runner import submit_background
+from totalreclaw.hermes import import_tools as it
+from totalreclaw.hermes import tools
+from totalreclaw.hermes.state import PluginState
+from totalreclaw.import_adapters import BatchImportResult
+
+ESTIMATE = {"total_chunks": 2, "num_batches": 1, "batch_size": 25, "estimated_minutes": 1}
+WHO: contextvars.ContextVar = contextvars.ContextVar("who", default="nobody")
+
+
+@pytest.fixture(autouse=True)
+def _state_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(ist, "IMPORT_STATE_DIR", tmp_path / "import-state")
+    monkeypatch.setattr(tools, "_persist_import_memory", AsyncMock())
+
+
+def _state():
+    state = PluginState()
+    state._client = MagicMock(eoa_address="0xabc")
+    return state
+
+
+def _done():
+    return BatchImportResult(
+        success=True, batch_offset=0, batch_size=25, chunks_processed=2,
+        total_chunks=2, facts_extracted=2, facts_stored=2, remaining_chunks=0,
+        is_complete=True,
+    )
+
+
+class _Engine:
+    def __init__(self, hang=False):
+        self.hang, self.seen = hang, []
+
+    async def process_batch(self, **_kw):
+        self.seen.append((WHO.get(), threading.get_ident()))
+        if self.hang:
+            await asyncio.Event().wait()
+        await asyncio.sleep(0.01)
+        return _done()
+
+
+def _tool_call(coro):
+    """One tool call as the host runs it: the loop stops when the call returns."""
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        # Not closed before the test ends, like the host's per-thread loop.
+        _LOOPS.append(loop)
+
+
+_LOOPS: list = []
+
+
+def _start(engine, import_id, ended):
+    async def handler():
+        WHO.set("the asker")
+        return it._spawn_background_import(
+            _state(), engine, "chatgpt", "x", None, import_id, ESTIMATE, on_end=ended.set,
+        )
+
+    return json.loads(_tool_call(handler()))
+
+
+def test_it_completes_with_no_further_tool_call():
+    engine, ended = _Engine(), threading.Event()
+
+    assert _start(engine, "bg-1", ended)["status"] == "running"
+
+    assert ended.wait(5), "the import did not run"
+    record = ist.read_import_state("bg-1")
+    assert (record.status, record.facts_stored) == ("completed", 2)
+    # With the caller's context, and not on the thread of the tool call.
+    assert [who for who, _ in engine.seen] == ["the asker"]
+    assert engine.seen[0][1] != threading.get_ident()
+
+
+def test_an_old_record_of_a_run_that_is_alive_is_not_called_dead():
+    engine, ended = _Engine(hang=True), threading.Event()
+    _start(engine, "bg-2", ended)
+    for _ in range(500):
+        if engine.seen:
+            break
+        time.sleep(0.01)
+    record = ist.read_import_state("bg-2")
+    record.last_updated = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    ist._write_private(ist._state_path("bg-2"), json.dumps(record.__dict__))
+
+    reply = json.loads(_tool_call(tools.import_status({"import_id": "bg-2"}, _state())))
+
+    # Status and lock agree: it runs, and it keeps its lock.
+    assert reply["status"] == "running" and not ended.is_set()
+    it._BG_TASKS["bg-2"].cancel()
+    assert ended.wait(5)
+    assert ist.read_import_state("bg-2").status == "failed"
+
+
+def test_the_lock_is_freed_also_when_the_record_cannot_be_written(monkeypatch):
+    def full(*_a):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(it, "_fail_running_import", full)
+    ended = threading.Event()
+    _start(_Engine(), "bg-6", ended)
+
+    assert ended.wait(5), "the lock is still held"
+
+
+def test_one_cancelled_before_its_first_step_frees_the_lock_too():
+    async def block():
+        time.sleep(0.3)  # the loop takes no other step
+
+    busy = submit_background(block())
+    engine, ended = _Engine(), threading.Event()
+    _start(engine, "bg-4", ended)
+    it._BG_TASKS["bg-4"].cancel()
+
+    assert ended.wait(5), "the lock is still held"
+    busy.result(5)
+    assert engine.seen == [] and ist.read_import_state("bg-4").status == "failed"
+
+
+def test_an_import_that_ends_without_a_result_does_not_stay_running():
+    class _Stops(_Engine):
+        async def process_batch(self, **_kw):
+            raise asyncio.CancelledError
+
+    ended = threading.Event()
+    _start(_Stops(), "bg-3", ended)
+
+    assert ended.wait(5)
+    record = ist.read_import_state("bg-3")
+    assert record.status == "failed" and "resume_id bg-3" in record.errors[-1]
+
+
+def test_a_process_that_ends_stops_the_loop_and_records_it():
+    ended = threading.Event()
+    engine = _Engine(hang=True)
+    _start(engine, "bg-5", ended)
+    for _ in range(500):
+        if engine.seen:
+            break
+        time.sleep(0.01)
+
+    loop_runner._stop_background()  # what atexit runs
+
+    assert ended.is_set() and ist.read_import_state("bg-5").status == "failed"
+
+
+def _batch_call(results, offset):
+    engine = MagicMock()
+    engine.process_batch = AsyncMock(return_value=results)
+    state = _state()
+    state.get_client = lambda: state._client
+    with (
+        patch.object(it, "_get_or_create_import_engine", return_value=engine),
+        patch.object(it, "_lock_or_refusal", return_value=(lambda: None, None)),
+        patch.object(tools, "_disclosure_consent_ok", return_value=True),
+        patch.object(tools, "_check_import_tier_gate", AsyncMock(return_value=None)),
+    ):
+        asyncio.run(tools.import_batch(
+            {"source": "chatgpt", "content": "x", "offset": offset, "import_id": "b1"}, state,
+        ))
+    return ist.read_import_state("b1")
+
+
+def test_a_range_run_again_replaces_what_was_left_there():
+    def result(offset, **over):
+        base = dict(
+            success=True, batch_offset=offset, batch_size=25, chunks_processed=25,
+            total_chunks=75, facts_extracted=1, facts_stored=1,
+            remaining_chunks=max(0, 50 - offset), is_complete=offset == 50,
+        )
+        return BatchImportResult(**{**base, **over})
+
+    refused = dict(
+        chunks_open=13, facts_not_stored=15, not_finished="13 parts are not finished.",
+        errors=["a write was refused"], open_conversations=["2026-01-01: a"],
+    )
+    _batch_call(result(0), 0)
+    stopped = _batch_call(result(25, relay_busy=True, **refused), 25)
+    again = _batch_call(result(25), 25)
+    last = _batch_call(result(50), 50)
+
+    assert (stopped.status, stopped.chunks_open, stopped.facts_not_stored) == ("failed", 38, 15)
+    assert (again.status, again.chunks_open, again.errors) == ("running", 0, [])
+    assert (last.status, last.chunks_open, last.facts_not_stored, last.errors,
+            last.open_conversations) == ("completed", 0, 0, [], [])
