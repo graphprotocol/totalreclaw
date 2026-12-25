@@ -618,6 +618,8 @@ async function extractUnread(
   // The kept turns take nothing from the parts that the history gets.
   let olderParts = 0;
   for (let i = 0; i < older; olderParts++) i += readBatch(unread.slice(i, older), messageToText).read;
+  const left = (): number => unread.length - at;
+  resetLeft.add(left);
   resetReads = resetReads.then(async () => {
     try {
       // The same limit as a run of the session: a hung read holds up no later reset.
@@ -633,9 +635,13 @@ async function extractUnread(
     }
     // Also what only the old history holds: no later run sees it.
     giveBack?.(off ? [] : unread.slice(Math.max(at, storing)));
+    resetLeft.delete(left);
   });
   return hookTexts;
 }
+
+/** What each read after a reset has still to read, for the line at a stop. */
+const resetLeft = new Set<() => number>();
 
 /** The background reads after resets, chained. */
 let resetReads: Promise<void> = Promise.resolve();
@@ -3495,6 +3501,8 @@ const plugin = {
       },
       stop: () => {
         poller?.stop();
+        const unread = [...resetLeft].reduce((sum, left) => sum + left(), 0);
+        if (unread > 0) api.logger.warn(`TotalReclaw: stopped while a reset was being read: up to ${unread} messages not read`);
         api.logger.info('TotalReclaw plugin stopped');
       },
     });
@@ -5229,7 +5237,7 @@ const plugin = {
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding');
+            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5324,7 +5332,7 @@ const plugin = {
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding');
+            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
