@@ -280,6 +280,7 @@ import {
 } from './import/import-runtime.js';
 import { askImportConsent } from './import/import-consent.js';
 import { outsideHostWork } from './llm/host-context.js';
+import { sinceLastReset } from './extraction/reset-marks.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
@@ -5279,13 +5280,15 @@ const plugin = {
           }
           markLogger = api.logger;
           const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
+          // Only the session that ends: the host can hand over the earlier ones too.
+          const ending = sinceLastReset(nodePath.join(nodePath.dirname(CREDENTIALS_PATH), 'reset-marks.json'), session, evt?.messages ?? []);
           // Before the kept turns go: `pending` saves those this history no longer holds.
-          if (evt?.messages?.length) sessionMarks.pending(session, evt.messages);
+          if (ending.messages.length) sessionMarks.pending(session, ending.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
           const kept = sessionMarks.held(session, true, readableFor(ctx));
           // `held` applies the group rule itself.
           const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
-          const messages = evt?.messages?.length ? evt.messages : kept;
+          const messages = evt?.messages?.length ? ending.messages : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
           const why = agentOff(ctx as { sessionKey?: string; agentId?: string });
           if (why) {
@@ -5297,6 +5300,7 @@ const plugin = {
             return;
           }
 
+          ending.taken();
           api.logger.info(
             `Pre-reset extraction (${evt?.reason ?? 'unknown'}): processing ${messages.length} messages`,
           );

@@ -1,0 +1,104 @@
+// scanner-sim: allow — test only, not shipped. It sets env vars and replaces the network.
+/**
+ * OpenClaw 2026.12 hands `before_reset` the whole chat, the sessions that ended
+ * earlier too (same session id over `/new`). Only the ending one is read, and
+ * summarised. The shape below was recorded on 2026.12.19.
+ *
+ * Run with: `npx tsx extraction/reset-history.test.ts`
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-reset-'));
+const dir = path.join(home, '.totalreclaw');
+fs.mkdirSync(dir);
+// Public BIP-39 test vector.
+fs.writeFileSync(path.join(dir, 'credentials.json'), JSON.stringify({
+  mnemonic: 'test test test test test test test test test test test junk',
+  userId: 'u-test',
+  salt: Buffer.alloc(32, 1).toString('base64'),
+}), { mode: 0o600 });
+Object.assign(process.env, {
+  HOME: home,
+  TOTALRECLAW_SERVER_URL: 'http://relay.test',
+  TOTALRECLAW_CREDENTIALS_PATH: path.join(dir, 'credentials.json'),
+  TOTALRECLAW_DISABLE_EMBEDDER_PREFETCH: '1',
+  TOTALRECLAW_EXTRACT_INTERVAL: '10',
+});
+
+/** The prompts the model got: the system prompt and the conversation. */
+let asked: Array<{ system: string; user: string }> = [];
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = String(input);
+  const body = init?.body ? JSON.parse(String(init.body)) : {};
+  if (url.includes('/chat/completions')) {
+    asked.push({ system: String(body.messages[0].content), user: String(body.messages.at(-1).content) });
+    return json({ choices: [{ message: { content: '{"topics":[],"facts":[]}' } }] });
+  }
+  if (url.includes('/v1/billing/status')) {
+    return json({ tier: 'pro', free_writes_used: 1, free_writes_limit: 3000, chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
+  }
+  if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
+  if (body.jsonrpc) return json({ jsonrpc: '2.0', id: 1, result: '0x0' });
+  return json({ data: { facts: [] } });
+}) as typeof fetch;
+
+let passed = 0;
+let failed = 0;
+function assert(cond: boolean, name: string): void {
+  const n = passed + failed + 1;
+  if (cond) passed++;
+  else failed++;
+  console.log(`${cond ? 'ok' : 'not ok'} ${n} - ${name}`);
+}
+
+const settings = {
+  agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
+  models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
+};
+const { default: plugin } = await import('../index.js');
+type Hook = (event: unknown, ctx: unknown) => Promise<unknown>;
+const hooks = new Map<string, Hook>();
+const noop = (): void => {};
+plugin.register({
+  logger: { info: noop, warn: noop, error: noop, debug: noop },
+  config: settings,
+  pluginConfig: {},
+  runtime: { agent: { session: { getSessionEntry: () => undefined } }, config: { current: () => settings } },
+  registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
+  on: (name: string, fn: Hook) => { hooks.set(name, fn); },
+} as unknown as Parameters<typeof plugin.register>[0]);
+
+let at = 1_798_162_000_000;
+/** As the transcript holds them: no id, a timestamp, extra host fields. */
+const said = (role: string, content: string) => ({ role, content, timestamp: (at += 1000), __openclaw: {} });
+/** The whole chat of the session key: it only grows. */
+const chat: unknown[] = [];
+const turns = (tag: string) => [1, 2, 3, 4].flatMap((i) => [said('user', `${tag}${i} is what I tell you now`), said('assistant', 'Noted.')]);
+const ctx = { sessionKey: 'agent:main:main', sessionId: '3fa613a2' };
+async function reset(tag: string): Promise<{ read: string[]; summarised: string[] }> {
+  chat.push(...turns(tag));
+  asked = [];
+  await hooks.get('before_reset')!({ sessionFile: 'sessions.json', messages: [...chat], reason: 'new' }, ctx);
+  const tags = (summary: boolean) => [...new Set(asked
+    .filter((a) => /crystallis/i.test(a.user) === summary)
+    .flatMap((a) => [...a.user.matchAll(/\b([a-z]+)\d is what/g)].map((m) => m[1])))];
+  chat.push(said('user', '/new'), said('assistant', 'New session started.'));
+  return { read: tags(false), summarised: tags(true) };
+}
+
+for (const tag of ['first', 'second', 'third']) {
+  const got = await reset(tag);
+  assert(got.read.join() === tag, `the ${tag} session: only its turns are read (${got.read})`);
+  assert(got.summarised.join() === tag, `and only they are summarised (${got.summarised})`);
+}
+const file = path.join(dir, 'reset-marks.json');
+assert(!/first|agent:main/.test(fs.readFileSync(file, 'utf8')), 'the file on disk holds no chat text and no session key');
+assert((fs.statSync(file).mode & 0o777) === 0o600, 'and only the owner reads it');
+
+console.log(`1..${passed + failed}`);
+fs.rmSync(home, { recursive: true, force: true });
+process.exit(failed ? 1 : 0);
