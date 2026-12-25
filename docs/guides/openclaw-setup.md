@@ -135,7 +135,7 @@ openclaw plugins enable totalreclaw
 
 Run it after every install. On a clean install it does nothing. On a reinstall over old config the memory slot can stay at `memory-core`, `openclaw plugins inspect totalreclaw` shows `Status: disabled`, `openclaw totalreclaw status` says `unknown command`, and pairing fails with a 502. This command fixes it.
 
-On load the plugin writes two host settings if they are unset (`plugins.entries.totalreclaw.hooks.allowConversationAccess = true` and `channels.telegram.streaming.mode = "off"`) and asks the gateway to restart (not with `commands.restart: false`, and at most once in 10 minutes). If it does not ask, ask the user to restart the gateway. A `false` that you set stays, and OpenClaw may then block automatic recall and extraction.
+On load the plugin writes two host settings if they are unset (`plugins.entries.totalreclaw.hooks.allowConversationAccess = true` and `channels.telegram.streaming.mode = "off"`), on some versions a third ([memory-core](#openclaws-memory-core-202681-to-2026119)), and asks the gateway to restart (not with `commands.restart: false`, and at most once in 10 minutes). If it does not ask, ask the user to restart the gateway. A `false` that you set stays, and OpenClaw may then block automatic recall and extraction.
 
 Notes:
 - Newer OpenClaw versions look on ClawHub first. The `npm:` prefix names the source.
@@ -408,6 +408,22 @@ The command reads one file, not a zip or a folder. Type a Mem0 key only in your 
 The plugin warns you at 80% of the monthly limit.
 
 ---
+
+## OpenClaw's memory-core (2026.8.1 to 2026.11.9)
+
+These versions load OpenClaw's own `memory-core` next to the plugin, for its "dreaming". Its `memory_search` and `memory_get` then win, and search OpenClaw's files instead of your memories. So at its first start the plugin sets `plugins.entries.memory-core.enabled` to `false` in `openclaw.json`, and the gateway restarts. OpenClaw's dreaming is off with it. `openclaw totalreclaw status` says so.
+
+If you have your own `memory-core` entry, the plugin does not change it. To keep dreaming, set `enabled` to `true`; `memory_search` then searches OpenClaw's files. To search your memories again, set it to `false`.
+
+On OpenClaw 2026.9.2, OpenClaw also leaves `MEMORY.md` and `USER.md` out of the prompt while any memory plugin other than its own holds the memory slot. 2026.12.19 keeps them.
+
+## Uninstall
+
+```bash
+openclaw plugins uninstall totalreclaw
+```
+
+Your account and memories stay. On OpenClaw 2026.8.1 to 2026.11.9, `memory-core` also stays off, so the agent has no memory search at all. To turn OpenClaw's own memory on again, set `plugins.entries.memory-core.enabled` to `true` in `openclaw.json` (or run `openclaw plugins enable memory-core`) and restart the gateway.
 
 ## Troubleshooting
 

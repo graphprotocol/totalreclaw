@@ -731,6 +731,8 @@ export function registerOnboardingCli(
     pairSessionsPath?: string;
     /** Caller-supplied URL renderer for the pair flow. Required for `--pair-only`. */
     renderPairingUrl?: (session: import('./pair-session-store.js').PairSession) => string;
+    /** One more line for `status`, if there is one. */
+    statusNote?: () => string | undefined;
   },
 ): void {
   const tr = program
@@ -919,6 +921,8 @@ export function registerOnboardingCli(
     .description('Show TotalReclaw onboarding state — never displays the recovery phrase')
     .action(() => {
       printStatus(opts.credentialsPath, opts.statePath, process.stdout);
+      const note = opts.statusNote?.();
+      if (note) process.stdout.write(`${note}\n`);
     });
 }
 

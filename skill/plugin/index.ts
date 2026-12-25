@@ -232,6 +232,7 @@ import {
   clearPartialInstallMarker,
   patchOpenClawConfig,
   conversationAccessRefused,
+  memoryCoreNote,
   removeFileIfPresent,
   checkCredentialsFileMode,
   type OnboardingState,
@@ -3054,6 +3055,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
 // Plugin definition
 // ---------------------------------------------------------------------------
 
+let loggedMemoryCore: string | undefined;
+
 const plugin = {
   id: 'totalreclaw',
   name: 'TotalReclaw',
@@ -3074,6 +3077,13 @@ const plugin = {
       version: (api as { runtime?: { version?: string } }).runtime?.version,
       restartOff: (api.config as { commands?: { restart?: boolean } } | undefined)?.commands?.restart === false,
     });
+    // While OpenClaw only lists CLI commands, reading `api.runtime` throws.
+    let hostVersion: string | undefined;
+    try {
+      hostVersion = thisGateway().version;
+    } catch {
+      hostVersion = undefined;
+    }
     // Earlier versions kept recall results in a file, and served them after a forget.
     removeFileIfPresent(CONFIG.cachePath);
     // NOTE: the body of register() below is intentionally NOT re-indent
@@ -3239,10 +3249,13 @@ const plugin = {
       // openclaw.json at startup, not dynamically). We emit a warn so
       // the user and ops scripts know to trigger a restart.
       try {
-        // pluginVersion is still passed for signature stability; as of rc.20
-        // (#402) patchOpenClawConfig no longer consumes it (the Fix #6 installs
-        // self-heal it fed was retired).
-        const patchResult = patchOpenClawConfig(undefined, pluginVersion ?? undefined);
+        const patchResult = patchOpenClawConfig(undefined, hostVersion);
+        const memoryCore = memoryCoreNote(undefined, hostVersion);
+        // OpenClaw calls register() several times in one process: say it once.
+        if (memoryCore && memoryCore.text !== loggedMemoryCore) {
+          loggedMemoryCore = memoryCore.text;
+          api.logger[memoryCore.on ? 'warn' : 'info'](`TotalReclaw: ${memoryCore.text}`);
+        }
         if (conversationAccessRefused()) {
           api.logger.warn(
             'TotalReclaw: plugins.entries.totalreclaw.hooks.allowConversationAccess is false in openclaw.json. ' +
@@ -3280,8 +3293,7 @@ const plugin = {
           // (registered ~400 lines below) under the same scanner-safe
           // pattern.
           api.logger.warn(
-            'TotalReclaw: updated openclaw.json with required 2026.5.x keys ' +
-              '(hooks.allowConversationAccess + channels.telegram.streaming.mode).',
+            'TotalReclaw: updated openclaw.json with the keys that the plugin needs.',
           );
           // Sent when the service starts, which happens in the gateway only.
           api.logger.warn('TotalReclaw: the gateway must restart to apply this.');
@@ -3501,6 +3513,7 @@ const plugin = {
             credentialsPath: CREDENTIALS_PATH,
             statePath: CONFIG.onboardingStatePath,
             logger: api.logger,
+            statusNote: () => memoryCoreNote(undefined, hostVersion)?.text,
             // 3.3.1-rc.18 — wire the pair flow into onboard so the
             // `--pair-only` flag (issue #95) can delegate to it without
             // duplicating session-store / URL-builder logic. Same deps
@@ -4071,6 +4084,7 @@ const plugin = {
           }
           if (sub === 'status') {
             // Non-secret summary — never shows the mnemonic.
+            const memoryCore = memoryCoreNote(undefined, hostVersion)?.text;
             let stateLabel: string;
             try {
               const state = resolveOnboardingState(CREDENTIALS_PATH, CONFIG.onboardingStatePath);
@@ -4084,6 +4098,7 @@ const plugin = {
                 (stateLabel === 'active'
                   ? 'Memory tools are active on this machine.'
                   : 'Memory tools are gated. Run `openclaw totalreclaw onboard` (local) or `openclaw totalreclaw pair` (remote) to complete setup.') +
+                (memoryCore ? `\n${memoryCore}` : '') +
                 (noModelReason() ? `\nAutomatic memory is off. ${noModelReason()}` : agentsOffNotes().map((note) => `\n${note}`).join('')) +
                 (embeddingLoadFailed()
                   ? '\nThe embedding model did not load. Search matches words only, and memories saved now are not found by meaning. ' +

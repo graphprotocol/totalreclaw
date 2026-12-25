@@ -24,6 +24,7 @@ import {
   readPluginVersion,
   patchOpenClawConfig,
   conversationAccessRefused,
+  memoryCoreNote,
   checkCredentialsFileMode,
   type CredentialsFile,
 } from './fs-helpers.js';
@@ -388,6 +389,52 @@ const TEST_HEADER = '# Memory\n\n> TotalReclaw is active. Test header.\n\n';
     '1.0.0',
     'readPluginVersion: accepts package.json without name (legacy fallback)',
   );
+}
+
+// ---------------------------------------------------------------------------
+// memory-core loaded beside our slot (OpenClaw 2026.8.1 to 2026.11.9)
+// ---------------------------------------------------------------------------
+
+{
+  const make = (name: string, plugins: Record<string, unknown>) => {
+    const p = path.join(TMP, `mc-${name}.json`);
+    fs.writeFileSync(p, JSON.stringify({ plugins }));
+    return p;
+  };
+  const ours = { slots: { memory: 'totalreclaw' }, entries: { totalreclaw: { hooks: { allowConversationAccess: true } } } };
+  const core = (p: string) => JSON.parse(fs.readFileSync(p, 'utf-8')).plugins.entries?.['memory-core'];
+
+  for (const version of ['2026.8.1', '2026.9.2', '2026.9.2-beta.1', '2026.11.9', '2026.11.9-1']) {
+    const p = make(`hit-${version}`, ours);
+    assertEq(memoryCoreNote(p, version)?.on, true, `memory-core ${version}: before the patch it is on`);
+    assertEq(patchOpenClawConfig(p, version), 'patched', `memory-core ${version}: patched`);
+    assertEq(JSON.stringify(core(p)), '{"enabled":false}', `memory-core ${version}: turned off`);
+    assertEq(patchOpenClawConfig(p, version), 'unchanged', `memory-core ${version}: the second load changes nothing`);
+    const note = memoryCoreNote(p, version);
+    assertEq(note?.on, false, `memory-core ${version}: the note says it is off`);
+    assert(/dreaming is off/.test(note?.text ?? '') && /plugins\.entries\.memory-core\.enabled to true/.test(note?.text ?? ''), `memory-core ${version}: the note says what goes with it and how to undo`);
+  }
+  for (const version of ['2026.7.9', '2026.11.10', '2026.11.10-1', '2026.12.19', '2026.9', undefined]) {
+    const p = make(`miss-${version}`, ours);
+    assertEq(patchOpenClawConfig(p, version), 'unchanged', `memory-core ${version}: nothing changed`);
+    assertEq(memoryCoreNote(p, version), undefined, `memory-core ${version}: no note`);
+  }
+  for (const [name, own] of [['on', { enabled: true }], ['config-only', { config: { dreaming: { enabled: true } } }], ['empty', {}]] as const) {
+    const p = make(`own-${name}`, { ...ours, entries: { ...ours.entries, 'memory-core': own } });
+    assertEq(patchOpenClawConfig(p, '2026.9.2'), 'unchanged', `memory-core own entry (${name}): left alone`);
+    assertEq(JSON.stringify(core(p)), JSON.stringify(own), `memory-core own entry (${name}): as it was`);
+    const note = memoryCoreNote(p, '2026.9.2');
+    assert(note?.on === true && /plugins\.entries\.memory-core\.enabled to false/.test(note.text), `memory-core own entry (${name}): the note gives the line`);
+  }
+  for (const [name, plugins] of [
+    ['other-slot', { ...ours, slots: { memory: 'memory-lancedb' } }],
+    ['no-slot', { ...ours, slots: {} }],
+    ['denied', { ...ours, deny: ['memory-core'] }],
+  ] as const) {
+    const p = make(name, plugins);
+    assertEq(patchOpenClawConfig(p, '2026.9.2'), 'unchanged', `memory-core ${name}: nothing changed`);
+    assertEq(memoryCoreNote(p, '2026.9.2'), undefined, `memory-core ${name}: no note`);
+  }
 }
 
 // ---------------------------------------------------------------------------
