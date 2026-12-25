@@ -27,8 +27,10 @@
  * file — see `../scripts/check-scanner.mjs` for the exact rule set.
  */
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readRegular, staysInside } from '../memory/agent-workspaces.js';
 
 /**
  * Minimal logger surface matching the slice of the host plugin logger
@@ -55,6 +57,8 @@ export interface EnsureSkillRegisteredOptions {
    * `CONFIG.openclawWorkspace`) so this file never reads the env.
    */
   skillsDir: string;
+  /** The workspace that holds `skillsDir`. No link may lead out of it. */
+  root?: string;
   /** Best-effort logger. Never throws. */
   logger: SkillRegisterLogger;
   /**
@@ -68,26 +72,14 @@ const DEFAULT_FILES: readonly string[] = ['SKILL.md', 'skill.json'];
 const SKILL_SUBDIR = 'totalreclaw';
 
 /**
- * Copy the bundled skill files (SKILL.md + skill.json) from the plugin
- * package root into `<skillsDir>/totalreclaw/` so the workspace skill
- * scanner discovers them on the next gateway load.
- *
- * Contract:
- *   - Creates `<skillsDir>/totalreclaw/` if missing (recursive).
- *   - Idempotent: a destination file whose bytes already match the
- *     source is left untouched (no rewrite, no mtime bump) so a healthy
- *     reload is a no-op.
- *   - A destination file whose content differs is overwritten with the
- *     bundled source — keeps the skill in sync with the installed
- *     plugin version across upgrades.
- *   - Missing source files are skipped (logged at warn) — a stripped or
- *     minimal install must not fail plugin load.
- *   - NEVER throws. All filesystem errors are swallowed and logged;
- *     this helper runs inside register() and a failure here must not
- *     block plugin activation.
+ * Renews the skill copy that is already in `<skillsDir>/totalreclaw/`. No copy
+ * is created: the manifest link (`skills: ["."]`) gives the host the skill, and
+ * a new file in an empty workspace makes OpenClaw skip its first set-up. A copy
+ * that is there wins over the manifest one, so it must not stay old.
+ * Never throws.
  */
 export function ensureSkillRegistered(opts: EnsureSkillRegisteredOptions): void {
-  const { pluginDir, skillsDir, logger } = opts;
+  const { pluginDir, skillsDir, root, logger } = opts;
   const files = opts.files ?? DEFAULT_FILES;
 
   // Package root is one level up from the compiled `dist/` dir. This
@@ -95,52 +87,57 @@ export function ensureSkillRegistered(opts: EnsureSkillRegisteredOptions): void 
   const packageRoot = path.dirname(pluginDir);
   const destDir = path.join(skillsDir, SKILL_SUBDIR);
 
-  try {
-    fs.mkdirSync(destDir, { recursive: true });
-  } catch (err) {
-    logger.warn(
-      `TotalReclaw: skill auto-register skipped — could not create ${destDir}: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
-    return;
-  }
-
   for (const file of files) {
     const src = path.join(packageRoot, file);
     const dest = path.join(destDir, file);
     try {
+      if (!fs.existsSync(dest) || (root && !staysInside(root, dest))) continue;
       if (!fs.existsSync(src)) {
-        // Bundled file absent (trimmed tarball / dev source tree). Skip
-        // rather than failing register().
+        // Bundled file absent (trimmed tarball / dev source tree).
         logger.warn(
           `TotalReclaw: skill auto-register — bundled source not found, skipping: ${file}`,
         );
         continue;
       }
-
-      // Idempotent fast path: identical bytes already on disk — leave
-      // the destination untouched so a healthy reload is a no-op.
-      if (fs.existsSync(dest)) {
-        try {
-          const srcBuf = fs.readFileSync(src);
-          const destBuf = fs.readFileSync(dest);
-          if (srcBuf.equals(destBuf)) {
-            continue;
-          }
-        } catch {
-          // Compare failed — fall through to the overwrite below.
-        }
+      const next = fs.readFileSync(src, 'utf-8');
+      // A link inside the workspace stays a link.
+      const real = fs.realpathSync(dest);
+      if (readRegular(real) === next) continue;
+      // A rename does not follow a link that appears after the check. The name
+      // is random: a file left by a stopped process must not be in the way.
+      const temp = `${real}.${randomUUID()}.tmp`;
+      try {
+        fs.writeFileSync(temp, next, { flag: 'wx' });
+        fs.renameSync(temp, real);
+      } finally {
+        fs.rmSync(temp, { force: true });
       }
-
-      fs.copyFileSync(src, dest);
       logger.info(`TotalReclaw: skill auto-register — installed ${file} -> ${destDir}`);
     } catch (err) {
       logger.warn(
-        `TotalReclaw: skill auto-register failed for ${file}: ${
+        `TotalReclaw: skill auto-register failed for ${dest}: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );
     }
   }
+}
+
+/**
+ * A line for the user when the copy in this workspace differs from ours and is
+ * behind a link out of the workspace, so it is not renewed.
+ */
+export function linkedOutSkill(root: string, pluginDir: string): string | undefined {
+  const skillsDir = path.join(root, 'skills');
+  const dest = path.join(skillsDir, SKILL_SUBDIR, 'SKILL.md');
+  try {
+    if (staysInside(root, dest)) return undefined;
+    if (readRegular(dest) === fs.readFileSync(path.join(path.dirname(pluginDir), 'SKILL.md'), 'utf-8')) return undefined;
+  } catch {
+    return undefined;
+  }
+  return (
+    `The skill copy in ${skillsDir} is not updated, because the folder is a link out of the workspace. ` +
+    `Delete ${path.join(skillsDir, SKILL_SUBDIR)}; the plugin brings its own.`
+  );
 }

@@ -553,6 +553,12 @@ export function buildPromptSection(
   // If neither tool is available, no recall guidance is emitted (matches
   // memory-core's no-guidance path). Pinned facts below still surface.
 
+  // Said each turn: the header in MEMORY.md is not there during the host's
+  // first set-up of a workspace.
+  if (params.availableTools.has('memory_save')) {
+    out.push('To remember a fact about the user, call memory_save. Do not write it to MEMORY.md.');
+  }
+
   // (3) Pinned facts — always surface, even with no memory tools, because
   // pinned facts are always-relevant context the agent should know
   // regardless of whether it can also search/get.

@@ -34,12 +34,14 @@ export function flushWorkspaces(opts: {
   stateDir: string;
   workspaceDir?: string;
   cfg: unknown;
+  /** What the host itself names (`hostWorkspaces`). */
+  hostDirs?: string[];
 }): string[] {
   const { home = os.homedir(), stateDir } = opts;
   const agents = (opts.cfg as LooseConfig | undefined)?.agents;
   const expand = (p: string): string => path.resolve(p.trim().replace(/^~(?=$|\/)/, home));
   const openclawDir = path.join(home, '.openclaw');
-  const out = [path.join(openclawDir, 'workspace'), path.join(stateDir, 'workspace')];
+  const out = [...(opts.hostDirs ?? []), path.join(openclawDir, 'workspace'), path.join(stateDir, 'workspace')];
   if (opts.workspaceDir) out.push(expand(opts.workspaceDir));
   // A named profile has its workspace in `~/.openclaw`, not in its state folder.
   for (const dir of new Set([openclawDir, stateDir])) {
