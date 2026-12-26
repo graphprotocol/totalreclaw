@@ -167,6 +167,40 @@ def _cosine(a, b) -> float:
     return 0.0 if na * nb == 0 else dot / (na * nb)
 
 
+_NAME_PARTICLES = frozenset("al bin da das de del den der di do dos du el la le van von".split())
+
+
+def _opening_name(text: str) -> set[str]:
+    """The words of the name that opens ``text`` (core ``opening_name``)."""
+    from .forget_guard import STOPWORDS
+
+    stripped = "".join(
+        c for c in unicodedata.normalize("NFKD", text) if not unicodedata.category(c).startswith("M")
+    )
+    name: set[str] = set()
+    gap = word = ""
+    for c in stripped + " ":
+        if c.isalnum():
+            word += c
+            continue
+        if word:
+            if name and any(not (g.isspace() or g in "-'\u2019") for g in gap):
+                break
+            lower = word.lower()
+            capital = word[0].isupper()
+            skipped = len(lower) < 3 or lower in STOPWORDS
+            if not name and (lower in ("user", "s") or (capital and skipped)):
+                pass
+            elif capital:
+                if not skipped:
+                    name.add(lower)
+            elif not (name and lower in _NAME_PARTICLES):
+                break
+            gap = word = ""
+        gap += c
+    return name
+
+
 def _py_decide(text, embedding, candidates, threshold, mode) -> dict:
     wanted = _py_normalize(text)
     if wanted:
@@ -212,7 +246,10 @@ def _py_decide(text, embedding, candidates, threshold, mode) -> dict:
                 new_tokens
                 and len(new_tokens) < len(existing)
                 and new_anchors <= existing
-                and (new_tokens <= existing or new_anchors)
+                and (
+                    new_tokens <= existing
+                    or new_anchors - _opening_name(text) - _opening_name(c.get("text") or "")
+                )
                 and not _adds_relation_word(new_tokens, existing)
                 and not _adds_relation_word(existing, new_tokens)
             ):

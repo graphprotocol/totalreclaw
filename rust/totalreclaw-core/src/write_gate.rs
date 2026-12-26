@@ -32,9 +32,11 @@
 //! 2b. **Contained** ([`WriteGateMode::Explicit`] only). No near duplicate
 //!    exists, but the new text is a shorter statement of one stored fact:
 //!    every name (anchor) in it appears in that fact, every content word does
-//!    too (or it has at least one name), no relation word ("sister", "boss")
-//!    appears on only one side, and cosine is `>= `[`CONTAINED_MIN_COSINE`]
-//!    (0.65). The best cosine wins, the earlier candidate on a tie. The result
+//!    too (or it has a name that opens neither of the two texts), no relation
+//!    word ("sister", "boss") appears on only one side, and cosine is
+//!    `>= `[`CONTAINED_MIN_COSINE`] (0.65). The name that opens a fact says who
+//!    it is about; two facts about one person share it, so it does not show
+//!    that they say the same thing. The best cosine wins, the earlier candidate on a tie. The result
 //!    is [`WriteGateAction::Confirm`] with kind `contained`. A short rewording
 //!    of a long fact scores 0.63 to 0.77, below the 0.85 floor (internal #777),
 //!    and a lower floor would also catch value changes, which score in the same
@@ -61,7 +63,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::forget_guard::{adds_relation_word, guard_tokens, guard_tokens_with_anchors};
+use unicode_normalization::char::is_combining_mark;
+
+use crate::forget_guard::{adds_relation_word, guard_tokens, guard_tokens_with_anchors, STOPWORDS};
 
 pub use crate::consolidation::STORE_DEDUP_COSINE_THRESHOLD;
 
@@ -267,21 +271,70 @@ pub(crate) fn cosine(a: &[f32], b: &[f32]) -> f64 {
     crate::reranker::cosine_similarity_f32(a, b)
 }
 
+/// Lowercase words that may stand inside a name ("Ana van der Berg").
+const NAME_PARTICLES: &[&str] = &[
+    "al", "bin", "da", "das", "de", "del", "den", "der", "di", "do", "dos", "du", "el", "la", "le",
+    "van", "von",
+];
+
+/// The words of the name that opens `text` (who or what it is about): the
+/// first run of capitalised words, after "User" and capitalised words that are
+/// skipped anyway ("The", "A", "My"). Lowercase name particles stay in the run;
+/// any other lowercase word or punctuation ends it.
+fn opening_name(text: &str) -> BTreeSet<String> {
+    let stripped: String = text.nfkd().filter(|c| !is_combining_mark(*c)).collect();
+    let mut name = BTreeSet::new();
+    let mut rest = stripped.as_str();
+    while let Some(start) = rest.find(char::is_alphanumeric) {
+        let (gap, tail) = rest.split_at(start);
+        let end = tail.find(|c: char| !c.is_alphanumeric()).unwrap_or(tail.len());
+        let (word, after) = tail.split_at(end);
+        rest = after;
+        let joined = |c: char| c.is_whitespace() || matches!(c, '-' | '\'' | '\u{2019}');
+        if !name.is_empty() && !gap.chars().all(joined) {
+            break;
+        }
+        let lower = word.to_lowercase();
+        let capital = word.chars().next().is_some_and(char::is_uppercase);
+        let skipped = lower.chars().count() < 3 || STOPWORDS.binary_search(&lower.as_str()).is_ok();
+        if name.is_empty() && (lower == "user" || lower == "s" || (capital && skipped)) {
+            continue;
+        }
+        if capital {
+            if !skipped {
+                name.insert(lower);
+            }
+        } else if name.is_empty() || !NAME_PARTICLES.contains(&lower.as_str()) {
+            break;
+        }
+    }
+    name
+}
+
 /// The new text says nothing the existing fact does not: shorter, every name
 /// (anchor) of the new text appears in it, and either every content word does
-/// or the text has at least one name; no relation word on only one side.
+/// or the text has a name that opens neither text; no relation word on only one
+/// side.
 fn is_contained(
     new_tokens: &BTreeSet<String>,
     new_anchors: &BTreeSet<String>,
+    new_text: &str,
     existing_text: &str,
 ) -> bool {
     let existing = guard_tokens(existing_text);
-    !new_tokens.is_empty()
-        && new_tokens.len() < existing.len()
-        && new_anchors.is_subset(&existing)
-        && (new_tokens.is_subset(&existing) || !new_anchors.is_empty())
-        && !adds_relation_word(new_tokens, &existing)
-        && !adds_relation_word(&existing, new_tokens)
+    if new_tokens.is_empty()
+        || new_tokens.len() >= existing.len()
+        || !new_anchors.is_subset(&existing)
+        || adds_relation_word(new_tokens, &existing)
+        || adds_relation_word(&existing, new_tokens)
+    {
+        return false;
+    }
+    if new_tokens.is_subset(&existing) {
+        return true;
+    }
+    let (new_name, existing_name) = (opening_name(new_text), opening_name(existing_text));
+    new_anchors.iter().any(|a| !new_name.contains(a) && !existing_name.contains(a))
 }
 
 /// Decide whether a new fact should be written. See the module doc.
@@ -357,7 +410,7 @@ pub fn decide_write(
             let sim = cosine(embedding, emb);
             if sim >= CONTAINED_MIN_COSINE
                 && contained.is_none_or(|(_, b)| sim > b)
-                && is_contained(&new_tokens, &new_anchors, &c.text)
+                && is_contained(&new_tokens, &new_anchors, text, &c.text)
             {
                 contained = Some((c, sim));
             }
@@ -654,6 +707,21 @@ mod tests {
             )],
         );
         assert_eq!(d.action, WriteGateAction::Store);
+    }
+
+    #[test]
+    fn opening_name_is_the_first_run_of_capitalised_words() {
+        let name = |t: &str| opening_name(t).into_iter().collect::<Vec<_>>();
+        assert_eq!(name("Dana is allergic to penicillin."), ["dana"]);
+        assert_eq!(name("Dana Smith works nights."), ["dana", "smith"]);
+        assert_eq!(name("Ana van der Berg works nights."), ["ana", "berg"]);
+        assert_eq!(name("Dana's dog Biscuit sleeps."), ["dana"]);
+        assert_eq!(name("Dana, Porto is lovely."), ["dana"]);
+        assert_eq!(name("The user, Dana, is away."), ["dana"]);
+        assert_eq!(name("Inês Gonçalves runs."), ["goncalves", "ines"]);
+        assert!(name("User lives in Porto.").is_empty());
+        assert!(name("User's laptop runs Fedora.").is_empty());
+        assert!(name("User is in Porto now.").is_empty());
     }
 
     #[test]

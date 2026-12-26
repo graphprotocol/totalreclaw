@@ -887,6 +887,438 @@
         "action": "store",
         "match": null
       }
+    },
+    {
+      "name": "shared_subject_user_penicillin_stores",
+      "text": "User is allergic to penicillin.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "n",
+          "text": "User works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.6532,
+            0.757185419827931
+          ]
+        },
+        {
+          "id": "s",
+          "text": "User mostly works night shifts.",
+          "embedding": [
+            0.5902,
+            0.807257059430266
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_subject_user_peanuts_stores",
+      "text": "User does not eat peanuts.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "n",
+          "text": "User works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.551,
+            0.8345052426438074
+          ]
+        },
+        {
+          "id": "s",
+          "text": "User mostly works night shifts.",
+          "embedding": [
+            0.588,
+            0.8088609274776475
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "contained_second_name_user_confirms",
+      "text": "User lives in Porto.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "j",
+          "text": "User lives in Porto and works at Tidewater as a data engineer.",
+          "embedding": [
+            0.7968,
+            0.6042431298740599
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "confirm",
+        "match": {
+          "fact_id": "j",
+          "text": "User lives in Porto and works at Tidewater as a data engineer.",
+          "kind": "contained",
+          "similarity": 0.7967999921725503,
+          "pinned": false
+        }
+      }
+    },
+    {
+      "name": "shared_subject_name_penicillin_stores",
+      "text": "Dana is allergic to penicillin.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "n",
+          "text": "Dana works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.7196,
+            0.6943888247948695
+          ]
+        },
+        {
+          "id": "s",
+          "text": "Dana mostly works night shifts.",
+          "embedding": [
+            0.7117,
+            0.7024835300560434
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_subject_name_peanuts_stores",
+      "text": "Dana does not eat peanuts.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "n",
+          "text": "Dana works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.6622,
+            0.7493271381713064
+          ]
+        },
+        {
+          "id": "s",
+          "text": "Dana mostly works night shifts.",
+          "embedding": [
+            0.7096,
+            0.7046047402622267
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "contained_second_name_name_confirms",
+      "text": "Dana lives in Porto.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "j",
+          "text": "Dana lives in Porto and works at Tidewater as a data engineer.",
+          "embedding": [
+            0.8006,
+            0.5991991655534911
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "confirm",
+        "match": {
+          "fact_id": "j",
+          "text": "Dana lives in Porto and works at Tidewater as a data engineer.",
+          "kind": "contained",
+          "similarity": 0.8005999922944357,
+          "pinned": false
+        }
+      }
+    },
+    {
+      "name": "shared_subject_two_word_name_penicillin_stores",
+      "text": "Dana Smith is allergic to penicillin.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "n",
+          "text": "Dana Smith works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.7366,
+            0.6763286479219994
+          ]
+        },
+        {
+          "id": "s",
+          "text": "Dana Smith mostly works night shifts.",
+          "embedding": [
+            0.7155,
+            0.6986127324920438
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_subject_two_word_name_peanuts_stores",
+      "text": "Dana Smith does not eat peanuts.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "n",
+          "text": "Dana Smith works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.6775,
+            0.7355227732708213
+          ]
+        },
+        {
+          "id": "s",
+          "text": "Dana Smith mostly works night shifts.",
+          "embedding": [
+            0.7237,
+            0.6901147078565997
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "contained_second_name_two_word_name_confirms",
+      "text": "Dana Smith lives in Porto.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "j",
+          "text": "Dana Smith lives in Porto and works at Tidewater as a data engineer.",
+          "embedding": [
+            0.8353,
+            0.5497944252172806
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "confirm",
+        "match": {
+          "fact_id": "j",
+          "text": "Dana Smith lives in Porto and works at Tidewater as a data engineer.",
+          "kind": "contained",
+          "similarity": 0.8353000038388703,
+          "pinned": false
+        }
+      }
+    },
+    {
+      "name": "shared_name_not_first_in_new_text_stores",
+      "text": "Penicillin makes Dana ill.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "n",
+          "text": "Dana works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.7,
+            0.714142842854285
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_name_with_particles_stores",
+      "text": "Ana van der Berg is allergic to penicillin.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "n",
+          "text": "Ana van der Berg works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.72,
+            0.6939740629158989
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_subject_after_article_stores",
+      "text": "The user, Dana, is allergic to penicillin.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "n",
+          "text": "Dana works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.7,
+            0.714142842854285
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "subject_with_all_words_contained_confirms",
+      "text": "Dana works at St Marys.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "n",
+          "text": "Dana works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.8,
+            0.5999999999999999
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "confirm",
+        "match": {
+          "fact_id": "n",
+          "text": "Dana works as a nurse at St Marys hospital.",
+          "kind": "contained",
+          "similarity": 0.7999999928474427,
+          "pinned": false
+        }
+      }
+    },
+    {
+      "name": "known_miss_reworded_verb_stores",
+      "text": "Dana goes bouldering twice a week.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "b",
+          "text": "Dana started bouldering twice a week at a gym near Bolhão in central Porto.",
+          "embedding": [
+            0.8348,
+            0.5505533216683013
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "known_miss_no_shared_word_stores",
+      "text": "Dana is teetotal.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "d",
+          "text": "Dana doesn't drink alcohol.",
+          "embedding": [
+            0.8498,
+            0.5271052646293717
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
     }
   ]
 }

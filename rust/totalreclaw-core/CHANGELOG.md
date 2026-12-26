@@ -34,6 +34,7 @@ Function names below are the Rust and Python names. WASM uses the same names in 
 ### Fixed
 
 - Recall no longer ranks a memory lower when it repeats a word of the search. Ranking can change for such searches (`rerank`, `rerank_with_config`) (#1069).
+- Explicit remember no longer calls a new fact a possible duplicate only because it is about the same person ("Dana is allergic to penicillin" next to "Dana works as a nurse") (`decide_write`).
 - One broken stored vector (a number that is not finite) no longer stops a whole call: it is read as no vector, and ranking and matching use the words. A forgotten entry with a broken vector is matched by exact text only. A query vector that is not finite is refused as JSON; in `rerank` it gives a keyword-only recall. `cosine_similarity` itself still returns NaN.
 
 ### Security

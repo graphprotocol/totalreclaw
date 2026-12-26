@@ -138,13 +138,48 @@ def _adds_relation(base, cand):
     return any(t not in base and t in RELATION_WORDS for t in cand)
 
 
-def reference_contained(new_tokens, new_anchors, existing_text):
+NAME_PARTICLES = frozenset("al bin da das de del den der di do dos du el la le van von".split())
+
+
+def reference_opening_name(text):
+    """The words of the name that opens ``text`` (who or what it is about):
+    the first run of capitalised words, after "User" and capitalised words that
+    are skipped anyway ("The", "A", "My"). Lowercase name particles stay in the
+    run; any other lowercase word or punctuation ends it."""
+    s = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+    name, gap, word = set(), "", ""
+    for ch in s + " ":
+        if ch.isalnum():
+            word += ch
+            continue
+        if word:
+            if name and any(not (g.isspace() or g in "-'\u2019") for g in gap):
+                break
+            low = word.lower()
+            capital = word[0].isupper()
+            skipped = len(low) < 3 or low in STOPWORDS
+            if not name and (low in ("user", "s") or (capital and skipped)):
+                pass
+            elif capital:
+                if not skipped:
+                    name.add(low)
+            elif not (name and low in NAME_PARTICLES):
+                break
+            gap, word = "", ""
+        gap += ch
+    return name
+
+
+def reference_contained(new_tokens, new_anchors, new_text, existing_text):
     existing, _ = reference_tokens(existing_text)
     return (
         bool(new_tokens)
         and len(new_tokens) < len(existing)
         and new_anchors <= existing
-        and (new_tokens <= existing or bool(new_anchors))
+        and (
+            new_tokens <= existing
+            or bool(new_anchors - reference_opening_name(new_text) - reference_opening_name(existing_text))
+        )
         and not _adds_relation(new_tokens, existing)
         and not _adds_relation(existing, new_tokens)
     )
@@ -189,7 +224,7 @@ def reference_decide(text, embedding, candidates, threshold, mode):
             if (
                 sim >= CONTAINED_MIN_COSINE
                 and (cbest is None or sim > csim)
-                and reference_contained(new_tokens, new_anchors, c.get("text") or "")
+                and reference_contained(new_tokens, new_anchors, text, c.get("text") or "")
             ):
                 cbest, csim = c, sim
         if cbest is not None:
@@ -332,6 +367,59 @@ DECIDE_CASES += [
      "candidates": [c("t", TIDE, at(0.71), pinned=True)], "mode": "explicit"},
     {"name": "contained_without_embedding_stores", "text": TIDE_NEW, "embedding": [1, 0],
      "candidates": [c("t", TIDE)], "mode": "explicit"},
+]
+
+
+# A shared subject is not a reason (QA of MCP 3.9.0-rc.6). Cosines are Harrier's
+# for these sentences.
+NURSE = "{} works as a nurse at St Marys hospital."
+NIGHTS = "{} mostly works night shifts."
+JOB = "{} lives in Porto and works at Tidewater as a data engineer."
+BOULDER = "{} started bouldering twice a week at a gym near Bolh\u00e3o in central Porto."
+
+
+def shared_subject_cases():
+    cases = []
+    for slug, who, penicillin, peanuts, porto in (
+        ("user", "User", (0.6532, 0.5902), (0.551, 0.588), 0.7968),
+        ("name", "Dana", (0.7196, 0.7117), (0.6622, 0.7096), 0.8006),
+        ("two_word_name", "Dana Smith", (0.7366, 0.7155), (0.6775, 0.7237), 0.8353),
+    ):
+        for fact, new, (nurse, nights) in (
+            ("penicillin", f"{who} is allergic to penicillin.", penicillin),
+            ("peanuts", f"{who} does not eat peanuts.", peanuts),
+        ):
+            cases.append({
+                "name": f"shared_subject_{slug}_{fact}_stores", "text": new, "embedding": [1, 0],
+                "candidates": [c("n", NURSE.format(who), at(nurse)), c("s", NIGHTS.format(who), at(nights))],
+                "mode": "explicit",
+            })
+        # A name that is not the subject still counts.
+        cases.append({
+            "name": f"contained_second_name_{slug}_confirms", "text": f"{who} lives in Porto.",
+            "embedding": [1, 0], "candidates": [c("j", JOB.format(who), at(porto))], "mode": "explicit",
+        })
+    return cases
+
+
+DECIDE_CASES += shared_subject_cases()
+DECIDE_CASES += [
+    {"name": "shared_name_not_first_in_new_text_stores", "text": "Penicillin makes Dana ill.",
+     "embedding": [1, 0], "candidates": [c("n", NURSE.format("Dana"), at(0.70))], "mode": "explicit"},
+    {"name": "shared_name_with_particles_stores", "text": "Ana van der Berg is allergic to penicillin.",
+     "embedding": [1, 0], "candidates": [c("n", NURSE.format("Ana van der Berg"), at(0.72))],
+     "mode": "explicit"},
+    {"name": "shared_subject_after_article_stores", "text": "The user, Dana, is allergic to penicillin.",
+     "embedding": [1, 0], "candidates": [c("n", NURSE.format("Dana"), at(0.70))], "mode": "explicit"},
+    {"name": "subject_with_all_words_contained_confirms", "text": "Dana works at St Marys.",
+     "embedding": [1, 0], "candidates": [c("n", NURSE.format("Dana"), at(0.80))], "mode": "explicit"},
+    # Known misses, kept on purpose: only the shared name linked these, and the
+    # same pairs about "User" are stored too.
+    {"name": "known_miss_reworded_verb_stores", "text": "Dana goes bouldering twice a week.",
+     "embedding": [1, 0], "candidates": [c("b", BOULDER.format("Dana"), at(0.8348))], "mode": "explicit"},
+    {"name": "known_miss_no_shared_word_stores", "text": "Dana is teetotal.",
+     "embedding": [1, 0], "candidates": [c("d", "Dana doesn't drink alcohol.", at(0.8498))],
+     "mode": "explicit"},
 ]
 
 
