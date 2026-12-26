@@ -44,6 +44,7 @@ from typing import Any, ClassVar, Optional
 import httpx
 
 from . import read_backoff
+from .unreachable import ask, stop_if_silent
 from .tls_info import log_tls_notice_once
 
 logger = logging.getLogger(__name__)
@@ -1003,11 +1004,12 @@ class RelayClient:
             headers["X-TotalReclaw-Test"] = "true"
         if self._session_id:
             headers["X-TotalReclaw-Session"] = self._session_id
-        resp = await http.post(
+        resp = await ask(lambda **kw: http.post(
             f"{self._relay_url}/v1/register",
             headers=headers,
             json={"auth_key_hash": auth_key_hash, "salt": salt_hex},
-        )
+            **kw,
+        ))
         resp.raise_for_status()
         return resp.json()["user_id"]
 
@@ -1048,13 +1050,15 @@ class RelayClient:
         headers = self._base_headers()
         if self._wallet_address:
             headers["X-Wallet-Address"] = self._wallet_address
+        stop_if_silent()  # not a failure to back off for
         try:
-            resp = await http.post(
+            resp = await ask(lambda **kw: http.post(
                 f"{self._relay_url}/v1/subgraph",
                 headers=headers,
                 json={"query": query, "variables": variables},
                 params=params,
-            )
+                **kw,
+            ), "search")
         except httpx.TransportError as exc:
             # Network error or timeout: the relay is unreachable. Background
             # steps back off (``read_backoff``); this call still fails as before.
@@ -1094,13 +1098,16 @@ class RelayClient:
         params = {}
         if self._wallet_address:
             params["wallet_address"] = self._wallet_address
-        resp = await http.get(
+        resp = await ask(lambda **kw: http.get(
             f"{self._relay_url}/v1/billing/status",
             headers=self._base_headers(),
             params=params,
-        )
+            **kw,
+        ))
         resp.raise_for_status()
         data = resp.json()
+        if not isinstance(data, dict) or "tier" not in data:
+            raise SubgraphQueryError("billing answer has no account data")
         features = None
         if data.get("features"):
             f = data["features"]
@@ -1127,11 +1134,12 @@ class RelayClient:
 
     async def create_checkout(self) -> CheckoutResponse:
         http = await self._get_http()
-        resp = await http.post(
+        resp = await ask(lambda **kw: http.post(
             f"{self._relay_url}/v1/billing/checkout",
             headers=self._base_headers(),
             json={"wallet_address": self._wallet_address, "tier": "pro"},
-        )
+            **kw,
+        ))
         resp.raise_for_status()
         data = resp.json()
         # The relay returns HTTP 200 even on its own error path, with
@@ -1154,11 +1162,12 @@ class RelayClient:
         Stripe webhook on completion.
         """
         http = await self._get_http()
-        resp = await http.post(
+        resp = await ask(lambda **kw: http.post(
             f"{self._relay_url}/v1/billing/topup",
             headers=self._base_headers(),
             json={"wallet_address": self._wallet_address, "pack": pack},
-        )
+            **kw,
+        ))
         resp.raise_for_status()
         data = resp.json()
         checkout_url = data.get("checkout_url")
