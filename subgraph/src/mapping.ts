@@ -31,14 +31,21 @@
  * crafted `victim:uuid` from an attacker just lands in the attacker's own
  * namespace (`attacker:victim:uuid`).
  *
- * The subgraph stores only ciphertext and SHA-256 blind-index hashes; it never
- * sees plaintext.
+ * Index scheme gate (internal#573, design v2.1 section 6): the rule is total.
+ * A payload counts only if outer protobuf field 14 (index_scheme) == 1. Anything
+ * else (no field 14, wrong wire type, any other value, truncated) creates no
+ * Fact, no BlindIndex rows and has no tombstone effect. There is no liveness
+ * exception. A marked tombstone for an id this subgraph has never seen is
+ * ignored too (it no longer creates an empty Fact row).
+ *
+ * The subgraph stores only ciphertext and blind-index tags; it never sees
+ * plaintext.
  */
 
 import { Address, BigDecimal, BigInt, log } from "@graphprotocol/graph-ts";
 import { Log } from "../generated/EventfulDataEdgeV2/EventfulDataEdgeV2";
 import { Fact, BlindIndex, GlobalState } from "../generated/schema";
-import { decodeFact } from "./protobuf";
+import { decodeFact, isKeyedScheme, isTombstone } from "./protobuf";
 
 const GLOBAL_STATE_ID = "global";
 const INACTIVE_THRESHOLD = BigDecimal.fromString("0.3");
@@ -134,6 +141,16 @@ export function handleLog(event: Log): void {
 
   let decoded = decodeFact(data);
 
+  // Total rule: no field 14 = 1, no effect at all. Checked before anything
+  // else, including the liveness (decayScore) logic below.
+  if (!isKeyedScheme(decoded)) {
+    log.info("Ignoring unmarked payload (index_scheme {}) in tx {}", [
+      decoded.indexScheme.toString(),
+      event.transaction.hash.toHexString()
+    ]);
+    return;
+  }
+
   // Resolve the client-chosen fact id; fall back to a per-event unique id.
   let payloadId = decoded.id;
   if (payloadId == "") {
@@ -159,6 +176,14 @@ export function handleLog(event: Log): void {
   }
 
   if (fact == null) {
+    // A tombstone cannot create a fact: nothing to deactivate.
+    if (isTombstone(decoded)) {
+      log.info("Ignoring tombstone for unknown fact {} in tx {}", [
+        factId,
+        event.transaction.hash.toHexString()
+      ]);
+      return;
+    }
     fact = new Fact(factId);
   }
 
@@ -170,6 +195,7 @@ export function handleLog(event: Log): void {
   fact!.isActive = decoded.decayScore.ge(INACTIVE_THRESHOLD);
   fact!.contentFp = decoded.contentFp;
   fact!.version = decoded.version;
+  fact!.indexScheme = decoded.indexScheme as i32;
   fact!.blockNumber = event.block.number;
   fact!.timestamp = event.block.timestamp;
   fact!.txHash = event.transaction.hash;
