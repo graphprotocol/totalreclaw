@@ -21,3 +21,10 @@ def test_curated_ledger_state_dir_calls_are_not_under_the_real_home():
 
 def test_import_state_dir_is_not_under_the_real_home():
     assert not Path(import_state.IMPORT_STATE_DIR).resolve().is_relative_to(_real_state_root())
+
+
+def test_no_real_home_when_a_test_clears_the_environment(monkeypatch):
+    fake = Path(os.environ["HOME"]).resolve()
+    monkeypatch.delenv("HOME")
+    assert Path.home().resolve() == Path(os.path.expanduser("~")).resolve() == fake
+    assert fake != REAL_HOME.resolve()
