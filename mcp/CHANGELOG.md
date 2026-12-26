@@ -63,8 +63,11 @@
 - A repeated word no longer lowers a memory in search ([#1069](https://github.com/graphprotocol/totalreclaw/issues/1069)).
 - A read that failed is no longer an empty answer. When the TotalReclaw service cannot be reached, answers with an error or sends no data, `totalreclaw_recall` says that it cannot reach the memory service, and it returns no list. Before, it could return no memories.
 - A memory that is saved while the duplicate check could not read the vault is stored, and the answer says that it was not checked (`duplicate_check: not_done`).
+- The same text saved again right after the first save is not stored twice when only the search fails.
+- A large vault on a slow connection is no longer reported as unreachable: the query that loads many memories has 25 seconds.
 - Pin, unpin, retype and set scope say that the memory could not be read, not that it does not exist.
 - A save that fails because the service cannot be reached says so in plain words.
+- When the search model cannot be downloaded, a save says that and stores nothing.
 - `totalreclaw_remember` accepts `text` for a single fact, the same as `fact`.
 - The description of `force` says to use it only to send again a fact that was just refused as a possible duplicate.
 
