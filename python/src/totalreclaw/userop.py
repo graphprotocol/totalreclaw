@@ -46,6 +46,7 @@ from .grant import (
     encode_install_signature,
     sign_digest,
 )
+from .unreachable import ask, stop_if_silent
 from .relay import (
     RelayWriteQuotaExceeded,
     _client_header_value,
@@ -885,16 +886,25 @@ async def _relay_rpc(
     rpc_id: int = 1,
 ) -> dict:
     """Send a JSON-RPC request to the relay bundler endpoint."""
-    resp = await http.post(
-        f"{relay_url}/v1/bundler",
-        headers=headers,
-        json={
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-            "id": rpc_id,
-        },
-    )
+    def post(**kw):
+        return http.post(
+            f"{relay_url}/v1/bundler",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "method": method,
+                "params": params,
+                "id": rpc_id,
+            },
+            **kw,
+        )
+
+    # Only the requests before a send are bounded: a send that gets no answer
+    # has an unknown outcome, and its receipt must still be waited for.
+    if method.startswith("pm_") or method == "pimlico_getUserOperationGasPrice":
+        resp = await ask(post, sending=True)
+    else:
+        resp = await post()
     # A write-quota refusal (403 quota_exceeded) raises the typed
     # ``RelayWriteQuotaExceeded`` (#747); anything else is unchanged.
     raise_for_bundler_status(resp)
@@ -1818,6 +1828,7 @@ async def _submit_userop(**kw) -> str:
 
     On a sponsorship rejection (the DataEdge changed under a running client,
     internal#871) the same write is rebuilt once against the current DataEdge."""
+    stop_if_silent(sending=True)  # before anything is built or sent
     lost: list = []
     keys = (
         "sender", "eoa_address", "eoa_private_key", "relay_url", "auth_key_hex",

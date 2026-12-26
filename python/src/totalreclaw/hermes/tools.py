@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
+from totalreclaw.unreachable import failure as error_fields
 from .. import credentials_wrap, forget_write
 from ..credential_provider import get_credential_provider
 from ..fact_ids import FactNotFoundError, FactUnreadableError, payload_id_for
@@ -769,7 +770,7 @@ async def remember(
                 ),
             })
         logger.error("totalreclaw_remember failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 def mirror_write_outcome(out: dict) -> object:
@@ -1080,7 +1081,7 @@ async def recall(args: dict, state: "PluginState", **kwargs) -> str:
         return _read_block_response(state, client, e)
     except Exception as e:
         logger.error("totalreclaw_recall failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 async def _forget_for_user(client, fact_id: str, args: dict, kwargs: dict) -> dict:
@@ -1163,7 +1164,7 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
         return json.dumps(out)
     except Exception as e:
         logger.error("totalreclaw_forget failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 async def pin(args: dict, state: "PluginState", **kwargs) -> str:
@@ -1202,12 +1203,12 @@ async def pin(args: dict, state: "PluginState", **kwargs) -> str:
             response["message"] = "Claim was already pinned; no on-chain write."
         return json.dumps(response)
     except ValueError as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
     except RelayReadBlocked as e:
         return _read_block_response(state, client, e)
     except Exception as e:
         logger.error("totalreclaw_pin failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 async def unpin(args: dict, state: "PluginState", **kwargs) -> str:
@@ -1251,12 +1252,12 @@ async def unpin(args: dict, state: "PluginState", **kwargs) -> str:
             response["message"] = "Claim was already active; no on-chain write."
         return json.dumps(response)
     except ValueError as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
     except RelayReadBlocked as e:
         return _read_block_response(state, client, e)
     except Exception as e:
         logger.error("totalreclaw_unpin failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 async def retype(args: dict, state: "PluginState", **kwargs) -> str:
@@ -1307,12 +1308,12 @@ async def retype(args: dict, state: "PluginState", **kwargs) -> str:
             response["partial"] = True
         return json.dumps(response)
     except ValueError as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
     except RelayReadBlocked as e:
         return _read_block_response(state, client, e)
     except Exception as e:
         logger.error("totalreclaw_retype failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 async def set_scope(args: dict, state: "PluginState", **kwargs) -> str:
@@ -1360,12 +1361,12 @@ async def set_scope(args: dict, state: "PluginState", **kwargs) -> str:
             response["partial"] = True
         return json.dumps(response)
     except ValueError as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
     except RelayReadBlocked as e:
         return _read_block_response(state, client, e)
     except Exception as e:
         logger.error("totalreclaw_set_scope failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 # Provenance keys the export path stamps on each fact (see
@@ -1575,7 +1576,7 @@ async def export_all(args: dict, state: "PluginState", **kwargs) -> str:
         return _read_block_response(state, client, e)
     except Exception as e:
         logger.error("totalreclaw_export failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
     summary = _summarize_export(facts)
     facts_json = json.dumps(facts)
@@ -1691,7 +1692,7 @@ async def status(args: dict, state: "PluginState", **kwargs) -> str:
         })
     except Exception as e:
         logger.error("totalreclaw_status failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 def _other_homes(state: "PluginState") -> dict:
@@ -1829,7 +1830,7 @@ def setup(args: dict, state: "PluginState", **kwargs) -> str:
         return json.dumps(result)
     except Exception as e:
         logger.error("totalreclaw_setup failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 # ── Billing Upgrade ──────────────────────────────────────────────────────────
@@ -2020,7 +2021,7 @@ async def debrief(args: dict, state: "PluginState", **kwargs) -> str:
         })
     except Exception as e:
         logger.error("totalreclaw_debrief failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 # ── Import subsystem (re-exported from import_tools) ─────────────────────────

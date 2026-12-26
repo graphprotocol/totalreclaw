@@ -71,6 +71,7 @@ import weakref
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
+from totalreclaw.agent.recall import UNREACHABLE
 from ..agent.llm_client import several_profiles
 from . import chat_gate, group_notes
 from ..chat_groups import may_use
@@ -80,6 +81,9 @@ if TYPE_CHECKING:
     from .state import PluginState
 
 logger = logging.getLogger(__name__)
+
+#: Hermes abandons a prefetch after 8 s (#647): give up first, and say so.
+PREFETCH_DEADLINE_S = 7.0
 
 # ---------------------------------------------------------------------------
 # Base-class resolution
@@ -785,7 +789,12 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
             from .hooks import recall_for_query
 
             started = time.monotonic()
-            context = recall_for_query(self._state, query, top_k=self._state.get_recall_top_k()) or ""
+            context = recall_for_query(
+                self._state, query, top_k=self._state.get_recall_top_k(),
+                deadline_s=PREFETCH_DEADLINE_S,
+            ) or ""
+            if context == UNREACHABLE and chat_gate.decide(self._chat).kind != chat_gate.DIRECT:
+                context = ""
             elapsed = time.monotonic() - started
             # Hermes abandons a prefetch after 8 s (#647); make slow ones visible.
             logger.log(

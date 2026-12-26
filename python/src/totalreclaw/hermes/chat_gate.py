@@ -39,6 +39,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Optional
 
+from totalreclaw.unreachable import one_call
 from totalreclaw.agent.llm_client import _read_hermes_env_file, several_profiles
 from totalreclaw.forget_guard import _state_dir
 from totalreclaw.pii import asking
@@ -643,7 +644,7 @@ def as_asker(chat: Decision, handler: Callable[..., Any], args: Any, kwargs: dic
     who = _asker(shared)
 
     async def run() -> Any:
-        with asking(who, shared):
+        with asking(who, shared), one_call():
             result = await handler(args, **kwargs)
         return _no_yes_here(result) if shared and not who else result
 

@@ -1,0 +1,5 @@
+### Fixed
+
+- When the memory service does not answer, a memory tool now replies within about 50 seconds instead of 40 to 130. Each read inside a tool call waits 20 seconds, and the call stops asking after one that got no answer.
+- A tool that cannot reach the service says "TotalReclaw cannot reach the memory service now; do not say that there are no memories.", with the cause in `cause`. Some tools answered with an empty error text.
+- Automatic recall that could not read gives the same sentence in a direct chat, instead of nothing.

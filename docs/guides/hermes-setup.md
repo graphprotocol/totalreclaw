@@ -316,6 +316,8 @@ If you see *"Memory lookups are paused"*, your memories are safe. TotalReclaw ca
 
 ---
 
+If the memory service does not answer, a memory tool replies within about 50 seconds and says "TotalReclaw cannot reach the memory service now; do not say that there are no memories." In a direct chat, automatic recall gives the model the same sentence instead of your memories. An empty vault gives nothing, as before.
+
 ## Phrase safety
 
 These are hard rules. The phrase unlocks the user's whole encrypted vault, and anything that passes through the chat can end up in model-provider logs, so none of them are negotiable.

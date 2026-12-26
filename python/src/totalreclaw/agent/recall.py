@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Optional, TYPE_CHECKING
 
+from totalreclaw.unreachable import SENTENCE as UNREACHABLE, is_unreachable, one_call
 import totalreclaw_core
 
 from .loop_runner import run_sync
@@ -224,6 +225,7 @@ def auto_recall(
     query: str,
     state: "AgentState",
     top_k: int = 8,
+    deadline_s: Optional[float] = None,
 ) -> Optional[str]:
     """Search the vault and return formatted context string, or None.
 
@@ -253,15 +255,17 @@ def auto_recall(
         # reranking and the LSH trapdoors catch paraphrases (#639). Without
         # one they would score 0 anyway: skip downloading them (#647).
         query_embedding = _embed_query_or_none(query)
-        results = run_sync(
-            client.recall(
-                query,
-                top_k=top_k,
-                max_candidates=state.get_max_candidate_pool(),
-                include_embeddings=query_embedding is not None,
-                query_embedding=query_embedding,
-            )
+        search = client.recall(
+            query,
+            top_k=top_k,
+            max_candidates=state.get_max_candidate_pool(),
+            include_embeddings=query_embedding is not None,
+            query_embedding=query_embedding,
         )
+        with one_call():
+            results = run_sync(
+                asyncio.wait_for(search, deadline_s) if deadline_s else search
+            )
 
         if results:
             return _format_recall_context(results)
@@ -271,7 +275,10 @@ def auto_recall(
         # found". Surface a plain-language notice instead. #662.
         return state.read_block_notice(_resolve_read_block(client, e))
     except Exception as e:
-        logger.warning("TotalReclaw auto-recall failed: %s", e)
+        logger.warning("TotalReclaw auto-recall failed: %s", e or type(e).__name__)
+        # A read that failed is not an empty vault: tell the model.
+        if is_unreachable(e) or isinstance(e, asyncio.TimeoutError):
+            return UNREACHABLE
 
     return None
 
@@ -302,18 +309,22 @@ async def auto_recall_async(
         query_embedding = await asyncio.get_running_loop().run_in_executor(
             None, _embed_query_or_none, query
         )
-        results = await client.recall(
-            query,
-            top_k=top_k,
-            max_candidates=state.get_max_candidate_pool(),
-            include_embeddings=query_embedding is not None,
-            query_embedding=query_embedding,
-        )
+        with one_call():
+            results = await client.recall(
+                query,
+                top_k=top_k,
+                max_candidates=state.get_max_candidate_pool(),
+                include_embeddings=query_embedding is not None,
+                query_embedding=query_embedding,
+            )
         if results:
             return _format_recall_context(results)
     except RelayReadBlocked as e:
         return state.read_block_notice(_resolve_read_block(client, e))
     except Exception as e:
-        logger.warning("TotalReclaw auto-recall failed: %s", e)
+        logger.warning("TotalReclaw auto-recall failed: %s", e or type(e).__name__)
+        # A read that failed is not an empty vault: tell the model.
+        if is_unreachable(e) or isinstance(e, asyncio.TimeoutError):
+            return UNREACHABLE
 
     return None

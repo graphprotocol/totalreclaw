@@ -33,6 +33,7 @@ import sys
 import time
 import uuid
 
+from totalreclaw.unreachable import failure as error_fields, leave_call
 from ..phrase_account import not_configured_message
 from totalreclaw.pii import asked_subject
 
@@ -1351,6 +1352,7 @@ def _spawn_background_import(
     async def run() -> None:
         nonlocal started
         started = True
+        leave_call()  # the import goes on; a silent read earlier is not its own
         try:
             await _run_import_batches(
                 state, engine, source, file_path, content, import_id,
@@ -1539,10 +1541,10 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
             raise
 
     except ValueError as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
     except Exception as e:
         logger.error("totalreclaw_import_from failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
@@ -1685,10 +1687,10 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
         return json.dumps({**asdict(result), "import_id": import_id})
 
     except ValueError as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
     except Exception as e:
         logger.error("totalreclaw_import_batch failed: %s", e)
-        return json.dumps({"error": str(e)})
+        return json.dumps(error_fields(e))
 
 
 def _left_by_offset(prior, offset: int, size: int, mine: dict) -> dict:
