@@ -30,14 +30,14 @@ describe('pairToolDefinition', () => {
     expect(pairToolDefinition.description).toMatch(/never/i);
   });
 
-  it('has an inputSchema with optional `mode` enum', () => {
+  it('has an inputSchema with a `mode` enum and no default', () => {
     expect(pairToolDefinition.inputSchema.type).toBe('object');
     const props = pairToolDefinition.inputSchema.properties as Record<string, unknown>;
     expect(props.mode).toBeDefined();
     const mode = props.mode as { type?: string; enum?: string[]; default?: string };
     expect(mode.type).toBe('string');
     expect(mode.enum).toEqual(['generate', 'import']);
-    expect(mode.default).toBe('generate');
+    expect(mode.default).toBeUndefined();
   });
 
   it('has the standard tool annotations', () => {

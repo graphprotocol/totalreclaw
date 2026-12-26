@@ -88,7 +88,8 @@ export interface ExplicitItem {
 export type ExplicitItemOutcome =
   | { kind: 'stop'; result: Record<string, unknown> }
   /** `pinned`: the new fact takes the place of a pinned one and is stored pinned. */
-  | { kind: 'proceed'; replaceId?: string; pinned?: boolean };
+  /** `unchecked`: the duplicate check could not read the vault. */
+  | { kind: 'proceed'; replaceId?: string; pinned?: boolean; unchecked?: boolean };
 
 export async function gateExplicitItem(
   deps: ExplicitItemDeps,
@@ -105,6 +106,7 @@ export async function gateExplicitItem(
     pinned = !!target.pinned;
   }
 
+  let unchecked = false;
   try {
     const candidates = await deps.loadCandidates();
     const decision = decideExplicitWrite({
@@ -127,8 +129,9 @@ export async function gateExplicitItem(
       return { kind: 'stop', result: stop };
     }
   } catch (err) {
-    // Fail-open: a gate failure must not prevent storing the fact.
+    // Fail-open: a gate failure must not prevent storing the fact. The answer says so.
+    unchecked = true;
     deps.log?.(`Store-time dedup search failed: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return { kind: 'proceed', replaceId, ...(pinned ? { pinned } : {}) };
+  return { kind: 'proceed', replaceId, ...(pinned ? { pinned } : {}), ...(unchecked ? { unchecked } : {}) };
 }

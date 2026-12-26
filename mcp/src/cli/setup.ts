@@ -114,6 +114,7 @@ export async function registerWithServer(
   serverUrl: string,
   authKeyHash: string,
   saltHex: string,
+  timeoutMs = 8000,
 ): Promise<string> {
   const url = `${serverUrl.replace(/\/+$/, '')}/v1/register`;
 
@@ -124,6 +125,8 @@ export async function registerWithServer(
       auth_key_hash: authKeyHash,
       salt: saltHex,
     }),
+    // A relay that takes the call and never answers must not hold up the server's start.
+    signal: AbortSignal.timeout(timeoutMs),
   });
 
   if (!response.ok) {

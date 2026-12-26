@@ -368,6 +368,38 @@ export function readBlockPayload(err: RelayReadBlocked, blk?: ReadBlockState | n
   };
 }
 
+/** A read that got no usable answer: no connection, a time-out, no data. */
+export class RelayReadFailed extends RelayReadError {
+  constructor(message: string, readonly timedOut = false) {
+    super(0, { message });
+    this.name = 'RelayReadFailed';
+  }
+}
+
+/** Why a read failed, in words for the user. No URL or setting names. */
+export function readFailureCause(err: unknown): string {
+  if (err instanceof RelayReadError) {
+    return err.statusCode
+      ? `the TotalReclaw service answered with an error (HTTP ${err.statusCode})`
+      : 'the TotalReclaw service could not be reached or did not answer properly';
+  }
+  return err instanceof Error ? err.message : 'unknown error';
+}
+
+/**
+ * Recall's answer when the memory could not be read. Like the denial payload
+ * it has no `memories` or `count` key, which would read as "0 results".
+ */
+export function recallFailurePayload(err: unknown): Record<string, unknown> {
+  return {
+    // The words the OpenClaw plugin uses.
+    error: 'TotalReclaw cannot reach the memory service now; do not say that there are no memories.',
+    cause: readFailureCause(err),
+    error_code: 'memory_unreadable',
+    instruction: 'Tell the user that their memory could not be read just now. Do NOT say they have no memories.',
+  };
+}
+
 type ToolResult = { content: Array<{ type: string; text: string }>; isError?: boolean };
 
 /** Recall's tool result for a denial: the payload plus latency and mode. */

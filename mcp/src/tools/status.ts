@@ -110,6 +110,7 @@ export async function handleStatus(
     const response = await fetch(url, {
       method: 'GET',
       headers,
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!response.ok) {

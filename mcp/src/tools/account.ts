@@ -180,6 +180,7 @@ async function fetchBillingStatus(
 
     const response = await fetch(url, {
       method: 'GET',
+      signal: AbortSignal.timeout(10_000),
       headers: {
         'Authorization': `Bearer ${authKeyHex}`,
         'Content-Type': 'application/json',

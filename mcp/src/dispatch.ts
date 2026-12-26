@@ -219,9 +219,10 @@ export function notConfiguredResponse(unusable?: UnusableCredentials): ToolRespo
       text: JSON.stringify({
         error: 'not_configured',
         message:
-          'TotalReclaw is not set up yet. Call totalreclaw_pair now: it returns a link and a PIN. ' +
-          'Give both to the user; they open the link in a browser and create or enter their recovery ' +
-          'phrase there, never in chat. When the page says "You\'re all set", try the memory tool again: ' +
+          'TotalReclaw is not set up yet. First ask the user if they are new to TotalReclaw or ' +
+          'already have a recovery phrase. Then call totalreclaw_pair with mode "generate" (new) or ' +
+          '"import" (has a phrase): it returns a link and a PIN. Give both to the user; they open ' +
+          'the link in a browser and create or enter their recovery phrase there, never in chat. When the page says "You\'re all set", try the memory tool again: ' +
           'it works in this chat without a restart. Only if it still returns not_configured, ask ' +
           'the user to fully quit and reopen this app.',
       }),
