@@ -70,15 +70,6 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Cache cargo registry
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/totalreclaw-core/target
-          key: ${{ runner.os }}-cargo-core-${{ hashFiles('rust/totalreclaw-core/Cargo.lock') }}
-
       - name: Apply RC version suffix (rc mode only)
         if: inputs.release-type == 'rc'
         run: |
@@ -167,15 +158,6 @@ jobs:
       - uses: actions/setup-node@v5  # runs scripts/check-url-binding.cjs
         with:
           node-version: '22'
-
-      - name: Cache cargo registry
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/totalreclaw-memory/target
-          key: ${{ runner.os }}-cargo-memory-${{ hashFiles('rust/totalreclaw-memory/Cargo.lock') }}
 
       - name: Resolve the totalreclaw-core version memory depends on
         id: core
