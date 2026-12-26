@@ -27,7 +27,7 @@ TotalReclaw doesn't run on Intel Macs yet. To check, open Apple menu → **About
 
 In a new chat, type **Set up TotalReclaw**. Allow the permission prompt if one appears. Claude gives you a link and a 6-digit PIN. Open the link in any browser, on this computer or your phone, and enter the PIN.
 
-- **New to TotalReclaw:** the page makes a 12-word recovery phrase. Write it down (paper or a password manager) and retype 3 words to confirm. It is the only way back into your memories.
+- **New to TotalReclaw:** the page makes a 12-word recovery phrase. Write it down (paper or a password manager) and tick the box on the page to confirm. It is the only way back into your memories.
 - **Already have a phrase:** type it into the page, never into the chat.
 
 The link lasts about 10 minutes. If it expires, ask Claude for a new one.

@@ -62,7 +62,8 @@ export function createRewriteLookup(opts: {
     const deadline = start + totalMs;
     while (now() < deadline) {
       await sleep(Math.min(pollMs, deadline - now()));
-      r = await lookupSubgraph(id);
+      // The first read answered, so one failed poll does not end the wait.
+      r = await lookupSubgraph(id).catch(() => r);
       if (r.state === 'active') {
         log(`recent-writes: ${id.slice(0, 8)} appeared on the subgraph after ${now() - start} ms`);
         return r.fact;

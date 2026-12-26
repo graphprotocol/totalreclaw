@@ -8,6 +8,7 @@
  * Spec: `docs/specs/totalreclaw/memory-taxonomy-v1.md` §3-new-MCP-tools.
  */
 
+import { readFailureCause } from '../subgraph/read-block.js';
 import crypto from 'node:crypto';
 import { resolveMemoryId } from './helpers.js';
 import type { SubgraphSearchFact } from '../subgraph/search.js';
@@ -380,7 +381,16 @@ export async function executeMetadataOp<T>(
   const memoryId = own.id;
 
   // 1. Fetch the original fact
-  const existing = await deps.fetchFactById(memoryId);
+  let existing: SubgraphSearchFact | null;
+  try {
+    existing = await deps.fetchFactById(memoryId);
+  } catch (err) {
+    return {
+      success: false,
+      memory_id: memoryId,
+      error: `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
+    };
+  }
   if (!existing) {
     return {
       success: false,

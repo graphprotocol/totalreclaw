@@ -367,12 +367,15 @@ export interface WriteChainState {
 export class DataEdgeUnresolvedError extends Error {
   constructor(serverUrl: string) {
     super(
-      'TotalReclaw could not confirm which DataEdge contract belongs to the relay at ' +
-        `${serverUrl.replace(/\/+$/, '')} (the billing lookup failed after retries), so this write ` +
-        'was NOT sent. Nothing was stored. Retry in a minute once the relay is reachable, or set ' +
-        'TOTALRECLAW_DATA_EDGE_ADDRESS explicitly for this environment.',
+      'The TotalReclaw service could not be reached, so nothing was stored. ' +
+        'Check the internet connection and try again in a minute.',
     );
     this.name = 'DataEdgeUnresolvedError';
+    // For the operator only: the tool answer names no address or setting.
+    console.error(
+      `[write] no contract address from ${serverUrl.replace(/\/+$/, '')}/v1/billing/status after retries; ` +
+        'nothing was sent (TOTALRECLAW_DATA_EDGE_ADDRESS can set it).',
+    );
   }
 }
 

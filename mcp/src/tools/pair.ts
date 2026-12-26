@@ -32,7 +32,7 @@
  * the relay's pairing session expires (the `expires_at` the relay returns,
  * 10 minutes on the current relay, plus a short grace). It used to stop
  * after 60 seconds, which closed the session before a user in generate mode
- * could write down 12 words and retype 3 of them. Credentials are read at
+ * could write down 12 words. Credentials are read at
  * startup (`index.ts` `main()`) and, since 3.6.1, again once this task has
  * written credentials.json (`onCredentialsWritten`, no arguments: the server
  * re-reads the file from disk through the same validated path as startup), so
@@ -112,7 +112,7 @@ const PAIR_WAIT_MAX_MS = 15 * 60_000;
  * How long the background task keeps the relay WebSocket open waiting for
  * the browser's upload: until the relay's pairing session expires, plus
  * {@link PAIR_WAIT_GRACE_MS}. The user has to finish the whole browser step
- * (PIN, then writing down 12 words and retyping 3 in generate mode) inside
+ * (PIN, then writing down 12 words in generate mode) inside
  * this window. Falls back to {@link RELAY_PAIR_SESSION_TTL_MS} when
  * `expiresAt` is unparsable or already in the past by the local clock, and
  * is clamped to [1 min, 15 min]. Exported for tests.
@@ -895,7 +895,7 @@ export async function handlePair(
 export function pairInstructions(mode: 'generate' | 'import', minutesLeft: number): string[] {
   const phraseStep =
     mode === 'generate'
-      ? `The page creates a NEW 12-word recovery phrase. The user writes it down somewhere safe (paper or a password manager) and retypes 3 of the words to confirm. That phrase is the only way to recover their memories.`
+      ? `The page creates a NEW 12-word recovery phrase. The user writes it down somewhere safe (paper or a password manager) and ticks a box on the page to confirm. That phrase is the only way to recover their memories.`
       : `The user enters their EXISTING 12-word recovery phrase on the page, never in this chat.`;
   return [
     `Give the user the link and the 6-digit PIN above. They open the link in a browser (on this computer or their phone) and enter the PIN there.`,

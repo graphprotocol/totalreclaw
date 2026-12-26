@@ -228,10 +228,10 @@ describe('read denial through the search path', () => {
     expect(calls).toBe(2); // not short-circuited
   });
 
-  it('lookups and counts keep treating a plain 5xx as no data', async () => {
+  it('lookups and counts do not treat a plain 5xx as no data', async () => {
     respond = () => json(500, { error: 'boom' });
-    await expect(lookupFactById(SA, 'f1', RELAY, AUTH)).resolves.toEqual({ state: 'absent' });
-    await expect(getOwnerFactCount(SA, RELAY, AUTH)).resolves.toBe(0);
+    await expect(lookupFactById(SA, 'f1', RELAY, AUTH)).rejects.toBeInstanceOf(RelayReadError);
+    await expect(getOwnerFactCount(SA, RELAY, AUTH)).rejects.toBeInstanceOf(RelayReadError);
   });
 
   it('the pause is per wallet', async () => {

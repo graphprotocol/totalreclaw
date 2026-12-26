@@ -1,0 +1,140 @@
+/**
+ * A read that failed is not an empty vault: closed port, 429, 503, a hung
+ * relay. A real empty vault still answers with no rows.
+ */
+import * as http from 'http';
+import type { AddressInfo } from 'net';
+import {
+  searchSubgraph,
+  searchSubgraphBroadened,
+  lookupFactById,
+  getOwnerFactCount,
+  RelayReadError,
+  RelayReadBlocked,
+} from '../src/subgraph/search';
+import { gateExplicitItem } from '../src/subgraph/explicit-remember';
+import { executePinOperation, type PinOpDeps } from '../src/tools/pin';
+import { resetReadBlock, setReadBlockLogger, recallFailurePayload } from '../src/subgraph/read-block';
+
+const SA = '0xAbC0000000000000000000000000000000000001';
+const AUTH = 'deadbeef'.repeat(8);
+
+let server: http.Server;
+let url: string;
+let closedUrl: string;
+let answer: (body: string) => { status: number; body: unknown };
+
+beforeAll(async () => {
+  server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const a = answer(body);
+      res.writeHead(a.status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(a.body));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const probe = http.createServer();
+  await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+  closedUrl = `http://127.0.0.1:${(probe.address() as AddressInfo).port}`;
+  await new Promise((r) => probe.close(r));
+});
+afterAll(() => new Promise((r) => server.close(r)));
+beforeEach(() => {
+  delete process.env.TOTALRECLAW_SUBGRAPH_URL;
+  resetReadBlock();
+  setReadBlockLogger(() => {});
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => jest.restoreAllMocks());
+
+const reads = (relay: string) => [
+  () => searchSubgraph(SA, ['t1'], 100, relay, AUTH),
+  () => searchSubgraphBroadened(SA, 100, relay, AUTH),
+  () => lookupFactById(SA, 'f1', relay, AUTH),
+  () => getOwnerFactCount(SA, relay, AUTH),
+];
+
+async function allFail(relay: string): Promise<void> {
+  for (const read of reads(relay)) {
+    resetReadBlock();
+    setReadBlockLogger(() => {});
+    await expect(read()).rejects.toBeInstanceOf(RelayReadError);
+  }
+}
+
+test('closed port: every read fails', () => allFail(closedUrl));
+
+test.each([403, 503])('HTTP %i: every read fails', async (status) => {
+  answer = () => ({ status, body: { error: 'nope' } });
+  await allFail(url);
+});
+
+test('429: every read fails as a denial', async () => {
+  answer = () => ({ status: 429, body: { error_code: 'rate_limited', retry_after: 60 } });
+  await expect(searchSubgraph(SA, ['t1'], 100, url, AUTH)).rejects.toBeInstanceOf(RelayReadBlocked);
+});
+
+test('an answer without data is a failed read', async () => {
+  answer = () => ({ status: 200, body: { errors: [{ message: 'indexing_error' }] } });
+  await allFail(url);
+});
+
+test('a real empty vault is empty, not an error', async () => {
+  answer = () => ({ status: 200, body: { data: { blindIndexes: [], facts: [] } } });
+  await expect(searchSubgraph(SA, ['t1'], 100, url, AUTH)).resolves.toEqual([]);
+  await expect(searchSubgraphBroadened(SA, 100, url, AUTH)).resolves.toEqual([]);
+  await expect(lookupFactById(SA, 'f1', url, AUTH)).resolves.toEqual({ state: 'absent' });
+  await expect(getOwnerFactCount(SA, url, AUTH)).resolves.toBe(0);
+});
+
+const tenTrapdoors = Array.from({ length: 10 }, (_v, i) => `t${i}`);
+const oneChunkFails = (hit: boolean) => (body: string) =>
+  body.includes('"t0"')
+    ? { status: 503, body: {} }
+    : { status: 200, body: { data: { blindIndexes: hit ? [{ id: 'b', fact: { id: 'f1' } }] : [], facts: [{ id: 'f1', isActive: true }] } } };
+
+test('one failed query and no hit is a failed read, not an empty answer', async () => {
+  answer = oneChunkFails(false);
+  await expect(searchSubgraph(SA, tenTrapdoors, 100, url, AUTH)).rejects.toBeInstanceOf(RelayReadError);
+});
+
+test('one failed query with hits returns them and reports the gap', async () => {
+  answer = oneChunkFails(true);
+  const partial = jest.fn();
+  await expect(searchSubgraph(SA, tenTrapdoors, 100, url, AUTH, partial)).resolves.toHaveLength(1);
+  expect(partial).toHaveBeenCalled();
+});
+
+test('the recall answer for a failed read says so and has no list', async () => {
+  const err = await searchSubgraph(SA, ['t1'], 100, closedUrl, AUTH).catch((e) => e);
+  const body = recallFailurePayload(err);
+  expect(body).not.toHaveProperty('memories');
+  expect(body).not.toHaveProperty('count');
+  expect(body.error_code).toBe('memory_unreadable');
+  expect(body.error).toContain('could not be reached');
+  expect(body.instruction).toContain('Do NOT say they have no memories');
+  expect(JSON.stringify(body)).not.toMatch(/127\.0\.0\.1|TOTALRECLAW_|DataEdge/);
+});
+
+test('a duplicate check that could not read says so', async () => {
+  const outcome = await gateExplicitItem(
+    { loadCandidates: () => Promise.reject(new Error('down')) } as never,
+    { text: 'User likes tea', embedding: [], force: false },
+    undefined,
+    0.85,
+  );
+  expect(outcome).toEqual({ kind: 'proceed', unchecked: true });
+});
+
+test('pin says the memory could not be read, not that it does not exist', async () => {
+  const err = await searchSubgraph(SA, ['t1'], 100, closedUrl, AUTH).catch((e) => e);
+  const result = await executePinOperation(
+    'f1', 'pinned', { owner: SA, fetchFactById: () => Promise.reject(err) } as unknown as PinOpDeps,
+  );
+  expect(result.success).toBe(false);
+  expect(result.error).toContain('could not be read');
+  expect(result.error).not.toContain('not found');
+});

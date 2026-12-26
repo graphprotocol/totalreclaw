@@ -33,6 +33,7 @@ import { getSubgraphConfig } from './store.js';
 import { buildSubgraphHeaders } from './headers.js';
 import {
   RelayReadBlocked,
+  RelayReadFailed,
   RelayReadError,
   classifySubgraphError,
   clearReadBlock,
@@ -70,12 +71,12 @@ const FACT_FETCH_BATCH_SIZE = 100;
 /**
  * Execute a single GraphQL query against the subgraph endpoint.
  *
- * Returns null on a network error or a GraphQL-level failure (never throws
- * for those). A non-2xx relay answer throws a `RelayReadError`; a read denial
- * (429 `read_quota_exceeded` / `rate_limited`, legacy 403 `quota_exceeded`)
- * throws a `RelayReadBlocked` and pauses reads for this wallet, so later
- * calls throw without a network request until the pause ends (internal #662,
- * same contract as the Python client). A denial is never an empty result.
+ * Every failed read throws a `RelayReadError`: a non-2xx relay answer, no
+ * connection, a time-out, an answer without data. A failed read is never an
+ * empty result. A read denial (429 `read_quota_exceeded` / `rate_limited`,
+ * legacy 403 `quota_exceeded`) throws a `RelayReadBlocked` and pauses reads
+ * for this wallet, so later calls throw without a network request until the
+ * pause ends (internal #662, same contract as the Python client).
  */
 async function gqlQuery<T>(
   endpoint: string,
@@ -83,7 +84,7 @@ async function gqlQuery<T>(
   variables: Record<string, unknown>,
   walletAddress: string,
   authKeyHex?: string,
-): Promise<T | null> {
+): Promise<T> {
   const paused = getReadBlock(walletAddress);
   if (paused) throw paused.error;
   try {
@@ -92,6 +93,7 @@ async function gqlQuery<T>(
       method: 'POST',
       headers,
       body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS),
     });
     if (!response.ok) {
       const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
@@ -107,12 +109,13 @@ async function gqlQuery<T>(
     }
     if (!json.data) {
       console.error(`[search] gqlQuery returned null data, full response:`, JSON.stringify(json).slice(0, 500));
+      throw new RelayReadFailed('TotalReclaw relay read failed: the answer had no data');
     }
-    return json.data ?? null;
+    return json.data;
   } catch (err) {
     if (err instanceof RelayReadError) throw err;
     console.error(`[search] gqlQuery exception:`, err);
-    return null;
+    throw new RelayReadFailed('TotalReclaw relay read failed: the relay could not be reached');
   }
 }
 
@@ -220,20 +223,6 @@ export async function readActiveRowsPage(
     throw new Error('subgraph query failed');
   }
   return json.data.facts;
-}
-
-/**
- * For the callers that treat a relay failure as "no data" (id lookup, fact
- * counts): swallow a plain non-2xx error as before, but let a read denial
- * through so it is never mistaken for "not found" or a zero count.
- */
-async function nullUnlessBlocked<T>(p: Promise<T | null>): Promise<T | null> {
-  try {
-    return await p;
-  } catch (err) {
-    if (err instanceof RelayReadBlocked) throw err;
-    return null;
-  }
 }
 
 /**
@@ -368,6 +357,7 @@ async function fetchFactPayloads(
   owner: string,
   ids: string[],
   authKeyHex?: string,
+  onPartial?: () => void,
 ): Promise<SubgraphSearchFact[]> {
   if (ids.length === 0) return [];
   const batches: string[][] = [];
@@ -387,8 +377,8 @@ async function fetchFactPayloads(
       failures,
     ),
   );
-  // Some batches failing keeps the rest; every batch failing is an error, not "no facts".
-  if (failures.length === batches.length) throw failures[0];
+  // Some batches failing keeps the rest.
+  if (failures.length > 0) onPartial?.();
   // `ids` and the rows are raw subgraph ids (V1 bare, V2 `<owner>:<id>`); callers get payload ids.
   const payloads = new Map<string, SubgraphSearchFact>();
   for (const page of pages) {
@@ -401,6 +391,8 @@ async function fetchFactPayloads(
     const fact = payloads.get(id);
     if (fact) out.push(fact);
   }
+  // Nothing loaded and a failed batch is an error, not "no facts".
+  if (out.length === 0 && failures.length > 0) throw failures[0];
   return rowsByPayloadId(owner, out);
 }
 
@@ -428,6 +420,8 @@ export async function searchSubgraph(
   maxCandidates: number,
   relayUrl?: string,
   authKeyHex?: string,
+  /** Called when a query failed and the rows may not be all. */
+  onPartial?: () => void,
 ): Promise<SubgraphSearchFact[]> {
   const effectiveRelayUrl = relayUrl ?? getSubgraphConfig().relayUrl;
   // Local mode: TOTALRECLAW_SUBGRAPH_URL overrides relay proxy path
@@ -462,8 +456,6 @@ export async function searchSubgraph(
       return { chunk, entries: searchJson?.blindIndexes ?? [] };
     },
   );
-  // Every chunk failing (5xx etc.) is an error, not an empty vault.
-  if (chunks.length > 0 && chunkFailures.length === chunks.length) throw chunkFailures[0];
 
   // Collect initial hit ids and identify saturated batches.
   const saturatedChunks: string[][] = [];
@@ -484,13 +476,13 @@ export async function searchSubgraph(
     let lastId = '';
 
     while (hitIds.size < maxCandidates) {
-      const pageJson = await nullUnlessBlocked(gqlQuery<SearchResponse>(
+      const pageJson = await keepFailure(gqlQuery<SearchResponse>(
         subgraphUrl,
         PAGINATE_QUERY,
         { trapdoors: chunk, owner, first: pageSize, lastId },
         owner,
         authKeyHex,
-      ));
+      ), chunkFailures);
 
       const entries = pageJson?.blindIndexes ?? [];
       if (entries.length === 0) break;
@@ -504,7 +496,10 @@ export async function searchSubgraph(
     }
   }
 
-  return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex);
+  if (chunkFailures.length > 0) onPartial?.();
+  // No hit and a failed query is not an empty vault.
+  if (hitIds.size === 0 && chunkFailures.length > 0) throw chunkFailures[0];
+  return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial);
 }
 
 /**
@@ -552,7 +547,7 @@ export async function searchSubgraphBroadened(
     authKeyHex,
   );
 
-  return rowsByPayloadId(owner, (factsJson?.facts ?? []).filter(f => f.isActive !== false));
+  return rowsByPayloadId(owner, (factsJson.facts ?? []).filter(f => f.isActive !== false));
 }
 
 /**
@@ -583,13 +578,13 @@ export async function getSubgraphFactCount(
     }
   `;
 
-  const countJson = await nullUnlessBlocked(gqlQuery<{ globalStates?: Array<{ totalFacts: string }> }>(
+  const countJson = await gqlQuery<{ globalStates?: Array<{ totalFacts: string }> }>(
     subgraphUrl,
     query,
     {},
     owner,
     authKeyHex,
-  ));
+  );
 
   if (countJson?.globalStates && countJson.globalStates.length > 0) {
     const count = parseInt(countJson.globalStates[0].totalFacts, 10);
@@ -633,13 +628,13 @@ export async function getOwnerFactCount(
     const variables: Record<string, unknown> = { owner, first: pageSize };
     if (lastId) variables.lastId = lastId;
 
-    const factsPageJson = await nullUnlessBlocked(gqlQuery<{ facts?: Array<{ id: string }> }>(
+    const factsPageJson = await gqlQuery<{ facts?: Array<{ id: string }> }>(
       subgraphUrl,
       query,
       variables,
       owner,
       authKeyHex,
-    ));
+    );
 
     const facts = factsPageJson?.facts ?? [];
     total += facts.length;
@@ -687,8 +682,8 @@ type FactRow = SubgraphSearchFact & { owner: string };
 
 /**
  * Look a fact up by its payload id, or the V2 `<owner>:<payload id>` form in
- * any case. `absent` covers "not indexed yet", another owner's fact and every
- * relay error except a read denial (a `RelayReadBlocked` propagates);
+ * any case. `absent` covers "not indexed yet" and another owner's fact; a
+ * failed read throws a `RelayReadError`;
  * `inactive` means the owner's fact exists and was forgotten/replaced. The
  * returned fact carries the payload id. Throws `FactIdError` for an empty id
  * or another account's id (callers refuse those before this).
@@ -703,14 +698,13 @@ export async function lookupFactById(
   const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${effectiveRelayUrl}/v1/subgraph`;
   const ids = lookupIds(owner, factId);
 
-  const data = await nullUnlessBlocked(gqlQuery<{ facts?: FactRow[] }>(
+  const data = await gqlQuery<{ facts?: FactRow[] }>(
     subgraphUrl,
     FACTS_BY_LOOKUP_IDS_QUERY,
     { ids, owner: owner.toLowerCase() },
     owner,
     authKeyHex,
-  ));
-  if (!data) return { state: 'absent' };
+  );
   let row: FactRow | null;
   try {
     row = selectFactRow<FactRow>(owner, factId, { data });
@@ -738,7 +732,7 @@ export async function fetchFactById(
  * Error-surfacing fact lookup for forget's existence check.
  *
  * Unlike `fetchFactById` (which returns null for "not found", "inactive" AND
- * every HTTP/network/relay failure, because `gqlQuery` never throws), this
+ * an unreadable row), this
  * tells three cases apart:
  *   - resolves with the fact (check `isActive`): it exists (active or already forgotten);
  *   - resolves with null: the subgraph answered and there is no such fact for this owner;

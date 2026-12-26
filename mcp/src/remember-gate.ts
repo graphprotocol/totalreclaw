@@ -141,6 +141,13 @@ export function normalizeReplaces(raw: unknown): string | undefined {
   return t.length > 0 ? t : undefined;
 }
 
+/** Some hosts send a single fact as `text`, the name the `facts[]` items use. */
+export function acceptTextAsFact(args: unknown): unknown {
+  const input = args as { fact?: unknown; facts?: unknown; text?: unknown } | null | undefined;
+  if (typeof input?.text !== 'string' || input.fact !== undefined || input.facts !== undefined) return args;
+  return { ...input, fact: input.text };
+}
+
 /**
  * Why the arguments of a remember call cannot be followed, or `null`. Without
  * this, one of the two forms would be used, or `replaces` dropped, without a word.
