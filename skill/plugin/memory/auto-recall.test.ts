@@ -32,6 +32,8 @@ let searchDown = false;
 let wordDown = false;
 /** The relay takes each read and never answers it. */
 let silent = false;
+/** Only the query for the found texts gets no answer. */
+let textsSilent = false;
 
 const row = (f: { id: string; encryptedBlob: string }) => ({
   ...f,
@@ -49,7 +51,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   if (url.pathname === '/v1/register') return json({ success: true, user_id: 'u1' });
   if (url.pathname.startsWith('/v1/billing')) return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100 });
   const { query, variables = {} } = JSON.parse(String(init?.body));
-  if (silent) {
+  if (silent || (textsSilent && /FactsByIds/.test(query))) {
     const signal = (init as { signal: AbortSignal }).signal;
     return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
   }
@@ -253,6 +255,13 @@ assert.equal(found.disabled, true, JSON.stringify(found));
 assert.match(String(found.error), /no answer in time/);
 assert.ok(Date.now() - started < 30_000, `memory_search took ${Date.now() - started} ms`);
 silent = false;
+
+// The relay answered the search and only the texts did not come: the newest memories are still asked for.
+textsSilent = true;
+found = await call('memory_search', { query: 'bicycle' });
+assert.equal(found.incomplete, true, JSON.stringify(found));
+assert.match(JSON.stringify(found.results), /in the shed/);
+textsSilent = false;
 clearInterval(alive);
 
 console.log('ok - auto-recall');
