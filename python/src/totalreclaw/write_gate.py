@@ -912,6 +912,7 @@ async def check_store(
     exclude_ids: Iterable[str] = (),
     log_decision: bool = True,
     pinned_only: bool = False,
+    unread: Optional[list] = None,
 ) -> GateDecision:
     """Gate one write: fetch topical candidates, add the ledger, decide.
 
@@ -921,7 +922,8 @@ async def check_store(
     failure. Interpreter shutdown errors propagate. ``log_decision=False``
     silences the ``write gate:`` line for a probe whose verdict is not the
     gate's decision (the forced-remember pin probe). ``pinned_only`` compares
-    with pinned facts alone.
+    with pinned facts alone. A failed read appends to ``unread``, so the
+    caller can say that the duplicate check could not run.
     """
     from .agent.loop_runner import InterpreterShutdownError, is_interpreter_shutdown_error
 
@@ -939,6 +941,8 @@ async def check_store(
             raise InterpreterShutdownError(str(e)) from e
         from .relay import RelayReadBlocked
 
+        if unread is not None:
+            unread.append(True)
         # Decide on what this process already saw (last 6 h) plus the ledger.
         topical = view_cache_for(client).candidates()
         if isinstance(e, RelayReadBlocked):

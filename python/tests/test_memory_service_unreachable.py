@@ -24,12 +24,12 @@ LIMIT = 0.3
 
 
 class Relay:
-    """``silent`` names the path parts that are accepted and never answered;
-    ``errors`` answers every search with 200 and ``errors``."""
+    """``silent`` names the path parts that are accepted and never answered."""
 
     def __init__(self):
         self.silent: tuple = ()
-        self.errors = False
+        self.errors = False  # every answer is 200 with ``errors``
+        self.search_errors = False
         self.asked: list = []
         relay = self
         self.release = threading.Event()
@@ -50,15 +50,16 @@ class Relay:
                 if any(part in self.path for part in relay.silent):
                     relay.release.wait(10)
                     return
-                if "/v1/register" in self.path:
+                down = relay.errors or (relay.search_errors and "/v1/subgraph" in self.path)
+                if down:
+                    out = {"errors": [{"message": "indexer down"}]}
+                elif "/v1/register" in self.path:
                     out = {"user_id": "u"}
                 elif "/v1/billing" in self.path:
                     out = {"tier": "free", "chain_id": 100, "data_edge_address": "0x" + "11" * 20,
                            "free_writes_used": 0, "free_writes_limit": 250}
                 elif "/v1/bundler" in self.path:
                     out = {"jsonrpc": "2.0", "id": 1, "error": {"code": -1, "message": "bundler reached"}}
-                elif relay.errors:
-                    out = {"errors": [{"message": "indexer down"}]}
                 else:
                     keys = body.get("variables", {})
                     grouped = {f"c{i}": [] for i in range(len(keys)) if f"t{i}" in keys}
@@ -204,3 +205,24 @@ def test_only_a_direct_chat_is_told(monkeypatch, kind, shown):
     state.turn_count = 0
     out = hooks.pre_llm_call(state, is_first_turn=True, user_message="tea", conversation_history=[])
     assert (SENTENCE in json.dumps(out)) is shown
+
+
+def test_status_on_200_with_errors_says_so(relay, make_state):
+    relay.errors = True
+    out, _ = call(tools.status, {}, make_state(relay.url))
+    assert out["error"] == SENTENCE and out["cause"]
+
+
+@pytest.mark.parametrize("down", [True, False])
+def test_a_save_says_when_it_was_not_checked_for_duplicates(relay, make_state, monkeypatch, down):
+    from totalreclaw.client import TotalReclaw
+
+    async def stored(self, text, **kwargs):
+        return FACT
+
+    monkeypatch.setattr(TotalReclaw, "remember", stored)
+    relay.search_errors = down
+    out, _ = call(tools.remember, {"text": "Ann likes green tea"}, make_state(relay.url))
+    assert out["stored"] is True
+    assert out.get("duplicate_check") == ("not_done" if down else None)
+    assert ("not checked for duplicates" in out.get("note", "")) is down

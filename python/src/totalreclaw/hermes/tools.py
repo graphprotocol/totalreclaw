@@ -220,6 +220,12 @@ def _gate_response(decision) -> Optional[str]:
     })
 
 
+#: The same words as the MCP server and the OpenClaw plugin.
+_NOT_CHECKED = (
+    "Stored, but the existing memories could not be read, so it was not checked for duplicates."
+)
+
+
 async def remember(
     args: dict,
     state: "PluginState",
@@ -549,8 +555,10 @@ async def remember(
         # a close unpinned one (mostly the note automatic extraction stored
         # meanwhile) does not stop it. It stays: close is not the same fact.
         gate_kw = {"pinned_only": True} if pinned_replace else {}
+        unread: list = []  # the duplicate check could not read the vault
         decision = await check_store(
-            client, text, embedding, mode=mode, exclude_ids=gate_exclude_ids, **gate_kw,
+            client, text, embedding, mode=mode, exclude_ids=gate_exclude_ids,
+            unread=unread, **gate_kw,
         )
         # internal#778: a near duplicate of a PINNED memory is a change to the
         # user's pin, so storing it needs the user's confirmation. A forced
@@ -720,6 +728,9 @@ async def remember(
                 "The list of forgotten memories on this computer could not be written yet, so "
                 "this memory could be treated as forgotten again if Hermes restarts first."
             )
+        if unread:
+            result["duplicate_check"] = "not_done"
+            result["note"] = f"{result.get('note', '')} {_NOT_CHECKED}".strip()
         return json.dumps(result)
     except RelayWriteQuotaExceeded as e:
         # #747: a structured refusal, not the raw httpx string.

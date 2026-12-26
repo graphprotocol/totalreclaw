@@ -1106,6 +1106,8 @@ class RelayClient:
         ))
         resp.raise_for_status()
         data = resp.json()
+        if not isinstance(data, dict) or "tier" not in data:
+            raise SubgraphQueryError("billing answer has no account data")
         features = None
         if data.get("features"):
             f = data["features"]
