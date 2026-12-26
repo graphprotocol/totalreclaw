@@ -14,6 +14,9 @@ import {
 } from '../src/subgraph/search';
 import { gateExplicitItem } from '../src/subgraph/explicit-remember';
 import { executePinOperation, type PinOpDeps } from '../src/tools/pin';
+import { handlePair } from '../src/tools/pair';
+import { createCredentialActivator } from '../src/credential-activation';
+import { assertDataEdgeResolvable } from '../src/subgraph/chain-config';
 import { resetReadBlock, setReadBlockLogger, recallFailurePayload } from '../src/subgraph/read-block';
 
 const SA = '0xAbC0000000000000000000000000000000000001';
@@ -138,4 +141,41 @@ test('pin says the memory could not be read, not that it does not exist', async 
   expect(result.success).toBe(false);
   expect(result.error).toContain('could not be read');
   expect(result.error).not.toContain('not found');
+});
+
+test('the pair tool does not choose between a new and an existing phrase', async () => {
+  const openSession = jest.fn();
+  const res = await handlePair({} as never, {}, { credentialsPath: '/nonexistent/credentials.json', openSession } as never);
+  expect(JSON.parse(res.content[0].text).error).toBe('mode_required');
+  expect(openSession).not.toHaveBeenCalled();
+});
+
+test('a bundle account that cannot reach the relay at start stays up and tries again', async () => {
+  let clock = 0;
+  let unusable: { reason: string } | undefined;
+  let fail = true;
+  let state: { a: string } | null = null;
+  const activator = createCredentialActivator<{ a: string }>({
+    credentialsPath: __filename,
+    resolveCredential: () => ({ kind: 'bundle', bundle: {} as never }) as never,
+    initFromBundle: async () => {
+      if (fail) assertDataEdgeResolvable({ billingResolved: false, envDataEdgeOverride: undefined, serverUrl: 'http://x' });
+      return { a: '0x1' };
+    },
+    initFromMnemonic: async () => ({ a: '0x1' }),
+    isUsableMnemonic: () => true,
+    ownerAddress: (s) => s.a,
+    getState: () => state,
+    commit: (next) => { state = next; },
+    getUnusable: () => unusable as never,
+    setUnusable: (u) => { unusable = u; },
+    log: () => {},
+    now: () => clock,
+  });
+  await activator.activate('startup');
+  expect(unusable?.reason).toBe('activation_failed');
+  fail = false;
+  clock = 60_000;
+  await activator.tryReload();
+  expect(state).toEqual({ a: '0x1' });
 });

@@ -750,8 +750,7 @@
             "generate",
             "import"
           ],
-          "description": "\"generate\" = the browser will create a NEW recovery phrase. \"import\" = the browser will accept an EXISTING phrase that the user pastes in their browser (never through chat).",
-          "default": "generate"
+          "description": "\"generate\" = the browser will create a NEW recovery phrase. \"import\" = the browser will accept an EXISTING phrase that the user pastes in their browser (never through chat). Required: ask the user which one applies first."
         },
         "replace": {
           "type": "boolean",

@@ -93,7 +93,7 @@ async function gqlQuery<T>(
       method: 'POST',
       headers,
       body: JSON.stringify({ query, variables }),
-      signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS),
+      signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
     });
     if (!response.ok) {
       const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
@@ -130,6 +130,8 @@ export interface ActiveRow {
 
 /** One page of a forget's vault read must not hang the tool call. */
 const PAGE_READ_TIMEOUT_MS = 30_000;
+/** A recall or a save waits for this query. */
+const QUERY_TIMEOUT_MS = 15_000;
 /** A save waits for this read, and goes on without it. */
 const KNOWN_READ_TIMEOUT_MS = 5_000;
 

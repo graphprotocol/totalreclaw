@@ -2917,11 +2917,13 @@ async function main(): Promise<void> {
   serveTotalReclawStdio(
     {
       callTool: async (name, args) => {
-        await activation;
+        // Help must answer while the account lookup is still waiting.
+        if (name !== 'totalreclaw_support') await activation;
         return callToolHandler(name, args);
       },
       isManagedMode: () => !!subgraphState,
       unconfiguredReason: () => unusableCredentials?.message,
+      ready: () => activation,
     },
     {
       onServerCreated: (created) => {

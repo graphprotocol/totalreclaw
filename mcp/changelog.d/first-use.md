@@ -8,4 +8,7 @@
 - A save that fails because the service cannot be reached says so in plain words.
 - `totalreclaw_remember` accepts `text` for a single fact, the same as `fact`.
 - The description of `force` says to use it only to send again a fact that was just refused as a possible duplicate.
+- `totalreclaw_pair` without a `mode` opens nothing and tells the agent to ask first. It no longer picks `generate`.
+- The requests for registration, status and account have a time limit.
+- An account with derived keys no longer stops the server when the service cannot be reached at start. A later tool call tries again.
 - The server answers the host before it has looked up the account, so a slow network no longer delays its start.

@@ -86,6 +86,8 @@ export interface ServerSetupDeps {
   /** True once an account is loaded. */
   isManagedMode: () => boolean;
   /** Why a set-up account could not be loaded; `undefined` when there is none. */
+  /** Resolves when the start has read the account; absent = nothing to wait for. */
+  ready?: () => Promise<void>;
   unconfiguredReason?: () => string | undefined;
 }
 
@@ -154,6 +156,8 @@ export function createTotalReclawServer(deps: ServerSetupDeps): Server {
     }
 
     if (uri === memoryContextResource.uri) {
+      // Not "not configured" while the account is still being looked up.
+      await deps.ready?.();
       const reason = deps.unconfiguredReason?.();
       const text = deps.isManagedMode()
         ? '*Memory context resource is not available with the managed service. Use totalreclaw_recall to search memories.*'

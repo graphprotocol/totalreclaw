@@ -176,7 +176,7 @@ describe('handlePair — existing-credentials guard', () => {
 
   it('refuses when the server is configured even without a credentials file (env phrase)', async () => {
     const { opener, calls } = recordingOpener(new Error('must not be called'));
-    const res = await handlePair({}, {}, {
+    const res = await handlePair({}, { mode: 'generate' }, {
       credentialsPath: credsPath,
       openSession: opener,
       isConfigured: () => true,
@@ -203,7 +203,7 @@ describe('handlePair — existing-credentials guard', () => {
 
   it('the refusal carries no token or anything the agent could use to confirm', async () => {
     fs.writeFileSync(credsPath, OLD_CREDS, { mode: 0o600 });
-    const res = await handlePair({}, {}, { credentialsPath: credsPath });
+    const res = await handlePair({}, { mode: 'generate' }, { credentialsPath: credsPath });
     const body = parse(res);
     expect(Object.keys(body).sort()).toEqual(['already_configured', 'message']);
     expect(res.content[0].text).not.toMatch(/token/i);
@@ -236,7 +236,7 @@ describe('handlePair — existing-credentials guard', () => {
   it('replace=true on an unconfigured install is a normal pairing', async () => {
     const ws = new FakeWebSocket();
     const { opener, calls } = recordingOpener(makeSession(ws, generateGatewayKeypair(), false));
-    const res = await handlePair({}, { replace: true }, {
+    const res = await handlePair({}, { replace: true, mode: 'import' }, {
       credentialsPath: credsPath,
       openSession: opener,
       log: silentLog,
@@ -250,7 +250,7 @@ describe('handlePair — existing-credentials guard', () => {
   it('fails closed when the relay has no replace mode', async () => {
     fs.writeFileSync(credsPath, OLD_CREDS, { mode: 0o600 });
     const { opener } = recordingOpener(new ReplaceNotSupportedError());
-    const res = await handlePair({}, { replace: true }, { credentialsPath: credsPath, openSession: opener });
+    const res = await handlePair({}, { replace: true, mode: 'import' }, { credentialsPath: credsPath, openSession: opener });
     const body = parse(res);
     expect(res.isError).toBe(true);
     expect(body.error).toBe('replace_not_supported');

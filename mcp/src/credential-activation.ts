@@ -188,7 +188,9 @@ export function createCredentialActivator<S>(deps: ActivatorDeps<S>): Credential
         );
       }
     } catch (err) {
-      if (phase === 'startup') throw err;
+      // A relay outage at start must not end the server: a later tool call
+      // tries again, as after a reload.
+      if (phase === 'startup' && !(err instanceof Error && err.name === 'BundleLookupFailedError')) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       deps.setUnusable({ reason: 'activation_failed', message: ACTIVATION_FAILED_MESSAGE });
       drop();

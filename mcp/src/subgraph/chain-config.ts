@@ -257,6 +257,14 @@ export async function fetchChainConfig(
 // behaviour (log loudly, proceed) — see `index.ts::initSubgraphState`.
 // ---------------------------------------------------------------------------
 
+/** A bundle account could not start because the relay did not answer. It is tried again. */
+export class BundleLookupFailedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BundleLookupFailedError';
+  }
+}
+
 export interface AssertDataEdgeResolvableOptions {
   /** From `fetchChainConfig`'s result. */
   billingResolved: boolean;
@@ -276,7 +284,7 @@ export interface AssertDataEdgeResolvableOptions {
  */
 export function assertDataEdgeResolvable(opts: AssertDataEdgeResolvableOptions): void {
   if (opts.billingResolved || opts.envDataEdgeOverride) return;
-  throw new Error(
+  throw new BundleLookupFailedError(
     'derived-bundle-v1: cannot resolve environment DataEdge — refusing to guess the production ' +
       `default (${DEFAULT_DATA_EDGE_ADDRESS}). The billing lookup to ` +
       `${opts.serverUrl.replace(/\/+$/, '')}/v1/billing/status failed and no ` +
@@ -367,7 +375,7 @@ export interface WriteChainState {
 export class DataEdgeUnresolvedError extends Error {
   constructor(serverUrl: string) {
     super(
-      'The TotalReclaw service could not be reached, so nothing was stored. ' +
+      'The TotalReclaw service could not be reached, so nothing was changed. ' +
         'Check the internet connection and try again in a minute.',
     );
     this.name = 'DataEdgeUnresolvedError';

@@ -142,8 +142,7 @@ export const pairToolDefinition = {
         description:
           '"generate" = the browser will create a NEW recovery phrase. "import" = the ' +
           'browser will accept an EXISTING phrase that the user pastes in their browser ' +
-          '(never through chat).',
-        default: 'generate',
+          '(never through chat). Required: ask the user which one applies first.',
       },
       replace: {
         type: 'boolean',
@@ -706,6 +705,10 @@ export const ALREADY_CONFIGURED_MESSAGE =
   'account on another device happens on that device, not here.) If the user just finished ' +
   'pairing, TotalReclaw already works in this chat; if a memory tool still returns not_configured, ask them to fully quit and reopen this app.';
 
+const MODE_REQUIRED_MESSAGE =
+  'Nothing was opened. First ask the user if they are new to TotalReclaw or already have a ' +
+  'recovery phrase. Then call totalreclaw_pair again with mode "generate" (new) or "import" (has a phrase).';
+
 /** Refusal when a credentials file exists that this server doesn't (yet) use: same text. */
 export const CREDENTIALS_FILE_EXISTS_MESSAGE = ALREADY_CONFIGURED_MESSAGE;
 
@@ -781,7 +784,17 @@ export async function handlePair(
   }
 
   const rawMode = args?.mode;
-  const mode: 'generate' | 'import' = rawMode === 'import' ? 'import' : 'generate';
+  // No default: a new phrase for a user who has one opens an empty vault.
+  if (rawMode !== 'generate' && rawMode !== 'import') {
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({ error: 'mode_required', message: MODE_REQUIRED_MESSAGE }),
+      }],
+      isError: true,
+    };
+  }
+  const mode: 'generate' | 'import' = rawMode;
 
   const relayBaseUrl = opts.relayBaseUrl ?? resolvePairRelayUrl();
   const serverUrl = opts.serverUrl ?? process.env.TOTALRECLAW_SERVER_URL ?? 'https://api.totalreclaw.xyz';

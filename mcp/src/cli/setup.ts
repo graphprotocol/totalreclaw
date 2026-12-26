@@ -124,6 +124,8 @@ export async function registerWithServer(
       auth_key_hash: authKeyHash,
       salt: saltHex,
     }),
+    // A relay that takes the call and never answers must not hold up the server's start.
+    signal: AbortSignal.timeout(8000),
   });
 
   if (!response.ok) {
