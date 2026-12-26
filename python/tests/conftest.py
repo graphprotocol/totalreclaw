@@ -104,6 +104,21 @@ def _no_real_credentials(monkeypatch, tmp_path_factory):
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    # ``patch.dict(os.environ, ..., clear=True)`` also removes HOME. Python then
+    # asks the system for the home folder: give it the empty one too.
+    try:
+        import pwd
+    except ImportError:  # Windows
+        pass
+    else:
+        real_entry = pwd.getpwuid
+
+        def fake_entry(uid):
+            fields = list(real_entry(uid))
+            fields[5] = str(home)
+            return pwd.struct_passwd(fields)
+
+        monkeypatch.setattr(pwd, "getpwuid", fake_entry)
     # Do NOT set TOTALRECLAW_CREDENTIALS_PATH here: many tests re-point HOME
     # at their own tmp dir and rely on the default ``~/.totalreclaw`` path.
     monkeypatch.delenv("TOTALRECLAW_CREDENTIALS_PATH", raising=False)

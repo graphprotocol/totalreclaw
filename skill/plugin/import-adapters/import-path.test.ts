@@ -64,7 +64,8 @@ test('Import does not read files from the TotalReclaw folder', async () => {
 });
 
 test('Import reads only regular files', async () => {
-  for (const p of [elsewhere, '/dev/null', '/proc/self/status']) {
+  // macOS has no /proc.
+  for (const p of [elsewhere, '/dev/null', '/proc/self/status'].filter((f) => fs.existsSync(f))) {
     const result = await read('mcp-memory', p);
     assert.match(result.errors.join(), /^Import does not read|^Import reads only regular files/, p);
     assert.equal(result.facts.length, 0, p);
