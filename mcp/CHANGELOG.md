@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-**Needs `@totalreclaw/core` 2.9.0-rc.8 or later**; `package.json` requires it.
+**Needs `@totalreclaw/core` 2.9.0-rc.9 or later**; `package.json` requires it.
 
 ### Changed
 
@@ -57,6 +57,7 @@
 - Size limits and clearer errors for session summaries, pin, unpin, retype, set_scope, remember and import. A summary write with no clear answer says `unconfirmed`.
 - Pin, unpin, retype and set_scope keep the original date and the other fields of a memory ([#954](https://github.com/graphprotocol/totalreclaw/issues/954)).
 - A forget lists each memory once in `remaining`.
+- An explicit save no longer calls a new fact a possible duplicate only because it is about the same person as a stored one (core 2.9.0-rc.9).
 - The duplicate check before a save reads every embedding.
 - Text with half a character is stored in a clean form.
 - A repeated word no longer lowers a memory in search ([#1069](https://github.com/graphprotocol/totalreclaw/issues/1069)).

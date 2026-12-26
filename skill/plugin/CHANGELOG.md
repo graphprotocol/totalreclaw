@@ -34,6 +34,7 @@ If you use the plugin and the MCP server on one computer, update both.
 
 - After you ask to forget something, the session summary of that conversation no longer mentions it.
 - After a forget, the agent is told that only TotalReclaw was changed, and to remove the content from its own notes or memory files too and tell you what it did (#934).
+- An explicit save no longer calls a new fact a possible duplicate only because it is about the same person as a stored one (core 2.9.0-rc.9).
 - Automatic memory does not replace something you said with a note that the assistant worked out.
 - Before automatic memory replaces a memory with a newer one, it asks the model a second time whether they are two separate facts. If so, both are kept.
 - Memories hold calendar dates: the model is told when the conversation took place. When that is not sure, it gets no date.
