@@ -50,6 +50,7 @@ jobs:
         run: |
           rm -f package-lock.json
           npm install --legacy-peer-deps
+          if [ "$PWD" = "$GITHUB_WORKSPACE/skill/plugin" ]; then npx playwright-core install chromium; fi
           npm run build
           npm test
 
