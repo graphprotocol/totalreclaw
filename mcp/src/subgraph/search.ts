@@ -117,7 +117,10 @@ async function gqlQuery<T>(
   } catch (err) {
     if (err instanceof RelayReadError) throw err;
     console.error(`[search] gqlQuery exception:`, err);
-    throw new RelayReadFailed('TotalReclaw relay read failed: the relay could not be reached');
+    throw new RelayReadFailed(
+      'TotalReclaw relay read failed: the relay could not be reached',
+      err instanceof Error && err.name === 'TimeoutError',
+    );
   }
 }
 
@@ -133,7 +136,7 @@ export interface ActiveRow {
 /** One page of a forget's vault read must not hang the tool call. */
 const PAGE_READ_TIMEOUT_MS = 30_000;
 /** A recall or a save waits for this query. */
-const QUERY_TIMEOUT_MS = 15_000;
+const QUERY_TIMEOUT_MS = 12_000;
 /** A save waits for this read, and goes on without it. */
 const KNOWN_READ_TIMEOUT_MS = 5_000;
 
@@ -447,6 +450,10 @@ export async function searchSubgraph(
     chunks,
     SEARCH_QUERY_CONCURRENCY,
     async (chunk) => {
+      // A relay that did not answer in time: the chunks still waiting would only add to the wait.
+      if (chunkFailures.some((f) => f instanceof RelayReadFailed && f.timedOut)) {
+        return { chunk, entries: [] };
+      }
       const searchJson = await keepFailure(
         gqlQuery<SearchResponse>(
           subgraphUrl,

@@ -370,7 +370,7 @@ export function readBlockPayload(err: RelayReadBlocked, blk?: ReadBlockState | n
 
 /** A read that got no usable answer: no connection, a time-out, no data. */
 export class RelayReadFailed extends RelayReadError {
-  constructor(message: string) {
+  constructor(message: string, readonly timedOut = false) {
     super(0, { message });
     this.name = 'RelayReadFailed';
   }

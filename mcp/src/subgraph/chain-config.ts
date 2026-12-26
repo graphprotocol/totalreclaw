@@ -326,8 +326,8 @@ export interface BillingRetryOptions {
 
 /** Startup: bounded so a dead relay doesn't stall the MCP host for long (~2 x 8 s + 1 s). */
 export const STARTUP_BILLING_RETRY: BillingRetryOptions = { attempts: 2, timeoutMs: 8000, backoffMs: [1000] };
-/** First write while unresolved: a little more patience, the user is waiting on a write anyway. */
-export const WRITE_BILLING_RETRY: BillingRetryOptions = { attempts: 3, timeoutMs: 10000, backoffMs: [1000, 3000] };
+/** First write while unresolved. Bounded: it comes on top of the start, and a host gives up after about 60 s. */
+export const WRITE_BILLING_RETRY: BillingRetryOptions = { attempts: 2, timeoutMs: 8000, backoffMs: [1000] };
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 

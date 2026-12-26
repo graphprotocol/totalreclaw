@@ -601,7 +601,7 @@ async function initSubgraphState(
   try {
     const authKeyHashForReg = computeAuthKeyHash(authKey);
     const saltHexForReg = Buffer.from(salt).toString('hex');
-    await registerWithServer(SERVER_URL, authKeyHashForReg, saltHexForReg);
+    await registerWithServer(SERVER_URL, authKeyHashForReg, saltHexForReg, 5000);
   } catch {
     // Best-effort — if the relay is unreachable, the billing lookup below may fail too.
     // The server returns 200 for already-registered users, so this only fails on network errors.
