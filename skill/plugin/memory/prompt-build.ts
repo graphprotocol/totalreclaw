@@ -50,6 +50,9 @@ export const HOOK_BUDGET_MS = 15_000;
 /** Automatic recall stops waiting for reads here, so that its answer still reaches the model. */
 export const RECALL_DEADLINE_MS = HOOK_BUDGET_MS - 2_000;
 
+/** Of that time, this much stays for the reads when the embedding model is slow to load. */
+export const RECALL_READ_RESERVE_MS = 6_000;
+
 /** `read`, or `late()` thrown when it has no answer at `end`. The read itself goes on. */
 export async function beforeDeadline<T>(read: Promise<T>, end: number, late: () => Error): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;

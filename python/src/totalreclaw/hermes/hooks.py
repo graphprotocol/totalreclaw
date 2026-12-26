@@ -66,7 +66,7 @@ from totalreclaw.agent.pending_drain import (
     REFUSALS,
     REFUSED_IN_A_ROW,
 )
-from totalreclaw.agent.recall import auto_recall
+from totalreclaw.agent.recall import UNREACHABLE, auto_recall
 from totalreclaw.pii import note_turn_completed as _pii_note_turn_completed
 from totalreclaw.pii import note_turn_started as _pii_note_turn_started
 from totalreclaw.agent.extraction import extract_facts_llm, extract_facts_heuristic
@@ -1471,7 +1471,8 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
         # Auto-recall relevant memories for the first turn (shared entry point).
         try:
             memories_ctx = recall_for_query(state, user_message, top_k=state.get_recall_top_k())
-            if memories_ctx:
+            # "Cannot reach" is for direct chats only.
+            if memories_ctx and (memories_ctx != UNREACHABLE or _direct_chat(kwargs)):
                 context_parts.append(memories_ctx)
         except Exception as e:
             logger.warning("TotalReclaw pre_llm_call auto-recall failed: %s", e)
@@ -1512,8 +1513,12 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
 # ---------------------------------------------------------------------------
 
 
+def _direct_chat(kwargs: dict) -> bool:
+    return chat_gate.decide(platform=kwargs.get("platform")).kind == chat_gate.DIRECT
+
+
 def recall_for_query(
-    state: "PluginState", query: str, *, top_k: int = 16
+    state: "PluginState", query: str, *, top_k: int = 16, deadline_s: Optional[float] = None,
 ) -> Optional[str]:
     """Recall a context block for *query* (hook-free).
 
@@ -1521,7 +1526,8 @@ def recall_for_query(
     entry point the Hermes hook (``pre_llm_call``) and the provider
     (``prefetch``) both call.
     """
-    return auto_recall(query, state, top_k=top_k)
+    bound = {} if deadline_s is None else {"deadline_s": deadline_s}
+    return auto_recall(query, state, top_k=top_k, **bound)
 
 
 def _resolve_extraction_llm_config(state: "PluginState"):

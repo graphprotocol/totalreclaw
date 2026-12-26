@@ -189,7 +189,7 @@ import {
   runNonInteractiveOnboard,
   type NonInteractiveOnboardResult,
 } from './pairing/onboarding-cli.js';
-import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest, beforeDeadline, RECALL_DEADLINE_MS } from './memory/prompt-build.js';
+import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest, beforeDeadline, RECALL_DEADLINE_MS, RECALL_READ_RESERVE_MS } from './memory/prompt-build.js';
 import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
@@ -4780,7 +4780,12 @@ const plugin = {
             let queryEmbedding: number[] | null = null;
             let lshTrapdoors: string[] = [];
             try {
-              queryEmbedding = await generateEmbedding(evt.prompt, { isQuery: true });
+              // A slow model load must not use up the time for the reads.
+              queryEmbedding = await beforeDeadline(
+                generateEmbedding(evt.prompt, { isQuery: true }),
+                Math.max(readsEnd - RECALL_READ_RESERVE_MS, Date.now() + 1_000),
+                () => new Error('embedding not ready in time'),
+              );
               const hasher = getLSHHasher(api.logger);
               if (hasher && queryEmbedding) {
                 lshTrapdoors = hasher.hash(queryEmbedding);
@@ -4836,10 +4841,14 @@ const plugin = {
               searchFailed(err instanceof VaultReadError ? err.reason : err instanceof Error ? err.name : typeof err);
             }
 
+            // The one-time notices go out with these too, or they are lost.
+            const notice = (message: string) => ({
+              prependContext: consumeBannerForPrepend() + message + welcomeBack + billingWarning,
+            });
             // Nothing read is not an empty vault: the model is told.
-            if (subgraphResults.length === 0) return newestUnread ? { prependContext: READ_FAILED_MESSAGE } : undefined;
+            if (subgraphResults.length === 0) return newestUnread ? notice(READ_FAILED_MESSAGE) : undefined;
             /** What goes out when no memory read is relevant. */
-            const noBlock = () => (partial ? { prependContext: PARTIAL_READ_MESSAGE } : undefined);
+            const noBlock = () => (partial ? notice(PARTIAL_READ_MESSAGE) : undefined);
 
             // 5. Decrypt subgraph results and build reranker input.
             const rerankerCandidates: RerankerCandidate[] = [];
