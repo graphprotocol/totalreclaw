@@ -2692,7 +2692,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       let subgraphResults = await searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex, markIncomplete)
         .catch((err): SubgraphSearchFact[] => {
           // A relay that did not answer is not asked again: the wait would add up.
-          if (!(err instanceof VaultReadError) || err.reason === 'no answer in time') throw err;
+          if (!(err instanceof VaultReadError) || (err.reason === 'no answer in time' && !err.answered)) throw err;
           searchError = err;
           markIncomplete();
           return [];
@@ -4818,7 +4818,7 @@ const plugin = {
               const pool = computeCandidatePool(factCount);
               subgraphResults = await inTime(searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex!, () => searchFailed('partial')));
             } catch (err) {
-              silent = err instanceof VaultReadError && err.reason === 'no answer in time';
+              silent = err instanceof VaultReadError && err.reason === 'no answer in time' && !err.answered;
               newestUnread = silent;
               searchFailed(err instanceof VaultReadError ? err.reason : err instanceof Error ? err.name : typeof err);
             }
