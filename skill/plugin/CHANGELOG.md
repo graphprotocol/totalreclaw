@@ -34,6 +34,7 @@ If you use the plugin and the MCP server on one computer, update both.
 
 - After you ask to forget something, the session summary of that conversation no longer mentions it.
 - After a forget, the agent is told that only TotalReclaw was changed, and to remove the content from its own notes or memory files too and tell you what it did (#934).
+- **A vault that cannot be read is no longer shown as empty.** When the memory service cannot be reached, does not answer or refuses the read, `memory_search`, `memory_get` and automatic recall say so, and none of them waits without a limit. A list or a duplicate check that is only partly read says so too. The same text saved again is still found, as long as the plugin can ask whether the first one was removed.
 - An explicit save no longer calls a new fact a possible duplicate only because it is about the same person as a stored one (core 2.9.0-rc.9).
 - Automatic memory does not replace something you said with a note that the assistant worked out.
 - Before automatic memory replaces a memory with a newer one, it asks the model a second time whether they are two separate facts. If so, both are kept.
@@ -72,7 +73,7 @@ If you use the plugin and the MCP server on one computer, update both.
 
 ### Dependencies
 
-- `@totalreclaw/core` 2.9.0-rc.8: among other things, a repeated word no longer lowers a memory in recall (#1069). `@totalreclaw/client` is no longer a dependency (#1046).
+- `@totalreclaw/core` 2.9.0-rc.9: among other things, a repeated word no longer lowers a memory in recall (#1069). `@totalreclaw/client` is no longer a dependency (#1046).
 
 ### Going back to an older version
 
