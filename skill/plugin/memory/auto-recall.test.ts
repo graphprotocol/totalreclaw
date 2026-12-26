@@ -96,6 +96,8 @@ const digestOf = (factCount: number, text: string) => ({
 
 type Handler = (event: unknown, ctx: unknown) => Promise<{ prependContext: string } | undefined>;
 const handlers = new Map<string, Handler>();
+type Tool = { execute: (id: string, params: unknown) => Promise<{ content: Array<{ text: string }> }> };
+const tools = new Map<string, (ctx: unknown) => Tool>();
 const warnings: string[] = [];
 const noop = () => {};
 const api = new Proxy(
@@ -106,6 +108,7 @@ const api = new Proxy(
     // The command line session: a direct chat of the owner.
     runtime: { agent: { session: { getSessionEntry: () => undefined } } },
     on: (hook: string, handler: Handler) => handlers.set(hook, handler),
+    registerTool: (factory: (ctx: unknown) => Tool, opts?: { names?: string[] }) => { for (const n of opts?.names ?? []) tools.set(n, factory); },
   } as Record<string, unknown>,
   { get: (target, key: string) => (key in target ? target[key] : key.startsWith('register') ? noop : undefined) },
 );
@@ -188,6 +191,22 @@ assert.equal(hostile.split(/[\n\r\u2028\u2029]/).filter((l) => l.startsWith('##'
 assert.match(hostile, /- \[claim\] \(2023-11-14\) a .*\ufffd/);
 assert.match(recallBlock(getSmartImportWasm(), [{ category: 'preference', text: 'tea', created_at: 0 }]), /- \[preference\] tea/);
 assert.throws(() => recallBlock({} as never, []), { name: 'CoreWithoutRecallWrapper' });
+
+// memory_search and memory_get: a vault that cannot be read is not an empty one (the digest still loads).
+const call = async (name: string, params: unknown) =>
+  JSON.parse((await tools.get(name)!({ sessionKey: 'agent:main:main' }).execute('t', params)).content[0].text) as Record<string, unknown>;
+facts = [];
+let found = await call('memory_search', { query: 'bicycle' });
+assert.deepEqual(found.results, [], JSON.stringify(found));
+searchDown = true;
+found = await call('memory_search', { query: 'bicycle' });
+assert.equal(found.disabled, true, JSON.stringify(found));
+assert.ok(!('results' in found));
+assert.match(String(found.error), /do not say that there are no memories.*HTTP 503/);
+const got = await call('memory_get', { path: '01900000-0000-7000-8000-000000000001' });
+assert.equal(got.disabled, true, JSON.stringify(got));
+assert.match(String(got.error), /do not say that there are no memories/);
+searchDown = false;
 
 console.log('ok - auto-recall');
 process.exit(0);

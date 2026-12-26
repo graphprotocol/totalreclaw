@@ -1,0 +1,1 @@
+- **A vault that cannot be read is no longer shown as empty.** When the relay cannot be reached, does not answer or refuses the read, `memory_search` and `memory_get` say so. Before, the agent could read "no memories". Each read has a time limit of 12 seconds. A recall or a save that could only read a part of the vault says so.

@@ -89,11 +89,14 @@ export interface TrFact {
  * `signal` lets the caller cancel an in-flight recall (forwarded from
  * active-memory's search); `sessionKey` scopes the recall to a session.
  */
+/** `incomplete`: a part of the vault could not be read. */
+export type TrRecallResult = TrFact[] & { incomplete?: boolean };
+
 export interface TrRecallFn {
   (
     query: string,
     opts?: { maxResults?: number; signal?: AbortSignal; sessionKey?: string },
-  ): Promise<TrFact[]>;
+  ): Promise<TrRecallResult>;
 }
 
 /** getById() decrypts a single fact by id (the read-back reverse path). */
@@ -168,6 +171,8 @@ export interface TrMemorySaveResult {
    * dropped the write). Absent on a failure.
    */
   action?: 'stored' | 'replaced' | 'already_stored' | 'possible_duplicate' | 'confirmation_required' | 'skipped';
+  /** Stored, but the existing memories could not be read in full. */
+  duplicate_check?: 'not_done';
   /** Text for the agent to read; the tool uses it instead of its default message. */
   message?: string;
   /** Extra result fields (`existing_fact_id`, `existing_text`, `confirm_token`, ...). */
@@ -285,7 +290,7 @@ export function createTrMemorySearchManager(deps: TrMemorySearchManagerDeps) {
     });
     facts.sort((a, b) => b.score - a.score);
     const filtered = minScore === undefined ? facts : facts.filter((f) => f.score >= minScore!);
-    return (max !== undefined ? filtered.slice(0, max) : filtered).map((f) => ({
+    const hits = (max !== undefined ? filtered.slice(0, max) : filtered).map((f) => ({
       path: `${FACT_PATH_PREFIX}${f.id}`,
       startLine: 1,
       endLine: toLineCount(f.plaintext),
@@ -295,6 +300,7 @@ export function createTrMemorySearchManager(deps: TrMemorySearchManagerDeps) {
       citation: f.id,
       note: RECALL_MARKS.note,
     }));
+    return facts.incomplete ? Object.assign(hits, { incomplete: true }) : hits;
   }
 
   /**

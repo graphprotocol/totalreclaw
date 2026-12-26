@@ -432,6 +432,12 @@ export function createMemorySearchTool(runtime: TrMemoryPluginRuntimeLike): Agen
         return jsonResult({
           ...RECALL_MARKS,
           results,
+          ...((results as { incomplete?: boolean }).incomplete
+            ? {
+                incomplete: true,
+                incomplete_note: 'Some memories could not be read just now, so this list may be missing some.',
+              }
+            : {}),
           provider: 'totalreclaw',
           mode: 'builtin',
         });
@@ -748,6 +754,7 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
           ok: result.ok,
           stored: result.stored,
           ...(result.action ? { action: result.action } : {}),
+          ...(result.duplicate_check ? { duplicate_check: result.duplicate_check } : {}),
           ...(result.details ?? {}),
           ...(result.error ? { error: result.error } : {}),
           message: result.details?.sensitive_check ? `${message} ${String(result.details.sensitive_check)}` : message,
