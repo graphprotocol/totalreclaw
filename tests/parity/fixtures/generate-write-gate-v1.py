@@ -153,7 +153,7 @@ def reference_opening_name(text):
             word += ch
             continue
         if word:
-            if name and any(not (g.isspace() or g in "-'\u2019") for g in gap):
+            if name and any(not (g in WHITE_SPACE or g in "-'\u2019") for g in gap):
                 break
             low = word.lower()
             capital = word[0].isupper()
@@ -178,7 +178,7 @@ def reference_contained(new_tokens, new_anchors, new_text, existing_text):
         and new_anchors <= existing
         and (
             new_tokens <= existing
-            or bool(new_anchors - reference_opening_name(new_text) - reference_opening_name(existing_text))
+            or bool(new_anchors - (reference_opening_name(new_text) & reference_opening_name(existing_text)))
         )
         and not _adds_relation(new_tokens, existing)
         and not _adds_relation(existing, new_tokens)
@@ -379,40 +379,67 @@ BOULDER = "{} started bouldering twice a week at a gym near Bolh\u00e3o in centr
 
 
 def shared_subject_cases():
+    """Every cosine is the one Harrier gives for the two sentences."""
+
+    def case(name, text, existing, cos):
+        return {"name": name, "text": text, "embedding": [1, 0],
+                "candidates": [c("e", existing, at(cos))], "mode": "explicit"}
+
     cases = []
-    for slug, who, penicillin, peanuts, porto in (
-        ("user", "User", (0.6532, 0.5902), (0.551, 0.588), 0.7968),
-        ("name", "Dana", (0.7196, 0.7117), (0.6622, 0.7096), 0.8006),
-        ("two_word_name", "Dana Smith", (0.7366, 0.7155), (0.6775, 0.7237), 0.8353),
+    # The subject's name is the only link: stored. The old rule refused all eight.
+    for slug, who, cosines in (
+        ("name", "Dana", (0.7196, 0.7117, 0.6622, 0.7096)),
+        ("two_word_name", "Dana Smith", (0.7366, 0.7155, 0.6775, 0.7237)),
     ):
-        for fact, new, (nurse, nights) in (
-            ("penicillin", f"{who} is allergic to penicillin.", penicillin),
-            ("peanuts", f"{who} does not eat peanuts.", peanuts),
-        ):
-            cases.append({
-                "name": f"shared_subject_{slug}_{fact}_stores", "text": new, "embedding": [1, 0],
-                "candidates": [c("n", NURSE.format(who), at(nurse)), c("s", NIGHTS.format(who), at(nights))],
-                "mode": "explicit",
-            })
-        # A name that is not the subject still counts.
+        pairs = [
+            (fact, stored_slug, new, stored)
+            for fact, new in (("penicillin", f"{who} is allergic to penicillin."),
+                              ("peanuts", f"{who} does not eat peanuts."))
+            for stored_slug, stored in (("nurse", NURSE.format(who)), ("nights", NIGHTS.format(who)))
+        ]
+        for (fact, stored_slug, new, stored), cos in zip(pairs, cosines):
+            cases.append(case(f"shared_subject_{slug}_{fact}_{stored_slug}_stores", new, stored, cos))
+    # The same sentences about "User": stored by the old rule too.
+    for fact, new, cosines in (
+        ("penicillin", "User is allergic to penicillin.", (0.6532, 0.5902)),
+        ("peanuts", "User does not eat peanuts.", (0.551, 0.588)),
+    ):
         cases.append({
-            "name": f"contained_second_name_{slug}_confirms", "text": f"{who} lives in Porto.",
-            "embedding": [1, 0], "candidates": [c("j", JOB.format(who), at(porto))], "mode": "explicit",
+            "name": f"control_user_subject_{fact}_stores", "text": new, "embedding": [1, 0],
+            "candidates": [c("n", NURSE.format("User"), at(cosines[0])),
+                           c("s", NIGHTS.format("User"), at(cosines[1]))],
+            "mode": "explicit",
         })
+    # A shorter statement linked by another name is still found.
+    for slug, who, cos in (("user", "User", 0.7685), ("name", "Dana", 0.7997),
+                           ("two_word_name", "Dana Smith", 0.8268)):
+        cases.append(case(f"contained_place_{slug}_confirms", f"{who} is based in Porto.",
+                          JOB.format(who), cos))
     return cases
 
 
 DECIDE_CASES += shared_subject_cases()
 DECIDE_CASES += [
-    {"name": "shared_name_not_first_in_new_text_stores", "text": "Penicillin makes Dana ill.",
-     "embedding": [1, 0], "candidates": [c("n", NURSE.format("Dana"), at(0.70))], "mode": "explicit"},
+    {"name": "shared_name_on_call_stores", "text": "Dana is on call this week.",
+     "embedding": [1, 0], "candidates": [c("n", NURSE.format("Dana"), at(0.7254))], "mode": "explicit"},
     {"name": "shared_name_with_particles_stores", "text": "Ana van der Berg is allergic to penicillin.",
-     "embedding": [1, 0], "candidates": [c("n", NURSE.format("Ana van der Berg"), at(0.72))],
+     "embedding": [1, 0], "candidates": [c("n", NURSE.format("Ana van der Berg"), at(0.7564))],
      "mode": "explicit"},
-    {"name": "shared_subject_after_article_stores", "text": "The user, Dana, is allergic to penicillin.",
-     "embedding": [1, 0], "candidates": [c("n", NURSE.format("Dana"), at(0.70))], "mode": "explicit"},
-    {"name": "subject_with_all_words_contained_confirms", "text": "Dana works at St Marys.",
-     "embedding": [1, 0], "candidates": [c("n", NURSE.format("Dana"), at(0.80))], "mode": "explicit"},
+    # A name that opens only one of the two texts still counts.
+    {"name": "contained_name_opens_only_the_stored_fact_confirms", "text": "User's laptop runs Fedora.",
+     "embedding": [1, 0],
+     "candidates": [c("f", "Fedora is the Linux distribution on User's laptop.", at(0.8196))],
+     "mode": "explicit"},
+    {"name": "contained_name_opens_only_the_new_text_confirms", "text": "Fedora runs on User's laptop.",
+     "embedding": [1, 0],
+     "candidates": [c("t", "User's laptop is a ThinkPad X1 running Fedora Linux.", at(0.8223))],
+     "mode": "explicit"},
+    # Parity: U+001F is not a space (Python's str.isspace says it is), so it
+    # ends the opening name. The cosine is made up.
+    {"name": "control_character_ends_the_opening_name", "text": "Dana\u001fSmith goes bouldering twice a week.",
+     "embedding": [1, 0],
+     "candidates": [c("b", "Dana\u001fSmith started bouldering twice a week at a gym in Porto.", at(0.80))],
+     "mode": "explicit"},
     # Known misses, kept on purpose: only the shared name linked these, and the
     # same pairs about "User" are stored too.
     {"name": "known_miss_reworded_verb_stores", "text": "Dana goes bouldering twice a week.",

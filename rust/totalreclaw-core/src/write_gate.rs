@@ -32,11 +32,11 @@
 //! 2b. **Contained** ([`WriteGateMode::Explicit`] only). No near duplicate
 //!    exists, but the new text is a shorter statement of one stored fact:
 //!    every name (anchor) in it appears in that fact, every content word does
-//!    too (or it has a name that opens neither of the two texts), no relation
-//!    word ("sister", "boss") appears on only one side, and cosine is
-//!    `>= `[`CONTAINED_MIN_COSINE`] (0.65). The name that opens a fact says who
-//!    it is about; two facts about one person share it, so it does not show
-//!    that they say the same thing. The best cosine wins, the earlier candidate on a tie. The result
+//!    too (or it has a name that does not open both texts), no relation word
+//!    ("sister", "boss") appears on only one side, and cosine is
+//!    `>= `[`CONTAINED_MIN_COSINE`] (0.65). A name that opens both texts says
+//!    who the two facts are about; it does not show that they say the same
+//!    thing. The best cosine wins, the earlier candidate on a tie. The result
 //!    is [`WriteGateAction::Confirm`] with kind `contained`. A short rewording
 //!    of a long fact scores 0.63 to 0.77, below the 0.85 floor (internal #777),
 //!    and a lower floor would also catch value changes, which score in the same
@@ -313,8 +313,8 @@ fn opening_name(text: &str) -> BTreeSet<String> {
 
 /// The new text says nothing the existing fact does not: shorter, every name
 /// (anchor) of the new text appears in it, and either every content word does
-/// or the text has a name that opens neither text; no relation word on only one
-/// side.
+/// or the text has a name that does not open both texts; no relation word on
+/// only one side.
 fn is_contained(
     new_tokens: &BTreeSet<String>,
     new_anchors: &BTreeSet<String>,
@@ -334,7 +334,7 @@ fn is_contained(
         return true;
     }
     let (new_name, existing_name) = (opening_name(new_text), opening_name(existing_text));
-    new_anchors.iter().any(|a| !new_name.contains(a) && !existing_name.contains(a))
+    new_anchors.iter().any(|a| !(new_name.contains(a) && existing_name.contains(a)))
 }
 
 /// Decide whether a new fact should be written. See the module doc.

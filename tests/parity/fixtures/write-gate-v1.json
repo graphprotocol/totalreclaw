@@ -889,7 +889,199 @@
       }
     },
     {
-      "name": "shared_subject_user_penicillin_stores",
+      "name": "shared_subject_name_penicillin_nurse_stores",
+      "text": "Dana is allergic to penicillin.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "e",
+          "text": "Dana works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.7196,
+            0.6943888247948695
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_subject_name_penicillin_nights_stores",
+      "text": "Dana is allergic to penicillin.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "e",
+          "text": "Dana mostly works night shifts.",
+          "embedding": [
+            0.7117,
+            0.7024835300560434
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_subject_name_peanuts_nurse_stores",
+      "text": "Dana does not eat peanuts.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "e",
+          "text": "Dana works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.6622,
+            0.7493271381713064
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_subject_name_peanuts_nights_stores",
+      "text": "Dana does not eat peanuts.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "e",
+          "text": "Dana mostly works night shifts.",
+          "embedding": [
+            0.7096,
+            0.7046047402622267
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_subject_two_word_name_penicillin_nurse_stores",
+      "text": "Dana Smith is allergic to penicillin.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "e",
+          "text": "Dana Smith works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.7366,
+            0.6763286479219994
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_subject_two_word_name_penicillin_nights_stores",
+      "text": "Dana Smith is allergic to penicillin.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "e",
+          "text": "Dana Smith mostly works night shifts.",
+          "embedding": [
+            0.7155,
+            0.6986127324920438
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_subject_two_word_name_peanuts_nurse_stores",
+      "text": "Dana Smith does not eat peanuts.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "e",
+          "text": "Dana Smith works as a nurse at St Marys hospital.",
+          "embedding": [
+            0.6775,
+            0.7355227732708213
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "shared_subject_two_word_name_peanuts_nights_stores",
+      "text": "Dana Smith does not eat peanuts.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "e",
+          "text": "Dana Smith mostly works night shifts.",
+          "embedding": [
+            0.7237,
+            0.6901147078565997
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "store",
+        "match": null
+      }
+    },
+    {
+      "name": "control_user_subject_penicillin_stores",
       "text": "User is allergic to penicillin.",
       "embedding": [
         1,
@@ -921,7 +1113,7 @@
       }
     },
     {
-      "name": "shared_subject_user_peanuts_stores",
+      "name": "control_user_subject_peanuts_stores",
       "text": "User does not eat peanuts.",
       "embedding": [
         1,
@@ -953,19 +1145,19 @@
       }
     },
     {
-      "name": "contained_second_name_user_confirms",
-      "text": "User lives in Porto.",
+      "name": "contained_place_user_confirms",
+      "text": "User is based in Porto.",
       "embedding": [
         1,
         0
       ],
       "candidates": [
         {
-          "id": "j",
+          "id": "e",
           "text": "User lives in Porto and works at Tidewater as a data engineer.",
           "embedding": [
-            0.7968,
-            0.6042431298740599
+            0.7685,
+            0.6398497870594316
           ]
         }
       ],
@@ -974,92 +1166,28 @@
       "expected": {
         "action": "confirm",
         "match": {
-          "fact_id": "j",
+          "fact_id": "e",
           "text": "User lives in Porto and works at Tidewater as a data engineer.",
           "kind": "contained",
-          "similarity": 0.7967999921725503,
+          "similarity": 0.7684999903890471,
           "pinned": false
         }
       }
     },
     {
-      "name": "shared_subject_name_penicillin_stores",
-      "text": "Dana is allergic to penicillin.",
+      "name": "contained_place_name_confirms",
+      "text": "Dana is based in Porto.",
       "embedding": [
         1,
         0
       ],
       "candidates": [
         {
-          "id": "n",
-          "text": "Dana works as a nurse at St Marys hospital.",
-          "embedding": [
-            0.7196,
-            0.6943888247948695
-          ]
-        },
-        {
-          "id": "s",
-          "text": "Dana mostly works night shifts.",
-          "embedding": [
-            0.7117,
-            0.7024835300560434
-          ]
-        }
-      ],
-      "mode": "explicit",
-      "threshold": null,
-      "expected": {
-        "action": "store",
-        "match": null
-      }
-    },
-    {
-      "name": "shared_subject_name_peanuts_stores",
-      "text": "Dana does not eat peanuts.",
-      "embedding": [
-        1,
-        0
-      ],
-      "candidates": [
-        {
-          "id": "n",
-          "text": "Dana works as a nurse at St Marys hospital.",
-          "embedding": [
-            0.6622,
-            0.7493271381713064
-          ]
-        },
-        {
-          "id": "s",
-          "text": "Dana mostly works night shifts.",
-          "embedding": [
-            0.7096,
-            0.7046047402622267
-          ]
-        }
-      ],
-      "mode": "explicit",
-      "threshold": null,
-      "expected": {
-        "action": "store",
-        "match": null
-      }
-    },
-    {
-      "name": "contained_second_name_name_confirms",
-      "text": "Dana lives in Porto.",
-      "embedding": [
-        1,
-        0
-      ],
-      "candidates": [
-        {
-          "id": "j",
+          "id": "e",
           "text": "Dana lives in Porto and works at Tidewater as a data engineer.",
           "embedding": [
-            0.8006,
-            0.5991991655534911
+            0.7997,
+            0.6003997918054269
           ]
         }
       ],
@@ -1068,92 +1196,28 @@
       "expected": {
         "action": "confirm",
         "match": {
-          "fact_id": "j",
+          "fact_id": "e",
           "text": "Dana lives in Porto and works at Tidewater as a data engineer.",
           "kind": "contained",
-          "similarity": 0.8005999922944357,
+          "similarity": 0.7997000076514483,
           "pinned": false
         }
       }
     },
     {
-      "name": "shared_subject_two_word_name_penicillin_stores",
-      "text": "Dana Smith is allergic to penicillin.",
+      "name": "contained_place_two_word_name_confirms",
+      "text": "Dana Smith is based in Porto.",
       "embedding": [
         1,
         0
       ],
       "candidates": [
         {
-          "id": "n",
-          "text": "Dana Smith works as a nurse at St Marys hospital.",
-          "embedding": [
-            0.7366,
-            0.6763286479219994
-          ]
-        },
-        {
-          "id": "s",
-          "text": "Dana Smith mostly works night shifts.",
-          "embedding": [
-            0.7155,
-            0.6986127324920438
-          ]
-        }
-      ],
-      "mode": "explicit",
-      "threshold": null,
-      "expected": {
-        "action": "store",
-        "match": null
-      }
-    },
-    {
-      "name": "shared_subject_two_word_name_peanuts_stores",
-      "text": "Dana Smith does not eat peanuts.",
-      "embedding": [
-        1,
-        0
-      ],
-      "candidates": [
-        {
-          "id": "n",
-          "text": "Dana Smith works as a nurse at St Marys hospital.",
-          "embedding": [
-            0.6775,
-            0.7355227732708213
-          ]
-        },
-        {
-          "id": "s",
-          "text": "Dana Smith mostly works night shifts.",
-          "embedding": [
-            0.7237,
-            0.6901147078565997
-          ]
-        }
-      ],
-      "mode": "explicit",
-      "threshold": null,
-      "expected": {
-        "action": "store",
-        "match": null
-      }
-    },
-    {
-      "name": "contained_second_name_two_word_name_confirms",
-      "text": "Dana Smith lives in Porto.",
-      "embedding": [
-        1,
-        0
-      ],
-      "candidates": [
-        {
-          "id": "j",
+          "id": "e",
           "text": "Dana Smith lives in Porto and works at Tidewater as a data engineer.",
           "embedding": [
-            0.8353,
-            0.5497944252172806
+            0.8268,
+            0.5624960088747298
           ]
         }
       ],
@@ -1162,17 +1226,17 @@
       "expected": {
         "action": "confirm",
         "match": {
-          "fact_id": "j",
+          "fact_id": "e",
           "text": "Dana Smith lives in Porto and works at Tidewater as a data engineer.",
           "kind": "contained",
-          "similarity": 0.8353000038388703,
+          "similarity": 0.8267999975490464,
           "pinned": false
         }
       }
     },
     {
-      "name": "shared_name_not_first_in_new_text_stores",
-      "text": "Penicillin makes Dana ill.",
+      "name": "shared_name_on_call_stores",
+      "text": "Dana is on call this week.",
       "embedding": [
         1,
         0
@@ -1182,8 +1246,8 @@
           "id": "n",
           "text": "Dana works as a nurse at St Marys hospital.",
           "embedding": [
-            0.7,
-            0.714142842854285
+            0.7254,
+            0.688327567368909
           ]
         }
       ],
@@ -1206,8 +1270,8 @@
           "id": "n",
           "text": "Ana van der Berg works as a nurse at St Marys hospital.",
           "embedding": [
-            0.72,
-            0.6939740629158989
+            0.7564,
+            0.6541093486566295
           ]
         }
       ],
@@ -1219,40 +1283,76 @@
       }
     },
     {
-      "name": "shared_subject_after_article_stores",
-      "text": "The user, Dana, is allergic to penicillin.",
+      "name": "contained_name_opens_only_the_stored_fact_confirms",
+      "text": "User's laptop runs Fedora.",
       "embedding": [
         1,
         0
       ],
       "candidates": [
         {
-          "id": "n",
-          "text": "Dana works as a nurse at St Marys hospital.",
+          "id": "f",
+          "text": "Fedora is the Linux distribution on User's laptop.",
           "embedding": [
-            0.7,
-            0.714142842854285
+            0.8196,
+            0.5729361570018077
           ]
         }
       ],
       "mode": "explicit",
       "threshold": null,
       "expected": {
-        "action": "store",
-        "match": null
+        "action": "confirm",
+        "match": {
+          "fact_id": "f",
+          "text": "Fedora is the Linux distribution on User's laptop.",
+          "kind": "contained",
+          "similarity": 0.8195999859196184,
+          "pinned": false
+        }
       }
     },
     {
-      "name": "subject_with_all_words_contained_confirms",
-      "text": "Dana works at St Marys.",
+      "name": "contained_name_opens_only_the_new_text_confirms",
+      "text": "Fedora runs on User's laptop.",
       "embedding": [
         1,
         0
       ],
       "candidates": [
         {
-          "id": "n",
-          "text": "Dana works as a nurse at St Marys hospital.",
+          "id": "t",
+          "text": "User's laptop is a ThinkPad X1 running Fedora Linux.",
+          "embedding": [
+            0.8223,
+            0.5690542241298275
+          ]
+        }
+      ],
+      "mode": "explicit",
+      "threshold": null,
+      "expected": {
+        "action": "confirm",
+        "match": {
+          "fact_id": "t",
+          "text": "User's laptop is a ThinkPad X1 running Fedora Linux.",
+          "kind": "contained",
+          "similarity": 0.8222999952563195,
+          "pinned": false
+        }
+      }
+    },
+    {
+      "name": "control_character_ends_the_opening_name",
+      "text": "Dana\u001fSmith goes bouldering twice a week.",
+      "embedding": [
+        1,
+        0
+      ],
+      "candidates": [
+        {
+          "id": "b",
+          "text": "Dana\u001fSmith started bouldering twice a week at a gym in Porto.",
           "embedding": [
             0.8,
             0.5999999999999999
@@ -1264,8 +1364,8 @@
       "expected": {
         "action": "confirm",
         "match": {
-          "fact_id": "n",
-          "text": "Dana works as a nurse at St Marys hospital.",
+          "fact_id": "b",
+          "text": "Dana\u001fSmith started bouldering twice a week at a gym in Porto.",
           "kind": "contained",
           "similarity": 0.7999999928474427,
           "pinned": false

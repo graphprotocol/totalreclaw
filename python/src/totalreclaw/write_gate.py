@@ -184,7 +184,7 @@ def _opening_name(text: str) -> set[str]:
             word += c
             continue
         if word:
-            if name and any(not (g.isspace() or g in "-'\u2019") for g in gap):
+            if name and any(not (g in _WHITE_SPACE or g in "-'\u2019") for g in gap):
                 break
             lower = word.lower()
             capital = word[0].isupper()
@@ -248,7 +248,7 @@ def _py_decide(text, embedding, candidates, threshold, mode) -> dict:
                 and new_anchors <= existing
                 and (
                     new_tokens <= existing
-                    or new_anchors - _opening_name(text) - _opening_name(c.get("text") or "")
+                    or new_anchors - (_opening_name(text) & _opening_name(c.get("text") or ""))
                 )
                 and not _adds_relation_word(new_tokens, existing)
                 and not _adds_relation_word(existing, new_tokens)
