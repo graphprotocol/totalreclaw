@@ -69,6 +69,14 @@ export class VaultReadError extends Error {
     super(`${READ_FAILED_MESSAGE} (${reason})`);
     this.name = 'VaultReadError';
   }
+
+  /** Other queries of the same search got an answer: the relay is not silent. */
+  answered = false;
+}
+
+function answeredInPart(failure: unknown): unknown {
+  if (failure instanceof VaultReadError) failure.answered = true;
+  return failure;
 }
 
 /** One query may take this long. A relay that never answers must not hold a tool call. */
@@ -268,7 +276,8 @@ async function fetchFactPayloads(
     }
   }
   if (failures.length > 0) {
-    if (payloads.size === 0) throw failures[0];
+    // The queries that found these ids were answered.
+    if (payloads.size === 0) throw answeredInPart(failures[0]);
     onPartial?.();
   }
   // Raw subgraph ids stop here: callers get payload ids (V1 bare, V2 without
@@ -406,7 +415,8 @@ export async function searchSubgraph(
   }
 
   if (failures.length > 0) {
-    if (hitIds.size === 0) throw failures[0];
+    // Only a saturated first query gets here, so it was answered.
+    if (hitIds.size === 0) throw answeredInPart(failures[0]);
     onPartial?.();
   }
   return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial);

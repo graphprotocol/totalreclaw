@@ -84,6 +84,7 @@ import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactB
 import {
   RelayReadBlocked,
   RelayReadFailed,
+  RelayReadError,
   readBlockToolResult,
   recallFailurePayload,
   withReadPauseNotice,
@@ -876,6 +877,7 @@ async function loadDedupCandidates(
   allIndices: string[],
   onPartial?: () => void,
 ): Promise<DecryptedCandidate[]> {
+  // A failed search must not skip the comparison with this server's latest writes below.
   const candidates = await searchSubgraph(
     state.smartAccountAddress,
     allIndices,
@@ -883,7 +885,12 @@ async function loadDedupCandidates(
     state.serverUrl,
     Buffer.from(state.authKey).toString('hex'),
     onPartial,
-  );
+  ).catch((error): Awaited<ReturnType<typeof searchSubgraph>> => {
+    if (!(error instanceof RelayReadError)) throw error;
+    onPartial?.();
+    console.error(`Store-time dedup search failed: ${error.message}`);
+    return [];
+  });
   const rows = await recentWrites.candidates(state.smartAccountAddress, candidates, {
     payloadId: (id) => toPayloadId(state.smartAccountAddress, id),
     forgotten: forgottenOf(state).list.entries().map((e) => e.id),
@@ -1985,6 +1992,8 @@ async function handleRecallSubgraph(
       );
     } catch (searchErr) {
       if (searchErr instanceof RelayReadBlocked) throw searchErr;
+      // A relay that did not answer is not asked again: the wait would add up.
+      if (searchErr instanceof RelayReadFailed && searchErr.timedOut && !searchErr.answered) throw searchErr;
       // The recent memories below may still answer.
       incomplete = true;
       failedRead = searchErr;
