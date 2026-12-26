@@ -55,7 +55,7 @@ claude mcp add -s user totalreclaw -- npx -y @totalreclaw/mcp-server
 
 This registers `totalreclaw` at user scope (available across all Claude Code sessions). Do NOT pass `-e TOTALRECLAW_RECOVERY_PHRASE=...` here — the account is set up in the browser in Step 4, so no phrase ever goes into the config.
 
-To pin a release candidate: `claude mcp add -s user totalreclaw -- npx -y @totalreclaw/mcp-server@rc` (newest RC line) or `@totalreclaw/mcp-server@latest` (current stable). Prefer `@latest` — the `rc` dist-tag tracks the newest release-candidate and can lag `latest`, so `@rc` is not necessarily newer than stable; use it only to test a specific RC.
+To pin a release candidate: `claude mcp add -s user totalreclaw -- npx -y @totalreclaw/mcp-server@rc` (newest RC line) or `@totalreclaw/mcp-server@latest` (current stable). Prefer `@latest` — the `rc` dist-tag tracks the newest release-candidate and can lag `latest`, so `@rc` is not necessarily newer than stable; use it only to test a specific RC. If you register one of these names, use the same name in the download step above: `npx` keeps a separate copy for each name.
 
 If the CLI exits cleanly, continue to Step 3. If it fails with `command not found` / ENOENT, fall back to Step 2B.
 

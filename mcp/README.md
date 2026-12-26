@@ -83,7 +83,7 @@ See the [IronClaw setup guide](../docs/guides/ironclaw-setup.md) for the full wa
 npm exec --yes --package=@totalreclaw/mcp-server -- node --version
 ```
 
-On Linux, put `ONNXRUNTIME_NODE_INSTALL=skip ` in front of it to leave out GPU libraries that TotalReclaw does not use (about 260 MB). If the `totalreclaw_` tools are missing after the first start, run the command again and restart the client.
+On Linux, put `ONNXRUNTIME_NODE_INSTALL=skip ` in front of it to leave out GPU libraries that TotalReclaw does not use (about 260 MB). If your config names a version, such as `@totalreclaw/mcp-server@latest`, use the same name here: `npx` keeps a separate copy for each name. If the `totalreclaw_` tools are missing after the first start, run the command again and restart the client.
 
 ### 2. Set up your account in the browser
 
