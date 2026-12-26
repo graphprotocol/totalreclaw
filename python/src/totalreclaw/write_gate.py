@@ -926,10 +926,14 @@ async def check_store(
     caller can say that the duplicate check could not run.
     """
     from .agent.loop_runner import InterpreterShutdownError, is_interpreter_shutdown_error
+    from .unreachable import watch_search
 
     topical: list[dict] = []
     try:
-        topical = await fetch_topical_candidates(client, text, embedding)
+        with watch_search() as lost:
+            topical = await fetch_topical_candidates(client, text, embedding)
+        if lost and unread is not None:
+            unread.append(True)
         try:
             update_view(client, topical)
         except Exception:  # noqa: BLE001 - the cache must never break a write

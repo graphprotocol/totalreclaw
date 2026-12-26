@@ -18,7 +18,9 @@ import threading
 import time
 from typing import Optional, TYPE_CHECKING
 
-from totalreclaw.unreachable import SENTENCE as UNREACHABLE, is_unreachable, one_call
+from totalreclaw.unreachable import (
+    SENTENCE as UNREACHABLE, is_unreachable, one_call, watch_search,
+)
 import totalreclaw_core
 
 from .loop_runner import run_sync
@@ -265,11 +267,13 @@ def auto_recall(
         )
         # The deadline covers the query embedding too: wait for what is left.
         left = max(deadline_s - (time.monotonic() - started), 0.1) if deadline_s else None
-        with one_call():
+        with one_call(), watch_search() as lost:
             results = run_sync(asyncio.wait_for(search, left) if left else search)
 
         if results:
             return _format_recall_context(results)
+        if lost:  # nothing found, but not everything was read
+            return UNREACHABLE
     except RelayReadBlocked as e:
         # Reads are paused (quota / rate limit) — never silently return
         # None here: that reads to the caller exactly like "no memories
@@ -310,7 +314,7 @@ async def auto_recall_async(
         query_embedding = await asyncio.get_running_loop().run_in_executor(
             None, _embed_query_or_none, query
         )
-        with one_call():
+        with one_call(), watch_search() as lost:
             results = await client.recall(
                 query,
                 top_k=top_k,
@@ -320,6 +324,8 @@ async def auto_recall_async(
             )
         if results:
             return _format_recall_context(results)
+        if lost:  # nothing found, but not everything was read
+            return UNREACHABLE
     except RelayReadBlocked as e:
         return state.read_block_notice(_resolve_read_block(client, e))
     except Exception as e:

@@ -30,6 +30,10 @@ REQUEST_TIMEOUT_S = 20.0
 _CALL: ContextVar[Optional[set]] = ContextVar("totalreclaw_tool_call", default=None)
 
 
+# Filled when a search lost a part of what it asked for.
+_LOST: ContextVar[Optional[list]] = ContextVar("totalreclaw_search_lost", default=None)
+
+
 class MemoryServiceSilent(httpx.ReadTimeout):
     """Not asked or not sent: the service gave no answer earlier in this call."""
 
@@ -46,6 +50,40 @@ def one_call() -> Iterator[None]:
 def leave_call() -> None:
     """For work that goes on after the tool call that started it."""
     _CALL.set(None)
+
+
+@contextmanager
+def follow_up() -> Iterator[None]:
+    """For a read that completes an answer the call already has: it is asked
+    once, with the same time limit, also after a silent request."""
+    silent = _CALL.get()
+    if silent is None:
+        yield
+        return
+    own: set = set()
+    token = _CALL.set(own)
+    try:
+        yield
+    finally:
+        _CALL.reset(token)
+        silent |= own
+
+
+@contextmanager
+def watch_search() -> Iterator[list]:
+    """The list is not empty afterwards when a search could not read everything."""
+    lost: list = []
+    token = _LOST.set(lost)
+    try:
+        yield lost
+    finally:
+        _LOST.reset(token)
+
+
+def note_lost() -> None:
+    lost = _LOST.get()
+    if lost is not None:
+        lost.append(True)
 
 
 def stop_if_silent(sending: bool = False) -> None:

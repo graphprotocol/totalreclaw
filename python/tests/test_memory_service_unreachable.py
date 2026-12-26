@@ -4,15 +4,18 @@ The fake relay listens on 127.0.0.1; the request limit is shortened.
 """
 from __future__ import annotations
 
+import base64
 import json
 import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx
 import pytest
 
-from totalreclaw import unreachable, userop
+from totalreclaw import confirm_indexed, operations, unreachable, userop
+from totalreclaw.crypto import derive_keys_from_mnemonic, encrypt
 from totalreclaw.agent import loop_runner, recall as recall_mod
 from totalreclaw.hermes import chat_gate, memory_provider, tools
 from totalreclaw.hermes import hooks
@@ -257,3 +260,72 @@ def test_a_checkout_request_is_bounded_too(relay, make_state, name, args):
     relay.silent = ("/v1/billing/checkout", "/v1/billing/topup")
     _, took = call(getattr(tools, name), args, make_state(relay.url))
     assert took < 4 * LIMIT + 1
+
+
+class _PartlySilent:
+    """A search fake: the hit is only in the id lookup, and one later chunk
+    request gets no answer."""
+
+    def __init__(self, keys, silent):
+        self.keys, self.silent, self.chunks = keys, silent, 0
+
+    async def query_subgraph(self, query, variables):
+        async def answer(**kwargs):
+            if "trapdoors" in variables:
+                self.chunks += 1
+                if self.silent and self.chunks == 2:
+                    raise httpx.ReadTimeout("")
+                return {"data": {"blindIndexes": [{"id": "i", "fact": {"id": "old"}}]}}
+            if "ids" in variables:
+                blob = "0x" + base64.b64decode(encrypt("an older memory", self.keys.encryption_key)).hex()
+                return {"data": {"facts": [{"id": "old", "encryptedBlob": blob, "isActive": True}]}}
+            return {"data": {"facts": []}}
+
+        return await unreachable.ask(answer, "search")
+
+
+@pytest.mark.parametrize("silent", [True, False])
+def test_a_hit_is_still_fetched_and_the_loss_is_noted(monkeypatch, silent):
+    monkeypatch.setattr(operations, "SEARCH_SUBQUERIES_PER_REQUEST", 1)
+    keys = derive_keys_from_mnemonic("abandon " * 11 + "about")
+    relay = _PartlySilent(keys, silent)
+
+    async def search():
+        with unreachable.one_call(), unreachable.watch_search() as lost:
+            found = await operations.search_facts(
+                "where did we keep the older memory about the garden shed", keys, "0x" + "ab" * 20, relay,
+            )
+        return found, bool(lost)
+
+    found, lost = loop_runner.run_sync(search())
+    assert [r.text for r in found] == ["an older memory"] and lost is silent
+
+
+def test_recall_and_remember_say_that_a_part_was_lost(relay, make_state, monkeypatch):
+    from totalreclaw.client import TotalReclaw
+
+    async def partial(self, query, **kwargs):
+        unreachable.note_lost()
+        return []
+
+    async def stored(self, text, **kwargs):
+        return FACT
+
+    monkeypatch.setattr(TotalReclaw, "recall", partial)
+    monkeypatch.setattr(TotalReclaw, "remember", stored)
+    state = make_state(relay.url)
+    out, _ = call(tools.recall, {"query": "tea"}, state)
+    assert out["incomplete"] is True
+    out, _ = call(tools.remember, {"text": "Ann likes green tea"}, state)
+    assert out["stored"] is True and out["duplicate_check"] == "not_done"
+    assert recall_mod.auto_recall("tea", state) == SENTENCE
+
+
+def test_confirm_does_not_wait_for_polls_that_are_not_sent():
+    class Silent:
+        async def query_subgraph(self, query, variables):
+            raise unreachable.MemoryServiceSilent("no answer")
+
+    started = time.monotonic()
+    ok = loop_runner.run_sync(confirm_indexed.confirm_indexed(FACT, Silent(), owner="0x" + "ab" * 20))
+    assert ok is False and time.monotonic() - started < 2

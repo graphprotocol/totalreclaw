@@ -5,3 +5,5 @@
 - Automatic recall that could not read gives the same sentence in a direct chat, instead of nothing.
 - `totalreclaw_status` gives the same sentence when the billing answer has no account data. It replied `'tier'`.
 - `totalreclaw_remember` still stores when the existing memories cannot be read, and now says so (`duplicate_check: "not_done"`).
+- When one search request gets no answer, the memories already found are still read. A search that could not read everything says so: `incomplete` on recall, `duplicate_check: "not_done"` on a save.
+- A write that replaces a memory no longer waits 30 seconds for checks that are not asked.

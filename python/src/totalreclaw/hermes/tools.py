@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
-from totalreclaw.unreachable import failure as error_fields
+from totalreclaw.unreachable import failure as error_fields, watch_search
 from .. import credentials_wrap, forget_write
 from ..credential_provider import get_credential_provider
 from ..fact_ids import FactNotFoundError, FactUnreadableError, payload_id_for
@@ -220,6 +220,8 @@ def _gate_response(decision) -> Optional[str]:
     })
 
 
+#: The same words as the MCP server.
+_INCOMPLETE = "Some memories could not be read just now, so this list may be missing some."
 #: The same words as the MCP server and the OpenClaw plugin.
 _NOT_CHECKED = (
     "Stored, but the existing memories could not be read, so it was not checked for duplicates."
@@ -1043,12 +1045,13 @@ async def recall(args: dict, state: "PluginState", **kwargs) -> str:
             logger.debug("embed failed for recall query: %s", type(e).__name__)
             # degrade: query on blind indices only (no cosine signal)
 
-        results = await client.recall(
-            query,
-            query_embedding=query_embedding,
-            top_k=top_k,
-            max_candidates=state.get_max_candidate_pool(),
-        )
+        with watch_search() as lost:
+            results = await client.recall(
+                query,
+                query_embedding=query_embedding,
+                top_k=top_k,
+                max_candidates=state.get_max_candidate_pool(),
+            )
         memories = []
         for r in results:
             mem = {
@@ -1085,6 +1088,7 @@ async def recall(args: dict, state: "PluginState", **kwargs) -> str:
         return json.dumps({
             "source": RECALL_DATA_SOURCE,
             "note": RECALL_DATA_NOTE,
+            **({"incomplete": True, "incomplete_note": _INCOMPLETE} if lost else {}),
             "count": len(results),
             "memories": memories,
         })
