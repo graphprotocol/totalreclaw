@@ -59,6 +59,9 @@ const FACT_FETCH_BATCH_SIZE = 100;
 export const READ_FAILED_MESSAGE =
   'TotalReclaw cannot reach the memory service now; do not say that there are no memories.';
 
+/** Goes with a recall block when a part of the vault could not be read. */
+export const PARTIAL_READ_MESSAGE = 'Some memories could not be read now; this is not the whole list.';
+
 /** A vault read that got no usable answer. Never the same as an empty vault. */
 export class VaultReadError extends Error {
   /** `reason`: fixed words and the status only, safe for a log line. */
@@ -70,6 +73,10 @@ export class VaultReadError extends Error {
 
 /** One query may take this long. A relay that never answers must not hold a tool call. */
 const QUERY_TIMEOUT_MS = 12_000;
+/** For the query that loads up to 1000 full rows at once, about 3.5 MB. */
+const LARGE_QUERY_TIMEOUT_MS = 25_000;
+/** The count only sizes the candidate pool; it must not use up the time for the search. */
+const COUNT_TIMEOUT_MS = 4_000;
 
 /**
  * Execute a single GraphQL query against the subgraph endpoint.
@@ -81,6 +88,7 @@ async function gqlQuery<T>(
   query: string,
   variables: Record<string, unknown>,
   authKeyHex?: string,
+  timeoutMs = QUERY_TIMEOUT_MS,
 ): Promise<T> {
   try {
     const overrides: Record<string, string> = {
@@ -95,7 +103,7 @@ async function gqlQuery<T>(
       method: 'POST',
       headers,
       body: JSON.stringify({ query, variables }),
-      signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       const body = await response.text().catch(() => '');
@@ -444,6 +452,7 @@ export async function searchSubgraphBroadened(
     query,
     { owner, first: Math.min(maxCandidates, 1000) },
     authKeyHex,
+    LARGE_QUERY_TIMEOUT_MS,
   );
 
   const rows = (subgraphResponse?.facts ?? []).filter(f => f.isActive !== false);
@@ -559,6 +568,7 @@ export async function getSubgraphFactCount(owner: string, authKeyHex?: string): 
     query,
     {},
     authKeyHex,
+    COUNT_TIMEOUT_MS,
   ).catch(() => null);
 
   if (subgraphResponse?.globalStates && subgraphResponse.globalStates.length > 0) {

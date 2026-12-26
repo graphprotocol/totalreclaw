@@ -407,4 +407,17 @@ await check('extracted twice while only the search fails: one copy', async () =>
   assert.deepEqual(live(from), ['User prefers window seats on night trains']);
 });
 
+await check('stored while the search fails: the replacement and the log say it was not checked', async () => {
+  const old = row(30, 'User rides a red bike');
+  rows = [old];
+  searchDown = true;
+  const out = (await call('memory_save', { text: 'User rides a green bike', replaces: old.id })).text as string;
+  assert.match(out, /"action":\s*"replaced"/, out);
+  assert.match(out, /"duplicate_check":\s*"not_done"/, out);
+  logs.length = 0;
+  await capture('User owns a canvas tent');
+  searchDown = false;
+  assert.ok(logs.some((l) => /Auto-extraction results: .*not checked for duplicates=1/.test(l)), logs.join(' | '));
+});
+
 process.exit(failed ? 1 : 0);

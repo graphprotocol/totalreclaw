@@ -253,14 +253,29 @@ function jsonResult(payload: unknown): AgentToolResultLike {
  * The warning/action wording is TR-adapted (TR has no embedding-quota state
  * at this layer; the error string is whatever the runtime/pipeline surfaced).
  */
-function buildUnavailableResult(error: string | undefined): {
+function buildUnavailableResult(failure: unknown): {
   disabled: true;
   unavailable: true;
   error: string;
   warning: string;
   action: string;
 } {
-  const reason = (error ?? 'memory search unavailable').trim() || 'memory search unavailable';
+  // By name, so that the tools do not load the relay reader.
+  if (failure instanceof Error && failure.name === 'VaultReadError') {
+    const { reason } = failure as Error & { reason: string };
+    return {
+      disabled: true,
+      unavailable: true,
+      // `error` may be shown to the user; what the model is told stays in `warning`.
+      error: `TotalReclaw cannot reach the memory service now (${reason}).`,
+      warning: 'Memory recall is unavailable. Tell the user that prior memories cannot be retrieved right now. Do not say that there are no memories.',
+      action: reason.includes('HTTP 401')
+        ? 'Suggest that the user checks their TotalReclaw pairing.'
+        : 'Suggest that the user tries again later.',
+    };
+  }
+  const text = failure instanceof Error ? failure.message : String(failure ?? '');
+  const reason = text.trim() || 'memory search unavailable';
   return {
     disabled: true,
     unavailable: true,
@@ -414,8 +429,7 @@ export function createMemorySearchTool(runtime: TrMemoryPluginRuntimeLike): Agen
         // behavior off `purpose`.
         resolved = await runtime.getMemorySearchManager({ purpose: 'search' });
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        return jsonResult(buildUnavailableResult(msg));
+        return jsonResult(buildUnavailableResult(e));
       }
       if (!resolved.manager) {
         return jsonResult(buildUnavailableResult(resolved.error));
@@ -442,8 +456,7 @@ export function createMemorySearchTool(runtime: TrMemoryPluginRuntimeLike): Agen
           mode: 'builtin',
         });
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        return jsonResult(buildUnavailableResult(msg));
+        return jsonResult(buildUnavailableResult(e));
       }
     },
   };
@@ -539,6 +552,9 @@ export function createMemoryGetTool(runtime: TrMemoryPluginRuntimeLike): AgentTo
         });
         return jsonResult({ ...RECALL_MARKS, ...result });
       } catch (e) {
+        if (e instanceof Error && e.name === 'VaultReadError') {
+          return jsonResult({ path: relPath, text: '', ...buildUnavailableResult(e) });
+        }
         const msg = e instanceof Error ? e.message : String(e);
         return jsonResult({ path: relPath, text: '', disabled: true, error: msg });
       }

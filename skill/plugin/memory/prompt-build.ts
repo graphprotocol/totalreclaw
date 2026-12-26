@@ -47,6 +47,22 @@ export function recallQuery(event: PromptBuildEvent | undefined): string {
 /** OpenClaw 2026.12 drops the hook's result after this long. */
 export const HOOK_BUDGET_MS = 15_000;
 
+/** Automatic recall stops waiting for reads here, so that its answer still reaches the model. */
+export const RECALL_DEADLINE_MS = HOOK_BUDGET_MS - 2_000;
+
+/** `read`, or `late()` thrown when it has no answer at `end`. The read itself goes on. */
+export async function beforeDeadline<T>(read: Promise<T>, end: number, late: () => Error): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(late()), Math.max(0, end - Date.now())); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * One-time notices are used up only when a block reaches the model. `build`
  * passes `keep` a function that puts the notices back; it runs when the build

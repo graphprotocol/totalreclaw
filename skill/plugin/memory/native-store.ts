@@ -134,7 +134,7 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
       if (!ctx.gate) return { ok: true, stored };
       if (stored > 0) {
         return replaceId
-          ? { ok: true, stored, action: 'replaced', details: { replaced_fact_id: replaceId, ...pin } }
+          ? { ok: true, stored, action: 'replaced', details: { replaced_fact_id: replaceId, ...pin }, ...(unchecked ? { duplicate_check: 'not_done' as const } : {}) }
           : {
               ok: true,
               stored,

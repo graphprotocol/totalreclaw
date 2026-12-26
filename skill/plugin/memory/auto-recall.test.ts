@@ -30,6 +30,8 @@ let digest: { id: string; encryptedBlob: string } | null = null;
 let searchDown = false;
 /** Only the word search fails; the newest memories still load. */
 let wordDown = false;
+/** The relay takes each read and never answers it. */
+let silent = false;
 
 const row = (f: { id: string; encryptedBlob: string }) => ({
   ...f,
@@ -47,6 +49,10 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   if (url.pathname === '/v1/register') return json({ success: true, user_id: 'u1' });
   if (url.pathname.startsWith('/v1/billing')) return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100 });
   const { query, variables = {} } = JSON.parse(String(init?.body));
+  if (silent) {
+    const signal = (init as { signal: AbortSignal }).signal;
+    return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+  }
   const isDigest = (variables.trapdoors ?? []).includes(digestTrapdoor);
   const hits = isDigest ? (digest ? [digest] : []) : facts;
   if (searchDown && !isDigest && !(variables.ids ?? []).includes('digest')) return new Response('down', { status: 503 });
@@ -161,6 +167,7 @@ const prompt = { prompt: 'what colour is my bicycle painted?', messages: [] };
 block = (await hook(prompt, retried))?.prependContext ?? '';
 assert.match(block, /three things/);
 assert.doesNotMatch(block, /wicker/);
+assert.match(block, /cannot reach the memory service now; do not say that there are no memories/);
 assert.ok(warnings.some((w) => /search failed: HTTP 503$/.test(w)), warnings.join(' | '));
 searchDown = false;
 assert.match((await hook(prompt, retried))?.prependContext ?? '', /wicker/);
@@ -205,10 +212,13 @@ searchDown = true;
 found = await call('memory_search', { query: 'bicycle' });
 assert.equal(found.disabled, true, JSON.stringify(found));
 assert.ok(!('results' in found));
-assert.match(String(found.error), /do not say that there are no memories.*HTTP 503/);
+assert.match(String(found.error), /cannot reach the memory service now \(HTTP 503\)/);
+assert.doesNotMatch(String(found.error), /do not say/i);
+assert.match(String(found.warning), /Do not say that there are no memories/);
+assert.doesNotMatch(String(found.action), /pairing/);
 const got = await call('memory_get', { path: '01900000-0000-7000-8000-000000000001' });
 assert.equal(got.disabled, true, JSON.stringify(got));
-assert.match(String(got.error), /do not say that there are no memories/);
+assert.match(String(got.warning), /Do not say that there are no memories/);
 searchDown = false;
 
 // Only the word search fails: recall still finds the newest memories, and says it is incomplete.
@@ -221,7 +231,29 @@ assert.match(JSON.stringify(found.results), /brass horn/);
 warnings.length = 0;
 assert.match(await ask(), /brass horn/);
 assert.ok(warnings.some((w) => /search failed: HTTP 502$/.test(w)), warnings.join(' | '));
+assert.match(await ask(), /brass horn[\s\S]*not the whole list/);
 wordDown = false;
+// An empty vault gives nothing, and a full read carries no note.
+assert.doesNotMatch(await ask(), /not the whole list|cannot reach/);
+digest = null;
+facts = [];
+assert.equal(await ask(), '');
+
+// A relay that never answers: the model is told inside the host's 15 s, and the tool ends.
+facts = [fact('f7', 'The bicycle is in the shed')];
+silent = true;
+// AbortSignal.timeout does not keep Node running.
+const alive = setInterval(() => {}, 1_000);
+let started = Date.now();
+assert.match(await ask(later), /cannot reach the memory service now/);
+assert.ok(Date.now() - started < 14_000, `automatic recall took ${Date.now() - started} ms`);
+started = Date.now();
+found = await call('memory_search', { query: 'bicycle' });
+assert.equal(found.disabled, true, JSON.stringify(found));
+assert.match(String(found.error), /no answer in time/);
+assert.ok(Date.now() - started < 30_000, `memory_search took ${Date.now() - started} ms`);
+silent = false;
+clearInterval(alive);
 
 console.log('ok - auto-recall');
 process.exit(0);
