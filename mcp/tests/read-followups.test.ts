@@ -35,6 +35,24 @@ test('the query for many rows waits 25 s, the others 12 s', async () => {
   await new Promise((r) => server.close(r));
 });
 
+// One silent request of several is not a silent relay: recall still asks for the newest memories.
+test('a search that got some answers says so on its failure', async () => {
+  delete process.env.TOTALRECLAW_SUBGRAPH_URL;
+  let silentFrom = 0;
+  let seen = 0;
+  jest.spyOn(global, 'fetch').mockImplementation(async () => {
+    if (++seen > silentFrom) throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    return new Response(JSON.stringify({ data: { blindIndexes: [] } }), { headers: { 'content-type': 'application/json' } });
+  });
+  const trapdoors = Array.from({ length: 12 }, (_, i) => `t${i}`);
+  const failure = () => searchSubgraph('0xAbC0000000000000000000000000000000000001', trapdoors, 100, 'https://relay.invalid', 'ab'.repeat(32))
+    .then(() => null, (e: { timedOut: boolean; answered: boolean }) => [e.timedOut, e.answered]);
+  expect(await failure()).toEqual([true, false]);
+  silentFrom = 1;
+  seen = 0;
+  expect(await failure()).toEqual([true, true]);
+});
+
 const RELAY = 'https://relay.invalid/v1/bundler';
 
 test('a lost relay during a write is said in plain words', () => {
@@ -53,5 +71,7 @@ test('a lost relay during a write is said in plain words', () => {
 });
 
 test('a search model that cannot be downloaded is named', async () => {
-  await expect(generateEmbedding('tea')).rejects.toThrow(/search model .* could not be downloaded or loaded: fetch failed/);
+  const failure = await generateEmbedding('tea').then(() => null, (e: Error & { cause?: Error }) => e);
+  expect(failure?.message).toBe('the search model (about 230 MB, first use only) could not be downloaded or loaded');
+  expect(failure?.cause?.message).toBe('fetch failed');
 });

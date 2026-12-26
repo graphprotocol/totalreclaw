@@ -20,6 +20,8 @@ let mockRefuse = false;
 let mockLost = false;
 /** The search gets no answer; every other read works. */
 let mockSearchDown = false;
+/** The index cannot be asked about single rows either. */
+let mockKnownDown = false;
 /** Every record that went through. */
 const mockSent: Buffer[] = [];
 const mockRows = new Map<string, Record<string, unknown>>();
@@ -69,7 +71,10 @@ jest.mock('../src/subgraph/search', () => {
   },
   fetchFactForForget: async (_owner: string, id: string) => mockRows.get(id) ?? null,
   readActiveRowsPage: async () => [...mockRows.values()],
-  readKnownIds: async (_owner: string, ids: string[]) => new Map(mockRemovedElsewhere ? ids.map((id) => [id, false]) : []),
+  readKnownIds: async (_owner: string, ids: string[]) => {
+    if (mockKnownDown) throw new RelayReadFailed('TotalReclaw relay read failed (HTTP 502)');
+    return new Map(mockRemovedElsewhere ? ids.map((id) => [id, false]) : []);
+  },
   lookupFactById: async (_owner: string, id: string) =>
     mockRows.has(id) ? { state: 'active', fact: mockRows.get(id) } : { state: 'absent' },
   searchSubgraphBroadened: async () => [...mockRows.values()],
@@ -306,7 +311,7 @@ test('a copy of a forgotten memory in the index is no stored memory', async () =
 
 // The index does not list the first write yet, and the search fails: the second is still compared with it.
 describe('the same text twice while the search fails: one copy', () => {
-  afterEach(() => { mockSearchDown = false; });
+  afterEach(() => { mockSearchDown = false; mockKnownDown = false; });
 
   test('totalreclaw_remember', async () => {
     const from = mockSent.length;
@@ -314,6 +319,16 @@ describe('the same text twice while the search fails: one copy', () => {
     mockSearchDown = true;
     const out = await call('totalreclaw_remember', { fact: 'User keeps the spare key under the flower pot' });
     expect([mockSent.length - from, out.results[0].action]).toEqual([1, 'already_stored']);
+  });
+
+  // It cannot be asked whether the first one was removed, so it is not counted.
+  test('no read works at all: stored again, and marked as not checked', async () => {
+    const from = mockSent.length;
+    await call('totalreclaw_remember', { fact: 'User waters the plants on Fridays' });
+    mockSearchDown = true;
+    mockKnownDown = true;
+    const out = await call('totalreclaw_remember', { fact: 'User waters the plants on Fridays' });
+    expect([mockSent.length - from, out.duplicate_check]).toEqual([2, 'not_done']);
   });
 
   test('automatic capture', async () => {

@@ -402,7 +402,8 @@ async function fetchFactPayloads(
     if (fact) out.push(fact);
   }
   // Nothing loaded and a failed batch is an error, not "no facts".
-  if (out.length === 0 && failures.length > 0) throw failures[0];
+  // The queries that found these ids were answered.
+  if (out.length === 0 && failures.length > 0) throw answeredInPart(failures[0]);
   return rowsByPayloadId(owner, out);
 }
 
@@ -449,6 +450,7 @@ export async function searchSubgraph(
 
   // Phase 1: Parallel initial queries (one per chunk).
   const chunkFailures: RelayReadError[] = [];
+  let answered = false;
   const initialResults = await mapWithConcurrency(
     chunks,
     SEARCH_QUERY_CONCURRENCY,
@@ -467,6 +469,7 @@ export async function searchSubgraph(
         ),
         chunkFailures,
       );
+      if (searchJson) answered = true;
       return { chunk, entries: searchJson?.blindIndexes ?? [] };
     },
   );
@@ -512,8 +515,15 @@ export async function searchSubgraph(
 
   if (chunkFailures.length > 0) onPartial?.();
   // No hit and a failed query is not an empty vault.
-  if (hitIds.size === 0 && chunkFailures.length > 0) throw chunkFailures[0];
+  if (hitIds.size === 0 && chunkFailures.length > 0) {
+    throw answered ? answeredInPart(chunkFailures[0]) : chunkFailures[0];
+  }
   return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial);
+}
+
+function answeredInPart(failure: RelayReadError): RelayReadError {
+  if (failure instanceof RelayReadFailed) failure.answered = true;
+  return failure;
 }
 
 /**

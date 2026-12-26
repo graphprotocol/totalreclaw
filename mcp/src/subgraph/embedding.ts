@@ -88,8 +88,9 @@ export async function generateEmbedding(
       await downloadModelFileFirst(AutoModel, env);
       model = await AutoModel.from_pretrained(MODEL_ID, { dtype: 'q4' });
     } catch (error) {
-      const cause = error instanceof Error ? error.message.split('\n')[0].slice(0, 200) : String(error);
-      throw new Error(`the search model (about 230 MB, first use only) could not be downloaded or loaded: ${cause}`);
+      // The cause can hold a local path: it goes to the log, not into the answer.
+      console.error('[TotalReclaw] The embedding model did not load:', error);
+      throw new Error('the search model (about 230 MB, first use only) could not be downloaded or loaded', { cause: error });
     }
     console.error('[TotalReclaw] Embedding model ready.');
   }

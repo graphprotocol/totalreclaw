@@ -1993,7 +1993,7 @@ async function handleRecallSubgraph(
     } catch (searchErr) {
       if (searchErr instanceof RelayReadBlocked) throw searchErr;
       // A relay that did not answer is not asked again: the wait would add up.
-      if (searchErr instanceof RelayReadFailed && searchErr.timedOut) throw searchErr;
+      if (searchErr instanceof RelayReadFailed && searchErr.timedOut && !searchErr.answered) throw searchErr;
       // The recent memories below may still answer.
       incomplete = true;
       failedRead = searchErr;
