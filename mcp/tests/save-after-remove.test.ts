@@ -18,6 +18,8 @@ let mockRemovedElsewhere = false;
 let mockRefuse = false;
 /** The send gets no answer, and nothing lands. */
 let mockLost = false;
+/** The search gets no answer; every other read works. */
+let mockSearchDown = false;
 /** Every record that went through. */
 const mockSent: Buffer[] = [];
 const mockRows = new Map<string, Record<string, unknown>>();
@@ -56,16 +58,23 @@ jest.mock('../src/subgraph/embedding', () => ({
     return data;
   },
 }));
-jest.mock('../src/subgraph/search', () => ({
+jest.mock('../src/subgraph/search', () => {
+  // Loaded here: the error class of the same module registry as the server.
+  const { RelayReadFailed } = jest.requireActual('../src/subgraph/read-block');
+  return {
   ...jest.requireActual('../src/subgraph/search'),
-  searchSubgraph: async () => [...mockRows.values()],
+  searchSubgraph: async () => {
+    if (mockSearchDown) throw new RelayReadFailed('TotalReclaw relay read failed (HTTP 502)');
+    return [...mockRows.values()];
+  },
   fetchFactForForget: async (_owner: string, id: string) => mockRows.get(id) ?? null,
   readActiveRowsPage: async () => [...mockRows.values()],
   readKnownIds: async (_owner: string, ids: string[]) => new Map(mockRemovedElsewhere ? ids.map((id) => [id, false]) : []),
   lookupFactById: async (_owner: string, id: string) =>
     mockRows.has(id) ? { state: 'active', fact: mockRows.get(id) } : { state: 'absent' },
   searchSubgraphBroadened: async () => [...mockRows.values()],
-}));
+  };
+});
 jest.mock('../src/subgraph/confirm-indexed', () => ({
   ...jest.requireActual('../src/subgraph/confirm-indexed'),
   confirmIndexed: async () => ({ indexed: true }),
@@ -293,4 +302,27 @@ test('a copy of a forgotten memory in the index is no stored memory', async () =
   const before = mockSends;
   await rememberWithYes('User drinks oat milk');
   expect(mockSends - before).toBe(1);
+});
+
+// The index does not list the first write yet, and the search fails: the second is still compared with it.
+describe('the same text twice while the search fails: one copy', () => {
+  afterEach(() => { mockSearchDown = false; });
+
+  test('totalreclaw_remember', async () => {
+    const from = mockSent.length;
+    await call('totalreclaw_remember', { fact: 'User keeps the spare key under the flower pot' });
+    mockSearchDown = true;
+    const out = await call('totalreclaw_remember', { fact: 'User keeps the spare key under the flower pot' });
+    expect([mockSent.length - from, out.results[0].action]).toEqual([1, 'already_stored']);
+  });
+
+  test('automatic capture', async () => {
+    const fact = { text: 'User prefers window seats on night trains', type: 'preference', importance: 8 };
+    const from = mockSent.length;
+    await mockCaptured.poller!.persistFacts([fact]);
+    expect(mockSent.length - from).toBe(1);
+    mockSearchDown = true;
+    await mockCaptured.poller!.persistFacts([fact]);
+    expect(mockSent.length - from).toBe(1);
+  });
 });

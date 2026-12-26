@@ -84,6 +84,7 @@ async function gqlQuery<T>(
   variables: Record<string, unknown>,
   walletAddress: string,
   authKeyHex?: string,
+  timeoutMs = QUERY_TIMEOUT_MS,
 ): Promise<T> {
   const paused = getReadBlock(walletAddress);
   if (paused) throw paused.error;
@@ -93,7 +94,7 @@ async function gqlQuery<T>(
       method: 'POST',
       headers,
       body: JSON.stringify({ query, variables }),
-      signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
@@ -139,6 +140,8 @@ const PAGE_READ_TIMEOUT_MS = 30_000;
 const QUERY_TIMEOUT_MS = 12_000;
 /** A save waits for this read, and goes on without it. */
 const KNOWN_READ_TIMEOUT_MS = 5_000;
+/** For the query that loads up to 1000 full rows at once, about 3.5 MB. */
+const LARGE_QUERY_TIMEOUT_MS = 25_000;
 
 /**
  * Which of these payload ids the index knows, and whether each is active.
@@ -556,6 +559,7 @@ export async function searchSubgraphBroadened(
     { owner, first: Math.min(maxCandidates, 1000) },
     owner,
     authKeyHex,
+    LARGE_QUERY_TIMEOUT_MS,
   );
 
   return rowsByPayloadId(owner, (factsJson.facts ?? []).filter(f => f.isActive !== false));

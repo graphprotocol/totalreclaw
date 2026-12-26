@@ -12,6 +12,17 @@
 
 import { busyIn, busyMessage } from '../subgraph/relay-busy.js';
 
+/** viem's "HTTP request failed." and "took too long" for a request to the relay, in plain words. */
+function relayLost(error: unknown): string | null {
+  for (let cur: any = error, depth = 0; cur && depth < 5; cur = cur.cause, depth++) {
+    if ((cur.name !== 'HttpRequestError' && cur.name !== 'TimeoutError') || !String(cur.url).includes('/v1/')) continue;
+    return cur.status
+      ? `The TotalReclaw service answered with an error (HTTP ${cur.status}).`
+      : 'The TotalReclaw service could not be reached or did not answer. Check the internet connection.';
+  }
+  return null;
+}
+
 /**
  * True when the error is the relay's "monthly write limit reached" answer.
  * Checks the full message (viem puts the relay body in `Details:` at the very
@@ -52,6 +63,8 @@ export function rethrowIfQuota(error: unknown): void {
 export function shortErrorMessage(error: unknown): string {
   const busy = busyIn(error);
   if (busy) return busyMessage(busy);
+  const lost = relayLost(error);
+  if (lost) return lost;
   if (error instanceof Error) {
     const short = (error as { shortMessage?: unknown }).shortMessage;
     const raw = typeof short === 'string' && short.trim() ? short : error.message;

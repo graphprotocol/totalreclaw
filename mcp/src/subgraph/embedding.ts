@@ -83,9 +83,14 @@ export async function generateEmbedding(
   if (!model) {
     console.error('[TotalReclaw] Downloading embedding model (about 230MB, first run only)...');
     pinModelDownloads(env);
-    tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID);
-    await downloadModelFileFirst(AutoModel, env);
-    model = await AutoModel.from_pretrained(MODEL_ID, { dtype: 'q4' });
+    try {
+      tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID);
+      await downloadModelFileFirst(AutoModel, env);
+      model = await AutoModel.from_pretrained(MODEL_ID, { dtype: 'q4' });
+    } catch (error) {
+      const cause = error instanceof Error ? error.message.split('\n')[0].slice(0, 200) : String(error);
+      throw new Error(`the search model (about 230 MB, first use only) could not be downloaded or loaded: ${cause}`);
+    }
     console.error('[TotalReclaw] Embedding model ready.');
   }
 

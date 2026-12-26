@@ -1,0 +1,3 @@
+- **A memory is not stored twice when the duplicate search fails.** `totalreclaw_remember` and the automatic capture still compare the text with what this server wrote a moment before. The answer still says `duplicate_check: not_done`.
+- **A large vault is no longer read as unreachable on a slow connection.** The query that loads many memories at once has 25 seconds instead of 12. When the first search gets no answer, recall ends without asking again.
+- **Plain words for two failures.** A save that loses the connection says that the TotalReclaw service could not be reached, not "HTTP request failed.". A search model that cannot be downloaded is named; nothing is stored.
