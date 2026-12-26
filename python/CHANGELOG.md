@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool descriptions, the skill file and the guides say the same thing.
 - The embedding model is loaded at one fixed version.
 - `recrystallize --execute` is switched off for now; the dry run works.
-- Uses core 2.9.0-rc.8.
+- Uses core 2.9.0rc9.
 
 ### Fixed
 
@@ -47,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The time in an import preview no longer counts about 20 minutes of profiling for a small import.
 - The notice about several Hermes profiles names both steps.
 - `totalreclaw_status` says when Hermes has marked the stored key of your model provider as used up or no longer valid, instead of "no API key".
+
+**When the memory service does not answer**
+
+- Most memory tools reply within about 50 seconds instead of 40 to 130, and say "TotalReclaw cannot reach the memory service now; do not say that there are no memories." Some gave an empty error text.
+- In a direct chat, automatic recall gives the model the same sentence instead of nothing. An empty vault still gives nothing.
+- A search that could not read everything says so: `incomplete` on recall, `duplicate_check: "not_done"` on a save. The save is still stored.
 
 **Saving**
 
