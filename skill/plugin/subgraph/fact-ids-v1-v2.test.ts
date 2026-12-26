@@ -386,8 +386,8 @@ for (const mode of ['V1', 'V2'] as Mode[]) {
       eq(writes.length, 0, tag('pin of a missing fact: nothing written'));
       // A failed read is the same: nothing is written.
       sg.failNext = 1;
-      const f = await executePinOperation(ID, 'pinned', depsFor(sg, writes), undefined, FAST);
-      check(f.success === false, tag('pin with an unreadable subgraph fails'));
+      const f = await executePinOperation(ID, 'pinned', depsFor(sg, writes), undefined, FAST).then(() => null, (e: Error) => e);
+      check(f?.name === 'VaultReadError', tag('pin with an unreadable subgraph fails as a failed read, not "not found"'));
       eq(writes.length, 0, tag('pin with an unreadable subgraph: nothing written'));
     } finally {
       restore();

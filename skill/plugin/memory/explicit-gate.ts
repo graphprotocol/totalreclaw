@@ -34,6 +34,7 @@ export interface ExplicitGateDeps {
     text: string,
     entities: ReadonlyArray<{ name: string }> | undefined,
     lshBuckets: string[],
+    onPartial?: () => void,
   ) => Promise<DecryptedCandidate[]>;
   threshold: number;
   /**
@@ -58,8 +59,11 @@ export type ExplicitGateOutcome =
   | { kind: 'stop'; result: TrMemorySaveResult }
   /** The new text is already stored pinned: only the named fact is removed. */
   | { kind: 'remove'; replaceId: string }
-  /** `pinned`: the new fact takes the place of a pinned one and is stored pinned. */
-  | { kind: 'proceed'; replaceId?: string; pinned?: boolean };
+  /**
+   * `pinned`: the new fact takes the place of a pinned one and is stored pinned.
+   * `unchecked`: the existing memories could not be read in full.
+   */
+  | { kind: 'proceed'; replaceId?: string; pinned?: boolean; unchecked?: boolean };
 
 export async function gateExplicitSave(
   deps: ExplicitGateDeps,
@@ -133,9 +137,10 @@ export async function gateExplicitSave(
     pinned = lookup.pinned;
   }
 
+  let unchecked = false;
   try {
     const emb = await deps.embed(input.text);
-    const candidates = await deps.loadCandidates(input.text, input.entities, emb?.lshBuckets ?? []);
+    const candidates = await deps.loadCandidates(input.text, input.entities, emb?.lshBuckets ?? [], () => { unchecked = true; });
     const decision = decideExplicitWrite({
       text: input.text,
       embedding: emb?.embedding ?? null,
@@ -165,7 +170,8 @@ export async function gateExplicitSave(
     }
   } catch (err) {
     // Fail open: a gate failure must not prevent storing the fact.
+    if ((err as { name?: string } | null)?.name === 'VaultReadError') unchecked = true;
     deps.log?.(`Explicit write gate failed (proceeding with store): ${llmErrorLabel(err)}`);
   }
-  return { kind: 'proceed', replaceId, ...(pinned ? { pinned } : {}) };
+  return { kind: 'proceed', replaceId, ...(pinned ? { pinned } : {}), ...(unchecked ? { unchecked } : {}) };
 }

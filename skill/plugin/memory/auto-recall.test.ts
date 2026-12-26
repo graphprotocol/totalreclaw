@@ -28,6 +28,10 @@ let facts: Array<{ id: string; encryptedBlob: string }> = [];
 let digest: { id: string; encryptedBlob: string } | null = null;
 /** The recall search fails; the digest still loads. */
 let searchDown = false;
+/** Only the word search fails; the newest memories still load. */
+let wordDown = false;
+/** The relay takes each read and never answers it. */
+let silent = false;
 
 const row = (f: { id: string; encryptedBlob: string }) => ({
   ...f,
@@ -45,9 +49,14 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   if (url.pathname === '/v1/register') return json({ success: true, user_id: 'u1' });
   if (url.pathname.startsWith('/v1/billing')) return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100 });
   const { query, variables = {} } = JSON.parse(String(init?.body));
+  if (silent) {
+    const signal = (init as { signal: AbortSignal }).signal;
+    return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+  }
   const isDigest = (variables.trapdoors ?? []).includes(digestTrapdoor);
   const hits = isDigest ? (digest ? [digest] : []) : facts;
   if (searchDown && !isDigest && !(variables.ids ?? []).includes('digest')) return new Response('down', { status: 503 });
+  if (wordDown && !isDigest && /SearchByBlindIndex/.test(query)) return new Response('down', { status: 502 });
   if (/SearchByBlindIndex/.test(query)) {
     return json({ data: { blindIndexes: hits.map((f) => ({ id: `i-${f.id}`, fact: { id: f.id } })) } });
   }
@@ -96,6 +105,8 @@ const digestOf = (factCount: number, text: string) => ({
 
 type Handler = (event: unknown, ctx: unknown) => Promise<{ prependContext: string } | undefined>;
 const handlers = new Map<string, Handler>();
+type Tool = { execute: (id: string, params: unknown) => Promise<{ content: Array<{ text: string }> }> };
+const tools = new Map<string, (ctx: unknown) => Tool>();
 const warnings: string[] = [];
 const noop = () => {};
 const api = new Proxy(
@@ -106,6 +117,7 @@ const api = new Proxy(
     // The command line session: a direct chat of the owner.
     runtime: { agent: { session: { getSessionEntry: () => undefined } } },
     on: (hook: string, handler: Handler) => handlers.set(hook, handler),
+    registerTool: (factory: (ctx: unknown) => Tool, opts?: { names?: string[] }) => { for (const n of opts?.names ?? []) tools.set(n, factory); },
   } as Record<string, unknown>,
   { get: (target, key: string) => (key in target ? target[key] : key.startsWith('register') ? noop : undefined) },
 );
@@ -155,6 +167,7 @@ const prompt = { prompt: 'what colour is my bicycle painted?', messages: [] };
 block = (await hook(prompt, retried))?.prependContext ?? '';
 assert.match(block, /three things/);
 assert.doesNotMatch(block, /wicker/);
+assert.match(block, /cannot reach the memory service now; do not say that there are no memories/);
 assert.ok(warnings.some((w) => /search failed: HTTP 503$/.test(w)), warnings.join(' | '));
 searchDown = false;
 assert.match((await hook(prompt, retried))?.prependContext ?? '', /wicker/);
@@ -188,6 +201,59 @@ assert.equal(hostile.split(/[\n\r\u2028\u2029]/).filter((l) => l.startsWith('##'
 assert.match(hostile, /- \[claim\] \(2023-11-14\) a .*\ufffd/);
 assert.match(recallBlock(getSmartImportWasm(), [{ category: 'preference', text: 'tea', created_at: 0 }]), /- \[preference\] tea/);
 assert.throws(() => recallBlock({} as never, []), { name: 'CoreWithoutRecallWrapper' });
+
+// memory_search and memory_get: a vault that cannot be read is not an empty one (the digest still loads).
+const call = async (name: string, params: unknown) =>
+  JSON.parse((await tools.get(name)!({ sessionKey: 'agent:main:main' }).execute('t', params)).content[0].text) as Record<string, unknown>;
+facts = [];
+let found = await call('memory_search', { query: 'bicycle' });
+assert.deepEqual(found.results, [], JSON.stringify(found));
+searchDown = true;
+found = await call('memory_search', { query: 'bicycle' });
+assert.equal(found.disabled, true, JSON.stringify(found));
+assert.ok(!('results' in found));
+assert.match(String(found.error), /cannot reach the memory service now \(HTTP 503\)/);
+assert.doesNotMatch(String(found.error), /do not say/i);
+assert.match(String(found.warning), /Do not say that there are no memories/);
+assert.doesNotMatch(String(found.action), /pairing/);
+const got = await call('memory_get', { path: '01900000-0000-7000-8000-000000000001' });
+assert.equal(got.disabled, true, JSON.stringify(got));
+assert.match(String(got.warning), /Do not say that there are no memories/);
+searchDown = false;
+
+// Only the word search fails: recall still finds the newest memories, and says it is incomplete.
+digest = null;
+facts = [fact('f6', 'The bicycle has a brass horn')];
+wordDown = true;
+found = await call('memory_search', { query: 'bicycle' });
+assert.equal(found.incomplete, true, JSON.stringify(found));
+assert.match(JSON.stringify(found.results), /brass horn/);
+warnings.length = 0;
+assert.match(await ask(), /brass horn/);
+assert.ok(warnings.some((w) => /search failed: HTTP 502$/.test(w)), warnings.join(' | '));
+assert.match(await ask(), /brass horn[\s\S]*not the whole list/);
+wordDown = false;
+// An empty vault gives nothing, and a full read carries no note.
+assert.doesNotMatch(await ask(), /not the whole list|cannot reach/);
+digest = null;
+facts = [];
+assert.equal(await ask(), '');
+
+// A relay that never answers: the model is told inside the host's 15 s, and the tool ends.
+facts = [fact('f7', 'The bicycle is in the shed')];
+silent = true;
+// AbortSignal.timeout does not keep Node running.
+const alive = setInterval(() => {}, 1_000);
+let started = Date.now();
+assert.match(await ask(later), /cannot reach the memory service now/);
+assert.ok(Date.now() - started < 14_000, `automatic recall took ${Date.now() - started} ms`);
+started = Date.now();
+found = await call('memory_search', { query: 'bicycle' });
+assert.equal(found.disabled, true, JSON.stringify(found));
+assert.match(String(found.error), /no answer in time/);
+assert.ok(Date.now() - started < 30_000, `memory_search took ${Date.now() - started} ms`);
+silent = false;
+clearInterval(alive);
 
 console.log('ok - auto-recall');
 process.exit(0);
