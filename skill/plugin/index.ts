@@ -1483,13 +1483,18 @@ async function loadWriteCandidates(
   };
 
   if (isSubgraphMode()) {
+    // A failed search must not skip the comparison with this process's latest writes below.
     const results = await searchSubgraph(
       accountOwner(),
       allIndices,
       STORE_DEDUP_MAX_CANDIDATES,
       authKeyHex,
       onPartial,
-    );
+    ).catch((err): SubgraphSearchFact[] => {
+      if (!(err instanceof VaultReadError)) throw err;
+      onPartial?.();
+      return [];
+    });
     const rows = await recentWrites.candidates(accountOwner(), results, {
       payloadId: (id) => toPayloadId(accountOwner(), id),
       forgotten: (forgottenList()?.entries() ?? []).map((e) => e.id),
@@ -2677,7 +2682,15 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       // --- Subgraph search path (the canonical path for managed installs) ---
       const factCount = await getSubgraphFactCount(accountOwner(), authKeyHex);
       const pool = computeCandidatePool(factCount);
-      let subgraphResults = await searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex, markIncomplete);
+      // A failed word search still leaves the newest memories below.
+      let searchError: VaultReadError | undefined;
+      let subgraphResults = await searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex, markIncomplete)
+        .catch((err): SubgraphSearchFact[] => {
+          if (!(err instanceof VaultReadError)) throw err;
+          searchError = err;
+          markIncomplete();
+          return [];
+        });
 
       // Broadened search + merge — vocabulary-mismatch safety net (mirrors
       // the recall tool: ensures "preferences" still matches "prefer").
@@ -2689,7 +2702,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         }
       } catch (err) {
         // Nothing found and a failed read is not an empty vault.
-        if (subgraphResults.length === 0) throw err;
+        if (subgraphResults.length === 0) throw searchError ?? err;
         markIncomplete();
       }
 
@@ -4780,13 +4793,13 @@ const plugin = {
               dontKeep();
             };
             let subgraphResults: Awaited<ReturnType<typeof searchSubgraph>> = [];
+            // A failed word search still leaves the newest memories below.
             try {
               const factCount = await getSubgraphFactCount(accountOwner(), authKeyHex!);
               const pool = computeCandidatePool(factCount);
               subgraphResults = await searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex!, () => searchFailed('partial'));
             } catch (err) {
               searchFailed(err instanceof VaultReadError ? err.reason : err instanceof Error ? err.name : typeof err);
-              return undefined;
             }
 
             // Always run broadened search and merge — ensures vocabulary mismatches

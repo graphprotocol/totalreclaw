@@ -63,6 +63,8 @@ let sends = 0;
 /** Another computer removed what is asked about. */
 let removedElsewhere = false;
 let refuseWrites = false;
+/** The search answers 502; every other read works. */
+let searchDown = false;
 /** The send gets no answer, and nothing lands. */
 let lost = false;
 /** The calldata of every send that went through. */
@@ -99,6 +101,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   }
   const query = String(body.query ?? '');
   const live = rows.map((r) => ({ ...r, owner: body.variables?.owner, encryptedEmbedding: null, decayScore: '1', timestamp: '1780000000', createdAt: '1780000000', isActive: true }));
+  if (searchDown && query.includes('blindIndexes')) return new Response('bad gateway', { status: 502 });
   if (query.includes('blindIndexes')) {
     return json({ data: { blindIndexes: live.map((r) => ({ id: r.id, fact: { id: r.id } })) } });
   }
@@ -365,6 +368,43 @@ await check('a copy of a forgotten memory in the index is no stored memory', asy
   const before = sends;
   await saveWithYes('User drinks rice milk');
   assert.equal(sends, before + 1);
+});
+
+/** The conversation so far: extraction reads only what is new in it. */
+const history: Array<{ role: string; content: string }> = [];
+/** The user says the fact, and automatic extraction runs. */
+const capture = async (text: string) => {
+  extracted = [{ text, type: 'preference', source: 'user', importance: 8, action: 'ADD', confidence: 0.9 }];
+  await hooks.get('message_received')!({ content: text }, session);
+  history.push({ role: 'user', content: text }, { role: 'assistant', content: 'Noted.' });
+  await hooks.get('agent_end')!({ success: true, messages: history }, session);
+  await new Promise((r) => setTimeout(r, 600));
+};
+
+// The index does not list the first write yet, and the search fails: the second is still compared with it.
+await check('saved twice while only the search fails: one copy', async () => {
+  rows = [];
+  const from = sent.length;
+  await call('memory_save', { text: 'User keeps the spare key under the flower pot' });
+  searchDown = true;
+  const out = (await call('memory_save', { text: 'User keeps the spare key under the flower pot' })).text as string;
+  searchDown = false;
+  assert.deepEqual(live(from), ['User keeps the spare key under the flower pot'], out);
+});
+
+await check('extracted twice while only the search fails: one copy', async () => {
+  rows = [];
+  const from = sent.length;
+  await capture('User prefers window seats on night trains');
+  const stored = sends;
+  assert.ok(sent.length > from, 'the first one is stored');
+  searchDown = true;
+  logs.length = 0;
+  await capture('User prefers window seats on night trains');
+  assert.ok(logs.some((l) => /extractFacts returned 1 raw facts/.test(l)), 'the second one was extracted');
+  assert.equal(sends, stored);
+  searchDown = false;
+  assert.deepEqual(live(from), ['User prefers window seats on night trains']);
 });
 
 process.exit(failed ? 1 : 0);

@@ -28,6 +28,8 @@ let facts: Array<{ id: string; encryptedBlob: string }> = [];
 let digest: { id: string; encryptedBlob: string } | null = null;
 /** The recall search fails; the digest still loads. */
 let searchDown = false;
+/** Only the word search fails; the newest memories still load. */
+let wordDown = false;
 
 const row = (f: { id: string; encryptedBlob: string }) => ({
   ...f,
@@ -48,6 +50,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const isDigest = (variables.trapdoors ?? []).includes(digestTrapdoor);
   const hits = isDigest ? (digest ? [digest] : []) : facts;
   if (searchDown && !isDigest && !(variables.ids ?? []).includes('digest')) return new Response('down', { status: 503 });
+  if (wordDown && !isDigest && /SearchByBlindIndex/.test(query)) return new Response('down', { status: 502 });
   if (/SearchByBlindIndex/.test(query)) {
     return json({ data: { blindIndexes: hits.map((f) => ({ id: `i-${f.id}`, fact: { id: f.id } })) } });
   }
@@ -207,6 +210,18 @@ const got = await call('memory_get', { path: '01900000-0000-7000-8000-0000000000
 assert.equal(got.disabled, true, JSON.stringify(got));
 assert.match(String(got.error), /do not say that there are no memories/);
 searchDown = false;
+
+// Only the word search fails: recall still finds the newest memories, and says it is incomplete.
+digest = null;
+facts = [fact('f6', 'The bicycle has a brass horn')];
+wordDown = true;
+found = await call('memory_search', { query: 'bicycle' });
+assert.equal(found.incomplete, true, JSON.stringify(found));
+assert.match(JSON.stringify(found.results), /brass horn/);
+warnings.length = 0;
+assert.match(await ask(), /brass horn/);
+assert.ok(warnings.some((w) => /search failed: HTTP 502$/.test(w)), warnings.join(' | '));
+wordDown = false;
 
 console.log('ok - auto-recall');
 process.exit(0);
