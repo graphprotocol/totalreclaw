@@ -371,6 +371,29 @@ export interface WriteChainState {
   chainResolved: boolean;
 }
 
+/**
+ * The lookup a write repeats. If the account could not be registered before, it
+ * is registered first: the relay may refuse the lookup of an unknown account.
+ * While registration still fails, the lookup is tried once, so that the call
+ * stays within a host's time limit.
+ */
+export async function lookupAfterRegistration(
+  state: { register?: () => Promise<unknown> },
+  lookup: (retry: BillingRetryOptions) => Promise<FetchedChainConfig>,
+): Promise<FetchedChainConfig> {
+  let retry = WRITE_BILLING_RETRY;
+  if (state.register) {
+    try {
+      await state.register();
+      state.register = undefined;
+    } catch {
+      console.error('TotalReclaw: Registration with relay failed again.');
+      retry = { attempts: 1, timeoutMs: WRITE_BILLING_RETRY.timeoutMs, backoffMs: [] };
+    }
+  }
+  return lookup(retry);
+}
+
 /** Thrown when a write is attempted with no confirmed DataEdge for this relay. */
 export class DataEdgeUnresolvedError extends Error {
   constructor(serverUrl: string) {

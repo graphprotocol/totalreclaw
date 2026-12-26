@@ -69,6 +69,7 @@ import {
   buildSubgraphOverrides,
   fetchChainConfigWithRetry,
   ensureWriteChainResolved,
+  lookupAfterRegistration,
   assertDataEdgeResolvable,
   STARTUP_BILLING_RETRY,
   WRITE_BILLING_RETRY,
@@ -444,6 +445,8 @@ interface SubgraphState {
    * write to the production default DataEdge.
    */
   chainResolved: boolean;
+  /** Set while the registration has not succeeded; a repeated lookup runs it first. */
+  register?: () => Promise<unknown>;
 }
 
 /**
@@ -501,7 +504,7 @@ function lookupChainConfig(
 async function writeConfigFor(state: SubgraphState): Promise<SubgraphStoreConfig> {
   await ensureWriteChainResolved(
     state,
-    () => lookupChainConfig(state, 'write-time '),
+    () => lookupAfterRegistration(state, (retry) => lookupChainConfig(state, 'write-time ', retry)),
     process.env.TOTALRECLAW_DATA_EDGE_ADDRESS,
     state.serverUrl,
   );
@@ -598,14 +601,16 @@ async function initSubgraphState(
   // client calling register() would be attempting to register with no salt
   // of its own (bundle mode carries none — see the `SubgraphState.salt` doc
   // comment) and would violate the spec even if it somehow succeeded.
+  const register = () =>
+    registerWithServer(SERVER_URL, computeAuthKeyHash(authKey), Buffer.from(salt).toString('hex'), 5000);
+  let registered = false;
   try {
-    const authKeyHashForReg = computeAuthKeyHash(authKey);
-    const saltHexForReg = Buffer.from(salt).toString('hex');
-    await registerWithServer(SERVER_URL, authKeyHashForReg, saltHexForReg, 5000);
+    await register();
+    registered = true;
   } catch {
     // Best-effort — if the relay is unreachable, the billing lookup below may fail too.
     // The server returns 200 for already-registered users, so this only fails on network errors.
-    console.error('TotalReclaw: Registration with relay failed (best-effort, will retry on next start).');
+    console.error('TotalReclaw: Registration with relay failed (best-effort, will retry with the next save).');
   }
 
   // #689: registration runs first (above) so a just-created account's billing
@@ -644,6 +649,7 @@ async function initSubgraphState(
     chainId,
     dataEdgeAddress,
     chainResolved: billingResolved || !!envDataEdge,
+    ...(registered ? {} : { register }),
   };
 }
 

@@ -11,4 +11,5 @@
 - `totalreclaw_pair` without a `mode` opens nothing and tells the agent to ask first. It no longer picks `generate`.
 - The requests for registration, status and account have a time limit.
 - An account with derived keys no longer stops the server when the service cannot be reached at start. A later tool call tries again.
+- When the registration of an account did not succeed, the next save registers it again before it looks up the account.
 - The server answers the host before it has looked up the account, so a slow network no longer delays its start.

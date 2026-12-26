@@ -85,9 +85,9 @@ export interface ServerSetupDeps {
   callTool: (name: string, args: unknown) => Promise<ToolResponse>;
   /** True once an account is loaded. */
   isManagedMode: () => boolean;
-  /** Why a set-up account could not be loaded; `undefined` when there is none. */
   /** Resolves when the start has read the account; absent = nothing to wait for. */
   ready?: () => Promise<void>;
+  /** Why a set-up account could not be loaded; `undefined` when there is none. */
   unconfiguredReason?: () => string | undefined;
 }
 

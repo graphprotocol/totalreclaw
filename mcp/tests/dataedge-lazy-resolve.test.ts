@@ -22,6 +22,8 @@ import * as path from 'node:path';
 import {
   buildSubgraphOverrides,
   ensureWriteChainResolved,
+  lookupAfterRegistration,
+  WRITE_BILLING_RETRY,
   fetchChainConfigWithRetry,
   DataEdgeUnresolvedError,
   type FetchedChainConfig,
@@ -233,5 +235,38 @@ describe('index.ts write sites (#689 static guard)', () => {
 
   it('the old "proceed on the production default" fallback is gone', () => {
     expect(src).not.toMatch(/proceeding without a confirmed DataEdge/);
+  });
+});
+
+describe('a registration that did not succeed', () => {
+  it('is run again before the next save looks up and stores, and only until it worked', async () => {
+    const steps: string[] = [];
+    let relayUp = false;
+    const state: WriteChainState & { register?: () => Promise<unknown> } = {
+      chainId: 100,
+      chainResolved: false,
+      register: async () => {
+        steps.push('register');
+        if (!relayUp) throw new Error('timed out');
+      },
+    };
+    const save = () =>
+      ensureWriteChainResolved(
+        state,
+        () =>
+          lookupAfterRegistration(state, async (retry) => {
+            steps.push(`lookup x${retry.attempts}`);
+            return { chainId: 100, dataEdgeAddress: STAGING_DATA_EDGE, billingResolved: relayUp };
+          }),
+        undefined,
+        STAGING_URL,
+      ).then(() => steps.push('store'));
+
+    await expect(save()).rejects.toBeInstanceOf(DataEdgeUnresolvedError);
+    relayUp = true;
+    await save();
+    await save();
+    expect(steps).toEqual(['register', 'lookup x1', 'register', `lookup x${WRITE_BILLING_RETRY.attempts}`, 'store', 'store']);
+    expect(state.register).toBeUndefined();
   });
 });
