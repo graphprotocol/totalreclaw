@@ -51,7 +51,10 @@ def leave_call() -> None:
 def stop_if_silent(sending: bool = False) -> None:
     silent = _CALL.get()
     if silent and (not sending or "relay" in silent):
-        raise MemoryServiceSilent("no answer from the memory service")
+        exc = MemoryServiceSilent("no answer from the memory service")
+        if sending:
+            exc.nothing_sent = True  # forget and the batch path need not ask
+        raise exc
 
 
 async def ask(

@@ -232,3 +232,28 @@ def test_a_save_on_200_with_errors_says_so(relay, make_state):
     relay.errors = True
     out, _ = call(tools.remember, {"text": "Ann likes green tea"}, make_state(relay.url))
     assert out["error"] == SENTENCE and "no result or error" in out["cause"]
+
+
+def test_a_send_that_was_not_made_is_known(relay):
+    with unreachable.one_call():
+        unreachable._CALL.get().add("relay")
+        with pytest.raises(unreachable.MemoryServiceSilent) as raised:
+            loop_runner.run_sync(userop._submit_userop())
+    assert raised.value.nothing_sent is True
+
+
+def test_the_prefetch_deadline_includes_the_query_embedding(relay, make_state, monkeypatch):
+    relay.silent = ("/",)
+    state = make_state(relay.url)
+    monkeypatch.setattr(unreachable, "REQUEST_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(recall_mod, "_embed_query_or_none", lambda q: time.sleep(0.8))
+    started = time.monotonic()
+    out = recall_mod.auto_recall("tea", state, deadline_s=1.0)
+    assert out == SENTENCE and time.monotonic() - started < 1.5
+
+
+@pytest.mark.parametrize("name,args", [("upgrade", {}), ("top_up", {"pack": "1000"})])
+def test_a_checkout_request_is_bounded_too(relay, make_state, name, args):
+    relay.silent = ("/v1/billing/checkout", "/v1/billing/topup")
+    _, took = call(getattr(tools, name), args, make_state(relay.url))
+    assert took < 4 * LIMIT + 1

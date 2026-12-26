@@ -1134,11 +1134,12 @@ class RelayClient:
 
     async def create_checkout(self) -> CheckoutResponse:
         http = await self._get_http()
-        resp = await http.post(
+        resp = await ask(lambda **kw: http.post(
             f"{self._relay_url}/v1/billing/checkout",
             headers=self._base_headers(),
             json={"wallet_address": self._wallet_address, "tier": "pro"},
-        )
+            **kw,
+        ))
         resp.raise_for_status()
         data = resp.json()
         # The relay returns HTTP 200 even on its own error path, with
@@ -1161,11 +1162,12 @@ class RelayClient:
         Stripe webhook on completion.
         """
         http = await self._get_http()
-        resp = await http.post(
+        resp = await ask(lambda **kw: http.post(
             f"{self._relay_url}/v1/billing/topup",
             headers=self._base_headers(),
             json={"wallet_address": self._wallet_address, "pack": pack},
-        )
+            **kw,
+        ))
         resp.raise_for_status()
         data = resp.json()
         checkout_url = data.get("checkout_url")

@@ -254,6 +254,7 @@ def auto_recall(
         # With a query vector, candidate vectors are needed for cosine
         # reranking and the LSH trapdoors catch paraphrases (#639). Without
         # one they would score 0 anyway: skip downloading them (#647).
+        started = time.monotonic()
         query_embedding = _embed_query_or_none(query)
         search = client.recall(
             query,
@@ -262,10 +263,10 @@ def auto_recall(
             include_embeddings=query_embedding is not None,
             query_embedding=query_embedding,
         )
+        # The deadline covers the query embedding too: wait for what is left.
+        left = max(deadline_s - (time.monotonic() - started), 0.1) if deadline_s else None
         with one_call():
-            results = run_sync(
-                asyncio.wait_for(search, deadline_s) if deadline_s else search
-            )
+            results = run_sync(asyncio.wait_for(search, left) if left else search)
 
         if results:
             return _format_recall_context(results)
