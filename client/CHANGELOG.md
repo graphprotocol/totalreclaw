@@ -7,6 +7,9 @@
 - `@huggingface/transformers` must be 4.3.2 or newer, so that a failed download can be tried again.
 - A failed download of the model on first use no longer ends the program.
 
+### Fixed
+- On-chain writes work after a clean install with a recent npm. The package now lists `tslib`, which `permissionless` needs and does not declare.
+
 ## [1.4.0] - 2026-12-23
 
 Changes since 1.3.0.
