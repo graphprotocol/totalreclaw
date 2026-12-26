@@ -3,6 +3,8 @@
  * relay. A real empty vault still answers with no rows.
  */
 import * as http from 'http';
+import { InMemoryTransport } from '@modelcontextprotocol/server';
+import { createTotalReclawServer } from '../src/server-setup';
 import type { AddressInfo } from 'net';
 import {
   searchSubgraph,
@@ -78,6 +80,35 @@ test.each([403, 503])('HTTP %i: every read fails', async (status) => {
 test('429: every read fails as a denial', async () => {
   answer = () => ({ status: 429, body: { error_code: 'rate_limited', retry_after: 60 } });
   await expect(searchSubgraph(SA, ['t1'], 100, url, AUTH)).rejects.toBeInstanceOf(RelayReadBlocked);
+});
+
+test('errors with an empty field are a failed read', async () => {
+  answer = () => ({ status: 200, body: { data: { blindIndexes: null, facts: null }, errors: [{ message: 'x' }] } });
+  await allFail(url);
+});
+
+test('the memory resource waits for the start', async () => {
+  let done!: () => void;
+  let configured = false;
+  const ready = new Promise<void>((r) => (done = r));
+  const [client, server] = InMemoryTransport.createLinkedPair();
+  const answers: string[] = [];
+  client.onmessage = (m) => answers.push(JSON.stringify(m));
+  const mcp = createTotalReclawServer({
+    callTool: async () => ({ content: [] }),
+    isManagedMode: () => configured,
+    ready: () => ready,
+  });
+  await mcp.connect(server);
+  await client.start();
+  await client.send({ jsonrpc: '2.0', id: 1, method: 'resources/read', params: { uri: 'memory://context/summary' } });
+  await new Promise((r) => setImmediate(r));
+  expect(answers).toEqual([]);
+  configured = true;
+  done();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(answers.join()).toContain('not available with the managed service');
+  await mcp.close();
 });
 
 test('an answer without data is a failed read', async () => {

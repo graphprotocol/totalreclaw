@@ -884,7 +884,10 @@ async function loadDedupCandidates(
     known: (ids) => readKnownIds(
       state.smartAccountAddress, ids, state.serverUrl, Buffer.from(state.authKey).toString('hex'),
     ),
-    failed: (error) => console.error(`Store-time gate: could not check the latest writes (${shortErrorMessage(error)})`),
+    failed: (error) => {
+      onPartial?.();
+      console.error(`Store-time gate: could not check the latest writes (${shortErrorMessage(error)})`);
+    },
   });
   const decryptedCandidates: DecryptedCandidate[] = [];
   // Without the vectors: far cheaper for core to read.
@@ -1964,14 +1967,22 @@ async function handleRecallSubgraph(
     // Set when a query failed: the rows may not be all of them.
     let incomplete = false;
     let failedRead: unknown;
-    let candidates = await searchSubgraph(
-      state.smartAccountAddress,
-      allTrapdoors,
-      maxCandidates,
-      state.serverUrl,
-      Buffer.from(state.authKey).toString('hex'),
-      () => { incomplete = true; },
-    );
+    let candidates: Awaited<ReturnType<typeof searchSubgraph>> = [];
+    try {
+      candidates = await searchSubgraph(
+        state.smartAccountAddress,
+        allTrapdoors,
+        maxCandidates,
+        state.serverUrl,
+        Buffer.from(state.authKey).toString('hex'),
+        () => { incomplete = true; },
+      );
+    } catch (searchErr) {
+      if (searchErr instanceof RelayReadBlocked) throw searchErr;
+      // The recent memories below may still answer.
+      incomplete = true;
+      failedRead = searchErr;
+    }
 
     timer.mark('search');
 

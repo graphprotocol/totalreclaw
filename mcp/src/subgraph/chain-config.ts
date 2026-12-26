@@ -375,8 +375,8 @@ export interface WriteChainState {
 export class DataEdgeUnresolvedError extends Error {
   constructor(serverUrl: string) {
     super(
-      'The TotalReclaw service could not be reached, so nothing was changed. ' +
-        'Check the internet connection and try again in a minute.',
+      'The TotalReclaw service could not be reached or answered with an error, so nothing was changed. ' +
+        'Try again in a minute. If it fails again, check the internet connection.',
     );
     this.name = 'DataEdgeUnresolvedError';
     // For the operator only: the tool answer names no address or setting.

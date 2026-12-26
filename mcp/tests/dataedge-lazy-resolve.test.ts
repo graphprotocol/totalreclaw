@@ -141,7 +141,7 @@ describe('write path with an unresolved DataEdge (#689)', () => {
     const state: WriteChainState = { chainId: 100, chainResolved: false };
     await expect(
       ensureWriteChainResolved(state, async () => ({ chainId: 100, billingResolved: false }), undefined, STAGING_URL),
-    ).rejects.toThrow(/could not be reached, so nothing was changed\. .*try again in a minute\./);
+    ).rejects.toThrow(/could not be reached or answered with an error, so nothing was changed\. Try again in a minute\./);
   });
 
   it('startup timed out, the write-time lookup succeeds: the write goes to the staging DataEdge and the state stays resolved', async () => {

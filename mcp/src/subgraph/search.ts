@@ -107,8 +107,10 @@ async function gqlQuery<T>(
     if (json.errors) {
       console.error(`[search] gqlQuery GraphQL errors:`, JSON.stringify(json.errors));
     }
-    if (!json.data) {
-      console.error(`[search] gqlQuery returned null data, full response:`, JSON.stringify(json).slice(0, 500));
+    // With `errors`, a missing field is a failed read too, not an empty one.
+    const values = Object.values((json.data ?? {}) as Record<string, unknown>);
+    if (!json.data || (json.errors && (values.length === 0 || values.some((v) => v == null)))) {
+      console.error(`[search] gqlQuery returned no data, full response:`, JSON.stringify(json).slice(0, 500));
       throw new RelayReadFailed('TotalReclaw relay read failed: the answer had no data');
     }
     return json.data;
