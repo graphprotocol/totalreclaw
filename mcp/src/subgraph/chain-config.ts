@@ -257,6 +257,14 @@ export async function fetchChainConfig(
 // behaviour (log loudly, proceed) — see `index.ts::initSubgraphState`.
 // ---------------------------------------------------------------------------
 
+/** A bundle account could not start because the relay did not answer. It is tried again. */
+export class BundleLookupFailedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BundleLookupFailedError';
+  }
+}
+
 export interface AssertDataEdgeResolvableOptions {
   /** From `fetchChainConfig`'s result. */
   billingResolved: boolean;
@@ -276,7 +284,7 @@ export interface AssertDataEdgeResolvableOptions {
  */
 export function assertDataEdgeResolvable(opts: AssertDataEdgeResolvableOptions): void {
   if (opts.billingResolved || opts.envDataEdgeOverride) return;
-  throw new Error(
+  throw new BundleLookupFailedError(
     'derived-bundle-v1: cannot resolve environment DataEdge — refusing to guess the production ' +
       `default (${DEFAULT_DATA_EDGE_ADDRESS}). The billing lookup to ` +
       `${opts.serverUrl.replace(/\/+$/, '')}/v1/billing/status failed and no ` +
@@ -318,8 +326,8 @@ export interface BillingRetryOptions {
 
 /** Startup: bounded so a dead relay doesn't stall the MCP host for long (~2 x 8 s + 1 s). */
 export const STARTUP_BILLING_RETRY: BillingRetryOptions = { attempts: 2, timeoutMs: 8000, backoffMs: [1000] };
-/** First write while unresolved: a little more patience, the user is waiting on a write anyway. */
-export const WRITE_BILLING_RETRY: BillingRetryOptions = { attempts: 3, timeoutMs: 10000, backoffMs: [1000, 3000] };
+/** First write while unresolved. Bounded: it comes on top of the start, and a host gives up after about 60 s. */
+export const WRITE_BILLING_RETRY: BillingRetryOptions = { attempts: 2, timeoutMs: 8000, backoffMs: [1000] };
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -363,16 +371,42 @@ export interface WriteChainState {
   chainResolved: boolean;
 }
 
+/**
+ * The lookup a write repeats. If the account could not be registered before, it
+ * is registered first: the relay may refuse the lookup of an unknown account.
+ * While registration still fails, the lookup is tried once, so that the call
+ * stays within a host's time limit.
+ */
+export async function lookupAfterRegistration(
+  state: { register?: () => Promise<unknown> },
+  lookup: (retry: BillingRetryOptions) => Promise<FetchedChainConfig>,
+): Promise<FetchedChainConfig> {
+  let retry = WRITE_BILLING_RETRY;
+  if (state.register) {
+    try {
+      await state.register();
+      state.register = undefined;
+    } catch {
+      console.error('TotalReclaw: Registration with relay failed again.');
+      retry = { attempts: 1, timeoutMs: WRITE_BILLING_RETRY.timeoutMs, backoffMs: [] };
+    }
+  }
+  return lookup(retry);
+}
+
 /** Thrown when a write is attempted with no confirmed DataEdge for this relay. */
 export class DataEdgeUnresolvedError extends Error {
   constructor(serverUrl: string) {
     super(
-      'TotalReclaw could not confirm which DataEdge contract belongs to the relay at ' +
-        `${serverUrl.replace(/\/+$/, '')} (the billing lookup failed after retries), so this write ` +
-        'was NOT sent. Nothing was stored. Retry in a minute once the relay is reachable, or set ' +
-        'TOTALRECLAW_DATA_EDGE_ADDRESS explicitly for this environment.',
+      'The TotalReclaw service could not be reached or answered with an error, so nothing was changed. ' +
+        'Try again in a minute. If it fails again, check the internet connection.',
     );
     this.name = 'DataEdgeUnresolvedError';
+    // For the operator only: the tool answer names no address or setting.
+    console.error(
+      `[write] no contract address from ${serverUrl.replace(/\/+$/, '')}/v1/billing/status after retries; ` +
+        'nothing was sent (TOTALRECLAW_DATA_EDGE_ADDRESS can set it).',
+    );
   }
 }
 

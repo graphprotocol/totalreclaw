@@ -78,7 +78,7 @@ Codex asks whether you're new to TotalReclaw or already have a recovery phrase. 
 
 Open the link in any browser, on this computer or your phone, and enter the PIN. Then:
 
-- **New to TotalReclaw:** the page creates your 12-word recovery phrase. Write it down on paper or save it in a password manager, then retype 3 of the words to confirm. It is the only way back into your memories if you lose this computer.
+- **New to TotalReclaw:** the page creates your 12-word recovery phrase. Write it down on paper or save it in a password manager, then tick the box on the page to confirm. It is the only way back into your memories if you lose this computer.
 - **Already have a phrase:** type it into the page, never into the chat.
 
 The link works for about 10 minutes. If it expires, ask Codex for a new one. When the page says you're all set, go back to Codex and say you're done.

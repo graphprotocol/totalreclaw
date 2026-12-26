@@ -69,6 +69,7 @@ import {
   buildSubgraphOverrides,
   fetchChainConfigWithRetry,
   ensureWriteChainResolved,
+  lookupAfterRegistration,
   assertDataEdgeResolvable,
   STARTUP_BILLING_RETRY,
   WRITE_BILLING_RETRY,
@@ -80,7 +81,13 @@ import {
 import type { UnusableCredentials } from './dispatch.js';
 import { bundleVaultToBuffers, redactedBundleSummary, type DerivedBundleV1 } from './subgraph/bundle.js';
 import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
-import { RelayReadBlocked, readBlockToolResult, withReadPauseNotice } from './subgraph/read-block.js';
+import {
+  RelayReadBlocked,
+  RelayReadFailed,
+  readBlockToolResult,
+  recallFailurePayload,
+  withReadPauseNotice,
+} from './subgraph/read-block.js';
 import { liveDecayScore } from './subgraph/decay.js';
 import {
   MemoryBeingForgottenError,
@@ -145,7 +152,7 @@ import {
   normalizeForce,
   normalizeReplaces,
   replacesNotFoundResult,
-  rememberInputError,
+  rememberInputError, acceptTextAsFact,
 } from './remember-gate.js';
 import { decideAutoItem, type AutoCore } from './subgraph/auto-remember.js';
 import { blobSource, protectedTargetReason } from './subgraph/protected-target.js';
@@ -438,6 +445,8 @@ interface SubgraphState {
    * write to the production default DataEdge.
    */
   chainResolved: boolean;
+  /** Set while the registration has not succeeded; a repeated lookup runs it first. */
+  register?: () => Promise<unknown>;
 }
 
 /**
@@ -495,7 +504,7 @@ function lookupChainConfig(
 async function writeConfigFor(state: SubgraphState): Promise<SubgraphStoreConfig> {
   await ensureWriteChainResolved(
     state,
-    () => lookupChainConfig(state, 'write-time '),
+    () => lookupAfterRegistration(state, (retry) => lookupChainConfig(state, 'write-time ', retry)),
     process.env.TOTALRECLAW_DATA_EDGE_ADDRESS,
     state.serverUrl,
   );
@@ -592,14 +601,16 @@ async function initSubgraphState(
   // client calling register() would be attempting to register with no salt
   // of its own (bundle mode carries none — see the `SubgraphState.salt` doc
   // comment) and would violate the spec even if it somehow succeeded.
+  const register = () =>
+    registerWithServer(SERVER_URL, computeAuthKeyHash(authKey), Buffer.from(salt).toString('hex'), 5000);
+  let registered = false;
   try {
-    const authKeyHashForReg = computeAuthKeyHash(authKey);
-    const saltHexForReg = Buffer.from(salt).toString('hex');
-    await registerWithServer(SERVER_URL, authKeyHashForReg, saltHexForReg);
+    await register();
+    registered = true;
   } catch {
     // Best-effort — if the relay is unreachable, the billing lookup below may fail too.
     // The server returns 200 for already-registered users, so this only fails on network errors.
-    console.error('TotalReclaw: Registration with relay failed (best-effort, will retry on next start).');
+    console.error('TotalReclaw: Registration with relay failed (best-effort, will retry with the next save).');
   }
 
   // #689: registration runs first (above) so a just-created account's billing
@@ -638,6 +649,7 @@ async function initSubgraphState(
     chainId,
     dataEdgeAddress,
     chainResolved: billingResolved || !!envDataEdge,
+    ...(registered ? {} : { register }),
   };
 }
 
@@ -862,6 +874,7 @@ async function keptFromAutoReplace(
 async function loadDedupCandidates(
   state: SubgraphState,
   allIndices: string[],
+  onPartial?: () => void,
 ): Promise<DecryptedCandidate[]> {
   const candidates = await searchSubgraph(
     state.smartAccountAddress,
@@ -869,6 +882,7 @@ async function loadDedupCandidates(
     STORE_DEDUP_MAX_CANDIDATES,
     state.serverUrl,
     Buffer.from(state.authKey).toString('hex'),
+    onPartial,
   );
   const rows = await recentWrites.candidates(state.smartAccountAddress, candidates, {
     payloadId: (id) => toPayloadId(state.smartAccountAddress, id),
@@ -876,7 +890,10 @@ async function loadDedupCandidates(
     known: (ids) => readKnownIds(
       state.smartAccountAddress, ids, state.serverUrl, Buffer.from(state.authKey).toString('hex'),
     ),
-    failed: (error) => console.error(`Store-time gate: could not check the latest writes (${shortErrorMessage(error)})`),
+    failed: (error) => {
+      onPartial?.();
+      console.error(`Store-time gate: could not check the latest writes (${shortErrorMessage(error)})`);
+    },
   });
   const decryptedCandidates: DecryptedCandidate[] = [];
   // Without the vectors: far cheaper for core to read.
@@ -935,7 +952,7 @@ async function handleRememberSubgraph(
   // this map when the call ends was not sent: its yes is put back.
   const putBacks = new Map<object, () => void>();
   try {
-    return await rememberSubgraph(state, args, opts, putBacks);
+    return await rememberSubgraph(state, acceptTextAsFact(args), opts, putBacks);
   } finally {
     for (const putBack of putBacks.values()) putBack();
   }
@@ -1181,8 +1198,10 @@ async function rememberSubgraph(
     pendingRecords.push(tombstonePayload);
     return true;
   };
-  const explicitDepsFor = (queryIndices: string[]): ExplicitItemDeps => ({
-    loadCandidates: () => loadDedupCandidates(state, queryIndices),
+  /** Facts stored without a full duplicate check, because a read failed. */
+  const uncheckedIds = new Set<string>();
+  const explicitDepsFor = (queryIndices: string[], onPartial: () => void): ExplicitItemDeps => ({
+    loadCandidates: () => loadDedupCandidates(state, queryIndices, onPartial),
     lookupFact: createForgetLookup({
       owner: state.smartAccountAddress,
       cache: recentWrites,
@@ -1232,6 +1251,7 @@ async function rememberSubgraph(
       // silent replace.
       let replaceId: string | undefined;
       let pinnedReplace = false;
+      let unchecked = false;
       if (!internalAuto) {
         // `replaces` as a payload id, from either form (DataEdge V1 and V2).
         // Another account's id is refused before anything is read or written.
@@ -1256,7 +1276,7 @@ async function rememberSubgraph(
         }
         const outcome: ExplicitItemOutcome = STORE_DEDUP_ENABLED
           ? await gateExplicitItem(
-              explicitDepsFor(gateQueryIndices),
+              explicitDepsFor(gateQueryIndices, () => { unchecked = true; }),
               {
                 text: item.text,
                 embedding,
@@ -1278,6 +1298,7 @@ async function rememberSubgraph(
         }
         replaceId = outcome.replaceId;
         pinnedReplace = !!outcome.pinned;
+        unchecked = unchecked || !!outcome.unchecked;
       }
 
       // Poller path (auto mode): core plan -> judge with the server's own LLM
@@ -1336,6 +1357,7 @@ async function rememberSubgraph(
 
       // Build the fact id up-front so contradiction detection can reference it.
       const factId = crypto.randomUUID();
+      if (unchecked) uncheckedIds.add(factId);
 
       // Phase 2 Slice 2d: contradiction detection + auto-resolution.
       //
@@ -1650,6 +1672,7 @@ async function rememberSubgraph(
   const place = (r: (typeof results)[number]) => positions.get(r) ?? byFactId.get(r.fact_id) ?? 0;
   results.sort((a, b) => place(a) - place(b));
   const answers = mergeBlockedResults(results, blockedResults);
+  const notChecked = results.some((r) => r.success && uncheckedIds.has(r.fact_id));
   // The automatic capture answers nobody: one line, without text (#1075).
   const leftOut = internalAuto ? results.filter((r) => r.action === 'skipped_forgotten').length : 0;
   if (leftOut > 0) console.error(`[forget] left out ${leftOut} captured memories that state forgotten ones`);
@@ -1670,6 +1693,12 @@ async function rememberSubgraph(
         possible_duplicates: possibleDuplicates,
         replaced: replacedIds.size,
         mode: 'subgraph',
+        ...(notChecked
+          ? {
+              duplicate_check: 'not_done',
+              note: 'Stored, but the existing memories could not be read, so it was not checked for duplicates.',
+            }
+          : {}),
         ...(batchError ? { ...batchFields, error: batchError } : {}),
       }),
     }],
@@ -1941,13 +1970,25 @@ async function handleRecallSubgraph(
 
     // 4. Search the subgraph
     const maxCandidates = getMaxCandidatePool(k);
-    let candidates = await searchSubgraph(
-      state.smartAccountAddress,
-      allTrapdoors,
-      maxCandidates,
-      state.serverUrl,
-      Buffer.from(state.authKey).toString('hex'),
-    );
+    // Set when a query failed: the rows may not be all of them.
+    let incomplete = false;
+    let failedRead: unknown;
+    let candidates: Awaited<ReturnType<typeof searchSubgraph>> = [];
+    try {
+      candidates = await searchSubgraph(
+        state.smartAccountAddress,
+        allTrapdoors,
+        maxCandidates,
+        state.serverUrl,
+        Buffer.from(state.authKey).toString('hex'),
+        () => { incomplete = true; },
+      );
+    } catch (searchErr) {
+      if (searchErr instanceof RelayReadBlocked) throw searchErr;
+      // The recent memories below may still answer.
+      incomplete = true;
+      failedRead = searchErr;
+    }
 
     timer.mark('search');
 
@@ -1973,6 +2014,8 @@ async function handleRecallSubgraph(
       // answered just before the pause began.
       if (broadenedErr instanceof RelayReadBlocked) throw broadenedErr;
       // Non-fatal — trapdoor results still work
+      incomplete = true;
+      failedRead = broadenedErr;
     }
 
     // Rows surely removed here a moment ago; the index may still list them.
@@ -1984,6 +2027,8 @@ async function handleRecallSubgraph(
     candidateCount = candidates.length;
 
     if (candidates.length === 0) {
+      // Nothing found and a failed read is not an empty vault.
+      if (incomplete) throw failedRead ?? new RelayReadFailed('a query failed');
       timer.emit({ candidates: 0, k, outcome: 'empty' });
       return buildRecallResponse({ memories: [], latency_ms: Date.now() - startTime, mode: 'subgraph' }, []);
     }
@@ -2100,6 +2145,9 @@ async function handleRecallSubgraph(
         broadened_search: true,
         mode: 'subgraph',
         query_intent: intent,
+        ...(incomplete
+          ? { incomplete: true, note: 'Some memories could not be read just now, so this list may be missing some.' }
+          : {}),
       },
       reranked.map((r) => ({
         type: typeMap.get(r.id) ?? 'claim',
@@ -2116,17 +2164,16 @@ async function handleRecallSubgraph(
       });
     }
     timer.emit({ candidates: candidateCount, k, outcome: 'error' });
-    const message = error instanceof Error ? error.message : 'Unknown error';
     return {
       content: [{
         type: 'text',
         text: JSON.stringify({
-          memories: [],
+          ...recallFailurePayload(error),
           latency_ms: Date.now() - startTime,
-          error: `Failed to recall memories: ${message}`,
           mode: 'subgraph',
         }),
       }],
+      isError: true,
     };
   }
 }
@@ -2872,7 +2919,40 @@ async function main(): Promise<void> {
   // (keychain / unknown version) starts UNCONFIGURED with the reason on
   // every tool call, and a bundle that fails validation is FATAL (rethrown,
   // never a silent downgrade).
-  await credentialActivator.activate('startup');
+  //
+  // Not awaited before serving: with an account, activation asks the relay
+  // (with retries), and a host that waits for `initialize` gives up first.
+  // Tool calls wait for it.
+  const activation = credentialActivator.activate('startup');
+  activation.catch(() => {}); // handled by the `await` below
+
+  // Serve MCP over stdio in both protocol eras (DEP-15): the SDK's stdio
+  // entry reads the client's opening message (`initialize` → 2025-11-25,
+  // `server/discover` / per-request `_meta` → 2026-07-28) and builds the
+  // server from this factory. Started here (not at module load) so importing
+  // this file in tests does not stand up a server or connect a transport.
+  serveTotalReclawStdio(
+    {
+      callTool: async (name, args) => {
+        // Help must answer while the account lookup is still waiting.
+        if (name !== 'totalreclaw_support') await activation;
+        return callToolHandler(name, args);
+      },
+      isManagedMode: () => !!subgraphState,
+      unconfiguredReason: () => unusableCredentials?.message,
+      ready: () => activation,
+    },
+    {
+      onServerCreated: (created) => {
+        server = created;
+        const prevInit = created.oninitialized;
+        created.oninitialized = () => {
+          logClientOnce();
+          prevInit?.();
+        };
+      },
+    },
+  );
 
   // ── Trajectory poller (mcp-server 3.3.0-rc.3) ─────────────────────────
   // Auto-extraction without relying on OpenClaw plugin's `agent_end` hook
@@ -2890,30 +2970,8 @@ async function main(): Promise<void> {
   // with the explicit `totalreclaw_remember` tool. Phrase-safety: the
   // recovery phrase never crosses into the extraction LLM — see the
   // top-of-file rationale in `extraction/extractor.ts`.
+  await activation;
   startPollerSafely();
-
-  // Serve MCP over stdio in both protocol eras (DEP-15): the SDK's stdio
-  // entry reads the client's opening message (`initialize` → 2025-11-25,
-  // `server/discover` / per-request `_meta` → 2026-07-28) and builds the
-  // server from this factory. Started here (not at module load) so importing
-  // this file in tests does not stand up a server or connect a transport.
-  serveTotalReclawStdio(
-    {
-      callTool: callToolHandler,
-      isManagedMode: () => !!subgraphState,
-      unconfiguredReason: () => unusableCredentials?.message,
-    },
-    {
-      onServerCreated: (created) => {
-        server = created;
-        const prevInit = created.oninitialized;
-        created.oninitialized = () => {
-          logClientOnce();
-          prevInit?.();
-        };
-      },
-    },
-  );
 }
 
 function startPollerSafely(): void {

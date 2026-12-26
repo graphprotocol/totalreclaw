@@ -28,9 +28,9 @@ Store without being asked whenever the user shares preferences, personal info, d
 MUST call totalreclaw_forget ONLY when the user asks to forget, delete or remove a memory. NEVER forget the old memory on a correction (new car, new city): call totalreclaw_remember with replaces=<old fact id>. Unsure? Ask.
 
 ## Setup
-"not_configured": Call totalreclaw_pair, give the user the link + PIN. The phrase is created or entered in a browser only, never in config, env vars or chat. On "You're all set" the tools work at once, no restart (if not_configured persists, reopen the app).
+"not_configured": Ask: new, or has phrase? Call totalreclaw_pair (generate/import), give the link + PIN. Phrase: in a browser only, never in config, env vars or chat. On "You're all set" the tools work at once, no restart (if not_configured persists, reopen the app).
 
-## Everything else
+## Other
 "quota_exceeded" -> tell the user, offer totalreclaw_status / totalreclaw_upgrade, stop storing. "pin that" -> totalreclaw_pin. Migrating -> Hermes or OpenClaw (Pro). "file that under X" -> totalreclaw_set_scope. End of a substantive chat -> totalreclaw_debrief. Guide: totalreclaw://guide.`;
 
 // Keep backward-compat export name (some callers may still reference it)
@@ -55,7 +55,7 @@ TotalReclaw uses a 12-word BIP-39 recovery phrase as the user's identity. The ph
 - Setup is totalreclaw_pair (link + PIN). The phrase is created or entered in the browser during totalreclaw_pair, never in chat, in a config file, in an env var or in a secret store, and never through you.
 
 ## Setup
-If a tool returns "not_configured", offer totalreclaw_pair. It returns a URL and a PIN. The user opens the URL in a browser, the browser creates or imports the phrase, and only ciphertext reaches this server. When the page says "You're all set", the memory tools work in this chat right away; no restart is needed. If a tool still returns not_configured, ask the user to fully quit and reopen this app. The link lasts about 10 minutes. If the install is already set up, totalreclaw_pair refuses with already_configured and opens nothing: tell the user they are set up. Only if the user explicitly asks to switch to a different account, call it again with replace=true; that opens a replace session, and the user confirms the replacement on the pairing page (you cannot confirm it for them).
+If a tool returns "not_configured", offer totalreclaw_pair. First ask whether the user is new (mode "generate") or already has a recovery phrase (mode "import"). It returns a URL and a PIN. The user opens the URL in a browser, the browser creates or imports the phrase, and only ciphertext reaches this server. When the page says "You're all set", the memory tools work in this chat right away; no restart is needed. If a tool still returns not_configured, ask the user to fully quit and reopen this app. The link lasts about 10 minutes. If the install is already set up, totalreclaw_pair refuses with already_configured and opens nothing: tell the user they are set up. Only if the user explicitly asks to switch to a different account, call it again with replace=true; that opens a replace session, and the user confirms the replacement on the pairing page (you cannot confirm it for them).
 The totalreclaw_setup tool was removed in 3.2.1 because it returned the phrase through tool output.
 
 ## Recall
@@ -228,6 +228,7 @@ INVOKE WHEN USER SAYS:
 - "set up totalreclaw" / "set up my account"
 - "I don't have a totalreclaw recovery phrase yet" / "create a totalreclaw account"
 - ANY tool returns "not_configured" — propose this tool BEFORE asking the user to edit MCP config.
+ASK FIRST: is the user new, or do they already have a recovery phrase? New → mode="generate". Has one → mode="import". Do not choose for them: a new phrase opens an empty vault.
 DOES: opens a relay pairing session, returns {url, pin, expires_at_ms}. Hand the URL + PIN to the user — they open the URL in any browser, the BROWSER generates (or imports) a 12-word phrase, encrypts it, uploads ciphertext to this MCP server. Server decrypts in-memory, writes ~/.totalreclaw/credentials.json (mode 0600). Phrase NEVER touches LLM context, chat transcript, stdout, or logs.
 AFTER PAIRING: when the page says "You're all set", the server loads the new credentials by itself, so the memory tools work in this chat right away with no restart. If one still returns not_configured, ask the user to fully quit and reopen their MCP host (Claude Desktop / Cursor / Claude Code). The link lasts about 10 minutes.
 WHEN NOT TO USE:

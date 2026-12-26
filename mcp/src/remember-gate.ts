@@ -123,7 +123,7 @@ export function gateStopResult(
       'A similar memory is already stored; its text is in existing_text. ' +
       `If the new text corrects or updates it, call ${toolName} again with replaces="${m.fact_id}", ` +
       'then tell the user what you replaced. ' +
-      'If it is a separate fact, call again with force=true. ' +
+      'If it is a separate fact, send this one fact again with force=true. Never use force on a first try. ' +
       'If it says the same thing, do nothing.' +
       pinned,
   };
@@ -139,6 +139,13 @@ export function normalizeReplaces(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const t = raw.trim();
   return t.length > 0 ? t : undefined;
+}
+
+/** Some hosts send a single fact as `text`, the name the `facts[]` items use. */
+export function acceptTextAsFact(args: unknown): unknown {
+  const input = args as { fact?: unknown; facts?: unknown; text?: unknown } | null | undefined;
+  if (typeof input?.text !== 'string' || input.fact !== undefined || input.facts !== undefined) return args;
+  return { ...input, fact: input.text };
 }
 
 /**

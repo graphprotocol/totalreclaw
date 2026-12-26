@@ -131,7 +131,7 @@ function installDeps(server, plat) {
   ];
   if (!plat.universal) args.push(`--os=${plat.os}`, `--cpu=${plat.cpu}`);
   log(`npm ${args.join(' ')}`);
-  run('npm', args, { cwd: server, env: { ...process.env, ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip' } });
+  run('npm', args, { cwd: server, env: { ...process.env, ONNXRUNTIME_NODE_INSTALL: 'skip' } });
 }
 
 function dirBytes(p) {

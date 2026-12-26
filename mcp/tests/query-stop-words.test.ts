@@ -41,9 +41,9 @@ describe('call-site wiring in index.ts', () => {
 
   it('both write-gate sites query with the separate query list, not allIndices', () => {
     expect(INDEX_SRC).toMatch(/const gateQueryIndices = \[\.\.\.generateQueryBlindIndices\(item\.text\), \.\.\.lshIndices\]/);
-    expect(INDEX_SRC).toContain('explicitDepsFor(gateQueryIndices)');
+    expect(INDEX_SRC).toContain('explicitDepsFor(gateQueryIndices,');
     expect(INDEX_SRC).toMatch(/loadDedupCandidates\(state, gateQueryIndices\)/);
-    expect(INDEX_SRC).toMatch(/explicitDepsFor = \(queryIndices: string\[\]\)[^]*?loadDedupCandidates\(state, queryIndices\)/);
+    expect(INDEX_SRC).toMatch(/explicitDepsFor = \(queryIndices: string\[\], [^]*?loadDedupCandidates\(state, queryIndices,/);
     expect(INDEX_SRC).not.toMatch(/loadDedupCandidates\(state, allIndices\)/);
     expect(INDEX_SRC).not.toContain('explicitDepsFor(allIndices)');
   });

@@ -37,9 +37,9 @@ describe('lookupFactById', () => {
     expect(r.state).toBe('active');
     if (r.state === 'active') expect(r.fact.id).toBe('f1');
   });
-  test('HTTP 500 is absent', async () => {
+  test('HTTP 500 is a failed read, not an absent fact', async () => {
     stub({}, false, 500);
-    expect(await call()).toEqual({ state: 'absent' });
+    await expect(call()).rejects.toThrow('HTTP 500');
   });
   test('an unreadable answer is absent, never a row', async () => {
     stub({ data: { facts: [{ id: 'f1' }] } });

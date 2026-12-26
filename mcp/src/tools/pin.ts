@@ -9,6 +9,7 @@
  * user's point of view.
  */
 
+import { readFailureCause } from '../subgraph/read-block.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -642,7 +643,16 @@ export async function executePinOperation(
   const factId = own.id;
 
   // 1. Fetch the existing fact
-  const existing = await deps.fetchFactById(factId);
+  let existing: SubgraphSearchFact | null;
+  try {
+    existing = await deps.fetchFactById(factId);
+  } catch (err) {
+    return {
+      success: false,
+      fact_id: factId,
+      error: `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
+    };
+  }
   if (!existing) {
     return {
       success: false,

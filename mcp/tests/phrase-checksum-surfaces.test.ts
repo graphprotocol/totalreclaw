@@ -121,7 +121,7 @@ describe('totalreclaw_pair with a refused phrase', () => {
     });
     await handlePair(
       {},
-      { replace: true },
+      { replace: true, mode: 'import' },
       { credentialsPath, getUnusableCredentials: () => unusable('file'), openSession },
     ).catch(() => undefined);
     expect(openSession).toHaveBeenCalledWith(expect.objectContaining({ replace: true }));

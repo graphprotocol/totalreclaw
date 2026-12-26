@@ -32,7 +32,7 @@
  * the relay's pairing session expires (the `expires_at` the relay returns,
  * 10 minutes on the current relay, plus a short grace). It used to stop
  * after 60 seconds, which closed the session before a user in generate mode
- * could write down 12 words and retype 3 of them. Credentials are read at
+ * could write down 12 words. Credentials are read at
  * startup (`index.ts` `main()`) and, since 3.6.1, again once this task has
  * written credentials.json (`onCredentialsWritten`, no arguments: the server
  * re-reads the file from disk through the same validated path as startup), so
@@ -112,7 +112,7 @@ const PAIR_WAIT_MAX_MS = 15 * 60_000;
  * How long the background task keeps the relay WebSocket open waiting for
  * the browser's upload: until the relay's pairing session expires, plus
  * {@link PAIR_WAIT_GRACE_MS}. The user has to finish the whole browser step
- * (PIN, then writing down 12 words and retyping 3 in generate mode) inside
+ * (PIN, then writing down 12 words in generate mode) inside
  * this window. Falls back to {@link RELAY_PAIR_SESSION_TTL_MS} when
  * `expiresAt` is unparsable or already in the past by the local clock, and
  * is clamped to [1 min, 15 min]. Exported for tests.
@@ -142,8 +142,7 @@ export const pairToolDefinition = {
         description:
           '"generate" = the browser will create a NEW recovery phrase. "import" = the ' +
           'browser will accept an EXISTING phrase that the user pastes in their browser ' +
-          '(never through chat).',
-        default: 'generate',
+          '(never through chat). Required: ask the user which one applies first.',
       },
       replace: {
         type: 'boolean',
@@ -706,6 +705,10 @@ export const ALREADY_CONFIGURED_MESSAGE =
   'account on another device happens on that device, not here.) If the user just finished ' +
   'pairing, TotalReclaw already works in this chat; if a memory tool still returns not_configured, ask them to fully quit and reopen this app.';
 
+const MODE_REQUIRED_MESSAGE =
+  'Nothing was opened. First ask the user if they are new to TotalReclaw or already have a ' +
+  'recovery phrase. Then call totalreclaw_pair again with mode "generate" (new) or "import" (has a phrase).';
+
 /** Refusal when a credentials file exists that this server doesn't (yet) use: same text. */
 export const CREDENTIALS_FILE_EXISTS_MESSAGE = ALREADY_CONFIGURED_MESSAGE;
 
@@ -781,7 +784,17 @@ export async function handlePair(
   }
 
   const rawMode = args?.mode;
-  const mode: 'generate' | 'import' = rawMode === 'import' ? 'import' : 'generate';
+  // No default: a new phrase for a user who has one opens an empty vault.
+  if (rawMode !== 'generate' && rawMode !== 'import') {
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({ error: 'mode_required', message: MODE_REQUIRED_MESSAGE }),
+      }],
+      isError: true,
+    };
+  }
+  const mode: 'generate' | 'import' = rawMode;
 
   const relayBaseUrl = opts.relayBaseUrl ?? resolvePairRelayUrl();
   const serverUrl = opts.serverUrl ?? process.env.TOTALRECLAW_SERVER_URL ?? 'https://api.totalreclaw.xyz';
@@ -895,7 +908,7 @@ export async function handlePair(
 export function pairInstructions(mode: 'generate' | 'import', minutesLeft: number): string[] {
   const phraseStep =
     mode === 'generate'
-      ? `The page creates a NEW 12-word recovery phrase. The user writes it down somewhere safe (paper or a password manager) and retypes 3 of the words to confirm. That phrase is the only way to recover their memories.`
+      ? `The page creates a NEW 12-word recovery phrase. The user writes it down somewhere safe (paper or a password manager) and ticks a box on the page to confirm. That phrase is the only way to recover their memories.`
       : `The user enters their EXISTING 12-word recovery phrase on the page, never in this chat.`;
   return [
     `Give the user the link and the 6-digit PIN above. They open the link in a browser (on this computer or their phone) and enter the PIN there.`,

@@ -70,11 +70,11 @@ After the user installs, restart any agent session so the new MCP server is load
 
 When the user asks to "set up TotalReclaw" or wants to remember something but has no credentials yet:
 
-1. Call the `totalreclaw__totalreclaw_pair` tool with `{"mode": "generate"}` (or `{"mode": "import"}` if the user has an existing recovery phrase to restore).
+1. Ask the user if they are new to TotalReclaw or already have a recovery phrase. Do not choose for them: a new phrase opens an empty vault. Then call `totalreclaw__totalreclaw_pair` with `{"mode": "generate"}` (new) or `{"mode": "import"}` (has a phrase).
 2. The tool returns `{"url": "...", "pin": "...", "expires_at_ms": ...}`.
-3. Emit one user-facing line: "Open <url> in your browser. Enter PIN <pin>. Generate or paste a 12-word recovery phrase. Reply `done` once it's sealed."
+3. Emit one user-facing line: "Open <url> in your browser. Enter PIN <pin>. On that page, generate or enter your 12-word recovery phrase. Reply `done` once it's sealed."
 4. Wait for the user to say `done`. The browser handles phrase generation/import; the MCP server writes credentials silently.
-5. Confirm: "✓ You're set up on the TotalReclaw free tier — 250 memories/month on Gnosis mainnet, E2E encrypted. https://totalreclaw.xyz/pricing. Ask me to remember anything."
+5. Confirm: "✓ You're set up, E2E encrypted. A new account is on the free tier (250 memories/month on Gnosis mainnet). https://totalreclaw.xyz/pricing. Ask me to remember anything."
 
 If the user already has credentials, `totalreclaw__totalreclaw_status` shows the account and you can skip setup.
 

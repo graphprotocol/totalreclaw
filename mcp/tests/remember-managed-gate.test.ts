@@ -142,7 +142,7 @@ describe('managed explicit remember: gate outcomes', () => {
     expect(r.reason).toBe(
       'A similar memory is already stored; its text is in existing_text. ' +
         'If the new text corrects or updates it, call totalreclaw_remember again with replaces="old-1", then tell the user what you replaced. ' +
-        'If it is a separate fact, call again with force=true. ' +
+        'If it is a separate fact, send this one fact again with force=true. Never use force on a first try. ' +
         'If it says the same thing, do nothing.',
     );
   });
