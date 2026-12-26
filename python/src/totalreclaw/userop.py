@@ -46,7 +46,7 @@ from .grant import (
     encode_install_signature,
     sign_digest,
 )
-from .unreachable import ask, stop_if_silent
+from .unreachable import UnusableAnswer, ask, stop_if_silent
 from .relay import (
     RelayWriteQuotaExceeded,
     _client_header_value,
@@ -510,6 +510,10 @@ class _StageError(RuntimeError):
         self.stage = stage
         #: The parsed JSON-RPC ``error`` object, when the relay sent one.
         self.rpc_error = rpc_error
+
+
+class _UnusableStageError(_StageError, UnusableAnswer):
+    """A stage whose answer could not be used."""
 
 
 class _SendAmbiguous(RuntimeError):
@@ -1583,7 +1587,8 @@ async def _build_sign_send(
             sponsor_data["error"] if isinstance(sponsor_data["error"], dict) else None,
         )
     else:
-        raise _StageError("pm_sponsorUserOperation returned no result or error", "sponsor")
+        # Not a JSON-RPC answer at all (a 200 with ``errors``, say).
+        raise _UnusableStageError("pm_sponsorUserOperation returned no result or error", "sponsor")
 
     # Hash and sign with the EOA key (Rust core; EIP-191 prefix applied there).
     user_op_hash = compute_user_op_hash(user_op, ENTRYPOINT_V07, ctx.chain_id)

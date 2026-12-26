@@ -226,3 +226,9 @@ def test_a_save_says_when_it_was_not_checked_for_duplicates(relay, make_state, m
     assert out["stored"] is True
     assert out.get("duplicate_check") == ("not_done" if down else None)
     assert ("not checked for duplicates" in out.get("note", "")) is down
+
+
+def test_a_save_on_200_with_errors_says_so(relay, make_state):
+    relay.errors = True
+    out, _ = call(tools.remember, {"text": "Ann likes green tea"}, make_state(relay.url))
+    assert out["error"] == SENTENCE and "no result or error" in out["cause"]

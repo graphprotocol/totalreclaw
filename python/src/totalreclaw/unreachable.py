@@ -70,11 +70,15 @@ async def ask(
         raise
 
 
+class UnusableAnswer(RuntimeError):
+    """The service answered with something that is not an answer."""
+
+
 def is_unreachable(exc: BaseException) -> bool:
     """No connection, no answer in time, a server error or an unusable answer."""
     from totalreclaw.relay import SubgraphQueryError
 
-    if isinstance(exc, (httpx.TransportError, SubgraphQueryError)):
+    if isinstance(exc, (httpx.TransportError, SubgraphQueryError, UnusableAnswer)):
         return True
     return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
 
