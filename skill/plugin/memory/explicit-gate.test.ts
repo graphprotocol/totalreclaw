@@ -119,6 +119,13 @@ await check('gate failure (candidate load throws) fails open → proceed', async
   assert.equal((await gateExplicitSave(deps, { text: 'x' })).kind, 'proceed');
 });
 
+await check('a failed or partial read of the candidates is reported as not checked', async () => {
+  const failed = mkDeps([], {}, { loadCandidates: async () => { throw Object.assign(new Error('x'), { name: 'VaultReadError' }); } });
+  assert.equal(((await gateExplicitSave(failed.deps, { text: 'x' })) as any).unchecked, true);
+  const partial = mkDeps([], {}, { loadCandidates: async (_t, _e, _l, onPartial) => { onPartial?.(); return []; } });
+  assert.equal(((await gateExplicitSave(partial.deps, { text: 'x' })) as any).unchecked, true);
+});
+
 await check('replaces: unknown id → ok:false, nothing written, no candidate load', async () => {
   const { deps, calls } = mkDeps([]);
   const r = ((await gateExplicitSave(deps, { text: 'x', replaces: 'nope' })) as any).result;

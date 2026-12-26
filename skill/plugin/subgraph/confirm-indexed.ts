@@ -130,7 +130,7 @@ export async function confirmIndexed(
   const poster =
     options.poster ??
     (async (url, b, h) => {
-      const r = await fetch(url, { method: 'POST', headers: h, body: b });
+      const r = await fetch(url, { method: 'POST', headers: h, body: b, signal: AbortSignal.timeout(12_000) });
       return { ok: r.ok, status: r.status, text: () => r.text() };
     });
 

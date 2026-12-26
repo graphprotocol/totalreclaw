@@ -171,7 +171,8 @@ async function dispatch(
       ok: false,
       op,
       fact_id,
-      error: `${op} failed: ${err instanceof Error ? err.message : String(err)}`,
+      error: `${op} failed: ${err instanceof Error ? err.message : String(err)}` +
+        ((err as { name?: string } | null)?.name === 'VaultReadError' ? '. Nothing was changed: the memory could not be read. Try again later.' : ''),
     };
   }
 }

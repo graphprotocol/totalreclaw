@@ -75,6 +75,7 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
 
     let replaceId: string | undefined;
     let pinned: boolean | undefined;
+    let unchecked: boolean | undefined;
     if (ctx.gate) {
       try {
         const outcome = await ctx.gate({
@@ -100,6 +101,7 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
         }
         replaceId = outcome.replaceId;
         pinned = outcome.pinned;
+        unchecked = outcome.unchecked;
       } catch (e) {
         // A bad `replaces` must never fall through to a plain store.
         const msg = e instanceof Error ? e.message : String(e);
@@ -132,8 +134,18 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
       if (!ctx.gate) return { ok: true, stored };
       if (stored > 0) {
         return replaceId
-          ? { ok: true, stored, action: 'replaced', details: { replaced_fact_id: replaceId, ...pin } }
-          : { ok: true, stored, action: 'stored' };
+          ? { ok: true, stored, action: 'replaced', details: { replaced_fact_id: replaceId, ...pin }, ...(unchecked ? { duplicate_check: 'not_done' as const } : {}) }
+          : {
+              ok: true,
+              stored,
+              action: 'stored',
+              ...(unchecked
+                ? {
+                    duplicate_check: 'not_done' as const,
+                    message: 'Saved, but the existing memories could not be read, so it was not checked for duplicates.',
+                  }
+                : {}),
+            };
       }
       return { ok: true, stored: 0, action: 'skipped' };
     } catch (e) {

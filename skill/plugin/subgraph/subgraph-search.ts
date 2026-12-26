@@ -55,27 +55,49 @@ const SEARCH_QUERY_CONCURRENCY = 6;
 /** Fact payloads loaded per FACTS_BY_IDS_QUERY (~3.5 KB each). */
 const FACT_FETCH_BATCH_SIZE = 100;
 
+/** What the user and the agent are told when the vault could not be read. */
+export const READ_FAILED_MESSAGE =
+  'TotalReclaw cannot reach the memory service now; do not say that there are no memories.';
+
+/** Goes with a recall block when a part of the vault could not be read. */
+export const PARTIAL_READ_MESSAGE = 'Some memories could not be read now; this is not the whole list.';
+
+/** A vault read that got no usable answer. Never the same as an empty vault. */
+export class VaultReadError extends Error {
+  /** `reason`: fixed words and the status only, safe for a log line. */
+  constructor(readonly reason: string) {
+    super(`${READ_FAILED_MESSAGE} (${reason})`);
+    this.name = 'VaultReadError';
+  }
+
+  /** Other queries of the same search got an answer: the relay is not silent. */
+  answered = false;
+}
+
+function answeredInPart(failure: unknown): unknown {
+  if (failure instanceof VaultReadError) failure.answered = true;
+  return failure;
+}
+
+/** One query may take this long. A relay that never answers must not hold a tool call. */
+const QUERY_TIMEOUT_MS = 12_000;
+/** For the query that loads up to 1000 full rows at once, about 3.5 MB. */
+const LARGE_QUERY_TIMEOUT_MS = 25_000;
+/** The count only sizes the candidate pool; it must not use up the time for the search. */
+const COUNT_TIMEOUT_MS = 4_000;
+
 /**
  * Execute a single GraphQL query against the subgraph endpoint.
- * Returns null on any network or HTTP error (never throws).
+ * Every failed read throws a `VaultReadError`: a non-2xx answer, no
+ * connection, no answer in time, an answer without the data asked for.
  */
-let failures = { count: 0, name: '' };
-
-/** Failed queries so far, and what the last one failed with. Recall returns empty on failure. */
-export function queryFailures(): { count: number; name: string } {
-  return failures;
-}
-
-function noteFailure(name: string): void {
-  failures = { count: failures.count + 1, name };
-}
-
 async function gqlQuery<T>(
   endpoint: string,
   query: string,
   variables: Record<string, unknown>,
   authKeyHex?: string,
-): Promise<T | null> {
+  timeoutMs = QUERY_TIMEOUT_MS,
+): Promise<T> {
   try {
     const overrides: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -89,22 +111,39 @@ async function gqlQuery<T>(
       method: 'POST',
       headers,
       body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       const body = await response.text().catch(() => '');
-      noteFailure(`HTTP ${response.status}`);
       console.error(`[TotalReclaw] Subgraph query failed: HTTP ${response.status} — ${body.slice(0, 200)}`);
-      return null;
+      const limited = response.status === 429 || response.status === 403;
+      throw new VaultReadError(`${limited ? 'reads are limited for now, ' : ''}HTTP ${response.status}`);
     }
     const json = await response.json() as { data?: T; error?: string; errors?: Array<{ message: string }> };
     if (json.error || json.errors) {
-      noteFailure('QueryError');
       console.error(`[TotalReclaw] Subgraph query error: ${json.error || json.errors?.map(e => e.message).join('; ')}`);
     }
-    return json.data ?? null;
+    // Every query asks for a list: no list, or `errors` with a missing field, is a failed read.
+    const values = Object.values((json.data ?? {}) as Record<string, unknown>);
+    if (json.error || !values.some(Array.isArray) || (json.errors && values.some((v) => v == null))) {
+      throw new VaultReadError('the answer had no data');
+    }
+    return json.data as T;
   } catch (err) {
-    noteFailure(err instanceof Error ? err.name : typeof err);
+    if (err instanceof VaultReadError) throw err;
     console.error(`[TotalReclaw] Subgraph query exception: ${err instanceof Error ? err.message : String(err)}`);
+    throw new VaultReadError(
+      err instanceof Error && err.name === 'TimeoutError' ? 'no answer in time' : 'the request failed',
+    );
+  }
+}
+
+/** Keep a failure for later, so that one failed query does not drop the others. */
+async function keepFailure<T>(read: Promise<T>, failures: unknown[]): Promise<T | null> {
+  try {
+    return await read;
+  } catch (err) {
+    failures.push(err);
     return null;
   }
 }
@@ -206,32 +245,40 @@ async function mapWithConcurrency<T, R>(
 
 /**
  * Load each fact's payload once, in `ids` order. Ids whose fact is missing,
- * inactive, or whose batch failed drop out (a failed batch already logged).
+ * inactive, or whose batch failed drop out. A failed batch calls `onPartial`;
+ * when nothing at all was loaded it throws.
  */
 async function fetchFactPayloads(
   subgraphUrl: string,
   owner: string,
   ids: string[],
   authKeyHex?: string,
+  onPartial?: () => void,
 ): Promise<SubgraphSearchFact[]> {
   if (ids.length === 0) return [];
   const batches: string[][] = [];
   for (let i = 0; i < ids.length; i += FACT_FETCH_BATCH_SIZE) {
     batches.push(ids.slice(i, i + FACT_FETCH_BATCH_SIZE));
   }
+  const failures: unknown[] = [];
   const pages = await mapWithConcurrency(batches, SEARCH_QUERY_CONCURRENCY, (batch) =>
-    gqlQuery<{ facts?: SubgraphSearchFact[] }>(
+    keepFailure(gqlQuery<{ facts?: SubgraphSearchFact[] }>(
       subgraphUrl,
       FACTS_BY_IDS_QUERY,
       { ids: batch, owner, first: batch.length },
       authKeyHex,
-    ),
+    ), failures),
   );
   const payloads = new Map<string, SubgraphSearchFact>();
   for (const page of pages) {
     for (const fact of page?.facts ?? []) {
       if (fact && fact.isActive !== false) payloads.set(fact.id, fact);
     }
+  }
+  if (failures.length > 0) {
+    // The queries that found these ids were answered.
+    if (payloads.size === 0) throw answeredInPart(failures[0]);
+    onPartial?.();
   }
   // Raw subgraph ids stop here: callers get payload ids (V1 bare, V2 without
   // the owner prefix). If both forms of one fact came back, the bare row wins.
@@ -258,16 +305,17 @@ async function paginateChunk(
   owner: string,
   hitIds: Set<string>,
   maxCandidates: number,
+  failures: unknown[],
   authKeyHex?: string,
 ): Promise<void> {
   let lastId = '';
   while (hitIds.size < maxCandidates) {
-    const subgraphResponse = await gqlQuery<SearchResponse>(
+    const subgraphResponse = await keepFailure(gqlQuery<SearchResponse>(
       subgraphUrl,
       PAGINATE_QUERY,
       { trapdoors: chunk, owner, first: PAGE_SIZE, lastId },
       authKeyHex,
-    );
+    ), failures);
     const entries = subgraphResponse?.blindIndexes ?? [];
     if (entries.length === 0) break;
     collectIds(entries, hitIds);
@@ -293,12 +341,16 @@ async function paginateChunk(
  *     - Only for power users with very large datasets.
  *
  *   The phases collect fact ids only; payloads are loaded once at the end.
+ *
+ * A failed query throws when nothing was found; otherwise `onPartial` says
+ * that the result may miss memories.
  */
 export async function searchSubgraph(
   owner: string,
   trapdoors: string[],
   maxCandidates: number,
   authKeyHex?: string,
+  onPartial?: () => void,
 ): Promise<SubgraphSearchFact[]> {
   const config = getSubgraphConfig();
   const subgraphUrl = `${config.relayUrl}/v1/subgraph`;
@@ -319,7 +371,7 @@ export async function searchSubgraph(
 
   // Not saturated — we got every hit in 1 query. Load the payloads.
   if (phase1Entries.length < PAGE_SIZE) {
-    return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex);
+    return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial);
   }
 
   // -----------------------------------------------------------------------
@@ -331,16 +383,17 @@ export async function searchSubgraph(
     chunks.push(trapdoors.slice(i, i + TRAPDOOR_BATCH_SIZE));
   }
 
+  const failures: unknown[] = [];
   const batchResults = await mapWithConcurrency(
     chunks,
     SEARCH_QUERY_CONCURRENCY,
     async (chunk) => {
-      const subgraphResponse = await gqlQuery<SearchResponse>(
+      const subgraphResponse = await keepFailure(gqlQuery<SearchResponse>(
         subgraphUrl,
         SEARCH_QUERY,
         { trapdoors: chunk, owner, first: PAGE_SIZE },
         authKeyHex,
-      );
+      ), failures);
       return { chunk, entries: subgraphResponse?.blindIndexes ?? [] };
     },
   );
@@ -358,10 +411,15 @@ export async function searchSubgraph(
   // -----------------------------------------------------------------------
   for (const chunk of saturatedChunks) {
     if (hitIds.size >= maxCandidates) break;
-    await paginateChunk(subgraphUrl, chunk, owner, hitIds, maxCandidates, authKeyHex);
+    await paginateChunk(subgraphUrl, chunk, owner, hitIds, maxCandidates, failures, authKeyHex);
   }
 
-  return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex);
+  if (failures.length > 0) {
+    // Only a saturated first query gets here, so it was answered.
+    if (hitIds.size === 0) throw answeredInPart(failures[0]);
+    onPartial?.();
+  }
+  return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial);
 }
 
 /**
@@ -373,8 +431,6 @@ export async function searchSubgraphBroadened(
   owner: string,
   maxCandidates: number,
   authKeyHex?: string,
-  /** `strict`: a failed read throws instead of looking like an empty vault. */
-  opts: { strict?: boolean } = {},
 ): Promise<SubgraphSearchFact[]> {
   const config = getSubgraphConfig();
   const subgraphUrl = `${config.relayUrl}/v1/subgraph`;
@@ -406,9 +462,9 @@ export async function searchSubgraphBroadened(
     query,
     { owner, first: Math.min(maxCandidates, 1000) },
     authKeyHex,
+    LARGE_QUERY_TIMEOUT_MS,
   );
 
-  if (opts.strict && !subgraphResponse?.facts) throw new Error('subgraph read failed');
   const rows = (subgraphResponse?.facts ?? []).filter(f => f.isActive !== false);
   const byPayload = byPayloadId(owner, rows);
   return Array.from(byPayload.entries()).map(([payloadId, row]) => ({ ...row, id: payloadId }));
@@ -434,6 +490,8 @@ export async function fetchFactById(
 }
 
 /**
+ * A failed read throws a `VaultReadError`; null means that there is no such fact.
+ *
  * Like `fetchFactById`, but a tombstoned fact (isActive=false) is returned
  * with `isActive: false` instead of null, so a caller can tell "forgotten or
  * replaced" from "never existed". Still null for a missing fact or another
@@ -483,13 +541,11 @@ export async function fetchFactByIdAnyState(
     { ids, owner: owner.toLowerCase() },
     authKeyHex,
   );
-  if (!subgraphResponse) return null;
-
   let fact: (SubgraphSearchFact & { owner: string }) | null;
   try {
     fact = selectFactRow<SubgraphSearchFact & { owner: string }>(owner, factId, subgraphResponse);
   } catch {
-    return null;
+    throw new VaultReadError('the answer could not be read');
   }
   if (!fact) return null;
   if (typeof fact.owner === 'string' && fact.owner.toLowerCase() !== owner.toLowerCase()) {
@@ -515,12 +571,15 @@ export async function getSubgraphFactCount(owner: string, authKeyHex?: string): 
     }
   `;
 
+  // Only sizes the candidate pool: a failed count is 0, and the search that
+  // follows reports the failure.
   const subgraphResponse = await gqlQuery<{ globalStates?: Array<{ totalFacts: string }> }>(
     subgraphUrl,
     query,
     {},
     authKeyHex,
-  );
+    COUNT_TIMEOUT_MS,
+  ).catch(() => null);
 
   if (subgraphResponse?.globalStates && subgraphResponse.globalStates.length > 0) {
     const count = parseInt(subgraphResponse.globalStates[0].totalFacts, 10);

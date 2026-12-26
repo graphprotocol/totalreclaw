@@ -179,7 +179,7 @@ import {
 } from './contradiction/contradiction-sync.js';
 import { isOwnerAddress, ownPayloadId, toPayloadId } from './subgraph/fact-ids.js';
 import { readKnownIds } from './subgraph/forget-read.js';
-import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, queryFailures, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
+import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, READ_FAILED_MESSAGE, PARTIAL_READ_MESSAGE, VaultReadError, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
   validatePinArgs,
@@ -189,7 +189,7 @@ import {
   runNonInteractiveOnboard,
   type NonInteractiveOnboardResult,
 } from './pairing/onboarding-cli.js';
-import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest } from './memory/prompt-build.js';
+import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest, beforeDeadline, RECALL_DEADLINE_MS, RECALL_READ_RESERVE_MS } from './memory/prompt-build.js';
 import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
@@ -1467,6 +1467,8 @@ async function loadWriteCandidates(
   alsoRemoved: ReadonlySet<string> = new Set(),
   /** The new fact, when known: own rows that cannot match it are left out. */
   incoming?: OwnRowContent,
+  /** Called when a part of the read failed: the list may miss memories. */
+  onPartial?: () => void,
 ): Promise<DecryptedCandidate[]> {
   if (!encryptionKey || !authKeyHex || !userId) return [];
   const decryptedCandidates: DecryptedCandidate[] = [];
@@ -1481,17 +1483,26 @@ async function loadWriteCandidates(
   };
 
   if (isSubgraphMode()) {
+    // A failed search must not skip the comparison with this process's latest writes below.
     const results = await searchSubgraph(
       accountOwner(),
       allIndices,
       STORE_DEDUP_MAX_CANDIDATES,
       authKeyHex,
-    );
+      onPartial,
+    ).catch((err): SubgraphSearchFact[] => {
+      if (!(err instanceof VaultReadError)) throw err;
+      onPartial?.();
+      return [];
+    });
     const rows = await recentWrites.candidates(accountOwner(), results, {
       payloadId: (id) => toPayloadId(accountOwner(), id),
       forgotten: (forgottenList()?.entries() ?? []).map((e) => e.id),
       known: (ids) => readKnownIds(accountOwner(), authKeyHex!, ids),
-      failed: (err) => logger.warn(`Store-time gate: could not check the latest writes (${err instanceof Error ? err.name : typeof err})`),
+      failed: (err) => {
+        onPartial?.();
+        logger.warn(`Store-time gate: could not check the latest writes (${err instanceof Error ? err.name : typeof err})`);
+      },
     });
     const found = new Set<unknown>(results);
     const near = incoming && new Set<unknown>(ownRowsNear(rows.filter((r) => !found.has(r)) as SubgraphSearchFact[], {
@@ -1633,7 +1644,7 @@ function scheduleDigestRecompile(
       encKey,
       DIGEST_FETCH_LIMIT,
       {
-        searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a, { strict: true }),
+        searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a),
         decryptFromHex: (hex, key) => decryptFromHex(hex, key),
         forgotten: forgottenRows(forgottenList()),
       },
@@ -2056,6 +2067,8 @@ async function storeExtractedFacts(
   const refusedBefore = quotaRefusedAt;
   let superseded = 0;
   let skipped = 0;
+  /** Facts planned for storing while the existing memories could not all be read. */
+  let unchecked = 0;
   let failedFacts = 0;
   const pendingPayloads: Buffer[] = []; // Batched subgraph payloads
   const written: FactPayload[] = []; // the facts among them, for a forget right after
@@ -2151,12 +2164,13 @@ async function storeExtractedFacts(
       // Nothing is tombstoned yet: a tombstone is queued only after the
       // replacement that justifies it has passed every check below.
       let loaded: ReturnType<typeof loadWriteCandidates> | undefined;
+      let notChecked = false;
       const planDeps: PlanDeps = {
         // One read for the plan and for the resolver's guard below.
         loadCandidates: () => (loaded ??= loadWriteCandidates(gateQueryIndices, logger, tombstonedIds, {
           text: fact.text,
           embedding: embeddingResult?.embedding ?? null,
-        })),
+        }, () => { notChecked = true; })),
         threshold: getStoreDedupThreshold(),
         gateEnabled: STORE_DEDUP_ENABLED,
         skipGate: opts?.skipStoreGate,
@@ -2171,7 +2185,7 @@ async function storeExtractedFacts(
         // subgraph does not return is never read as "not pinned".
         lookupTargetPin: isSubgraphMode() && isOwnerAddress(subgraphOwner) && encryptionKey && authKeyHex
           ? async (id) => {
-              const row = await fetchFactByIdAnyState(subgraphOwner!, id, authKeyHex!);
+              const row = await fetchFactByIdAnyState(subgraphOwner!, id, authKeyHex!).catch(() => null);
               if (!row || row.isActive === false) return 'unknown';
               try {
                 const plain = decryptFromHex(row.encryptedBlob, encryptionKey!);
@@ -2211,6 +2225,8 @@ async function storeExtractedFacts(
         superseded++;
         continue;
       }
+
+      if (notChecked) unchecked++;
 
       // plan.kind === 'store'. A supersede decision inherits the old fact's real
       // (blob) importance; decayScore carries none (#789).
@@ -2486,7 +2502,7 @@ async function storeExtractedFacts(
   }
 
   if (stored > 0 || superseded > 0 || skipped > 0 || failedFacts > 0) {
-    logger.info(`Auto-extraction results: stored=${stored}, superseded=${superseded}, skipped=${skipped}, failed=${failedFacts}`);
+    logger.info(`Auto-extraction results: stored=${stored}, superseded=${superseded}, skipped=${skipped}, failed=${failedFacts}${unchecked > 0 ? `, not checked for duplicates=${unchecked}` : ''}`);
   }
   if (judgeCycle.stats.calls > 0 || judgeCycle.stats.judged > 0 || judgeCycle.stats.fallback > 0) {
     logger.info(
@@ -2639,6 +2655,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     if (needsSetup || !encryptionKey || !authKeyHex) return [];
 
     const k = Math.min(opts?.maxResults ?? getRecallTopK(), 20);
+    let incomplete = false;
+    const markIncomplete = () => { incomplete = true; };
 
     // 1. Generate word trapdoors (blind indices for the query).
     const wordTrapdoors = generateQueryBlindIndices(query);
@@ -2669,7 +2687,16 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       // --- Subgraph search path (the canonical path for managed installs) ---
       const factCount = await getSubgraphFactCount(accountOwner(), authKeyHex);
       const pool = computeCandidatePool(factCount);
-      let subgraphResults = await searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex);
+      // A failed word search still leaves the newest memories below.
+      let searchError: VaultReadError | undefined;
+      let subgraphResults = await searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex, markIncomplete)
+        .catch((err): SubgraphSearchFact[] => {
+          // A relay that did not answer is not asked again: the wait would add up.
+          if (!(err instanceof VaultReadError) || (err.reason === 'no answer in time' && !err.answered)) throw err;
+          searchError = err;
+          markIncomplete();
+          return [];
+        });
 
       // Broadened search + merge — vocabulary-mismatch safety net (mirrors
       // the recall tool: ensures "preferences" still matches "prefer").
@@ -2679,8 +2706,10 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         for (const br of broadenedResults) {
           if (!existingIds.has(br.id)) subgraphResults.push(br);
         }
-      } catch {
-        // best-effort
+      } catch (err) {
+        // Nothing found and a failed read is not an empty vault.
+        if (subgraphResults.length === 0) throw searchError ?? err;
+        markIncomplete();
       }
 
       // Forgotten, or removed a moment ago; the index may still list them.
@@ -2811,7 +2840,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
 
     // 6. Map RerankerResult -> TrFact. The score field is rrfScore (the
     // final fused + weighted score the manager's defensive sort uses).
-    return reranked.map((m) => ({
+    const facts = reranked.map((m) => ({
       id: m.id,
       plaintext: m.text,
       score: m.rrfScore,
@@ -2819,6 +2848,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       // lives in claim metadata and there's no clean read-side aggregate
       // to lift in this task. See getById + pinned TODO below.
     }));
+    return incomplete ? Object.assign(facts, { incomplete: true }) : facts;
   };
 
   // -------------------------------------------------------------------
@@ -2850,7 +2880,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         const doc = readClaimFromBlob(docJson);
         // The caller may have passed either id form; the result carries the payload id.
         return { id: fetchedFact.id, plaintext: doc.text };
-      } catch {
+      } catch (err) {
+        if (err instanceof VaultReadError) throw err; // not "not found"
         return null;
       }
     }
@@ -2943,7 +2974,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             const r = await generateEmbeddingAndLSH(text, logger);
             return r ? { embedding: r.embedding, lshBuckets: r.lshBuckets } : null;
           },
-          loadCandidates: (text, entities, lshBuckets) =>
+          loadCandidates: (text, entities, lshBuckets, onPartial) =>
             loadWriteCandidates(
               [
                 ...generateQueryBlindIndices(text),
@@ -2951,6 +2982,9 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
                 ...computeEntityTrapdoors(entities as ExtractedFact['entities']),
               ],
               logger,
+              undefined,
+              undefined,
+              onPartial,
             ),
           // Look up the fact `replaces` names (memory/replace-lookup.ts).
           // Owner-scoped; a forgotten fact reads as inactive, a digest as
@@ -4488,6 +4522,8 @@ const plugin = {
       addDigest: (block: string) => void,
       dontKeep: () => void,
     ) => {
+        const readsEnd = Date.now() + RECALL_DEADLINE_MS;
+        const inTime = <T>(read: Promise<T>) => beforeDeadline(read, readsEnd, () => new VaultReadError('no answer in time'));
         try {
           // Prevent cleartext leakage from OpenClaw's native memory system.
           ensureMemoryHeader(api.logger);
@@ -4504,7 +4540,7 @@ const plugin = {
           if (memoryUnreachable()) {
             api.logger.warn(`Automatic recall: ${UNREACHABLE}`);
             dontKeep();
-            return { prependContext: 'TotalReclaw cannot reach the memory service now; do not say that there are no memories.' };
+            return { prependContext: READ_FAILED_MESSAGE };
           }
 
           // Skip trivial or missing prompts.
@@ -4708,7 +4744,7 @@ const plugin = {
             logDigestModeOnce(digestMode, api.logger);
             if (isFirstTurn(event as PromptBuildEvent) && digestMode !== 'off' && encryptionKey && authKeyHex) {
               try {
-                const injectResult = await maybeInjectDigest({
+                const injectResult = await inTime(maybeInjectDigest({
                   owner: accountOwner(),
                   authKeyHex: authKeyHex!,
                   encryptionKey: encryptionKey!,
@@ -4724,7 +4760,7 @@ const plugin = {
                   recompileFn: (prev) => scheduleDigestRecompile(prev, api.logger),
                   forgottenAt: forgottenList()?.changedAt,
                   logger: api.logger,
-                });
+                }));
                 if (injectResult.promptText) {
                   api.logger.info(`Digest injection: state=${injectResult.state}`);
                   addDigest(digestBlock(getSmartImportWasm(), injectResult.promptText));
@@ -4744,7 +4780,12 @@ const plugin = {
             let queryEmbedding: number[] | null = null;
             let lshTrapdoors: string[] = [];
             try {
-              queryEmbedding = await generateEmbedding(evt.prompt, { isQuery: true });
+              // A slow model load must not use up the time for the reads.
+              queryEmbedding = await beforeDeadline(
+                generateEmbedding(evt.prompt, { isQuery: true }),
+                Math.max(readsEnd - RECALL_READ_RESERVE_MS, Date.now() + 1_000),
+                () => new Error('embedding not ready in time'),
+              );
               const hasher = getLSHHasher(api.logger);
               if (hasher && queryEmbedding) {
                 lshTrapdoors = hasher.hash(queryEmbedding);
@@ -4760,27 +4801,34 @@ const plugin = {
             if (allTrapdoors.length === 0) return undefined;
 
             // 4. Query subgraph. A failed search is logged, and its block is not kept.
-            const failedBefore = queryFailures().count;
+            let partial = false;
             const searchFailed = (name: string) => {
               api.logger.warn(`Automatic recall: search failed: ${name}`);
+              partial = true;
               dontKeep();
             };
+            /** A relay that did not answer is not asked again. */
+            let silent = false;
+            /** The newest memories could not be read either. */
+            let newestUnread = false;
             let subgraphResults: Awaited<ReturnType<typeof searchSubgraph>> = [];
+            // A failed word search still leaves the newest memories below.
             try {
-              const factCount = await getSubgraphFactCount(accountOwner(), authKeyHex!);
+              const factCount = await inTime(getSubgraphFactCount(accountOwner(), authKeyHex!));
               const pool = computeCandidatePool(factCount);
-              subgraphResults = await searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex!);
+              subgraphResults = await inTime(searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex!, () => searchFailed('partial')));
             } catch (err) {
-              searchFailed(err instanceof Error ? err.name : typeof err);
-              return undefined;
+              silent = err instanceof VaultReadError && err.reason === 'no answer in time' && !err.answered;
+              newestUnread = silent;
+              searchFailed(err instanceof VaultReadError ? err.reason : err instanceof Error ? err.name : typeof err);
             }
 
             // Always run broadened search and merge — ensures vocabulary mismatches
             // (e.g., "preferences" vs "prefer") don't cause recall failures.
             // The reranker handles scoring; extra cost is ~1 GraphQL query per recall.
-            try {
+            if (!silent) try {
               const broadPool = computeCandidatePool(0);
-              const broadenedResults = await searchSubgraphBroadened(accountOwner(), broadPool, authKeyHex!);
+              const broadenedResults = await inTime(searchSubgraphBroadened(accountOwner(), broadPool, authKeyHex!));
               // Merge broadened results with existing (deduplicate by ID)
               const existingIds = new Set(subgraphResults.map(r => r.id));
               for (const br of broadenedResults) {
@@ -4788,11 +4836,19 @@ const plugin = {
                   subgraphResults.push(br);
                 }
               }
-            } catch { /* best-effort */ }
-            // The queries report a failure by returning nothing.
-            if (queryFailures().count > failedBefore) searchFailed(queryFailures().name);
+            } catch (err) {
+              newestUnread = true;
+              searchFailed(err instanceof VaultReadError ? err.reason : err instanceof Error ? err.name : typeof err);
+            }
 
-            if (subgraphResults.length === 0) return undefined;
+            // The one-time notices go out with these too, or they are lost.
+            const notice = (message: string) => ({
+              prependContext: consumeBannerForPrepend() + message + welcomeBack + billingWarning,
+            });
+            // Nothing read is not an empty vault: the model is told.
+            if (subgraphResults.length === 0) return newestUnread ? notice(READ_FAILED_MESSAGE) : undefined;
+            /** What goes out when no memory read is relevant. */
+            const noBlock = () => (partial ? notice(PARTIAL_READ_MESSAGE) : undefined);
 
             // 5. Decrypt subgraph results and build reranker input.
             const rerankerCandidates: RerankerCandidate[] = [];
@@ -4865,7 +4921,7 @@ const plugin = {
               forgottenList(),
             );
 
-            if (reranked.length === 0) return undefined;
+            if (reranked.length === 0) return noBlock();
 
             // Relevance gate removed in rc.22 (see recall tool comment).
 
@@ -4879,9 +4935,10 @@ const plugin = {
               };
             });
             const contextString = recallBlock(getSmartImportWasm(), recallItems);
-            if (!contextString) return undefined;
+            if (!contextString) return noBlock();
+            const marked = partial ? `${contextString}\n${PARTIAL_READ_MESSAGE}` : contextString;
 
-            return { prependContext: consumeBannerForPrepend() + contextString + welcomeBack + billingWarning };
+            return { prependContext: consumeBannerForPrepend() + marked + welcomeBack + billingWarning };
           }
 
           // --- Server mode (existing behavior) ---

@@ -42,7 +42,7 @@ const wiring: Array<[string, string, RegExp]> = [
   ['tr forget uses the saved list', cli, /list: ctx\.forgotten,/],
   ['the user is told once when the sensitive-data check cannot run', index, /return withDigest\(withDigest\(found, digest\), notice\);/],
   ['the terminal remember command checks for sensitive data', cli, /const sensitive = piiDecision\(text\);/],
-  ['the digest read fails loudly', index, /searchSubgraphBroadened\(o, n, a, \{ strict: true \}\)/],
+  ['the digest read fails loudly', index, /searchSubgraphBroadened: async \(o, n, a\) => searchSubgraphBroadened\(o, n, a\),/],
   ['a forgotten reason is left out before the blob is built', index, /guard\.withoutForgottenReason\(/],
   ['the curate tool passes the note on', tools, /message \+= ` \$\{result\.forgotten_check\}`/],
   ['the tr commands print the note', cli, /if \(result\.forgotten_check\) log\(result\.forgotten_check\)/],

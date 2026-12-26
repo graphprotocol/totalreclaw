@@ -68,6 +68,7 @@ export async function exportAllFacts(
           Authorization: `Bearer ${authKeyHex}`,
         }),
         body: JSON.stringify({ query, variables }),
+        signal: AbortSignal.timeout(30_000),
       });
       if (resp.ok) {
         const json = (await resp.json()) as { data?: T; errors?: unknown };

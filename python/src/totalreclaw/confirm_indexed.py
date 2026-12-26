@@ -24,6 +24,7 @@ import totalreclaw_core as _core
 
 from . import fact_ids
 from .relay import RelayClient, RelayReadBlocked
+from .unreachable import MemoryServiceSilent
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +191,8 @@ async def confirm_indexed_many(
                 "confirm_indexed: %s expect=%s — reads paused (%s); not polling further",
                 label, expect, exc,
             )
+            return False
+        except MemoryServiceSilent:
             return False
         except Exception as exc:  # pragma: no cover — best-effort polling
             logger.debug("confirm_indexed: poll attempt failed: %s", exc)

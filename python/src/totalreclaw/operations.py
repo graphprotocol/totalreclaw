@@ -46,6 +46,7 @@ from .embedding import get_embedding, get_embedding_dims
 from .lsh import LSHHasher
 from .protobuf import FactPayload, encode_fact_protobuf, encode_tombstone_protobuf
 from .subgraph_time import parse_subgraph_timestamp
+from .unreachable import follow_up, note_lost
 from .relay import RelayClient, RelayReadBlocked, SubgraphQueryError, log_rate_limited, parse_subgraph_data
 from .reranker import RerankerCandidate, RerankerResult, default_pin_boost, rerank
 from .tuning_loop import maybe_write_feedback_for_pin
@@ -1251,16 +1252,17 @@ async def search_facts(
         missing[i : i + FACT_FETCH_BATCH_SIZE]
         for i in range(0, len(missing), FACT_FETCH_BATCH_SIZE)
     ]
-    fetched = await asyncio.gather(
-        *(
-            _bounded(
-                FACTS_BY_IDS_QUERY if include_embeddings else FACTS_BY_IDS_QUERY_NO_EMBEDDING,
-                {"ids": ids, "owner": owner, "first": len(ids)},
-            )
-            for ids in id_batches
-        ),
-        return_exceptions=True,
-    )
+    with follow_up():
+        fetched = await asyncio.gather(
+            *(
+                _bounded(
+                    FACTS_BY_IDS_QUERY if include_embeddings else FACTS_BY_IDS_QUERY_NO_EMBEDDING,
+                    {"ids": ids, "owner": owner, "first": len(ids)},
+                )
+                for ids in id_batches
+            ),
+            return_exceptions=True,
+        )
     _raise_if_fatal(list(fetched))
     for data in fetched:
         if isinstance(data, Exception):
@@ -1275,6 +1277,9 @@ async def search_facts(
         for fact in rows:
             if fact and fact.get("isActive", True):
                 payloads.setdefault(fact["id"], fact)
+
+    if last_error is not None:
+        note_lost()
 
     # Raw subgraph ids end here: candidates carry the payload id (V1 + V2).
     all_facts = _fact_ids.by_payload_id(
