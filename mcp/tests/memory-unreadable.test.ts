@@ -114,7 +114,8 @@ test('the recall answer for a failed read says so and has no list', async () => 
   expect(body).not.toHaveProperty('memories');
   expect(body).not.toHaveProperty('count');
   expect(body.error_code).toBe('memory_unreadable');
-  expect(body.error).toContain('could not be reached');
+  expect(body.error).toBe('TotalReclaw cannot reach the memory service now; do not say that there are no memories.');
+  expect(body.cause).toContain('could not be reached');
   expect(body.instruction).toContain('Do NOT say they have no memories');
   expect(JSON.stringify(body)).not.toMatch(/127\.0\.0\.1|TOTALRECLAW_|DataEdge/);
 });

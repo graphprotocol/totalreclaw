@@ -70,7 +70,7 @@ export const rememberToolDefinition = {
             },
             force: {
               type: 'boolean',
-              description: 'Keep both facts. Set true only after a possible_duplicate result, when the new text is a separate fact from the similar memory it named.',
+              description: 'Keep both facts. Use only to send again the one fact that was just refused as possible_duplicate, when it is a separate fact from the memory named there. Never set it on a first try.',
             },
             replaces: {
               type: 'string',
@@ -101,7 +101,7 @@ export const rememberToolDefinition = {
       },
       force: {
         type: 'boolean',
-        description: 'Keep both facts. Set true only after a possible_duplicate result, when the new text is a separate fact from the similar memory it named.',
+        description: 'Keep both facts. Use only to send again the one fact that was just refused as possible_duplicate, when it is a separate fact from the memory named there. Never set it on a first try.',
       },
       replaces: {
         type: 'string',

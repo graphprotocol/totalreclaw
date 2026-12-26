@@ -123,7 +123,7 @@ export function gateStopResult(
       'A similar memory is already stored; its text is in existing_text. ' +
       `If the new text corrects or updates it, call ${toolName} again with replaces="${m.fact_id}", ` +
       'then tell the user what you replaced. ' +
-      'If it is a separate fact, call again with force=true. ' +
+      'If it is a separate fact, send this one fact again with force=true. Never use force on a first try. ' +
       'If it says the same thing, do nothing.' +
       pinned,
   };

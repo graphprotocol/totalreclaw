@@ -392,7 +392,9 @@ export function readFailureCause(err: unknown): string {
  */
 export function recallFailurePayload(err: unknown): Record<string, unknown> {
   return {
-    error: `The memories could not be read: ${readFailureCause(err)}. This does not mean that there are none.`,
+    // The words the OpenClaw plugin uses.
+    error: 'TotalReclaw cannot reach the memory service now; do not say that there are no memories.',
+    cause: readFailureCause(err),
     error_code: 'memory_unreadable',
     instruction: 'Tell the user that their memory could not be read just now. Do NOT say they have no memories.',
   };
