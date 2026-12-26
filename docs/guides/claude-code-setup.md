@@ -35,6 +35,20 @@ If you have a shell tool and `claude` is on PATH, prefer Step 2A (CLI). Otherwis
 
 If `claude` is on PATH, run via your shell tool:
 
+First download the package once. It is large, and a host that downloads it while it starts the server can give up first (Claude Code waits 30 seconds).
+
+```bash
+npm exec --yes --package=@totalreclaw/mcp-server -- node --version
+```
+
+On Linux, this form leaves out the GPU libraries that TotalReclaw does not use (about 260 MB):
+
+```bash
+ONNXRUNTIME_NODE_INSTALL=skip npm exec --yes --package=@totalreclaw/mcp-server -- node --version
+```
+
+It prints the Node.js version when the download is done. Then register the server:
+
 ```bash
 claude mcp add -s user totalreclaw -- npx -y @totalreclaw/mcp-server
 ```
@@ -71,6 +85,8 @@ Tell the user verbatim:
 > *Restart your host so it loads TotalReclaw: in Claude Code, quit and reopen `claude`; in Cursor / Windsurf, restart the app from Settings → MCP Servers (toggle off / on) or quit and relaunch. Reply `done` once it's back up.*
 
 MCP is stateless JSON-RPC — there is no auto-reload, the host has to spawn a fresh `mcp-server` process to pick up the new config.
+
+If the `totalreclaw_` tools are still missing after the restart, the download probably did not finish in time. Run the download command from Step 2 again, wait for it to finish, and restart the host once more. The same applies later if a new version has to be downloaded.
 
 ### Step 4 — Set up the account in the browser with `totalreclaw_pair`
 
@@ -126,6 +142,9 @@ First real interaction downloads an embedding model of about 230 MB (cached loca
 If you can't or won't use the chat flow:
 
 ```bash
+# Download the package once (see Step 2 for the Linux form)
+npm exec --yes --package=@totalreclaw/mcp-server -- node --version
+
 # Register the MCP server (Claude Code; user scope so it's available across sessions)
 claude mcp add -s user totalreclaw -- npx -y @totalreclaw/mcp-server
 
