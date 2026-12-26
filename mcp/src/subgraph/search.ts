@@ -84,6 +84,7 @@ async function gqlQuery<T>(
   variables: Record<string, unknown>,
   walletAddress: string,
   authKeyHex?: string,
+  timeoutMs = QUERY_TIMEOUT_MS,
 ): Promise<T> {
   const paused = getReadBlock(walletAddress);
   if (paused) throw paused.error;
@@ -93,7 +94,7 @@ async function gqlQuery<T>(
       method: 'POST',
       headers,
       body: JSON.stringify({ query, variables }),
-      signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
@@ -139,6 +140,8 @@ const PAGE_READ_TIMEOUT_MS = 30_000;
 const QUERY_TIMEOUT_MS = 12_000;
 /** A save waits for this read, and goes on without it. */
 const KNOWN_READ_TIMEOUT_MS = 5_000;
+/** For the query that loads up to 1000 full rows at once, about 3.5 MB. */
+const LARGE_QUERY_TIMEOUT_MS = 25_000;
 
 /**
  * Which of these payload ids the index knows, and whether each is active.
@@ -399,7 +402,8 @@ async function fetchFactPayloads(
     if (fact) out.push(fact);
   }
   // Nothing loaded and a failed batch is an error, not "no facts".
-  if (out.length === 0 && failures.length > 0) throw failures[0];
+  // The queries that found these ids were answered.
+  if (out.length === 0 && failures.length > 0) throw answeredInPart(failures[0]);
   return rowsByPayloadId(owner, out);
 }
 
@@ -446,6 +450,7 @@ export async function searchSubgraph(
 
   // Phase 1: Parallel initial queries (one per chunk).
   const chunkFailures: RelayReadError[] = [];
+  let answered = false;
   const initialResults = await mapWithConcurrency(
     chunks,
     SEARCH_QUERY_CONCURRENCY,
@@ -464,6 +469,7 @@ export async function searchSubgraph(
         ),
         chunkFailures,
       );
+      if (searchJson) answered = true;
       return { chunk, entries: searchJson?.blindIndexes ?? [] };
     },
   );
@@ -509,8 +515,15 @@ export async function searchSubgraph(
 
   if (chunkFailures.length > 0) onPartial?.();
   // No hit and a failed query is not an empty vault.
-  if (hitIds.size === 0 && chunkFailures.length > 0) throw chunkFailures[0];
+  if (hitIds.size === 0 && chunkFailures.length > 0) {
+    throw answered ? answeredInPart(chunkFailures[0]) : chunkFailures[0];
+  }
   return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial);
+}
+
+function answeredInPart(failure: RelayReadError): RelayReadError {
+  if (failure instanceof RelayReadFailed) failure.answered = true;
+  return failure;
 }
 
 /**
@@ -556,6 +569,7 @@ export async function searchSubgraphBroadened(
     { owner, first: Math.min(maxCandidates, 1000) },
     owner,
     authKeyHex,
+    LARGE_QUERY_TIMEOUT_MS,
   );
 
   return rowsByPayloadId(owner, (factsJson.facts ?? []).filter(f => f.isActive !== false));

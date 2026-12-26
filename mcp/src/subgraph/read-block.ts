@@ -374,6 +374,9 @@ export class RelayReadFailed extends RelayReadError {
     super(0, { message });
     this.name = 'RelayReadFailed';
   }
+
+  /** Other queries of the same search got an answer: the relay is not silent. */
+  answered = false;
 }
 
 /** Why a read failed, in words for the user. No URL or setting names. */
