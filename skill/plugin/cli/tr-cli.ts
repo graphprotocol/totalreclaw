@@ -59,11 +59,11 @@ import {
   decrypt,
   deriveLshSeed,
   searchTags,
-  generateContentFingerprint,
+  generateContentFingerprintV2,
 } from '../crypto/crypto.js';
 import { createApiClient } from '../billing/api-client.js';
 import {
-  encodeFactProtobuf,
+  encodeFactProtobufKeyed,
   submitFactBatchOnChain,
   deriveSmartAccountAddress,
   getSubgraphConfig,
@@ -444,7 +444,7 @@ export async function cmdRemember(rawArgs: string[]): Promise<void> {
 
   const encryptedBlob = toHexBlob(blob, ctx.encryptionKey);
   const blindIndices = searchTags(text, [], [], ctx.encryptionKey);
-  const contentFp = generateContentFingerprint(text, ctx.dedupKey);
+  const contentFp = generateContentFingerprintV2(text, ctx.dedupKey);
 
   // On-chain submission: encode protobuf, build SubgraphStoreConfig (auth +
   // wallet), submit a single-fact UserOp through the relay bundler. The
@@ -464,7 +464,7 @@ export async function cmdRemember(rawArgs: string[]): Promise<void> {
   };
 
   try {
-    const protobuf = encodeFactProtobuf(fact);
+    const protobuf = encodeFactProtobufKeyed(fact);
     const config = {
       ...getSubgraphConfig(),
       authKeyHex: ctx.authKeyHex,

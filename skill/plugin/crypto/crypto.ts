@@ -27,5 +27,5 @@ export {
   entityTag,
   digestTag,
   searchTags,
-  generateContentFingerprint,
+  generateContentFingerprintV2,
 } from './vault-crypto.js';

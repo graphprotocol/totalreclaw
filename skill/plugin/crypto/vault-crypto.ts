@@ -213,7 +213,7 @@ export function searchTags(
  *
  * @returns 64-character hex string.
  */
-export function generateContentFingerprint(plaintext: string, dedupKey: Buffer): string {
+export function generateContentFingerprintV2(plaintext: string, dedupKey: Buffer): string {
   return getWasm().generateContentFingerprintV2(plaintext, dedupKey.toString('hex'));
 }
 

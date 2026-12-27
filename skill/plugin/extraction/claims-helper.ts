@@ -116,7 +116,7 @@ export interface BuildClaimInput {
  * When `fact.source` is missing we default it to `'user-inferred'` so a
  * misconfigured extraction hook doesn't drop the write. The outer protobuf
  * wrapper's `version` field MUST be set to 4 when storing the returned
- * payload (see `subgraph-store.ts::encodeFactProtobuf`).
+ * payload (see `subgraph-store.ts::encodeFactProtobufKeyed`).
  */
 export function buildCanonicalClaim(input: BuildClaimInput): string {
   const { fact, importance, extractedAt, embeddingModelId, pinStatus } = input;

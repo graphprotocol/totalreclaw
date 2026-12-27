@@ -33,7 +33,7 @@ import {
   encrypt,
   decrypt,
   stemTags,
-  generateContentFingerprint,
+  generateContentFingerprintV2,
   deriveKeys,
   computeAuthKeyHash,
   // Pair crypto — x25519 ECDH + HKDF + AES-256-GCM via node:crypto.
@@ -97,8 +97,8 @@ check(/^[0-9a-f]{64}$/.test(computeAuthKeyHash(authKey)), 'computeAuthKeyHash: 3
 
 // Content fingerprint uses the dedup key — HMAC-SHA256 → 64 hex chars.
 check(
-  /^[0-9a-f]{64}$/.test(generateContentFingerprint(plaintext, dedupKey)),
-  'generateContentFingerprint: 64-char hex HMAC',
+  /^[0-9a-f]{64}$/.test(generateContentFingerprintV2(plaintext, dedupKey)),
+  'generateContentFingerprintV2: 64-char hex HMAC',
 );
 
 // ---------------------------------------------------------------------------

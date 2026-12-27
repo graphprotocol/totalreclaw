@@ -10,7 +10,7 @@
  *
  * Coverage mirrors python/tests/test_batch_sizing_rc4.py +
  * test_imp448_shared_batch_sizing.py:
- *   (a) estimator golden — est >= REAL encodeFactProtobuf across ASCII / CJK /
+ *   (a) estimator golden — est >= REAL encodeFactProtobufKeyed across ASCII / CJK /
  *       emoji / RTL / all-unique-token / crystal-metadata fixtures (the est>=real
  *       invariant the python side calibrated across 3 review rounds);
  *   (b) grouping — count cap, byte cap, oversize-lone, nothing dropped/duplicated;
@@ -33,8 +33,8 @@ import {
 } from './batch-sizing.js';
 
 // Real core protobuf encoder + crypto — the ground truth the estimator must bound.
-import { encodeFactProtobuf, PROTOBUF_VERSION_V4 } from './subgraph-store.js';
-import { deriveKeys, encrypt, stemTags, generateContentFingerprint } from '../crypto/vault-crypto.js';
+import { encodeFactProtobufKeyed, PROTOBUF_VERSION_V4 } from './subgraph-store.js';
+import { deriveKeys, encrypt, stemTags, generateContentFingerprintV2 } from '../crypto/vault-crypto.js';
 
 let passed = 0;
 let failed = 0;
@@ -94,7 +94,7 @@ function buildFact(text: string, opts?: { embedding?: number[]; meta?: Record<st
     blindIndices,
     decayScore: 0.8,
     source: 'import',
-    contentFp: generateContentFingerprint(text, KEYS.dedupKey),
+    contentFp: generateContentFingerprintV2(text, KEYS.dedupKey),
     agentId: 'openclaw-plugin-auto',
     version: PROTOBUF_VERSION_V4,
     ...(encryptedEmbedding ? { encryptedEmbedding } : {}),
@@ -113,7 +113,7 @@ check(BYTES_FIXED_OVERHEAD === 620, 'BYTES_FIXED_OVERHEAD ported from python (62
 check(BYTES_PER_BLIND_INDEX === 68, 'BYTES_PER_BLIND_INDEX ported from python (68)');
 
 // ---------------------------------------------------------------------------
-// (B) estimator golden — est >= REAL encodeFactProtobuf (non-circular)
+// (B) estimator golden — est >= REAL encodeFactProtobufKeyed (non-circular)
 // ---------------------------------------------------------------------------
 const PROSE = (
   'The user moved to Berlin in May 2026 for a new engineering role at a ' +
@@ -131,7 +131,7 @@ for (const nchars of [50, 300, 600, 900]) {
   for (const withEmb of [false, true]) {
     const text = padText(PROSE, nchars);
     const { factPayload, sizing } = buildFact(text, withEmb ? { embedding: EMB_640(0.01) } : {});
-    const real = encodeFactProtobuf(factPayload).length;
+    const real = encodeFactProtobufKeyed(factPayload).length;
     const est = estimatePayloadBytes(sizing);
     estGeReal++;
     check(est >= real, `est(${est}) >= real(${real}) for ${nchars}-char prose, emb=${withEmb}`);
@@ -143,7 +143,7 @@ for (const nchars of [50, 300, 600, 900]) {
 {
   const text = Array.from({ length: 120 }, (_, i) => `tok${i}word`).join(' ');
   const { factPayload, sizing } = buildFact(text, { embedding: EMB_640(0.01) });
-  const real = encodeFactProtobuf(factPayload).length;
+  const real = encodeFactProtobufKeyed(factPayload).length;
   const est = estimatePayloadBytes(sizing);
   check(est >= real, `est(${est}) >= real(${real}) for all-unique-token text + embedding`);
 }
@@ -160,7 +160,7 @@ for (const [script, seed] of Object.entries(NONASCII)) {
     for (const withEmb of [false, true]) {
       const text = padText(seed, nchars);
       const { factPayload, sizing } = buildFact(text, withEmb ? { embedding: EMB_640(0.01) } : {});
-      const real = encodeFactProtobuf(factPayload).length;
+      const real = encodeFactProtobufKeyed(factPayload).length;
       const est = estimatePayloadBytes(sizing);
       check(est >= real, `est(${est}) >= real(${real}) for ${script} ${nchars} chars, emb=${withEmb}`);
     }
@@ -180,7 +180,7 @@ for (const [script, seed] of Object.entries(NONASCII)) {
     'Session summary about relocating to Berlin and finding housing.',
     { embedding: EMB_640(0.01), meta },
   );
-  const real = encodeFactProtobuf(factPayload).length;
+  const real = encodeFactProtobufKeyed(factPayload).length;
   const est = estimatePayloadBytes(sizing);
   check(est >= real, `est(${est}) >= real(${real}) for a Crystal (extra_metadata) fact`);
 }
@@ -190,7 +190,7 @@ check(estGeReal >= 8, `estimator golden: ran ${estGeReal} est>=real prose cases`
 // embedding-carrying fact — guards against a degenerate "always returns huge" impl.
 {
   const { factPayload, sizing } = buildFact(padText(PROSE, 600), { embedding: EMB_640(0.01) });
-  const real = encodeFactProtobuf(factPayload).length;
+  const real = encodeFactProtobufKeyed(factPayload).length;
   const est = estimatePayloadBytes(sizing);
   check(est < real * 1.6, `estimator is reasonably tight: est(${est}) < 1.6x real(${real})`);
 }

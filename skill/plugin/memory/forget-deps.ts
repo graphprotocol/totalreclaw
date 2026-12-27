@@ -3,13 +3,13 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import type { ForgetOpDeps } from './forget-op.js';
-import { decrypt, searchTags, generateContentFingerprint } from '../crypto/vault-crypto.js';
+import { decrypt, searchTags, generateContentFingerprintV2 } from '../crypto/vault-crypto.js';
 import { decodeEmbeddingUniversal, encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
 import { generateEmbedding } from '../embedding/embedding.js';
 import { cosineSimilarity } from '../embedding/reranker.js';
 import { decryptFromHex, encryptToHex } from '../runtime/format-helpers.js';
 import { lookupForgetTarget, readForgetPage } from '../subgraph/forget-read.js';
-import { encodeFactProtobuf, getSubgraphConfig, submitFactBatchOnChain } from '../subgraph/subgraph-store.js';
+import { encodeFactProtobufKeyed, getSubgraphConfig, submitFactBatchOnChain } from '../subgraph/subgraph-store.js';
 import { markUserOpSent } from '../forget/submit-outcome.js';
 import type { SweepCore } from '../forget/sweep.js';
 import type { SharedForgottenList } from '../forget/ledger.js';
@@ -57,14 +57,14 @@ export function buildForgetDeps(a: ForgetAccount): ForgetOpDeps {
       embed: (text) => generateEmbedding(text),
       tags: (text, embedding, entityNames) =>
         searchTags(text, embedding ? a.lshHash(embedding) : [], entityNames, a.encryptionKey),
-      fingerprint: (text) => generateContentFingerprint(text, a.dedupKey),
+      fingerprint: (text) => generateContentFingerprintV2(text, a.dedupKey),
       cosine: cosineSimilarity,
       newId: randomUUID,
     },
     readPage: (after, size) => readForgetPage(a.owner, a.authKeyHex, after, size),
     lookup: (id) => lookupForgetTarget(a.owner, a.authKeyHex, id),
     submit: (payloads) => submitAsOne(
-      payloads.map(encodeFactProtobuf),
+      payloads.map(encodeFactProtobufKeyed),
       { ...getSubgraphConfig(), authKeyHex: a.authKeyHex, walletAddress: a.owner },
     ),
     isQuotaError: (err) => /HTTP 403\b|quota/i.test(err instanceof Error ? err.message : String(err)),

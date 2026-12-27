@@ -76,7 +76,7 @@ import {
   stemTags,
   searchTags,
   digestTag,
-  generateContentFingerprint,
+  generateContentFingerprintV2,
 } from './crypto/crypto.js';
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
 import {
@@ -150,7 +150,7 @@ import {
   type DecryptedCandidate,
 } from './extraction/consolidation.js';
 import { BILLING_TIMEOUT_MS, importRoutingPlan } from './billing/routing.js';
-import { isSubgraphMode, getSubgraphConfig, encodeFactProtobuf, submitFactOnChain, submitFactBatchOnChain, deriveSmartAccountAddress, PROTOBUF_VERSION_V4, type FactPayload } from './subgraph/subgraph-store.js';
+import { isSubgraphMode, getSubgraphConfig, encodeFactProtobufKeyed, submitFactOnChain, submitFactBatchOnChain, deriveSmartAccountAddress, PROTOBUF_VERSION_V4, type FactPayload } from './subgraph/subgraph-store.js';
 import { liveDecayScore } from './subgraph/decay-score.js';
 import { confirmIndexed } from './subgraph/confirm-indexed.js';
 import {
@@ -1728,7 +1728,7 @@ function scheduleDigestRecompile(
       // Self-hosted mode — store via the REST API.
       if (!apiClient) throw new Error('apiClient not initialized');
       const encryptedBlob = encryptToHex(canonicalClaimJson, encKey);
-      const contentFp = generateContentFingerprint(canonicalClaimJson, dedupKey!);
+      const contentFp = generateContentFingerprintV2(canonicalClaimJson, dedupKey!);
       digestStop(forgottenList, canonicalClaimJson)();
       const payload: StoreFactPayload = {
         id: crypto.randomUUID(),
@@ -1746,8 +1746,8 @@ function scheduleDigestRecompile(
 
     // Subgraph / managed-service mode — encrypt, encode, submit as a single-fact UserOp.
     const encryptedBlob = encryptToHex(canonicalClaimJson, encKey);
-    const contentFp = generateContentFingerprint(canonicalClaimJson, dedupKey!);
-    const protobuf = encodeFactProtobuf({
+    const contentFp = generateContentFingerprintV2(canonicalClaimJson, dedupKey!);
+    const protobuf = encodeFactProtobufKeyed({
       id: crypto.randomUUID(),
       timestamp: compiledAt,
       owner,
@@ -1787,7 +1787,7 @@ function scheduleDigestRecompile(
       agentId: 'openclaw-plugin-digest',
       version: PROTOBUF_VERSION_V4,
     };
-    const protobuf = encodeFactProtobuf(tombstone);
+    const protobuf = encodeFactProtobufKeyed(tombstone);
     const config = { ...getSubgraphConfig(), authKeyHex: authKey, walletAddress: ownerForBatch };
     const batchResult = await submitFactBatchOnChain([protobuf], config);
     if (!batchResult.success) {
@@ -2188,7 +2188,7 @@ async function storeExtractedFacts(
         agentId: 'openclaw-plugin-auto',
         version: PROTOBUF_VERSION_V4,
       };
-      const encoded = encodeFactProtobuf(tombstone);
+      const encoded = encodeFactProtobufKeyed(tombstone);
       pendingPayloads.push(encoded);
       payloadKinds.push('tombstone');
       queuedRemovals.push({ payload: encoded, record: { ...tombstone, encryptedBlob: TOMBSTONE_BLOB_HEX } });
@@ -2434,7 +2434,7 @@ async function storeExtractedFacts(
       }
 
       const encryptedBlob = encryptToHex(blobPlaintext, encryptionKey);
-      const contentFp = generateContentFingerprint(fact.text, dedupKey);
+      const contentFp = generateContentFingerprintV2(fact.text, dedupKey);
 
       if (isSubgraphMode()) {
         const payload: FactPayload = {
@@ -2452,7 +2452,7 @@ async function storeExtractedFacts(
         };
         written.push(payload);
         const from = pendingPayloads.length;
-        pendingPayloads.push(encodeFactProtobuf(payload));
+        pendingPayloads.push(encodeFactProtobufKeyed(payload));
         payloadKinds.push('fact');
         preparedForSubgraph++;
         // The replacement passed every check: now queue the tombstone(s).
@@ -2643,7 +2643,7 @@ configureImportRuntime({ storeExtractedFacts, getImportPlan });
 //
 // WHY THIS LIVES IN index.ts (not in native-memory.ts):
 //   The real `recall` / `getById` closures must reach unexported index.ts
-//   helpers (generateBlindIndices, generateEmbedding, getLSHHasher,
+//   helpers (stemTags, generateEmbedding, getLSHHasher,
 //   computeCandidatePool, isDigestBlob, readClaimFromBlob, searchSubgraph,
 //   searchSubgraphBroadened, getSubgraphFactCount, fetchFactById,
 //   ensureInitialized) AND module-level state (authKeyHex, encryptionKey,

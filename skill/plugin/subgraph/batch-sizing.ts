@@ -5,14 +5,14 @@
  * path (`subgraph-store.ts::submitFactBatchOnChain`). Ports the now-canonical
  * Python design (python/src/totalreclaw/operations.py::group_and_store_adaptive,
  * internal#435/#461/#490) to TS and CALIBRATES it against the plugin's real
- * `encodeFactProtobuf` output (the est>=real invariant the Python side
+ * `encodeFactProtobufKeyed` output (the est>=real invariant the Python side
  * verified across 3 review rounds).
  *
  * Three concerns, factored as pure functions so they pin without a bundler or
  * the AA10/AA25 submit machinery:
  *
  *   1. `estimatePayloadBytes` — a calibrated est>=real byte estimator. Bounds
- *      the REAL `encodeFactProtobuf` protobuf length for a fact, used to predict
+ *      the REAL `encodeFactProtobufKeyed` protobuf length for a fact, used to predict
  *      calldata size before a group is submitted.
  *   2. `groupPayloadsBySize` — a SINGLE grouping layer that flushes a group
  *      before appending a fact that would exceed EITHER the count cap or the
@@ -103,7 +103,7 @@ export interface FactSizing {
 
 /**
  * Estimate a single fact's encoded protobuf byte length, bounding the REAL
- * `encodeFactProtobuf` output (est >= real, verified in batch-sizing.test.ts).
+ * `encodeFactProtobufKeyed` output (est >= real, verified in batch-sizing.test.ts).
  *
  * Terms mirror the python estimator, calibrated to the plugin's encoder:
  *   - fixed overhead (scalar fields + framing) — `BYTES_FIXED_OVERHEAD`;
@@ -117,7 +117,7 @@ export interface FactSizing {
  */
 export function estimatePayloadBytes(fs: FactSizing): number {
   let est = BYTES_FIXED_OVERHEAD;
-  // Field 4 `encrypted_blob` (bytes): hex decoded to raw bytes by encodeFactProtobuf.
+  // Field 4 `encrypted_blob` (bytes): hex decoded to raw bytes by encodeFactProtobufKeyed.
   est += Math.ceil(fs.encryptedBlob.length / 2);
   // Field 5 `blind_indices` (repeated string): each 64-hex index stored as-is.
   est += fs.blindIndices.length * BYTES_PER_BLIND_INDEX;

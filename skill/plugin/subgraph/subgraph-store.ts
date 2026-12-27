@@ -105,7 +105,7 @@ const DUMMY_SIGNATURE =
  * preserves legacy v3 semantics (e.g. for tombstone tombstone rows that
  * should round-trip through pre-v3 readers).
  */
-export function encodeFactProtobuf(fact: FactPayload): Buffer {
+export function encodeFactProtobufKeyed(fact: FactPayload): Buffer {
   // A row without life is a tombstone: it carries no content and no tags.
   if (fact.decayScore === 0) return Buffer.from(getWasm().encodeTombstoneProtobufKeyed(fact.id, fact.owner));
   const json = JSON.stringify({

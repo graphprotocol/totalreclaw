@@ -6,7 +6,6 @@
  *
  * Run with: npx tsx memory/save-after-remove.test.ts
  */
-import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -424,19 +423,37 @@ await check('stored while the search fails: the replacement and the log say it w
   assert.ok(logs.some((l) => /Auto-extraction results: .*not checked for duplicates=1/.test(l)), logs.join(' | '));
 });
 
+// internal#573: the only memory data this plugin keeps on disk between versions is
+// the sealed list of forgotten facts (texts, no tags or fingerprints). This one
+// was written by 3.5 with core 2.9.0, for the public test phrase.
+const LIST_OF_3_5 =
+  'iVRSTAEG+kotzMAZXdiNUz77G3dTPDb1EnFQwXMlvUkNNWLABpzlmWNuZ56ao8zjjoHOXmjKH6X35sSWISD8BhZEf9BAu4+U4eqWzAI/z6w4ZZlLirZK4V5LwGcew5+2hTWHOf5UF8vMF/OakYZ2rHo5Qy3vhNehYkhpwOuA/Qw+ZRu6n7NslrvhdGN4Eauif0EuzTz4N/LTWDcv/TfEXeOXyRr66Fx46g==';
+const BEES = 'User keeps bees behind the garage';
+
+await check('a forgotten list saved by 3.5 is read, and what is sent after a yes is built anew', async () => {
+  const account = accountAddress(phrase).toLowerCase();
+  writeFileSync(path.join(home, '.totalreclaw', `forget-ledger-${account}.sealed`), Buffer.from(LIST_OF_3_5, 'base64'));
+  assert.deepEqual(list().entries().map((e) => e.text), [BEES]);
+  rows = [];
+  const from = sent.length;
+  const out = await saveWithYes(BEES);
+  assert.equal(sent.length, from + 1, out);
+  const { stemTags } = await import('../crypto/vault-crypto.js');
+  const wire = Buffer.from(sent.at(-1)!.slice(2), 'hex').toString('latin1');
+  assert.ok(stemTags(BEES, encryptionKey).every((tag) => wire.includes(tag)), 'keyed tags');
+});
+
 // internal#573: nothing this run wrote or searched for is an unkeyed hash.
 await check('the wire holds keyed tags only', async () => {
-  const core = createRequire(import.meta.url)('@totalreclaw/core') as { generateBlindIndices(text: string): string[] };
   const { stemTags, entityTag } = await import('../crypto/vault-crypto.js');
   rows = [];
   await capture('User deploys the billing service at Initech', [{ name: 'Initech', type: 'company' }]);
   const wrote = sent.map((c) => Buffer.from(c.slice(2), 'hex').toString('latin1')).join('');
   const texts = [wrote, asked.join(' ')];
-  const legacy = [
-    ...['User deploys the billing service at Initech', 'User drinks oat milk in the morning', 'User prefers aisle seats on planes']
-      .flatMap((t) => core.generateBlindIndices(t)),
-    sha('entity:initech'), sha('type:digest'),
-  ];
+  // What the unkeyed tags were: SHA-256 of a word, of "stem:" + word, of a name, of the marker.
+  const words = ['User deploys the billing service at Initech', 'User drinks oat milk in the morning',
+    'User prefers aisle seats on planes', BEES].join(' ').toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 1);
+  const legacy = [...words.flatMap((w) => [sha(w), sha(`stem:${w}`)]), sha('entity:initech'), sha('type:digest')];
   assert.ok(legacy.length > 10);
   for (const hash of legacy) assert.ok(!texts.some((t) => t.includes(hash)), `an unkeyed hash went out: ${hash}`);
   for (const tag of [...stemTags('billing', encryptionKey), entityTag('Initech', encryptionKey)]) {
