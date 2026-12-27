@@ -22,7 +22,9 @@ import {
   currentImport,
   dropImport,
   otherTexts,
-  restatesForgotten,
+  forgetCheck,
+  identity,
+  type StoredMemory,
   startImport,
   waitForImport,
   type ImportJob,
@@ -84,11 +86,11 @@ export interface ImportDeps {
   plan(): Promise<Plan | null>;
   /** Every memory of the account. Throws when they cannot all be asked for. */
   /** `pending`: texts of writes that may or may not have landed. */
-  existing(): Promise<{ texts: string[]; pending: string[]; unreadable: number }>;
+  existing(): Promise<{ texts: StoredMemory[]; pending: StoredMemory[]; unreadable: number }>;
   embed(text: string): Promise<number[]>;
   forgotten: ForgottenList;
   /** Texts this process wrote lately, so that one saved during a run is not stored twice. */
-  writtenMeanwhile?(): { stored: string[]; pending: string[] };
+  writtenMeanwhile?(): { stored: StoredMemory[]; pending: StoredMemory[] };
   /** True when the forgotten list cannot be read: nothing is imported then. */
   forgottenCannotRead(): boolean;
   isBlocked(factId: string): boolean;
@@ -244,6 +246,8 @@ interface Sorted {
   notConfirmed: number;
   repeatedInFile: number;
   forgotten: Item[];
+  /** Read as a request to forget something: never written. */
+  requests: number;
   sensitive: Array<Item & { category: string }>;
   expired: number;
 }
@@ -263,7 +267,7 @@ async function sort(
   pending: Set<string>,
   yesSensitive: Set<number>,
 ): Promise<Sorted | null> {
-  const out: Sorted = { toStore: [], alreadyThere: 0, notConfirmed: 0, repeatedInFile: 0, forgotten: [], sensitive: [], expired: 0 };
+  const out: Sorted = { toStore: [], alreadyThere: 0, notConfirmed: 0, repeatedInFile: 0, forgotten: [], requests: 0, sensitive: [], expired: 0 };
   const seen = new Set<string>();
   // Without the vectors: core reads the whole list for every text, and these rules use words only.
   const entries = deps.forgotten.entries().map(({ embedding: _unused, ...entry }) => entry);
@@ -272,7 +276,7 @@ async function sort(
   for (const [index, memory] of memories.entries()) {
     if (clock() - now >= TIME_BUDGET_MS) return null;
     const item: Item = { n: index + 1, memory };
-    const key = deps.core.normalizeText(memory.text);
+    const key = identity((t) => deps.core.normalizeText(t), memory);
     if (have.has(key)) {
       out.alreadyThere++;
       continue;
@@ -294,7 +298,12 @@ async function sort(
     // Before anything of this memory can be shown to anyone.
     const pii = memoryDecision({ text: memory.text, reasoning: memory.reasoning, others: otherTexts(memory) });
     const category = pii.decision === 'block' ? String(pii.category) : undefined;
-    if (restatesForgotten(deps.guard, memory, null, entries)) {
+    const refused = forgetCheck(deps.guard, memory, null, entries);
+    if (refused === 'request') {
+      out.requests++;
+      continue;
+    }
+    if (refused === 'forgotten') {
       out.forgotten.push(item);
       continue;
     }
@@ -325,6 +334,7 @@ function counts(file: ReadFile, sorted: Sorted): Record<string, unknown> {
     expired: sorted.expired,
     cannot_be_read: file.rejected,
     forgotten_left_out: sorted.forgotten.length,
+    forget_requests_left_out: sorted.requests,
     sensitive_left_out: sorted.sensitive.length,
     // Never the text: it holds what the filter keeps out.
     ...(sorted.sensitive.length > 0
@@ -406,6 +416,7 @@ function leftOut(
 ): { total: number; reasons: string[] } {
   const parts: Array<[number, string]> = [
     [sorted.forgotten.length + forgottenMeanwhile, 'you had forgotten'],
+    [sorted.requests, `that ${sorted.requests === 1 ? 'reads' : 'read'} as a request to forget something`],
     [sorted.sensitive.length, 'with sensitive data'],
     [sorted.expired, 'expired'],
     [file.rejected, 'that cannot be read from the file'],
@@ -470,8 +481,9 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   }
 
   const existing = await deps.existing();
-  const have = new Set(existing.texts.map((t) => deps.core.normalizeText(t)));
-  const pending = new Set(existing.pending.map((t) => deps.core.normalizeText(t)));
+  const keyOf = (m: StoredMemory): string => identity((t) => deps.core.normalizeText(t), m);
+  const have = new Set(existing.texts.map(keyOf));
+  const pending = new Set(existing.pending.map(keyOf));
   // Without a valid token nothing is left in by name: the preview lists it all.
   const sorted = await sort(
     deps,

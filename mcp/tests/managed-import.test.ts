@@ -808,3 +808,37 @@ describe('a run makes the checks of its start again before every send', () => {
     await new Promise<void>((r) => setTimeout(r, 30));
   });
 });
+
+describe('what counts as the same memory, and what is not a forgotten one', () => {
+  const summary = (n: number, outcome: string) =>
+    fact(n, { type: 'summary', text: 'Trip planning', metadata: { key_outcomes: [outcome] } });
+
+  test('two summaries with one title and different content are both stored, once', async () => {
+    let stored: Array<{ text: string; metadata?: Record<string, unknown> }> = [];
+    const given: ImportDeps = {
+      ...deps(),
+      existing: async () => ({ texts: stored, pending: [], unreadable: 0 }),
+    };
+    const at = file([summary(1, 'Booked the train'), summary(2, 'Chose the hotel')]);
+    const go = async () => {
+      const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+      return preview.confirm_token
+        ? JSON.parse((await importOwnExport(given, { path: at, confirm_token: preview.confirm_token })).content[0].text)
+        : preview;
+    };
+    expect(await go()).toMatchObject({ imported: 2, complete: true, repeated_in_file: 0 });
+    stored = sent.map((p) => blobOf(p));
+    expect(await go()).toMatchObject({ imported: 0, complete: true, already_in_your_account: 2 });
+  });
+
+  test('a text that reads as a request to forget is left out under its own reason', async () => {
+    const at = file([fact(1, { text: 'User asked the assistant to forget that Ines proposed PgBouncer' }), fact(2)]);
+    const preview = await run({ path: at });
+    expect(preview).toMatchObject({ to_import: 1, forgotten_left_out: 0, forget_requests_left_out: 1 });
+    const out = await run({ path: at, confirm_token: preview.confirm_token });
+    expect(out).toMatchObject({ imported: 1, forgotten_meanwhile: 0, finished: true, complete: false });
+    expect(out.message).toContain('1 that reads as a request to forget something');
+    expect(out.message).not.toContain('you had forgotten');
+  });
+});
+

@@ -2222,11 +2222,29 @@ function exportDepsFor(state: SubgraphState): ExportDeps {
 }
 
 /** The plan as the relay says it now: no cached answer decides an import. */
+/** Text and metadata of rows this process holds; a row that cannot be read is left out. */
+function storedIn(
+  rows: Array<{ encryptedBlob: string }>,
+  decryptBlob: (blob: string) => string,
+): Array<{ text: string; metadata?: unknown }> {
+  return rows.flatMap((row) => {
+    try {
+      const { text, metadata } = JSON.parse(decryptBlob(row.encryptedBlob)) as { text?: unknown; metadata?: unknown };
+      return typeof text === 'string' ? [{ text, metadata }] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
 async function readPlanNow(state: SubgraphState): Promise<Plan | null> {
   try {
     const response = await fetch(
       `${state.serverUrl.replace(/\/+$/, '')}/v1/billing/status?wallet_address=${encodeURIComponent(state.smartAccountAddress)}`,
-      { headers: buildRelayHeaders({ 'Authorization': `Bearer ${Buffer.from(state.authKey).toString('hex')}` }) },
+      {
+        headers: buildRelayHeaders({ 'Authorization': `Bearer ${Buffer.from(state.authKey).toString('hex')}` }),
+        signal: AbortSignal.timeout(10_000),
+      },
     );
     if (!response.ok) return null;
     const raw = (await response.json()) as Record<string, unknown>;
@@ -2261,15 +2279,8 @@ async function handleImportSubgraph(state: SubgraphState, args: unknown): Promis
             const deps = exportDepsFor(state);
             const all = await collectMemories(deps);
             // Writes with no answer: not written again, and not reported as stored.
-            const pending = deps.pendingRows().flatMap((row) => {
-              try {
-                const text = (JSON.parse(deps.decryptBlob(row.encryptedBlob)) as { text?: unknown }).text;
-                return typeof text === 'string' ? [text] : [];
-              } catch {
-                return [];
-              }
-            });
-            return { texts: all.memories.map((m) => m.text), pending, unreadable: all.unreadable };
+            const pending = storedIn(deps.pendingRows(), deps.decryptBlob);
+            return { texts: all.memories, pending, unreadable: all.unreadable };
           },
           embed: (text) => generateEmbedding(text),
           forgotten: forgottenOf(state).list,
@@ -2282,16 +2293,10 @@ async function handleImportSubgraph(state: SubgraphState, args: unknown): Promis
           send: (records, payloads, blocked) => sendTracked(state, records, payloads, { blocked }),
           writtenMeanwhile: () => {
             const { decryptBlob } = exportDepsFor(state);
-            const texts = (rows: Array<{ encryptedBlob: string }>): string[] =>
-              rows.flatMap((row) => {
-                try {
-                  const text = (JSON.parse(decryptBlob(row.encryptedBlob)) as { text?: unknown }).text;
-                  return typeof text === 'string' ? [text] : [];
-                } catch {
-                  return [];
-                }
-              });
-            return { stored: texts(recentWrites.entriesFor(owner)), pending: texts(recentWrites.pendingFor(owner)) };
+            return {
+              stored: storedIn(recentWrites.entriesFor(owner), decryptBlob),
+              pending: storedIn(recentWrites.pendingFor(owner), decryptBlob),
+            };
           },
           log: (line) => console.error(line),
           // The import goes on after the answer, but not after the app is gone.

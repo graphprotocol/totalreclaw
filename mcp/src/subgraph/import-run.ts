@@ -102,22 +102,38 @@ export function otherTexts(m: FileMemory): Record<string, unknown> {
 }
 
 /**
- * Whether a memory of the file says something the user forgot: its text, also by
- * meaning when `embedding` is given, and every other stored text by its words.
+ * Why a memory of the file must not be written: `request` when it reads as a
+ * request to forget something, `forgotten` when it says something the user
+ * forgot. Its text is checked, also by meaning when `embedding` is given, and
+ * every other stored text by its words.
  */
-export function restatesForgotten(
+export function forgetCheck(
   guard: GuardCore,
   m: FileMemory,
   embedding: number[] | null,
   entries: Parameters<typeof checkWrite>[3],
-): boolean {
-  if (entries.length === 0) return false;
-  // The id of a file only leaves a memory out. It never releases an entry.
-  if (m.id !== undefined && entries.some((e) => e.id === m.id)) return true;
-  if (checkWrite(guard, m.text, embedding, entries) !== null) return true;
-  return Object.values({ reasoning: m.reasoning, ...otherTexts(m) }).some(
-    (t) => typeof t === 'string' && t !== '' && checkWrite(guard, t, null, entries) !== null,
+): 'request' | 'forgotten' | null {
+  const others = Object.values({ reasoning: m.reasoning, ...otherTexts(m) }).filter(
+    (t): t is string => typeof t === 'string' && t !== '',
   );
+  const found = [checkWrite(guard, m.text, embedding, entries), ...others.map((t) => checkWrite(guard, t, null, entries))];
+  if (found.some((f) => f?.decision === 'request')) return 'request';
+  // The id of a file only leaves a memory out. It never releases an entry.
+  if (m.id !== undefined && entries.some((e) => e.id === m.id)) return 'forgotten';
+  return found.some((f) => f !== null) ? 'forgotten' : null;
+}
+
+/** What a session summary holds besides its title. */
+const CONTENT_KEYS = ['session_summary', 'key_outcomes', 'open_threads', 'lessons', 'files_affected', 'topics_discussed'];
+
+/** A stored memory, or its text alone. */
+export type StoredMemory = string | { text: string; metadata?: unknown };
+
+/** Two memories with the same identity are one: the same text and, for a summary, the same content. */
+export function identity(normalize: (text: string) => string, memory: StoredMemory): string {
+  const { text, metadata } = typeof memory === 'string' ? { text: memory, metadata: undefined } : memory;
+  const content = CONTENT_KEYS.map((key) => (metadata as Record<string, unknown> | undefined)?.[key] ?? null);
+  return `${normalize(text)}\0${content.some((v) => v !== null) ? JSON.stringify(content) : ''}`;
 }
 
 export function startImport(
@@ -285,16 +301,18 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
       break;
     }
     const meanwhile = deps.writtenMeanwhile?.() ?? { stored: [], pending: [] };
-    const written = new Set(meanwhile.stored.map((t) => deps.core.normalizeText(t)));
-    const unsure = new Set(meanwhile.pending.map((t) => deps.core.normalizeText(t)));
+    const keyOf = (m: StoredMemory): string => identity((t) => deps.core.normalizeText(t), m);
+    const written = new Set(meanwhile.stored.map(keyOf));
+    const unsure = new Set(meanwhile.pending.map(keyOf));
     const records: FactPayload[] = [];
     const payloads: Buffer[] = [];
     const groups: ImportGroup[] = [];
     for (const { item, fact, payload, embedding } of prepared) {
-      const key = deps.core.normalizeText(item.memory.text);
+      const key = keyOf(item.memory);
       if (written.has(key)) out.alreadyThere++;
       else if (unsure.has(key)) out.notConfirmed++;
-      else if (restatesForgotten(deps.guard, item.memory, embedding, entries)) out.forgotten.push(item);
+      // Requests to forget were left out at the start: what is found here is forgotten.
+      else if (forgetCheck(deps.guard, item.memory, embedding, entries) !== null) out.forgotten.push(item);
       else {
         const start = payloads.length;
         payloads.push(payload);
