@@ -176,7 +176,7 @@ At query time the query embedding gets the same 20 buckets. Because the seed is 
 
 The 20×32 parameter choice was tuned on real data in `lsh-tuning.md` for 98.1% recall@8.
 
-All four kinds of blind index land in the same `blind_indices: Vec<String>` field on `PreparedFact`. The subgraph indexes them in a single flat `BlindIndex` table, so the query path does not need to know which kind it is filtering on.
+All three kinds of blind index land in the same `blind_indices: Vec<String>` field on `PreparedFact`. The subgraph indexes them in a single flat `BlindIndex` table, so the query path does not need to know which kind it is filtering on.
 
 **What blind indices reveal.** The tags are keyed, so someone without the vault's keys cannot compute the tag of a word or a name and compare. They are still deterministic within one vault: tags are public on-chain and query tags reach subgraph indexers, so an observer sees which facts and queries share a tag, and how often.
 
