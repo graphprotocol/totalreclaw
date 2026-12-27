@@ -600,7 +600,31 @@ async function runTests(): Promise<void> {
       });
     }
 
-    // Memory cannot be reached for a while: what was said meanwhile is read later.
+    // No model, then off for another reason: that time stays out when the model is back.
+    for (const gate of ['isPairingPending', 'isImportActive', 'switchedOff'] as const) {
+      let noModel = false;
+      let off = false;
+      const r = await run(`then-${gate}`, { hasModel: () => !noModel, [gate]: () => off } as Partial<TrajectoryPollerDeps>);
+      writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        r.seen.length = 0;
+        noModel = true;
+        await h.pollOnce();
+        off = true;
+        await h.pollOnce();
+        await tick();
+        const held = writeTrajectoryFile(r.home, 'held', [['held 1', 'x']]);
+        await tick();
+        off = false;
+        noModel = false;
+        await h.pollOnce();
+        fs.appendFileSync(held, turn('held 2'));
+        await h.pollOnce();
+        assertEq(r.seen, ['held 2'], `${gate}: what was said meanwhile stays out`);
+      });
+    }
+
     {
       let down = false;
       const r = await run('unreachable', { isUnreachable: () => down });

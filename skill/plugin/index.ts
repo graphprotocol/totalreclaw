@@ -114,6 +114,7 @@ import {
   getEmbeddingModelId,
   configureEmbedder,
   prefetchEmbedderBundle,
+  extractionSwitchedOff,
 } from './llm/llm-client.js';
 import {
   defaultAuthProfilesRoot,
@@ -3676,6 +3677,7 @@ const plugin = {
           isUnreachable: () => nothingCanBeSaved() || memoryUnreachable(),
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
+          switchedOff: extractionSwitchedOff,
           agentOff: (sessionKey) => agentOff({ sessionKey }) !== null,
           getExtractInterval,
           getMaxFactsPerExtraction,

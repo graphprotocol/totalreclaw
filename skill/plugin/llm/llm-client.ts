@@ -649,6 +649,10 @@ export function initLLMClient(options: LLMClientOptions): void {
   };
 }
 
+// The user's own `extraction.enabled=false`, as the last choice saw it.
+let _switchedOff = false;
+export const extractionSwitchedOff = (): boolean => _switchedOff;
+
 function chooseModel(options: LLMClientOptions): void {
   _logger = options.logger ?? null;
   _initialized = true;
@@ -662,7 +666,8 @@ function chooseModel(options: LLMClientOptions): void {
 
   // Check if extraction is explicitly disabled
   const extraction = pluginConfig?.extraction as Record<string, unknown> | undefined;
-  if (extraction?.enabled === false) {
+  _switchedOff = extraction?.enabled === false;
+  if (_switchedOff) {
     _noModel = 'Automatic extraction is off (extraction.enabled=false in the plugin config).';
     _logger?.info?.(
       'TotalReclaw extraction LLM: disabled via plugin config (extraction.enabled=false).',

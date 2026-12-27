@@ -113,6 +113,8 @@ export interface TrajectoryPollerDeps {
   isImportActive: () => boolean;
   /** False: nothing is read and the saved positions are not touched. */
   hasModel?: () => boolean;
+  /** The user switched extraction off. What is said then is not read later. */
+  switchedOff?: () => boolean;
   /** True once the agent_end hook captures in this process: the poller then reads nothing (#929). */
   hookCaptures?: () => boolean;
   /** The hook cannot store now: nobody reads or moves the positions. */
@@ -428,6 +430,7 @@ export function startTrajectoryPoller(
         throw err;
       }
       const reason = deps.isPairingPending() ? 'not paired' : deps.isImportActive() ? 'an import is running'
+        : deps.switchedOff?.() ? 'extraction is switched off'
         : deps.hasModel?.() === false ? 'no model' : undefined;
       if (reason) {
         standAside(reason);
