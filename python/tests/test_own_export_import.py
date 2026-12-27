@@ -1036,7 +1036,7 @@ def test_an_old_send_is_not_waited_for(env, waits):
     assert not waits and own_export.NOT_COUNTED_NOTE not in preview["notes"]
 
 
-@pytest.mark.parametrize("content", ["soon", "", str(10**30)])
+@pytest.mark.parametrize("content", ["soon", "", "-5", str(10**30)])
 def test_a_time_that_cannot_be_read_is_waited_for(env, waits, content):
     _last_send(env).write_text(content)
     _yes(env)
@@ -1048,3 +1048,61 @@ def test_a_time_in_the_future_is_waited_for_once(env, waits):
     _yes(env)
     assert len(waits) == 1 and 59 < waits[0] <= 60
     assert int(_last_send(env).read_text()) / 1000 <= time.time()
+
+
+def test_a_send_of_another_program_during_the_wait_is_waited_for(env, waits, monkeypatch):
+    path = _last_send(env)
+    path.write_text(str(int(time.time() * 1000)))
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        path.write_text(str(int(time.time() * 1000) - 500 * len(waits)))  # another one sent
+
+    monkeypatch.setattr(own_export.asyncio, "sleep", sleep)
+    _, done = _yes(env)
+    assert len(waits) == own_export.WAIT_ROUNDS
+    assert done["error"] == "import_already_running" and env[1] == []
+    release = own_export._take_lock(env[0], "x")  # not left locked
+    assert release is not None
+    release()
+
+
+def test_no_other_import_sends_during_the_wait(env, waits, monkeypatch):
+    _last_send(env).write_text(str(int(time.time() * 1000)))
+    taken: list = []
+
+    async def sleep(seconds):
+        taken.append(own_export._take_lock(env[0], "x"))
+
+    monkeypatch.setattr(own_export.asyncio, "sleep", sleep)
+    _, done = _yes(env)
+    assert taken == [None] and done["imported"] == 1
+
+
+def test_an_account_changed_during_the_wait_stores_nothing(env, waits):
+    _last_send(env).write_text(str(int(time.time() * 1000)))
+    client, sends, tmp_path = env
+    content = _file({"text": "Ann keeps bees"})
+
+    def run(**args):
+        return asyncio.run(own_export.import_own_export(
+            client, args, CONV, str(tmp_path / "state" / "exports"), still_paired=lambda: False))
+
+    preview = run(content=content)
+    _answer()
+    out = run(content=content, confirm_token=preview["confirm_token"])
+    assert out["error"] == "account_changed" and sends == []
+
+
+def test_the_time_is_written_while_a_send_runs(env, monkeypatch):
+    noted: list = []
+    monkeypatch.setattr(own_export, "SEND_NOTE_EVERY_S", 0.01)
+    monkeypatch.setattr(own_export, "_note_send", lambda client: noted.append(1))
+
+    async def slow(**kw):
+        await asyncio.sleep(0.2)
+        return "0xhash"
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", slow)
+    _yes(env)
+    assert len(noted) > 4

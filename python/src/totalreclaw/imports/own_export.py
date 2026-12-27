@@ -515,6 +515,10 @@ def _counts(file: dict, sorted_: dict) -> dict:
 # OpenClaw plugin use the same file.
 
 LAST_SEND_WAIT_S = 60.0
+#: A send can take long: the time is written again while it runs.
+SEND_NOTE_EVERY_S = 20.0
+#: Another program that sends during the wait is waited for this often.
+WAIT_ROUNDS = 3
 
 WAITED_NOTE = "Waiting a moment until the last import is visible."
 # A preview does not wait: a tool call has to answer in time.
@@ -540,30 +544,71 @@ def _note_send(client) -> None:
         logger.warning("import: could not note the time of a send (%s)", type(e).__name__)
 
 
+def _noted(client) -> Optional[str]:
+    """What the file of the last send holds; None without a file."""
+    try:
+        return _last_send_path(client).read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return ""
+
+
 def _last_send_wait(client) -> tuple[float, bool]:
-    """``(seconds until what an earlier import sent is visible, the noted time is
-    in the future)``. A time that cannot be read, or one in the future, counts as
-    now."""
+    """``(seconds until what an earlier import sent is visible, the noted time
+    must be written anew)``. A time that cannot be read, or one in the future,
+    counts as now."""
+    noted = _noted(client)
+    if noted is None:
+        return 0.0, False
     now = time.time()
     try:
-        at = int(_last_send_path(client).read_text(encoding="ascii").strip()) / 1000
-    except FileNotFoundError:
-        return 0.0, False
-    except (OSError, ValueError, OverflowError):
-        at = now
-    return max(0.0, min(at, now) + LAST_SEND_WAIT_S - now), at > now
+        at = int(noted) / 1000 if noted.isdigit() else None
+    except (ValueError, OverflowError):
+        at = None
+    wrong = at is None or at > now
+    return max(0.0, (now if wrong else at) + LAST_SEND_WAIT_S - now), wrong
 
 
-async def _wait_for_last_send(client) -> bool:
-    """True if it waited."""
-    wait, ahead = _last_send_wait(client)
-    if not wait:
-        return False
-    logger.warning("import: %s", WAITED_NOTE)
-    await asyncio.sleep(wait)
-    if ahead:  # waited for once, not on every run
+async def _wait_for_last_send(client) -> Optional[bool]:
+    """True if it waited, False if there was nothing to wait for, None while
+    another program goes on sending."""
+    waited = False
+    for _ in range(WAIT_ROUNDS):
+        noted = _noted(client)
+        wait, wrong = _last_send_wait(client)
+        if not wait:
+            return waited
+        waited = True
+        logger.warning("import: %s", WAITED_NOTE)
+        await asyncio.sleep(wait)
+        if _noted(client) == noted:  # nothing was sent meanwhile
+            if wrong:  # waited for once, not on every run
+                _note_send(client)
+            return True
+    return None
+
+
+async def _noting_sends(client, send) -> Any:
+    """*send*, with the time of the last send kept up to date: before it, while
+    it runs (the process can be stopped at any point) and after it."""
+
+    async def tick() -> None:
+        while True:
+            await asyncio.wait([ended], timeout=SEND_NOTE_EVERY_S)
+            if ended.done():
+                return
+            _note_send(client)
+
+    ended = asyncio.get_running_loop().create_future()
+    _note_send(client)
+    ticker = asyncio.ensure_future(tick())
+    try:
+        return await send
+    finally:
+        ticker.cancel()
+        ended.cancel()
         _note_send(client)
-    return True
 
 
 def _file_notes(file: dict, unreadable_now: int) -> list[str]:
@@ -700,14 +745,10 @@ async def _write(
     async def store(batch: list, check_again) -> Any:
         nonlocal cap
 
-        async def send_at(size: int) -> Any:
-            _note_send(client)  # before: the process can be stopped during the send
-            try:
-                return await client.remember_batch(
-                    batch, source="import", max_batch_bytes=size, max_single_refusals=SINGLE_REFUSALS,
-                )
-            finally:
-                _note_send(client)
+        def send_at(size: int) -> Any:
+            return _noting_sends(client, client.remember_batch(
+                batch, source="import", max_batch_bytes=size, max_single_refusals=SINGLE_REFUSALS,
+            ))
 
         try:
             return await send_at(cap)
@@ -948,6 +989,15 @@ async def import_own_export(
     chat: Optional[tuple] = None, still_paired=None,
 ) -> dict:
     """``totalreclaw_import_from`` with source ``totalreclaw``."""
+    held: list = []  # (release, import id) of a run, until a background run takes it
+    try:
+        return await _import(client, args, conversation_id, exports_dir, chat, still_paired, held)
+    finally:
+        if held:
+            held.pop()[0]()
+
+
+async def _import(client, args, conversation_id, exports_dir, chat, still_paired, held) -> dict:
     content = _read_content(args, exports_dir)
     if not isinstance(content, str):
         return content
@@ -999,7 +1049,21 @@ async def import_own_export(
     unreadable: list[str] = []
     # Only a run waits.
     early = not valid and _last_send_wait(client)[0] > 0
-    waited = valid and await _wait_for_last_send(client)
+    waited = False
+    if valid:
+        # Before the wait, so that no import of this computer sends during it.
+        import_id = str(uuid.uuid4())
+        release = _take_lock(client, import_id)
+        if release is None:
+            return _refuse("import_already_running", ALREADY_RUNNING)
+        held.append((release, import_id))
+        waited = await _wait_for_last_send(client)
+        if waited is None:
+            return _refuse("import_already_running", ALREADY_RUNNING)
+        if waited and still_paired is not None and not still_paired():
+            return _refuse(
+                "account_changed", "The account changed while the import waited. Nothing was imported.",
+            )
     existing = await client.export_all(unreadable=unreadable)
     # Also what this process wrote and the index may not show yet.
     # Of them, only a confirmed write counts as stored.
@@ -1105,14 +1169,8 @@ async def import_own_export(
         }
     if len(to_store[:fits]) > INLINE_MAX:
         return _start(client, file, sorted_, to_store[:fits], over, notes, monthly(fits, over),
-                      digest, conversation_id, account, chat, still_paired)
-    release = _take_lock(client, str(uuid.uuid4()))
-    if release is None:
-        return _refuse("import_already_running", ALREADY_RUNNING)
-    try:
-        written = await _write(client, to_store[:fits], sorted_["status_of"])
-    finally:
-        release()
+                      digest, conversation_id, account, chat, still_paired, held)
+    written = await _write(client, to_store[:fits], sorted_["status_of"])
     out = _report(file, sorted_, written, over, notes, monthly(written["stored"], over))
     if out["not_yet_imported"] or written["not_stored"] or written["unconfirmed"] or written["forgotten"]:
         out["confirm_token"] = issue(True, {i["n"] for i in written["forgotten"]})
@@ -1256,15 +1314,12 @@ def _take_lock(client, import_id: str):
 
 
 def _start(client, file, sorted_, items, over, notes, monthly, digest, conversation_id, account,
-           chat, still_paired) -> dict:
+           chat, still_paired, held) -> dict:
     from totalreclaw.agent.loop_runner import submit_background
 
     from .state import ImportState, write_import_state
 
-    import_id = str(uuid.uuid4())
-    release = _take_lock(client, import_id)
-    if release is None:
-        return _refuse("import_already_running", ALREADY_RUNNING)
+    release, import_id = held.pop()  # the run releases it when it ends
     _drop_grants(digest)
     run = _Run(import_id, account, conversation_id, pii._asker.get(), len(items), digest=digest,
                chat=chat or ("session", conversation_id), paired=still_paired)
