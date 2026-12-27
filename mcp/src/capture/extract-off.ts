@@ -15,12 +15,15 @@ export interface OffTime {
   to?: number;
 }
 
+/** A clock that went back: the start is not known, so it counts from the beginning. */
+const span = (from: number, to: number): { from: number; to: number } => ({ from: from <= to ? from : 0, to });
+
 /** Undefined without the file. One that cannot be read counts from the beginning. */
 export function readOffTime(file: string): OffTime | undefined {
   try {
     const [from, to] = fs.readFileSync(file, 'utf8').trim().split(' ').map(Number);
     if (!Number.isFinite(from)) return { from: 0 };
-    return Number.isFinite(to) ? { from: from!, to } : { from: from! };
+    return Number.isFinite(to) ? span(from!, to!) : { from: from! };
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : { from: 0 };
   }
@@ -46,7 +49,7 @@ export function noteCaptureOff(file: string, lastOn: number): void {
 export function noteCaptureOn(file: string, now: number): OffTime | undefined {
   const known = readOffTime(file);
   if (!known || known.to !== undefined) return known;
-  const ended = { from: known.from, to: now };
+  const ended = span(known.from, now);
   try {
     write(file, `${ended.from} ${ended.to}`);
   } catch {

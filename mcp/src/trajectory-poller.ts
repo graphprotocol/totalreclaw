@@ -197,6 +197,8 @@ export class FactsNotStoredError extends Error {
     readonly unconfirmed: Map<ExtractedFactLike, string> = new Map(),
     /** Some other fact of the same write is stored, or settled for good. */
     readonly someStored = false,
+    /** A write of this window got through: a later refusal is about its fact. */
+    readonly passedBefore = false,
   ) {
     super(`${remaining.length} facts were not stored`);
     this.name = 'FactsNotStoredError';
@@ -860,7 +862,7 @@ export function startTrajectoryPoller(
                   // these two are set aside now, and the rest waits.
                   if (++inRow >= DOWN_AFTER_REJECTED && i + 1 < open.length) {
                     setAside();
-                    throw new FactsNotStoredError(open.slice(i + 1), { why: 'other' }, new Map(), someStored);
+                    throw new FactsNotStoredError(open.slice(i + 1), { why: 'other' }, new Map(), someStored, true);
                   }
                   continue;
                 }
@@ -920,7 +922,10 @@ export function startTrajectoryPoller(
           }
           let waitMs = writeWaitMs(failure, retries);
           if (unconfirmed.size > 0) waitMs = Math.max(waitMs, UNCONFIRMED_WAIT_MS);
-          const refusedAt = held.get(file)?.refusedAt ?? (failure.why === 'rejected' ? Date.now() : undefined);
+          // 0 after a write that passed: the rest is judged as part of the same window.
+          const refusedAt = notStored?.passedBefore
+            ? 0
+            : held.get(file)?.refusedAt ?? (failure.why === 'rejected' ? Date.now() : undefined);
           held.set(file, { offset, batchEnd, seq: state[file]?.seq, facts: remaining, unconfirmed, turns, refusedAt });
           const why = {
             quota: 'monthly write limit',

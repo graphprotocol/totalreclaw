@@ -769,6 +769,27 @@ describe('outage retry', () => {
     expect(readState(r.stateFile)[file].waiting).toMatchObject({ count: 1, partly: true });
   });
 
+  it('the rest of a window in which a write passed does not stop the reader', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.extractor = async () => ['good', 'bad 1', 'bad 2', 'bad 3', 'bad 4'].map((text) => ({ text, importance: 0.8 }));
+    r.persistImpl = (facts) => {
+      if (facts.some((f) => (f.text as string).startsWith('bad'))) throw new FactsNotStoredError(facts, { why: 'rejected' });
+    };
+    let at = Date.now();
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+    try {
+      await r.poll(1, 4, () => { at += 20 * 60_000; });
+    } finally {
+      now.mockRestore();
+    }
+    expect(r.warns.filter((w) => w.includes('nothing is read'))).toEqual([]);
+    expect(r.errors.join()).toContain('2 facts dropped');
+    expect(r.errors).toHaveLength(2);
+    expect(readState(r.stateFile)[file].waiting).toBeUndefined();
+    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
+  });
+
   it('a backlog is read in pieces of the normal number of turns, the last one too', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 7);
