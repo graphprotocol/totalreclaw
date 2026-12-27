@@ -97,6 +97,8 @@ export interface RetypeSetScopeDeps {
   submitBatch: (protobufPayloads: Buffer[]) => Promise<{ txHash: string; success: boolean }>;
   /** The rows of the batch about to be submitted (the forget's recent writes). */
   sending?: (rows: FactPayload[]) => void;
+  /** The exact-duplicate fingerprint of the claim text, as a store sends it. */
+  fingerprint: (text: string) => string;
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
@@ -337,8 +339,11 @@ async function rewriteWithMutation(
   // A missing embedding model is handled inside. What fails here fails the
   // change: a row without search tags could never be found again.
   let regenerated: { blindIndices: string[]; encryptedEmbedding?: string };
+  let contentFp: string;
   try {
     regenerated = await deps.generateIndices(next.text, entityNames);
+    // Without it the same sentence would be stored again by a later save or import.
+    contentFp = deps.fingerprint(next.text);
   } catch (err) {
     return {
       success: false,
@@ -367,7 +372,7 @@ async function rewriteWithMutation(
     blindIndices: regenerated.blindIndices,
     decayScore: liveDecayScore(), // live fact = 1.0 (#789)
     source: 'openclaw-plugin-retype',
-    contentFp: '',
+    contentFp,
     agentId: deps.sourceAgent,
     encryptedEmbedding: regenerated.encryptedEmbedding,
   };

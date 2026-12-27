@@ -146,6 +146,7 @@ function makeDeps(state: MockState, overrides: Partial<PinOpDeps> = {}): PinOpDe
         success: !state.shouldFailSubmit,
       };
     },
+    fingerprint: () => 'f'.repeat(64),
     generateIndices: async (text: string, entityNames: string[]) => {
       // Deterministic: word-like trapdoors + entity trapdoors so tests can grep.
       const wordTrapdoors = text

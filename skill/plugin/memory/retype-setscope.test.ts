@@ -239,6 +239,7 @@ function buildMockDeps(opts: {
       if (opts.submitShouldFail) return { txHash: '0xfail', success: false };
       return { txHash: '0xfeedfeed', success: true };
     },
+    fingerprint: () => 'f'.repeat(64),
     generateIndices: async (_text: string, _entities: string[]) => ({
       blindIndices: ['ab'.repeat(32), 'cd'.repeat(32)],
       encryptedEmbedding: 'testembedding',

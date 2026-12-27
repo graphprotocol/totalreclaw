@@ -753,6 +753,7 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
       const result = await submitAsOne(payloads, config, beforeSend);
       return { txHash: result.txHash, success: result.success };
     },
+    fingerprint: (text: string) => generateContentFingerprintV2(text, ctx.dedupKey),
     generateIndices: async (text: string, entityNames: string[]) => {
       if (!text) return { blindIndices: [] };
       let lshIndices: string[] = [];

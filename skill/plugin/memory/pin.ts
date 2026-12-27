@@ -425,6 +425,8 @@ export interface PinOpDeps {
    * trapdoor-based recall keeps finding it after the old fact is tombstoned.
    * Returns empty indices / undefined embedding on failure — caller tolerates.
    */
+  /** The exact-duplicate fingerprint of the claim text, as a store sends it. */
+  fingerprint: (text: string) => string;
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
@@ -633,8 +635,11 @@ export async function executePinOperation(
   // A missing embedding model is handled inside. What fails here fails the
   // change: a row without search tags could never be found again.
   let regenerated: { blindIndices: string[]; encryptedEmbedding?: string };
+  let contentFp: string;
   try {
     regenerated = await deps.generateIndices(v1View.text, entityNames);
+    // Without it the same sentence would be stored again by a later save or import.
+    contentFp = deps.fingerprint(v1View.text);
   } catch (err) {
     return {
       success: false,
@@ -670,7 +675,7 @@ export async function executePinOperation(
     blindIndices: regenerated.blindIndices,
     decayScore: liveDecayScore(), // live fact = 1.0 (#789)
     source: targetStatus === 'pinned' ? 'openclaw-plugin-pin' : 'openclaw-plugin-unpin',
-    contentFp: '',
+    contentFp,
     agentId: deps.sourceAgent,
     encryptedEmbedding: regenerated.encryptedEmbedding,
   };

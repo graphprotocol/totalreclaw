@@ -1680,6 +1680,7 @@ function scheduleDigestRecompile(
   previousClaimId: string | null,
   logger: OpenClawPluginApi['logger'],
 ): void {
+  if (relayTooOld()) return; // no model call for a digest that cannot be saved
   if (!isRecompileInProgress()) {
     if (!tryBeginRecompile()) return;
   } else {
@@ -3159,6 +3160,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           const result = await submitAsOne(payloads, config, beforeSend);
           return { txHash: result.txHash, success: result.success };
         },
+        fingerprint: (text: string) => generateContentFingerprintV2(text, dedupKey!),
         generateIndices: async (text: string, entityNames: string[]) => {
           if (!text) return { blindIndices: [] };
           let lshIndices: string[] = [];
@@ -5176,7 +5178,8 @@ const plugin = {
       if (toldTooOld.has(session) && (!c?.runId || toldTooOld.get(session) !== c.runId)) return undefined;
       toldTooOld.set(session, c?.runId);
       api.logger.warn(`Automatic recall: ${TOO_OLD}`);
-      return { prependContext: `TotalReclaw memory is not available. Tell the user: "${TOO_OLD}" Do not say that there are no memories.` };
+      const state = readsRefused() ? 'TotalReclaw memory is not available.' : 'TotalReclaw cannot save new memories.';
+      return { prependContext: `${state} Tell the user: "${TOO_OLD}" Do not say that there are no memories.` };
     };
 
     api.on(

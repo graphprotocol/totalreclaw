@@ -9,3 +9,4 @@
 - When the relay refuses only writes, reads keep working and no model is asked for an hour. A session summary that cannot be saved is named in the log; it is not saved later.
 - An import asks the write path before anything goes to a model, and stops at the first refusal. A memory the relay cannot take is left out of an import, and split off from the rest of its batch when the batch removes nothing.
 - Pin, unpin, retype and set scope change nothing when the search tags cannot be built, and no write goes out without its similarity tags because a core function failed. A missing embedding model still leaves word and entity tags.
+- A memory that was pinned, unpinned, retyped or moved to a scope carries its duplicate fingerprint again, so a later save or import of the same sentence does not store it twice.

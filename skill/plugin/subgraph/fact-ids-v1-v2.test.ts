@@ -258,6 +258,7 @@ function depsFor(sg: FakeSubgraph, writes: Buffer[][]) {
       sg.applyBatch(OWNER, payloads, true);
       return { txHash: '0x' + 'a'.repeat(64), success: true };
     },
+    fingerprint: () => 'f'.repeat(64),
     generateIndices: async () => ({ blindIndices: ['aa'.repeat(32)] }),
   };
 }

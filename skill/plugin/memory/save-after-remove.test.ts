@@ -57,7 +57,7 @@ writeFileSync(path.join(bundle, 'manifest.json'), JSON.stringify({
 }));
 
 /** The index. It never changes by itself: the plugin's writes are not in it. */
-let rows: Array<{ id: string; encryptedBlob: string }> = [];
+let rows: Array<{ id: string; encryptedBlob: string; encryptedEmbedding?: string }> = [];
 let extracted: unknown[] = [];
 let sends = 0;
 /** Another computer removed what is asked about. */
@@ -115,7 +115,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   }
   asked.push(...(body.variables?.trapdoors ?? []));
   const query = String(body.query ?? '');
-  const live = rows.map((r) => ({ ...r, owner: body.variables?.owner, encryptedEmbedding: null, decayScore: '1', timestamp: '1780000000', createdAt: '1780000000', isActive: true, indexScheme: 1 }));
+  const live = rows.map((r) => ({ ...r, owner: body.variables?.owner, encryptedEmbedding: r.encryptedEmbedding ?? null, decayScore: '1', timestamp: '1780000000', createdAt: '1780000000', isActive: true, indexScheme: 1 }));
   if (searchDown && query.includes('blindIndexes')) return new Response('bad gateway', { status: 502 });
   if (query.includes('blindIndexes')) {
     return json({ data: { blindIndexes: live.map((r) => ({ id: r.id, fact: { id: r.id } })) } });
@@ -498,6 +498,8 @@ await check('only writes refused: reads work, and no model is asked again for an
   prompts.length = 0;
   await capture('User plants basil on the balcony');
   assert.equal(prompts.length, 0, 'the passing read did not end the refusal of writes');
+  const told = JSON.stringify(await hooks.get('before_prompt_build')!({ prompt: 'User drinks oat milk in the morning', messages: [] }, { sessionKey: 'agent:main:main', sessionId: 'w1', runId: 'w1' }));
+  assert.ok(told.includes('cannot save new memories') && !told.includes('not available') && told.includes('oat milk'), told);
   gate = null;
 });
 
@@ -561,6 +563,63 @@ await check('a similarity tag function that fails stops the write, nothing is se
     LSHHasher.prototype.hash = real;
   }
   assert.equal(sent.length, from);
+});
+
+// A rewritten row must be found, and counted as the same sentence, like a new one.
+const { generateContentFingerprintV2, stemTags: words } = await import('../crypto/vault-crypto.js');
+const { dedupKey } = deriveKeys(phrase);
+const lastWrite = () => {
+  const wire = Buffer.from(sent.at(-1)!.slice(2), 'hex').toString('latin1');
+  return {
+    tags: new Set([...wire.matchAll(/\*@([0-9a-f]{64})/g)].map((m) => m[1]!)),
+    fingerprints: [...wire.matchAll(/R@([0-9a-f]{64})/g)].map((m) => m[1]!),
+  };
+};
+/** The index now lists what the last send wrote. */
+const listLastWrite = () => {
+  rows = records(sent.at(-1)!).filter((r) => r.blob.length > 1).map((r) => ({ id: r.id, encryptedBlob: r.blob.toString('hex') }));
+  return rows[0]!.id;
+};
+
+await check('pin, unpin, retype and set scope keep every tag and the fingerprint, from the tools and tr', async () => {
+  rows = [];
+  ahead += 2 * 60 * 60_000;
+  const text = 'User keeps a sailing boat in Aveiro';
+  await call('memory_save', { text });
+  const fresh = lastWrite();
+  const similarity = fresh.tags.size - words(text, encryptionKey).length;
+  assert.ok(similarity >= 20, `similarity tags on a new row: ${similarity}`);
+  assert.deepEqual(fresh.fingerprints, [generateContentFingerprintV2(text, dedupKey)]);
+  const same = (what: string) => {
+    const now = lastWrite();
+    assert.deepEqual([...fresh.tags].filter((t) => !now.tags.has(t)), [], `${what}: tags lost`);
+    assert.deepEqual(now.fingerprints, fresh.fingerprints, `${what}: fingerprint`);
+  };
+  const tools_: Array<[string, Record<string, unknown>]> = [
+    ['memory_pin', {}], ['memory_unpin', {}], ['memory_retype', { new_type: 'preference' }], ['memory_set_scope', { scope: 'work' }],
+  ];
+  for (const [name, params] of tools_) {
+    const id = listLastWrite();
+    const from = sent.length;
+    const out = (await call(name, { fact_id: id, ...params })).text as string;
+    assert.equal(sent.length, from + 1, `${name}: ${out}`);
+    same(name);
+  }
+  writeFileSync(path.join(home, 'credentials.json'), JSON.stringify({ mnemonic: phrase, userId: 'u1' }));
+  const { main } = await import('../cli/tr-cli.js');
+  for (const argv of [['pin'], ['unpin'], ['retype', 'claim'], ['set_scope', 'personal']]) {
+    const id = listLastWrite();
+    const from = sent.length;
+    const saved = { argv: process.argv, out: process.stdout.write };
+    process.argv = ['node', 'tr-cli.js', argv[0]!, id, ...argv.slice(1)];
+    try {
+      await main();
+    } finally {
+      process.argv = saved.argv;
+    }
+    assert.equal(sent.length, from + 1, `tr ${argv[0]}`);
+    same(`tr ${argv[0]}`);
+  }
 });
 
 // internal#573: nothing this run wrote or searched for is an unkeyed hash.
