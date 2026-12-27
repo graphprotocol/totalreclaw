@@ -347,6 +347,21 @@ export function startTrajectoryPoller(
   let rejectedAt = 0;
   // The last time any write got through.
   let throughAt = 0;
+  // The last poll that saw no model; undefined when reading stopped for another reason.
+  let modelMissingAt: number | undefined;
+  // Where reading starts again. Fixed by the first poll that could read, and
+  // kept until one does: a poll that returns early never moves it (#1282).
+  let cutOff: number | undefined;
+  // Why polls are being skipped, and how many. Counts and reasons only.
+  let skipped: { reason: string; polls: number } | undefined;
+  const skip = (reason: string): void => {
+    if (skipped?.reason === reason) {
+      skipped.polls++;
+      return;
+    }
+    skipped = { reason, polls: 1 };
+    deps.logger.info(`extractd: not reading: ${reason}`);
+  };
   let downUntil = 0;
   // Files that are behind, with the offset where the backlog ends, and when the
   // pieces of the last hour were read.
@@ -471,7 +486,10 @@ export function startTrajectoryPoller(
   };
 
   const pollAndExtract = async (): Promise<void> => {
-    if (polling) return;
+    if (polling) {
+      deps.logger.info('extractd: not reading: a poll is running');
+      return;
+    }
     polling = true;
     pollStartedAt = Date.now();
     try {
@@ -484,10 +502,12 @@ export function startTrajectoryPoller(
   const pollBody = async (): Promise<void> => {
     inFlight = null;
     try {
-      if (deps.isRefused?.()) return;
+      if (deps.isRefused?.()) return skip('this version is refused');
       try {
         await deps.ensureInitialized();
       } catch (err) {
+        modelMissingAt = cutOff = undefined;
+        skip('set-up failed');
         standAside();
         throw err;
       }
@@ -497,14 +517,23 @@ export function startTrajectoryPoller(
       // model they are still written, which needs none.
       const away = deps.isPairingPending() || deps.isImportActive();
       const closed = away || (deps.hasModel ? !deps.hasModel() : false);
-      // What is said meanwhile stays out, also before the first read.
-      if (closed) blocked = true;
+      // What is said meanwhile stays out, also before the first read. Without a
+      // model that is up to the last poll that saw none; before the pairing and
+      // during an import, up to the first poll after it.
+      if (closed) {
+        blocked = true;
+        modelMissingAt = away ? undefined : Date.now();
+        cutOff = undefined;
+        skip(away ? 'not paired or an import runs' : 'no model');
+      } else if (blocked) {
+        cutOff ??= modelMissingAt ?? Date.now();
+      }
       if (closed && held.size === 0) {
         standAside();
         return;
       }
       // The service takes no write: the positions stay, so what is said now is read later.
-      if (Date.now() < downUntil) return;
+      if (Date.now() < downUntil) return skip('the service takes no write');
 
       if (marks) stillMine();
       let mine: boolean;
@@ -513,7 +542,7 @@ export function startTrajectoryPoller(
       } catch (err) {
         deps.logger.warn(`extractd: the lock file cannot be written (${err instanceof Error ? err.message : String(err)})`);
         marks = undefined;
-        return;
+        return skip('the lock file cannot be written');
       }
       if (!mine) {
         if (!saidWaiting) deps.logger.info('extractd: another program reads the session files; waiting');
@@ -521,7 +550,7 @@ export function startTrajectoryPoller(
         clearMarksFailure();
         marks = undefined;
         held.clear();
-        return;
+        return skip('another program reads');
       }
       saidWaiting = false;
       replacedAt = lock.replaced() ?? replacedAt;
@@ -529,23 +558,30 @@ export function startTrajectoryPoller(
       if (!closed && (!marks || blocked)) {
         // After a crash, a chat that began just then is read from its start.
         // Else, and after a time of not reading, what was said stays out.
-        if (blocked) since = Date.now();
+        if (blocked) since = cutOff!;
         else if (replacedAt !== undefined && Date.now() - replacedAt <= takeoverMs) since = replacedAt - TAKEOVER_MARGIN_MS;
-        else if (readBefore) since = Date.now();
+        else if (readBefore) since = cutOff ??= Date.now();
         if (!unsaved) marks = undefined; // read again
       }
       if (!marks) {
         // Read after the lock is taken: another program may have written it.
         marks = loadState(stateFile, deps.logger);
-        if (!marks) return; // cannot be read now
+        if (!marks) return skip('the state file cannot be read');
         for (const [file, mark] of Object.entries(marks)) if (Array.isArray(mark.off)) shut.set(file, mark.off);
         // The gate records its first start now, before any chat is waited for.
         newGate();
       }
       if (!closed) {
         readBefore = true;
+        if (cutOff !== undefined) {
+          deps.logger.info(`extractd: reading again; chats that began after ${new Date(cutOff).toISOString()} are read from their start`);
+        } else if (skipped) {
+          deps.logger.info(`extractd: reading again after ${skipped.polls} skipped polls`);
+        }
         blocked = false;
         replacedAt = undefined;
+        modelMissingAt = cutOff = undefined;
+        skipped = undefined;
       }
       takeNewer();
       const state = marks;

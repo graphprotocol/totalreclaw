@@ -304,6 +304,7 @@ describe('without a model', () => {
       expect(fs.existsSync(lockFile)).toBe(false);
       chat('without', 1, 2);
       await sleep(5);
+      await handle.pollOnce(); // still no model: what was said until now stays out
       model = true;
       await handle.pollOnce();
       // A chat of the same millisecond as the cut-off does not count as newer (#1282).
@@ -639,6 +640,51 @@ describe('two real processes', () => {
     expect(code).toBe('SIGTERM');
     expect(fs.existsSync(lockFile)).toBe(false);
   }, 60_000);
+});
+
+describe('the cut-off after a time without a model (#1282)', () => {
+  /** A reader whose model can be taken away; no poll runs on its own. */
+  function modelReader() {
+    const state = { model: true, paired: true };
+    const r = reader({ hasModel: () => state.model, isPairingPending: () => !state.paired });
+    return { ...r, state };
+  }
+
+  it.each(['at once', 'after a poll that could not read the state file'])(
+    'a chat begun after the last poll without a model is read: %s',
+    async (when) => {
+      const r = modelReader();
+      try {
+        await r.handle.pollOnce();
+        r.state.model = false;
+        await r.handle.pollOnce();
+        await sleep(2);
+        const back = chat('back', 1, 2);
+        r.state.model = true;
+        if (when !== 'at once') fs.writeFileSync(stateFile, '{', { mode: 0o600 });
+        for (let i = 0; i < 4; i++) await r.handle.pollOnce();
+        expect(r.read).toEqual(back);
+      } finally {
+        r.handle.stop();
+      }
+    },
+  );
+
+  it('what was said before the pairing still stays out', async () => {
+    const r = modelReader();
+    try {
+      r.state.paired = false;
+      await r.handle.pollOnce();
+      await sleep(2);
+      chat('before', 1, 2);
+      await sleep(2);
+      r.state.paired = true;
+      for (let i = 0; i < 3; i++) await r.handle.pollOnce();
+      expect(r.read).toEqual([]);
+    } finally {
+      r.handle.stop();
+    }
+  });
 });
 
 describe('without a model, with facts that wait, in a file that gets cut', () => {
