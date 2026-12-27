@@ -1439,6 +1439,9 @@ class TotalReclaw:
         refused: list[int] = []
         too_old: list[RelayClientTooOld] = []
         payload_refused: list[tuple[list[int], RelayPayloadRefused]] = []
+        busy: list[BaseException] = []  # a 429 with nothing sent
+        from .imports.relay_wait import refused_wait
+
         if on_lost is None:
             on_lost = self._release_lost_writes
 
@@ -1465,7 +1468,9 @@ class TotalReclaw:
             except RelayWriteQuotaExceeded as e:
                 quota_refusals.append(e)
                 raise
-            except NothingSentError:
+            except NothingSentError as e:
+                if refused_wait(e)[0]:
+                    busy.append(e)
                 unsent.extend(position[id(f)] for f in group if id(f) in position)
                 raise
             except UserOpAmbiguousError as e:
@@ -1478,6 +1483,8 @@ class TotalReclaw:
                 raise
             except Exception as e:
                 mine_now = [position[id(f)] for f in group if id(f) in position]
+                if refused_wait(e)[0]:
+                    busy.append(e)
                 if isinstance(e, RelayClientTooOld):
                     too_old.append(e)
                 elif isinstance(e, RelayPayloadRefused):
@@ -1516,7 +1523,7 @@ class TotalReclaw:
             err.batch_results = results
             raise err
         if errors:
-            raise BatchStoreError(
+            failed = BatchStoreError(
                 f"remember_batch: {len(errors)} store group(s) failed: "
                 + " | ".join(errors),
                 results,
@@ -1527,6 +1534,11 @@ class TotalReclaw:
                 too_old=too_old[0] if too_old else None,
                 payload_refused=payload_refused,
             )
+            if busy and not maybe_ops and not any(results) and set(unsent) == set(range(len(facts))):
+                # The relay refused all of it: a caller may wait and send it again.
+                failed.nothing_sent = True
+                raise failed from busy[0]
+            raise failed
         return BatchIds(ids, results)
 
     async def recall(

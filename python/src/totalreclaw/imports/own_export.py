@@ -27,7 +27,7 @@ import totalreclaw_core
 
 from .. import blind_tags, pii, userop
 from ..claims_helper import CORE_ENTITY_TYPES, build_canonical_claim_v1
-from ..client import batch_outcome_flags
+from ..client import BatchIds, batch_outcome_flags
 from ..embedding import get_embedding
 from ..forget_write import core_check, ledger_entries, write_hit
 from ..operations import MAX_BATCH_BYTES, MAX_BATCH_GROUP_COUNT, estimate_payload_bytes
@@ -394,10 +394,11 @@ async def _write(
     """Writes *items* in order until done, a failure, or the time is up. A
     background *run* has no time limit, waits out a busy relay, can be stopped
     and is told how far it is."""
+    account = str(client._wallet_address)
     budget = float("inf") if run else TIME_BUDGET_S
 
     def stopped() -> bool:
-        return bool(run and run.stop)
+        return bool(run and run.halted())
 
     started = time.monotonic()
     out: dict = {
@@ -448,12 +449,35 @@ async def _write(
         if not facts:
             continue
         error: Optional[BaseException] = None
-        async def send(batch: list = facts) -> Any:
-            return await client.remember_batch(batch, source="import")
+        tried = False
+
+        async def send() -> Any:
+            nonlocal tried
+            if tried:  # after a pause: the user may have forgotten or changed account
+                if stopped() or str(client._wallet_address) != account:
+                    raise _Stopped()
+                entries = ledger_entries(client)
+                if client.forget_ledger.unreadable:
+                    raise _Stopped()
+                written = {
+                    totalreclaw_core.normalize_text(json.loads(blob).get("text") or "")
+                    for _, blob, _ in ledger_for(client).blobs()
+                }
+                for item, fact in list(zip(sending, facts)):
+                    forgotten = bool(entries) and _restates(item, entries)
+                    if forgotten or totalreclaw_core.normalize_text(fact["text"]) in written:
+                        sending.remove(item)
+                        facts.remove(fact)
+                        if forgotten:
+                            out["forgotten"].append(item)
+                if not facts:
+                    return BatchIds([], [])
+            tried = True
+            return await client.remember_batch(facts, source="import")
 
         try:
             sent = await (send() if run is None else send_when_free(
-                send, wait=True, stopped=stopped, on_pause=lambda _: None, on_busy=lambda _: None,
+                send, wait=True, stopped=stopped, on_pause=run.pause, on_busy=lambda _: None,
             ))
             results = list(sent.batch_results)
         except Exception as e:  # noqa: BLE001 - reported to the user below
@@ -521,13 +545,13 @@ def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, mo
         )
     elif isinstance(error, RelayClientTooOld) or isinstance(getattr(error, "too_old", None), RelayClientTooOld):
         message = f"{CLIENT_TOO_OLD_TEXT} {stored} are stored."
+    elif background:
+        message = f"{stored} are stored; the import stopped before the end."
     elif failed:
         message = (
             f"Not finished: {stored} are stored, {failed} failed or are unconfirmed. "
             "Run the same import again later; it skips what is stored."
         )
-    elif written["left"] and background:
-        message = f"{stored} are stored; the import stopped before the end."
     elif written["left"]:
         message = (
             f"{stored} stored so far. Call again now with the same file_path and the new confirm_token to go on."
@@ -556,7 +580,10 @@ def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, mo
     }
 
 
-async def import_own_export(client, args: dict, conversation_id: Optional[str], exports_dir: str) -> dict:
+async def import_own_export(
+    client, args: dict, conversation_id: Optional[str], exports_dir: str,
+    chat: Optional[tuple] = None, still_paired=None,
+) -> dict:
     """``totalreclaw_import_from`` with source ``totalreclaw``."""
     content = _read_content(args, exports_dir)
     if not isinstance(content, str):
@@ -573,13 +600,13 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
     account = str(client._wallet_address)
     run = _runs.get(account)
     if run is not None and run.running():
-        if not run.mine(conversation_id):
+        if not run.mine(conversation_id, chat):
             return _refuse("import_already_running", ALREADY_RUNNING)
         return _progress_answer(run)
     digest = hmac.new(
         _token_key, f"{account}\0{content}".encode("utf-8", "replace"), hashlib.sha256
     ).hexdigest()
-    if run is not None and run.digest == digest and run.mine(conversation_id):
+    if run is not None and run.digest == digest and run.mine(conversation_id, chat):
         del _runs[account]
         return _answer_of(run)
     given = args.get("confirm_token")
@@ -703,8 +730,14 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
         }
     if len(to_store[:fits]) > INLINE_MAX:
         return _start(client, file, sorted_, to_store[:fits], over, notes, monthly(fits, over),
-                      digest, conversation_id, account)
-    written = await _write(client, to_store[:fits])
+                      digest, conversation_id, account, chat, still_paired)
+    release = _take_lock(client, str(uuid.uuid4()))
+    if release is None:
+        return _refuse("import_already_running", ALREADY_RUNNING)
+    try:
+        written = await _write(client, to_store[:fits])
+    finally:
+        release()
     out = _report(file, sorted_, written, over, notes, monthly(written["stored"], over))
     if out["not_yet_imported"] or written["not_stored"] or written["unconfirmed"] or written["forgotten"]:
         out["confirm_token"] = issue(True, {i["n"] for i in written["forgotten"]})
@@ -712,6 +745,10 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
 
 
 # ── A large import runs in the background ─────────────────────────────────
+
+
+class _Stopped(Exception):
+    """A repeated send that must not happen."""
 
 
 @dataclass
@@ -724,6 +761,10 @@ class _Run:
     conversation: Optional[str]
     asker: tuple
     total: int
+    #: The direct chat that said yes. It stays the same when the session changes.
+    chat: tuple = ()
+    paired: Any = None
+    paused: bool = False
     digest: str = ""
     done: int = 0
     stored: int = 0
@@ -731,9 +772,16 @@ class _Run:
     answer: Optional[dict] = None
     task: Any = None
 
-    def mine(self, conversation_id: Optional[str]) -> bool:
+    def mine(self, conversation_id: Optional[str], chat: Optional[tuple] = None) -> bool:
         """The chat, and the person, that said yes."""
-        return self.conversation == conversation_id and pii._same_person(self.asker)
+        return self.chat == (chat or ("session", conversation_id)) and pii._same_person(self.asker)
+
+    def halted(self) -> bool:
+        """Aborted, or another account was paired meanwhile."""
+        return self.stop or bool(self.paired and not self.paired())
+
+    def pause(self, seconds: Optional[float]) -> None:
+        self.paused = seconds is not None
 
     def running(self) -> bool:
         return self.task is not None and not self.task.done()
@@ -769,12 +817,13 @@ def _save(import_id: str, **changes) -> None:
 
 
 def _progress_answer(run: _Run) -> dict:
+    busy = "The memory service is busy; it goes on after a pause. " if run.paused else ""
     return {
         "success": True, "status": "running", "import_id": run.import_id, "done": run.done,
         "total": run.total, "imported": run.stored, "complete": False, "finished": False,
         "message": (
             f"Running, {run.done:,} of {run.total:,}, NOT finished. Call this again later to see the "
-            f"progress. {KEEP_FILE}"
+            f"progress. {busy}{KEEP_FILE}"
         ),
     }
 
@@ -783,20 +832,23 @@ def _answer_of(run: _Run) -> dict:
     return _progress_answer(run) if run.running() else {"import_id": run.import_id, **(run.answer or {})}
 
 
-def status_of(import_id: Optional[str], conversation_id: Optional[str]) -> Optional[dict]:
+def status_of(
+    import_id: Optional[str], conversation_id: Optional[str], chat: Optional[tuple] = None,
+) -> Optional[dict]:
     """The progress or the result, only for the chat that said yes."""
     for run in _runs.values():
-        if (import_id is None or run.import_id == import_id) and run.mine(conversation_id):
+        if (import_id is None or run.import_id == import_id) and run.mine(conversation_id, chat):
             return _answer_of(run)
     return None
 
 
-def abort(import_id: str, conversation_id: Optional[str]) -> Optional[dict]:
+def abort(import_id: str, conversation_id: Optional[str], chat: Optional[tuple] = None) -> Optional[dict]:
     for run in _runs.values():
-        if run.import_id == import_id and run.mine(conversation_id):
+        if run.import_id == import_id and run.mine(conversation_id, chat):
             if not run.running():
                 return _answer_of(run)
             run.stop = True
+            _drop_grants(run.digest)
             return {
                 "aborted": True, "import_id": import_id, "facts_already_stored": run.stored,
                 "message": f"The import stops after the batch it is sending. {KEEP_FILE}",
@@ -804,19 +856,43 @@ def abort(import_id: str, conversation_id: Optional[str]) -> Optional[dict]:
     return None
 
 
-def _start(client, file, sorted_, items, over, notes, monthly, digest, conversation_id, account) -> dict:
-    from totalreclaw.agent.loop_runner import submit_background
+def _drop_grants(digest: str) -> None:
+    """No yes given before stands after a start or an abort."""
+    for token in [t for t, grant in _grants.items() if grant["digest"] == digest]:
+        del _grants[token]
+
+
+def _take_lock(client, import_id: str):
+    """The release of the one-import-at-a-time lock, or ``None`` while another
+    import runs, in this process or another one."""
     from totalreclaw.hermes import import_tools
 
-    from .state import ImportState, lock_running_import, write_import_state
+    from .state import lock_running_import, other_import_runs
 
     if any(not task.done() for task in list(import_tools._BG_TASKS.values())) or running_here():
-        return _refuse("import_already_running", ALREADY_RUNNING)
+        return None
+    eoa = getattr(client, "eoa_address", None)
+    eoa = eoa if isinstance(eoa, str) else ""
+    release, _ = lock_running_import(SOURCE, eoa, import_id)
+    if release is not None and other_import_runs(SOURCE, eoa):
+        release()
+        return None
+    return release
+
+
+def _start(client, file, sorted_, items, over, notes, monthly, digest, conversation_id, account,
+           chat, still_paired) -> dict:
+    from totalreclaw.agent.loop_runner import submit_background
+
+    from .state import ImportState, write_import_state
+
     import_id = str(uuid.uuid4())
-    release, _ = lock_running_import(SOURCE, account, import_id)
+    release = _take_lock(client, import_id)
     if release is None:
         return _refuse("import_already_running", ALREADY_RUNNING)
-    run = _Run(import_id, account, conversation_id, pii._asker.get(), len(items), digest)
+    _drop_grants(digest)
+    run = _Run(import_id, account, conversation_id, pii._asker.get(), len(items), digest=digest,
+               chat=chat or ("session", conversation_id), paired=still_paired)
     now = datetime.now(timezone.utc).isoformat()
 
     async def work() -> None:
@@ -824,16 +900,25 @@ def _start(client, file, sorted_, items, over, notes, monthly, digest, conversat
         try:
             written = await _write(client, items, run)
             run.answer = _report(file, sorted_, written, over, notes, {**monthly, "this_import_uses": written["stored"]},
-                                 background=True)
+                                 background=run.halted())
         finally:
-            if run.answer is None:
-                run.answer = {
-                    "success": False, "status": "stopped", "imported": run.stored, "complete": False,
-                    "finished": False, "message": f"The import stopped: {run.stored} are stored. {KEEP_FILE}",
-                }
-            run.answer.setdefault("status", "stopped" if run.stop else "done")
-            _save(import_id, status="aborted" if run.stop else
-                  "completed" if run.answer["finished"] else "failed", facts_stored=run.stored)
+            end()
+
+    def end() -> None:
+        """However the run ended, also before its first step."""
+        if run.answer is None:
+            run.answer = {
+                "success": False, "status": "stopped", "imported": run.stored, "complete": False,
+                "finished": False, "message": f"The import stopped: {run.stored} are stored. {KEEP_FILE}",
+            }
+        run.answer.setdefault("status", "stopped" if run.halted() else "done")
+        _save(import_id, status="aborted" if run.stop else
+              "completed" if run.answer["finished"] else "failed", facts_stored=run.stored)
+
+    def done(task) -> None:
+        if task.cancelled() and run.answer is None:
+            end()
+        release()
 
     try:
         # announced: no other chat is told about this import.
@@ -850,8 +935,8 @@ def _start(client, file, sorted_, items, over, notes, monthly, digest, conversat
     except BaseException:
         release()
         raise
-    run.task.add_done_callback(lambda _: release())
     _runs[account] = run
+    run.task.add_done_callback(done)
     return {**_progress_answer(run), "monthly": monthly, "notes": notes, "message": (
         f"The import started and runs in the background: 0 of {run.total:,}, NOT finished. Call this "
         f"again later to see the progress. It stops if Hermes stops. {KEEP_FILE}"

@@ -301,8 +301,13 @@ def _lock_or_refusal(client, source: str, import_id: str):
     from totalreclaw.imports import own_export
     from totalreclaw.imports.state import lock_running_import, read_import_state
 
-    if own_export.running_here():
+    eoa = getattr(client, "eoa_address", None)
+    probe, _ = lock_running_import("totalreclaw", eoa if isinstance(eoa, str) else "", "probe")
+    if probe is None or own_export.running_here():
+        if probe is not None:
+            probe()
         return None, json.dumps({"error": own_export.ALREADY_RUNNING})
+    probe()
 
     account = getattr(client, "eoa_address", None)
     release, running = lock_running_import(
@@ -1443,10 +1448,12 @@ async def _import_own(args: dict, state: "PluginState", client, kwargs: dict) ->
             "message": "This import only works in your own direct chat. Nothing was imported.",
         })
     conversation = kwargs.get("session_id")
+    conversation = conversation if isinstance(conversation, str) else None
     try:
         return json.dumps(await import_own_export(
-            client, args, conversation if isinstance(conversation, str) else None,
-            str(_tools._exports_dir()),
+            client, args, conversation,
+            str(_tools._exports_dir()), chat=chat_gate.chat_key(conversation),
+            still_paired=lambda: state.get_client() is client,
         ))
     except RelayReadBlocked as e:
         return _tools._read_block_response(state, client, e)
@@ -1798,7 +1805,8 @@ def _own_import(import_id: Optional[str], kwargs: dict, stop: bool = False) -> O
         return None
     conversation = kwargs.get("session_id")
     conversation = conversation if isinstance(conversation, str) else None
-    found = (own_export.abort if stop else own_export.status_of)(import_id, conversation)
+    found = (own_export.abort if stop else own_export.status_of)(
+        import_id, conversation, chat_gate.chat_key(conversation))
     return None if found is None else json.dumps(found)
 
 

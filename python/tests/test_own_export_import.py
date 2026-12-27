@@ -16,7 +16,11 @@ from totalreclaw import operations, pii
 from totalreclaw.client import TotalReclaw
 from totalreclaw.imports import own_export
 from totalreclaw.imports.paths import own_export_refusal
-from totalreclaw.imports.state import read_import_state
+from totalreclaw.imports.state import (
+    ImportState, lock_running_import, read_import_state, read_most_recent_active_import,
+    read_most_recent_import, write_import_state,
+)
+from totalreclaw.userop import NothingSentError
 from totalreclaw.relay import BillingStatus, RelayWriteQuotaExceeded
 from totalreclaw.write_gate import ledger_for
 
@@ -518,8 +522,10 @@ def test_when_hermes_stops_the_record_says_so(background):
     assert "stopped" in run.answer["message"]
 
 
-def test_status_and_abort_answer_only_the_chat_that_said_yes(background):
-    from totalreclaw.hermes import import_tools
+def test_status_and_abort_answer_only_the_chat_that_said_yes(background, monkeypatch):
+    from totalreclaw.hermes import chat_gate, import_tools
+
+    monkeypatch.setattr(chat_gate, "chat_key", lambda conversation: ("session", conversation))
 
     env, gate = background
     client = env[0]
@@ -545,3 +551,95 @@ def test_status_and_abort_answer_only_the_chat_that_said_yes(background):
     gate.set()
     _wait(run)
     assert status(CONV)["status"] == "done"
+
+
+def _busy_refusal():
+    response = httpx.Response(429, headers={"retry-after": "1"}, request=httpx.Request("POST", "https://relay.example"))
+    cause = httpx.HTTPStatusError("busy", request=response.request, response=response)
+    error = NothingSentError("sponsorship refused")
+    error.__cause__ = cause
+    return error
+
+
+def test_a_busy_relay_is_waited_for_and_a_forget_in_the_pause_counts(background, monkeypatch):
+    env, gate = background
+    gate.set()
+    send = operations.build_and_send_userop_batch
+    calls = []
+
+    async def busy_once(**kw):
+        calls.append(1)
+        if len(calls) == 2:
+            env[0].forget_ledger.record("gone", "Ann fact number 22 about topic 154")
+            raise _busy_refusal()
+        return await send(**kw)
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", busy_once)
+    content = _many()
+    _import(env, content)
+    run = next(iter(own_export._runs.values()))
+    _wait(run)
+    assert run.answer["imported"] == 29 and run.answer["forgotten_left_out"] == 1
+    assert run.answer["finished"] and not run.answer["complete"]
+    assert len(calls) == 3 and not any("number 22 " in m["text"] for m in _stored(env))
+
+
+@pytest.mark.parametrize("count", [5, 30])
+def test_no_import_while_another_one_runs(env, count):
+    client = env[0]
+    content = _many(count)
+    preview = _run(env, content=content)
+    release, _ = lock_running_import("chatgpt", client.eoa_address, "x")
+    _answer()
+    out = _run(env, content=content, confirm_token=preview["confirm_token"])
+    release()
+    assert out["error"] == "import_already_running" and env[1] == []
+
+
+def test_after_an_abort_no_old_yes_starts_it_again(background, monkeypatch):
+    env, gate = background
+    content = _many()
+    preview = _run(env, content=content)
+
+    def broken(text):
+        raise OSError("no model")
+
+    _answer()
+    monkeypatch.setattr(own_export, "get_embedding", broken)
+    token = _run(env, content=content, confirm_token=preview["confirm_token"])["confirm_token"]
+    monkeypatch.setattr(own_export, "get_embedding", lambda text: None)
+    assert _run(env, content=content, confirm_token=token)["status"] == "running"
+    run = next(iter(own_export._runs.values()))
+    own_export.abort(run.import_id, CONV)
+    gate.set()
+    _wait(run)
+    assert _run(env, content=content, confirm_token=token)["status"] == "stopped"
+    assert _run(env, content=content, confirm_token=token)["preview"]
+
+
+def test_the_same_chat_after_a_new_session(background):
+    env, gate = background
+    client = env[0]
+    content = _many()
+    chat = ("telegram", "42")
+
+    def call(conversation, **args):
+        return asyncio.run(own_export.import_own_export(
+            client, {"content": content, **args}, conversation, str(env[2]), chat=chat))
+
+    token = call("one")["confirm_token"]
+    pii.note_turn_started("one", "yes please")
+    assert call("one", confirm_token=token)["status"] == "running"
+    run = next(iter(own_export._runs.values()))
+    assert call("after-compaction")["status"] == "running"
+    assert own_export.status_of(None, "after-compaction", chat)["total"] == 30
+    assert own_export.status_of(None, "after-compaction", ("telegram", "43")) is None
+    gate.set()
+    _wait(run)
+
+
+def test_a_record_left_running_hides_nothing(env):
+    now = "2099-01-01T00:00:00+00:00"
+    write_import_state(ImportState(
+        import_id="own-1", source="totalreclaw", status="running", started_at=now, last_updated=now))
+    assert read_most_recent_active_import() is None and read_most_recent_import() is None
