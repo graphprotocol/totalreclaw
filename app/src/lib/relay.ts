@@ -17,6 +17,16 @@ const REJECTED: Record<string, string> = {
   payload_undecodable: "Nothing was changed: the service could not read what was sent.",
 };
 
+/** A write that was sent, with no receipt that says it worked. */
+export class NotConfirmed extends Error {}
+
+/** The banner for a failed write. A write that is not confirmed may have
+ *  worked, so it gets no "Couldn’t ..." in front. */
+export function writeFailure(couldNot: string, error: unknown): string {
+  if (error instanceof NotConfirmed) return error.message;
+  return `${couldNot}: ${error instanceof Error ? error.message : String(error)}`;
+}
+
 /**
  * The plain sentence for an answer that the relay will give again and again:
  * HTTP 426 `client_unsupported` on either route, and HTTP 400

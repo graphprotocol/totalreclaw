@@ -41,7 +41,7 @@ vi.mock("./wasm", () => ({
 import { batchDeleteFacts, deleteFact, exportAllFacts, fetchFactWireFields, retypeFact, setPinStatus } from "./api";
 import { deriveSessionKeys, encryptBlob } from "./crypto";
 import { keyedIndex } from "./tags";
-import { relayRefusal, TOO_OLD } from "./relay";
+import { NotConfirmed, relayRefusal, TOO_OLD, writeFailure } from "./relay";
 // Loaded here, one at a time: api.ts imports it together with "./wasm", and that
 // race can give it the real core instead of the mock.
 import "./userop";
@@ -356,7 +356,10 @@ describe("a refusal by the relay", () => {
     const later = "is not confirmed yet. Look again in a few minutes before you repeat it.";
     await expect(deleteFact("old-1", KEYS, sign)).rejects.toThrow(`The delete ${later}`);
     await expect(batchDeleteFacts(["old-1", "old-2"], KEYS, sign)).rejects.toThrow(`The delete ${later}`);
-    await expect(setPinStatus(item(), "pinned", KEYS, sign)).rejects.toThrow(`The update ${later}`);
+    const failed = await setPinStatus(item(), "pinned", KEYS, sign).catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(NotConfirmed);
+    expect(writeFailure("Couldn’t update that pin", failed)).toBe(`The update ${later}`);
+    expect(writeFailure("Couldn’t update that pin", new Error("No."))).toBe("Couldn’t update that pin: No.");
   }, 20_000);
 
   it("no other answer is one of these", () => {

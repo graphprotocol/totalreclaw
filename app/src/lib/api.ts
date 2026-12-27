@@ -19,7 +19,7 @@ import { SessionKeys } from "./types";
 // Type-only: erased at compile time, so it does NOT pull the userop/wasm write
 // chunk into the read bundle. The runtime import is dynamic (see deleteFact).
 import type { SignUserOpHash } from "./userop";
-import { INDEX_SCHEME_HEADER, relayRefusal, TOO_LARGE } from "./relay";
+import { INDEX_SCHEME_HEADER, NotConfirmed, relayRefusal, TOO_LARGE } from "./relay";
 export type { SignUserOpHash } from "./userop";
 
 const SERVER_URL =
@@ -335,7 +335,7 @@ async function resolveWriteTarget(
 /** Sent, but no receipt that says it worked. It may still be saved, and a
  *  repeat too early can store a memory twice. */
 const unconfirmed = (what: "delete" | "update") =>
-  new Error(`The ${what} is not confirmed yet. Look again in a few minutes before you repeat it.`);
+  new NotConfirmed(`The ${what} is not confirmed yet. Look again in a few minutes before you repeat it.`);
 
 /**
  * Soft-delete (tombstone) a single fact on-chain. `sign` is the caller's
