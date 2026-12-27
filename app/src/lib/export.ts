@@ -87,7 +87,8 @@ export const CHANGED_NOTE =
 export const FORGOTTEN_NOTE =
   "This app cannot read your agent's list of forgotten memories: a forgotten memory is left out only when it was removed from the vault.";
 
-export const RECENT_NOTE = "Memories saved in the last few minutes may not be in this export.";
+export const RECENT_NOTE =
+  "Memories saved in the last few minutes may not be in this export, and a copy removed a moment ago may still be in it.";
 
 /** Why an export may miss something. */
 export interface ExportGaps {

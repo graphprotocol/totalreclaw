@@ -9,7 +9,7 @@ export const exportToolDefinition = {
       format: {
         type: 'string',
         enum: ['markdown', 'json'],
-        default: 'markdown',
+        default: 'json',
         description: 'Output format',
       },
       include_metadata: {
@@ -20,8 +20,9 @@ export const exportToolDefinition = {
     },
   },
   annotations: {
-    readOnlyHint: true,
+    // A large export writes a file.
+    readOnlyHint: false,
     destructiveHint: false,
-    idempotentHint: true,
+    idempotentHint: false,
   },
 };

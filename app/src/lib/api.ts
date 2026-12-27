@@ -163,8 +163,6 @@ const newestQuery = (includeInactive: boolean) => `
 
 const PAGE_SIZE = 1000; // Graph Studio caps `first` at 1000
 const RETRY_PAGE_SIZE = 100;
-/** How far a block time can be behind this computer's clock and still count as "during the read". */
-const CLOCK_MARGIN_S = 600;
 
 /**
  * Fetch all active facts owned by the Smart Account via the relay's subgraph
@@ -180,7 +178,6 @@ export async function exportAllFacts(
   const all: SubgraphFact[] = [];
   let after = "";
   const query = opts?.includeInactive ? PAGE_QUERY_ALL : PAGE_QUERY;
-  const startedAt = Math.floor(Date.now() / 1000);
 
   const read = async (q: string, variables: Record<string, unknown>): Promise<SubgraphFact[]> => {
     const subgraphResponse = await apiFetch<SubgraphResponse<{ facts: SubgraphFact[] }>>(
@@ -211,6 +208,7 @@ export async function exportAllFacts(
 
   let pages = 0;
   let size = PAGE_SIZE;
+  let firstPageNewest = 0;
   for (;;) {
     const answer = await readSized(query, { after }, size);
     const page = answer.page;
@@ -220,6 +218,8 @@ export async function exportAllFacts(
     const next = page[page.length - 1].id;
     if (next <= after) throw new Error("subgraph: the pages did not advance");
     all.push(...page);
+    // Block times are compared with each other, never with this computer's clock.
+    if (pages === 0) firstPageNewest = Math.max(...page.map((f) => Number(f.timestamp)));
     pages++;
     onProgress?.(all.length, undefined);
     after = next;
@@ -227,7 +227,7 @@ export async function exportAllFacts(
 
   // Pages are read one after another. A memory replaced in between gets a new
   // id that can sort before the pages already read: read the newest rows again.
-  if (pages > 1) {
+  if (pages > 1 || all.length >= size) {
     const { page: newest, size: first } = await readSized(
       newestQuery(!!opts?.includeInactive),
       {},
@@ -235,7 +235,7 @@ export async function exportAllFacts(
     );
     const have = new Set(all.map((f) => f.id));
     all.push(...newest.filter((f) => !have.has(f.id)));
-    if (newest.length >= first && Math.min(...newest.map((f) => Number(f.timestamp))) > startedAt - CLOCK_MARGIN_S) {
+    if (newest.length >= first && Math.min(...newest.map((f) => Number(f.timestamp))) > firstPageNewest) {
       opts?.onChanged?.();
     }
   }
@@ -265,7 +265,8 @@ export function subgraphFactsToRawFacts(
 }
 
 function subgraphFactToRawFact(sf: SubgraphFact, owner: string): RawFact {
-  const createdAtMs = Number(sf.createdAt || sf.timestamp) * 1000;
+  // Zero is no date: the block time counts then.
+  const createdAtMs = (Number(sf.createdAt) || Number(sf.timestamp)) * 1000;
   // A date no calendar has must not make the whole vault unreadable.
   const iso = !Number.isNaN(new Date(createdAtMs).getTime())
     ? new Date(createdAtMs).toISOString()

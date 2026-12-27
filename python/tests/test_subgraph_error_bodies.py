@@ -72,7 +72,7 @@ class TestExport:
     async def test_error_on_first_page_fails_export(self, body):
         keys = derive_keys_from_mnemonic(MNEMONIC)
         with pytest.raises(SubgraphQueryError):
-            await export_facts(keys, OWNER, _relay(body))
+            await export_facts(keys, OWNER, _relay(body, body))  # also the small-page try
 
     async def test_error_mid_pagination_fails_export(self):
         keys = derive_keys_from_mnemonic(MNEMONIC)

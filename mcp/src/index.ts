@@ -17,6 +17,7 @@ import { armSetupNote, withSetupNote } from './setup-note.js';
 import type { ToolResponse } from './tools/types.js';
 import { isQuotaExceededError, rethrowIfQuota, shortErrorMessage, logWriteError } from './tools/write-errors.js';
 import { forgetQuotaFields, quotaExceededMessage } from './quota-copy.js';
+import { exportMemories } from './subgraph/export.js';
 import { forgetBusyFields } from './subgraph/relay-busy.js';
 import { pickMemoryId } from './tools/helpers.js';
 import { classifyForgetTarget, forgetNotFoundResponse, forgetLookupFailedResponse } from './tools/forget.js';
@@ -289,12 +290,14 @@ const recentWrites = new RecentWrites();
 const forgetCore = (): SweepCore => require('@totalreclaw/core') as unknown as SweepCore;
 const eoaOf = (phrase: string): string =>
   (require('@totalreclaw/core') as { deriveEoa(m: string): { address: string } }).deriveEoa(phrase).address;
+const stateDirPath = (): string => process.env.TOTALRECLAW_STATE_DIR?.trim() || path.join(os.homedir(), '.totalreclaw');
+
 /**
  * What was forgotten (#934). With an account it is the sealed file that Hermes
  * and the OpenClaw plugin on this machine use too (#1075).
  */
 function savedListOf(state: SubgraphState): SharedForgottenList {
-  const dir = process.env.TOTALRECLAW_STATE_DIR?.trim() || path.join(os.homedir(), '.totalreclaw');
+  const dir = stateDirPath();
   return sharedForgottenList(
     dir, state.ownerAddress, state.encryptionKey,
     () => require('@totalreclaw/core') as unknown as LocalFileCore,
@@ -2187,6 +2190,47 @@ async function handleRecallSubgraph(
   }
 }
 
+/** Export on the managed service: every active memory, or an error. */
+async function handleExportSubgraph(state: SubgraphState, args: unknown): Promise<ToolResponse> {
+  const owner = state.smartAccountAddress;
+  const authKeyHex = Buffer.from(state.authKey).toString('hex');
+  try {
+    return await exportMemories(
+      {
+        owner,
+        stateDir: stateDirPath(),
+        readPage: (after, size) => readActiveRowsPage(owner, after, size, state.serverUrl, authKeyHex),
+        readNewest: (size) => searchSubgraphBroadened(owner, size, state.serverUrl, authKeyHex),
+        ownRows: () => recentWrites.entriesFor(owner),
+        pendingRows: () => recentWrites.pendingFor(owner),
+        knownIds: (ids) => readKnownIds(owner, ids, state.serverUrl, authKeyHex),
+        // Not `removals`: a change with no known outcome leaves the old row active.
+        removed: () => {
+          const listed = new Set(forgottenOf(state).list.entries().map((e) => toPayloadId(owner, e.id)));
+          return (id) => listed.has(id) || recentWrites.hides(owner, id);
+        },
+        forgottenUnread: () => forgottenOf(state).list.unreadable,
+        decryptBlob: (hex) =>
+          decrypt(Buffer.from(hex.startsWith('0x') ? hex.slice(2) : hex, 'hex').toString('base64'), state.encryptionKey),
+        log: (line) => console.error(line),
+      },
+      (args ?? {}) as Record<string, unknown>,
+    );
+  } catch (error) {
+    if (error instanceof RelayReadBlocked) {
+      return readBlockToolResult(error, owner, { mode: 'subgraph', export_note: 'Nothing was exported: there is no export file. Tell the user to ask again later.' });
+    }
+    console.error(`[export] failed (${shortErrorMessage(error)})`);
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({ ...recallFailurePayload(error), message: 'Nothing was exported.', mode: 'subgraph' }),
+      }],
+      isError: true,
+    };
+  }
+}
+
 /**
  * Handle forget in subgraph mode: submit a tombstone fact with isActive=false.
  *
@@ -2798,8 +2842,7 @@ function subgraphBundle(state: SubgraphState): HandlerBundle {
     totalreclaw_unpin: (args) => handleUnpinSubgraph(state, args),
     totalreclaw_retype: (args) => handleRetypeWithDeps(args, buildMetadataOpDepsFromState(state)),
     totalreclaw_set_scope: (args) => handleSetScopeWithDeps(args, buildMetadataOpDepsFromState(state)),
-    totalreclaw_export: async () =>
-      unsupportedInSubgraph('Export is not available through this server on the managed service yet. The web vault exports all memories: https://app.totalreclaw.xyz (Settings).'),
+    totalreclaw_export: (args) => handleExportSubgraph(state, args),
     totalreclaw_import: async () =>
       unsupportedInSubgraph('Restoring a TotalReclaw export is not available on the managed service yet. Memories that are already in your account need no import.'),
     totalreclaw_import_from: async () =>

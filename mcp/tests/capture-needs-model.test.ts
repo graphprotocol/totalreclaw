@@ -508,12 +508,11 @@ test('the status says when the marks file of the group rule cannot be used', asy
   }
 }, 60_000);
 
-test('export and import on the managed service name what works, not self-hosted mode', async () => {
+test('import on the managed service names what works, not self-hosted mode', async () => {
   const relay = await listen(relayHandler);
   const server = await startServer(relay.url);
   try {
     const said = async (name: string, args: object) => String((await server.tool(name, args)).error);
-    expect(await said('totalreclaw_export', {})).toContain('https://app.totalreclaw.xyz');
     const imported = await said('totalreclaw_import_from', { source: 'mem0' });
     expect(imported).toContain('Hermes and the OpenClaw plugin import with a Pro plan');
     expect(await said('totalreclaw_import_batch', { source: 'gemini' })).toBe(imported);

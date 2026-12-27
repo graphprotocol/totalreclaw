@@ -76,6 +76,24 @@ describe("exportAllFacts", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it("says it also when this computer's clock is ahead", async () => {
+    serveChanging(Array.from({ length: 1000 }, (_, i) => justNow(i)));
+    const later = Date.now() + 3_600_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    const onChanged = vi.fn();
+    await exportAllFacts(KEYS, undefined, { onChanged });
+    expect(onChanged).toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it("takes the block time when the row's own date is zero", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (_u: unknown, init: RequestInit) => {
+      const first = !JSON.parse(String(init.body)).variables.after;
+      return new Response(JSON.stringify({ data: { facts: first ? [{ ...row(1), createdAt: "0", timestamp: "1700000000" }] : [] } }));
+    }));
+    expect((await exportAllFacts(KEYS))[0].created_at).toBe("2023-11-14T22:13:20.000Z");
+  });
+
   it("asks a page that is too large again with fewer rows", async () => {
     serve(250);
     const answered = globalThis.fetch;
