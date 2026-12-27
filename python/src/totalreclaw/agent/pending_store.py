@@ -306,11 +306,12 @@ class PendingStoreQueue:
         self._keep(new)
         return 0
 
-    def take(self, limit: int) -> list[dict]:
+    def take(self, limit: int, *, with_held: bool = False) -> list[dict]:
         """Claim and return up to *limit* entries, oldest first. They stay in
         the file until :meth:`finish`; hand back any that were not stored with
         :meth:`put_back`. An entry that gets neither (the process was killed)
-        is taken again after :data:`CLAIM_TTL_S`."""
+        is taken again after :data:`CLAIM_TTL_S`. ``with_held``: also take
+        entries that wait out a refused payload."""
         try:
             with self._file.lock():
                 held = self._unwritten()
@@ -321,7 +322,7 @@ class PendingStoreQueue:
                 taken = [
                     e for e in entries
                     if not _claimed(e, now) and not _given_up(e) and not _set_aside(e)
-                    and not _held(e, now)
+                    and (with_held or not _held(e, now))
                 ][: max(limit, 0)]
                 for entry in taken:
                     entry["claim"] = {"token": token, "at": now}

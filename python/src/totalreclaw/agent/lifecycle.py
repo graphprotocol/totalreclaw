@@ -2588,7 +2588,8 @@ def drain_pending_stores(
             logger.info(read_backoff.describe(outage, "queued-store drain", queued, "fact(s)"))
         return 0
     try:
-        entries = queue.take(max_facts)
+        # A write just passed: what waits out a refused payload is judged now.
+        entries = queue.take(max_facts, with_held=write_passed)
     except Exception as e:
         logger.warning("pending store: cannot read the queue: %s", e)
         return 0

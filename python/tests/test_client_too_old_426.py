@@ -342,6 +342,22 @@ def test_two_bad_facts_in_a_row_are_set_aside_once_a_write_passes(monkeypatch, t
     assert state.push_quota_notice.call_count == 2
 
 
+def test_a_held_fact_is_judged_after_the_next_write_that_passes(monkeypatch, tmp_path):
+    """Short sessions: the session-start drain refuses and holds it first."""
+    from unittest.mock import MagicMock
+
+    client = _client_with(
+        monkeypatch, tmp_path,
+        lambda m: httpx.Response(400, json={"error_code": "payload_too_large"}),
+    )
+    queue = _queue(tmp_path, "User likes tea")
+    state = MagicMock()
+    _drain(client, queue, state)  # session start: held
+    assert not queue._load()[0].get("set_aside")
+    _drain(client, queue, state, write_passed=True)  # a write of the session passed
+    assert queue._load()[0].get("set_aside") and state.push_quota_notice.call_count == 1
+
+
 def test_a_bad_fact_is_set_aside_when_a_write_just_passed(monkeypatch, tmp_path):
     from unittest.mock import MagicMock
 
