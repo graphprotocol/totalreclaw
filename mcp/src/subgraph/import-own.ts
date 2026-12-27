@@ -481,6 +481,7 @@ const STOPPED: Record<string, string> = {
   quota_exceeded: "Stopped: this month's limit is reached.",
   busy: 'Stopped: the service stayed busy.',
   failed: 'Stopped after 3 failed tries.',
+  refused: 'The memory service refused the memories. Try again later.',
   lock_lost: 'Stopped: another program took over the import.',
 };
 
@@ -700,7 +701,8 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     const complete = finished && gone.total === 0;
     const noModel = written.stopped === 'model_not_loaded';
     const noList = written.stopped === 'list_unreadable';
-    const refusal = written.stopped || failed > 0 ? refusalIn(written.error) : undefined;
+    // After several refusals the sentence of the stop says more than that of one memory.
+    const refusal = written.stopped !== 'refused' && (written.stopped || failed > 0) ? refusalIn(written.error) : undefined;
     const error = noModel
       ? 'model_not_loaded'
       : noList

@@ -972,3 +972,21 @@ describe('stopping a running import', () => {
     expect(out).toMatchObject({ success: true, running: false });
   });
 });
+
+describe('a service that refuses every memory', () => {
+  const run = async () => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    const at = file(Array.from({ length: 40 }, (_v, i) => fact(i)));
+    const preview = JSON.parse((await importOwnExport(deps(), { path: at })).content[0].text);
+    return JSON.parse((await importOwnExport(deps(), { path: at, confirm_token: preview.confirm_token })).content[0].text);
+  };
+
+  test('two single refusals in a row end the run', async () => {
+    sendFails = () => new WriteRejected('payload_undecodable');
+    const out = await run();
+    expect(sends).toBe(3);
+    expect(out).toMatchObject({ complete: false, imported: 0, stopped: 'refused', not_stored: 2, not_yet_imported: 38 });
+    expect(out.message).toContain('The memory service refused the memories.');
+    expect(out.message).toContain('Keep the file and import it again');
+  });
+});

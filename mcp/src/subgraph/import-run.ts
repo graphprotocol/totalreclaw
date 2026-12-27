@@ -36,7 +36,7 @@ const FAILURE_WAIT_MS = 10 * 1000;
 const BUSY_WAIT_MS = 60 * 1000;
 const MAX_BUSY_WAITS = 30;
 
-export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'busy' | 'failed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user';
+export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'busy' | 'failed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user' | 'refused';
 
 export interface Written {
   stored: number;
@@ -273,6 +273,8 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
   let maxBytes = IMPORT_BATCH_BYTES;
   let failures = 0;
   let busyWaits = 0;
+  /** Single memories refused in a row: two mean it is not the memory. */
+  let refusals = 0;
   while (queue.length > 0 && !stopAsked()) {
     const prepared: Array<{ item: Item; fact: FactPayload; payload: Buffer; embedding: number[] }> = [];
     let bytes = 0;
@@ -391,6 +393,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
           drop(g.item);
         },
         stored: (g) => {
+          refusals = 0;
           g.item.outcome = 'stored';
           job.stored++;
           out.stored++;
@@ -449,7 +452,9 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
       } else {
         out.notStored += again.length;
         again.forEach(drop);
+        if (++refusals >= 2) out.stopped = 'refused';
       }
+      if (out.stopped) break;
       continue;
     }
     queue.unshift(...again);
