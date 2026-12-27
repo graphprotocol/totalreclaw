@@ -9,7 +9,7 @@ import path from 'node:path';
 import {
   ClientTooOld, TOO_OLD, WriteRejected, relayFetch, relayTooOld, resetTooOld, withTooOldNotice,
 } from '../src/subgraph/refused';
-import { fetchFactForForget, searchSubgraph } from '../src/subgraph/search';
+import { fetchFactForForget, lookupFactIndexScheme, searchSubgraph } from '../src/subgraph/search';
 import { submitFactBatchOnChain, submitFactOnChain, type SubgraphStoreConfig } from '../src/subgraph/store';
 import { getReadBlock, readBlockPayload, resetReadBlock } from '../src/subgraph/read-block';
 import { forgetBusyFields } from '../src/subgraph/relay-busy';
@@ -68,6 +68,7 @@ describe('426 client_unsupported', () => {
 
   test('the lookups of forget and pin fail with it too', async () => {
     await expect(fetchFactForForget(SA, '11111111-1111-4111-8111-111111111111', RELAY, AUTH)).rejects.toThrow(TOO_OLD);
+    await expect(lookupFactIndexScheme(SA, '11111111-1111-4111-8111-111111111111', RELAY, AUTH)).rejects.toThrow(TOO_OLD);
   });
 
   test('for an hour nothing more is sent; then the relay is asked again', async () => {

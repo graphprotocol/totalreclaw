@@ -193,6 +193,7 @@ function pinHarness(tagger: KeyedTagger, cache: RecentWrites, pinned: boolean) {
   const deps: PinOpDeps & MetadataOpDeps = {
     owner: SA,
     sourceAgent: 'mcp-server',
+    fetchIndexScheme: async () => 1,
     fetchFactById: createRewriteLookup({
       owner: SA, cache, retry: { totalMs: 0 }, log: () => {},
       lookupSubgraph: (id) => lookupFactById(SA, id, RELAY, AUTH),

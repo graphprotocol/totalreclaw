@@ -79,7 +79,8 @@ import {
 } from './subgraph/credentials.js';
 import type { UnusableCredentials } from './dispatch.js';
 import { bundleVaultToBuffers, redactedBundleSummary, type DerivedBundleV1 } from './subgraph/bundle.js';
-import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
+import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, lookupFactIndexScheme, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
+import { createIndexSchemeLookup } from './subgraph/index-scheme-guard.js';
 import {
   RelayReadBlocked,
   RelayReadFailed,
@@ -2433,6 +2434,18 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
       ),
     }),
     recordWrites: (records) => recordSubmittedPayloads(recentWrites, state.smartAccountAddress, records, { success: true }),
+    // internal#573: facts this process wrote skip the query (keyed by
+    // construction); everything else is checked on the subgraph.
+    fetchIndexScheme: createIndexSchemeLookup({
+      owner: state.smartAccountAddress,
+      cache: recentWrites,
+      lookupSubgraph: (factId: string) => lookupFactIndexScheme(
+        state.smartAccountAddress,
+        factId,
+        state.serverUrl,
+        Buffer.from(state.authKey).toString('hex'),
+      ),
+    }),
     decryptBlob: (hexEncryptedBlob: string) => {
       const base64 = Buffer.from(hexEncryptedBlob, 'hex').toString('base64');
       return decrypt(base64, state.encryptionKey);
@@ -2498,6 +2511,7 @@ function buildMetadataOpDepsFromState(state: SubgraphState): MetadataOpDeps {
     submitBatch: pinDeps.submitBatch,
     generateIndices: pinDeps.generateIndices,
     contentFingerprint: pinDeps.contentFingerprint,
+    fetchIndexScheme: pinDeps.fetchIndexScheme,
     confirmIndexed: pinDeps.confirmIndexed,
     recordWrites: pinDeps.recordWrites,
   };

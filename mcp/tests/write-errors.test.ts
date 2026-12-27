@@ -71,6 +71,7 @@ function opDeps(submitError: Error) {
   const blob = buildV1ClaimBlob({ text: 'always check nil first', type: 'claim', source: 'user', id: 'old-id' });
   return {
     owner: '0x1234567890abcdef1234567890abcdef12345678',
+    fetchIndexScheme: async () => 1,
     sourceAgent: 'mcp-server',
     contentFingerprint: () => 'ab'.repeat(32),
     async fetchFactById(id: string) {

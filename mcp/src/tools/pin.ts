@@ -35,6 +35,7 @@ import {
   type Rewrite,
 } from '../subgraph/recent-writes.js';
 import { encodeRecordKeyed } from '../subgraph/store.js';
+import { INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_UNCONFIRMED_CODE } from '../subgraph/index-scheme-guard.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import { carriedFields, extractV1Fields } from './retype.js';
 import { rethrowIfQuota, shortErrorMessage, logWriteError } from './write-errors.js';
@@ -574,6 +575,14 @@ export interface PinOpDeps {
    * forget running beside it stops the write (#934).
    */
   submitBatch: (protobufPayloads: Buffer[], rewrite: Rewrite) => Promise<{ txHash: string; success: boolean }>;
+  /**
+   * internal#573 guard: the keyed-index scheme of the target fact (1 = keyed),
+   * or `null` when it cannot be confirmed (missing fact, owner mismatch,
+   * GraphQL error, malformed body, relay error). Facts this process wrote
+   * resolve to 1 without a query. A read block throws `RelayReadBlocked`.
+   * Required, so every harness has to choose a value.
+   */
+  fetchIndexScheme: (factId: string) => Promise<number | null>;
   /** The v2 fingerprint of a claim's text, for its rewritten row. */
   contentFingerprint: (text: string) => string;
   /**
@@ -614,6 +623,7 @@ export interface PinOpResult extends Partial<PinConfirmationFields> {
   tx_hash?: string;
   reason?: string;
   error?: string;
+  error_code?: typeof INDEX_SCHEME_UNCONFIRMED_CODE;
   /**
    * On-chain pin/unpin succeeded but the subgraph indexer hasn't confirmed
    * the new fact id within the timeout window. `tx_hash` is observable on
@@ -737,6 +747,18 @@ export async function executePinOperation(
       new_status: targetStatus,
       idempotent: true,
       reason,
+    };
+  }
+
+  // internal#573: refuse unless the fact is confirmed keyed (scheme 1). Before
+  // the confirmation ask, any tag derivation and any feedback write or UserOp.
+  if ((await deps.fetchIndexScheme(factId)) !== 1) {
+    return {
+      success: false,
+      fact_id: factId,
+      previous_status: parsed.currentStatus,
+      error: INDEX_SCHEME_UNCONFIRMED_MSG,
+      error_code: INDEX_SCHEME_UNCONFIRMED_CODE,
     };
   }
 
