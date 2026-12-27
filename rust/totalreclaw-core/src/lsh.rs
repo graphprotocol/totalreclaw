@@ -6,9 +6,8 @@
 //!   1. Seed (32 bytes) -> HKDF per table -> random bytes
 //!   2. Random bytes -> Box-Muller transform -> Gaussian hyperplanes
 //!   3. Embedding dot hyperplane -> sign bit -> N-bit signature per table
-//!   4. Signature -> "lsh_t{table}_{signature}" -> SHA-256 -> blind hash hex
-//!      (legacy `hash`), or HMAC-SHA256 under `lshBucketKey` (`hash_keyed`,
-//!      index scheme 1; internal#573)
+//!   4. Signature -> "lsh_t{table}_{signature}" -> HMAC-SHA256 under
+//!      `lshBucketKey` -> tag (`hash_keyed`, index scheme 1; internal#573)
 
 
 use crate::crypto::{derive_lsh_bucket_key, derive_random_bytes, SecretKey};
