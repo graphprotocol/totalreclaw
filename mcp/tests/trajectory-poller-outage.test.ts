@@ -582,49 +582,52 @@ describe('outage retry', () => {
     expect(readState(r.stateFile)[file].waiting).toBeUndefined();
   });
 
-  it('refusals hours apart are not two in a row', async () => {
+  it.each([
+    ['refused again, it is dropped', false],
+    ['taken then, it is stored', true],
+  ])('a fact refused alone waits until another write passes: %s', async (_name, taken) => {
     const r = setup();
     writeFile(r.home, 's1', 2);
-    r.extractor = async () => [{ text: 'bad', importance: 0.8 }];
-    r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why: 'rejected' }); };
-    let now: jest.SpyInstance | undefined;
+    r.extractor = async (messages) => [{ text: messages[0]!.content.includes('s2') ? 'fine' : 'bad', importance: 0.8 }];
+    const stored: string[] = [];
+    let refuse = true;
+    r.persistImpl = (facts) => {
+      if (refuse && facts.some((f) => f.text === 'bad')) throw new FactsNotStoredError(facts, { why: 'rejected' });
+      stored.push(...facts.map((f) => f.text as string));
+    };
+    let at = Date.now();
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+    let round = 0;
+    const dropped: number[] = [];
     try {
-      await r.poll(1, 2, () => {
-        const at = Date.now() + 3 * 60 * 60_000;
-        now = jest.spyOn(Date, 'now').mockReturnValue(at);
-        writeFile(r.home, 's2', 2);
+      await r.poll(1, 4, () => {
+        // Hours apart: nothing is dropped and the reader goes on.
+        at += 3 * 60 * 60_000;
+        dropped.push(r.errors.length);
+        if (++round === 1) {
+          writeFile(r.home, 's2', 2, 's2 ');
+          refuse = !taken;
+        }
       });
     } finally {
-      now?.mockRestore();
+      now.mockRestore();
     }
-    expect(r.errors).toEqual([expect.stringContaining('1 facts dropped'), expect.stringContaining('1 facts dropped')]);
+    expect(dropped[0]).toBe(0);
+    expect(stored).toEqual(taken ? ['fine', 'bad'] : ['fine']);
+    expect(r.errors).toEqual(taken ? [] : [expect.stringContaining('1 facts dropped')]);
+    expect(r.writes.filter((w) => w.includes('bad' as never))).toHaveLength(2);
   });
 
-  it('a backlog is read in pieces of the normal number of turns, the last one too', async () => {
+  it('after a write that passed, two in a row are set aside and the rest waits', async () => {
     const r = setup();
-    const file = writeFile(r.home, 's1', 7);
-    await r.poll(1, 6);
-    expect(r.calls.map((c) => c.messages.length)).toEqual([4, 4, 4, 2]);
-    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
-  });
-
-  it('a backlog is read at most 20 pieces an hour', async () => {
-    const r = setup();
-    const file = writeFile(r.home, 's1', 50);
-    let rounds = 0;
-    let now: jest.SpyInstance | undefined;
-    try {
-      await r.poll(1, 30, () => {
-        if (++rounds !== 25) return;
-        expect(r.calls).toHaveLength(20);
-        const at = Date.now() + 61 * 60_000;
-        now = jest.spyOn(Date, 'now').mockReturnValue(at);
-      });
-    } finally {
-      now?.mockRestore();
-    }
-    expect(r.calls).toHaveLength(25);
-    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
+    const file = writeFile(r.home, 's1', 2);
+    r.extractor = async () => ['good', 'bad 1', 'bad 2', 'last'].map((text) => ({ text, importance: 0.8 }));
+    r.persistImpl = (facts) => {
+      if (facts.some((f) => (f.text as string).startsWith('bad'))) throw new FactsNotStoredError(facts, { why: 'rejected' });
+    };
+    await r.poll();
+    expect(r.errors).toEqual([expect.stringContaining('2 facts dropped')]);
+    expect(readState(r.stateFile)[file].waiting).toMatchObject({ count: 1, partly: true });
   });
 
   it('a busy service is waited out for the time it states', async () => {

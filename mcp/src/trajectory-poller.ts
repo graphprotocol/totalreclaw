@@ -210,6 +210,8 @@ export const HELD_MAX_MS = 24 * 60 * 60 * 1000;
 
 /** This many refused single writes in a row, none sent between: the fault is not one fact. */
 const DOWN_AFTER_REJECTED = 2;
+/** Refused facts that wait for a write to pass, at most this many. */
+const MAX_SUSPECTS = 20;
 const DOWN_WAIT_MS = 60 * 60 * 1000;
 /** Refusals further apart than this say nothing about each other. */
 const REJECTED_IN_ROW_MS = 2 * DOWN_WAIT_MS;
@@ -347,6 +349,9 @@ export function startTrajectoryPoller(
   let rejectedAt = 0;
   // The last time any write got through.
   let throughAt = 0;
+  // Refused alone with nothing to show that the service takes writes: sent once
+  // more after a write passed, and dropped only if refused then.
+  let suspects: Array<{ file: string; fact: ExtractedFactLike; turns: ReaderTurn[]; at: number }> = [];
   // The last poll that saw no model; undefined when reading stopped for another reason.
   let modelMissingAt: number | undefined;
   // Where reading starts again. Fixed by the first poll that could read, and
@@ -625,13 +630,30 @@ export function startTrajectoryPoller(
       // With cap=1, extra files defer to the next poll iteration
       // (60 s later by default). Their offset is not advanced, so their
       // messages are re-read and extracted on a later poll.
+      // A write passed since these were refused: each is sent once more, two a poll.
+      for (const suspect of closed ? [] : suspects.filter((s) => throughAt > s.at).slice(0, DOWN_AFTER_REJECTED)) {
+        const where = await verdicts(suspect.file, suspect.turns);
+        if (where.includes('unknown')) continue;
+        if (!stillMine()) return;
+        if (!where.includes('no')) {
+          try {
+            await deps.persistFacts([suspect.fact]);
+          } catch (err) {
+            if (!(err instanceof FactsNotStoredError) || err.failure.why !== 'rejected') continue;
+            deps.logger.error(
+              `extractd: ${path.basename(suspect.file)}: the service cannot take this write; 1 facts dropped`,
+            );
+          }
+        }
+        suspects = suspects.filter((s) => s !== suspect);
+      }
       let extractionsThisPoll = 0;
       const MAX_EXTRACTIONS_PER_POLL = 1;
 
       // One write the service cannot take must not drop the other facts of its
       // window: each is then sent alone, and only what is refused alone is set
       // aside. Anything else that fails is thrown for the usual retry.
-      const persist = async (file: string, facts: ExtractedFactLike[]): Promise<number> => {
+      const persist = async (file: string, facts: ExtractedFactLike[], turns: ReaderTurn[]): Promise<number> => {
         const rejected = (e: unknown): e is FactsNotStoredError =>
           e instanceof FactsNotStoredError && e.failure.why === 'rejected';
         const send = async (some: ExtractedFactLike[]): Promise<number> => {
@@ -651,13 +673,23 @@ export function startTrajectoryPoller(
           rejectedAt = Date.now();
           return ++rejectedInRow >= DOWN_AFTER_REJECTED;
         };
-        // Refused alone and not yet given up: the next write tells whether it was the fact.
+        // Refused alone and not yet judged.
         const bad: ExtractedFactLike[] = [];
         const setAside = () => {
           if (bad.length === 0) return;
           deps.logger.error(
             `extractd: ${path.basename(file)}: the service cannot take this write; ${bad.length} facts dropped`,
           );
+          bad.length = 0;
+        };
+        // Dropped only when a write got through; else they wait for one that does.
+        const judge = () => {
+          if (through) return setAside();
+          if (bad.length === 0) return;
+          deps.logger.warn(
+            `extractd: ${path.basename(file)}: the service cannot take this write; ${bad.length} facts wait until another write passes`,
+          );
+          suspects = [...suspects, ...bad.map((fact) => ({ file, fact, turns, at: Date.now() }))].slice(-MAX_SUSPECTS);
           bad.length = 0;
         };
         try {
@@ -681,15 +713,23 @@ export function startTrajectoryPoller(
             bad.push(open[0]);
             if (serviceDown()) throw down([]);
           } else {
+            let inRow = 0;
             for (let i = 0; i < open.length; i++) {
               try {
                 stored += await send([open[i]]);
                 someStored = true;
+                inRow = 0;
                 setAside();
               } catch (one) {
                 if (rejected(one)) {
                   bad.push(open[i]);
                   if (serviceDown()) throw down(open.slice(i + 1));
+                  // Two in a row, also after a write that passed: at most
+                  // these two are set aside now, and the rest waits.
+                  if (++inRow >= DOWN_AFTER_REJECTED && i + 1 < open.length) {
+                    setAside();
+                    throw new FactsNotStoredError(open.slice(i + 1), { why: 'other' }, new Map(), someStored);
+                  }
                   continue;
                 }
                 const known = one instanceof FactsNotStoredError ? one : undefined;
@@ -702,7 +742,7 @@ export function startTrajectoryPoller(
               }
             }
           }
-          setAside();
+          judge();
           return stored;
         }
       };
@@ -726,7 +766,7 @@ export function startTrajectoryPoller(
         const left = state[file]?.waiting;
         const endSeq = left?.end === batchEnd ? left.endSeq : undefined;
         try {
-          const stored = await persist(file, facts);
+          const stored = await persist(file, facts, turns);
           deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
         } catch (err) {
           const notStored = err instanceof FactsNotStoredError ? err : undefined;
