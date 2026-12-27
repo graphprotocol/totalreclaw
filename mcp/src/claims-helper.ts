@@ -381,6 +381,23 @@ export function storedCreatedAt(decrypted: string): string | undefined {
   }
 }
 
+const YEAR_2000 = Date.UTC(2000, 0, 1);
+
+/**
+ * The time a memory is from, in Unix seconds: the date inside it, since a
+ * memory that was imported or saved late is older than its record. Without a
+ * usable one (none, before 2000, in the future) it is the record's date.
+ */
+export function memoryUnix(
+  decrypted: string,
+  record: { createdAt?: string | null; timestamp?: string | null },
+): number | undefined {
+  const inside = storedCreatedAt(decrypted) ?? '';
+  const at = /^\d{4}-\d{2}-\d{2}/.test(inside) ? Date.parse(inside) : NaN;
+  if (at >= YEAR_2000 && at <= Date.now()) return Math.floor(at / 1000);
+  return parseInt(record.createdAt || record.timestamp || '', 10) || undefined;
+}
+
 /**
  * Every string of the claim in a form core can read. Half a surrogate pair (a
  * host sends one, or a cut at a length limit leaves one) makes core refuse the
