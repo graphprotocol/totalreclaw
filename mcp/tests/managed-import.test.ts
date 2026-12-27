@@ -12,6 +12,7 @@ import { decrypt } from '../src/subgraph/crypto';
 import { clearImportTokens, importOwnExport, type ImportDeps, type Plan } from '../src/subgraph/import-own';
 import type { FactPayload } from '../src/subgraph/protobuf';
 import { indexHandlers } from './helpers/index-handlers';
+import { ClientTooOld } from '../src/subgraph/refused';
 
 const KEY = Buffer.alloc(32, 7);
 const OWNER = '0xabc0000000000000000000000000000000000001';
@@ -26,6 +27,10 @@ let clock: number;
 let sendFails: ((call: number) => Error | null) | null;
 let sends: number;
 let dir: string;
+let listUnreadable: boolean;
+let unconfirmed: string[];
+let embeds: number;
+let tagged: string[][];
 
 const blobOf = (p: FactPayload) => JSON.parse(decrypt(Buffer.from(p.encryptedBlob, 'hex').toString('base64'), KEY));
 
@@ -34,11 +39,23 @@ const deps = (): ImportDeps => ({
   guard: core,
   owner: OWNER,
   plan: async () => plan,
-  existing: async () => ({ texts: [...vault], unreadable: 0 }),
-  embed: async () => Array(640).fill(0.1),
+  existing: async () => ({ texts: [...vault], pending: [...unconfirmed], unreadable: 0 }),
+  // "attic" memories get a vector at a right angle to every other text's.
+  embed: async (text) => {
+    embeds++;
+    if (text.includes('attic')) return Array.from({ length: 640 }, (_v, i) => (i % 2 ? -0.1 : 0.1));
+    return Array(640).fill(0.1);
+  },
+  forgottenCannotRead: () => listUnreadable,
   forgotten,
   isBlocked: () => false,
-  tagger: { factTags: () => ['ab'.repeat(32)], contentFp: (t) => `fp:${t}` },
+  tagger: {
+    factTags: (_t, _e, names) => {
+      tagged.push(names ?? []);
+      return ['ab'.repeat(32)];
+    },
+    contentFp: (t) => `fp:${t}`,
+  },
   encryptionKey: KEY,
   encryptEmbedding: () => 'emb',
   send: async (records) => {
@@ -92,6 +109,10 @@ beforeEach(() => {
   sends = 0;
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-import-'));
   clearImportTokens();
+  listUnreadable = false;
+  unconfirmed = [];
+  embeds = 0;
+  tagged = [];
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -188,8 +209,7 @@ test('a forgotten memory is left out unless the user names it', async () => {
   forgotten.add({ id: fact(1).id, text: fact(1).text });
   const at = file([fact(1), fact(2)]);
   const preview = await run({ path: at });
-  expect(preview.forgotten).toEqual([{ n: 1, text: fact(1).text }]);
-  expect(preview.note).toEqual(expect.any(String));
+  expect(preview.forgotten).toEqual([{ n: 1 }]);
   const done = await both(at);
   expect(done).toMatchObject({ imported: 1, forgotten_left_out: 1 });
   expect(sent.map((p) => blobOf(p).text)).toEqual([fact(2).text]);
@@ -280,6 +300,150 @@ test('a file with more entries than core reads gets its own sentence', async () 
   const out = await run({ content });
   expect(out).toMatchObject({ error: 'too_many_entries', imported: 0, isError: true });
   expect(JSON.stringify(out)).toContain('200,000 entries');
+});
+
+describe('preview, checks and answers', () => {
+  const card = '4111 1111 1111 1111';
+
+  test('left-out memories are named by their place only', async () => {
+    const plain = fact(1);
+    const private_ = fact(2, { text: `My card number is ${card}` });
+    forgotten.add({ id: plain.id, text: plain.text });
+    forgotten.add({ id: private_.id, text: private_.text });
+    const out = await run({ path: file([plain, private_]) });
+    expect(out.forgotten_left_out).toBe(2);
+    expect(out.forgotten).toEqual([{ n: 1 }, { n: 2 }]);
+    expect(JSON.stringify(out)).not.toMatch(/4111|attic/);
+  });
+
+  test('the import needs a readable list of forgotten memories', async () => {
+    listUnreadable = true;
+    const out = await run({ path: file([fact(1)]) });
+    expect(out).toMatchObject({ error: 'forgotten_list_unreadable', imported: 0, isError: true });
+    expect(out.message).toContain('forget-ledger');
+    expect(out.confirm_token).toBeUndefined();
+  });
+
+  test('the word check gets the forgotten list without its vectors', async () => {
+    forgotten.add({ id: fact(9).id, text: 'something else entirely about gardening', embedding: Array(640).fill(0.1) });
+    const given: string[] = [];
+    const guard = {
+      ...core,
+      checkForgottenWrite: (t: string, e: string, entries: string) => {
+        given.push(entries);
+        return core.checkForgottenWrite(t, e, entries);
+      },
+    };
+    await importOwnExport({ ...deps(), guard }, { path: file([fact(1)]) });
+    expect(given.length).toBeGreaterThan(0);
+    expect(given.join('')).not.toContain('embedding');
+  });
+
+  test('the preview does not ask the model, and says what is checked later', async () => {
+    forgotten.add({ id: fact(9).id, text: 'something else entirely about gardening' });
+    const out = await run({ path: file([fact(1), fact(2)]) });
+    expect(embeds).toBe(0);
+    expect(out.notes.join(' ')).toContain('during the import');
+  });
+
+  test('the import checks by meaning, and takes a yes for what it leaves out', async () => {
+    // The pair of the shared guard cases: only the vectors tie the two together.
+    forgotten.add({ id: fact(9).id, text: 'User is vegetarian', embedding: Array(640).fill(0.1) });
+    const paraphrase = fact(1, { text: 'User does not eat meat' });
+    const at = file([paraphrase, fact(2)]);
+    const preview = await run({ path: at });
+    expect(preview).toMatchObject({ to_import: 2, forgotten_left_out: 0 });
+    const done = await run({ path: at, confirm_token: preview.confirm_token });
+    expect(done).toMatchObject({ imported: 1, forgotten_left_out: 1, forgotten: [{ n: 1 }] });
+    expect(sent.map((p) => blobOf(p).text)).toEqual([fact(2).text]);
+    clock += 6000;
+    const named = await run({ path: at, confirm_token: done.confirm_token, include_forgotten: [1] });
+    expect(named).toMatchObject({ imported: 1, forgotten_left_out: 0 });
+    expect(blobOf(sent[1]).text).toBe(paraphrase.text);
+  });
+
+  test('a preview that takes too long says so', async () => {
+    const slow = { ...core, normalizeText: (t: string) => { clock += 20_000; return core.normalizeText(t); } };
+    const result = await importOwnExport({ ...deps(), core: slow }, { path: file([1, 2, 3, 4].map((n) => fact(n))) });
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ error: 'check_took_too_long', imported: 0 });
+  });
+
+  test.each([
+    ['a number', { note: 4111111111111111 }],
+    ['a key', { [card]: 'x' }],
+    ['one of two values with the same joined name', { a: { b: card }, 'a.b': 'x' }],
+  ])('every part of metadata is checked (%s)', async (_what, metadata) => {
+    const out = await run({ path: file([fact(1, { metadata })]) });
+    expect(out).toMatchObject({ sensitive_left_out: 1 });
+  });
+
+  test('a bad entity is left out and counted, the memory is stored', async () => {
+    const out = await both(file([fact(1, { entities: [{ name: 'attic', type: 'place' }, { name: 'x', type: 'room' }, { name: 'y', type: 'tool', role: 7 }] })]));
+    expect(out.imported).toBe(1);
+    expect(blobOf(sent[0]).entities).toEqual([{ name: 'attic', type: 'place' }]);
+    expect(out.notes.join(' ')).toContain('2 names of people, places or things');
+  });
+
+  test('entity names get search tags', async () => {
+    await both(file([fact(1, { entities: [{ name: 'attic', type: 'place' }] })]));
+    expect(tagged.at(-1)).toEqual(['attic']);
+  });
+
+  test('a memory that cannot be stored is not answered with "run it again"', async () => {
+    const out = await both(file([fact(1, { text: 'a '.repeat(30_000) })]));
+    expect(out).toMatchObject({ imported: 0, cannot_be_stored: 1 });
+    expect(out.message).toContain('Running the import again does not help');
+  });
+
+  test('a version that is too old gets that answer', async () => {
+    sendFails = () => new ClientTooOld();
+    const out = await both(file([fact(1)]));
+    expect(out.error).toBe('client_unsupported');
+    expect(out.message).not.toContain('again later');
+  });
+
+  test('rows of an old format are named as such', async () => {
+    const out = await run({ path: file([fact(1, { stored: { t: 'x', c: 'fact' } })]) });
+    expect(out.notes.join(' ')).toContain('1 memories are from an old format');
+  });
+});
+
+describe('"complete" means every memory of the file is in the account', () => {
+  test('a write with no answer is not complete, and neither is the next run', async () => {
+    sendFails = () => new Error('timed out waiting for the receipt');
+    const at = file([fact(1)]);
+    expect(await both(at)).toMatchObject({ complete: false, unconfirmed: 1, imported: 0 });
+    unconfirmed = [fact(1).text];
+    sendFails = null;
+    const later = await run({ path: at });
+    expect(later).toMatchObject({ complete: false, not_confirmed: 1, already_in_your_account: 0, imported: 0 });
+    expect(later.message).toContain('Keep the file');
+    expect(sent).toEqual([]);
+  });
+
+  test('an entity with an empty name does not cost the memory', async () => {
+    const out = await both(file([fact(1, { entities: [{ name: ' ', type: 'place' }] })]));
+    expect(out).toMatchObject({ complete: true, imported: 1 });
+  });
+
+  test('a memory that cannot be stored keeps every run incomplete', async () => {
+    const at = file([fact(1, { text: 'a '.repeat(30_000) }), fact(2)]);
+    expect(await both(at)).toMatchObject({ complete: false, imported: 1 });
+    expect(await both(at)).toMatchObject({ complete: false, imported: 0 });
+  });
+
+  test.each([
+    ['a forgotten memory', () => forgotten.add({ id: fact(1).id, text: fact(1).text }), fact(1)],
+    ['a sensitive memory', () => undefined, fact(1, { text: 'My card number is 4111 1111 1111 1111' })],
+    ['an entry with no text', () => undefined, { id: 'x' }],
+  ])('%s left out is not complete', async (_what, arrange, entry) => {
+    arrange();
+    const at = file([entry, fact(2)]);
+    expect(await both(at)).toMatchObject({ complete: false, imported: 1 });
+    const again = await run({ path: at });
+    expect(again).toMatchObject({ complete: false, imported: 0 });
+    expect(again.message).toContain('Keep the file');
+  });
 });
 
 describe("the server's own folder", () => {

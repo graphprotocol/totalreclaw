@@ -14,10 +14,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { buildV1ClaimBlob } from '../claims-helper.js';
-import { RECALL_DATA_NOTE, RECALL_DATA_SOURCE } from '../recall-format.js';
 import { checkWrite, type ForgottenList, type GuardCore } from '../forget/guard.js';
 import { sendFactGroups, reportBatches, type FactGroup } from '../forget/write-path.js';
 import { memoryDecision } from '../pii-check.js';
+import { refusalIn } from './refused.js';
 import { isQuotaExceededError, shortErrorMessage } from '../tools/write-errors.js';
 import { encrypt } from './crypto.js';
 import { liveDecayScore } from './decay.js';
@@ -44,6 +44,8 @@ export interface FileMemory {
   confidence?: number;
   expires_at?: string;
   metadata?: Record<string, unknown>;
+  /** The whole record of a memory in an old format. It is not imported. */
+  stored?: unknown;
 }
 
 interface ReadFile {
@@ -74,12 +76,15 @@ export interface ImportDeps {
   /** A billing answer read now, or null when there is none. */
   plan(): Promise<Plan | null>;
   /** Every memory of the account. Throws when they cannot all be asked for. */
-  existing(): Promise<{ texts: string[]; unreadable: number }>;
+  /** `pending`: texts of writes that may or may not have landed. */
+  existing(): Promise<{ texts: string[]; pending: string[]; unreadable: number }>;
   embed(text: string): Promise<number[]>;
   forgotten: ForgottenList;
+  /** True when the forgotten list cannot be read: nothing is imported then. */
+  forgottenCannotRead(): boolean;
   isBlocked(factId: string): boolean;
   tagger: {
-    factTags(text: string, embedding?: number[]): string[];
+    factTags(text: string, embedding?: number[], entityNames?: string[]): string[];
     contentFp(text: string): string;
   };
   encryptionKey: Buffer;
@@ -104,7 +109,22 @@ export const TIME_BUDGET_MS = 40 * 1000;
 /** Facts prepared before each send. */
 const CHUNK = 8;
 const LISTED = 20;
-const PREVIEW_CHARS = 80;
+
+const ENTITY_TYPES = new Set(['person', 'project', 'tool', 'company', 'concept', 'place']);
+
+/** Leaves out the entities the store would refuse, and counts them: one must not cost the memory. */
+function withGoodEntities(memories: FileMemory[]): number {
+  let dropped = 0;
+  for (const m of memories) {
+    if (!m.entities) continue;
+    const good = m.entities.filter(
+      (e) => e.name.trim() !== '' && ENTITY_TYPES.has(e.type) && (e.role === undefined || typeof e.role === 'string'),
+    );
+    dropped += m.entities.length - good.length;
+    m.entities = good.length > 0 ? good : undefined;
+  }
+  return dropped;
+}
 
 const ERRORS: Record<string, string> = {
   not_json: 'The file is not JSON. Import needs the JSON file that export writes; the Markdown one cannot be read back.',
@@ -139,15 +159,7 @@ export interface ImportResult {
 }
 
 const answer = (body: Record<string, unknown>, isError = false): ImportResult => ({
-  content: [{
-    type: 'text',
-    // Memory text from a file is data, as recalled text is.
-    text: JSON.stringify({
-      ...('forgotten' in body ? { source: RECALL_DATA_SOURCE, note: RECALL_DATA_NOTE } : {}),
-      ...body,
-      mode: 'subgraph',
-    }),
-  }],
+  content: [{ type: 'text', text: JSON.stringify({ ...body, mode: 'subgraph' }) }],
   ...(isError ? { isError: true } : {}),
 });
 
@@ -204,13 +216,19 @@ function otherTexts(m: FileMemory): Record<string, unknown> {
     out[`entity ${i + 1}`] = e.name;
     out[`entity ${i + 1} role`] = e.role;
   }
-  const walk = (value: unknown, name: string): void => {
-    if (typeof value === 'string') out[name] = value;
+  // Numbered, not named by path: two paths can spell the same name.
+  let part = 0;
+  const walk = (value: unknown): void => {
+    if (typeof value === 'string' || typeof value === 'number') out[`metadata ${++part}`] = String(value);
+    else if (Array.isArray(value)) value.forEach(walk);
     else if (value && typeof value === 'object') {
-      for (const [key, inner] of Object.entries(value)) walk(inner, `${name}.${key}`);
+      for (const [key, inner] of Object.entries(value)) {
+        out[`metadata ${++part}`] = key;
+        walk(inner);
+      }
     }
   };
-  walk(m.metadata, 'metadata');
+  walk(m.metadata);
   return out;
 }
 
@@ -227,31 +245,38 @@ interface Item {
 interface Sorted {
   toStore: Item[];
   alreadyThere: number;
+  /** Written earlier with no answer: may or may not be in the account. */
+  notConfirmed: number;
   repeatedInFile: number;
   forgotten: Item[];
   sensitive: Array<Item & { category: string }>;
   expired: number;
 }
 
-const preview = (text: string): string =>
-  text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}...` : text;
-
 const places = (value: unknown): Set<number> =>
   new Set(Array.isArray(value) ? value.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []);
 
-/** Which memories of the file are to be written, and why the others are not. */
+/**
+ * Which memories of the file are to be written, and why the others are not.
+ * Word rules only, so that it answers fast; the check by meaning is made in
+ * {@link write}. Null when even that took too long.
+ */
 async function sort(
   deps: ImportDeps,
   memories: FileMemory[],
   have: Set<string>,
+  pending: Set<string>,
   yesForgotten: Set<number>,
   yesSensitive: Set<number>,
-): Promise<Sorted> {
-  const out: Sorted = { toStore: [], alreadyThere: 0, repeatedInFile: 0, forgotten: [], sensitive: [], expired: 0 };
+): Promise<Sorted | null> {
+  const out: Sorted = { toStore: [], alreadyThere: 0, notConfirmed: 0, repeatedInFile: 0, forgotten: [], sensitive: [], expired: 0 };
   const seen = new Set<string>();
-  const entries = deps.forgotten.entries();
-  const now = (deps.now ?? Date.now)();
+  // Without the vectors: core reads the whole list for every text, and these rules use words only.
+  const entries = deps.forgotten.entries().map(({ embedding: _unused, ...entry }) => entry);
+  const clock = deps.now ?? Date.now;
+  const now = clock();
   for (const [index, memory] of memories.entries()) {
+    if (clock() - now >= TIME_BUDGET_MS) return null;
     const item: Item = { n: index + 1, memory };
     const key = deps.core.normalizeText(memory.text);
     if (have.has(key)) {
@@ -263,21 +288,24 @@ async function sort(
       continue;
     }
     seen.add(key);
+    // Not written again (it could be stored twice), and not counted as there.
+    if (pending.has(key)) {
+      out.notConfirmed++;
+      continue;
+    }
     if (memory.expires_at && Date.parse(memory.expires_at) <= now) {
       out.expired++;
       continue;
     }
+    // Before anything of this memory can be shown to anyone.
+    const pii = memoryDecision({ text: memory.text, reasoning: memory.reasoning, others: otherTexts(memory) });
+    const category = pii.decision === 'block' ? String(pii.category) : undefined;
     if (entries.length > 0) {
-      try {
-        item.embedding = await deps.embed(memory.text);
-      } catch {
-        // The word rules still apply.
-      }
       const free = Object.values({ reasoning: memory.reasoning, ...otherTexts(memory) }).filter(
         (t): t is string => typeof t === 'string' && t !== '',
       );
       const restates = (list: typeof entries): boolean =>
-        checkWrite(deps.guard, memory.text, item.embedding ?? null, list) !== null ||
+        checkWrite(deps.guard, memory.text, null, list) !== null ||
         free.some((t) => checkWrite(deps.guard, t, null, list) !== null);
       // The id of a file only leaves a memory out. It never releases an entry.
       const sameId = memory.id !== undefined && entries.some((e) => e.id === memory.id);
@@ -291,9 +319,8 @@ async function sort(
         item.releaseIds = restated ? entries.filter((e) => restates([e])).map((e) => e.id) : [];
       }
     }
-    const pii = memoryDecision({ text: memory.text, reasoning: memory.reasoning, others: otherTexts(memory) });
-    if (pii.decision === 'block' && !yesSensitive.has(item.n)) {
-      out.sensitive.push({ ...item, category: String(pii.category) });
+    if (category !== undefined && !yesSensitive.has(item.n)) {
+      out.sensitive.push({ ...item, category });
       continue;
     }
     out.toStore.push(item);
@@ -314,12 +341,13 @@ function counts(file: ReadFile, sorted: Sorted): Record<string, unknown> {
       said_by_you: file.memories.filter((m) => m.source === 'user').length,
     },
     already_in_your_account: sorted.alreadyThere,
+    not_confirmed: sorted.notConfirmed,
     repeated_in_file: sorted.repeatedInFile,
     expired: sorted.expired,
     cannot_be_read: file.rejected,
     forgotten_left_out: sorted.forgotten.length,
     ...(sorted.forgotten.length > 0
-      ? { forgotten: sorted.forgotten.slice(0, LISTED).map((i) => ({ n: i.n, text: preview(i.memory.text) })) }
+      ? { forgotten: sorted.forgotten.slice(0, LISTED).map((i) => ({ n: i.n })) }
       : {}),
     sensitive_left_out: sorted.sensitive.length,
     // Never the text: it holds what the filter keeps out.
@@ -329,8 +357,15 @@ function counts(file: ReadFile, sorted: Sorted): Record<string, unknown> {
   };
 }
 
-function fileNotes(file: ReadFile, unreadableNow: number): string[] {
+function fileNotes(file: ReadFile, unreadableNow: number, badEntities: number): string[] {
   const notes: string[] = [];
+  const old = file.memories.filter((m) => m.stored !== undefined).length;
+  if (old > 0) {
+    notes.push(
+      `${old} memories are from an old format: their text, type, date, importance, names and pin are imported, other old fields are not.`,
+    );
+  }
+  if (badEntities > 0) notes.push(`${badEntities} names of people, places or things cannot be stored and are left out.`);
   const untyped = file.memories.filter((m) => !m.type).length;
   if (file.incomplete === 'unknown') {
     const none = untyped === file.memories.length && !file.memories.some((m) => m.pinned);
@@ -352,6 +387,14 @@ function fileNotes(file: ReadFile, unreadableNow: number): string[] {
   }
   return notes;
 }
+
+/** Memories of the file that are certainly not, or not certainly, in the account after this call. */
+function missing(file: ReadFile, sorted: Sorted): number {
+  return file.rejected + sorted.forgotten.length + sorted.sensitive.length + sorted.expired + sorted.notConfirmed;
+}
+
+const KEEP = (n: number): string =>
+  `Keep the file: ${n} of its memories are not confirmed in your account (see the counts).`;
 
 type ImportGroup = FactGroup & { item: Item };
 
@@ -386,7 +429,7 @@ function record(deps: ImportDeps, item: Item, embedding: number[]): FactPayload 
     timestamp: new Date().toISOString(),
     owner: deps.owner,
     encryptedBlob: Buffer.from(encrypt(blob, deps.encryptionKey), 'base64').toString('hex'),
-    blindIndices: deps.tagger.factTags(m.text, embedding),
+    blindIndices: deps.tagger.factTags(m.text, embedding, (m.entities ?? []).map((e) => e.name)),
     decayScore: liveDecayScore(),
     source: 'mcp_import',
     contentFp: deps.tagger.contentFp(m.text),
@@ -399,17 +442,21 @@ interface Written {
   stored: number;
   forgottenMeanwhile: number;
   notStored: number;
+  /** Could not be made into a record: another run does not help. */
+  cannotStore: number;
   unconfirmed: number;
   /** Not tried in this call. */
   left: number;
+  /** Left out by the check by meaning: forgotten. */
+  forgotten: Item[];
   error?: unknown;
 }
 
 /** Writes `items` in order until done, a failure, or the time is up. */
-async function write(deps: ImportDeps, items: Item[]): Promise<Written> {
+async function write(deps: ImportDeps, items: Item[], yesForgotten: Set<number>): Promise<Written> {
   const now = deps.now ?? Date.now;
   const started = now();
-  const out: Written = { stored: 0, forgottenMeanwhile: 0, notStored: 0, unconfirmed: 0, left: 0 };
+  const out: Written = { stored: 0, forgottenMeanwhile: 0, notStored: 0, cannotStore: 0, unconfirmed: 0, left: 0, forgotten: [] };
   let next = 0;
   while (next < items.length) {
     if (next > 0 && now() - started >= TIME_BUDGET_MS) break;
@@ -420,7 +467,18 @@ async function write(deps: ImportDeps, items: Item[]): Promise<Written> {
     const groups: ImportGroup[] = [];
     for (const item of chunk) {
       try {
-        const embedding = item.embedding ?? (await deps.embed(item.memory.text));
+        const embedding = await deps.embed(item.memory.text);
+        const entries = deps.forgotten.entries();
+        const restates = (list: typeof entries): boolean =>
+          checkWrite(deps.guard, item.memory.text, embedding, list) !== null;
+        if (!item.exemptIds && entries.length > 0 && restates(entries)) {
+          if (!yesForgotten.has(item.n)) {
+            out.forgotten.push(item);
+            continue;
+          }
+          item.exemptIds = new Set(entries.map((e) => e.id));
+          item.releaseIds = entries.filter((e) => restates([e])).map((e) => e.id);
+        }
         const fact = record(deps, item, embedding);
         const start = payloads.length;
         payloads.push(encodeRecordKeyed(fact));
@@ -437,7 +495,7 @@ async function write(deps: ImportDeps, items: Item[]): Promise<Written> {
           end: start + 1,
         });
       } catch (err) {
-        out.notStored++;
+        out.cannotStore++;
         deps.log(`[import] could not prepare a memory (${shortErrorMessage(err)})`);
       }
     }
@@ -448,7 +506,7 @@ async function write(deps: ImportDeps, items: Item[]): Promise<Written> {
         groups,
         payloadCount: payloads.length,
         size: (i) => payloads[i].length,
-        tooLarge: () => void out.notStored++,
+        tooLarge: () => void out.cannotStore++,
         isBlocked: deps.isBlocked,
         dropped: () => void out.forgottenMeanwhile++,
         stored: () => {},
@@ -485,6 +543,16 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   if (typeof content !== 'string') return content;
   const file = JSON.parse(deps.core.readExportFile(content)) as ReadFile;
   if (file.error) return refuse(file.error, ERRORS[file.error] ?? 'The file cannot be imported.');
+  if (deps.forgottenCannotRead()) {
+    return refuse(
+      'forgotten_list_unreadable',
+      'The list of forgotten memories cannot be read, so an import could bring back what you forgot. Nothing was ' +
+        `imported. To repair: update this server, and check that your user can read the forget-ledger files in ${deps.stateDir}. ` +
+        'A file there ending in .unreadable-... is a damaged list: what is only in it cannot be checked, so move it out ' +
+        'of that folder only if you accept that.',
+    );
+  }
+  const badEntities = withGoodEntities(file.memories);
 
   const now = deps.now ?? Date.now;
   const digest = createHmac('sha256', tokenKey).update(deps.owner).update('\0').update(content).digest('hex');
@@ -500,14 +568,19 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
 
   const existing = await deps.existing();
   const have = new Set(existing.texts.map((t) => deps.core.normalizeText(t)));
+  const pending = new Set(existing.pending.map((t) => deps.core.normalizeText(t)));
   // Without a valid token nothing is left in by name: the preview lists it all.
   const sorted = await sort(
     deps,
     file.memories,
     have,
+    pending,
     valid ? yesForgotten : new Set(),
     valid ? yesSensitive : new Set(),
   );
+  if (!sorted) {
+    return refuse('check_took_too_long', 'Checking this file takes too long. Nothing was imported. Split the file and import the parts.');
+  }
 
   const plan = await deps.plan();
   const gate = JSON.parse(
@@ -525,17 +598,23 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     this_import_uses: fits,
     do_not_fit: over,
   });
-  const notes = fileNotes(file, existing.unreadable);
+  const notes = fileNotes(file, existing.unreadable, badEntities);
+  if (deps.forgotten.entries().length > 0) {
+    notes.push(
+      'Memories you forgot are checked by their words now. A last check by meaning runs during the import, so a few more may be left out then.',
+    );
+  }
 
   if (sorted.toStore.length === 0) {
+    const gone = missing(file, sorted);
     return answer({
       success: true,
-      complete: true,
+      complete: gone === 0,
       imported: 0,
       ...counts(file, sorted),
       ...(sorted.forgotten.length + sorted.sensitive.length > 0 ? { confirm_token: issue() } : {}),
       notes,
-      message: 'There is nothing new to import from this file.',
+      message: `There is nothing new to import from this file.${gone > 0 ? ` ${KEEP(gone)}` : ''}`,
     });
   }
   if (!gate.allowed) {
@@ -571,16 +650,22 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     });
   }
 
-  const written = await write(deps, sorted.toStore.slice(0, fits));
+  const written = await write(deps, sorted.toStore.slice(0, fits), yesForgotten);
+  sorted.forgotten.push(...written.forgotten);
   const left = written.left + over;
   const failed = written.notStored + written.unconfirmed;
-  const complete = left === 0 && failed === 0 && written.forgottenMeanwhile === 0;
+  const gone = missing(file, sorted) + left + failed + written.cannotStore + written.forgottenMeanwhile;
+  const complete = gone === 0;
   const quota = written.error !== undefined && isQuotaExceededError(written.error);
+  const refusal = written.error === undefined ? undefined : refusalIn(written.error);
   if (written.error !== undefined) deps.log(`[import] stopped (${shortErrorMessage(written.error)})`);
   deps.log(`[import] stored ${written.stored}, left ${left}, failed ${failed}`);
 
   let message: string;
-  if (quota) {
+  if (refusal) {
+    // Sending it again does not help: say what the service said and no more.
+    message = `${shortErrorMessage(refusal)} ${written.stored} are stored.`;
+  } else if (quota) {
     message = `Stopped: this month's limit is reached. ${written.stored} are stored. Run the same import after the limit resets; it goes on from here.`;
   } else if (failed > 0) {
     message = `Not finished: ${written.stored} are stored, ${failed} failed or are unconfirmed. Run the same import again later; it skips what is stored.`;
@@ -591,11 +676,21 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   } else {
     message = `${written.stored} memories imported.`;
   }
+  if (written.forgotten.length > 0) {
+    message += ` ${written.forgotten.length} more were left out because you forgot them; they are stored only if you name them (include_forgotten).`;
+  }
+  if (written.cannotStore > 0) {
+    message += ` ${written.cannotStore} cannot be stored (too long, or not a valid memory). Running the import again does not help for them.`;
+  }
+
+  if (!complete) message += ` ${KEEP(gone)}`;
 
   return answer(
     {
       success: written.stored > 0,
       complete,
+      ...(refusal ? { error: 'client_unsupported' } : {}),
+      cannot_be_stored: written.cannotStore,
       imported: written.stored,
       not_stored: written.notStored,
       unconfirmed: written.unconfirmed,
@@ -604,9 +699,9 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
       ...counts(file, sorted),
       monthly: monthly(written.stored, over),
       notes,
-      ...(left > 0 || failed > 0 ? { confirm_token: issue() } : {}),
+      ...(left > 0 || failed > 0 || sorted.forgotten.length > 0 ? { confirm_token: issue() } : {}),
       message,
     },
-    written.stored === 0 && failed > 0,
+    written.stored === 0 && (failed > 0 || written.cannotStore > 0),
   );
 }

@@ -98,8 +98,8 @@ Do not keep retrying stores after a quota error.
 Billing status is cached for up to 2 hours. If Pro features are not active after upgrading, suggest restarting the agent to refresh the cache.
 
 ## Imports
-Import is not available through this server on the managed service yet. Hermes and the OpenClaw plugin import with a Pro plan: https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/importing-memories.md
-totalreclaw_import reads a TotalReclaw export file (preview first). totalreclaw_import_from is not available yet through this server. When import is available: run with dry_run=true first, show the preview, then confirm. API keys the user provides are used only for the import and are never stored.
+Import from other tools is not available through this server yet. Hermes and the OpenClaw plugin import with a Pro plan: https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/importing-memories.md
+totalreclaw_import reads a TotalReclaw export file: show the preview, and import only after the user says yes. totalreclaw_import_from is not available yet through this server. When it is: run with dry_run=true first, show the preview, then confirm. API keys the user provides are used only for the import and are never stored.
 
 ## Editing memories
 **Forget.** MUST call totalreclaw_forget ONLY when the user asks to forget, delete or remove a memory. When the user corrects or contradicts a stored memory (a new car, a new city), NEVER forget the old one: call totalreclaw_remember with replaces=<old fact id>, which keeps the history, or leave it to auto-extraction. If you are unsure whether the user wants a memory removed, ask first.
@@ -200,7 +200,7 @@ INVOKE WHEN USER SAYS:
 WHEN NOT TO USE:
 - Mem0/ChatGPT/Claude → totalreclaw_import_from
 - single fact → totalreclaw_remember
-DOES: first call previews and writes nothing. Show the numbers, then call again with confirm_token; repeat while asked.
+DOES: first call previews and writes nothing. Show the numbers; after the user says yes, call with confirm_token; repeat while asked.
 include_forgotten / include_sensitive: only what the user named.`;
 
 export const SUPPORT_TOOL_DESCRIPTION = `Support contact, docs, troubleshooting.
