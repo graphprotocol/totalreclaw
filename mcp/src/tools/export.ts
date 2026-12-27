@@ -20,7 +20,7 @@ export const exportToolDefinition = {
     },
   },
   annotations: {
-    // A large export writes a file (and removes exports older than a day).
+    // A large export writes a file.
     readOnlyHint: false,
     destructiveHint: false,
     idempotentHint: false,

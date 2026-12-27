@@ -6,6 +6,7 @@
  * decrypted are counted and the answer says it is incomplete. The JSON format
  * is in docs/specs/totalreclaw/export-format.md; an import reads it.
  */
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -17,8 +18,11 @@ import { toPayloadId } from './fact-ids.js';
 /** As Hermes: larger exports go to a file, so the host does not cut them. */
 export const EXPORT_INLINE_MAX_BYTES = 20_000;
 /** An export is the whole vault in readable text: old files are removed. */
-const EXPORT_RETENTION_MS = 24 * 60 * 60 * 1000;
-const FILE_PREFIX = 'totalreclaw-export-';
+// Not `totalreclaw-export-`: Hermes removes files of that name, in the same folder, after a day.
+const FILE_PREFIX = 'totalreclaw-memories-';
+const UNFINISHED = /^totalreclaw-memories-.*\.tmp$/;
+/** A younger unfinished file may still be in the writing by another process. */
+const UNFINISHED_AGE_MS = 60 * 60 * 1000;
 
 export type ExportFormat = 'json' | 'markdown';
 
@@ -133,7 +137,11 @@ export async function collectMemories(deps: ExportDeps): Promise<{ memories: Exp
 
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
-function toMarkdown(memories: ExportedMemory[]): string {
+const unreadableNote = (n: number): string =>
+  `${n} memories could not be decrypted and are NOT in this export. Try the export again.`;
+
+function toMarkdown(memories: ExportedMemory[], unreadable: number): string {
+  const note = unreadable > 0 ? `**Incomplete: ${unreadableNote(unreadable)}**\n\n` : '';
   const lines = memories.map((m) => {
     const about = Object.entries(m)
       .filter(([key]) => !['id', 'text', 'type', 'timestamp', 'entities'].includes(key))
@@ -141,7 +149,7 @@ function toMarkdown(memories: ExportedMemory[]): string {
     if (m.entities) about.push(`entities: ${m.entities.map((e) => oneLine(`${e.name} (${e.type})`)).join(', ')}`);
     return `- **[${m.type}]** ${oneLine(m.text)}\n  ${[`id: ${m.id}`, ...about].join(' | ')}`;
   });
-  return `# TotalReclaw memories (${memories.length})\n\n${lines.join('\n')}\n`;
+  return `# TotalReclaw memories (${memories.length})\n\n${note}${lines.join('\n')}\n`;
 }
 
 const bare = (m: ExportedMemory): ExportedMemory => ({ id: m.id, text: m.text, type: m.type });
@@ -155,50 +163,65 @@ function summarize(memories: ExportedMemory[]): Record<string, Record<string, nu
   return { by_type: count('type'), by_source: count('source') };
 }
 
-/** Removes exports older than a day. Only our own regular files; never fails the export. */
-function pruneOld(dir: string, now: number): void {
+/** Removes what a stopped export left. Never a finished export; never fails the export. */
+function removeUnfinished(dir: string, now: number): void {
   try {
     for (const name of fs.readdirSync(dir)) {
-      if (!name.startsWith(FILE_PREFIX) || !/\.(json|md)$/.test(name)) continue;
+      if (!UNFINISHED.test(name)) continue;
       const file = path.join(dir, name);
       const stat = fs.lstatSync(file);
-      if (stat.isFile() && now - stat.mtimeMs > EXPORT_RETENTION_MS) fs.unlinkSync(file);
+      if (stat.isFile() && now - stat.mtimeMs > UNFINISHED_AGE_MS) fs.unlinkSync(file);
     }
   } catch {
     // Best effort.
   }
 }
 
+/** Gives the written file its name. False when the name is taken (links included). */
+function publish(tmp: string, file: string): boolean {
+  try {
+    fs.linkSync(tmp, file);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return false;
+    // A file system without hard links.
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) return false;
+    fs.renameSync(tmp, file);
+    return true;
+  }
+  fs.unlinkSync(tmp);
+  return true;
+}
+
 /**
- * Writes a new file only its owner can read, in `<stateDir>/exports`. Never
- * writes over a file and never through a link.
+ * Writes a new file only its owner can read, in `<stateDir>/exports`. The file
+ * gets its name when it is whole. Never writes over a file or through a link,
+ * and never removes a finished export: it can be the only copy.
  */
 export function writeExportFile(stateDir: string, extension: 'json' | 'md', content: string, now = new Date()): string {
   const dir = path.join(stateDir, 'exports');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!fs.lstatSync(dir).isDirectory()) throw new Error('the exports folder is a link or a file');
   fs.chmodSync(dir, 0o700);
-  pruneOld(dir, now.getTime());
+  removeUnfinished(dir, Date.now());
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-  for (let n = 1; ; n++) {
-    const file = path.join(dir, `${FILE_PREFIX}${stamp}${n > 1 ? `-${n}` : ''}.${extension}`);
-    let fd: number;
-    try {
-      // `wx` is O_EXCL: it fails on any name that exists, links included.
-      fd = fs.openSync(file, 'wx', 0o600);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST' && n < 100) continue;
-      throw err;
-    }
+  const tmp = path.join(dir, `${FILE_PREFIX}${stamp}-${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
+  // `wx` is O_EXCL: it fails on any name that exists, links included.
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
     try {
       fs.writeFileSync(fd, content, 'utf8');
-    } catch (err) {
+      fs.fsyncSync(fd);
+    } finally {
       fs.closeSync(fd);
-      fs.rmSync(file, { force: true }); // half a file must not look like an export
-      throw err;
     }
-    fs.closeSync(fd);
-    return file;
+    for (let n = 1; n <= 100; n++) {
+      const file = path.join(dir, `${FILE_PREFIX}${stamp}${n > 1 ? `-${n}` : ''}.${extension}`);
+      if (publish(tmp, file)) return file;
+    }
+    throw new Error('no free file name');
+  } finally {
+    fs.rmSync(tmp, { force: true });
   }
 }
 
@@ -220,7 +243,7 @@ export async function exportMemories(
     ? {
         incomplete: true,
         unreadable,
-        incomplete_note: `${unreadable} memories could not be decrypted and are NOT in this export. Tell the user.`,
+        incomplete_note: `${unreadableNote(unreadable)} Tell the user.`,
       }
     : {};
   if (memories.length === 0) {
@@ -231,7 +254,7 @@ export async function exportMemories(
   }
 
   const head = { source: RECALL_DATA_SOURCE, note: RECALL_DATA_NOTE, ...missing, count: memories.length, format };
-  const body = format === 'json' ? { facts: memories } : { markdown: toMarkdown(memories) };
+  const body = format === 'json' ? { facts: memories } : { markdown: toMarkdown(memories, unreadable) };
   if (Buffer.byteLength(JSON.stringify(body), 'utf8') <= EXPORT_INLINE_MAX_BYTES) {
     return answer({ ...head, ...body });
   }
@@ -242,11 +265,11 @@ export async function exportMemories(
         version: 1,
         exported_at: new Date().toISOString(),
         count: memories.length,
-        ...(unreadable > 0 ? { incomplete: true, unreadable } : {}),
+        ...(unreadable > 0 ? { incomplete: true, unreadable, incomplete_note: unreadableNote(unreadable) } : {}),
         summary: summarize(found.memories),
         facts: memories,
       })
-    : toMarkdown(memories);
+    : toMarkdown(memories, unreadable);
   let file: string;
   try {
     file = writeExportFile(deps.stateDir, format === 'json' ? 'json' : 'md', content);
@@ -265,7 +288,7 @@ export async function exportMemories(
     export_path: file,
     message:
       'Saved to export_path. The file is readable text, not encrypted: anyone who can read it can read the memories. ' +
-      'It is removed by a later export after 24 hours, so copy it elsewhere to keep it. ' +
-      'Tell the user the path; do not paste the file into the chat.',
+      'Tell the user the path, to move the file to a safe place, and to delete it when it is no longer needed. ' +
+      'Nothing deletes it automatically. Do not paste the file into the chat.',
   });
 }

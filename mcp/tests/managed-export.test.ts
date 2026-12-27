@@ -156,6 +156,8 @@ test('rows that cannot be decrypted are counted, never left out silently', async
   rows = [row(1, claim('readable')), row(2, 'aabbccdd'.repeat(12))];
   const out = await run({ format: 'json' });
   expect(out).toMatchObject({ count: 1, incomplete: true, unreadable: 1 });
+  expect(out.incomplete_note).toContain('Try the export again');
+  expect((await run()).markdown).toContain('Incomplete: 1 memories');
   rows = [rows[1]];
   const none = await run();
   expect(none.isError).toBe(true);
@@ -176,12 +178,12 @@ test('a file is never written over, nor through a link', () => {
   const now = new Date('2026-12-27T10:00:00Z');
   const first = writeExportFile(dir, 'json', 'one', now);
   const second = writeExportFile(dir, 'json', 'two', now);
-  expect(path.basename(first)).toBe('totalreclaw-export-20261227T100000Z.json');
+  expect(path.basename(first)).toBe('totalreclaw-memories-20261227T100000Z.json');
   expect(second).not.toBe(first);
   expect(fs.readFileSync(first, 'utf8')).toBe('one');
   const target = path.join(dir, 'other');
   fs.writeFileSync(target, 'mine');
-  const link = path.join(dir, 'exports', 'totalreclaw-export-20261227T110000Z.json');
+  const link = path.join(dir, 'exports', 'totalreclaw-memories-20261227T110000Z.json');
   fs.symlinkSync(target, link);
   const third = writeExportFile(dir, 'json', 'three', new Date('2026-12-27T11:00:00Z'));
   expect(third).not.toBe(link);
@@ -193,14 +195,19 @@ test('a file is never written over, nor through a link', () => {
   fs.rmSync(linked, { recursive: true, force: true });
 });
 
-test('exports older than a day are removed by the next one', () => {
+test('no finished export is ever removed, only an unfinished file', () => {
   const old = writeExportFile(dir, 'md', 'old');
-  const past = new Date(Date.now() - 25 * 3600 * 1000);
-  fs.utimesSync(old, past, past);
-  writeExportFile(dir, 'json', 'new');
-  expect(fs.existsSync(old)).toBe(false);
+  const half = path.join(dir, 'exports', 'totalreclaw-memories-20260101T000000Z-1-ab.tmp');
+  const young = path.join(dir, 'exports', 'totalreclaw-memories-20260101T000000Z-2-cd.tmp');
+  const hermes = path.join(dir, 'exports', 'totalreclaw-export-20260101T000000Z.json');
+  for (const f of [half, young, hermes]) fs.writeFileSync(f, 'x');
+  const past = new Date(Date.now() - 400 * 24 * 3600 * 1000);
+  for (const f of [old, half, hermes]) fs.utimesSync(f, past, past);
+  const next = writeExportFile(dir, 'json', 'new');
+  expect(fs.readFileSync(old, 'utf8')).toBe('old');
+  expect([half, young, hermes, next].map((f) => fs.existsSync(f))).toEqual([false, true, true, true]);
+  expect(fs.statSync(next).nlink).toBe(1);
 });
-
 
 test('a memory removed here is not exported while the index still lists it', async () => {
   rows = [row(901, claim('kept')), row(902, claim('forgotten'))];
