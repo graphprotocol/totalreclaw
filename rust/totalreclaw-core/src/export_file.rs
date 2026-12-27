@@ -117,25 +117,30 @@ fn memory_type(name: Option<&str>) -> String {
     .to_string()
 }
 
-/// 1 to 10. A value up to 1 is the old 0 to 1 scale.
-fn importance(value: Option<&Value>) -> Option<u8> {
+/// 1 to 10. A fraction is the old 0 to 1 scale. So is a 1 in the `metadata` of
+/// a `tr export` (`old_scale`); every other writer's 1 is the lowest rank.
+fn importance(value: Option<&Value>, old_scale: bool) -> Option<u8> {
     let n = value.and_then(Value::as_f64)?;
-    let n = if n > 0.0 && n <= 1.0 { n * 10.0 } else { n };
+    let n = if n > 0.0 && (n < 1.0 || (old_scale && n == 1.0)) { n * 10.0 } else { n };
     Some(n.round().clamp(1.0, 10.0) as u8)
 }
 
+/// An RFC 3339 time is kept as written. A date or time with no zone, and
+/// Hermes' `YYYY-MM-DD HH:MM:SS UTC`, are read as UTC.
 fn date(value: Option<&Value>) -> Option<String> {
     let s = string(value)?;
     if chrono::DateTime::parse_from_rfc3339(&s).is_ok() {
         return Some(s);
     }
-    // `YYYY-MM-DD HH:MM:SS UTC`, as Hermes writes `timestamp`.
-    chrono::NaiveDateTime::parse_from_str(s.strip_suffix(" UTC")?, "%Y-%m-%d %H:%M:%S")
-        .ok()
+    let bare = s.strip_suffix(" UTC").unwrap_or(&s);
+    ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S%.f"]
+        .iter()
+        .find_map(|form| chrono::NaiveDateTime::parse_from_str(bare, form).ok())
+        .or_else(|| chrono::NaiveDate::parse_from_str(bare, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0))
         .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
-fn memory(entry: &Map<String, Value>) -> Option<ExportedMemory> {
+fn memory(entry: &Map<String, Value>, tr_export: bool) -> Option<ExportedMemory> {
     let text = string(entry.get("text"))?;
     let metadata = entry.get("metadata").and_then(Value::as_object).filter(|m| !m.is_empty());
     // A field of the entry, else of its `metadata`.
@@ -154,7 +159,7 @@ fn memory(entry: &Map<String, Value>) -> Option<ExportedMemory> {
         id: string(entry.get("id")),
         text,
         memory_type: memory_type(field("type").and_then(Value::as_str)),
-        importance: importance(field("importance")),
+        importance: importance(field("importance"), tr_export && entry.get("importance").is_none()),
         created_at: date(field("created_at")).or_else(|| date(entry.get("timestamp"))),
         source: one_of(field("source"), &["user", "user-inferred", "assistant", "external", "derived"]),
         scope: one_of(
@@ -232,11 +237,13 @@ pub fn read_export_file(content: &str) -> Result<ExportFile, ExportReadError> {
         .ok_or(ExportReadError::NotATotalreclawExport)?;
 
     let web = top.and_then(|t| t.get("version")).and_then(Value::as_str).is_some_and(|v| v.starts_with("1."));
-    // Every entry our older clients wrote has an id and a date field or `metadata`.
+    // Every entry our older clients wrote has an id and a date field or
+    // `metadata`, so a file without the format marker must have that in all of
+    // them: import from other programs has another plan rule.
     let ours = |e: &Value| {
         e.get("id").is_some() && ["created_at", "timestamp", "metadata"].iter().any(|k| e.get(k).is_some())
     };
-    if !marked && !web && !entries.iter().any(ours) {
+    if !marked && !entries.iter().all(ours) {
         return Err(ExportReadError::NotATotalreclawExport);
     }
     let file = if marked {
@@ -249,8 +256,10 @@ pub fn read_export_file(content: &str) -> Result<ExportFile, ExportReadError> {
         "openclaw"
     };
 
-    let memories: Vec<ExportedMemory> =
-        entries.iter().filter_map(|e| e.as_object().and_then(memory)).collect();
+    let memories: Vec<ExportedMemory> = entries
+        .iter()
+        .filter_map(|e| e.as_object().and_then(|e| memory(e, file == "openclaw")))
+        .collect();
     let unreadable = top.and_then(|t| t.get("unreadable")).and_then(Value::as_u64).unwrap_or(0);
     Ok(ExportFile {
         file,

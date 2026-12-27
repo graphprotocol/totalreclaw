@@ -94,6 +94,22 @@
       "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": false, "memories": [{ "id": "a", "text": "cut \ufffd here, whole \ud83d\ude00, typed \\ud83d", "type": "claim" }] }
     },
     {
+      "case": "importance 1 is the lowest, not the old 0 to 1 scale",
+      "input": { "format": "totalreclaw-export", "version": 1, "facts": [{ "id": "a", "text": "minor", "type": "claim", "importance": 1 }] },
+      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": false, "memories": [{ "id": "a", "text": "minor", "type": "claim", "importance": 1 }] }
+    },
+    {
+      "case": "importance in the metadata of a tr export is the old scale, where 1 is the highest",
+      "input": [{ "id": "a", "text": "major", "metadata": { "importance": 1 }, "created_at": "2026-04-01T00:00:00Z" }],
+      "expect": { "file": "openclaw", "rejected": 0, "unreadable_at_export": 0, "incomplete": false, "memories": [{ "id": "a", "text": "major", "type": "claim", "importance": 10, "created_at": "2026-04-01T00:00:00Z" }] }
+    },
+    {
+      "case": "a date without a time or a zone is kept",
+      "input": { "format": "totalreclaw-export", "version": 1, "facts": [{ "id": "a", "text": "trip", "type": "claim", "created_at": "2026-05-01T08:30:00", "expires_at": "2027-06-30" }] },
+      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": false, "memories": [{ "id": "a", "text": "trip", "type": "claim", "created_at": "2026-05-01T08:30:00Z", "expires_at": "2027-06-30T00:00:00Z" }] }
+    },
+    { "case": "one entry like ours does not make a file ours", "input": [{ "id": "x", "text": "a", "created_at": "2025-01-01T00:00:00Z" }, { "text": "from another program" }], "expect": { "error": "not_a_totalreclaw_export" } },
+    {
       "case": "an empty export",
       "input": { "format": "totalreclaw-export", "version": 1, "facts": [] },
       "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": false, "memories": [] }
