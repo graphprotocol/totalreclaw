@@ -183,7 +183,7 @@ The server offers 18 tools. Your agent picks them from what you say: *"pin that"
 | `totalreclaw_unpin` | Remove the pin, returning the memory to active status |
 | `totalreclaw_retype` | Change the v1 type of a memory (e.g. `preference` → `directive`) via supersession |
 | `totalreclaw_set_scope` | Change the v1 scope of a memory (e.g. set to `work` / `personal`) |
-| `totalreclaw_export` | Export all memories as Markdown or JSON (not available yet) |
+| `totalreclaw_export` | Export all memories as JSON or Markdown, saved to a readable (not encrypted) file |
 | `totalreclaw_status` | Check billing status and quota usage |
 | `totalreclaw_import` | Re-import previously exported memories (not available yet) |
 | `totalreclaw_import_from` | Import from Mem0, MCP Memory Server, ChatGPT, Claude, Gemini or JSON/CSV (not available yet) |
@@ -195,7 +195,7 @@ The server offers 18 tools. Your agent picks them from what you say: *"pin that"
 | `totalreclaw_pair` | Set up the account via a browser pair flow — the browser generates/imports a recovery phrase out-of-band (never through chat) |
 | `totalreclaw_support` | Troubleshooting help + contact links |
 
-Export from the [web vault](https://app.totalreclaw.xyz) (Settings), and import with Hermes or the OpenClaw plugin (Pro).
+Ask for an export to get all your memories as JSON or Markdown; each export is saved to a file in `~/.totalreclaw/exports/`, which is readable text and is never deleted for you ([guide](https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/exporting-memories.md)). Import with Hermes or the OpenClaw plugin (Pro).
 
 Every memory has one of six types (claim, preference, directive, commitment, episode, summary), a source and a scope. Old type names are still accepted. See the [memory types guide](../docs/guides/memory-types-guide.md).
 
