@@ -175,3 +175,20 @@ describe('nothing to search for', () => {
     }
   });
 });
+
+describe('the tags of a rewritten row, with entity names', () => {
+  const tagger = makeFixtureTagger();
+  const text = 'prefers dark mode';
+
+  test.each([['with', fx.lsh.embedding as number[]], ['without', undefined]])('%s an embedding, an entity adds its tag', (_label, embedding) => {
+    const tags = tagger.factTags(text, embedding, ['Acme']);
+    expect(tags).toContain(tagger.entityTag('Acme'));
+    expect(tags.length).toBeGreaterThan(tagger.factTags(text, embedding).length);
+  });
+
+  test.each([[''], ['   ']])('an empty or blank entity name (%j) does not throw and gives well-formed tags', (name) => {
+    for (const embedding of [fx.lsh.embedding as number[], undefined]) {
+      expect(tagger.factTags(text, embedding, [name, 'Acme']).every((t) => HEX64.test(t))).toBe(true);
+    }
+  });
+});
