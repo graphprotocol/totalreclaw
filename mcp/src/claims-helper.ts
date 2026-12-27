@@ -378,7 +378,7 @@ export interface BuildV1ClaimInput {
   expiresAt?: string;
   importance?: number;             // 1-10 (optional advisory)
   confidence?: number;             // 0-1
-  supersededBy?: string;           // claim id override
+  supersededBy?: string;           // id of the OLDER claim this one replaced
   /**
    * v1.1 additive field. When `"pinned"`, the claim is immune to
    * auto-supersede. When `"unpinned"`, an explicit unpin event; receivers

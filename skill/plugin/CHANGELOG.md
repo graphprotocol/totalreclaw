@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- `openclaw totalreclaw export` saves all your memories to a file that only your user can read (`--format json` or `markdown`). The file is readable text, not encrypted, and the plugin does not delete it. Ask the agent to export your memories and it tells you this command.
+- `openclaw totalreclaw export` saves all your memories to a file (`--format json` or `markdown`); on macOS and Linux only your user can read it. The file is readable text, not encrypted, and the plugin does not delete it. Ask the agent to export your memories and it tells you this command.
 
 ### Fixed
 
