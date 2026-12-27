@@ -2367,6 +2367,7 @@ async def _change_claim_status(
     original_timestamp = public_date(fact.get("createdAt"), timestamp)
     new_blob_plaintext = build_canonical_claim_v1(
         projected_fact,
+        whole_reason=True,  # a stored reason is never cut by a rewrite
         **carried_identity(decrypted_plaintext),
             env_agent_name=False,
         importance=v1_view["importance"],
