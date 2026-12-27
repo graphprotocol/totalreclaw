@@ -115,7 +115,11 @@ export function importSourceOf(group: SessionGroup): string | null {
 export function sourceBreakdown(group: SessionGroup): { label: string; n: number }[] {
   const members = group.crystal ? [group.crystal, ...group.facts] : group.facts;
   const counts = new Map<string, number>();
-  for (const m of members) counts.set(m.claim.source, (counts.get(m.claim.source) ?? 0) + 1);
+  // A memory of an older format has no source.
+  for (const m of members) {
+    const source = m.claim.source ?? "unknown";
+    counts.set(source, (counts.get(source) ?? 0) + 1);
+  }
   const LABEL: Record<string, string> = {
     user: "from you",
     "user-inferred": "inferred",

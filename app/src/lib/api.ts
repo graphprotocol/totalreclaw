@@ -187,13 +187,15 @@ export async function exportAllFacts(
 
     const page = subgraphResponse.data?.facts;
     if (!Array.isArray(page)) throw new Error("subgraph: the answer holds no facts");
+    // Only an empty page ends the read: a short one need not be the last.
+    if (page.length === 0) break;
+    const next = page[page.length - 1].id;
+    if (next <= after) throw new Error("subgraph: the pages did not advance");
     for (const fact of page) {
       all.push(fact);
     }
     onProgress?.(all.length, undefined);
-
-    if (page.length < PAGE_SIZE) break;
-    after = page[page.length - 1].id;
+    after = next;
   }
 
   return subgraphFactsToRawFacts(all, keys.walletAddress).sort((a, b) =>
@@ -270,6 +272,10 @@ function normalizeClaim(raw: MemoryClaimV1): MemoryClaimV1 {
   return { ...raw, ...(source ? { source } : {}), scope } as MemoryClaimV1;
 }
 
+/** The hex of the text "tombstone", which clients write over a removed row. */
+const REMOVAL_MARKER = "746f6d6273746f6e65";
+const isRemovalStub = (hex: string): boolean => /^0*$/.test(hex) || hex.toLowerCase() === REMOVAL_MARKER;
+
 /**
  * Decrypt all raw facts into VaultItems. `unreadable` counts the rows that could
  * not be decrypted or hold no text: they must never vanish without a word.
@@ -281,8 +287,8 @@ export function decryptVault(
   const items: VaultItem[] = [];
   let unreadable = 0;
   for (const fact of facts) {
-    // The stub a removal leaves (one zero byte) is not a memory.
-    if (/^(00)?$/.test(fact.encrypted_blob)) continue;
+    // What a removal leaves (nothing, zeros, or the marker) is not a memory.
+    if (isRemovalStub(fact.encrypted_blob)) continue;
     try {
       const read = readBlob(decryptBlob(fact.encrypted_blob, keys.encryptionKey));
       if (read === "digest") continue;

@@ -90,6 +90,8 @@ describe("toExportJson", () => {
 
   it("normalizes legacy 0–1 importance to the 1–10 scale and defaults to 5", () => {
     expect(JSON.parse(toExportJson([item({ importance: 0.9 })], NOW)).facts[0].importance).toBe(9);
+    // 1 is the lowest value of the 1-10 scale, not the top of the old one.
+    expect(JSON.parse(toExportJson([item({ importance: 1 })], NOW)).facts[0].importance).toBe(1);
     expect(JSON.parse(toExportJson([item({ importance: undefined })], NOW)).facts[0].importance).toBe(5);
   });
 });

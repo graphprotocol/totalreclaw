@@ -3,33 +3,32 @@
  * the current one, the short keys of the first releases (`t`, `c`, `i`, `ea`),
  * `{text, metadata}`, and plain text.
  */
-import { MEMORY_TYPES_V1 } from "./types";
-import type { MemoryClaimV1, MemoryEntityV1, MemoryTypeV1 } from "./types";
+import { MEMORY_SOURCES, MEMORY_TYPES_V1 } from "./types";
+import type { MemoryClaimV1, MemoryEntityV1, MemorySource, MemoryTypeV1 } from "./types";
 
-/** Type codes of the older formats. Same table as the plugin and the MCP server. */
-const OLD_TYPES: Record<string, MemoryTypeV1> = {
-  fact: "claim",
-  claim: "claim",
-  context: "claim",
-  ctx: "claim",
-  decision: "claim",
-  dec: "claim",
-  preference: "preference",
-  pref: "preference",
-  rule: "directive",
-  goal: "commitment",
-  episodic: "episode",
-  epi: "episode",
-  summary: "summary",
-  sum: "summary",
-};
+/** Type codes and names of the older formats. A Map: a code such as
+ *  "constructor" must not find anything. */
+const OLD_TYPES = new Map<string, MemoryTypeV1>([
+  ...MEMORY_TYPES_V1.map((t): [string, MemoryTypeV1] => [t, t]),
+  ["fact", "claim"],
+  ["context", "claim"],
+  ["ctx", "claim"],
+  ["decision", "claim"],
+  ["dec", "claim"],
+  ["pref", "preference"],
+  ["rule", "directive"],
+  ["goal", "commitment"],
+  ["episodic", "episode"],
+  ["epi", "episode"],
+  ["sum", "summary"],
+]);
 
 const text = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
 
 const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
-const oldType = (token: unknown): MemoryTypeV1 => OLD_TYPES[String(token)] ?? "claim";
+const oldType = (token: unknown): MemoryTypeV1 => OLD_TYPES.get(String(token)) ?? "claim";
 
 /**
  * The row as a claim. `'digest'` for a compiled digest, which is not a memory.
@@ -80,6 +79,8 @@ export function readBlob(plaintext: string): MemoryClaimV1 | "digest" {
       created_at: text(raw.created_at) ?? text(metadata.created_at),
       // This format held importance from 0 to 1.
       importance: importance !== undefined && importance <= 1 ? Math.round(importance * 10) : importance,
+      // Only a source of the taxonomy is kept; an old write-path label is not one.
+      ...(MEMORY_SOURCES.includes(metadata.source as MemorySource) ? { source: metadata.source } : {}),
     } as unknown as MemoryClaimV1;
   }
 

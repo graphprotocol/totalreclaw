@@ -47,9 +47,11 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 export function SettingsPage() {
   const { keys, smartAccount, chainId, forgetDevice } = useCrypto();
   const navigate = useNavigate();
-  const { data, isLoading, isError, refetch } = useVault(keys);
+  const { data, isFetching, isError, refetch } = useVault(keys);
   const items = data?.items ?? [];
   const unreadable = data?.unreadable ?? 0;
+  // An older read must not become the export: it can lack the newest memories.
+  const canExport = items.length > 0 && !isFetching && !isError;
   const { data: account } = useQuery({
     queryKey: ["billing", smartAccount],
     queryFn: () => getAccount(keys!),
@@ -116,10 +118,10 @@ export function SettingsPage() {
             <span className="font-semibold text-clay-deep">unencrypted</span> — store it somewhere
             safe.
           </p>
-          {isLoading && <p className="mt-2">Reading your vault...</p>}
-          {isError && (
+          {isFetching && <p className="mt-2">Reading your vault...</p>}
+          {isError && !isFetching && (
             <p role="alert" className="mt-2 font-semibold text-clay-deep">
-              Your vault could not be read{data ? " again; the export holds what was read before" : ", so there is nothing to export yet"}.{" "}
+              Your vault could not be read, so there is nothing to export yet.{" "}
               <button onClick={() => void refetch()} className="underline">
                 Try again
               </button>
@@ -133,14 +135,14 @@ export function SettingsPage() {
           <div className="mt-3 flex gap-2">
             <button
               onClick={() => confirmThenExport(items, unreadable, "json")}
-              disabled={items.length === 0}
+              disabled={!canExport}
               className="rounded-control bg-clay px-4 py-2 text-sm font-semibold text-warm-white hover:bg-clay-deep disabled:opacity-40"
             >
               Export .json
             </button>
             <button
               onClick={() => confirmThenExport(items, unreadable, "md")}
-              disabled={items.length === 0}
+              disabled={!canExport}
               className="rounded-control bg-surface px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline hover:ring-clay disabled:opacity-40"
             >
               Export .md

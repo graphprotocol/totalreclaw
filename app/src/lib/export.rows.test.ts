@@ -22,7 +22,8 @@ interface Row {
 }
 
 // The browser cannot read the forgotten list, which is sealed on the agent's
-// machine. A forgotten memory is out because its row is removed.
+// machine: a forgotten memory is out only when its row was removed, and the
+// fixture's row that is forgotten but still active has no case here.
 const rows = (fixture.rows as Row[]).filter((r) => !r.forgotten);
 
 const stored = new Date(fixture.stored_at * 1000).toISOString();

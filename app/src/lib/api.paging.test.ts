@@ -15,14 +15,14 @@ const row = (i: number) => ({
 });
 
 /** Answers as the subgraph does: rows after the cursor, and no skip over 5000. */
-function serve(total: number, fail?: () => Response) {
+function serve(total: number, fail?: () => Response, cap = 1000) {
   const all = Array.from({ length: total }, (_, i) => row(i));
   const fn = vi.fn(async (_url: unknown, init?: RequestInit) => {
     const { variables } = JSON.parse(String(init?.body)) as { variables: { first: number; after?: string; skip?: number } };
     if ((variables.skip ?? 0) > 5000) return new Response(JSON.stringify({ errors: [{ message: "skip too large" }] }));
     if (fail && variables.after) return fail();
     const from = all.filter((r) => r.id > (variables.after ?? ""));
-    return new Response(JSON.stringify({ data: { facts: from.slice(0, variables.first) } }));
+    return new Response(JSON.stringify({ data: { facts: from.slice(0, Math.min(variables.first, cap)) } }));
   });
   vi.stubGlobal("fetch", fn);
   return fn;
@@ -37,6 +37,16 @@ describe("exportAllFacts", () => {
     expect(facts).toHaveLength(7001);
     expect(new Set(facts.map((f) => f.id)).size).toBe(7001);
     expect(facts[0].id).toBe("id-07000");
+  });
+
+  it("does not take a short page for the last one", async () => {
+    serve(250, undefined, 100);
+    expect(await exportAllFacts(KEYS)).toHaveLength(250);
+  });
+
+  it("is an error when the pages do not advance", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: { facts: [row(1)] } }))));
+    await expect(exportAllFacts(KEYS)).rejects.toThrow(/did not advance/);
   });
 
   it.each([

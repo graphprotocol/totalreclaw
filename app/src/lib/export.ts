@@ -29,7 +29,7 @@ function importanceOf(item: VaultItem): number {
   const raw = item.claim.importance;
   if (typeof raw !== "number" || Number.isNaN(raw)) return 5;
   // Legacy blobs occasionally carry the 0–1 normalized scale.
-  const scaled = raw > 0 && raw <= 1 ? raw * 10 : raw;
+  const scaled = raw > 0 && raw < 1 ? raw * 10 : raw;
   return Math.min(10, Math.max(1, Math.round(scaled)));
 }
 

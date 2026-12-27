@@ -144,8 +144,9 @@ describe("decryptFacts", () => {
     const good = makeFact(baseClaim);
     const corrupt: RawFact = { ...good, id: "corrupt", encrypted_blob: "deadbeef".repeat(10) };
     const empty = makeFact({ ...baseClaim, id: "empty", text: "" });
-    const removed: RawFact = { ...good, id: "removed", encrypted_blob: "00" };
-    const vault = decryptVault([good, corrupt, empty, removed], KEYS);
+    const marker = Array.from(new TextEncoder().encode("tombstone"), (b) => b.toString(16).padStart(2, "0")).join("");
+    const removed = ["", "00", "0000", marker].map((encrypted_blob, i): RawFact => ({ ...good, id: `removed-${i}`, encrypted_blob }));
+    const vault = decryptVault([good, corrupt, empty, ...removed], KEYS);
     expect([vault.items.map((i) => i.id), vault.unreadable]).toEqual([["c1"], 2]);
   });
 
