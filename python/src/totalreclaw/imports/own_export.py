@@ -166,7 +166,14 @@ def _restates(item: dict, entries: list[dict], words_only: bool = False) -> bool
 
     if hit(memory["text"], item.get("embedding")):
         return True
-    free = [memory.get("reasoning"), *_other_texts(memory)]
+    reason = memory.get("reasoning")
+    if reason and not words_only:
+        # The reason is prose of its own: also compared by meaning, sentence by sentence.
+        if "reason_embedding" not in item:
+            item["reason_embedding"] = _embed(reason)
+        if write_hit(reason, item["reason_embedding"], entries) is not None:
+            return True
+    free = [reason, *_other_texts(memory)]
     return any(hit(t, None) for t in free if isinstance(t, str) and t)
 
 
@@ -219,7 +226,7 @@ def _sort(
 
 KEEP_FILE = "Keep the file and import it again."
 
-REMEMBER_ONE = "To store one of them anyway, the user can tell you to remember it."
+REMEMBER_ONE = "To store a forgotten one anyway, the user can tell the agent to remember it."
 
 MODEL_NOT_LOADED = (
     "The search model did not load, so nothing was imported. This is temporary: nothing is lost, keep the "

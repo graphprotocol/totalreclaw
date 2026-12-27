@@ -403,3 +403,23 @@ def test_left_out_memories_are_never_complete(env):
     preview, done = _import(env, content)
     assert done["imported"] == 1 and not done["complete"]
     assert done["finished"] and "Finished. 1 were left out: 1 with sensitive data." in done["message"]
+
+
+@pytest.mark.parametrize("reason", [
+    "Has a crimson kayak called Ann", "It was a good summer. Has a crimson kayak called Ann.",
+])
+def test_a_reason_that_restates_a_forgotten_fact_in_other_words(env, monkeypatch, reason):
+    from totalreclaw import forget_write
+
+    def embed(text):
+        said = "kayak" in text.lower()
+        vector = [0.0] * 640
+        vector[0 if said else 1 + len(text) % 600] = 1.0
+        return vector
+
+    monkeypatch.setattr(own_export, "get_embedding", embed)
+    monkeypatch.setattr(forget_write, "_embed", embed)
+    old = "Ann owns a kayak called Crimson and a boat"
+    env[0].forget_ledger.record("old-9", old, embed(old))
+    _, done = _import(env, _file({"text": "Bees like clover", "reasoning": reason}))
+    assert done["imported"] == 0 and done["forgotten_left_out"] == 1 and env[1] == []
