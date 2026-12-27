@@ -113,6 +113,7 @@ const run1 = { ...session, runId: 'run-1' };
 const first = await within(15_000, turn(run1));
 assert(first.out.includes(NOT_READ) && first.took < 14_500, `the first turn is told in time (${first.took} ms: ${first.out.slice(0, 80)})`);
 assert(first.out.includes(WELCOME), 'with the welcome text');
+assert(!/ tier|Upgrade/.test(first.out), 'which names no plan, as none is known');
 const rebuilt = await within(15_000, turn(run1));
 assert(rebuilt.out.includes(WELCOME), 'a rebuilt prompt of that run keeps it');
 const next = await within(15_000, turn({ ...session, runId: 'run-2' }));

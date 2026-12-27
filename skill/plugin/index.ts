@@ -379,8 +379,6 @@ let importWaits = false;
 let pendingRegistration: (() => Promise<void>) | null = null;
 let registrationTriedAt = 0;
 let registrationRun: Promise<void> | null = null;
-/** The last registration got no answer: a write does not wait on such a relay. */
-let registrationUnanswered = false;
 
 /** True while set up, but there is no address yet, or a new user is not registered. */
 function memoryUnreachable(): boolean {
@@ -404,21 +402,16 @@ function noAnswer(err: unknown): boolean {
   return err instanceof TypeError || (err as { name?: string } | null)?.name === 'TimeoutError';
 }
 
-/**
- * A new user waits for it: without it nothing works. Others go on, unless
- * `now` (a write): then it is sent at once and waited for.
- */
-async function registerAgain(logger: OpenClawPluginApi['logger'], now = false): Promise<void> {
+/** A new user waits for it: without it nothing works. Others go on. */
+async function registerAgain(logger: OpenClawPluginApi['logger']): Promise<void> {
   if (!pendingRegistration) return;
-  if (!registrationRun && (now || Date.now() - registrationTriedAt >= INIT_RETRY_MS)) {
+  if (!registrationRun && Date.now() - registrationTriedAt >= INIT_RETRY_MS) {
     registrationRun = pendingRegistration()
       .then(() => {
         pendingRegistration = null;
-        registrationUnanswered = false;
         resumeWaitingImport(logger);
       })
       .catch((err: unknown) => {
-        registrationUnanswered = noAnswer(err);
         // A returning user works without it.
         if (userId && refusedForGood(err)) pendingRegistration = null;
         logger.warn(`Relay registration failed again: ${failureLabel(err)}`);
@@ -428,7 +421,7 @@ async function registerAgain(logger: OpenClawPluginApi['logger'], now = false): 
         registrationRun = null;
       });
   }
-  if (now || !userId) await registrationRun;
+  if (!userId) await registrationRun;
 }
 
 setBillingCacheAccount(() => (isSubgraphMode() ? subgraphOwner : userId));
@@ -1077,7 +1070,6 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   apiClient = createApiClient(serverUrl);
   const client = apiClient;
   pendingRegistration = null;
-  registrationUnanswered = false;
   registrationTries = 0;
   /** The relay did not answer the registration: ask it nothing more now. */
   let relaySilent = false;
@@ -1150,7 +1142,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       await register();
     } catch (err) {
       // Best-effort: bearer token auth still works if a prior registration succeeded.
-      relaySilent = registrationUnanswered = noAnswer(err);
+      relaySilent = noAnswer(err);
       if (!refusedForGood(err)) pendingRegistration = register;
       registrationTriedAt = Date.now();
       logger.warn('Idempotent relay registration failed (best-effort, will be sent again)');
@@ -1196,7 +1188,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
         credsToSave.mnemonic = masterPassword;
       }
       // Asked again: the file may have changed while the registration ran.
-      credentialsFileLeft ||= isOtherCredentialsFile(CREDENTIALS_PATH, masterPassword!);
+      // A file that was deleted meanwhile stays deleted.
+      credentialsFileLeft ||= isOtherCredentialsFile(CREDENTIALS_PATH, masterPassword!) || (creds !== null && loadCredentialsJson(CREDENTIALS_PATH) === null);
       if (!credentialsFileLeft) writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
 
       logger.info(`Registered new user: ${userId}`);
@@ -1207,7 +1200,6 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       // Any other failure fails the start, which a later call makes again.
       if (!noAnswer(err)) throw err;
       pendingRegistration = register;
-      registrationUnanswered = true;
       registrationTriedAt = Date.now();
       logger.warn('Relay registration got no answer; it is sent again with a later use.');
     }
@@ -2645,7 +2637,8 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
     authKeyHex: authKeyHex ?? undefined,
     warn: (message) => process.stderr.write(`${message}\n`),
   });
-  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: owner ? plan.routingProblem : UNREACHABLE_WRITE };
+  // Nothing goes to the model that could not be saved (also: a new user not registered yet).
+  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
@@ -3206,9 +3199,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
   /** True when a write cannot go out; asks for the address first. */
   const unreachable = async (): Promise<boolean> => {
     await ensureInitialized(logger).catch(() => {}); // the tool reports its own setup errors
-    // A write to a relay that does not answer takes minutes: ask once more first.
-    if (registrationUnanswered) await registerAgain(logger, true);
-    return registrationUnanswered || memoryUnreachable();
+    return memoryUnreachable();
   };
   return {
     recall,
@@ -4640,11 +4631,12 @@ const plugin = {
             // First conversation with a configured user — explain what's happening
             firstRunAfterInit = false;
             const cache = readBillingCache();
-            const tier = cache?.tier || 'free';
-            const tierInfo = tier === 'pro'
-              ? 'You are on the **Pro** tier — a higher monthly memory cap, permanently stored on Gnosis mainnet.'
-              : 'You are on the **Free** tier — memories permanently stored on Gnosis mainnet, with a monthly cap. (Upgrade to Pro: run `openclaw totalreclaw upgrade` on the gateway host for a Stripe checkout URL.)';
-            return `\n\nTotalReclaw is active. I will automatically remember important things from our conversations and recall relevant context at the start of each session. ${tierInfo}`;
+            // A plan that is not known is not named.
+            const tier = cache?.tier;
+            const tierInfo = !tier ? '' : tier === 'pro'
+              ? ' You are on the **Pro** tier — a higher monthly memory cap, permanently stored on Gnosis mainnet.'
+              : ' You are on the **Free** tier — memories permanently stored on Gnosis mainnet, with a monthly cap. (Upgrade to Pro: run `openclaw totalreclaw upgrade` on the gateway host for a Stripe checkout URL.)';
+            return `\n\nTotalReclaw is active. I will automatically remember important things from our conversations and recall relevant context at the start of each session.${tierInfo}`;
           };
 
           if (startLate || memoryUnreachable()) {

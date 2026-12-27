@@ -58,6 +58,7 @@ async function pluginChild(mode: string): Promise<void> {
       return json({ user_id: 'u-test', success: true });
     }
     if (url.includes('/chat/completions') && process.env.TEST_NO_REGISTER) {
+      process.stderr.write('\nmodel call\n');
       const content = JSON.stringify({ topics: ['tea'], facts: [{ text: 'The user likes green tea.', type: 'preference', importance: 8, action: 'ADD' }] });
       return json({ choices: [{ message: { content } }] });
     }
@@ -250,10 +251,19 @@ async function parent(): Promise<void> {
     const credentials = path.join(dir, 'credentials.json');
     const { userId: _, ...unregistered } = JSON.parse(fs.readFileSync(credentials, 'utf-8'));
     fs.writeFileSync(credentials, JSON.stringify(unregistered));
-    const err = await run(home, ['plugin', `file:${file}`], { TEST_NO_REGISTER: '1' });
-    const states = fs.readdirSync(path.join(dir, 'import-state')).filter((f) => f.endsWith('.json'))
-      .map((f) => JSON.parse(fs.readFileSync(path.join(dir, 'import-state', f), 'utf-8')));
-    assert(states.length === 1 && states[0].status === 'failed' && /nothing was saved/.test(states[0].errors.join()), 'an import without a registration is not completed', `${JSON.stringify(states)} ${err}`);
+    const states = () => fs.existsSync(path.join(dir, 'import-state'))
+      ? fs.readdirSync(path.join(dir, 'import-state')).filter((f) => f.endsWith('.json'))
+        .map((f) => JSON.parse(fs.readFileSync(path.join(dir, 'import-state', f), 'utf-8')))
+      : [];
+    let code: number | null = null;
+    const err = await run(home, ['plugin', `file:${file}`], { TEST_NO_REGISTER: '1' }, undefined, (c) => { code = c; });
+    assert(
+      code === 1 && !err.includes('model call') && !states().some((s) => s.status === 'completed'),
+      'without a registration an import is refused before anything goes to the model',
+      `code=${String(code)} ${JSON.stringify(states())} ${err}`,
+    );
+    await run(home, ['plugin', `file:${file}`]);
+    assert(states().some((s) => s.status === 'completed'), 'and runs once the user is registered', JSON.stringify(states()));
     fs.rmSync(home, { recursive: true, force: true });
   }
 

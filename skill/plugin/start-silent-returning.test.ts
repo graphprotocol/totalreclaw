@@ -31,6 +31,7 @@ Object.assign(process.env, {
 
 /** The relay takes each request and never answers it. */
 let silent = true;
+let registerHangs = false;
 const registrations: string[] = [];
 let prompts = 0;
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
@@ -48,7 +49,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes('/v1/register') && registrations.length === 1) {
     return new Promise<Response>((_, reject) => setTimeout(() => reject(new DOMException('late', 'TimeoutError')), 16_000));
   }
-  if (silent) return noReply(init?.signal);
+  if (silent || (registerHangs && url.includes('/v1/register'))) return noReply(init?.signal);
   if (url.includes('/v1/billing/status')) {
     return json({ tier: 'free', free_writes_used: 1, free_writes_limit: 250, chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
   }
@@ -117,10 +118,13 @@ assert(registrations.length === 1, `two turns start the plugin once (${registrat
 const stuck = await within(60_000, call('memory_search', { query: 'tea' }));
 assert(stuck.out.includes('cannot reach the memory service') && stuck.took < 45_000, `memory_search ends and says so (${stuck.took} ms: ${stuck.out.slice(0, 120)})`);
 
-const save = await within(60_000, call('memory_save', { text: 'The user prefers green tea', type: 'preference', importance: 8 }));
-assert(save.out.includes(`${UNREACHABLE}, so nothing was saved or changed`) && save.took < 25_000, `memory_save says so after one more try (${save.took} ms: ${save.out.slice(0, 120)})`);
-
+// Only the registration hangs: the write is not refused for that.
 silent = false;
+registerHangs = true;
+const save = await within(60_000, call('memory_save', { text: 'The user prefers green tea', type: 'preference', importance: 8 }));
+assert(!save.out.includes(UNREACHABLE) && save.out !== '"no answer"', `memory_save goes on (${save.took} ms: ${save.out.slice(0, 120)})`);
+registerHangs = false;
+
 ahead += 11_000;
 const found = await within(20_000, call('memory_search', { query: 'tea' }));
 assert(!found.out.includes(UNREACHABLE) && found.out !== '"no answer"', `the memory is read again (${found.out.slice(0, 120)})`);
