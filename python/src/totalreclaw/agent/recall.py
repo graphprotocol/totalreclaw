@@ -50,6 +50,13 @@ def _resolve_read_block(client, err: RelayReadBlocked) -> ReadBlockState:
 logger = logging.getLogger(__name__)
 
 
+def _shown_at(result):
+    """The date of a memory as the user knows it: the one stored inside it,
+    else the record's."""
+    said = getattr(result, "said_at", None)
+    return said if isinstance(said, float) else getattr(result, "created_at", None)
+
+
 def _fmt_date(created_at) -> str:
     """Format a Unix-seconds timestamp as 'YYYY-MM-DD', or '' if missing/invalid.
 
@@ -148,7 +155,7 @@ def _format_recall_context(results) -> str:
         {
             "category": _prompt_safe(r.category),
             "text": _prompt_safe(r.text),
-            "created_at": _unix_or_zero(getattr(r, "created_at", None)),
+            "created_at": _unix_or_zero(_shown_at(r)),
         }
         for r in results
     ]

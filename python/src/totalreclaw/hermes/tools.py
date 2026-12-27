@@ -1025,7 +1025,7 @@ def _release_forgotten(client, ids) -> None:
 
 async def recall(args: dict, state: "PluginState", **kwargs) -> str:
     """Search memories in TotalReclaw."""
-    from totalreclaw.agent.recall import RECALL_DATA_NOTE, RECALL_DATA_SOURCE, _fmt_date
+    from totalreclaw.agent.recall import RECALL_DATA_NOTE, RECALL_DATA_SOURCE, _fmt_date, _shown_at
     from totalreclaw.claims_helper import compose_provenance_label  # #317
 
     client = state.get_client()
@@ -1060,7 +1060,7 @@ async def recall(args: dict, state: "PluginState", **kwargs) -> str:
                 "id": r.id,
                 "text": r.text,
                 "type": r.category,
-                "date": _fmt_date(getattr(r, "created_at", None)),
+                "date": _fmt_date(_shown_at(r)),
                 "score": round(r.rrf_score, 4),
             }
             # H14 — show the agent which memories the user pinned, so it does

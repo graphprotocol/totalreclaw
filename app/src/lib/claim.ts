@@ -22,6 +22,7 @@
  * core WASM instance is injected (see `wasm.ts:loadCore`) so node-side tests
  * can pass an `initSync`-loaded core.
  */
+import { storedCreatedAt } from "./memoryDate";
 import type { MemoryScope, MemoryTypeV1, PinStatus } from "./types";
 
 /** The single core export this module needs (injected for testability). */
@@ -46,6 +47,8 @@ export interface SupersessionOverrides {
   /** Phase 3 set_scope: replace `scope`. `"unspecified"` is expressed by
    *  OMITTING the field on the wire (canonical omission rule below). */
   newScope?: MemoryScope;
+  /** Date for a source that has no `created_at` inside. */
+  createdAt?: string;
 }
 
 /**
@@ -97,7 +100,8 @@ export function rebuildClaimJson(
   if (overrides.newScope !== undefined) input.scope = overrides.newScope;
   input.schema_version = "1.0";
   if (typeof input.created_at !== "string" || input.created_at === "") {
-    input.created_at = new Date().toISOString();
+    // Another shape of the date inside, else the old record's date (#954).
+    input.created_at = storedCreatedAt(input) ?? overrides.createdAt ?? new Date().toISOString();
   }
 
   // Canonical omission rules (claims-helper.ts:buildV1ClaimBlob) — defaults

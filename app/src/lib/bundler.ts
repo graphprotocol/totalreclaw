@@ -16,6 +16,7 @@
  */
 import { SessionKeys } from "./types";
 import { getServerUrl } from "./api";
+import { INDEX_SCHEME_HEADER, relayRefusal } from "./relay";
 
 export interface GasPriceTier {
   maxFeePerGas: string;
@@ -61,6 +62,7 @@ function bundlerHeaders(keys: SessionKeys): HeadersInit {
     Authorization: `Bearer ${keys.authKeyHex}`,
     "X-Wallet-Address": keys.walletAddress,
     "X-TotalReclaw-Client": "ts-spa-vault",
+    ...INDEX_SCHEME_HEADER,
   };
 }
 
@@ -77,7 +79,7 @@ export async function bundlerRpc<T>(
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    throw new Error(`bundler ${method} → ${res.status}: ${body}`);
+    throw relayRefusal("bundler", res.status, body) ?? new Error(`bundler ${method} → ${res.status}: ${body}`);
   }
   const json = (await res.json()) as { result?: T; error?: { message?: string } };
   if (json.error) {

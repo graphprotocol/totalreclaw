@@ -104,10 +104,13 @@ export interface VaultItem {
    *  decision, episodic, goal, rule) that predate the v1 closed enum. */
   type: MemoryTypeV1 | string;
   pinned: boolean;
+  /** The memory's own date (see `memoryDate.ts`): shown, sorted and exported. */
   createdAt: Date;
+  /** When the stored row was written. Orders the "changed for you" list. */
+  writtenAt?: Date;
   /** Original hex-encoded encrypted blob from the server (for re-store) */
   rawBlob: string;
-  /** Blind indices from the server (reused when re-storing) */
+  /** Not fetched by the read path. A rewrite builds its tags again. */
   blindIndices: string[];
   decayScore: number;
   /** On-chain active flag. false = tombstoned/superseded (only present when the
@@ -131,6 +134,15 @@ export interface RawFact {
   is_active: boolean;
 }
 
+/** The two keys, besides the encryption key, that search tags are made with.
+ *  Both come from the BIP-39 seed, so they exist only after a phrase entry. */
+export interface TagKeys {
+  /** Seed of the similarity (LSH) tags. */
+  lshSeed: Uint8Array;
+  /** Content fingerprint key. */
+  dedupKey: Uint8Array;
+}
+
 /** Keys derived from the 12-word mnemonic — held in CryptoContext only.
  *  walletAddress is the deterministic ERC-4337 Smart Account address that owns
  *  the on-chain vault (returned by the relay's /v1/smart-account endpoint). */
@@ -141,6 +153,9 @@ export interface SessionKeys {
   authKey: Uint8Array;
   encryptionKey: Uint8Array;
   authKeyHex: string;
+  /** Absent on a device that was set up by a build that did not keep them:
+   *  reading, export and forget work; changing a memory needs the phrase once. */
+  tagKeys?: TagKeys;
   /** EOA derived from BIP-32 m/44'/60'/0'/0/0 — owns the Smart Account */
   eoaAddress: string;
   /** Smart Account address — the `owner` field used to query the subgraph */

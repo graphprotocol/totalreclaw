@@ -33,12 +33,8 @@ SUFFIXES = {".rs", ".py", ".pyi", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", 
 TEST_SUFFIXES = {"skill/plugin": (".test.ts",), "app/src": (".test.ts", ".test.tsx")}
 SKIP_FILES = {"skill/plugin/pocv2-e2e-test.ts"}  # excluded in skill/plugin/package.json
 
-# The one exception, by exact path and name. The vault app is not ported yet and
-# builds against its own pinned core. The app port removes this entry: the check
-# fails as soon as the file no longer names one of these.
-EXEMPT = {
-    "app/src/lib/userop.ts": {"encodeFactProtobuf", "encodeTombstoneProtobuf"},
-}
+# Exceptions, by exact path and name: {"path": {"name", ...}}. None.
+EXEMPT: dict[str, set[str]] = {}
 
 NAMES = [
     "generate_blind_indices", "generateBlindIndices",
