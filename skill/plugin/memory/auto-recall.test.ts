@@ -286,6 +286,8 @@ const record = { createdAt: '1700000000', timestamp: '1800000000' };
 const at = (s: string) => Date.parse(s) / 1000;
 assert.equal(memoryDate(JSON.stringify({ t: 'x', c: 'fact', ea: '2025-03-02T10:00:00' }), record), at('2025-03-02T10:00:00Z'));
 assert.equal(memoryDate(JSON.stringify({ text: 'x', metadata: { created_at: '2024-05-06' } }), record), at('2024-05-06T00:00:00Z'));
+assert.equal(memoryDate(JSON.stringify({ t: 'x', c: 'fact', ea: '2025-03-02 10:00' }), record), at('2025-03-02T10:00:00Z'));
+assert.equal(memoryDate(JSON.stringify({ t: 'x', c: 'fact', ea: 'March 2, 2025' }), record), 1700000000);
 assert.equal(memoryDate('not json', record), 1700000000);
 assert.equal(memoryDate('{}', { timestamp: '1800000000' }), 1800000000);
 assert.equal(memoryDate('{}', {}), undefined);
