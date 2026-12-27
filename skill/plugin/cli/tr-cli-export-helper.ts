@@ -14,7 +14,7 @@
  * pre-derived auth-key + wallet-address + encryption-key from the caller.
  */
 
-import { noteRelayResponse } from '../billing/too-old.js';
+import { noteRelayResponse, readsRefused, TOO_OLD } from '../billing/too-old.js';
 import { CONFIG } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { decrypt } from '../crypto/crypto.js';
@@ -77,6 +77,7 @@ export async function exportAllFacts(
   ): Promise<T> {
     let why: string;
     let denied = false;
+    let tooOld = false;
     try {
       const resp = await fetch(subgraphUrl, {
         method: 'POST',
@@ -88,6 +89,7 @@ export async function exportAllFacts(
         signal: AbortSignal.timeout(30_000),
       });
       await noteRelayResponse(resp, subgraphUrl);
+      tooOld = resp.status === 426 && readsRefused();
       if (resp.ok) {
         const json = (await resp.json()) as { data?: T; errors?: unknown };
         if (json.data && !json.errors) return json.data;
@@ -102,6 +104,8 @@ export async function exportAllFacts(
       const code = String(e?.cause?.code ?? e?.name ?? '');
       why = /^[A-Za-z0-9_]{1,40}$/.test(code) ? `the request failed: ${code}` : 'the request failed';
     }
+    // Trying again cannot help: only an update does.
+    if (tooOld) throw Object.assign(new Error(TOO_OLD), { denied: true });
     // A page that was not read is not the last page.
     throw Object.assign(new Error(`export could not read the vault (${why}); nothing was exported. Try again.`), { denied });
   }
