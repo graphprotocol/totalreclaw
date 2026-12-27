@@ -39,6 +39,8 @@ export function buildRelayHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'X-TotalReclaw-Client': clientId,
+    // Search tags and payloads of this version are keyed (internal#573).
+    'X-TotalReclaw-Index-Scheme': '1',
   };
   const sessionId = getSessionId();
   if (sessionId) {
