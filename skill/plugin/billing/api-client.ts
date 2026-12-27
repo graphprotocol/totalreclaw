@@ -81,6 +81,12 @@ export interface ExportedFact {
   updated_at: string;
 }
 
+// A relay that takes a request and never answers must not hold the start or a
+// tool. Without a limit, fetch waits for minutes.
+const REGISTER_LIMIT_MS = 5_000;
+const READ_LIMIT_MS = 30_000;
+const WRITE_LIMIT_MS = 60_000;
+
 // ---------------------------------------------------------------------------
 // API Client Factory
 // ---------------------------------------------------------------------------
@@ -147,6 +153,7 @@ export function createApiClient(serverUrl: string) {
       saltHex: string,
     ): Promise<{ user_id: string }> {
       const res = await relayFetch({
+        signal: AbortSignal.timeout(REGISTER_LIMIT_MS),
         url: `${baseUrl}/v1/register`,
         method: 'POST',
         headers: buildRelayHeaders({ 'Content-Type': 'application/json' }),
@@ -180,6 +187,7 @@ export function createApiClient(serverUrl: string) {
       authKeyHex: string,
     ): Promise<{ ids: string[]; duplicate_ids?: string[] }> {
       const res = await relayFetch({
+        signal: AbortSignal.timeout(WRITE_LIMIT_MS),
         url: `${baseUrl}/v1/store`,
         method: 'POST',
         headers: buildRelayHeaders({
@@ -217,6 +225,7 @@ export function createApiClient(serverUrl: string) {
       authKeyHex: string,
     ): Promise<SearchCandidate[]> {
       const res = await relayFetch({
+        signal: AbortSignal.timeout(READ_LIMIT_MS),
         url: `${baseUrl}/v1/search`,
         method: 'POST',
         headers: buildRelayHeaders({
@@ -247,6 +256,7 @@ export function createApiClient(serverUrl: string) {
      */
     async deleteFact(factId: string, authKeyHex: string): Promise<void> {
       const res = await relayFetch({
+        signal: AbortSignal.timeout(WRITE_LIMIT_MS),
         url: `${baseUrl}/v1/facts/${encodeURIComponent(factId)}`,
         method: 'DELETE',
         headers: buildRelayHeaders({
@@ -271,6 +281,7 @@ export function createApiClient(serverUrl: string) {
      */
     async batchDelete(factIds: string[], authKeyHex: string): Promise<number> {
       const res = await relayFetch({
+        signal: AbortSignal.timeout(WRITE_LIMIT_MS),
         url: `${baseUrl}/v1/facts/batch-delete`,
         method: 'POST',
         headers: buildRelayHeaders({
@@ -306,6 +317,7 @@ export function createApiClient(serverUrl: string) {
       if (cursor) params.set('cursor', cursor);
 
       const res = await relayFetch({
+        signal: AbortSignal.timeout(READ_LIMIT_MS),
         url: `${baseUrl}/v1/export?${params.toString()}`,
         method: 'GET',
         headers: buildRelayHeaders({
@@ -334,7 +346,7 @@ export function createApiClient(serverUrl: string) {
      */
     async health(): Promise<boolean> {
       try {
-        const res = await relayFetch({ url: `${baseUrl}/health`, method: 'GET' });
+        const res = await relayFetch({ url: `${baseUrl}/health`, method: 'GET', signal: AbortSignal.timeout(REGISTER_LIMIT_MS) });
         return res.status === 200;
       } catch {
         return false;

@@ -375,9 +375,39 @@ const UNREACHABLE_WRITE = `${UNREACHABLE}, so nothing was saved or changed`;
 /** The gateway found an interrupted import while there was no address. */
 let importWaits = false;
 
-/** True while the managed service is set up but there is no address yet. */
+/** A registration that failed: sent again with a later use. */
+let pendingRegistration: (() => Promise<void>) | null = null;
+let registrationTriedAt = 0;
+let registrationRun: Promise<void> | null = null;
+
+/** True while set up, but there is no address yet, or a new user is not registered. */
 function memoryUnreachable(): boolean {
-  return !needsSetup && isSubgraphMode() && !subgraphOwner;
+  if (needsSetup) return false;
+  return (isSubgraphMode() && !subgraphOwner) || (pendingRegistration !== null && !userId);
+}
+
+/** The relay gave no answer: the time limit, or no connection. */
+function noAnswer(err: unknown): boolean {
+  return err instanceof TypeError || (err as { name?: string } | null)?.name === 'TimeoutError';
+}
+
+/** A new user waits for it: without it nothing works. Others go on. */
+async function registerAgain(logger: OpenClawPluginApi['logger']): Promise<void> {
+  if (!pendingRegistration) return;
+  if (!registrationRun && Date.now() - registrationTriedAt >= INIT_RETRY_MS) {
+    registrationRun = pendingRegistration()
+      .then(() => {
+        pendingRegistration = null;
+      })
+      .catch((err: unknown) => {
+        logger.warn(`Relay registration failed again: ${failureLabel(err)}`);
+      })
+      .finally(() => {
+        registrationTriedAt = Date.now();
+        registrationRun = null;
+      });
+  }
+  if (!userId) await registrationRun;
 }
 
 setBillingCacheAccount(() => (isSubgraphMode() ? subgraphOwner : userId));
@@ -1020,6 +1050,10 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   }
 
   apiClient = createApiClient(serverUrl);
+  const client = apiClient;
+  pendingRegistration = null;
+  /** The relay did not answer the registration: ask it nothing more now. */
+  let relaySilent = false;
 
   // --- Attempt to load existing credentials ---
   let existingSalt: Buffer | undefined;
@@ -1080,63 +1114,80 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     // Idempotent registration — ensure auth key is registered with the relay.
     // Without this, returning users get 401 if the relay database was reset or
     // if credentials were created by the MCP setup CLI (different process).
+    const authHash = computeAuthKeyHash(keys.authKey);
+    const saltHex = keys.salt.toString('hex');
+    const register = async (): Promise<void> => {
+      await client.register(authHash, saltHex);
+    };
     try {
-      const authHash = computeAuthKeyHash(keys.authKey);
-      const saltHex = keys.salt.toString('hex');
-      await apiClient.register(authHash, saltHex);
-    } catch {
-      // Best-effort — relay returns 200 for already-registered users.
-      // Only fails on network errors; bearer token auth still works if
-      // a prior registration succeeded.
-      logger.warn('Idempotent relay registration failed (best-effort, will retry on next start)');
+      await register();
+    } catch (err) {
+      // Best-effort: bearer token auth still works if a prior registration succeeded.
+      relaySilent = noAnswer(err);
+      pendingRegistration = register;
+      registrationTriedAt = Date.now();
+      logger.warn('Idempotent relay registration failed (best-effort, will be sent again)');
     }
   } else {
     // First run -- register with the server.
+    userId = null;
     const authHash = computeAuthKeyHash(keys.authKey);
     const saltHex = keys.salt.toString('hex');
 
-    let registeredUserId: string | undefined;
-    try {
-      const result = await apiClient.register(authHash, saltHex);
-      registeredUserId = result.user_id;
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('USER_EXISTS') && isSubgraphMode()) {
-        // In managed mode, derive a deterministic userId from the auth key
-        // hash. The server is only a relay proxy — userId is used as the
-        // subgraph owner field and must be consistent between store/search.
-        registeredUserId = authHash.slice(0, 32);
-        logger.info(`Using derived userId for managed mode (server returned USER_EXISTS)`);
-      } else {
-        throw err;
+    const register = async (): Promise<void> => {
+      let registeredUserId: string | undefined;
+      try {
+        const result = await client.register(authHash, saltHex);
+        registeredUserId = result.user_id;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('USER_EXISTS') && isSubgraphMode()) {
+          // In managed mode, derive a deterministic userId from the auth key
+          // hash. The server is only a relay proxy — userId is used as the
+          // subgraph owner field and must be consistent between store/search.
+          registeredUserId = authHash.slice(0, 32);
+          logger.info(`Using derived userId for managed mode (server returned USER_EXISTS)`);
+        } else {
+          throw err;
+        }
       }
-    }
 
-    userId = registeredUserId!;
+      userId = registeredUserId!;
 
-    // Persist credentials so we can resume later.
-    // Include the mnemonic so hot-reload works without env var.
-    const credsToSave: CredentialsFile = {
-      ...creds,
-      userId,
-      salt: keys.salt.toString('base64'),
-      // Written above to a file that was there; `creds` is from before that.
-      ...(subgraphOwner ? { scope_address: subgraphOwner, scope_address_eoa: eoaOf(masterPassword) } : {}),
+      // Persist credentials so we can resume later.
+      // Include the mnemonic so hot-reload works without env var.
+      const credsToSave: CredentialsFile = {
+        // Read again: a late registration can come long after the start.
+        ...(loadCredentialsJson(CREDENTIALS_PATH) ?? creds),
+        userId,
+        salt: keys.salt.toString('base64'),
+        // Written above to a file that was there; `creds` is from before that.
+        ...(subgraphOwner ? { scope_address: subgraphOwner, scope_address_eoa: eoaOf(masterPassword!) } : {}),
+      };
+      // Only persist mnemonic if we have one (avoid writing empty string).
+      if (masterPassword) {
+        credsToSave.mnemonic = masterPassword;
+      }
+      // Asked again: the file may have changed while the registration ran.
+      credentialsFileLeft ||= isOtherCredentialsFile(CREDENTIALS_PATH, masterPassword!);
+      if (!credentialsFileLeft) writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
+
+      logger.info(`Registered new user: ${userId}`);
     };
-    // Only persist mnemonic if we have one (avoid writing empty string).
-    if (masterPassword) {
-      credsToSave.mnemonic = masterPassword;
+    try {
+      await register();
+    } catch (err) {
+      // Any other failure fails the start, which a later call makes again.
+      if (!noAnswer(err)) throw err;
+      pendingRegistration = register;
+      registrationTriedAt = Date.now();
+      logger.warn('Relay registration got no answer; it is sent again with a later use.');
     }
-    // Asked again: the file may have changed while the registration ran.
-    credentialsFileLeft ||= isOtherCredentialsFile(CREDENTIALS_PATH, masterPassword);
-    if (!credentialsFileLeft) writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
-
-    logger.info(`Registered new user: ${userId}`);
   }
 
   // One-time billing check for returning users (imported recovery phrase).
   // If they already have an active Pro subscription, inform them on next conversation start.
-  if (existingUserId && authKeyHex) {
+  if (existingUserId && authKeyHex && !relaySilent) {
     try {
       const walletAddr = isSubgraphMode() ? subgraphOwner : userId;
       if (walletAddr) {
@@ -1287,7 +1338,9 @@ async function ensureInitialized(logger: OpenClawPluginApi['logger']): Promise<v
   if (needsSetup) {
     await attemptHotReload(logger);
   }
-  if (memoryUnreachable()) await resolveOwner(logger);
+  if (needsSetup) return;
+  if (isSubgraphMode() && !subgraphOwner) await resolveOwner(logger);
+  await registerAgain(logger);
 }
 
 /**
@@ -4531,16 +4584,41 @@ const plugin = {
           const evt = { prompt: recallQuery(event as PromptBuildEvent | undefined) };
 
           // Start the plugin on the first turn, also when its prompt is short.
-          await ensureInitialized(api.logger);
+          // The deadline covers it; the start itself goes on.
+          let startLate = false;
+          await beforeDeadline(ensureInitialized(api.logger), readsEnd, () => {
+            startLate = true;
+            return new Error('start not done in time');
+          }).catch((err: unknown) => {
+            if (!startLate) throw err;
+          });
 
           // Taken after init, which sets the welcome-back text.
           const notices = { stagingBannerShown, firstRunWelcomeShown, firstRunAfterInit, welcomeBackMessage };
           keep(() => ({ stagingBannerShown, firstRunWelcomeShown, firstRunAfterInit, welcomeBackMessage } = notices));
 
-          if (memoryUnreachable()) {
+          // One-time welcome (first conversation after setup, or returning user).
+          const takeWelcome = (): string => {
+            if (welcomeBackMessage) {
+              const text = `\n\n${welcomeBackMessage}`;
+              welcomeBackMessage = null; // Consume — only show once
+              return text;
+            }
+            if (!firstRunAfterInit) return '';
+            // First conversation with a configured user — explain what's happening
+            firstRunAfterInit = false;
+            const cache = readBillingCache();
+            const tier = cache?.tier || 'free';
+            const tierInfo = tier === 'pro'
+              ? 'You are on the **Pro** tier — a higher monthly memory cap, permanently stored on Gnosis mainnet.'
+              : 'You are on the **Free** tier — memories permanently stored on Gnosis mainnet, with a monthly cap. (Upgrade to Pro: run `openclaw totalreclaw upgrade` on the gateway host for a Stripe checkout URL.)';
+            return `\n\nTotalReclaw is active. I will automatically remember important things from our conversations and recall relevant context at the start of each session. ${tierInfo}`;
+          };
+
+          if (startLate || memoryUnreachable()) {
             api.logger.warn(`Automatic recall: ${UNREACHABLE}`);
             dontKeep();
-            return { prependContext: READ_FAILED_MESSAGE };
+            return { prependContext: READ_FAILED_MESSAGE + takeWelcome() };
           }
 
           // Skip trivial or missing prompts.
@@ -4677,21 +4755,7 @@ const plugin = {
             };
           }
 
-          // One-time welcome message (first conversation after setup or returning user)
-          let welcomeBack = '';
-          if (welcomeBackMessage) {
-            welcomeBack = `\n\n${welcomeBackMessage}`;
-            welcomeBackMessage = null; // Consume — only show once
-          } else if (firstRunAfterInit) {
-            // First conversation with a configured user — explain what's happening
-            firstRunAfterInit = false;
-            const cache = readBillingCache();
-            const tier = cache?.tier || 'free';
-            const tierInfo = tier === 'pro'
-              ? 'You are on the **Pro** tier — a higher monthly memory cap, permanently stored on Gnosis mainnet.'
-              : 'You are on the **Free** tier — memories permanently stored on Gnosis mainnet, with a monthly cap. (Upgrade to Pro: run `openclaw totalreclaw upgrade` on the gateway host for a Stripe checkout URL.)';
-            welcomeBack = `\n\nTotalReclaw is active. I will automatically remember important things from our conversations and recall relevant context at the start of each session. ${tierInfo}`;
-          }
+          const welcomeBack = takeWelcome();
 
           // Billing cache check — warn if quota is approaching limit.
           let billingWarning = '';
