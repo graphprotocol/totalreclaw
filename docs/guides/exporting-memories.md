@@ -22,7 +22,9 @@ Hermes 2.7.0 and older delete export files after 24 hours. Update to 2.7.1 befor
 
 ## OpenClaw
 
-Run `node <plugin dir>/dist/cli/tr-cli.js export --format markdown` (or `--format json`).
+Run `openclaw totalreclaw export` in your own terminal. It saves the file and tells you the path. Add `--format markdown` for a copy to read.
+
+Use plugin 3.5.1 or newer: older versions do not export every memory.
 
 ## Web vault
 

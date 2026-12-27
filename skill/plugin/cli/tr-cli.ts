@@ -70,6 +70,7 @@ import {
   type FactPayload,
 } from '../subgraph/subgraph-store.js';
 import { exportAllFacts } from './tr-cli-export-helper.js';
+import { allNotes, exportWarnings, forgottenLeftOutNote, toMarkdown } from './export-format.js';
 import { applyWriteRouting, fetchBillingStatus } from '../billing/routing.js';
 import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 
@@ -575,34 +576,32 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
   // tr-cli.ts already includes `fs.readFileSync` (status command), and
   // adding outbound HTTP here would trip the OpenClaw scanner's
   // potential-exfiltration rule. See tr-cli-export-helper.ts.
-  const { facts: allFacts, unreadable } = await exportAllFacts(
+  const { facts: allFacts, unreadable, changed, forgottenLeftOut } = await exportAllFacts(
     ctx.walletAddress,
     ctx.authKeyHex,
     ctx.encryptionKey,
+    ctx.forgotten,
   );
-  if (unreadable > 0) {
-    process.stderr.write(`tr: ${unreadable} memories could not be decrypted and are not in this export.\n`);
-  }
+  const gaps = { unreadable, changed, forgottenLeftOut, forgottenUnread: ctx.forgotten.unreadable };
+  for (const note of allNotes(gaps)) process.stderr.write(`tr: ${note}\n`);
+  if (forgottenLeftOut > 0) process.stderr.write(`tr: ${forgottenLeftOutNote(forgottenLeftOut)}\n`);
+  process.stderr.write(
+    'tr: this is readable text, not encrypted. A file you make from it may be readable by others on this computer; ' +
+      '`openclaw totalreclaw export` makes a file only you can read.\n',
+  );
 
   if (format === 'markdown') {
-    if (allFacts.length === 0) {
-      log('*No memories stored.*');
-    } else {
-      const lines = allFacts.map((f, i) => {
-        const meta = f.metadata;
-        const type = (meta.type as string) ?? 'fact';
-        return `${i + 1}. **[${type}]** ${f.text}  \n   _ID: ${f.id} | Created: ${f.created_at}_`;
-      });
-      log(`# Exported Memories (${allFacts.length})\n\n${lines.join('\n')}`);
-    }
+    log(toMarkdown(allFacts, gaps));
     return;
   }
 
   // json format (default — both --json mode and --format=json end up here)
   if (jsonMode) {
-    log(JSON.stringify({ count: allFacts.length, unreadable, facts: allFacts }));
+    log(JSON.stringify({ count: allFacts.length, unreadable, ...exportWarnings(gaps), ...(forgottenLeftOut ? { forgotten_left_out: forgottenLeftOut } : {}), facts: allFacts }));
   } else {
     log(JSON.stringify(allFacts, null, 2));
+    // A bare array cannot say that rows are missing; the exit code does.
+    if (unreadable > 0 || changed) process.exitCode = 1;
   }
 }
 
@@ -949,7 +948,7 @@ export async function main(): Promise<void> {
         '  pin/unpin: {"ok":true,"op":"pin","fact_id":"...","new_fact_id":"...","new_status":"pinned","tx_hash":"0x..."}\n' +
         '  retype:    {"ok":true,"op":"retype","fact_id":"...","new_type":"preference","tx_hash":"0x..."}\n' +
         '  set_scope: {"ok":true,"op":"set_scope","fact_id":"...","new_scope":"work","tx_hash":"0x..."}\n' +
-        '  export:    {"count":N,"facts":[{"id":"...","text":"...","metadata":{...},"created_at":"..."}]}\n\n' +
+        '  export:    {"count":N,"unreadable":0,"facts":[{"id":"...","text":"...","type":"...","created_at":"...","metadata":{...}}]}\n\n' +
         'Environment:\n' +
         '  TOTALRECLAW_SERVER_URL           — relay URL (default: api.totalreclaw.xyz; staging: api-staging.totalreclaw.xyz)\n' +
         '  TOTALRECLAW_CREDENTIALS_PATH     — override credentials.json path\n' +

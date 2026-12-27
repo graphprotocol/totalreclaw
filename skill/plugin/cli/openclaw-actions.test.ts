@@ -37,6 +37,8 @@ const SCENARIOS: Record<string, Scenario> = {
   'import status': { action: 'import status', args: [{ json: true }] },
   'import abort': { action: 'import abort', args: ['no-such-import', { json: true }] },
   upgrade: { action: 'upgrade', args: [{ json: true }] },
+  export: { action: 'export', args: [{ format: 'json', json: true }] },
+  'export in an agent shell': { action: 'export', args: [{ format: 'json', json: true }], env: { OPENCLAW_SHELL: 'exec' } },
   'real import': REAL_IMPORT,
   // No terminal and no --yes: nothing is sent.
   'import without yes': { action: 'import from', args: ['mem0', { content: TEA, json: true }] },
@@ -167,12 +169,19 @@ function parent(): void {
     });
     const line = r.stderr.split('\n').find((l) => l.startsWith('report='));
     const report: Report = line ? JSON.parse(line.slice(7)) : { billing: 0, sponsored: [], stdout: '', ms: 0 };
-    const setUp = report.billing > 0;
+    // The refusal in an agent's shell comes before any setup.
+    const setUp = report.billing > 0 || name === 'export in an agent shell';
     assert(setUp, `${name}: setup ran${setUp ? '' : ` — ${r.stdout} ${r.stderr.slice(-600)}`}`);
     const got = `${report.stdout.slice(0, 300)} sponsored=${report.sponsored.length} ms=${report.ms}`;
     if (name === 'real import' || name === 'real import, cache of another relay') {
       const data = report.sponsored.join();
       assert(data.includes(ANSWERED_EDGE.slice(2)) && !data.includes(CACHED_EDGE.slice(2)), `${name}: writes to the answered contract (${got})`);
+    }
+    if (name === 'export') {
+      assert(report.stdout.includes('"ok":true,"count":0') && report.stdout.includes('"path":null'), `${name}: an empty vault gives no file (${got})`);
+    }
+    if (name === 'export in an agent shell') {
+      assert(report.stdout === '' && report.billing === 0, `${name}: nothing is read (${got})`);
     }
     if (name === 'import without yes') {
       assert(report.stdout.includes('consent_required') && report.sponsored.length === 0, `${name}: stops, nothing written (${got})`);

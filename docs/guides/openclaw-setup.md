@@ -147,7 +147,7 @@ Notes:
   ```
 
   Older versions reject `--accept-capabilities`, so check `openclaw plugins install --help`. This `--force` is for a fresh install only; never use it to get past `already exists` (below).
-- **Updating on OpenClaw 2026.9.x+.** This plugin declares conversation access, and a newer version that adds a capability needs your consent again. From a script or an agent, run `openclaw plugins update totalreclaw --accept-capabilities`. If an update already stopped with `requires capability consent`, run `openclaw plugins enable --accept-capabilities totalreclaw`.
+- **Updating on OpenClaw 2026.9.x+.** This plugin declares conversation access, and a newer version that adds a capability needs your consent again. From a script or an agent, run `openclaw plugins update totalreclaw --accept-capabilities`. If an update already stopped with `requires capability consent`, run `openclaw plugins enable --accept-capabilities totalreclaw`. If OpenClaw says that `totalreclaw` is pinned to a version (it was installed with a version number), run `openclaw plugins update @totalreclaw/totalreclaw@latest --accept-capabilities`.
 - **OpenClaw exec-surface compatibility (2026.6.11+).** OpenClaw **2026.6.11 and later** moved shell exec off the gateway and onto **paired node hosts**, so the agent can only run `openclaw plugins install` (and the other setup commands) when it has an **exec-capable surface** (a paired node host). Agent-driven install over chat works out of the box on **≤ 2026.6.8** gateway-exec setups; on 2026.6.11+ without a paired exec host, the agent cannot shell out — install through the service's **Plugins** UI instead (see "Managed OpenClaw service" below) and then paste an **Install prompt** so the agent picks up the already-loaded plugin.
 - **Always run the install — never skip it because a totalreclaw "appears present".** A leftover install from a prior version (e.g. a stale `@totalreclaw/mcp-server`) is NOT the `@totalreclaw/totalreclaw` plugin and must be replaced.
 - **If install reports `already exists` / `delete it first` (reinstall over a prior install), do NOT use `--force`.** `--force` writes an install record with `version=None`, which OpenClaw's installs-map schema rejects — the plugin lands broken and disabled. The reason for the block is that `openclaw plugins uninstall` removes the config/slot/record but leaves the package files behind in `~/.openclaw/npm/projects/<hash>/`, and the new install refuses to overwrite them. Clean it and reinstall:
@@ -380,11 +380,22 @@ The settings are in `~/.totalreclaw/groups.json`, the list in `~/.totalreclaw/gr
 
 ## Export
 
-Export does not run in the agent's shell. In your own terminal:
+In a terminal on the computer that runs OpenClaw:
 
 ```bash
-node "$(ls -d ~/.openclaw/npm/projects/*totalreclaw*/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js | head -1)" export --format markdown
+openclaw totalreclaw export                      # JSON
+openclaw totalreclaw export --format markdown    # to read
 ```
+
+It saves every memory to `~/.totalreclaw/exports/totalreclaw-memories-<time>.json` (or `.md`) and prints the path. Only your user can read the file.
+
+- **The file is readable text, not encrypted.** Anyone who can read it can read your memories. Move it to a safe place and delete it when you no longer need it. The plugin does not delete it.
+- If the memory service cannot be read, nothing is written. If some memories cannot be read, the file and the output say the export is incomplete. They also say so when the list of forgotten memories cannot be read, because the export can then hold forgotten memories.
+- Memories saved in the last few minutes may not be in it yet.
+- If the vault changes so much while it is read that the export may miss memories, it says so. Export again.
+- Forgotten memories are not in it. Only the memory you forgot is left out, not another one that says the same.
+- Ask the agent for an export and it tells you this command. The command is for your own terminal.
+- Without a terminal: open [app.totalreclaw.xyz](https://app.totalreclaw.xyz), unlock with your recovery phrase, then Settings, Export.
 
 ## Importing from other tools
 

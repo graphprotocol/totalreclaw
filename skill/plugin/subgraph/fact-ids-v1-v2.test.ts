@@ -191,8 +191,9 @@ class FakeSubgraph {
     }
     if (/facts\s*\(/.test(query)) {
       const owner = String(variables.owner).toLowerCase();
-      const rows = [...this.rows.values()].filter((r) => r.owner === owner && (!/isActive:\s*true/.test(query) || r.isActive));
-      return { facts: rows };
+      // The export pages by id (`id_gt`) until an empty page.
+      const rows = [...this.rows.values()].filter((r) => r.owner === owner && (!/isActive:\s*true/.test(query) || r.isActive) && r.id > (variables.lastId ?? ''));
+      return { facts: rows.sort((x, y) => (x.id < y.id ? -1 : 1)) };
     }
     return {};
   }
