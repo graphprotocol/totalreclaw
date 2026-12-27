@@ -1,0 +1,504 @@
+"""Import of our own export files. Core reads the file and holds the plan rule.
+
+The first call writes nothing: it says what the file holds and gives a token.
+A call with that token writes, after the user answered in a later turn. Text
+the account already has is skipped, so running the same file again goes on
+where the last run stopped. Forgotten and sensitive memories are left out
+unless the user names them. No model is called. No memory text is logged.
+
+Same words and rules as the MCP server's ``totalreclaw_import``.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import stat
+import time
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+import totalreclaw_core
+
+from .. import pii
+from ..agent.recall import RECALL_DATA_NOTE, RECALL_DATA_SOURCE
+from ..client import batch_outcome_flags
+from ..embedding import get_embedding
+from ..forget_write import ledger_entries, write_hit
+from ..relay import CLIENT_TOO_OLD_TEXT, RelayClientTooOld, RelayWriteQuotaExceeded
+from ..write_gate import ledger_for
+from .paths import own_export_refusal
+
+logger = logging.getLogger(__name__)
+
+SOURCE = "totalreclaw"
+MAX_FILE_BYTES = 50 * 1024 * 1024
+#: After this long, a call reports and asks to be called again.
+TIME_BUDGET_S = 40.0
+CHUNK = 8
+LISTED = 20
+PREVIEW_CHARS = 80
+_CATEGORY = "own_export_import"
+
+ERRORS = {
+    "not_json": "The file is not JSON. Import needs the JSON file that export writes; the Markdown one cannot be read back.",
+    "not_a_totalreclaw_export": "This is not a TotalReclaw export file. Only TotalReclaw exports can be imported here.",
+    "newer_version": "This export was written by a newer version of TotalReclaw. Update TotalReclaw, then import it.",
+    "too_large": "The file is over 50 MB, too large to import.",
+    "too_many_entries": "The file has more than 200,000 entries, too many to import.",
+}
+PLAN_REFUSALS = {
+    "tier_unknown": "Your plan could not be checked, so nothing was imported. Try again later.",
+    "limit_unknown": "Your plan's monthly limit could not be checked, so nothing was imported. Try again later.",
+    "limit_reached": "This month's limit of your plan is used up, so nothing was imported. Run the import again after it resets.",
+}
+
+#: token -> what it was issued for, and what the user has already agreed to.
+_grants: dict = {}
+_token_key = secrets.token_bytes(32)
+
+
+def clear_import_tokens() -> None:
+    _grants.clear()
+
+
+def _refuse(error: str, message: str) -> dict:
+    return {"success": False, "imported": 0, "error": error, "message": message}
+
+
+def _read_content(args: dict, exports_dir: str) -> Any:
+    """The file's text, or the refusal to answer with."""
+    given = args.get("file_path")
+    if not isinstance(given, str) or not given:
+        content = args.get("content")
+        if isinstance(content, str) and content:
+            return content
+        return _refuse("invalid_input", "Give the path of the export file.")
+    refusal = own_export_refusal(given, exports_dir)
+    if refusal:
+        return _refuse(*refusal)
+    try:
+        real = os.path.realpath(os.path.expanduser(given))
+        fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as handle:
+            found = os.fstat(handle.fileno())
+            if not stat.S_ISREG(found.st_mode):
+                return _refuse("file_not_read", "That path is not a file.")
+            if found.st_size > MAX_FILE_BYTES:
+                return _refuse("too_large", ERRORS["too_large"])
+            return handle.read(MAX_FILE_BYTES).decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return _refuse("file_not_read", "There is no file at that path.")
+    except (OSError, ValueError):
+        return _refuse("file_not_read", "The file could not be read.")
+
+
+def _strings(value: Any, name: str, out: dict) -> None:
+    if isinstance(value, str):
+        out[name] = value
+    elif isinstance(value, dict):
+        for key, inner in value.items():
+            _strings(inner, f"{name}.{key}", out)
+    elif isinstance(value, list):
+        for i, inner in enumerate(value):
+            _strings(inner, f"{name}.{i}", out)
+
+
+def _other_texts(memory: dict) -> list[str]:
+    """Every free text of a memory that is stored with it, besides text and reason."""
+    out: dict = {}
+    for key in ("agent_name", "session_id", "import_source"):
+        _strings(memory.get(key), key, out)
+    for i, entity in enumerate(memory.get("entities") or []):
+        _strings({k: entity.get(k) for k in ("name", "role")}, f"entity {i + 1}", out)
+    _strings(memory.get("metadata"), "metadata", out)
+    return [v for v in out.values() if v]
+
+
+def _time_of(value: Any) -> Optional[float]:
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _embed(text: str) -> Optional[list]:
+    try:
+        return get_embedding(text)
+    except Exception as e:  # noqa: BLE001 - the word rules still apply
+        logger.debug("import: embed failed: %s", type(e).__name__)
+        return None
+
+
+def _restates(item: dict, entries: list[dict]) -> bool:
+    memory = item["memory"]
+    if write_hit(memory["text"], item.get("embedding"), entries) is not None:
+        return True
+    free = [memory.get("reasoning"), *_other_texts(memory)]
+    return any(write_hit(t, None, entries) is not None for t in free if isinstance(t, str) and t)
+
+
+def _sort(client, memories: list[dict], have: set, yes_forgotten: set, yes_sensitive: set) -> dict:
+    """Which memories of the file are to be written, and why the others are not."""
+    out: dict = {
+        "to_store": [], "already_there": 0, "repeated": 0, "forgotten": [], "sensitive": [], "expired": 0,
+    }
+    seen: set = set()
+    entries = ledger_entries(client)
+    now = time.time()
+    for n, memory in enumerate(memories, start=1):
+        item: dict = {"n": n, "memory": memory, "exempt": set(), "release": []}
+        key = totalreclaw_core.normalize_text(memory["text"])
+        if key in have:
+            out["already_there"] += 1
+            continue
+        if key in seen:
+            out["repeated"] += 1
+            continue
+        seen.add(key)
+        ends = _time_of(memory.get("expires_at"))
+        if ends is not None and ends <= now:
+            out["expired"] += 1
+            continue
+        if entries:
+            item["embedding"] = _embed(memory["text"])
+            # The id of a file only leaves a memory out. It never releases an entry.
+            same_id = bool(memory.get("id")) and any(e.get("id") == memory["id"] for e in entries)
+            restated = _restates(item, entries)
+            if same_id or restated:
+                if n not in yes_forgotten:
+                    out["forgotten"].append(item)
+                    continue
+                item["exempt"] = {e.get("id") for e in entries}
+                item["release"] = [e.get("id") for e in entries if _restates(item, [e])] if restated else []
+        checked = pii.check_memory(memory["text"], memory.get("reasoning"), _other_texts(memory))
+        if (checked.decision == "block" or checked.category == pii.FILTER_ERROR_CATEGORY) and n not in yes_sensitive:
+            out["sensitive"].append({**item, "category": str(checked.category)})
+            continue
+        out["to_store"].append(item)
+    return out
+
+
+def _preview(text: str) -> str:
+    return f"{text[:PREVIEW_CHARS]}..." if len(text) > PREVIEW_CHARS else text
+
+
+def _counts(file: dict, sorted_: dict) -> dict:
+    memories = file["memories"]
+    by_type: dict = {}
+    for m in memories:
+        by_type[m.get("type") or "not_said"] = by_type.get(m.get("type") or "not_said", 0) + 1
+    out = {
+        "in_file": len(memories) + file["rejected"],
+        "by_type": by_type,
+        # What the file claims about a memory's weight, for the user to see first.
+        "marked_as": {
+            "pinned": sum(bool(m.get("pinned")) for m in memories),
+            "directives": sum(m.get("type") == "directive" for m in memories),
+            "said_by_you": sum(m.get("source") == "user" for m in memories),
+        },
+        "already_in_your_account": sorted_["already_there"],
+        "repeated_in_file": sorted_["repeated"],
+        "expired": sorted_["expired"],
+        "cannot_be_read": file["rejected"],
+        "forgotten_left_out": len(sorted_["forgotten"]),
+    }
+    if sorted_["forgotten"]:
+        out["forgotten"] = [
+            {"n": i["n"], "text": _preview(i["memory"]["text"])} for i in sorted_["forgotten"][:LISTED]
+        ]
+    out["sensitive_left_out"] = len(sorted_["sensitive"])
+    if sorted_["sensitive"]:  # never the text: it holds what the filter keeps out
+        out["sensitive"] = [{"n": i["n"], "category": i["category"]} for i in sorted_["sensitive"][:LISTED]]
+    return out
+
+
+def _file_notes(file: dict, unreadable_now: int) -> list[str]:
+    notes: list[str] = []
+    memories = file["memories"]
+    untyped = sum(not m.get("type") for m in memories)
+    if file["incomplete"] == "unknown":
+        none = untyped == len(memories) and not any(m.get("pinned") for m in memories)
+        notes.append(
+            "This file was made by an older version. It may not hold every memory"
+            f"{', and it has no types or pins' if none else ''}."
+        )
+    if untyped:
+        notes.append(f"{untyped} memories have no type in the file and are imported as claims.")
+    lost = file.get("left_out") or {}
+    if lost:
+        parts = ", ".join(f"{field} ({n})" for field, n in lost.items())
+        notes.append(f"Some values could not be read and are not imported: {parts}.")
+    if file["incomplete"] == "yes":
+        notes.append("The export says it is incomplete: not every memory is in this file.")
+    if file["unreadable_at_export"]:
+        notes.append(
+            f"{file['unreadable_at_export']} memories could not be read when the file was exported and are not in it."
+        )
+    if unreadable_now:
+        notes.append(f"{unreadable_now} memories in your account cannot be read, so copies of them are not detected.")
+    return notes
+
+
+def _record(item: dict, embedding: Optional[list]) -> dict:
+    """The ``remember_batch`` dict of one memory, with what the file says."""
+    m = item["memory"]
+    created = _time_of(m.get("created_at"))
+    metadata = dict(m.get("metadata") or {})
+    for key in ("import_source", "session_id"):
+        if m.get(key):
+            metadata[key] = m[key]
+    fact = {
+        "text": m["text"],
+        "embedding": embedding,
+        "importance": m.get("importance", 5),
+        "fact_type": m.get("type") or "claim",
+        "provenance": m.get("source") or "external",
+        "scope": m.get("scope") or "unspecified",
+        "reasoning": m.get("reasoning"),
+        "volatility": m.get("volatility"),
+        "entities": m.get("entities"),
+        "confidence": m.get("confidence", 0.85),
+        # A date in the future is not taken: the memory is dated now.
+        "extracted_at": m["created_at"] if created is not None and created <= time.time() else None,
+        "expires_at": m.get("expires_at"),
+        "pin_status": "pinned" if m.get("pinned") else None,
+        "extra_metadata": metadata or None,
+        "agent_name": m.get("agent_name"),
+        "env_agent_name": False,
+    }
+    return fact
+
+
+async def _write(client, items: list[dict]) -> dict:
+    """Writes *items* in order until done, a failure, or the time is up."""
+    started = time.monotonic()
+    out: dict = {
+        "stored": 0, "forgotten_meanwhile": 0, "not_stored": 0, "unconfirmed": 0, "left": 0, "error": None,
+    }
+    nxt = 0
+    while nxt < len(items):
+        if nxt and time.monotonic() - started >= TIME_BUDGET_S:
+            break
+        chunk = items[nxt:nxt + CHUNK]
+        nxt += len(chunk)
+        sending: list[dict] = []
+        facts: list[dict] = []
+        for item in chunk:
+            try:
+                embedding = item.get("embedding") or _embed(item["memory"]["text"])
+                item["embedding"] = embedding
+                # Directly before the send: nothing the user forgot meanwhile.
+                entries = [e for e in ledger_entries(client) if e.get("id") not in item["exempt"]]
+                if entries and _restates(item, entries):
+                    out["forgotten_meanwhile"] += 1
+                    continue
+                facts.append(_record(item, embedding))
+                sending.append(item)
+            except Exception as e:  # noqa: BLE001 - one memory must not stop the rest
+                out["not_stored"] += 1
+                logger.warning("import: could not prepare a memory (%s)", type(e).__name__)
+        if not facts:
+            continue
+        error: Optional[BaseException] = None
+        try:
+            results = list((await client.remember_batch(facts, source="import")).batch_results)
+        except Exception as e:  # noqa: BLE001 - reported to the user below
+            error = e
+            results = list(getattr(e, "batch_results", None) or [])
+        results += [None] * (len(facts) - len(results))
+        unsure: set = set()
+        if error is not None:
+            for op in batch_outcome_flags(error)[1]:
+                unsure.update(op.get("indices") or [])
+        for pos, (item, fact_id) in enumerate(zip(sending, results)):
+            if fact_id:
+                out["stored"] += 1
+                if item["release"]:
+                    client.forget_ledger.release_ids(item["release"])
+            elif pos in unsure:
+                out["unconfirmed"] += 1
+            else:
+                out["not_stored"] += 1
+        if error is not None:
+            out["error"] = error
+            break
+    out["left"] = len(items) - nxt
+    return out
+
+
+def _places(value: Any) -> set:
+    if not isinstance(value, list):
+        return set()
+    out = set()
+    for n in value:
+        try:
+            number = int(n)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            out.add(number)
+    return out
+
+
+async def import_own_export(client, args: dict, conversation_id: Optional[str], exports_dir: str) -> dict:
+    """``totalreclaw_import_from`` with source ``totalreclaw``."""
+    content = _read_content(args, exports_dir)
+    if not isinstance(content, str):
+        return content
+    file = json.loads(totalreclaw_core.read_export_file(content))
+    if file.get("error"):
+        return _refuse(file["error"], ERRORS.get(file["error"], "The file cannot be imported."))
+
+    await client._ensure_address()
+    account = str(client._wallet_address)
+    digest = hmac.new(
+        _token_key, f"{account}\0{content}".encode("utf-8", "replace"), hashlib.sha256
+    ).hexdigest()
+    given = args.get("confirm_token")
+    grant = _grants.get(given) if isinstance(given, str) else None
+    valid = bool(
+        grant and grant["digest"] == digest and grant["conversation"] == conversation_id
+        and time.time() - grant["at"] < pii.CONFIRM_TOKEN_TTL_SECONDS
+        and pii._same_person(grant["asker"])
+    )
+    yes_forgotten = _places(args.get("include_forgotten"))
+    yes_sensitive = _places(args.get("include_sensitive"))
+    agreed_forgotten, agreed_sensitive = set(), set()
+    if valid:
+        agreed_forgotten, agreed_sensitive = grant["forgotten"], grant["sensitive"]
+        # A yes is a later message of the user. Going on with what was agreed is not a new one.
+        if not grant["confirmed"] or yes_forgotten - agreed_forgotten or yes_sensitive - agreed_sensitive:
+            reason = pii.confirmations.redeem(given, _CATEGORY, digest, conversation_id)
+            if reason == "same_turn":
+                return _refuse(
+                    "confirmation_too_soon",
+                    "Show the user what is in the file and what is left out, and ask. "
+                    "Call again only after they answer in a later message.",
+                )
+            valid = reason is None
+            if valid:
+                agreed_forgotten = agreed_forgotten | yes_forgotten
+                agreed_sensitive = agreed_sensitive | yes_sensitive
+
+    unreadable: list[str] = []
+    existing = await client.export_all(unreadable=unreadable)
+    have = {totalreclaw_core.normalize_text(f.get("text") or "") for f in existing}
+    # Also what this process wrote and the index may not show yet.
+    have |= {totalreclaw_core.normalize_text(json.loads(blob).get("text") or "") for _, blob, _ in ledger_for(client).blobs()}
+    # Without a valid token nothing is left in by name: the preview lists it all.
+    sorted_ = _sort(
+        client, file["memories"], have,
+        agreed_forgotten if valid else set(), agreed_sensitive if valid else set(),
+    )
+
+    try:
+        status = await client.status()
+        tier, limit, used = status.tier, status.free_writes_limit, status.free_writes_used
+    except Exception as e:  # noqa: BLE001 - the gate then refuses
+        logger.warning("import: no billing answer (%s)", type(e).__name__)
+        tier = limit = used = None
+    gate = json.loads(totalreclaw_core.own_export_gate(True, tier, limit, used, len(sorted_["to_store"])))
+
+    def issue(confirmed: bool) -> str:
+        token = pii.confirmations.issue(_CATEGORY, digest, conversation_id)
+        _grants[token] = {
+            "digest": digest, "conversation": conversation_id, "asker": pii._asker.get(),
+            "at": time.time(), "confirmed": confirmed,
+            "forgotten": set(agreed_forgotten) if confirmed else set(),
+            "sensitive": set(agreed_sensitive) if confirmed else set(),
+        }
+        while len(_grants) > pii.CONFIRM_TOKEN_MAX_LIVE:
+            _grants.pop(next(iter(_grants)))
+        return token
+
+    def monthly(fits: int, over: int) -> dict:
+        return {"limit": limit, "used": used, "this_import_uses": fits, "do_not_fit": over}
+
+    def answer(body: dict) -> dict:
+        # Memory text from a file is data, as recalled text is.
+        note = {"source": RECALL_DATA_SOURCE, "note": RECALL_DATA_NOTE} if "forgotten" in body else {}
+        return {**note, **body}
+
+    notes = _file_notes(file, len(unreadable))
+    to_store = sorted_["to_store"]
+    if not to_store:
+        left_out = sorted_["forgotten"] or sorted_["sensitive"]
+        return answer({
+            "success": True, "complete": True, "imported": 0, **_counts(file, sorted_),
+            **({"confirm_token": issue(False)} if left_out else {}),
+            "notes": notes, "message": "There is nothing new to import from this file.",
+        })
+    if not gate.get("allowed"):
+        return answer({
+            "success": False, "imported": 0, "error": gate.get("reason"), **_counts(file, sorted_),
+            "to_import": len(to_store),
+            "message": PLAN_REFUSALS.get(gate.get("reason"), "Your plan does not allow this import."),
+        })
+    fits = gate.get("fits", len(to_store))
+    over = len(to_store) - fits
+
+    if not valid:
+        return answer({
+            "success": True, "preview": True, "imported": 0, **_counts(file, sorted_),
+            "to_import": len(to_store), "monthly": monthly(fits, over), "notes": notes,
+            "confirm_token": issue(False),
+            "next_step": (
+                "Nothing was imported yet. Tell the user these numbers and ask. Only after they answer "
+                "in a later message, call again with the same file_path and this confirm_token. To also "
+                "store a memory that was left out, the user must name it: pass its n in "
+                "include_forgotten or include_sensitive."
+            ),
+        })
+
+    written = await _write(client, to_store[:fits])
+    left = written["left"] + over
+    failed = written["not_stored"] + written["unconfirmed"]
+    complete = not left and not failed and not written["forgotten_meanwhile"]
+    error = written["error"]
+    stored = written["stored"]
+    if error is not None:
+        logger.warning("import: stopped (%s)", type(error).__name__)
+    logger.info("import: stored %d, left %d, failed %d", stored, left, failed)
+
+    if isinstance(error, RelayWriteQuotaExceeded):
+        message = (
+            f"Stopped: this month's limit is reached. {stored} are stored. Run the same import "
+            "after the limit resets; it goes on from here."
+        )
+    elif isinstance(error, RelayClientTooOld) or isinstance(getattr(error, "too_old", None), RelayClientTooOld):
+        message = f"Not finished: {stored} are stored. {CLIENT_TOO_OLD_TEXT}"
+    elif failed:
+        message = (
+            f"Not finished: {stored} are stored, {failed} failed or are unconfirmed. "
+            "Run the same import again later; it skips what is stored."
+        )
+    elif written["left"]:
+        message = (
+            f"{stored} stored so far. Call again now with the same file_path and the new confirm_token to go on."
+        )
+    elif over:
+        message = f"{stored} are stored. {over} do not fit in this month's limit: run the same import after it resets."
+    else:
+        message = f"{stored} memories imported."
+
+    return answer({
+        "success": stored > 0 or not failed,
+        "complete": complete,
+        "imported": stored,
+        "not_stored": written["not_stored"],
+        "unconfirmed": written["unconfirmed"],
+        "forgotten_meanwhile": written["forgotten_meanwhile"],
+        "not_yet_imported": left,
+        **_counts(file, sorted_),
+        "monthly": monthly(stored, over),
+        "notes": notes,
+        **({"confirm_token": issue(True)} if left or failed else {}),
+        "message": message,
+    })

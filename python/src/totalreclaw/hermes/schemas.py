@@ -432,14 +432,34 @@ IMPORT_FROM = {
         "message; nothing was imported. "
         "NOTE: the background needs a long-lived Hermes process (the "
         "gateway/daemon). A one-shot `hermes chat -q` exits before it is done: "
-        "there, use totalreclaw_import_batch instead of step 3."
+        "there, use totalreclaw_import_batch instead of step 3. "
+        "TOTALRECLAW'S OWN EXPORT FILES (source=totalreclaw, the JSON file from "
+        "totalreclaw_export) work differently: every plan, within the monthly "
+        "limit, no model reads them, no dry_run. Call with file_path: nothing is "
+        "written, you get what the file holds and a confirm_token. Tell the user "
+        "and ask. Only after their answer, call again with the same file_path and "
+        "that token."
     ),
     "parameters": {
         "type": "object",
         "properties": {
+            "confirm_token": {
+                "type": "string",
+                "description": "source=totalreclaw: the token from the preview. Without it nothing is written",
+            },
+            "include_forgotten": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "source=totalreclaw: n of each forgotten memory the user said to store again",
+            },
+            "include_sensitive": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "source=totalreclaw: n of each sensitive memory the user said to store",
+            },
             "source": {
                 "type": "string",
-                "enum": ["gemini", "chatgpt", "claude", "mem0", "mcp-memory"],
+                "enum": ["gemini", "chatgpt", "claude", "mem0", "mcp-memory", "totalreclaw"],
                 "description": "The source system to import from",
             },
             "file_path": {

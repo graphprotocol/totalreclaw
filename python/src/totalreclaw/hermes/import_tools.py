@@ -42,6 +42,8 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
+from totalreclaw.relay import RelayReadBlocked
+
 if TYPE_CHECKING:
     from .state import PluginState
 
@@ -1423,6 +1425,32 @@ def _refused_file_path(file_path: object, source: str) -> Optional[str]:
     return json.dumps({"error": refusal}) if refusal else None
 
 
+async def _import_own(args: dict, state: "PluginState", client, kwargs: dict) -> str:
+    """Our own export files: every plan, direct chats only, no model call."""
+    from totalreclaw.imports.own_export import import_own_export
+
+    from . import chat_gate
+
+    _tools = _dispatch_module()
+    chat = chat_gate.decide(explicit=True)
+    if chat.kind != chat_gate.DIRECT or chat.groups or chat.job or chat_gate._is_sub_agent():
+        return json.dumps({
+            "success": False, "imported": 0, "error": "direct_chat_only",
+            "message": "This import only works in your own direct chat. Nothing was imported.",
+        })
+    conversation = kwargs.get("session_id")
+    try:
+        return json.dumps(await import_own_export(
+            client, args, conversation if isinstance(conversation, str) else None,
+            str(_tools._exports_dir()),
+        ))
+    except RelayReadBlocked as e:
+        return _tools._read_block_response(state, client, e)
+    except Exception as e:  # noqa: BLE001
+        logger.error("totalreclaw_import_from failed: %s", type(e).__name__)
+        return json.dumps(_tools.error_fields(e))
+
+
 async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     """Import memories from other AI tools (Gemini, ChatGPT, Claude, Mem0, etc.)."""
     _tools = _dispatch_module()
@@ -1435,6 +1463,8 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     content = args.get("content")
     dry_run = args.get("dry_run", False)
     resume_id = args.get("resume_id")
+    if source == "totalreclaw":  # our own export files: their own rules
+        return await _import_own(args, state, client, kwargs)
     refused = _refused_import_id(resume_id) or _refused_file_path(file_path, source)
     if refused:
         return refused

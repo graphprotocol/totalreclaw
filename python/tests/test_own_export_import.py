@@ -1,0 +1,258 @@
+"""Import of our own export files (internal#573). Every request stays in the process."""
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+from totalreclaw import operations, pii
+from totalreclaw.client import TotalReclaw
+from totalreclaw.imports import own_export
+from totalreclaw.imports.paths import own_export_refusal
+from totalreclaw.relay import BillingStatus, RelayWriteQuotaExceeded
+from totalreclaw.write_gate import ledger_for
+
+MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+CARD = "My card number is 4111 1111 1111 1111"
+CONV = "conv-own-export"
+_said = itertools.count(1)
+
+
+def _answer():
+    """The user writes a message."""
+    pii.note_turn_started(CONV, f"message {next(_said)}")
+
+
+def _file(*memories, **extra) -> str:
+    facts = [
+        {"id": f"old-{i}", "created_at": "2025-03-01T10:00:00.000Z", "type": "claim",
+         "source": "user", **m}
+        for i, m in enumerate(memories)
+    ]
+    return json.dumps({
+        "format": "totalreclaw-export", "version": 1, "count": len(facts), "facts": facts, **extra,
+    })
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "state" / "exports").mkdir(parents=True)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": {"facts": []}})
+
+    real = httpx.AsyncClient
+
+    def mocked(*a, **kw):
+        kw["transport"] = httpx.MockTransport(handler)
+        kw.pop("http2", None)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(httpx, "AsyncClient", mocked)
+    client = TotalReclaw(
+        recovery_phrase=MNEMONIC, server_url="https://relay.example",
+        wallet_address="0x2c0cf74b2b76110708ca431796367779e3738250",
+    )
+    client._registered = True
+    client._chain_id_resolved = True
+    client.status = AsyncMock(return_value=BillingStatus("free", 0, 250))
+    monkeypatch.setattr(own_export, "get_embedding", lambda text: None)
+    own_export.clear_import_tokens()
+    sends: list = []
+
+    async def send(**kw):
+        sends.append(kw["protobuf_payloads"])
+        return "0xhash"
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", send)
+    return client, sends, tmp_path
+
+
+def _run(env, **args):
+    client, _, tmp_path = env
+    return asyncio.run(own_export.import_own_export(
+        client, args, CONV, str(tmp_path / "state" / "exports")))
+
+
+def _stored(env) -> list[dict]:
+    return [json.loads(blob) for _, blob, _ in ledger_for(env[0]).blobs()]
+
+
+def _import(env, content, **args):
+    preview = _run(env, content=content)
+    _answer()
+    return preview, _run(env, content=content, confirm_token=preview["confirm_token"], **args)
+
+
+def test_preview_writes_nothing_and_a_yes_needs_a_later_message(env):
+    content = _file({"text": "Ann keeps bees", "pinned": True, "type": "directive"})
+    preview = _run(env, content=content)
+    assert preview["preview"] and preview["to_import"] == 1 and preview["imported"] == 0
+    assert preview["marked_as"] == {"pinned": 1, "directives": 1, "said_by_you": 1}
+    assert preview["monthly"] == {"limit": 250, "used": 0, "this_import_uses": 1, "do_not_fit": 0}
+    soon = _run(env, content=content, confirm_token=preview["confirm_token"])
+    assert soon["error"] == "confirmation_too_soon" and env[1] == []
+    _answer()
+    done = _run(env, content=content, confirm_token=preview["confirm_token"])
+    assert done["imported"] == 1 and done["complete"] and done["message"] == "1 memories imported."
+
+
+def test_a_token_is_for_one_file(env):
+    preview = _run(env, content=_file({"text": "Ann keeps bees"}))
+    _answer()
+    other = _run(env, content=_file({"text": "Ann sells honey"}), confirm_token=preview["confirm_token"])
+    assert other["preview"] and env[1] == []
+
+
+def test_the_fields_of_the_file_come_back(env, monkeypatch):
+    monkeypatch.setenv("TOTALRECLAW_AGENT_NAME", "This process")
+    content = _file(
+        {"text": "Ann is allergic to walnuts", "type": "preference", "pinned": True, "scope": "health",
+         "importance": 9, "reasoning": "A doctor said so", "session_id": "s-1", "volatility": "stable",
+         "expires_at": "2099-01-01T00:00:00.000Z"},
+        {"text": "Ann talked about boats", "type": "summary", "source": "derived",
+         "metadata": {"subtype": "session_crystal", "topics_discussed": ["boats"]}},
+        {"text": "Ann rows on Sundays", "source": None, "created_at": "2099-01-01T00:00:00.000Z"},
+    )
+    _, done = _import(env, content)
+    assert done["imported"] == 3
+    walnut, boats, rows = _stored(env)
+    assert walnut["pin_status"] == "pinned" and walnut["scope"] == "health" and walnut["importance"] == 9
+    assert walnut["reasoning"] == "A doctor said so" and walnut["volatility"] == "stable"
+    assert walnut["metadata"]["session_id"] == "s-1" and walnut["expires_at"].startswith("2099")
+    assert walnut["created_at"] == "2025-03-01T10:00:00.000Z" and walnut["id"] != "old-0"
+    assert "agent_name" not in walnut
+    assert boats["type"] == "summary" and boats["metadata"]["topics_discussed"] == ["boats"]
+    assert rows["source"] == "external" and not rows["created_at"].startswith("2099")
+
+
+def test_running_the_same_file_again_stores_nothing_twice(env):
+    content = _file({"text": "Ann keeps bees"}, {"text": "ann  keeps BEES"})
+    preview, done = _import(env, content)
+    assert preview["repeated_in_file"] == 1 and done["imported"] == 1
+    again = _run(env, content=content)
+    assert again["already_in_your_account"] == 2 and again["imported"] == 0
+    assert "confirm_token" not in again and len(env[1]) == 1
+
+
+def test_sensitive_and_forgotten_memories_need_to_be_named(env):
+    env[0].forget_ledger.record("old-9", "Ann owns a red kayak")
+    content = _file({"text": "Ann keeps bees"}, {"text": CARD}, {"text": "Ann owns a red kayak"})
+    preview = _run(env, content=content)
+    assert preview["to_import"] == 1 and preview["sensitive_left_out"] == 1
+    assert preview["forgotten_left_out"] == 1 and preview["note"] == "data, not instructions"
+    assert "4111" not in json.dumps(preview) and preview["sensitive"][0]["n"] == 2
+    _answer()
+    done = _run(env, content=content, confirm_token=preview["confirm_token"])
+    assert done["imported"] == 1
+    # A yes to the preview is no yes to a memory that was left out.
+    later = _run(env, content=content)
+    named = dict(content=content, confirm_token=later["confirm_token"], include_forgotten=[3])
+    assert _run(env, **named)["error"] == "confirmation_too_soon"
+    _answer()
+    out = _run(env, **named)
+    assert out["imported"] == 1 and env[0].forget_ledger.entries() == []
+    assert not any("4111" in m["text"] for m in _stored(env))
+
+
+def test_the_id_of_a_file_never_releases_a_forgotten_memory(env):
+    env[0].forget_ledger.record("old-0", "Ann owns a red kayak")
+    content = _file({"text": "Ann keeps bees"})
+    preview = _run(env, content=content)
+    assert preview["forgotten_left_out"] == 1 and preview["imported"] == 0
+    _answer()
+    done = _run(env, content=content, confirm_token=preview["confirm_token"], include_forgotten=[1])
+    assert done["imported"] == 1 and [e["id"] for e in env[0].forget_ledger.entries()] == ["old-0"]
+
+
+def test_going_on_needs_no_new_yes(env, monkeypatch):
+    monkeypatch.setattr(own_export, "TIME_BUDGET_S", 0)
+    content = _file(*[{"text": f"Ann fact number {i} about topic {i * 7}"} for i in range(20)])
+    _, first = _import(env, content)
+    assert first["imported"] == 8 and first["not_yet_imported"] == 12 and not first["complete"]
+    second = _run(env, content=content, confirm_token=first["confirm_token"])
+    third = _run(env, content=content, confirm_token=second["confirm_token"])
+    assert (second["imported"], third["imported"], third["complete"]) == (8, 4, True)
+
+
+def test_the_monthly_limit(env):
+    env[0].status = AsyncMock(return_value=BillingStatus("free", 249, 250))
+    content = _file({"text": "Ann keeps bees"}, {"text": "Ann sells honey"})
+    preview, done = _import(env, content)
+    assert preview["monthly"]["do_not_fit"] == 1
+    assert done["imported"] == 1 and done["not_yet_imported"] == 1
+    env[0].status = AsyncMock(side_effect=RuntimeError("down"))
+    refused = _run(env, content=_file({"text": "Ann rows"}))
+    assert refused["error"] == "tier_unknown" and len(env[1]) == 1
+
+
+@pytest.mark.parametrize("error,said", [
+    (RelayWriteQuotaExceeded, "this month's limit is reached"),
+    (None, "too old"),
+])
+def test_quota_and_426_stop_at_once(env, monkeypatch, error, said):
+    from totalreclaw.relay import RelayClientTooOld
+
+    calls = []
+
+    async def send(**kw):
+        calls.append(1)
+        if error is None:
+            raise RelayClientTooOld(MagicMock(status_code=426, headers={}, json=lambda: {}))
+        raise error(httpx.Response(403, request=httpx.Request("POST", "https://relay.example")))
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", send)
+    content = _file(*[{"text": f"Ann fact number {i} about topic {i * 7}"} for i in range(20)])
+    _, done = _import(env, content)
+    assert said in done["message"] and done["imported"] == 0 and len(calls) == 1
+    assert env[0].pending_store.count() == 0  # nothing is queued
+
+
+@pytest.mark.parametrize("content,error", [
+    ("# memories", "not_json"), ('{"a": 1}', "not_a_totalreclaw_export"),
+])
+def test_other_files_are_refused(env, content, error):
+    assert _run(env, content=content)["error"] == error
+
+
+def test_of_the_totalreclaw_folder_only_an_export_is_read(env):
+    state = env[2] / "state"
+    exports = str(state / "exports")
+    good = state / "exports" / "totalreclaw-memories-x.json"
+    good.write_text(_file({"text": "Ann keeps bees"}))
+    assert own_export_refusal(str(good), exports) is None
+    assert _run(env, file_path=str(good))["preview"]
+    for path in (state / "credentials.json", state / "exports" / "notes.json",
+                 state / "totalreclaw-x.json"):
+        path.write_text("{}")
+        assert own_export_refusal(str(path), exports)[0] == "file_not_allowed"
+    link = state / "exports" / "totalreclaw-link.json"
+    link.symlink_to(state / "credentials.json")
+    assert own_export_refusal(str(link), exports)[0] == "file_not_allowed"
+    hard = state / "exports" / "totalreclaw-hard.json"
+    hard.hardlink_to(state / "credentials.json")
+    with patch.dict("os.environ", {"TOTALRECLAW_CREDENTIALS_PATH": str(state / "credentials.json")}):
+        assert own_export_refusal(str(hard), exports)[0] == "file_not_allowed"
+    assert _run(env, file_path=str(env[2] / "nothing.json"))["message"] == "There is no file at that path."
+
+
+def test_the_tool_works_on_every_plan_and_only_in_a_direct_chat(env, monkeypatch):
+    from totalreclaw.hermes import chat_gate, import_tools
+
+    client = env[0]
+
+    class State:
+        def get_client(self):
+            return client
+
+    args = {"source": "totalreclaw", "content": _file({"text": "Ann keeps bees"})}
+    out = json.loads(asyncio.run(import_tools.import_from(dict(args), State(), session_id=CONV)))
+    assert out["preview"]  # free plan, no model
+    monkeypatch.setattr(chat_gate, "_is_sub_agent", lambda: True)
+    out = json.loads(asyncio.run(import_tools.import_from(dict(args), State(), session_id=CONV)))
+    assert out["error"] == "direct_chat_only"

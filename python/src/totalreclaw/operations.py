@@ -931,6 +931,11 @@ async def store_fact_batch(
             claim_id=fact_id,
             extra_metadata=extra_metadata,
             agent_name=agent_name,
+            # An imported memory keeps its pin and end date, and takes no
+            # name from this process.
+            pin_status=raw.get("pin_status"),
+            expires_at=raw.get("expires_at"),
+            env_agent_name=raw.get("env_agent_name", True),
         )
 
         encrypted_blob = encrypt(blob_plaintext, keys.encryption_key)
