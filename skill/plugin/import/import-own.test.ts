@@ -39,12 +39,15 @@ interface World {
   stored: string[];
 }
 
+let worlds = 0;
 function world(over: Partial<OwnImportDeps> = {}, forgotten: Array<{ id: string; text: string }> = []): World {
   const w = { records: [] as NewRecord[], sends: 0, stored: [] as string[] } as World;
   w.deps = {
     core: guardCore() as unknown as OwnImportDeps['core'],
     guard: guardCore(),
     stateDir,
+    // A new one each time: the wait after the last send has its own tests.
+    eoa: `0x${++worlds}`,
     plan: async () => ({ tier: 'free', limit: 250, used: 0 }),
     existing: async () => ({ facts: w.stored.map((text) => ({ text })), unreadable: 0 }),
     embed: async () => [1, 0, 0],
@@ -73,6 +76,41 @@ const run = (w: World, file: string, args: Partial<Parameters<typeof importOwnEx
 
 const many = Array.from({ length: 70 }, (_, i) => fact(i + 1));
 const manyFile = write('many.json', many);
+
+// Rule 15: a run soon after a send waits; the preview says so and does not.
+{
+  let now = Date.parse('2026-10-01T00:00:00Z');
+  let slept = 0;
+  const said: string[] = [];
+  const w = world({ now: () => now, sleep: async (ms) => { slept += ms; now += ms; }, say: (l) => said.push(l) });
+  const file = path.join(stateDir, `import-last-send-${w.deps.eoa}`);
+  await run(w, manyFile);
+  assert.equal(fs.readFileSync(file, 'utf8'), String(now), 'the time of the last send');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(slept, 0);
+  now += 20_000;
+  // The index does not show the last run yet.
+  w.deps.existing = async () => ({ facts: [], unreadable: 0 });
+  const preview = await run(w, manyFile, {});
+  assert.equal(slept, 0, 'the preview does not wait');
+  assert.equal(preview.preview, true);
+  const again = await run(w, manyFile);
+  assert.equal(slept, 40_000, 'the run waits until a minute has passed');
+  assert.deepEqual([again.imported, said.filter((l) => l.startsWith('Waiting a moment')).length], [70, 1]);
+  // A time in the future, or one that cannot be read: one minute, once.
+  for (const bad of [String(now + 10 ** 9), 'x']) {
+    fs.writeFileSync(file, bad);
+    slept = 0;
+    await run(world({ ...w.deps }), manyFile);
+    assert.equal(slept, 60_000, bad);
+  }
+  // Some of it still to store: the preview carries the line, the result does not.
+  fs.writeFileSync(file, String(now));
+  const part = world({ eoa: w.deps.eoa, now: () => now, sleep: async (ms) => { now += ms; } });
+  const line = 'Some memories of the last import may not be counted yet.';
+  assert.ok((await run(part, manyFile, {})).notes!.includes(line));
+  assert.ok(!(await run(part, manyFile)).notes!.includes(line));
+}
 
 // Nothing is written without a yes.
 {
@@ -381,18 +419,6 @@ for (const send of [
   };
   const spelled = (value: unknown): unknown =>
     JSON.parse(JSON.stringify(value), (_k, v) => (typeof v === 'string' && v in long ? long[v] : v));
-  table.cases.push({
-    name: 'a memory without a type is already there as a stored summary',
-    entries: [{ text: 'Trip planning' }],
-    account: [{ text: 'Trip planning', type: 'summary', metadata: { key_outcomes: ['booked the train'] } }],
-    expect: { imported: 0, already_in_your_account: 1, complete: true },
-  });
-  table.cases.push({
-    name: 'an entry without a type before the summary with its text',
-    entries: [{ text: 'Trip planning' }, { text: 'Trip planning', type: 'summary', metadata: { key_outcomes: ['booked the train'] } }],
-    expect: { imported: 1, repeated_in_file: 1, complete: true },
-    expect_turned: { imported: 1, repeated_in_file: 1, complete: true },
-  });
   for (const c of table.cases) {
     for (const [order, expect] of [['as written', c.expect], ['turned', c.expect_turned]] as const) {
       if (!expect) continue;

@@ -21,6 +21,7 @@ import { checkWrite, mustDrop, type ForgottenList, type GuardCore } from '../for
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { memoryDecision } from '../forget/pii-check.js';
 import { fieldsOf } from '../memory/sensitive.js';
+import { lastSendFile, noteSend, sentJustNow, waitForLastSend } from './last-send.js';
 
 /** One memory as core's `readExportFile` gives it. */
 export interface FileMemory {
@@ -92,6 +93,9 @@ export interface OwnImportDeps {
   guard: GuardCore;
   /** The folder of the plugin's own files: nothing in it is read but its exports. */
   stateDir: string;
+  /** The account's address: names the file with the time of the last send. */
+  eoa: string;
+  sleep?: (ms: number) => Promise<void>;
   /** A billing answer read now, or null when there is none. */
   plan(): Promise<OwnImportPlan | null>;
   /** Every memory of the account. Throws when they cannot all be asked for. */
@@ -150,6 +154,8 @@ export interface OwnImportResult extends Record<string, unknown> {
 }
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
+/** As in the store: a memory whose record alone is larger is never sent. */
+const MAX_RECORD_BYTES = 110_000;
 /** Memories prepared before each send; the write cuts by size on top of this. */
 const CHUNK = 30;
 const LISTED = 20;
@@ -157,6 +163,7 @@ const ENTITY_TYPES = new Set(['person', 'project', 'tool', 'company', 'concept',
 const KEEP = 'Keep the file and import it again.';
 const KEEP_AND_WAIT = 'Keep the file, wait a few minutes, and import it again.';
 const REMEMBER = 'To store a forgotten one anyway, the user can tell the agent to remember it.';
+const NOT_COUNTED_YET = 'Some memories of the last import may not be counted yet.';
 const LIST_GONE = 'The list of forgotten memories cannot be read any more.';
 
 const ERRORS: Record<string, string> = {
@@ -292,6 +299,8 @@ interface Sorted {
   /** Sensitive ones that the user named: they are in `toStore`. */
   namedSensitive: Item[];
   expired: number;
+  /** Too large to store: left out before any other check reads them. */
+  tooLarge: number;
   /** True when the entry is left out for what it holds, and counted here. */
   drop(item: Item): boolean;
 }
@@ -366,6 +375,23 @@ const covers = (kept: Shape, copy: Shape): boolean =>
   && (copy.reasoning === undefined || copy.reasoning === kept.reasoning)
   && (copy.expires === undefined || copy.expires === kept.expires);
 
+/** The category that keeps a memory out, or undefined. */
+function sensitiveIn(memory: FileMemory): string | undefined {
+  const free = otherTexts(memory);
+  // All free text of the memory together, as for our own writes: "PIN code" and "4821".
+  const together = fieldsOf({ text: memory.text, reasoning: memory.reasoning }, content(free));
+  const pii = memoryDecision({ ...together, others: free });
+  return pii.decision === 'block' ? String(pii.category) : undefined;
+}
+
+function tooLarge(deps: OwnImportDeps, memory: FileMemory): boolean {
+  try {
+    return Buffer.byteLength(record(deps, memory, []).blob) > MAX_RECORD_BYTES;
+  } catch {
+    return false; // counted when the write fails
+  }
+}
+
 /** Which memories of the file are to be written, and why the others are not. Word rules only. */
 function sort(
   deps: OwnImportDeps, memories: FileMemory[], have: Map<string, Shape[]>, yesSensitive: Set<number>,
@@ -375,11 +401,15 @@ function sort(
   const now = (deps.now ?? Date.now)();
   const out: Sorted = {
     toStore: [], alreadyThere: 0, repeatedInFile: 0, otherDetails: 0, wishes: [], forgotten: 0, sensitive: [],
-    namedSensitive: [], expired: 0,
+    namedSensitive: [], expired: 0, tooLarge: 0,
     drop(item) {
       const { memory } = item;
       if (memory.expires_at && Date.parse(memory.expires_at) <= now) {
         out.expired++;
+        return true;
+      }
+      if (tooLarge(deps, memory)) {
+        out.tooLarge++;
         return true;
       }
       const free = otherTexts(memory);
@@ -396,12 +426,10 @@ function sort(
         out.wishes.push(item);
         return true;
       }
-      // All free text of the memory together, as for our own writes: "PIN code" and "4821".
-      const together = fieldsOf({ text: memory.text, reasoning: memory.reasoning }, content(free));
-      const pii = memoryDecision({ ...together, others: free });
-      if (pii.decision === 'block') {
+      const category = sensitiveIn(memory);
+      if (category !== undefined) {
         if (!yesSensitive.has(item.n)) {
-          out.sensitive.push({ ...item, category: String(pii.category) });
+          out.sensitive.push({ ...item, category });
           return true;
         }
         out.namedSensitive.push(item);
@@ -422,7 +450,18 @@ function sort(
     const same = kept.get(item.shape.text) ?? [];
     const first = same.find((k) => sameKey(k.shape, item.shape));
     if (first) {
-      takeOver(first, item);
+      const taken = takeOver(first, item);
+      if (taken) {
+        // It passes every check before it gives anything.
+        if (out.drop(item)) continue;
+        // And what would be stored passes as a whole.
+        const category = yesSensitive.has(first.n) || yesSensitive.has(item.n) ? undefined : sensitiveIn(taken.memory);
+        if (category !== undefined) {
+          out.sensitive.push({ ...item, category });
+          continue;
+        }
+        Object.assign(first, taken);
+      }
       first.copies.push(item);
       continue;
     }
@@ -433,17 +472,22 @@ function sort(
   return out;
 }
 
-/** A first entry without a type, or without a date, takes the one of a copy that has it. */
-function takeOver(first: Item, copy: Item): void {
-  if (first.shape.type === undefined && copy.shape.type !== undefined) {
+/**
+ * What a first entry without a type, or without a date, takes from a copy that
+ * has it; undefined when the copy gives nothing.
+ */
+function takeOver(first: Item, copy: Item): Pick<Item, 'memory' | 'shape'> | undefined {
+  let { memory, shape } = first;
+  if (shape.type === undefined && copy.shape.type !== undefined) {
     // A summary's details come with its type.
-    first.memory = { ...first.memory, type: copy.memory.type, metadata: copy.memory.metadata };
-    first.shape = { ...first.shape, type: copy.shape.type, content: copy.shape.content };
+    memory = { ...memory, type: copy.memory.type, metadata: copy.memory.metadata };
+    shape = { ...shape, type: copy.shape.type, content: copy.shape.content };
   }
-  if (first.shape.day === undefined && copy.shape.day !== undefined) {
-    first.memory = { ...first.memory, created_at: copy.memory.created_at };
-    first.shape = { ...first.shape, day: copy.shape.day };
+  if (shape.day === undefined && copy.shape.day !== undefined) {
+    memory = { ...memory, created_at: copy.memory.created_at };
+    shape = { ...shape, day: copy.shape.day };
   }
+  return shape === first.shape ? undefined : { memory, shape };
 }
 
 /** The waiting copies of entries that will be stored, or are. */
@@ -475,6 +519,7 @@ function counts(file: ReadFile, sorted: Sorted): Record<string, unknown> {
     other_details: sorted.otherDetails,
     forget_wish_left_out: sorted.wishes.length,
     expired: sorted.expired,
+    cannot_be_stored: sorted.tooLarge,
     cannot_be_read: file.rejected,
     // A count only: never the text of what was forgotten.
     forgotten_left_out: sorted.forgotten,
@@ -537,7 +582,7 @@ function leftOut(file: ReadFile, sorted: Sorted, cannotStore = 0): { total: numb
     [sorted.sensitive.length, `with sensitive data (${entryNumbers(file, sorted.sensitive)})`],
     [sorted.expired, 'expired'],
     [file.rejected, 'that cannot be read'],
-    [cannotStore, 'that cannot be stored (too long, or not a valid memory)'],
+    [sorted.tooLarge + cannotStore, 'that cannot be stored (too long, or not a valid memory)'],
   ];
   const some = parts.filter(([n]) => n > 0);
   return { total: some.reduce((sum, [n]) => sum + n, 0), reasons: some.map(([n, why]) => `${n} ${why}`) };
@@ -629,6 +674,8 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
     stored: 0, notStored: 0, unconfirmed: 0, cannotStore: 0, forgotten: 0, left: 0, firsts: [...items], done: new Set(),
   };
   const queue = [...items];
+  const lastSend = lastSendFile(deps.stateDir, deps.eoa);
+  const note = (): void => noteSend(lastSend, (deps.now ?? Date.now)());
   // This entry will not be stored: its next copy that may be is tried in its place.
   const giveUp = (item: Item): void => {
     const copies = item.copies;
@@ -702,6 +749,7 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
       else if (!lock.stillMine()) halt = 'lock';
       else {
         lock.progress();
+        note(); // before this operation, and after the one before it
         return;
       }
       // The store may wrap this error: `halt` says why, not its type.
@@ -724,6 +772,7 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
         } else error = err;
       }
     }
+    if (sent) note();
     if (halt) {
       // Stopped by the check: what is not stored was not sent, except what the store says.
       const stored = new Set(result?.stored ?? []);
@@ -877,7 +926,7 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
   const nothingNew = (): OwnImportResult => {
     const gone = leftOut(file, sorted);
     return {
-      success: true,
+      success: sorted.tooLarge === 0,
       complete: gone.total === 0,
       finished: true,
       imported: 0,
@@ -900,6 +949,9 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
   if (!gate.allowed) return notAllowed();
 
   const shown = summary(file, sorted, plan, fits);
+  const lastSend = lastSendFile(deps.stateDir, deps.eoa);
+  // The preview does not wait; the run does.
+  if (sentJustNow(lastSend, (deps.now ?? Date.now)())) notes.push(NOT_COUNTED_YET);
   const preview = {
     success: true,
     preview: true,
@@ -933,6 +985,16 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
   let written: Written;
   let before = { repeated: 0, other: 0 };
   try {
+    await waitForLastSend(lastSend, {
+      now: deps.now ?? Date.now,
+      sleep: deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+      goOn: () => {
+        lock.progress();
+        return lock.stillMine();
+      },
+      say: deps.say,
+    });
+    if (notes.includes(NOT_COUNTED_YET)) notes.splice(notes.indexOf(NOT_COUNTED_YET), 1);
     // Read again under the lock: an import that ended while the user read the question counts.
     if (listUnreadable(deps)) return listRefusal(deps);
     const now = await inAccount(deps);
@@ -982,7 +1044,7 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
 
   return {
     success: written.stored > 0
-      || (!written.stopped && failed === 0 && written.cannotStore === 0 && !written.noModel),
+      || (!written.stopped && failed === 0 && sorted.tooLarge + written.cannotStore === 0 && !written.noModel),
     complete,
     finished,
     ...(written.noModel ? { error: 'model_not_loaded' } : {}),
@@ -990,7 +1052,7 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
     imported: written.stored,
     not_stored: written.notStored,
     unconfirmed: written.unconfirmed,
-    cannot_be_stored: written.cannotStore,
+    cannot_be_stored: sorted.tooLarge + written.cannotStore,
     not_yet_imported: left,
     monthly: { ...monthly(), this_import_uses: written.stored },
     notes,

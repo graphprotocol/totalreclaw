@@ -2684,6 +2684,7 @@ async function runOwnImport(
       core: guardCore() as unknown as OwnImportDeps['core'],
       guard: guardCore(),
       stateDir: nodePath.dirname(CREDENTIALS_PATH),
+      eoa: accountAddress(CONFIG.recoveryPhrase),
       plan: async () => plan,
       existing: async () => {
         const all = await exportAllFacts(owner, auth, key, null);
