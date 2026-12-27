@@ -140,7 +140,7 @@ class TestPiiModule:
 
 REASON_TEXT = "User pays by card at the market"
 REASON = f"the card is {CARD}"
-SPLIT_NOT_SEEN = [("Set a new PIN code for the phone", "4821"), ("4821", "my PIN code")]
+SPLIT_NOT_SEEN = [("Set a new PIN code for the phone", "4821")]
 
 
 class TestEveryStoredField:
@@ -156,6 +156,8 @@ class TestEveryStoredField:
         for text, reason in SPLIT_NOT_SEEN:
             assert pii.check(f"{text} {reason}").is_allow
             assert pii.check_memory(text, reason).is_allow
+        # Both orders are read.
+        assert pii.check_memory("4821", "my PIN code").category == "password"
         # The value whole in the text, whatever the reason says.
         assert pii.check_memory("User's PIN code is 4821", "it changed").category == "password"
         assert pii.check_memory("User has a form", FLAG_TEXT).decision == "flag"
@@ -1097,3 +1099,20 @@ def test_the_text_is_read_with_each_detail():
     )])
     result, _ = pii.screen_summary("My bank PIN code", {"key_outcomes": ["Trip planned", "4821"]})
     assert result.decision == "block"
+
+
+@pytest.mark.parametrize("text,others", [
+    ("Note", ["PIN code", "4821"]),  # two details, without the text
+    ("Note", ["4821", "PIN code"]),  # in the other order
+    ("My card number is 4111 1111", ["1111 1111"]),  # not two lines
+    ("x" * 17_000 + " My bank PIN code", ["4821"]),
+    ("4821 " + "x" * 17_000, ["My bank PIN code"]),
+])
+def test_every_two_parts_are_read_together(text, others):
+    assert pii.check_memory(text, others=others).decision == "block"
+
+
+def test_above_200_parts_the_text_is_read_with_each():
+    others = [f"item {i}" for i in range(250)]
+    assert pii.check_memory("My bank PIN code", others=[*others, "4821"]).decision == "block"
+    assert pii.check_memory("Trip", others=others).decision == "allow"

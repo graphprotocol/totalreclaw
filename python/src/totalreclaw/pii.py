@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import itertools
 import json
 import logging
 import secrets
@@ -38,7 +39,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional, TypeVar
+from typing import Any, Iterable, Iterator, Optional, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -90,17 +91,40 @@ def check(text: str) -> PiiResult:
 _CODE_KEYS = frozenset({"subtype", "session_id", "source_message_ids", "import_source"})
 
 
+#: Above this many parts, pairs are read only of the text with each other part.
+_MAX_PAIR_PARTS = 200
+#: A part longer than this is read in a pair only by its two ends.
+_LONG_PART = 16_000
+_PART_END = 500
+
+
+def _read_together(parts: list[str]) -> Iterator[str]:
+    """The texts in which a value split over the parts of one memory shows
+    ("PIN code" in one, the number in another): every two parts in both orders,
+    and all of them. *parts* starts with the text. Joined with a space: a card
+    number or an IBAN is not read over two lines."""
+    if len(parts) < 2:
+        return
+    ends = [p if len(p) <= _LONG_PART else f"{p[:_PART_END]} {p[-_PART_END:]}" for p in parts]
+    if len(parts) <= _MAX_PAIR_PARTS:
+        pairs: Iterable[tuple[str, str]] = itertools.permutations(ends, 2)
+    else:
+        pairs = (pair for p in ends[1:] for pair in ((ends[0], p), (p, ends[0])))
+    yield from (f"{a} {b}" for a, b in pairs)
+    yield " ".join(parts)
+
+
 def _blocked_fields(
     text: str, reasoning: Optional[str], others: Iterable[str],
 ) -> tuple[list[tuple[str, PiiResult]], Optional[PiiResult]]:
     """``(field, result)`` for each blocked field, and the first flag."""
-    details = [f for f in (reasoning, *others) if f]
-    results = [(field, check(field)) for field in [text, *details]]
-    # Each detail is also read next to the text: "PIN code" and "4821".
-    for detail in details:
-        joined = f"{text}\n{detail}"
+    parts = [text] + [str(f) for f in (reasoning, *others) if f]
+    results = [(field, check(field)) for field in parts]
+    seen = {(r.decision, r.category) for _, r in results if not r.is_allow}
+    for joined in _read_together(parts):
         result = check(joined)
-        if result.category not in {r.category for _, r in results if r.decision == "block"}:
+        if not result.is_allow and (result.decision, result.category) not in seen:
+            seen.add((result.decision, result.category))
             results.append((joined, result))
     blocked = [(field, r) for field, r in results if r.decision == "block"]
     return blocked, next((r for _, r in results if not r.is_allow), None)
@@ -146,7 +170,7 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
             removed |= {str(r.category) for _, r in results if not r.is_allow}
             value = [item for item, r in results if r.is_allow]
             # Two harmless entries can hold one value: "PIN code" and "4821".
-            joined = check("\n".join(str(item) for item in value))
+            joined = check(" ".join(str(item) for item in value))
             if len(value) > 1 and not joined.is_allow:
                 removed.add(str(joined.category))
                 value = []
@@ -165,7 +189,7 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
     if (single or entries) and result.decision != "block":
         # All of it goes into one memory: "PIN code" and "4821". An imported
         # Crystal holds its narrative in a single field, not in the text.
-        for joined in ["\n".join([text, *single, *entries]), *(f"{text}\n{v}" for v in entries)]:
+        for joined in _read_together([text, *single, *entries]):
             together = check(joined)
             # A check that cannot run is not a pass.
             if together.decision == "block" or together.category == FILTER_ERROR_CATEGORY:
