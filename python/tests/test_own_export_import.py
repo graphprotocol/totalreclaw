@@ -256,3 +256,61 @@ def test_the_tool_works_on_every_plan_and_only_in_a_direct_chat(env, monkeypatch
     monkeypatch.setattr(chat_gate, "_is_sub_agent", lambda: True)
     out = json.loads(asyncio.run(import_tools.import_from(dict(args), State(), session_id=CONV)))
     assert out["error"] == "direct_chat_only"
+
+
+def test_a_forgotten_and_sensitive_memory_is_never_quoted(env):
+    env[0].forget_ledger.record("old-9", CARD)
+    preview = _run(env, content=_file({"text": CARD}))
+    assert preview["forgotten"] == [{"n": 1, "category": preview["forgotten"][0]["category"]}]
+    assert "4111" not in json.dumps(preview)
+
+
+def test_an_unreadable_forgotten_list_refuses_the_import(env):
+    ledger = env[0].forget_ledger
+    ledger.path.parent.mkdir(parents=True, exist_ok=True)
+    ledger.path.write_bytes(b"damaged")
+    out = _run(env, content=_file({"text": "Ann keeps bees"}))
+    assert out["error"] == "forgotten_list_unreadable" and env[1] == []
+
+
+def test_the_preview_makes_no_embedding(env, monkeypatch):
+    env[0].forget_ledger.record("old-9", "Ann owns a red kayak")
+    asked: list = []
+    monkeypatch.setattr(own_export, "get_embedding", lambda t: asked.append(t))
+    _run(env, content=_file(*[{"text": f"Ann fact number {i}"} for i in range(30)]))
+    assert asked == []
+
+
+def test_a_memory_forgotten_by_meaning_is_found_before_the_write(env, monkeypatch):
+    env[0].forget_ledger.record("old-9", "Ann owns a red kayak")
+    real = own_export.write_hit
+    monkeypatch.setattr(
+        own_export, "write_hit",
+        lambda t, e, entries: {"decision": "restates"} if "paddles" in t else real(t, e, entries),
+    )
+    content = _file({"text": "Ann paddles a crimson boat"}, {"text": "Ann keeps bees"})
+    preview, done = _import(env, content)
+    assert preview["forgotten_left_out"] == 0 and done["imported"] == 1 and not done["complete"]
+    assert done["forgotten"][0]["n"] == 1
+    _answer()
+    out = _run(env, content=content, confirm_token=done["confirm_token"], include_forgotten=[1])
+    assert out["imported"] == 1
+
+
+@pytest.mark.parametrize("metadata", [
+    {"note": 4111111111111111}, {"4111 1111 1111 1111": "x"}, {"a": {"b": CARD}, "a.b": "x"},
+])
+def test_metadata_is_checked_whole(env, metadata):
+    preview = _run(env, content=_file({"text": "Ann keeps bees", "metadata": metadata}))
+    assert preview["sensitive_left_out"] == 1
+
+
+def test_a_bad_entity_or_a_huge_memory_does_not_stop_the_rest(env):
+    huge = " ".join(f"w{i}" for i in range(3000))
+    content = _file(
+        {"text": huge},
+        {"text": "Ann keeps bees", "entities": [{"name": "Ann", "type": "alien"},
+                                                {"name": "bee", "type": "concept", "role": 3}]},
+    )
+    _, done = _import(env, content)
+    assert done["imported"] == 1 and done["cannot_be_stored"] == 1 and "confirm_token" not in done
