@@ -911,6 +911,21 @@ describe('the size of one operation', () => {
     expect(Math.max(...sizes)).toBeLessThanOrEqual(60_000);
   });
 
+  test('after a larger batch reverts on the chain, the rest goes at 32,000', async () => {
+    const base = measured();
+    const out = await run({
+      ...base,
+      send: async (records, payloads, blocked) => {
+        if (sizes.length > 0) return base.send(records, payloads, blocked);
+        sizes.push(payloads.reduce((n, p) => n + p.length, 0));
+        return { success: false, txHash: '0x1' };
+      },
+    });
+    expect(out).toMatchObject({ complete: true, imported: 30 });
+    expect(sizes[0]).toBeGreaterThan(32_000);
+    expect(Math.max(...sizes.slice(1))).toBeLessThanOrEqual(32_000);
+  });
+
   test('after a larger batch is refused unsent, the rest goes at 32,000', async () => {
     const out = await run(measured(() => Object.assign(new Error('refused'), { userOpNotSent: true })));
     expect(out).toMatchObject({ complete: true, imported: 30 });
@@ -956,6 +971,29 @@ describe('stopping a running import', () => {
     expect(fresh).toMatchObject({ preview: true, already_in_your_account: out.imported });
     expect(sends).toBe(1);
   });
+
+  test.each([
+    ['busy', () => new RelayBusyError(30, 'https://relay.invalid')],
+    ['failing', () => Object.assign(new Error('the service is down'), { userOpNotSent: true })],
+  ])('a stop during a send that then fails (%s) does not wait', async (_what, failure) => {
+    let release = (): void => {};
+    const given: ImportDeps = {
+      ...deps(),
+      sleep: () => new Promise<void>(() => {}),
+      send: async () => {
+        await new Promise<void>((resolve) => { release = resolve; });
+        throw failure();
+      },
+    };
+    const { run } = await start(given, many());
+    await settle();
+    const stopping = importOwnExport(given, { stop: true });
+    await settle();
+    release();
+    const out = JSON.parse((await stopping).content[0].text);
+    await run;
+    expect(out).toMatchObject({ stopped: 'user', imported: 0, finished: false });
+  }, 10_000);
 
   test('a stop ends a wait at once', async () => {
     const given: ImportDeps = { ...deps(), sleep: () => new Promise<void>(() => {}) };

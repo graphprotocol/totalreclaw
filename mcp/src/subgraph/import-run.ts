@@ -244,6 +244,8 @@ async function modelWorks(deps: ImportDeps): Promise<boolean> {
 async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock: () => boolean): Promise<Written> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const pause = async (ms: number): Promise<void> => {
+    // A stop that came during the send has nothing left to wake.
+    if (job.stop) return;
     job.waiting = true;
     await Promise.race([sleep(ms), new Promise<void>((resolve) => { job.wake = resolve; })]);
     job.waiting = false;
@@ -375,6 +377,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     // Certainly not stored: these can be tried again.
     let again: Item[] = [];
     let error: unknown;
+    let reverted = false;
     try {
       const sent = await sendFactGroups({
         core: deps.guard,
@@ -416,6 +419,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
         if (report.failed) {
           const byPlace = new Map(groups.map((g) => [g.item.n, g.item]));
           again = report.results.flatMap((r) => (r.status === 'not_stored' ? [byPlace.get(r.index as number) as Item] : []));
+          reverted = sent.error === undefined;
           error = sent.error ?? new Error('The write failed on-chain.');
         }
       }
@@ -443,7 +447,8 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     out.error = error;
     const refusal = refusalIn(error);
     // A larger batch that was certainly not stored: the usual size for the rest of the run.
-    if (bytes > MAX_BATCH_BYTES && submitOutcome(error) === 'refused' && !busyIn(error)) maxBytes = MAX_BATCH_BYTES;
+    const notStored = reverted || submitOutcome(error) === 'refused';
+    if (bytes > MAX_BATCH_BYTES && notStored && !busyIn(error)) maxBytes = MAX_BATCH_BYTES;
     // A write the service cannot take: one by one, so that only the bad one stays out.
     if (refusal instanceof WriteRejected) {
       if (again.length > 1) {
