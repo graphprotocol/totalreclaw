@@ -183,31 +183,82 @@ def _restates(item: dict, entries: list[dict], words_only: bool = False) -> bool
     return any(hit(t, None) for t in free if isinstance(t, str) and t)
 
 
+def _key(memory: dict) -> tuple:
+    """What makes two memories the same one: the text, the type and, for a
+    session summary, its content (its text can be only a title)."""
+    kind = memory.get("type") or "claim"
+    content = ""
+    if kind == "summary":
+        meta = memory.get("metadata") or {}
+        content = json.dumps(
+            {k: v for k, v in meta.items() if k not in ("session_id", "import_source")},
+            sort_keys=True, ensure_ascii=False, default=str,
+        )
+    return (totalreclaw_core.normalize_text(memory.get("text") or ""), kind, content)
+
+
+def _variant(memory: dict) -> tuple:
+    return (bool(memory.get("pinned")), memory.get("scope") or "unspecified")
+
+
+def _held(entries: list[dict]) -> dict:
+    """``key -> {(pinned, scope)}`` of memories the account already has, read
+    as a file is read so that both sides are compared in one form."""
+    held: dict = {}
+    # In parts: the reader has limits of a file, and an account has none.
+    for start in range(0, len(entries), 2000):
+        part = entries[start:start + 2000]
+        read = json.loads(totalreclaw_core.read_export_file(json.dumps({
+            "format": "totalreclaw-export", "version": 1, "count": len(part), "facts": part,
+        }, ensure_ascii=False, default=str)))
+        if read.get("error"):  # never "nothing is there": that would store all twice
+            raise RuntimeError(f"cannot compare with the account: {read['error']}")
+        for memory in read.get("memories") or []:
+            held.setdefault(_key(memory), set()).add(_variant(memory))
+    return held
+
+
+def _written_entry(blob: str) -> dict:
+    claim = json.loads(blob)
+    entry = {k: claim[k] for k in ("text", "type", "scope", "metadata") if claim.get(k)}
+    entry["pinned"] = claim.get("pin_status") == "pinned"
+    return entry
+
+
+def _forget_wish(memory: dict) -> bool:
+    """Core refuses a text that reads like a wish to forget, whatever the list holds."""
+    texts = [memory.get("text"), memory.get("reasoning"), *_other_texts(memory)]
+    return any(
+        (core_check(t, None, []) or {}).get("decision") == "request"
+        for t in texts if isinstance(t, str) and t
+    )
+
+
 def _sort(
-    client, memories: list[dict], have: set, unsure: set, yes_sensitive: set, found: set,
+    client, memories: list[dict], have: dict, unsure: set, yes_sensitive: set, found: set,
 ) -> dict:
     """*unsure*: texts of writes that are not confirmed. *found*: places an
     earlier write of this import found to restate a forgotten memory."""
     out: dict = {
         "to_store": [], "already_there": 0, "unsure": 0, "repeated": 0, "forgotten": [], "sensitive": [],
-        "expired": 0,
+        "expired": 0, "other_marks": 0, "forget_wish": 0,
     }
-    seen: set = set()
+    seen: dict = {}  # key -> (pinned, scope) of the first one in the file
     entries = ledger_entries(client)
     now = time.time()
     for n, memory in enumerate(memories, start=1):
         item: dict = {"n": n, "memory": memory}
-        key = totalreclaw_core.normalize_text(memory["text"])
+        key = _key(memory)
         if key in have:
-            out["already_there"] += 1
+            out["already_there" if _variant(memory) in have[key] else "other_marks"] += 1
             continue
         if key in unsure:  # not written again, and not counted as stored
             out["unsure"] += 1
             continue
         if key in seen:
-            out["repeated"] += 1
+            out["repeated" if _variant(memory) == seen[key] else "other_marks"] += 1
             continue
-        seen.add(key)
+        seen[key] = _variant(memory)
         ends = _time_of(memory.get("expires_at"))
         if ends is not None and ends <= now:
             out["expired"] += 1
@@ -215,6 +266,9 @@ def _sort(
         checked = pii.check_memory(memory["text"], memory.get("reasoning"), _other_texts(memory))
         if checked.decision == "block" or checked.category == pii.FILTER_ERROR_CATEGORY:
             item["category"] = str(checked.category)  # its text is never quoted
+        if _forget_wish(memory):  # its own reason: nothing was forgotten by it
+            out["forget_wish"] += 1
+            continue
         # The id of a file only leaves a memory out. It never releases an entry.
         if entries and (
             n in found
@@ -250,6 +304,8 @@ def _ending(file: dict, sorted_: dict, cannot: int, pending: int) -> tuple[bool,
         (sorted_["expired"], "expired"),
         (file["rejected"], "that cannot be read from the file"),
         (cannot, "too long or not a valid memory"),
+        (sorted_["other_marks"], "already in your account with another pin or scope"),
+        (sorted_["forget_wish"], "that read like a wish to forget something"),
     ]
     total = sum(n for n, _ in left_out)
     if pending:
@@ -279,6 +335,8 @@ def _counts(file: dict, sorted_: dict) -> dict:
         "not_confirmed": sorted_["unsure"],
         "expired": sorted_["expired"],
         "cannot_be_read": file["rejected"],
+        "other_pin_or_scope": sorted_["other_marks"],
+        "forget_wish_left_out": sorted_["forget_wish"],
         "forgotten_left_out": len(sorted_["forgotten"]),
     }
     out["sensitive_left_out"] = len(sorted_["sensitive"])
@@ -460,13 +518,13 @@ async def _write(
                 if client.forget_ledger.unreadable:
                     raise _Stopped()
                 pending = ledger_for(client).pending_ids()
-                written = {}  # text -> True while that write is not confirmed
+                written = {}  # key -> True while that write is not confirmed
                 for fact_id, blob, _ in ledger_for(client).blobs():
-                    key = totalreclaw_core.normalize_text(json.loads(blob).get("text") or "")
-                    written[key] = written.get(key, True) and fact_id in pending
+                    for key in _held([_written_entry(blob)]):
+                        written[key] = written.get(key, True) and fact_id in pending
                 for item, fact in list(zip(sending, facts)):
                     forgotten = bool(entries) and _restates(item, entries)
-                    unsure = written.get(totalreclaw_core.normalize_text(fact["text"]))
+                    unsure = written.get(_key(item["memory"]))
                     if forgotten or unsure is not None:
                         sending.remove(item)
                         facts.remove(fact)
@@ -641,17 +699,17 @@ async def import_own_export(
 
     unreadable: list[str] = []
     existing = await client.export_all(unreadable=unreadable)
-    have = {totalreclaw_core.normalize_text(f.get("text") or "") for f in existing}
     # Also what this process wrote and the index may not show yet.
     # Of them, only a confirmed write counts as stored.
     pending = ledger_for(client).pending_ids()
-    unsure: set = set()
+    confirmed, waiting = [], []
     for fact_id, blob, _ in ledger_for(client).blobs():
-        key = totalreclaw_core.normalize_text(json.loads(blob).get("text") or "")
-        (unsure if fact_id in pending else have).add(key)
+        (waiting if fact_id in pending else confirmed).append(_written_entry(blob))
+    have = _held(list(existing) + confirmed)
+    unsure = set(_held(waiting))
     # Without a valid token nothing is left in by name: the preview lists it all.
     sorted_ = _sort(
-        client, file["memories"], have, unsure - have,
+        client, file["memories"], have, unsure - set(have),
         agreed_sensitive if valid else set(),
         grant["found"] if valid else set(),
     )

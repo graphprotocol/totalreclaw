@@ -671,3 +671,39 @@ def test_a_text_written_during_the_pause_is_counted(background, monkeypatch, con
     answer = run.answer
     assert answer["imported"] == 29 and answer["complete"] is confirmed
     assert (answer["already_in_your_account"], answer["not_confirmed"]) == ((1, 0) if confirmed else (0, 1))
+
+
+def _summary(outcome, **extra):
+    return {"text": "Trip planning", "type": "summary",
+            "metadata": {"subtype": "session_crystal", "key_outcomes": [outcome]}, **extra}
+
+
+def test_two_summaries_with_one_title_are_two_memories(env):
+    content = _file(_summary("booked Porto"), _summary("booked Lyon"))
+    preview, done = _import(env, content)
+    assert preview["to_import"] == 2 and done["imported"] == 2 and done["complete"]
+    again = _run(env, content=content)
+    assert again["already_in_your_account"] == 2 and again["complete"]
+
+
+def test_the_same_text_with_another_pin_or_scope_is_counted_on_its_own(env):
+    _import(env, _file({"text": "Ann keeps bees"}))
+    content = _file(
+        {"text": "Ann keeps bees", "pinned": True}, {"text": "Ann rows"}, {"text": "Ann rows", "scope": "work"})
+    preview = _run(env, content=content)
+    assert preview["other_pin_or_scope"] == 2 and preview["to_import"] == 1
+    assert preview["already_in_your_account"] == 0 and preview["repeated_in_file"] == 0
+    _answer()
+    done = _run(env, content=content, confirm_token=preview["confirm_token"])
+    assert done["imported"] == 1 and done["finished"] and not done["complete"]
+    assert "2 already in your account with another pin or scope" in done["message"]
+
+
+def test_a_wish_to_forget_is_its_own_reason(env):
+    content = _file({"text": "User asked the assistant to forget that Ines proposed PgBouncer"},
+                    {"text": "Ann keeps bees"})
+    preview, done = _import(env, content)
+    assert preview["forget_wish_left_out"] == 1 and preview["forgotten_left_out"] == 0
+    assert done["imported"] == 1 and done["finished"] and not done["complete"]
+    assert "1 that read like a wish to forget something" in done["message"]
+    assert "you had forgotten" not in done["message"]
