@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { SharedForgottenList } from '../src/forget/ledger';
 import { encrypt } from '../src/subgraph/crypto';
 import { resetReadBlock, setReadBlockLogger } from '../src/subgraph/read-block';
 import { writeExportFile } from '../src/subgraph/export';
@@ -214,4 +215,33 @@ test('a memory removed here is not exported while the index still lists it', asy
   recentWrites.recordTombstone(OWNER, id(902));
   const out = await run({ format: 'json' });
   expect(out.facts.map((f: { text: string }) => f.text)).toEqual(['kept']);
+});
+
+test('the rows every client runs (tests/parity/fixtures/export-rows-v1.json)', async () => {
+  const fixture = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '../../tests/parity/fixtures/export-rows-v1.json'), 'utf8'),
+  ) as {
+    stored_at: number;
+    rows: Array<{ id: string; case: string; blob: unknown; forgotten?: boolean; expect: Record<string, unknown> | 'unreadable' | 'left out'; absent?: string[] }>;
+  };
+  rows = fixture.rows.map((r) => ({
+    id: r.id,
+    encryptedBlob: r.blob === null ? 'ab'.repeat(48) : seal(typeof r.blob === 'string' ? r.blob : JSON.stringify(r.blob)),
+    encryptedEmbedding: null,
+    createdAt: String(fixture.stored_at),
+    timestamp: String(fixture.stored_at),
+  }));
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const forgotten = new SharedForgottenList(dir, OWNER, KEY, () => require('@totalreclaw/core'));
+  for (const r of fixture.rows) if (r.forgotten) forgotten.add({ id: r.id, text: (r.blob as { text: string }).text });
+
+  const out = await run({ format: 'json' });
+  const byId = new Map<string, Record<string, unknown>>(out.facts.map((f: { id: string }) => [f.id, f]));
+  expect(out.unreadable).toBe(fixture.rows.filter((r) => r.expect === 'unreadable').length);
+  expect([...byId.keys()].sort()).toEqual(fixture.rows.filter((r) => typeof r.expect === 'object').map((r) => r.id).sort());
+  for (const r of fixture.rows) {
+    if (typeof r.expect !== 'object') continue;
+    expect({ case: r.case, ...byId.get(r.id) }).toMatchObject({ case: r.case, ...r.expect });
+    for (const key of r.absent ?? []) expect(byId.get(r.id)).not.toHaveProperty(key);
+  }
 });
