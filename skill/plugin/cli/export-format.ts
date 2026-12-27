@@ -35,6 +35,9 @@ export interface ExportedFact {
   import_source?: string;
   session_id?: string;
   agent_name?: string;
+  confidence?: number;
+  expires_at?: string;
+  superseded_by?: string;
 }
 
 const text = (value: unknown): string | undefined =>
@@ -75,13 +78,16 @@ export function toExportedFact(id: string, plain: string, storedAt: string): Exp
         }))
       : undefined;
 
+  // Some early current-format rows hold importance from 0 to 1.
+  const fraction = typeof raw.importance === 'number' && raw.importance > 0 && raw.importance < 1;
+
   const fact: ExportedFact = {
     id,
     text: body,
     metadata: nested,
     created_at: text(v1?.createdAt) ?? text(raw.ea) ?? text(nested.created_at) ?? stored ?? new Date(0).toISOString(),
     type,
-    importance: v1?.importance ?? doc.importance,
+    importance: fraction ? Math.max(1, Math.round((raw.importance as number) * 10)) : v1?.importance ?? doc.importance,
     timestamp: stored ? `${stored.slice(0, 10)} ${stored.slice(11, 19)} UTC` : '',
     source: text(v1 ? raw.source : nested.source),
     scope: v1 ? text(raw.scope) : undefined,
@@ -92,6 +98,9 @@ export function toExportedFact(id: string, plain: string, storedAt: string): Exp
     import_source: text(nested.import_source),
     session_id: text(nested.session_id),
     agent_name: text(raw.agent_name) ?? text(nested.agent_name),
+    confidence: v1 && typeof raw.confidence === 'number' ? raw.confidence : undefined,
+    expires_at: v1 ? text(raw.expires_at) : undefined,
+    superseded_by: v1 ? text(raw.superseded_by) : undefined,
   };
   return JSON.parse(JSON.stringify(fact)) as ExportedFact;
 }
@@ -101,28 +110,58 @@ const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 export const unreadableNote = (unreadable: number): string =>
   `INCOMPLETE: ${unreadable} memories could not be read and are NOT in this export.`;
 
-export function toMarkdown(facts: ExportedFact[], unreadable: number): string {
+export const FORGOTTEN_UNREAD_NOTE =
+  'The list of forgotten memories cannot all be read, so this export may hold memories that were forgotten.';
+
+export function toMarkdown(facts: ExportedFact[], unreadable: number, forgottenUnread = false): string {
   if (facts.length === 0) return '*No memories stored.*';
   const lines = facts.map((f) => {
     const about = Object.entries(f)
       .filter(([key]) => !['id', 'text', 'type', 'timestamp', 'entities', 'metadata'].includes(key))
       .map(([key, value]) => `${key}: ${oneLine(String(value))}`);
+    // A session summary keeps much of its content here.
+    for (const [key, value] of Object.entries(f.metadata)) {
+      if (Object.hasOwn(f, key)) continue; // shown above
+      about.push(`${key}: ${oneLine(typeof value === 'string' ? value : JSON.stringify(value))}`);
+    }
     if (f.entities) about.push(`entities: ${f.entities.map((e) => oneLine(`${e.name} (${e.type})`)).join(', ')}`);
     return `- **[${f.type}]** ${oneLine(f.text)}\n  ${[`id: ${f.id}`, ...about].join(' | ')}`;
   });
-  const warning = unreadable > 0 ? `**${unreadableNote(unreadable)}**\n\n` : '';
-  return `# Exported Memories (${facts.length})\n\n${warning}${lines.join('\n')}`;
+  const warnings = [
+    ...(unreadable > 0 ? [unreadableNote(unreadable)] : []),
+    ...(forgottenUnread ? [FORGOTTEN_UNREAD_NOTE] : []),
+  ].map((w) => `**${w}**\n\n`).join('');
+  return `# Exported Memories (${facts.length})\n\n${warnings}${lines.join('\n')}`;
+}
+
+/** What the JSON file and the JSON answers say about an export that may be wrong. */
+export const exportWarnings = (unreadable: number, forgottenUnread: boolean): Record<string, unknown> => ({
+  ...(unreadable > 0 ? { incomplete: true, incomplete_note: unreadableNote(unreadable) } : {}),
+  ...(forgottenUnread ? { forgotten_check: FORGOTTEN_UNREAD_NOTE } : {}),
+});
+
+function countBy(facts: ExportedFact[], key: 'type' | 'source'): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const f of facts) {
+    const value = f[key];
+    if (value) out[value] = (out[value] ?? 0) + 1;
+  }
+  return out;
 }
 
 /** The content of an export file. The JSON form is `totalreclaw-export` version 1. */
-export function toFileContent(facts: ExportedFact[], unreadable: number, format: ExportFormat, now: Date): string {
-  if (format === 'markdown') return `${toMarkdown(facts, unreadable)}\n`;
+export function toFileContent(
+  facts: ExportedFact[], unreadable: number, format: ExportFormat, now: Date, forgottenUnread = false,
+): string {
+  if (format === 'markdown') return `${toMarkdown(facts, unreadable, forgottenUnread)}\n`;
   return `${JSON.stringify({
     format: 'totalreclaw-export',
     version: 1,
     exported_at: now.toISOString(),
     count: facts.length,
-    ...(unreadable > 0 ? { incomplete: true, unreadable } : {}),
+    ...(unreadable > 0 ? { unreadable } : {}),
+    ...exportWarnings(unreadable, forgottenUnread),
+    summary: { by_type: countBy(facts, 'type'), by_source: countBy(facts, 'source') },
     facts,
   }, null, 2)}\n`;
 }

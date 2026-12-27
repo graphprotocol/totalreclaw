@@ -17,6 +17,7 @@
 import { CONFIG } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { decrypt } from '../crypto/crypto.js';
+import { TOMBSTONE_BLOB_HEX } from '../forget/recent-writes.js';
 import { byPayloadId, toPayloadId } from '../subgraph/fact-ids.js';
 import { toExportedFact, type ExportedFact } from './export-format.js';
 
@@ -33,6 +34,12 @@ interface FactRow {
   id: string;
   encryptedBlob: string;
   timestamp: string;
+}
+
+/** What a removal leaves (nothing, zeros, or the marker) is not a memory. */
+function isRemovalStub(hex: string): boolean {
+  const bare = hex.replace(/^0x/i, '').toLowerCase();
+  return /^0*$/.test(bare) || bare === TOMBSTONE_BLOB_HEX;
 }
 
 /**
@@ -53,6 +60,7 @@ export async function exportAllFacts(
   const relayUrl = CONFIG.serverUrl || 'https://api.totalreclaw.xyz';
   const subgraphUrl = `${relayUrl}/v1/subgraph`;
   const PAGE_SIZE = 1000;
+  const RETRY_PAGE_SIZE = 100;
 
   async function gql<T>(
     query: string,
@@ -86,43 +94,52 @@ export async function exportAllFacts(
     throw new Error(`export could not read the vault (${why}); nothing was exported. Try again.`);
   }
 
+  const rows: FactRow[] = [];
+  let lastId = '';
+  let size = PAGE_SIZE;
+
+  const readPage = async (): Promise<FactRow[]> => {
+    const after = lastId !== '';
+    const { facts } = await gql<{ facts?: FactRow[] }>(
+      after
+        ? `query($owner:Bytes!,$first:Int!,$lastId:String!){facts(where:{owner:$owner,isActive:true,id_gt:$lastId},first:$first,orderBy:id,orderDirection:asc){id encryptedBlob timestamp}}`
+        : `query($owner:Bytes!,$first:Int!){facts(where:{owner:$owner,isActive:true},first:$first,orderBy:id,orderDirection:asc){id encryptedBlob timestamp}}`,
+      after ? { owner: walletAddress, first: size, lastId } : { owner: walletAddress, first: size },
+    );
+    if (!Array.isArray(facts)) throw new Error('export could not read the vault (no facts in the answer); nothing was exported. Try again.');
+    return facts;
+  };
+
+  // Only an empty page ends the read: a relay may answer with fewer rows than asked.
+  for (;;) {
+    let page: FactRow[];
+    try {
+      page = await readPage();
+    } catch (err) {
+      if (size === RETRY_PAGE_SIZE) throw err;
+      size = RETRY_PAGE_SIZE; // a page that was too large to answer
+      page = await readPage();
+    }
+    if (page.length === 0) break;
+    const next = page[page.length - 1].id;
+    if (next <= lastId) throw new Error('export could not read the vault (the pages did not advance); nothing was exported. Try again.');
+    rows.push(...page);
+    lastId = next;
+  }
+
   const read: Array<{ id: string; plain: string; timestamp: string }> = [];
   let unreadable = 0;
-  let lastId = '';
-
-  while (true) {
-    const hasLastId = lastId !== '';
-    const query = hasLastId
-      ? `query($owner:Bytes!,$first:Int!,$lastId:String!){facts(where:{owner:$owner,isActive:true,id_gt:$lastId},first:$first,orderBy:id,orderDirection:asc){id encryptedBlob timestamp}}`
-      : `query($owner:Bytes!,$first:Int!){facts(where:{owner:$owner,isActive:true},first:$first,orderBy:id,orderDirection:asc){id encryptedBlob timestamp}}`;
-    const variables: Record<string, unknown> = hasLastId
-      ? { owner: walletAddress, first: PAGE_SIZE, lastId }
-      : { owner: walletAddress, first: PAGE_SIZE };
-
-    const { facts } = await gql<{ facts?: FactRow[] }>(query, variables);
-    if (!Array.isArray(facts)) throw new Error('export could not read the vault (no facts in the answer); nothing was exported. Try again.');
-    if (facts.length === 0) break;
-
-    // Exported ids are payload ids (V2 rows are `<owner>:<id>`). If both forms
-    // of one fact come back, the bare row is the fact.
-    const keep = byPayloadId(walletAddress, facts);
-    for (const f of facts) {
-      if (keep.get(toPayloadId(walletAddress, f.id)) !== f) continue;
-      // The stub a removal leaves (one zero byte) is not a memory.
-      if (/^(0x)?(00)?$/i.test(f.encryptedBlob)) continue;
-      try {
-        read.push({
-          id: toPayloadId(walletAddress, f.id),
-          plain: fromHexBlob(f.encryptedBlob, encryptionKey),
-          timestamp: f.timestamp,
-        });
-      } catch {
-        unreadable++;
-      }
+  // Exported ids are payload ids (V2 rows are `<owner>:<id>`). If both forms
+  // of one fact come back, the bare row is the fact.
+  const keep = byPayloadId(walletAddress, rows);
+  for (const f of rows) {
+    const id = toPayloadId(walletAddress, f.id);
+    if (keep.get(id) !== f || isRemovalStub(f.encryptedBlob)) continue;
+    try {
+      read.push({ id, plain: fromHexBlob(f.encryptedBlob, encryptionKey), timestamp: f.timestamp });
+    } catch {
+      unreadable++;
     }
-
-    if (facts.length < PAGE_SIZE) break;
-    lastId = facts[facts.length - 1].id;
   }
 
   const skip = hidden?.(read.map((r) => r.plain));

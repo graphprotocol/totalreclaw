@@ -24,8 +24,13 @@ const row = (id: string, plain: string) => ({
   encryptedBlob: '0x' + Buffer.from(encrypt(plain, key), 'base64').toString('hex'),
   timestamp: STORED,
 });
-const serve = (facts: unknown[]) => {
-  globalThis.fetch = (async () => new Response(JSON.stringify({ data: { facts } }))) as typeof fetch;
+/** Answers as the subgraph does: rows after the cursor, at most `cap` of them. */
+const serve = (facts: Array<{ id: string }>, cap = 1000) => {
+  globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+    const { variables } = JSON.parse(String(init?.body));
+    const after = facts.filter((f) => f.id > (variables.lastId ?? ''));
+    return new Response(JSON.stringify({ data: { facts: after.slice(0, Math.min(variables.first, cap)) } }));
+  }) as typeof fetch;
 };
 
 const current = {
@@ -137,5 +142,63 @@ try {
   assert.ok(!fs.existsSync(target));
 } finally {
   fs.rmSync(state, { recursive: true, force: true });
+}
+// The stubs that a removal leaves are no memories: empty, zeros, and the marker.
+const marker = '0x' + Buffer.from('tombstone').toString('hex');
+serve(['0x', '0x0000', marker].map((encryptedBlob, i) => ({ id: `s${i}`, encryptedBlob, timestamp: STORED })));
+assert.deepEqual(await exportAllFacts(owner, 'k', key), { facts: [], unreadable: 0 });
+
+// A relay that answers with fewer rows than asked does not end the export early.
+const many = Array.from({ length: 250 }, (_, i) => row(`m${String(i).padStart(3, '0')}`, `memory ${i}`));
+serve(many, 100);
+assert.equal((await exportAllFacts(owner, 'k', key)).facts.length, 250);
+// A cursor that does not move is an error, not an endless read or a short export.
+globalThis.fetch = (async () => new Response(JSON.stringify({ data: { facts: [many[0]] } }))) as typeof fetch;
+await assert.rejects(exportAllFacts(owner, 'k', key), /export could not read/);
+// A page that is too large to answer is asked again with fewer rows.
+serve(many);
+const answered = globalThis.fetch;
+globalThis.fetch = (async (url: string, init: { body: string }) =>
+  JSON.parse(init.body).variables.first > 100 ? new Response('', { status: 504 }) : answered(url, init)) as typeof fetch;
+assert.equal((await exportAllFacts(owner, 'k', key)).facts.length, 250);
+
+// The other taxonomy fields, and an importance written on the old 0-1 scale.
+serve([row('t', JSON.stringify({ ...current, importance: 0.7, confidence: 0.8, expires_at: '2027-01-01T00:00:00Z', superseded_by: 'z' }))]);
+const [extra] = (await exportAllFacts(owner, 'k', key)).facts;
+assert.deepEqual([extra.importance, extra.confidence, extra.expires_at, extra.superseded_by], [7, 0.8, '2027-01-01T00:00:00Z', 'z']);
+
+// A session summary's content is in both formats.
+const crystal = {
+  id: 'c', text: 'Trip planning', type: 'summary', source: 'derived', created_at: '2026-06-01T00:00:00Z', schema_version: '1.0',
+  metadata: { subtype: 'session_crystal', session_id: 's-9', key_outcomes: ['booked two nights', 'chose the train'], open_threads: ['rent bikes'], lessons: ['book early'] },
+};
+serve([row('c', JSON.stringify(crystal))]);
+const summary = (await exportAllFacts(owner, 'k', key)).facts;
+for (const content of [toMarkdown(summary, 0), toFileContent(summary, 0, 'json', now)]) {
+  for (const part of ['booked two nights', 'chose the train', 'rent bikes', 'book early']) assert.ok(content.includes(part), part);
+}
+
+// The file says what the MCP export says about itself.
+const whole = JSON.parse(toFileContent(summary, 0, 'json', now));
+assert.deepEqual(whole.summary, { by_type: { summary: 1 }, by_source: { derived: 1 } });
+assert.ok(!('incomplete_note' in whole) && !('forgotten_check' in whole));
+const unsure = JSON.parse(toFileContent(summary, 2, 'json', now, true));
+assert.match(unsure.incomplete_note, /NOT in this export/);
+assert.match(unsure.forgotten_check, /forgotten/);
+assert.ok(toMarkdown(summary, 0, true).includes(unsure.forgotten_check));
+assert.ok(exportReport(1, 0, '/x', true).includes(unsure.forgotten_check));
+
+// A file gets its name only when it is whole; an unfinished one of ours is removed later.
+const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-export-tmp-'));
+try {
+  const exports = path.join(dir2, 'exports');
+  writeExportFile(dir2, 'md', 'x', now);
+  const left = path.join(exports, 'openclaw-export-20200101T000000Z-1-ab.tmp');
+  fs.writeFileSync(left, 'half', { mode: 0o600 });
+  fs.utimesSync(left, new Date(0), new Date(0));
+  writeExportFile(dir2, 'md', 'y', now);
+  assert.deepEqual(fs.readdirSync(exports).sort(), ['openclaw-export-20261227T130000Z-2.md', 'openclaw-export-20261227T130000Z.md']);
+} finally {
+  fs.rmSync(dir2, { recursive: true, force: true });
 }
 console.log('export.test.ts: all checks passed');

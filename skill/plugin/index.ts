@@ -197,7 +197,7 @@ import { buildNativeForget } from './memory/forget-runtime.js';
 import { conversationSince } from './forget/guard.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, mayBeRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { exportAllFacts } from './cli/tr-cli-export-helper.js';
-import { toFileContent } from './cli/export-format.js';
+import { exportWarnings, toFileContent } from './cli/export-format.js';
 import { exportReport, writeExportFile } from './cli/export-file.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
@@ -4064,19 +4064,24 @@ const plugin = {
                 if (!authKeyHex || !encryptionKey) {
                   throw new Error('Auth credentials are not available. Pair first (`openclaw totalreclaw pair`).');
                 }
+                const forgotten = forgottenList();
                 const { facts, unreadable } = await exportAllFacts(
-                  accountOwner(), authKeyHex, encryptionKey, forgottenRows(forgottenList()),
+                  accountOwner(), authKeyHex, encryptionKey, forgottenRows(forgotten),
                 );
+                const forgottenUnread = !!forgotten?.unreadable;
                 const now = new Date();
                 const path = facts.length === 0 ? null : writeExportFile(
                   nodePath.dirname(CREDENTIALS_PATH),
                   opts.format === 'json' ? 'json' : 'md',
-                  toFileContent(facts, unreadable, opts.format, now),
+                  toFileContent(facts, unreadable, opts.format, now, forgottenUnread),
                   now,
                 );
                 process.stdout.write(opts.json
-                  ? JSON.stringify({ ok: true, count: facts.length, unreadable, ...(unreadable > 0 ? { incomplete: true } : {}), path }) + '\n'
-                  : exportReport(facts.length, unreadable, path));
+                  ? JSON.stringify({
+                      ok: true, count: facts.length, unreadable, ...exportWarnings(unreadable, forgottenUnread), path,
+                      ...(path ? { note: 'The file is readable text, not encrypted.' } : {}),
+                    }) + '\n'
+                  : exportReport(facts.length, unreadable, path, forgottenUnread));
               } catch (err: unknown) {
                 const message = err instanceof Error ? err.message : String(err);
                 if (opts.json) process.stdout.write(JSON.stringify({ ok: false, error: message }) + '\n');

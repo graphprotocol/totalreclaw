@@ -70,7 +70,7 @@ import {
   type FactPayload,
 } from '../subgraph/subgraph-store.js';
 import { exportAllFacts } from './tr-cli-export-helper.js';
-import { toMarkdown, unreadableNote } from './export-format.js';
+import { exportWarnings, FORGOTTEN_UNREAD_NOTE, toMarkdown, unreadableNote } from './export-format.js';
 import { applyWriteRouting, fetchBillingStatus } from '../billing/routing.js';
 import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 
@@ -582,8 +582,12 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
     ctx.encryptionKey,
     forgottenRows(ctx.forgotten),
   );
+  const forgottenUnread = ctx.forgotten.unreadable;
   if (unreadable > 0) {
     process.stderr.write(`tr: ${unreadableNote(unreadable)}\n`);
+  }
+  if (forgottenUnread) {
+    process.stderr.write(`tr: ${FORGOTTEN_UNREAD_NOTE}\n`);
   }
   process.stderr.write(
     'tr: this is readable text, not encrypted. A file you make from it may be readable by others on this computer; ' +
@@ -591,15 +595,17 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
   );
 
   if (format === 'markdown') {
-    log(toMarkdown(allFacts, unreadable));
+    log(toMarkdown(allFacts, unreadable, forgottenUnread));
     return;
   }
 
   // json format (default — both --json mode and --format=json end up here)
   if (jsonMode) {
-    log(JSON.stringify({ count: allFacts.length, unreadable, ...(unreadable > 0 ? { incomplete: true } : {}), facts: allFacts }));
+    log(JSON.stringify({ count: allFacts.length, unreadable, ...exportWarnings(unreadable, forgottenUnread), facts: allFacts }));
   } else {
     log(JSON.stringify(allFacts, null, 2));
+    // A bare array cannot say that rows are missing; the exit code does.
+    if (unreadable > 0) process.exitCode = 1;
   }
 }
 

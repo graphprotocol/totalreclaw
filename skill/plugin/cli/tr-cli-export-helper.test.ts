@@ -38,17 +38,20 @@ globalThis.fetch = (async () => new Response('', { status: 503 })) as typeof fet
 await assert.rejects(exportAllFacts(owner, 'k', key), /export could not read/);
 
 // Every page read: the facts come back.
+const later = [JSON.stringify({ data: { facts: [row(1000)] } }), JSON.stringify({ data: { facts: [] } })];
 let calls = 0;
-globalThis.fetch = (async () =>
-  new Response(++calls === 1 ? firstPage : JSON.stringify({ data: { facts: [row(1000)] } }))) as typeof fetch;
+globalThis.fetch = (async () => new Response(++calls === 1 ? firstPage : later[calls - 2])) as typeof fetch;
 const whole = await exportAllFacts(owner, 'k', key);
 assert.equal(whole.facts.length, 1001);
 assert.equal(whole.unreadable, 0);
 
 // Memories that cannot be decrypted are counted.
-const bad = (i: number) => ({ ...row(i), encryptedBlob: '0x' + '00'.repeat(48) });
-const page = (facts: unknown[]) =>
-  (globalThis.fetch = (async () => new Response(JSON.stringify({ data: { facts } }))) as typeof fetch);
+const bad = (i: number) => ({ ...row(i), encryptedBlob: '0x' + 'ab'.repeat(48) });
+// One page of rows, then the empty page that ends the read.
+const page = (facts: unknown[]) => {
+  let asked = 0;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ data: { facts: asked++ ? [] : facts } }))) as typeof fetch;
+};
 page([row(1), bad(2), bad(3)]);
 const part = await exportAllFacts(owner, 'k', key);
 assert.deepEqual([part.facts.map((f) => f.text), part.unreadable], [['t1'], 2]);

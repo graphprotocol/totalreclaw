@@ -3,47 +3,81 @@
  * read. The plugin never removes it.
  */
 
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { unreadableNote } from './export-format.js';
+import { FORGOTTEN_UNREAD_NOTE, unreadableNote } from './export-format.js';
+
+const PREFIX = 'openclaw-export-';
+const UNFINISHED = /^openclaw-export-.*\.tmp$/;
+const UNFINISHED_AGE_MS = 3_600_000;
+
+/** Removes what a killed export left behind. Finished exports are never removed. */
+function removeUnfinished(dir: string, now: number): void {
+  for (const name of fs.readdirSync(dir)) {
+    if (!UNFINISHED.test(name)) continue;
+    try {
+      const file = path.join(dir, name);
+      const stat = fs.lstatSync(file);
+      if (stat.isFile() && now - stat.mtimeMs > UNFINISHED_AGE_MS) fs.unlinkSync(file);
+    } catch {
+      // Another export removed it.
+    }
+  }
+}
+
+/** Gives the whole file its name. False when the name is taken: a link counts. */
+function publish(tmp: string, file: string): boolean {
+  try {
+    fs.linkSync(tmp, file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    // A file system without hard links.
+    if (fs.existsSync(file)) return false;
+    fs.renameSync(tmp, file);
+  }
+  return true;
+}
 
 /**
- * Writes a new file with mode 0600 in `<stateDir>/exports` (0700). Never writes
- * over a file and never through a link. The name is not the one the MCP server
- * and Hermes use, because they remove their own old exports.
+ * Writes a new file with mode 0600 in `<stateDir>/exports` (0700). The file has
+ * its name only when it is whole. Never writes over a file and never through a
+ * link. The name is not the one the MCP server and Hermes use, because they
+ * remove their own old exports.
  */
 export function writeExportFile(stateDir: string, extension: 'json' | 'md', content: string, now = new Date()): string {
   const dir = path.join(stateDir, 'exports');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!fs.lstatSync(dir).isDirectory()) throw new Error('the exports folder is a link or a file');
   fs.chmodSync(dir, 0o700);
+  removeUnfinished(dir, Date.now());
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-  for (let n = 1; ; n++) {
-    const file = path.join(dir, `openclaw-export-${stamp}${n > 1 ? `-${n}` : ''}.${extension}`);
-    let fd: number;
-    try {
-      // `wx` is O_EXCL: it fails on any name that exists, links included.
-      fd = fs.openSync(file, 'wx', 0o600);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST' && n < 100) continue;
-      throw err;
-    }
+  const tmp = path.join(dir, `${PREFIX}${stamp}-${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
+  // `wx` is O_EXCL: it fails on any name that exists, links included.
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
     try {
       fs.writeFileSync(fd, content, 'utf8');
-    } catch (err) {
+      fs.fsyncSync(fd);
+    } finally {
       fs.closeSync(fd);
-      fs.rmSync(file, { force: true }); // half a file must not look like an export
-      throw err;
     }
-    fs.closeSync(fd);
-    return file;
+    for (let n = 1; n <= 100; n++) {
+      const file = path.join(dir, `${PREFIX}${stamp}${n > 1 ? `-${n}` : ''}.${extension}`);
+      if (publish(tmp, file)) return file;
+    }
+    throw new Error('no free file name');
+  } finally {
+    fs.rmSync(tmp, { force: true });
   }
 }
 
 /** What `openclaw totalreclaw export` prints. */
-export function exportReport(count: number, unreadable: number, file: string | null): string {
-  const warning = unreadable > 0 ? `${unreadableNote(unreadable)}\n` : '';
+export function exportReport(count: number, unreadable: number, file: string | null, forgottenUnread = false): string {
+  const warning =
+    (unreadable > 0 ? `${unreadableNote(unreadable)}\n` : '') +
+    (forgottenUnread ? `${FORGOTTEN_UNREAD_NOTE}\n` : '');
   if (file === null) return `${warning}There are no memories to export.\n`;
   return (
     `${warning}Exported ${count} memories to ${file}\n` +
