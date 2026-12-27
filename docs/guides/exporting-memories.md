@@ -12,7 +12,7 @@ Ask: "Export my memories". You get JSON, which is the copy to keep. Ask for Mark
 - Nothing deletes the file: move it to a safe place, and delete it when you no longer need it.
 - If the memory service cannot be read, nothing is exported and you are told. If some memories cannot be decrypted, the export says how many are missing; try the export again.
 
-This needs an MCP server version that lists export as available. Older versions say that export is not available.
+This needs MCP server 3.10.0 or newer. Older versions say that export is not available.
 
 ## Hermes
 

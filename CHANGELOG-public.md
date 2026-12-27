@@ -2,6 +2,37 @@
 
 > **Note:** This file lists releases promoted to the public registries' stable tags. Active release-candidate work (`@rc` dist-tag on npm, `rcN` on PyPI, etc.) is tracked in the internal release-pipeline tracker, not here.
 
+## @totalreclaw/totalreclaw (OpenClaw plugin) 3.5.1
+
+**If you exported your memories with an earlier version, export again.** It left some memories out.
+
+**What's new since 3.5.0**
+- `openclaw totalreclaw export` saves a complete file: every memory with its type, importance, scope, pin and other fields. Forgotten memories are not in it. Keep the JSON file; `--format markdown` gives a copy to read.
+- The file is kept until you delete it. It is readable text, not encrypted.
+- The export tells you when something is missing.
+
+Full list: [`skill/plugin/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/skill/plugin/CHANGELOG.md).
+
+## TotalReclaw MCP server 3.10.0
+
+**What's new since 3.9.0**
+- Export works. Ask "Export my memories" and you get a complete file in `~/.totalreclaw/exports/`, to keep. Ask for Markdown if you want a copy to read.
+- The file is kept until you delete it. It is readable text, not encrypted.
+- The export tells you when something is missing. If the memory service cannot be read, nothing is exported.
+
+Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/mcp/CHANGELOG.md).
+
+## totalreclaw (Python / Hermes) 2.7.1
+
+**If you keep export files from 2.7.0 or older, copy them somewhere else now.** Those versions delete them after 24 hours.
+
+**What's new since 2.7.0**
+- The export is complete: every field of a memory, and forgotten memories are not in it.
+- The file is kept until you delete it. It is readable text, not encrypted.
+- The export tells you when something is missing.
+
+Full list: [`python/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/python/CHANGELOG.md).
+
 ## @totalreclaw/totalreclaw (OpenClaw plugin) 3.5.0 (2026-12-27)
 
 **After the update**
