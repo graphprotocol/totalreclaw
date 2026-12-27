@@ -298,12 +298,13 @@ class TestPinFact:
         src.type = "claim"
         src.source = "user"
         src.scope = None
-        src.reasoning = None
+        src.reasoning = "because of the tides " * 50  # an imported reason, stored whole
         src.entities = None
         src.confidence = 0.9
         src.volatility = None
         v1_blob = build_canonical_claim_v1(
             src,
+            whole_reason=True,
             importance=7,
             created_at="2026-07-08T10:00:00.000Z",
             claim_id="stamped-fact",
@@ -368,6 +369,7 @@ class TestPinFact:
         assert parsed["metadata"]["import_source"] == "chatgpt"
         assert parsed["pin_status"] == "pinned"
         assert parsed["superseded_by"] == "stamped-fact"
+        assert parsed["reasoning"] == src.reasoning
 
 
 # ---------------------------------------------------------------------------
