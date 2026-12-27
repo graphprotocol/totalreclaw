@@ -566,6 +566,17 @@ describe('the parts of one memory are read together', () => {
     expect(ask(['4821', '9999'], token)).not.toBeNull();
   });
 
+  test('a yes covers a pair blocked for another thing than the part inside it', () => {
+    let now = 0;
+    const store = new pii.ConfirmationStore(() => now);
+    const text = 'My passport number is AB1234567, my bank PIN code';
+    const ask = (reasoning: string, token?: unknown) =>
+      pii.screenExplicit({ text, reasoning }, token !== undefined, token, store).notice;
+    const token = ask('4821')!.confirm_token;
+    now = 60_000;
+    expect(ask('9999', token)).not.toBeNull();
+  });
+
   test('an id is not read with the text', () => {
     expect(pii.memoryDecision({ text: 'My bank PIN code', others: { session_id: '4821' } }).decision).toBe('allow');
   });

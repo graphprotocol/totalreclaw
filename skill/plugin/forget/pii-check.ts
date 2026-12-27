@@ -109,6 +109,22 @@ function ask(text: string, asked: Map<string, PiiDecision>): PiiDecision {
   return result;
 }
 
+const squeeze = (value: string): string => value.replace(/\s+/g, ' ').trim();
+
+/**
+ * One part on its own: as it is, and with every run of white space as one space,
+ * so that a number written over two lines shows. A block wins.
+ */
+function askPart(value: string, asked: Map<string, PiiDecision>): { field: string; result: PiiDecision } {
+  const first = ask(value, asked);
+  const flat = squeeze(value);
+  if (first.decision === 'block' || flat === value || flat === '') return { field: value, result: first };
+  const second = ask(flat, asked);
+  return second.decision === 'block' || first.decision === 'allow'
+    ? { field: flat, result: second }
+    : { field: value, result: first };
+}
+
 const nameTogether = (a: string, b: string): string => (a === b ? `${a} together` : `${a} and ${b} together`);
 
 /**
@@ -120,7 +136,7 @@ const nameTogether = (a: string, b: string): string => (a === b ? `${a} together
 function readTogether(parts: Part[], asked: Map<string, PiiDecision>): BlockedField[] {
   if (parts.length < 2) return [];
   // A line end inside a part hides a split number as one between parts does.
-  const flat = parts.map((p) => p.value.replace(/\s+/g, ' ').trim());
+  const flat = parts.map((p) => squeeze(p.value));
   const short = flat.map((v) => (v.length > LONG_PART ? `${v.slice(0, PART_EDGE)} ${v.slice(-PART_EDGE)}` : v));
   const hits: BlockedField[] = [];
   const read = (name: string, field: string): void => {
@@ -156,11 +172,15 @@ const entryParts = (entries: string[]): Part[] => asParts(entries.map((e): [stri
  */
 function boundFields(alone: BlockedField[], together: BlockedField[]): string[] {
   const blocks = (r: BlockedField): boolean => r.result.decision === 'block';
-  const single = alone.filter(blocks).map((r) => r.field);
-  const values = single.map((v) => v.replace(/\s+/g, ' ').trim());
-  const combined = together.filter((r) => blocks(r) && !values.some((v) => r.field.includes(v)));
+  const single = alone.filter(blocks);
+  const flat = single.map((r) => ({ value: squeeze(r.field), category: r.result.category }));
+  // A pair is blocked by the part alone only when it is blocked for the same thing.
+  const combined = together.filter((r) => blocks(r)
+    && !flat.some((s) => s.category === r.result.category && r.field.includes(s.value)));
   const pairs = combined.filter((r) => r.name !== 'all fields together');
-  return [...single, ...(pairs.length > 0 ? pairs : combined).map((r) => r.field)];
+  const covered = new Set(pairs.map((r) => r.result.category));
+  const all = combined.filter((r) => r.name === 'all fields together' && !covered.has(r.result.category));
+  return [...single, ...pairs, ...all].map((r) => r.field);
 }
 
 /**
@@ -170,7 +190,7 @@ function boundFields(alone: BlockedField[], together: BlockedField[]): string[] 
 export function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: BlockedField[]; bound: string[] } {
   const asked = m.asked ?? new Map<string, PiiDecision>();
   const fields: Array<[string, unknown]> = Object.entries({ text: m.text, reasoning: m.reasoning, ...m.others });
-  const results = asParts(fields).map(({ name, value }) => ({ name, field: value, result: ask(value, asked) }));
+  const results = asParts(fields).map(({ name, value }) => ({ name, ...askPart(value, asked) }));
   const parts = [...asParts(fields.filter(([name]) => !CODE_FIELDS.has(name))), ...entryParts(m.entries ?? [])];
   const together = readTogether(parts, asked);
   const bound = boundFields(results, together);
@@ -245,8 +265,9 @@ export function cleanSummary(
   let removed = 0;
   let failed = false;
   const categories = new Set<string>();
+  const asked = new Map<string, PiiDecision>();
   const storable = (value: string): boolean => {
-    const result = piiDecision(value);
+    const { result } = askPart(value, new Map());
     if (result.category === FILTER_ERROR_CATEGORY) failed = true;
     if (result.decision !== 'allow') categories.add(String(result.category));
     return result.decision === 'allow';
@@ -274,7 +295,6 @@ export function cleanSummary(
     }
   }
   // Asked once: a second run could fail where the first one found a value.
-  const asked = new Map<string, PiiDecision>();
   const together = readTogether([...asParts([['text', text], ...Object.entries(others)]), ...entryParts(entries)], asked);
   // A check that cannot run on it is not a pass.
   if (together.some((h) => h.result.category === FILTER_ERROR_CATEGORY)) failed = true;
