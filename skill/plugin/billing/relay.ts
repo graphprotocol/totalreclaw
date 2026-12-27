@@ -39,7 +39,7 @@
  *      contract).
  */
 
-import { noteRelayResponse, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
+import { noteRelayResponse, noteWriteRefused, noteWriteSent, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
 
 // ---------------------------------------------------------------------------
 // Low level: the single fetch site
@@ -177,6 +177,7 @@ export async function rpcWithRetry(opts: {
         rpcErr.rpcData = json.error.data;
         throw rpcErr;
       }
+      if (opts.method === 'eth_sendUserOperation') noteWriteSent();
       return json.result;
     }
 
@@ -191,8 +192,10 @@ export async function rpcWithRetry(opts: {
     // One write the relay cannot take. It was not sent on, and is not retried.
     if (resp.status === 400) {
       const code = ((await resp.json().catch(() => null)) as { error_code?: string } | null)?.error_code;
-      if (code === 'payload_too_large') throw new Error(TOO_LARGE);
-      if (code === 'payload_undecodable') throw new Error(UNREADABLE_WRITE);
+      if (code === 'payload_too_large' || code === 'payload_undecodable') {
+        noteWriteRefused();
+        throw new Error(code === 'payload_too_large' ? TOO_LARGE : UNREADABLE_WRITE);
+      }
     }
 
     // A used-up monthly allowance is told apart from every other 403 (#550, #929).

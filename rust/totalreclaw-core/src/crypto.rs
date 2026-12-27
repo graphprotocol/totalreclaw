@@ -225,8 +225,8 @@ pub fn derive_keys_from_mnemonic(mnemonic: &str) -> Result<DerivedKeys> {
 /// Validates words are in the BIP-39 wordlist but accepts invalid checksums.
 ///
 /// Deprecated (#926): a phrase with a wrong checksum is refused for new setups
-/// (see [`phrase_status`]). Kept until core 3.0 so that a vault already made
-/// from such a phrase can still be read and exported.
+/// (see [`phrase_status`]). Kept so that a vault already made from such a
+/// phrase can still be read and exported.
 #[deprecated(
     note = "bad-checksum phrases are refused for new setups (#926); use only for legacy read and export"
 )]

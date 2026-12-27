@@ -1,6 +1,6 @@
 //! Minimal protobuf encoder for TotalReclaw fact payloads.
 //!
-//! Hand-rolled wire format matching `mcp/src/subgraph/store.ts:encodeFactProtobuf()`.
+//! Hand-rolled wire format. Every record written is index scheme 1.
 //!
 //! Field numbers match server/proto/totalreclaw.proto:
 //!   1: id (string), 2: timestamp (string), 3: owner (string),
@@ -10,7 +10,7 @@
 //!   10: content_fp (string),
 //!   11: (removed in v3 — now encrypted inside field 4),
 //!   12: sequence_id (int64, server-assigned), 13: encrypted_embedding (string),
-//!   14: index_scheme (varint; 1 = keyed blind indices, absent = legacy)
+//!   14: index_scheme (varint; 1 = keyed blind indices)
 
 /// A fact payload ready for protobuf encoding and on-chain submission.
 #[derive(Debug, Clone)]
@@ -25,15 +25,7 @@ pub struct FactPayload {
     pub content_fp: String,
     pub agent_id: String,
     pub encrypted_embedding: Option<String>,
-    /// Outer protobuf schema version.
-    /// - 3 = legacy (inner blob is the pre-v1 binary format).
-    /// - 4 = Memory Taxonomy v1 (inner blob is a v1 JSON payload).
-    /// A value of 0 is treated as `DEFAULT_PROTOBUF_VERSION` for back-compat.
-    pub version: u32,
 }
-
-/// Default outer protobuf schema version (v3, for legacy callers).
-pub const DEFAULT_PROTOBUF_VERSION: u32 = 3;
 
 /// Memory Taxonomy v1 outer protobuf schema version.
 /// Signals that the inner encrypted blob is a v1 JSON payload.
@@ -44,12 +36,6 @@ pub const PROTOBUF_VERSION_V4: u32 = 4;
 /// tokenizer, stems-only, the LSH message format and `fpKeyV2`. A change to any
 /// of them is scheme 2.
 pub const INDEX_SCHEME_KEYED_V1: u32 = 1;
-
-/// Encode a fact payload as minimal protobuf wire format (legacy: UNKEYED
-/// tags, no field 14). For scheme-1 facts use [`encode_fact_protobuf_keyed`].
-pub fn encode_fact_protobuf(fact: &FactPayload) -> Vec<u8> {
-    encode_fact(fact, 0)
-}
 
 /// Encode a scheme-1 fact: field 5 sorted ascending and deduplicated, and
 /// field 14 `index_scheme = 1`. Always writes outer version 4 (`fact.version`
@@ -66,13 +52,11 @@ pub fn encode_fact_protobuf_keyed(fact: &FactPayload) -> crate::Result<Vec<u8>> 
             ));
         }
     }
-    let mut keyed = fact.clone();
-    keyed.version = PROTOBUF_VERSION_V4;
-    Ok(encode_fact(&keyed, INDEX_SCHEME_KEYED_V1))
+    Ok(encode_fact(fact))
 }
 
-/// `index_scheme == 0` writes the legacy layout byte for byte.
-fn encode_fact(fact: &FactPayload, index_scheme: u32) -> Vec<u8> {
+/// The record itself. Only [`encode_fact_protobuf_keyed`] calls it.
+fn encode_fact(fact: &FactPayload) -> Vec<u8> {
     let mut buf = Vec::with_capacity(512);
 
     // Field 1: id (string)
@@ -85,28 +69,17 @@ fn encode_fact(fact: &FactPayload, index_scheme: u32) -> Vec<u8> {
     if let Ok(blob_bytes) = hex::decode(&fact.encrypted_blob_hex) {
         write_bytes(&mut buf, 4, &blob_bytes);
     }
-    // Field 5: blind_indices (repeated string)
-    if index_scheme == 0 {
-        for index in &fact.blind_indices {
-            write_string(&mut buf, 5, index);
-        }
-    } else {
-        let sorted: std::collections::BTreeSet<&String> = fact.blind_indices.iter().collect();
-        for index in sorted {
-            write_string(&mut buf, 5, index);
-        }
+    // Field 5: blind_indices (repeated string), sorted and deduplicated
+    let sorted: std::collections::BTreeSet<&String> = fact.blind_indices.iter().collect();
+    for index in sorted {
+        write_string(&mut buf, 5, index);
     }
     // Field 6: decay_score (double)
     write_double(&mut buf, 6, fact.decay_score);
     // Field 7: is_active (bool = varint 1)
     write_varint_field(&mut buf, 7, 1);
-    // Field 8: version (int32) — 3 legacy, 4 for v1 taxonomy. 0 → default 3.
-    let version = if fact.version == 0 {
-        DEFAULT_PROTOBUF_VERSION
-    } else {
-        fact.version
-    };
-    write_varint_field(&mut buf, 8, version);
+    // Field 8: version (int32)
+    write_varint_field(&mut buf, 8, PROTOBUF_VERSION_V4);
     // Fields 9 (source) and 11 (agent_id) removed in v3 — now encrypted inside field 4
     // Field 10: content_fp (string)
     write_string(&mut buf, 10, &fact.content_fp);
@@ -115,10 +88,8 @@ fn encode_fact(fact: &FactPayload, index_scheme: u32) -> Vec<u8> {
     if let Some(ref emb) = fact.encrypted_embedding {
         write_string(&mut buf, 13, emb);
     }
-    // Field 14: index_scheme (varint) — only for keyed payloads
-    if index_scheme != 0 {
-        write_varint_field(&mut buf, 14, index_scheme);
-    }
+    // Field 14: index_scheme (varint)
+    write_varint_field(&mut buf, 14, INDEX_SCHEME_KEYED_V1);
 
     buf
 }
@@ -170,17 +141,8 @@ pub fn fact_owner(payload: &[u8]) -> Option<String> {
     owner.filter(|_| at == payload.len())
 }
 
-/// Encode a tombstone protobuf for soft-deleting a fact.
-///
-/// `version`: outer protobuf schema version (3 legacy, 4 for v1 taxonomy).
-/// A value of 0 defaults to `DEFAULT_PROTOBUF_VERSION` (3) for back-compat.
-pub fn encode_tombstone_protobuf(fact_id: &str, owner: &str, version: u32) -> Vec<u8> {
-    encode_tombstone(fact_id, owner, version, &chrono::Utc::now().to_rfc3339(), 0)
-}
-
-/// Encode a scheme-1 tombstone: [`encode_tombstone_protobuf`] with outer
-/// version 4 plus field 14 `index_scheme = 1`. A tombstone without field 14 is
-/// ignored by the keyed-scheme indexer.
+/// Encode a tombstone (soft delete): outer version 4 and field 14
+/// `index_scheme = 1`. The indexer ignores a tombstone without field 14.
 pub fn encode_tombstone_protobuf_keyed(fact_id: &str, owner: &str) -> Vec<u8> {
     encode_tombstone_protobuf_keyed_at(fact_id, owner, &chrono::Utc::now().to_rfc3339())
 }
@@ -188,16 +150,6 @@ pub fn encode_tombstone_protobuf_keyed(fact_id: &str, owner: &str) -> Vec<u8> {
 /// [`encode_tombstone_protobuf_keyed`] with an explicit timestamp (field 2),
 /// for byte-exact tests.
 pub fn encode_tombstone_protobuf_keyed_at(fact_id: &str, owner: &str, timestamp: &str) -> Vec<u8> {
-    encode_tombstone(fact_id, owner, PROTOBUF_VERSION_V4, timestamp, INDEX_SCHEME_KEYED_V1)
-}
-
-fn encode_tombstone(
-    fact_id: &str,
-    owner: &str,
-    version: u32,
-    timestamp: &str,
-    index_scheme: u32,
-) -> Vec<u8> {
     let mut buf = Vec::with_capacity(128);
 
     write_string(&mut buf, 1, fact_id);
@@ -209,16 +161,9 @@ fn encode_tombstone(
     write_double(&mut buf, 6, 0.0);
     // is_active = false
     write_varint_field(&mut buf, 7, 0);
-    let v = if version == 0 {
-        DEFAULT_PROTOBUF_VERSION
-    } else {
-        version
-    };
-    write_varint_field(&mut buf, 8, v);
+    write_varint_field(&mut buf, 8, PROTOBUF_VERSION_V4);
     // Fields 9 (source) and 11 (agent_id) removed in v3
-    if index_scheme != 0 {
-        write_varint_field(&mut buf, 14, index_scheme);
-    }
+    write_varint_field(&mut buf, 14, INDEX_SCHEME_KEYED_V1);
 
     buf
 }
@@ -284,64 +229,30 @@ mod tests {
     }
 
     #[test]
-    fn test_encode_fact_protobuf() {
+    fn test_encode_fact_protobuf_keyed() {
         let payload = FactPayload {
             id: "test-id".into(),
             timestamp: "2026-01-01T00:00:00Z".into(),
             owner: "0xABCD".into(),
             encrypted_blob_hex: "deadbeef".into(),
-            blind_indices: vec!["hash1".into(), "hash2".into()],
+            blind_indices: vec!["b".repeat(64), "a".repeat(64)],
             decay_score: 0.8,
             source: "zeroclaw_fact".into(),
             content_fp: "fp123".into(),
             agent_id: "zeroclaw".into(),
             encrypted_embedding: None,
-            version: 0, // 0 → default (v3)
         };
-        let encoded = encode_fact_protobuf(&payload);
-        assert!(!encoded.is_empty());
-        // Should contain the string "test-id" somewhere
+        let encoded = encode_fact_protobuf_keyed(&payload).unwrap();
         assert!(encoded.windows(7).any(|w| w == b"test-id"));
+        // Field 8 tag byte = (8<<3)|0 = 0x40; field 14 = 0x70, last.
+        assert!(encoded.windows(2).any(|w| w == [0x40, 4]));
+        assert!(encoded.ends_with(&[0x70, 1]));
     }
 
     #[test]
-    fn test_encode_fact_protobuf_v3_vs_v4() {
-        let base = FactPayload {
-            id: "test-id".into(),
-            timestamp: "2026-01-01T00:00:00Z".into(),
-            owner: "0xABCD".into(),
-            encrypted_blob_hex: "deadbeef".into(),
-            blind_indices: vec![],
-            decay_score: 0.8,
-            source: "".into(),
-            content_fp: "fp".into(),
-            agent_id: "".into(),
-            encrypted_embedding: None,
-            version: DEFAULT_PROTOBUF_VERSION,
-        };
-        let mut v4 = base.clone();
-        v4.version = PROTOBUF_VERSION_V4;
-        let encoded_v3 = encode_fact_protobuf(&base);
-        let encoded_v4 = encode_fact_protobuf(&v4);
-        assert_ne!(encoded_v3, encoded_v4);
-        // Field 8 tag byte = (8<<3)|0 = 0x40
-        assert!(encoded_v3.windows(2).any(|w| w == [0x40, 3]));
-        assert!(encoded_v4.windows(2).any(|w| w == [0x40, 4]));
-    }
-
-    #[test]
-    fn test_encode_tombstone_protobuf_version() {
-        // Note: encode_tombstone_protobuf uses `chrono::Utc::now()` internally
-        // so successive calls differ on the timestamp bytes. We verify the
-        // version tag byte rather than byte-for-byte equality across calls.
-        let ts_v3 = encode_tombstone_protobuf("id", "0xABCD", DEFAULT_PROTOBUF_VERSION);
-        let ts_v4 = encode_tombstone_protobuf("id", "0xABCD", PROTOBUF_VERSION_V4);
-        let ts_default = encode_tombstone_protobuf("id", "0xABCD", 0);
-        assert!(ts_v3.windows(2).any(|w| w == [0x40, 3]));
-        assert!(ts_v4.windows(2).any(|w| w == [0x40, 4]));
-        // Default (0) → v3 tag
-        assert!(ts_default.windows(2).any(|w| w == [0x40, 3]));
-        // v4 tag not present in v3 output
-        assert!(!ts_v3.windows(2).any(|w| w == [0x40, 4]));
+    fn test_encode_tombstone_protobuf_keyed() {
+        let tombstone = encode_tombstone_protobuf_keyed("id", "0xABCD");
+        assert!(tombstone.windows(2).any(|w| w == [0x40, 4]));
+        assert!(tombstone.ends_with(&[0x70, 1]));
     }
 }

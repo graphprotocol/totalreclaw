@@ -122,27 +122,6 @@ try {
   assert(true, 'decrypt with wrong key fails');
 }
 
-// ---------------------------------------------------------------------------
-// 4. Blind indices
-// ---------------------------------------------------------------------------
-console.log('\n=== Blind Indices ===');
-
-for (const tc of vectors.blind_indices.test_cases) {
-  const indices = wasm.generateBlindIndices(tc.text);
-  assertEqual(indices, tc.indices, `blind indices for "${tc.text.slice(0, 40)}..."`);
-}
-
-// ---------------------------------------------------------------------------
-// 5. Content fingerprint
-// ---------------------------------------------------------------------------
-console.log('\n=== Content Fingerprint ===');
-
-const fp = vectors.content_fingerprint;
-for (const tc of fp.test_cases) {
-  const fingerprint = wasm.generateContentFingerprint(tc.text, fp.dedup_key_hex);
-  assertEqual(fingerprint, tc.fingerprint, `fingerprint for "${tc.text.slice(0, 40)}..."`);
-}
-
 // normalizeText
 const normalized = wasm.normalizeText('  Hello   WORLD  ');
 assertEqual(normalized, 'hello world', 'normalizeText collapses whitespace');
@@ -160,76 +139,26 @@ const hasherSmall = wasm.WasmLshHasher.withParams(
   small.n_tables,
   small.n_bits
 );
-const smallHashes = hasherSmall.hash(new Float64Array(small.embedding));
-assertEqual(smallHashes, small.hashes, 'small LSH hashes match');
 assertEqual(hasherSmall.tables, small.n_tables, 'small tables getter');
 assertEqual(hasherSmall.bits, small.n_bits, 'small bits getter');
 assertEqual(hasherSmall.dimensions, small.dims, 'small dimensions getter');
 hasherSmall.free();
 
-// Real (1024d, 20 tables, 32 bits)
-const real = vectors.lsh.real;
-const embedding1024 = new Float64Array(real.dims);
-for (let i = 0; i < real.dims; i++) {
-  embedding1024[i] = Math.sin(i * 0.1) * 0.5;
-}
-// Verify first 10 match
-for (let i = 0; i < 10; i++) {
-  assert(
-    Math.abs(embedding1024[i] - real.embedding_first_10[i]) < 1e-14,
-    `embedding[${i}] matches fixture`
-  );
-}
-
-const hasherReal = new wasm.WasmLshHasher(vectors.lsh.lsh_seed_hex, real.dims);
-const realHashes = hasherReal.hash(embedding1024);
-assertEqual(realHashes, real.hashes, 'real (1024d) LSH hashes match');
-hasherReal.free();
-
 // Dimension mismatch error
 try {
   const hasher3 = new wasm.WasmLshHasher(vectors.lsh.lsh_seed_hex, 4);
-  hasher3.hash(new Float64Array([1.0, 2.0])); // wrong dims
+  hasher3.hashKeyed(new Float64Array([1.0, 2.0])); // wrong dims
   assert(false, 'should reject dimension mismatch');
 } catch (e) {
   assert(true, 'rejects dimension mismatch: ' + e.message.slice(0, 60));
 }
 
 // ---------------------------------------------------------------------------
-// 7. Protobuf encoding
+// 7. Protobuf
 // ---------------------------------------------------------------------------
 console.log('\n=== Protobuf ===');
 
-const factPayload = {
-  id: 'test-fact-id',
-  timestamp: '2026-01-01T00:00:00Z',
-  owner: '0xABCD1234',
-  encrypted_blob_hex: 'deadbeef',
-  blind_indices: ['hash1', 'hash2'],
-  decay_score: 0.8,
-  source: 'test_source',
-  content_fp: 'fp_test',
-  agent_id: 'test_agent',
-};
-
-const protobufBytes = wasm.encodeFactProtobuf(JSON.stringify(factPayload));
-assert(protobufBytes instanceof Uint8Array, 'encodeFactProtobuf returns Uint8Array');
-assert(protobufBytes.length > 0, 'protobuf is non-empty');
-// Verify the fact ID appears in the wire format
-const bytesStr = new TextDecoder().decode(protobufBytes);
-assert(bytesStr.includes('test-fact-id'), 'protobuf contains fact ID');
-
 assert(wasm.factOwner(new Uint8Array()) === undefined, 'factOwner of an unreadable record is undefined');
-const tombstoneBytes = wasm.encodeTombstoneProtobuf('fact-to-delete', '0xOwner');
-assert(tombstoneBytes instanceof Uint8Array, 'encodeTombstoneProtobuf returns Uint8Array');
-assert(tombstoneBytes.length > 0, 'tombstone is non-empty');
-const tombStr = new TextDecoder().decode(tombstoneBytes);
-assert(tombStr.includes('fact-to-delete'), 'tombstone contains fact ID');
-
-// With optional encrypted_embedding
-const factWithEmb = { ...factPayload, encrypted_embedding: 'base64encembedding' };
-const protobufWithEmb = wasm.encodeFactProtobuf(JSON.stringify(factWithEmb));
-assert(protobufWithEmb.length > protobufBytes.length, 'protobuf with embedding is larger');
 
 // ---------------------------------------------------------------------------
 // 8. Debrief

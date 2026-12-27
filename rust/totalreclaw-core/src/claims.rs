@@ -521,14 +521,6 @@ pub fn normalize_entity_name(name: &str) -> String {
     lowered.nfc().collect()
 }
 
-/// Deterministic entity ID: first 8 bytes of SHA256(normalized name) as hex.
-pub fn deterministic_entity_id(name: &str) -> String {
-    use sha2::{Digest as _, Sha256};
-    let normalized = normalize_entity_name(name);
-    let hash = Sha256::digest(normalized.as_bytes());
-    hex::encode(&hash[..8])
-}
-
 /// Parse a decrypted blob as a Claim, falling back to legacy formats per §15.2.
 pub fn parse_claim_or_legacy(decrypted: &str) -> Claim {
     if let Ok(claim) = serde_json::from_str::<Claim>(decrypted) {
@@ -1357,58 +1349,16 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_unicode_combining_same_id() {
-        // "PostgréSQL" with precomposed vs combining should yield same normalized and same ID
+    fn test_normalize_unicode_combining() {
+        // "PostgréSQL" with precomposed vs combining should yield the same normalized name
         let a = "Postgre\u{0301}SQL"; // NFD
         let b = "PostgréSQL"; // NFC precomposed
         assert_eq!(normalize_entity_name(a), normalize_entity_name(b));
-        assert_eq!(deterministic_entity_id(a), deterministic_entity_id(b));
     }
 
     #[test]
     fn test_normalize_internal_multispace() {
         assert_eq!(normalize_entity_name("Foo\t\n Bar"), "foo bar");
-    }
-
-    // === Deterministic entity ID ===
-
-    #[test]
-    fn test_entity_id_case_insensitive() {
-        let a = deterministic_entity_id("Pedro");
-        let b = deterministic_entity_id("pedro");
-        let c = deterministic_entity_id("  PEDRO  ");
-        assert_eq!(a, b);
-        assert_eq!(b, c);
-    }
-
-    #[test]
-    fn test_entity_id_different_names_differ() {
-        let a = deterministic_entity_id("Pedro");
-        let b = deterministic_entity_id("Sarah");
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn test_entity_id_format() {
-        let id = deterministic_entity_id("anything");
-        assert_eq!(id.len(), 16);
-        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
-    }
-
-    #[test]
-    fn test_entity_id_known_answer_pedro() {
-        // Known answer for cross-language parity. SHA256("pedro")[..8] as hex.
-        // Locked in as the canonical value — parity tests in TS/Python must match.
-        let id = deterministic_entity_id("pedro");
-        assert_eq!(id, "ee5cd7d5d96c8874");
-    }
-
-    #[test]
-    fn test_entity_id_known_answer_postgresql() {
-        let id = deterministic_entity_id("PostgreSQL");
-        // normalized -> "postgresql"
-        let again = deterministic_entity_id("postgresql");
-        assert_eq!(id, again);
     }
 
     // === Legacy parser ===

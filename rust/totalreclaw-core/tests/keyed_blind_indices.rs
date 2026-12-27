@@ -12,14 +12,9 @@ use std::collections::HashSet;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use totalreclaw_core::blind::{sort_dedup_tags, BlindIndexer};
-use totalreclaw_core::fingerprint::{
-    generate_content_fingerprint, generate_content_fingerprint_v2, normalize_text_v2,
-};
+use totalreclaw_core::fingerprint::{generate_content_fingerprint_v2, normalize_text_v2};
 use totalreclaw_core::lsh::LshHasher;
-use totalreclaw_core::protobuf::{
-    encode_fact_protobuf, encode_fact_protobuf_keyed, encode_tombstone_protobuf,
-    encode_tombstone_protobuf_keyed_at, FactPayload,
-};
+use totalreclaw_core::protobuf::{encode_fact_protobuf_keyed, encode_tombstone_protobuf_keyed_at, FactPayload};
 
 const FIXTURE: &str = include_str!("../../../tests/parity/fixtures/keyed-blind-indices-v1.json");
 
@@ -56,6 +51,20 @@ fn lsh_embedding(l: &Value) -> Vec<f64> {
 
 fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+/// The unkeyed tags core wrote before 3.0.0 (SHA-256 of each word and of
+/// "stem:" + its stem). Test oracle only: no tag written now may be one of these.
+fn legacy_tags(text: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for word in text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 2) {
+        out.insert(sha256_hex(word));
+        let stem = totalreclaw_core::stemmer::stem(word);
+        if stem.len() >= 2 {
+            out.insert(sha256_hex(&format!("stem:{stem}")));
+        }
+    }
+    out
 }
 
 fn is_sorted_unique(tags: &[String]) -> bool {
@@ -158,8 +167,7 @@ fn lsh_keyed_tags_match_frozen_vectors() {
     let keyed = h.hash_keyed(&emb).unwrap();
     assert_eq!(keyed, strings(&l["keyed_tags"]));
     assert_eq!(keyed.len(), 20, "tables 0, 9, 10 and 19 are all covered");
-    // Legacy hash() is unchanged and differs from the keyed tags.
-    assert_eq!(h.hash(&emb).unwrap(), strings(&l["legacy_sha256_tags"]));
+    // The unkeyed tags of the same buckets differ from the keyed tags.
     let legacy: HashSet<String> = strings(&l["legacy_sha256_tags"]).into_iter().collect();
     assert!(keyed.iter().all(|t| !legacy.contains(t)));
 }
@@ -176,8 +184,6 @@ fn content_fingerprint_v2_vectors() {
     let a = generate_content_fingerprint_v2("User prefers dark mode", &key).unwrap();
     let b = generate_content_fingerprint_v2("user  prefers DARK mode ", &key).unwrap();
     assert_eq!(a, b);
-    // v1 is untouched and is a different value.
-    assert_ne!(a, generate_content_fingerprint("User prefers dark mode", &key));
 }
 
 fn payload_from(v: &Value) -> FactPayload {
@@ -193,7 +199,6 @@ fn payload_from(v: &Value) -> FactPayload {
         content_fp: s("content_fp"),
         agent_id: s("agent_id"),
         encrypted_embedding: v["encrypted_embedding"].as_str().map(str::to_string),
-        version: v["version"].as_u64().unwrap() as u32,
     }
 }
 
@@ -258,20 +263,6 @@ fn keyed_tombstone_wire_bytes_match_frozen_vector() {
     let field14: Vec<_> = walk(&bytes).into_iter().filter(|(n, _)| *n == 14).collect();
     assert_eq!(field14.len(), 1);
     assert_eq!(field14[0].1[0], 1);
-}
-
-#[test]
-fn legacy_encoders_are_unchanged_and_carry_no_field_14() {
-    let f = fx();
-    let fact = payload_from(&f["wire"]["fact"]["input"]);
-    let legacy = encode_fact_protobuf(&fact);
-    assert!(walk(&legacy).iter().all(|(n, _)| *n != 14));
-    // Legacy keeps the caller's order and duplicates (byte-identical to before).
-    let order: Vec<String> =
-        walk(&legacy).into_iter().filter(|(n, _)| *n == 5).map(|(_, v)| String::from_utf8(v).unwrap()).collect();
-    assert_eq!(order, fact.blind_indices);
-    let tomb = encode_tombstone_protobuf("id", "0xABCD", 4);
-    assert!(walk(&tomb).iter().all(|(n, _)| *n != 14));
 }
 
 #[test]
@@ -344,10 +335,9 @@ fn stems_only_finds_every_candidate_that_word_plus_stem_found() {
         "The ties were red",
     ];
     let queries = ["preferences", "deadlines march", "run", "lisbon", "tie", "dark", "ies", "2025"];
-    let legacy = |t: &str| -> HashSet<String> { totalreclaw_core::blind::generate_blind_indices(t).into_iter().collect() };
     for q in queries {
         for fact in facts {
-            let legacy_hit = !legacy(q).is_disjoint(&legacy(fact));
+            let legacy_hit = !legacy_tags(q).is_disjoint(&legacy_tags(fact));
             let q_tags: HashSet<String> = ix.stem_tags(q).into_iter().collect();
             let f_tags: HashSet<String> = ix.stem_tags(fact).into_iter().collect();
             if legacy_hit {
@@ -395,10 +385,7 @@ fn store_tags_meet_query_trapdoors_and_pipeline_is_keyed() {
     let stored: HashSet<&String> = p.blind_indices.iter().collect();
     // "dark", "mode", "prefer" (from "preferences") and the 20 LSH tags (same embedding).
     assert_eq!(q.iter().filter(|t| stored.contains(t)).count(), 3 + 20);
-    let legacy: HashSet<String> = totalreclaw_core::blind::generate_blind_indices("User prefers dark mode")
-        .into_iter()
-        .chain(hasher.hash(&embedding.iter().map(|&x| f64::from(x)).collect::<Vec<_>>()).unwrap())
-        .collect();
+    let legacy = legacy_tags("User prefers dark mode");
     assert!(p.blind_indices.iter().chain(q.iter()).all(|t| !legacy.contains(t)));
 
     // Entity and marker tags are derived inside prepare, not passed in.
@@ -415,13 +402,9 @@ fn store_tags_meet_query_trapdoors_and_pipeline_is_keyed() {
 
 #[test]
 fn keyed_encoder_always_writes_version_4() {
-    let f = fx();
-    let mut p = payload_from(&f["wire"]["fact"]["input"]);
-    for v in [0u32, 3, 4, 9] {
-        p.version = v;
-        let fields = walk(&encode_fact_protobuf_keyed(&p).unwrap());
-        assert_eq!(fields.iter().find(|(k, _)| *k == 8).unwrap().1[0], 4, "input version {v}");
-    }
+    let p = payload_from(&fx()["wire"]["fact"]["input"]);
+    let fields = walk(&encode_fact_protobuf_keyed(&p).unwrap());
+    assert_eq!(fields.iter().find(|(k, _)| *k == 8).unwrap().1[0], 4);
     let t = walk(&totalreclaw_core::protobuf::encode_tombstone_protobuf_keyed("id", "0xabc"));
     assert_eq!(t.iter().find(|(k, _)| *k == 8).unwrap().1[0], 4);
 }

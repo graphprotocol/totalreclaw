@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 import { submitFactOnChain } from '../subgraph/subgraph-store.js';
 import { rpcWithRetry } from './relay.js';
-import { noteRelayResponse, readsRefused, relayTooOld, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
+import { isDroppedWrite, noteRelayResponse, noteWriteRefused, noteWriteSent, writesDown, readsRefused, relayTooOld, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
 
 const answer = (status: number, error_code?: string) => new Response(JSON.stringify({ error_code }), { status });
 const bundler = 'https://relay.test/v1/bundler';
@@ -40,4 +40,24 @@ assert.equal(relayTooOld(), false);
 // A record no bundler takes is refused before any request.
 globalThis.fetch = (async () => { throw new Error('asked the network'); }) as typeof fetch;
 await assert.rejects(submitFactOnChain(Buffer.alloc(120_000), { relayUrl: 'https://relay.test' } as never), { message: TOO_LARGE });
+// Two refusals in a row: down for an hour. A later single refusal keeps its
+// turns unread without a new hour, the next one starts it; a send that lands ends it.
+const refusal = new Error(TOO_LARGE);
+noteWriteSent();
+noteWriteRefused();
+assert.equal(isDroppedWrite(refusal), true);
+noteWriteRefused();
+assert.equal(writesDown(), true);
+assert.equal(isDroppedWrite(refusal), false);
+const at = Date.now;
+Date.now = () => at() + 3 * 60 * 60 * 1000;
+noteWriteRefused();
+assert.equal(writesDown(), false);
+assert.equal(isDroppedWrite(refusal), false);
+noteWriteRefused();
+assert.equal(writesDown(), true);
+noteWriteSent();
+assert.equal(writesDown(), false);
+assert.equal(isDroppedWrite(refusal), true);
+Date.now = at;
 console.log('too old flag: ok');
