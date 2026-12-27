@@ -583,14 +583,10 @@ def read_blob_unified(decrypted: str) -> Dict[str, Any]:
             "metadata": {},
         }
 
-    # 1. v1 JSON payload: long-form fields + schema_version "1.x"
-    schema_version = obj.get("schema_version")
-    if (
-        isinstance(obj.get("text"), str)
-        and isinstance(obj.get("type"), str)
-        and isinstance(schema_version, str)
-        and schema_version.startswith("1.")
-    ):
+    # 1. v1 JSON payload: long-form fields + schema_version "1.x", or none at
+    # all with a v1 type (the Rust core leaves "1.0" out).
+    if is_v1_rewrite_blob(obj):
+        schema_version = obj.get("schema_version") or "1.0"
         imp_raw = obj.get("importance")
         if isinstance(imp_raw, (int, float)) and not isinstance(imp_raw, bool):
             importance = max(1, min(10, _js_round(float(imp_raw))))

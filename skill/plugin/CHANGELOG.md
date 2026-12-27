@@ -4,6 +4,17 @@ All notable changes to `@totalreclaw/totalreclaw` (the OpenClaw plugin) are docu
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.1] - unreleased
+
+### Added
+
+- `openclaw totalreclaw export` saves all your memories to a file (`--format json` or `markdown`); on macOS and Linux only your user can read it. The file is readable text, not encrypted, and the plugin does not delete it. Ask the agent to export your memories and it tells you this command.
+
+### Fixed
+
+- The export left out memories saved before April without saying so, and kept only the text and date of newer ones. It now holds every memory with type, importance, source, scope, pin and the other fields, leaves forgotten ones out, and says when a memory could not be read. **If you exported with an earlier version, export again.**
+- The export names the older copy that a memory replaced `replaces`. The vault calls it `superseded_by`, which reads as if the memory itself was replaced. Every exported memory is current.
+
 ## [3.5.0] - 2026-12-27
 
 If you use the plugin and the MCP server on one computer, update both.

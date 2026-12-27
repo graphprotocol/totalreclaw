@@ -16,7 +16,7 @@ This document describes how the agent installs and sets up TotalReclaw on Hermes
 | stable (default) | newest final | `pip install totalreclaw` |
 | latest RC | newest pre-release | `pip install --pre --upgrade totalreclaw` |
 
-<!-- LATEST_RC -->_Most recent RC published: `2.7.0rc14`._<!-- /LATEST_RC --> <sub>(display only — auto-bumped by `publish-python-client.yml` on each RC cut; the install commands above are version-agnostic, so this number never affects an install.)</sub>
+<!-- LATEST_RC -->_Most recent RC published: `2.7.1rc2`._<!-- /LATEST_RC --> <sub>(display only — auto-bumped by `publish-python-client.yml` on each RC cut; the install commands above are version-agnostic, so this number never affects an install.)</sub>
 
 To install a specific version, pin it: `pip install --pre totalreclaw==<version>`. `pip index versions totalreclaw` shows exactly what's live on PyPI.
 
@@ -415,7 +415,7 @@ host's files can then read the phrase.
 | `totalreclaw_forget` | Remove a memory, only when the user asks for it. |
 | `totalreclaw_pin` / `_unpin` | Protect a memory from automatic changes, or end that. A pinned memory ranks higher when it matches; it is not added to every recall. |
 | `totalreclaw_retype` / `_set_scope` | Change the type or the scope (work, health, ...) of one memory. |
-| `totalreclaw_export` | Export the full vault. |
+| `totalreclaw_export` | Export the full vault. Each export, small or large, is saved in `~/.totalreclaw/exports` as `totalreclaw-memories-<time>.json`. The file is readable text, not encrypted: move it to a safe place and delete it when you no longer need it. Export files are kept until you delete them (Hermes 2.7.0 and older deleted them after 24 hours). |
 | `totalreclaw_status` | Report tier, usage and the extraction model. |
 | `totalreclaw_debrief` | Save a summary of the conversation when the user asks for a recap. Otherwise automatic. |
 | `totalreclaw_import_from` / `_import_batch` / `_import_status` / `_import_abort` | Import from ChatGPT, Gemini, Claude, Mem0 or MCP Memory (Pro). See [importing-memories.md](importing-memories.md). |

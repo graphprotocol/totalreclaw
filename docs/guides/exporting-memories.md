@@ -16,11 +16,15 @@ This needs an MCP server version that lists export as available. Older versions 
 
 ## Hermes
 
-Ask the agent to export your memories. Large exports are saved in the same folder. Current Hermes versions delete their own export files after 24 hours, so move such a file elsewhere at once.
+Ask the agent to export your memories. The export is saved in the same folder, and nothing deletes it.
+
+Hermes 2.7.0 and older delete export files after 24 hours. Update to 2.7.1 before you export.
 
 ## OpenClaw
 
-Run `node <plugin dir>/dist/cli/tr-cli.js export --format markdown` (or `--format json`).
+Run `openclaw totalreclaw export` in your own terminal. It saves the file and tells you the path. Add `--format markdown` for a copy to read.
+
+Use plugin 3.5.1 or newer: older versions do not export every memory.
 
 ## Web vault
 
