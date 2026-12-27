@@ -1,1 +1,1 @@
-- `openclaw totalreclaw import from totalreclaw --file <export.json>` reads a TotalReclaw export file back into the account: preview first, every plan within the monthly limit, no model calls. Forgotten and sensitive memories are left out.
+- `openclaw totalreclaw import from totalreclaw --file <export.json>` reads a TotalReclaw export file back into the account: run by the user in their own terminal, which shows the numbers and asks; every plan within the monthly limit, no model calls. Forgotten and sensitive memories are left out.

@@ -6,6 +6,7 @@
  *
  * Run with: npx tsx memory/save-after-remove.test.ts
  */
+import { PassThrough } from 'node:stream';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -55,6 +56,9 @@ writeFileSync(path.join(bundle, 'manifest.json'), JSON.stringify({
   version: 'v1', model_id: 'harrier-oss-270m-q4', dimension: 640, tarball_sha256: sha(''), tarball_size_bytes: 0,
   files: Object.entries(files).map(([p, t]) => ({ path: p, sha256: sha(t), size: Buffer.byteLength(t) })),
 }));
+
+/** The next send is answered with 429, after this runs. */
+let busyOnce: (() => void) | undefined;
 
 /** The index. It never changes by itself: the plugin's writes are not in it. */
 let rows: Array<{ id: string; encryptedBlob: string; encryptedEmbedding?: string }> = [];
@@ -108,6 +112,12 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
         paymaster: `0x${'b'.repeat(40)}`, paymasterData: '0x',
         paymasterVerificationGasLimit: '0x1', paymasterPostOpGasLimit: '0x1',
       });
+    }
+    if (body.method === 'eth_sendUserOperation' && busyOnce) {
+      const during = busyOnce;
+      busyOnce = undefined;
+      during();
+      return new Response('slow down', { status: 429 });
     }
     if (body.method === 'eth_sendUserOperation' && lost) return new Response('bad gateway', { status: 502 });
     if (body.method === 'eth_sendUserOperation') { sends++; sent.push(body.params[0].callData); return rpc(`0x${'1'.repeat(64)}`); }
@@ -727,15 +737,66 @@ await check('our own export file is imported: written, readable, and nothing twi
       process.stdout.write = write;
       process.exit = exit;
     }
-    return JSON.parse(out.trim().split('\n').pop()!) as Record<string, unknown>;
+    return (opts as { json?: boolean }).json === undefined && 'json' in opts
+      ? {} : JSON.parse(out.trim().split('\n').pop()!) as Record<string, unknown>;
   };
   const preview = await run({});
   assert.deepEqual([preview.preview, preview.to_import, preview.already_in_your_account], [true, 1, 1], out);
   assert.equal(sent.length, from, 'nothing sent before a yes');
-  const done = await run({ yes: true });
-  assert.deepEqual([done.imported, done.complete], [1, true], out);
+  // No flag gives the yes, and the agent's shell gets nothing at all.
+  assert.equal((await run({ yes: true, json: undefined }).catch(() => ({})), sent.length), from, out);
+  assert.match(out, /their own terminal/);
+  process.env.OPENCLAW_SHELL = 'exec';
+  let told = '';
+  const warn = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string) => { told += chunk; return true; }) as typeof process.stderr.write;
+  try {
+    await run({ yes: true }).catch(() => ({}));
+  } finally {
+    process.stderr.write = warn;
+    delete process.env.OPENCLAW_SHELL;
+  }
+  assert.match(told, /Run this command yourself in a terminal/);
+  assert.equal(out, '', 'not even the preview');
+  assert.equal(sent.length, from);
+  process.exitCode = 0;
+  // A person at a terminal answers the question.
+  const terminal = Object.assign(new PassThrough(), { isTTY: true });
+  const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')!;
+  const errTTY = process.stderr.isTTY;
+  const atTerminal = async (): Promise<void> => {
+    Object.defineProperty(process, 'stdin', { configurable: true, get: () => terminal });
+    process.stderr.isTTY = true;
+    terminal.write('y\n');
+    try {
+      await run({ json: undefined }).catch(() => ({}));
+    } finally {
+      Object.defineProperty(process, 'stdin', stdin);
+      process.stderr.isTTY = errTTY;
+    }
+  };
+  await atTerminal();
+  assert.match(out, /1 memories imported\./);
   assert.equal(sent.length, from + 1, 'one operation');
   assert.ok(live(from).includes('User rows on the Douro on Sundays'), live(from).join(' | '));
+  // The relay says wait, and the memory is forgotten meanwhile: the same bytes are not sent again.
+  writeFileSync(file, JSON.stringify({
+    format: 'totalreclaw-export', version: 1,
+    facts: [{ id: 'c', text: 'User collects old maps of Porto', type: 'preference' },
+      { id: 'd', text: 'User swims before breakfast in June', type: 'preference' }],
+  }));
+  const before = sent.length;
+  let repeats = 0;
+  busyOnce = () => {
+    repeats++;
+    list().add({ id: row(9, 'User collects old maps of Porto').id, text: 'User collects old maps of Porto' });
+  };
+  await atTerminal();
+  assert.equal(repeats, 1, out);
+  const stored = live(before).join(' | ');
+  assert.ok(stored.includes('User swims before breakfast'), `${stored} ${out}`);
+  assert.ok(!stored.includes('old maps of Porto'), stored);
+  assert.match(out, /1 you forgot/);
   assert.equal(process.exitCode ?? 0, 0);
 });
 

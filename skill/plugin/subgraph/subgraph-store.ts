@@ -33,6 +33,8 @@ import { isDataEdgeAddress } from '../billing/routing.js';
 import { signUserOp } from '../crypto/vault-crypto.js';
 import {
   MAX_BATCH_BYTES,
+  OWN_IMPORT_BATCH_BYTES,
+  isSimRevertError,
   groupAndStoreAdaptive,
 } from './batch-sizing.js';
 
@@ -689,8 +691,8 @@ async function submitFactOnChainLocked(
   const headers = buildRelayHeaders(overrides);
 
   // Helper for JSON-RPC calls to relay bundler (with 429 retry)
-  async function rpc(method: string, params: unknown[]): Promise<any> {
-    return rpcWithRetry({ url: bundlerUrl, headers, method, params });
+  async function rpc(method: string, params: unknown[], beforeRepeat?: () => void): Promise<any> {
+    return rpcWithRetry({ url: bundlerUrl, headers, method, params, beforeRepeat });
   }
 
   const entryPoint = config.entryPointAddress || getWasm().getEntryPointAddress();
@@ -803,7 +805,8 @@ async function submitFactOnChainLocked(
       // 9. Submit the signed UserOp
       beforeSend?.();
       sending = true;
-      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
+      const repeat = (beforeSend as { repeat?: () => void } | undefined)?.repeat;
+      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint], repeat).catch(sendFailed);
       // Success — break out of retry loop
       break;
     } catch (err: unknown) {
@@ -910,7 +913,13 @@ export async function submitFactBatchOnChain(
   /** `atomic`: one UserOp, never split. A forget must not land by halves (#934). */
   /** `beforeSend` runs right before each UserOp is sent and throws to stop it. */
   /** `setAside`: split off a write the relay cannot take and store the rest. */
-  opts: { atomic?: boolean; setAside?: boolean; beforeSend?: () => void } = {},
+  opts: {
+    atomic?: boolean;
+    setAside?: boolean;
+    beforeSend?: () => void;
+    /** Larger groups until one is refused before it is sent; the caller keeps it for its whole run. */
+    large?: { refused: boolean };
+  } = {},
 ): Promise<BatchSubmitResult> {
   if (!protobufPayloads.length) {
     return { txHash: '', userOpHash: '', success: true, batchSize: 0, errors: [], groupResults: [] };
@@ -980,6 +989,7 @@ export async function submitFactBatchOnChain(
         holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender, beforeSend),
       ).catch((err: unknown) => {
         if (sent && submitOutcome(err) === 'unknown') unsure.push(...group);
+        else if (opts.large && (isSimRevertError(err) || isRefusedWrite(err))) opts.large.refused = true;
         throw err;
       });
       if (!r.success) {
@@ -995,7 +1005,8 @@ export async function submitFactBatchOnChain(
       return r;
     };
     const { results, errors } = await groupAndStoreAdaptive(
-      protobufPayloads, storeFn, maxCount, MAX_BATCH_BYTES, b => b.length,
+      protobufPayloads, storeFn, maxCount,
+      () => (opts.large && !opts.large.refused ? OWN_IMPORT_BATCH_BYTES : MAX_BATCH_BYTES), b => b.length,
       setAside ? isRefusedWrite : undefined,
     );
     // Preserve the pre-#449 throw-on-failure contract: if NOTHING was stored,
@@ -1037,8 +1048,8 @@ async function submitFactBatchOnChainLocked(
   const headers = buildRelayHeaders(overrides);
 
   // Helper for JSON-RPC calls to relay bundler (with 429 retry)
-  async function rpc(method: string, params: unknown[]): Promise<any> {
-    return rpcWithRetry({ url: bundlerUrl, headers, method, params });
+  async function rpc(method: string, params: unknown[], beforeRepeat?: () => void): Promise<any> {
+    return rpcWithRetry({ url: bundlerUrl, headers, method, params, beforeRepeat });
   }
   const entryPoint = config.entryPointAddress || getWasm().getEntryPointAddress();
 
@@ -1159,7 +1170,8 @@ async function submitFactBatchOnChainLocked(
       // Submit the signed UserOp
       beforeSend?.();
       sending = true;
-      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
+      const repeat = (beforeSend as { repeat?: () => void } | undefined)?.repeat;
+      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint], repeat).catch(sendFailed);
       // Success — break out of retry loop
       break;
     } catch (err: unknown) {

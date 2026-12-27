@@ -49,6 +49,9 @@ const terminal: ConsentTerminal = {
   }),
 };
 
+/** True when a question can be put to a person at their own terminal. */
+export const canAskAtTerminal = (): boolean => terminal.isTTY;
+
 /** Only a typed yes starts an import. */
 export async function askImportConsent(text: string, io: ConsentTerminal = terminal): Promise<ConsentAnswer> {
   if (!io.isTTY) return 'no-terminal';

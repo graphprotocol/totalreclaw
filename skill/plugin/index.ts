@@ -289,7 +289,7 @@ import {
   isImportInProgress,
   getSmartImportWasm,
 } from './import/import-runtime.js';
-import { askImportConsent } from './import/import-consent.js';
+import { askImportConsent, canAskAtTerminal } from './import/import-consent.js';
 import { outsideHostWork } from './llm/host-context.js';
 import { sinceLastReset } from './extraction/reset-marks.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
@@ -306,6 +306,7 @@ import {
   importFileGone,
   readImportState,
   claimImport,
+  claimOwnImport,
   isImportStale,
   readMostRecentActiveImport,
   type ImportState,
@@ -2677,6 +2678,7 @@ async function runOwnImport(
     markAllowanceUsedUp();
   };
   const hasher = getLSHHasher(logger);
+  const large = { refused: false };
   return importOwnExport(
     {
       core: guardCore() as unknown as OwnImportDeps['core'],
@@ -2685,7 +2687,7 @@ async function runOwnImport(
       plan: async () => plan,
       existing: async () => {
         const all = await exportAllFacts(owner, auth, key, null);
-        return { texts: all.facts.map((f) => f.text), unreadable: all.unreadable };
+        return { facts: all.facts, unreadable: all.unreadable };
       },
       embed: (text) => generateEmbedding(text),
       embeddingModelId: getEmbeddingModelId(),
@@ -2706,7 +2708,7 @@ async function runOwnImport(
       send: async (payloads, beforeSend) => {
         const config = { ...getSubgraphConfig(), authKeyHex: auth, walletAddress: owner };
         try {
-          const result = await submitFactBatchOnChain(payloads, config, { setAside: true, beforeSend });
+          const result = await submitFactBatchOnChain(payloads, config, { setAside: true, beforeSend, large });
           noteQuota(result.errors.join(' '));
           return result;
         } catch (err) {
@@ -2718,6 +2720,7 @@ async function runOwnImport(
         nothingCanBeSaved() ? whyNothingIsSaved()
           : quotaUsedUp() ? "This month's limit is reached. Run the same import after it resets."
             : memoryUnreachable() ? UNREACHABLE_WRITE : undefined,
+      lock: claimOwnImport,
       say,
     },
     args,
@@ -3937,7 +3940,7 @@ const plugin = {
             .option('--dry-run', 'Parse + report without storing')
             .option('--resume <importId>', 'Resume a previously-started import by id')
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
-            .option('--yes', 'Start without asking. In a script or agent shell, only after the user agreed.')
+            .option('--yes', 'Start without asking. In a script or agent shell, only after the user agreed. Not for totalreclaw, which always asks.')
             .action(async (source: string, opts: {
               file?: string;
               content?: string;
@@ -3951,6 +3954,12 @@ const plugin = {
               includeSensitive?: string;
             }) => {
               try {
+                // As `export`: memory is not reachable from an agent's shell, whatever the flags.
+                if (source === 'totalreclaw' && chatGroups.inAgentShell()) {
+                  process.stderr.write('Run this command yourself in a terminal. It is not for the agent.\n');
+                  process.exitCode = 1;
+                  return;
+                }
                 // This process may point at another relay than the gateway (#642).
                 setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
@@ -3960,8 +3969,8 @@ const plugin = {
                       path: opts.file ?? '',
                       includeSensitive: (opts.includeSensitive ?? '').split(',').map(Number).filter((n) => n > 0),
                       dryRun: opts.dryRun,
-                      yes: opts.yes === true,
-                      confirm: opts.json || !process.stdin.isTTY
+                      // --yes does not answer this question: only a person at a terminal does.
+                      confirm: opts.json || !canAskAtTerminal()
                         ? undefined
                         : async (text) => (await askImportConsent(text)) === 'yes',
                     },
@@ -3971,7 +3980,7 @@ const plugin = {
                   if (result.success === false) process.exitCode = 1;
                   process.stdout.write(opts.json
                     ? `${JSON.stringify(result)}\n`
-                    : `${[...(result.preview ? result.notes ?? [] : []), result.message].join('\n')}\n`);
+                    : `${[...(result.preview ? [...((result.summary as string[]) ?? []), ...(result.notes ?? [])] : []), result.message].join('\n')}\n`);
                   return;
                 }
                 const request = {

@@ -23,6 +23,7 @@ import {
   isImportStale,
   readMostRecentActiveImport,
   claimImport,
+  ownImportRuns,
   isPlainImportId,
   listAllImportStates,
   absoluteImportPath,
@@ -446,6 +447,16 @@ export async function handlePluginImportFrom(
           reason: claim ? 'already_finished' : 'already_running',
           import_id: importId,
           error: claim ? `This import is already ${statusNow}.` : 'This import is already running.',
+        };
+      }
+      if (ownImportRuns()) {
+        claim.release();
+        return {
+          success: false,
+          blocked: true,
+          reason: 'already_running',
+          import_id: importId,
+          error: 'An import of a TotalReclaw export file is running. Run this one again when it ends.',
         };
       }
       try {

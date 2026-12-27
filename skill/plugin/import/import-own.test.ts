@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { TOO_LARGE } from '../billing/too-old.js';
-import { toFileContent, type ExportedFact } from '../cli/export-format.js';
+import { toExportedFact, toFileContent, type ExportedFact } from '../cli/export-format.js';
 import { guardCore } from '../memory/forget-write-guard.js';
 import { importOwnExport, type NewRecord, type OwnImportDeps, type SendResult } from './import-own.js';
 
@@ -46,7 +46,7 @@ function world(over: Partial<OwnImportDeps> = {}, forgotten: Array<{ id: string;
     guard: guardCore(),
     stateDir,
     plan: async () => ({ tier: 'free', limit: 250, used: 0 }),
-    existing: async () => ({ texts: w.stored, unreadable: 0 }),
+    existing: async () => ({ facts: w.stored.map((text) => ({ text })), unreadable: 0 }),
     embed: async () => [1, 0, 0],
     forgotten: { entries: () => forgotten, remove: () => {} } as unknown as OwnImportDeps['forgotten'],
     payload: (r) => {
@@ -59,6 +59,7 @@ function world(over: Partial<OwnImportDeps> = {}, forgotten: Array<{ id: string;
       w.stored.push(...payloads.map((p) => p.toString()));
       return { success: true, txHash: '0x1' };
     },
+    lock: () => ({ progress: () => {}, stillMine: () => true, release: () => {} }),
     cannotSave: () => undefined,
     say: () => {},
     ...over,
@@ -66,7 +67,8 @@ function world(over: Partial<OwnImportDeps> = {}, forgotten: Array<{ id: string;
   return w;
 }
 
-const run = (w: World, file: string, args: Partial<Parameters<typeof importOwnExport>[1]> = { yes: true }) =>
+const yes = async (): Promise<boolean> => true;
+const run = (w: World, file: string, args: Partial<Parameters<typeof importOwnExport>[1]> = { confirm: yes }) =>
   importOwnExport(w.deps, { path: file, ...args });
 
 const many = Array.from({ length: 70 }, (_, i) => fact(i + 1));
@@ -79,11 +81,23 @@ const manyFile = write('many.json', many);
   assert.equal(preview.preview, true);
   assert.equal(preview.to_import, 70);
   assert.equal(w.sends, 0);
-  assert.match(preview.message, /run the command again with --yes/);
+  assert.match(preview.message, /their own terminal/);
+  assert.deepEqual(preview.summary, [
+    '70 memories in the file, 0 already in your account.',
+    'To import: 70; this uses 70 of your monthly limit (0 of 250 used).',
+    'The file marks 0 as pinned, 0 as directives and 0 as said by you.',
+    'Left out: 0 you forgot, 0 with sensitive data, 0 that read like a wish to forget something, 0 already there, with other details.',
+  ]);
   const declined = await run(w, manyFile, { confirm: async () => false });
   assert.equal(declined.message, 'Nothing was imported.');
   assert.equal(w.sends, 0);
-  const dry = await run(w, manyFile, { yes: true, dryRun: true });
+  let asked = '';
+  await run(w, write('marked.json', [fact(1, { pinned: true, type: 'directive', source: 'user' }), fact(2, { text: 'My card number is 4111 1111 1111 1111' })]),
+    { confirm: async (q) => { asked = q; return false; } });
+  assert.match(asked, /The file marks 1 as pinned, 1 as directives and 1 as said by you\./);
+  assert.match(asked, /Left out: 0 you forgot, 1 with sensitive data \(entry 2\), 0 that read/);
+  assert.match(asked, /To import: 1; this uses 1 of your monthly limit/);
+  const dry = await run(w, manyFile, { confirm: yes, dryRun: true });
   assert.equal(dry.preview, true);
   assert.equal(w.sends, 0);
 }
@@ -133,7 +147,12 @@ const manyFile = write('many.json', many);
   assert.match(res.message, /Finished\. 2 were left out: 1 you forgot, 1 with sensitive data \(entry 3\)\. Importing again does not change this\./);
   assert.match(res.message, /tell the agent to remember it/);
   assert.doesNotMatch(JSON.stringify(res), /walnut|4111/);
-  const named = await run(w, file, { yes: true, includeSensitive: [3] });
+  // Named: asked again, with the count; a no there imports nothing.
+  const questions: string[] = [];
+  const no = await run(w, file, { includeSensitive: [3], confirm: async (q) => questions.push(q) === 1 });
+  assert.equal(no.message, 'Nothing was imported.');
+  assert.match(questions[1], /^1 memory with sensitive data will be stored too \(entry 3\)\./);
+  const named = await run(w, file, { includeSensitive: [3], confirm: yes });
   assert.equal(named.imported, 1);
 }
 
@@ -159,7 +178,7 @@ for (const send of [
   const res = await run(world({ send }), manyFile);
   assert.deepEqual([res.imported, res.unconfirmed, res.complete, res.finished], [0, 30, false, false]);
   assert.match(res.message, /not confirmed/);
-  assert.match(res.message, /Keep the file and import it again\./);
+  assert.match(res.message, /Keep the file.*import it again\./);
 }
 
 // One memory the relay refuses does not cost its batch or the rest of the file.
@@ -190,7 +209,7 @@ for (const send of [
   });
   const res = await run(w, manyFile);
   assert.deepEqual([sends, res.imported, res.finished], [1, 0, false]);
-  assert.match(res.message, /Keep the file and import it again\./);
+  assert.match(res.message, /Keep the file.*import it again\./);
 }
 
 // The search model does not load.
@@ -225,6 +244,212 @@ for (const send of [
   const own = path.join(stateDir, 'exports', 'totalreclaw-memories-x.json');
   fs.copyFileSync(manyFile, own);
   assert.equal((await run(world(), own)).imported, 70);
+}
+
+// The same is text and type; a summary also its content, an episode also its day.
+// Each file is imported twice: the second run stores nothing.
+{
+  const summary = (n: number, told: string) =>
+    fact(n, { text: 'Trip planning', type: 'summary', metadata: { session_summary: told } });
+  const day = (n: number, at: string | undefined) =>
+    fact(n, { text: 'Went for a swim', type: 'episode', created_at: at });
+  const file = write('same.json', [
+    summary(1, 'Booked the train'), summary(2, 'Chose the hotel'), summary(3, 'Booked the train'),
+    day(4, '2026-05-04T10:00:00.000Z'), day(5, '2026-05-05T10:00:00.000Z'), day(6, undefined),
+    fact(7, { text: 'Trip planning' }),
+    fact(8, { text: 'Trip planning', pinned: true }),
+    fact(9, { text: 'Trip planning', scope: 'unspecified', source: 'user' }),
+    fact(10, { text: 'Trip planning', type: undefined }),
+    fact(11, { text: 'Trip planning', reasoning: 'r'.repeat(400) }),
+  ]);
+  const w = world();
+  const records = w.records;
+  w.deps.existing = async () => ({
+    facts: records.filter((r) => w.stored.includes(r.text)).map((r) => toExportedFact(r.id, r.blob, '') as ExportedFact),
+    unreadable: 0,
+  });
+  const sum = (r: Record<string, unknown>): number =>
+    ['imported', 'already_in_your_account', 'repeated_in_file', 'other_details']
+      .reduce((n, k) => n + (r[k] as number), 0);
+  const res = await run(w, file);
+  assert.deepEqual(
+    [res.imported, res.repeated_in_file, res.other_details, res.complete, res.finished, sum(res)],
+    [5, 4, 2, false, true, 11], res.message,
+  );
+  assert.match(res.message, /2 already there, with other details/);
+  w.stored.splice(0, w.stored.length, ...records.map((r) => r.text));
+  const sends = w.sends;
+  const again = await run(w, file);
+  assert.deepEqual([again.imported, w.sends, sum(again)], [0, sends, 11], again.message);
+}
+
+// A copy counts as repeated only when the first one is stored.
+{
+  const file = write('first.json', [fact(1), fact(1, { pinned: true }), fact(1)]);
+  // The first is refused: the next is tried in its place.
+  let n = 0;
+  const w = world({
+    send: async (_p, beforeSend) => {
+      beforeSend();
+      if (n++ === 0) throw new Error(TOO_LARGE);
+      return { success: true, txHash: '0x1' };
+    },
+  });
+  const res = await run(w, file);
+  assert.deepEqual(
+    [res.imported, res.cannot_be_stored, res.repeated_in_file, res.other_details], [1, 1, 1, 0],
+    res.message,
+  );
+  // Not sent at all: the copies wait with it.
+  const down = world({ send: async () => { throw new Error('no connection'); } });
+  const waits = await run(down, file);
+  assert.deepEqual([waits.not_stored, waits.not_yet_imported, waits.repeated_in_file], [1, 2, 0], waits.message);
+  // An expired copy does not stand for the next one.
+  const old = await run(world(), write('old.json', [fact(1, { expires_at: '2020-01-01T00:00:00Z' }), fact(1)]));
+  assert.deepEqual([old.imported, old.repeated_in_file], [1, 0], old.message);
+}
+
+// A wish to forget is its own reason, also with nothing forgotten.
+{
+  const file = write('wish.json', [fact(1), fact(2, { text: 'User asked the assistant to forget that Ines proposed PgBouncer' })]);
+  const res = await run(world(), file, { confirm: yes, includeSensitive: [2] });
+  assert.deepEqual([res.imported, res.forget_wish_left_out, res.forgotten_left_out, res.complete, res.finished], [1, 1, 0, false, true]);
+  assert.match(res.message, /1 that read like a wish to forget something \(entry 2\)/);
+  assert.doesNotMatch(res.message, /you forgot|remember it/);
+  assert.doesNotMatch(JSON.stringify(res), /PgBouncer/);
+}
+
+// The table that the three clients run: each file imported twice.
+{
+  interface Case {
+    name: string;
+    entries: Array<Record<string, unknown>>;
+    account?: Array<Record<string, unknown>>;
+    forgotten?: string[];
+    expect: Record<string, unknown>;
+    expect_turned?: Record<string, unknown>;
+  }
+  const table = JSON.parse(
+    fs.readFileSync(new URL('../../../tests/parity/fixtures/own-import-same-v1.json', import.meta.url), 'utf8'),
+  ) as { cases: Case[] };
+  const long: Record<string, unknown> = {
+    LONG: 'zzzz '.repeat(30_000),
+    REASON: 'because of the sound '.repeat(40),
+    TWELVE: Array.from({ length: 12 }, (_, i) => ({ name: `Name ${i}`, type: 'person' })),
+  };
+  const spelled = (value: unknown): unknown =>
+    JSON.parse(JSON.stringify(value), (_k, v) => (typeof v === 'string' && v in long ? long[v] : v));
+  for (const c of table.cases) {
+    for (const [order, expect] of [['as written', c.expect], ['turned', c.expect_turned]] as const) {
+      if (!expect) continue;
+      const entries = c.entries.map((e, i) => ({ id: `id-${i}`, ...(spelled(e) as object) }));
+      if (order === 'turned') entries.reverse();
+      const file = path.join(dir, 'case.json');
+      fs.writeFileSync(file, JSON.stringify({ format: 'totalreclaw-export', version: 1, facts: entries }));
+      const w = world({}, (c.forgotten ?? []).map((text, i) => ({ id: `f-${i}`, text })));
+      const stored: ExportedFact[] = [];
+      let built: NewRecord[] = [];
+      w.deps.payload = (r) => {
+        built.push(r);
+        return Buffer.from(r.blob);
+      };
+      w.deps.existing = async () => ({ facts: [...((c.account ?? []) as unknown as ExportedFact[]), ...stored], unreadable: 0 });
+      w.deps.send = async (payloads, beforeSend) => {
+        beforeSend();
+        // As the store: one record too large to send is set aside.
+        const good = payloads.filter((p) => p.length <= 100_000);
+        for (const p of good) {
+          const r = built.find((b) => b.blob === p.toString())!;
+          stored.push(toExportedFact(r.id, r.blob, '') as ExportedFact);
+        }
+        built = [];
+        return good.length === payloads.length
+          ? { success: true, txHash: '0x1' }
+          : { success: false, txHash: '0x1', errors: [TOO_LARGE], stored: good, unsure: [] };
+      };
+      const got = await run(w, file);
+      const seen = Object.fromEntries(Object.keys(expect).map((k) =>
+        [k, k === 'complete' || k === 'finished' ? got[k] : (got[k] ?? 0)]));
+      assert.deepEqual(seen, expect, `${c.name} (${order}): ${got.message}`);
+      const again = await run(w, file);
+      assert.equal(again.imported, 0, `${c.name} (${order}), again: ${again.message}`);
+    }
+  }
+}
+
+// Only one import writes: the other one imports nothing.
+{
+  const w = world({ lock: () => null });
+  const res = await run(w, manyFile);
+  assert.deepEqual([res.error, res.imported, w.sends], ['already_running', 0, 0]);
+}
+
+// What another run stored while the question was open is not stored again.
+{
+  const w = world();
+  const res = await run(w, manyFile, { confirm: async () => { w.stored.push(...many.map((f) => f.text)); return true; } });
+  assert.deepEqual([res.imported, w.sends], [0, 0]);
+  assert.match(res.message, /nothing new/);
+}
+
+// A forget during the wait for a send: that memory is not sent, also not as a repeat.
+for (const at of ['first send', 'repeat'] as const) {
+  const gone: Array<{ id: string; text: string }> = [];
+  let forgot = false;
+  const w = world({}, gone);
+  const plain = w.deps.send;
+  w.deps.send = async (payloads, beforeSend) => {
+    const go = at === 'repeat' ? beforeSend.repeat : beforeSend;
+    if (at === 'repeat') beforeSend();
+    if (!forgot) {
+      forgot = true;
+      gone.push({ id: 'f1', text: 'User keeps bees on roof number 2' });
+      // As the store does: its own words around the reason.
+      try { go(); } catch (e) { throw new Error(`Batch failed: ${(e as Error).message}`); }
+      assert.fail('the send went on');
+    }
+    return plain(payloads, beforeSend);
+  };
+  const res = await run(w, write('thirty.json', many.slice(0, 30)));
+  assert.equal(res.finished, true, `${at}: ${res.message}`);
+  assert.ok(!w.stored.includes('User keeps bees on roof number 2'), at);
+  assert.equal(res.imported, w.stored.length);
+}
+
+// The list breaks during the run: it stops, and never says complete.
+{
+  const forgotten = { entries: () => [], cannotRead: false };
+  const w = world({ forgotten: forgotten as unknown as OwnImportDeps['forgotten'] });
+  const plain = w.deps.send;
+  w.deps.send = async (payloads, beforeSend) => {
+    const answer = await plain(payloads, beforeSend);
+    forgotten.cannotRead = true;
+    return answer;
+  };
+  const res = await run(w, manyFile);
+  assert.deepEqual([res.imported, res.complete, res.finished, w.sends], [30, false, false, 1]);
+  assert.match(res.message, /cannot be read any more.*wait a few minutes, and import it again\./);
+}
+
+// The vault cannot be read: the words are about the import.
+{
+  const res = await run(world({ existing: async () => { throw new Error('nothing was exported'); } }), manyFile);
+  assert.equal(res.error, 'memories_not_read');
+  assert.doesNotMatch(res.message, /export/);
+}
+
+// The lock is shared with the chat import.
+{
+  const m = await import('./import-state-manager.js');
+  m.setImportStateDirForTests(path.join(dir, 'imports'));
+  const chat = m.claimImport('11111111-1111-4111-8111-111111111111')!;
+  assert.equal(m.claimOwnImport(), null);
+  assert.equal(m.ownImportRuns(), false);
+  chat.release();
+  const own = m.claimOwnImport()!;
+  assert.equal(m.claimOwnImport(), null);
+  assert.equal(m.ownImportRuns(), true);
+  own.release();
 }
 
 fs.rmSync(dir, { recursive: true, force: true });
