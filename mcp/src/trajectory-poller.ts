@@ -321,12 +321,16 @@ export function startTrajectoryPoller(
     unconfirmed: Map<ExtractedFactLike, string>;
     /** Where the window was said: asked again before a later write. */
     turns: ReaderTurn[];
+    /** When the service first refused to take one of these facts. */
+    refusedAt?: number;
   }
   const held = new Map<string, Held>();
   // Single writes refused since the last one that was sent, and the hour in
   // which nothing is read because of them.
   let rejectedInRow = 0;
   let rejectedAt = 0;
+  // The last time any write got through.
+  let throughAt = 0;
   let downUntil = 0;
   const lock = captureLock(lockPathFor(stateFile), opts.lockTimes);
   // The files the provider refused in this run. A refused file is read after
@@ -575,10 +579,12 @@ export function startTrajectoryPoller(
           const stored = await deps.persistFacts(some);
           rejectedInRow = 0;
           through = true;
+          throughAt = Date.now();
           return stored;
         };
-        // Once a write of this attempt is through, a refusal is about its fact.
-        let through = false;
+        // Once a write got through, since these facts were first refused or in
+        // this attempt, a refusal is about its fact.
+        let through = throughAt > (held.get(file)?.refusedAt ?? Infinity);
         /** True when this refusal, after the one before, says the service takes nothing. */
         const serviceDown = () => {
           if (through) return false;
@@ -693,7 +699,8 @@ export function startTrajectoryPoller(
                   Math.max((failure.retryAfterS ?? 0) * 1000, outageBackoffMs(retries))
                 : outageBackoffMs(retries);
           if (unconfirmed.size > 0) waitMs = Math.max(waitMs, UNCONFIRMED_WAIT_MS);
-          held.set(file, { offset, batchEnd, seq: state[file]?.seq, facts: remaining, unconfirmed, turns });
+          const refusedAt = held.get(file)?.refusedAt ?? (failure.why === 'rejected' ? Date.now() : undefined);
+          held.set(file, { offset, batchEnd, seq: state[file]?.seq, facts: remaining, unconfirmed, turns, refusedAt });
           const why = {
             quota: 'monthly write limit',
             busy: 'service busy',

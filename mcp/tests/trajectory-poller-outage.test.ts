@@ -558,6 +558,30 @@ describe('outage retry', () => {
     expect(Object.values(readState(r.stateFile))[0].waiting).toBeUndefined();
   });
 
+  it('two facts that can never be sent stop reading once, not every hour, when other writes pass', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.extractor = async (messages) => (messages[0]!.content.includes('s2') ? ['fine'] : ['bad 1', 'bad 2'])
+      .map((text) => ({ text, importance: 0.8 }));
+    r.persistImpl = (facts) => {
+      if (facts.some((f) => (f.text as string).startsWith('bad'))) throw new FactsNotStoredError(facts, { why: 'rejected' });
+    };
+    let at = Date.now();
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+    let round = 0;
+    try {
+      await r.poll(1, 3, () => {
+        // Another chat is stored in the first hour after; then the two are tried again.
+        at += 61 * 60_000;
+        if (++round === 1) writeFile(r.home, 's2', 2, 's2 ');
+      });
+    } finally {
+      now.mockRestore();
+    }
+    expect(r.errors).toEqual([expect.stringContaining('2 facts dropped')]);
+    expect(readState(r.stateFile)[file].waiting).toBeUndefined();
+  });
+
   it('refusals hours apart are not two in a row', async () => {
     const r = setup();
     writeFile(r.home, 's1', 2);
