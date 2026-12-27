@@ -363,6 +363,7 @@ def test_export_facts_include_provenance(monkeypatch):
             "decayScore": "0.8",
         }]}},
         {"data": {"facts": []}},
+        {"data": {"facts": []}},  # the newest rows, after a full page
     ])
     keys = MagicMock(encryption_key=b"k" * 32)
 

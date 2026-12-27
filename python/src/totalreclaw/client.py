@@ -1868,10 +1868,15 @@ class TotalReclaw:
         _ledger_rename(self, fact_id, result, pinned=None)
         return result
 
-    async def export_all(self, unreadable: Optional[list[str]] = None) -> list[dict]:
+    async def export_all(
+        self,
+        unreadable: Optional[list[str]] = None,
+        changed: Optional[list[str]] = None,
+    ) -> list[dict]:
         """Export all active facts, decrypted, without forgotten ones.
 
-        The ids of rows that cannot be decrypted are added to ``unreadable``.
+        The ids of rows that cannot be decrypted are added to ``unreadable``,
+        the ids of rows that appeared during the read to ``changed``.
         """
         await self._ensure_address()
         await self._ensure_registered()
@@ -1881,7 +1886,19 @@ class TotalReclaw:
             self._relay,
             unreadable=unreadable,
             skip_ids=[e["id"] for e in self.forget_ledger.entries()],
+            changed=changed,
         )
+
+    def unconfirmed_writes(self, listed: set[str]) -> int:
+        """Memories saved or changed here that a read may not show yet: waiting
+        in the retry queue, or written by this process and not in ``listed``."""
+        ledger = ledger_for(self)
+        recent = {c["id"] for c in ledger.candidates()} | ledger.pending_ids()
+        try:
+            waiting = self.pending_store.count()
+        except Exception:  # noqa: BLE001 - no queue for this client
+            waiting = 0
+        return waiting + len(recent - listed - ledger.forgotten_ids())
 
     async def fetch_recent_facts(self, limit: int = 10) -> list[dict]:
         """The ``limit`` newest active facts, decrypted, newest first.

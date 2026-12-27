@@ -70,9 +70,9 @@ from .claims_helper import (
     read_blob_unified,
     recall_type,
     original_created_at,
+    is_v1_rewrite_blob,
     public_date,
     carried_identity,
-    is_v1_rewrite_blob,
     read_claim_from_blob,
 )
 from .entity_extract import extract_query_entities
@@ -197,6 +197,24 @@ EXPORT_QUERY = """
       first: $first
       orderBy: id
       orderDirection: asc
+    ) {
+      id
+      encryptedBlob
+      timestamp
+      createdAt
+    }
+  }
+"""
+
+#: Read once more after a walk of a full page or more: a memory another client
+#: rewrote during the walk has a new random id, which the walk may have passed.
+EXPORT_NEWEST_QUERY = """
+  query ExportNewest($owner: Bytes!, $first: Int!) {
+    facts(
+      where: { owner: $owner, isActive: true }
+      first: $first
+      orderBy: timestamp
+      orderDirection: desc
     ) {
       id
       encryptedBlob
@@ -2467,12 +2485,14 @@ async def export_facts(
     *,
     unreadable: Optional[list[str]] = None,
     skip_ids: Iterable[str] = (),
+    changed: Optional[list[str]] = None,
 ) -> list[dict]:
     """Every active memory of the account, decrypted, oldest first.
 
     A page that cannot be read raises: the result is never a shorter vault. The
     id of each row that cannot be decrypted is added to ``unreadable``.
-    ``skip_ids`` are memories the user forgot.
+    ``skip_ids`` are memories the user forgot. The id of each row that appeared
+    while the pages were read is added to ``changed``.
     """
     # Normalize owner address to lowercase for subgraph Bytes! type
     owner = owner.lower() if owner else owner
@@ -2492,6 +2512,16 @@ async def export_facts(
             raise RuntimeError("vault read does not advance")
         last_id = page[-1]["id"]
         rows.extend(page)
+
+    if len(rows) >= page_size:
+        data = await relay.query_subgraph(
+            EXPORT_NEWEST_QUERY, {"owner": owner, "first": page_size}
+        )
+        seen = {r.get("id") for r in rows}
+        late = [r for r in parse_subgraph_data(data)["facts"] if r.get("id") not in seen]
+        rows.extend(late)
+        if changed is not None:
+            changed.extend(r["id"] for r in late)
 
     results: list[dict] = []
     skip = set(skip_ids)
@@ -2575,6 +2605,10 @@ def _export_entry(fact_id: str, fact: dict, key: bytes) -> Optional[dict]:
     # a title.
     if isinstance(raw.get("metadata"), dict) and raw["metadata"]:
         entry["metadata"] = raw["metadata"]
+    if raw and not _fully_understood(raw):
+        entry["stored"] = raw  # the only copy: keep what this version cannot read
+    if isinstance(raw.get("t"), str) and isinstance(raw.get("cf"), (int, float)):
+        entry.setdefault("confidence", raw["cf"])
     # H14 — mark pinned facts (same test as get_fact_pin_status).
     try:
         if _core.is_pinned_claim(decrypted_blob) or _has_raw_pin_sentinel(decrypted_blob):
@@ -2582,6 +2616,16 @@ def _export_entry(fact_id: str, fact: dict, key: bytes) -> Optional[dict]:
     except Exception:
         pass
     return entry
+
+
+def _fully_understood(raw: dict) -> bool:
+    """Is every part of this stored object one of the known memory formats?"""
+    if isinstance(raw.get("t"), str) and isinstance(raw.get("c"), str):
+        return True  # short keys (before v1)
+    if is_v1_rewrite_blob(raw):
+        return raw["type"] in VALID_MEMORY_TYPES
+    # The old plugin's {text, metadata}.
+    return isinstance(raw.get("text"), str) and "type" not in raw and "schema_version" not in raw
 
 
 async def find_existing_content_fps(
