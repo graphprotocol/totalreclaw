@@ -43,7 +43,8 @@ def _embed(text: str) -> Optional[list]:
 
 
 def core_check(
-    text: str, embedding: Optional[Sequence[float]], entries: Sequence[dict]
+    text: str, embedding: Optional[Sequence[float]], entries: Sequence[dict],
+    listed: Optional[str] = None,
 ) -> Optional[dict]:
     """Core ``check_forgotten_write``: ``{"decision": "request" | "note" |
     "restates", "id"?}`` or ``None``."""
@@ -51,7 +52,8 @@ def core_check(
         return json.loads(check_forgotten_write(
             text or "",
             json.dumps(list(embedding)) if embedding else "null",
-            json.dumps(list(entries)),
+            # *listed*: *entries* as JSON, by a caller that checks many texts.
+            listed if listed is not None else json.dumps(list(entries)),
         ))
     except Exception as e:
         logger.warning("forget check: core failed (%s); using the older rules", type(e).__name__)

@@ -329,6 +329,19 @@ def _chats(host: dict, serves: bool, identity: Optional[Mapping[str, Any]], hint
     return found or [Chat(UNKNOWN if serves else DIRECT)]
 
 
+def chat_key(conversation_id: Optional[str]) -> tuple:
+    """The chat of this call, for work that outlives a session: platform and
+    chat id; the command line is one chat. A session id only when Hermes names
+    no chat."""
+    host, _ = _host_session()
+    platform, chat_id = host.get("platform", ""), host.get("chat_id", "")
+    if chat_id:
+        return (platform, chat_id)
+    if platform in ("", "cli") and "missing" not in host:
+        return ("cli", "")
+    return ("session", conversation_id)
+
+
 #: The kind when one Hermes process serves several profiles.
 PROFILES = "profiles"
 PROFILES_CODE = "memory_off_several_profiles"
