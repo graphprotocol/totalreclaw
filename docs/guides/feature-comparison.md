@@ -97,5 +97,5 @@ Version 1 works with the managed service, on every client. Self-hosted mode is n
 | **Free tier** | 250 memories/month on Gnosis mainnet, permanent | Subject to your infrastructure |
 | **Pro tier** | a higher write limit (3,000 memories/month on Gnosis mainnet, permanent), import, and a custom extraction interval (see `totalreclaw_status` for current pricing) | N/A |
 | **Setup** | Pair in your browser through your client's setup guide | Run `server/` and point the client at it |
-| **Export / import (MCP server)** | Not available: export in the [web vault](https://app.totalreclaw.xyz), import with Hermes or OpenClaw | Planned |
+| **Export / import (MCP server)** | [Export](exporting-memories.md): yes. Import: not yet, use Hermes or OpenClaw | Planned |
 | **Consolidation tool** | Not available (no batch delete on-chain) | Planned |

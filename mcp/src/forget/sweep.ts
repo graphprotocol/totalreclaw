@@ -226,20 +226,28 @@ export function blobText(blob: string): string | null {
   }
 }
 
-async function readVault(deps: SweepDeps): Promise<Vault> {
+/**
+ * Every ACTIVE row of the account, page by page. Throws when a page cannot be
+ * read: a part of a vault is never taken for the whole. The export reads with
+ * this too.
+ */
+export async function readAllPages(
+  readPage: SweepDeps['readPage'],
+  log?: (line: string) => void,
+): Promise<VaultRow[]> {
   const raw: VaultRow[] = [];
   let after: string | null = null;
   let size = PAGE_SIZE;
   for (;;) {
     let page: VaultRow[];
     try {
-      page = await deps.readPage(after, size);
+      page = await readPage(after, size);
     } catch (err) {
       // A paused account is not asked again.
       if (err instanceof RelayReadBlocked) throw err;
-      deps.log?.(`[forget] page read again with ${RETRY_PAGE_SIZE} rows (${err instanceof Error ? err.name : 'error'})`);
+      log?.(`[forget] page read again with ${RETRY_PAGE_SIZE} rows (${err instanceof Error ? err.name : 'error'})`);
       size = RETRY_PAGE_SIZE;
-      page = await deps.readPage(after, size);
+      page = await readPage(after, size);
     }
     raw.push(...page);
     if (page.length < size) break;
@@ -247,6 +255,11 @@ async function readVault(deps: SweepDeps): Promise<Vault> {
     if (after !== null && next <= after) throw new Error('page cursor did not move');
     after = next;
   }
+  return raw;
+}
+
+async function readVault(deps: SweepDeps): Promise<Vault> {
+  const raw = await readAllPages(deps.readPage, deps.log);
 
   const vault: Vault = { rows: [], unreadable: new Set(), seen: new Set() };
   // The same id with the same bytes is one row. Two contents under one id

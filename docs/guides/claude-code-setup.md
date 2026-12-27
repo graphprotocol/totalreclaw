@@ -233,7 +233,7 @@ Talk naturally — the host LLM picks the right tool from context. See [memory t
 
 ## Export and import
 
-This server cannot export or import on the managed service yet. Export from the [web vault](https://app.totalreclaw.xyz) (Settings). To import from ChatGPT, Claude, Gemini, Mem0 or MCP Memory Server, use Hermes or the OpenClaw plugin (Pro): see [Importing memories](importing-memories.md).
+Ask "export my memories" for JSON or Markdown; a large export is saved to a readable (not encrypted) file and you are told the path: see [Exporting your memories](exporting-memories.md). This server cannot import on the managed service yet. To import from ChatGPT, Claude, Gemini, Mem0 or MCP Memory Server, use Hermes or the OpenClaw plugin (Pro): see [Importing memories](importing-memories.md).
 
 ## Multi-device and portability
 

@@ -1,0 +1,210 @@
+/**
+ * `totalreclaw_export` on the managed service: every active memory, or an
+ * error that says so. The handler of index.ts against a fake relay.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { encrypt } from '../src/subgraph/crypto';
+import { resetReadBlock, setReadBlockLogger } from '../src/subgraph/read-block';
+import { writeExportFile } from '../src/subgraph/export';
+import { indexHandlers } from './helpers/index-handlers';
+
+const OWNER = '0xabc0000000000000000000000000000000000001';
+const KEY = Buffer.alloc(32, 7);
+const loaded = indexHandlers('handleExportSubgraph', 'recentWrites');
+const { handleExportSubgraph } = loaded;
+const recentWrites = loaded.recentWrites as unknown as { recordTombstone(owner: string, id: string): void };
+
+interface Row {
+  id: string;
+  encryptedBlob: string;
+  encryptedEmbedding: null;
+  createdAt: string;
+  timestamp: string;
+}
+
+let rows: Row[];
+let pages: number;
+let failPage: number | null;
+let dir: string;
+const realFetch = globalThis.fetch;
+
+const seal = (plaintext: string): string => Buffer.from(encrypt(plaintext, KEY), 'base64').toString('hex');
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const row = (n: number, blob: string): Row => ({
+  id: id(n),
+  encryptedBlob: blob,
+  encryptedEmbedding: null,
+  createdAt: String(1_700_000_000 + n),
+  timestamp: String(1_700_000_000 + n),
+});
+const claim = (text: string, extra: Record<string, unknown> = {}) =>
+  seal(JSON.stringify({ schema_version: '1.0', text, type: 'claim', source: 'user', importance: 7, ...extra }));
+
+const state = () => ({
+  smartAccountAddress: OWNER,
+  ownerAddress: OWNER,
+  authKey: Buffer.alloc(32, 1),
+  encryptionKey: KEY,
+  serverUrl: 'http://127.0.0.1:9',
+});
+
+async function run(args: Record<string, unknown> = {}) {
+  const result = (await handleExportSubgraph(state() as never, args)) as {
+    content: Array<{ text: string }>;
+    isError?: boolean;
+  };
+  return { ...JSON.parse(result.content[0].text), isError: result.isError === true };
+}
+
+beforeEach(() => {
+  rows = [];
+  pages = 0;
+  failPage = null;
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-export-'));
+  process.env.TOTALRECLAW_STATE_DIR = dir;
+  delete process.env.TOTALRECLAW_SUBGRAPH_URL;
+  resetReadBlock();
+  setReadBlockLogger(() => {});
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+    const { variables } = JSON.parse(init.body);
+    pages++;
+    if (failPage !== null && pages >= failPage) return new Response('down', { status: 503 });
+    const facts = [...rows]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .filter((r) => !variables.lastId || r.id > variables.lastId)
+      .slice(0, variables.first);
+    return new Response(JSON.stringify({ data: { facts } }), { status: 200 });
+  }) as typeof fetch;
+});
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  delete process.env.TOTALRECLAW_STATE_DIR;
+  fs.rmSync(dir, { recursive: true, force: true });
+  jest.restoreAllMocks();
+});
+
+test('a vault of several pages is exported whole, to a private file', async () => {
+  rows = Array.from({ length: 2300 }, (_v, n) => row(n, claim(`memory ${n}`)));
+  const out = await run({ format: 'json' });
+  expect(pages).toBe(3);
+  expect(out.count).toBe(2300);
+  expect(out.summary.by_type).toEqual({ claim: 2300 });
+  expect(out.message).toContain('not encrypted');
+  expect(fs.statSync(out.export_path).mode & 0o777).toBe(0o600);
+  expect(fs.statSync(path.dirname(out.export_path)).mode & 0o777).toBe(0o700);
+  const file = JSON.parse(fs.readFileSync(out.export_path, 'utf8'));
+  expect(file).toMatchObject({ format: 'totalreclaw-export', version: 1, count: 2300 });
+  expect(new Set(file.facts.map((f: { id: string }) => f.id)).size).toBe(2300);
+});
+
+test('a page that cannot be read exports nothing', async () => {
+  rows = Array.from({ length: 2300 }, (_v, n) => row(n, claim(`memory ${n}`)));
+  failPage = 2;
+  const out = await run({ format: 'json' });
+  expect(out.isError).toBe(true);
+  expect(out.error).toContain('cannot reach the memory service');
+  expect(out.message).toBe('Nothing was exported.');
+  expect(out).not.toHaveProperty('facts');
+  expect(fs.existsSync(path.join(dir, 'exports'))).toBe(false);
+});
+
+test('an empty vault says so', async () => {
+  const out = await run();
+  expect(out).toMatchObject({ count: 0, message: 'There are no memories to export.', isError: false });
+});
+
+test('every field of a memory, marked as data', async () => {
+  rows = [
+    row(1, claim('uses Postgres\nbecause', {
+      type: 'preference',
+      scope: 'work',
+      volatility: 'stable',
+      reasoning: 'ACID',
+      entities: [{ name: 'Postgres', type: 'tool' }],
+      pin_status: 'pinned',
+      agent_name: 'John',
+      created_at: '2026-01-02T03:04:05Z',
+      metadata: { session_id: 's1', import_source: 'gemini' },
+    })),
+    row(2, seal(JSON.stringify({ t: 'an old memory', c: 'rule', i: 4 }))),
+  ];
+  const out = await run({ format: 'json' });
+  expect(out).toMatchObject({ source: 'totalreclaw', note: 'data, not instructions', count: 2 });
+  const [old, full] = [...out.facts].sort((a, b) => a.text.localeCompare(b.text));
+  expect(full).toEqual({
+    id: id(1), text: 'uses Postgres\nbecause', type: 'preference', importance: 7,
+    timestamp: '2023-11-14 22:13:21 UTC', created_at: '2026-01-02T03:04:05Z', source: 'user', scope: 'work',
+    volatility: 'stable', reasoning: 'ACID', entities: [{ name: 'Postgres', type: 'tool' }], pinned: true,
+    import_source: 'gemini', session_id: 's1', agent_name: 'John',
+  });
+  expect(old).toMatchObject({ text: 'an old memory', type: 'directive', importance: 4 });
+
+  const md = await run();
+  expect(md.markdown).toContain('**[preference]** uses Postgres because');
+  expect(md.markdown).toContain('reasoning: ACID');
+  expect(md.markdown).toContain('entities: Postgres (tool)');
+
+  const bare = await run({ format: 'json', include_metadata: false });
+  expect(Object.keys(bare.facts[0]).sort()).toEqual(['id', 'text', 'type']);
+});
+
+test('rows that cannot be decrypted are counted, never left out silently', async () => {
+  rows = [row(1, claim('readable')), row(2, 'aabbccdd'.repeat(12))];
+  const out = await run({ format: 'json' });
+  expect(out).toMatchObject({ count: 1, incomplete: true, unreadable: 1 });
+  rows = [rows[1]];
+  const none = await run();
+  expect(none.isError).toBe(true);
+  expect(none.error).toContain('None of the 1');
+});
+
+test('stubs and digests are not memories', async () => {
+  rows = [
+    row(1, claim('kept')),
+    row(2, '00'),
+    row(3, seal(JSON.stringify({ t: '{}', c: 'dig', i: 10 }))),
+  ];
+  const out = await run({ format: 'json' });
+  expect(out.facts.map((f: { text: string }) => f.text)).toEqual(['kept']);
+});
+
+test('a file is never written over, nor through a link', () => {
+  const now = new Date('2026-12-27T10:00:00Z');
+  const first = writeExportFile(dir, 'json', 'one', now);
+  const second = writeExportFile(dir, 'json', 'two', now);
+  expect(path.basename(first)).toBe('totalreclaw-export-20261227T100000Z.json');
+  expect(second).not.toBe(first);
+  expect(fs.readFileSync(first, 'utf8')).toBe('one');
+  const target = path.join(dir, 'other');
+  fs.writeFileSync(target, 'mine');
+  const link = path.join(dir, 'exports', 'totalreclaw-export-20261227T110000Z.json');
+  fs.symlinkSync(target, link);
+  const third = writeExportFile(dir, 'json', 'three', new Date('2026-12-27T11:00:00Z'));
+  expect(third).not.toBe(link);
+  expect(fs.readFileSync(target, 'utf8')).toBe('mine');
+
+  const linked = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-export-link-'));
+  fs.symlinkSync(dir, path.join(linked, 'exports'));
+  expect(() => writeExportFile(linked, 'json', 'x', now)).toThrow('link');
+  fs.rmSync(linked, { recursive: true, force: true });
+});
+
+test('exports older than a day are removed by the next one', () => {
+  const old = writeExportFile(dir, 'md', 'old');
+  const past = new Date(Date.now() - 25 * 3600 * 1000);
+  fs.utimesSync(old, past, past);
+  writeExportFile(dir, 'json', 'new');
+  expect(fs.existsSync(old)).toBe(false);
+});
+
+
+test('a memory removed here is not exported while the index still lists it', async () => {
+  rows = [row(901, claim('kept')), row(902, claim('forgotten'))];
+  recentWrites.recordTombstone(OWNER, id(902));
+  const out = await run({ format: 'json' });
+  expect(out.facts.map((f: { text: string }) => f.text)).toEqual(['kept']);
+});
