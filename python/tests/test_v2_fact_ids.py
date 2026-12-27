@@ -942,7 +942,7 @@ def test_the_core_floor_carries_the_functions():
     sealed local files (#945), 2.9.0rc1-rc3 the ranking fix (#1069), rc4 the
     computed account address, rc5 the strict forget entries, rc6 the forget
     text that asks first, rc7 the prompt rule about memory talk and rc8 the rule
-    that a shared name makes no duplicate: the floor is 2.9.0rc9."""
+    that a shared name makes no duplicate: the floor is the stable 2.9.0."""
     from packaging.requirements import Requirement
 
     text = (Path(__file__).parents[1] / "pyproject.toml").read_text()
@@ -956,7 +956,7 @@ def test_the_core_floor_carries_the_functions():
     assert not req.specifier.contains("2.9.0rc6", prereleases=True)
     assert not req.specifier.contains("2.9.0rc7", prereleases=True)
     assert not req.specifier.contains("2.9.0rc8", prereleases=True)
-    assert req.specifier.contains("2.9.0rc9", prereleases=True)
+    assert not req.specifier.contains("2.9.0rc9", prereleases=True)
     assert req.specifier.contains("2.9.0")
 
 

@@ -6,7 +6,7 @@ Hermes Agent plugin are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.7.0] - unreleased
+## [2.7.0] - 2026-12-27
 
 ### After the update
 
@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool descriptions, the skill file and the guides say the same thing.
 - The embedding model is loaded at one fixed version.
 - `recrystallize --execute` is switched off for now; the dry run works.
-- Uses core 2.9.0rc9.
+- Uses core 2.9.0.
 
 ### Fixed
 
@@ -61,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two chats at the same time keep every turn, and each memory keeps its conversation.
 - A chat that goes on after its end gets a summary of the later part too.
 - A correction removes the old memory only after the new one is saved.
-- An explicit save no longer calls a new fact a possible duplicate only because it is about the same person as a stored one (core 2.9.0rc9).
+- An explicit save no longer calls a new fact a possible duplicate only because it is about the same person as a stored one (core 2.9.0).
 - Fewer duplicates, also on a second device. A guess no longer replaces what you said.
 - A session summary no longer goes against a pinned memory.
 - After your yes, one call replaces a pinned memory, also when automatic memory has already stored a similar note. The new memory is pinned too.
