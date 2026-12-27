@@ -480,8 +480,9 @@ const MAX_CLAIM_BYTES = 110_000;
 function sensitivity(m: FileMemory): ReturnType<typeof memoryDecision> {
   const metadata = { ...(m.metadata ?? {}) };
   const codes: unknown[] = [];
+  // Every field of them is read, also inside an object.
   for (const key of CODE_KEYS) {
-    if (key in metadata) codes.push(...[metadata[key]].flat());
+    if (key in metadata) codes.push(...Object.values(otherTexts({ text: '', metadata: { [key]: metadata[key] } })));
     delete metadata[key];
   }
   const rest = memoryDecision({ text: m.text, reasoning: m.reasoning, others: otherTexts({ ...m, metadata }) });
