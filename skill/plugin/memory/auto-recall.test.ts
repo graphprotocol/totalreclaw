@@ -4,7 +4,6 @@
  * fake relay (#1016). Uses the public BIP-39 test phrase.
  */
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +21,6 @@ const oldCache = path.join(home, '.totalreclaw', 'cache.enc');
 mkdirSync(path.dirname(oldCache), { recursive: true });
 writeFileSync(oldCache, 'old');
 
-const digestTrapdoor = createHash('sha256').update('type:digest').digest('hex');
 /** What the fake vault holds, set per case. */
 let facts: Array<{ id: string; encryptedBlob: string }> = [];
 let digest: { id: string; encryptedBlob: string } | null = null;
@@ -76,6 +74,8 @@ const { buildCanonicalClaim, buildDigestClaim } = await import('../extraction/cl
 const { default: plugin } = await import('../index.js');
 
 const { encryptionKey } = deriveKeys(process.env.TOTALRECLAW_RECOVERY_PHRASE);
+const { digestTag } = await import('../crypto/vault-crypto.js');
+const digestTrapdoor = digestTag(encryptionKey);
 const blob = (text: string) => Buffer.from(encrypt(text, encryptionKey), 'base64').toString('hex');
 const fact = (id: string, text: string) => ({
   id,

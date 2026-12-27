@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 import { submitFactOnChain } from '../subgraph/subgraph-store.js';
 import { rpcWithRetry } from './relay.js';
-import { noteRelayResponse, relayTooOld, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
+import { noteRelayResponse, readsRefused, relayTooOld, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
 
 const answer = (status: number, error_code?: string) => new Response(JSON.stringify({ error_code }), { status });
 const bundler = 'https://relay.test/v1/bundler';
@@ -19,8 +19,11 @@ assert.equal(relayTooOld(), false);
 
 await noteRelayResponse(answer(426, 'client_unsupported'), bundler);
 assert.equal(relayTooOld(), true);
-// A request that passes ends it.
+// A read that passes does not end the refusal of writes; a write that passes does.
 await noteRelayResponse(answer(200), 'https://relay.test/v1/subgraph');
+assert.equal(relayTooOld(), true);
+assert.equal(readsRefused(), false);
+await noteRelayResponse(answer(200), bundler);
 assert.equal(relayTooOld(), false);
 // So does an hour.
 await noteRelayResponse(answer(426, 'client_unsupported'), bundler);

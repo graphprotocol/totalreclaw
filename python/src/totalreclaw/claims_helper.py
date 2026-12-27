@@ -23,7 +23,6 @@ The outer protobuf wrapper's ``version`` field MUST be set to
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -523,7 +522,6 @@ def _fact_to_dict(fact: Any) -> Dict[str, Any]:
 # Digest helpers (Stage 3b read path)
 # ---------------------------------------------------------------------------
 
-DIGEST_TRAPDOOR: str = hashlib.sha256(b"type:digest").hexdigest()
 DIGEST_CATEGORY: str = "dig"
 DIGEST_SOURCE_AGENT: str = "hermes-agent-digest"
 DIGEST_CLAIM_CAP: int = 200
@@ -585,14 +583,10 @@ def read_blob_unified(decrypted: str) -> Dict[str, Any]:
             "metadata": {},
         }
 
-    # 1. v1 JSON payload: long-form fields + schema_version "1.x"
-    schema_version = obj.get("schema_version")
-    if (
-        isinstance(obj.get("text"), str)
-        and isinstance(obj.get("type"), str)
-        and isinstance(schema_version, str)
-        and schema_version.startswith("1.")
-    ):
+    # 1. v1 JSON payload: long-form fields + schema_version "1.x", or none at
+    # all with a v1 type (the Rust core leaves "1.0" out).
+    if is_v1_rewrite_blob(obj):
+        schema_version = obj.get("schema_version") or "1.0"
         imp_raw = obj.get("importance")
         if isinstance(imp_raw, (int, float)) and not isinstance(imp_raw, bool):
             importance = max(1, min(10, _js_round(float(imp_raw))))
@@ -863,34 +857,6 @@ def is_digest_stale(digest_version: int, current_max_created_at_unix: int) -> bo
 def should_recompile(count_new_claims: int, hours_since_compilation: float) -> bool:
     """Recompile guard: 10+ new claims OR 24h+ elapsed."""
     return count_new_claims >= 10 or hours_since_compilation >= 24
-
-
-# ---------------------------------------------------------------------------
-# Entity trapdoors
-# ---------------------------------------------------------------------------
-
-
-def compute_entity_trapdoor(name: str) -> str:
-    normalized = _core.normalize_entity_name(name)
-    return hashlib.sha256(b"entity:" + normalized.encode("utf-8")).hexdigest()
-
-
-def compute_entity_trapdoors(
-    entities: Optional[Sequence[Any]],
-) -> List[str]:
-    if not entities:
-        return []
-    seen: set[str] = set()
-    out: List[str] = []
-    for e in entities:
-        name = _attr(e, "name", None)
-        if not isinstance(name, str) or not name:
-            continue
-        td = compute_entity_trapdoor(name)
-        if td not in seen:
-            seen.add(td)
-            out.append(td)
-    return out
 
 
 # ---------------------------------------------------------------------------

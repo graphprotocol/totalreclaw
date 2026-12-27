@@ -10,6 +10,7 @@ import {
 } from '../src/tools/set-scope';
 import type { MetadataOpDeps } from '../src/tools/retype';
 import { buildV1ClaimBlob } from '../src/claims-helper';
+import { MOCK_KEYED_TAGS } from './helpers/keyed-fixture';
 
 describe('setScopeToolDefinition', () => {
   test('name', () => {
@@ -67,6 +68,8 @@ function makeDeps(overrides: Partial<MetadataOpDeps> = {}): MetadataOpDeps & { _
   const base: MetadataOpDeps = {
     owner: '0x1234567890abcdef1234567890abcdef12345678',
     sourceAgent: 'mcp-server',
+    fetchIndexScheme: async () => 1,
+    contentFingerprint: () => 'ab'.repeat(32),
     async fetchFactById() {
       return null;
     },
@@ -81,7 +84,7 @@ function makeDeps(overrides: Partial<MetadataOpDeps> = {}): MetadataOpDeps & { _
       return { txHash: '0xabc123', success: true };
     },
     async generateIndices() {
-      return { blindIndices: ['m1'], encryptedEmbedding: 'e1' };
+      return { blindIndices: MOCK_KEYED_TAGS, encryptedEmbedding: 'e1' };
     },
   };
   const merged = { ...base, ...overrides } as MetadataOpDeps & { _submitted: Buffer[][] };

@@ -73,7 +73,7 @@ test('a failed entity query does not name the entity', async () => {
     'owner',
     'auth',
     Buffer.alloc(32),
-    { searchSubgraph: async () => { throw new Error('relay down'); }, decryptFromHex: () => '' },
+    { searchSubgraph: async () => { throw new Error('relay down'); }, decryptFromHex: () => '', entityTag: () => 'ab'.repeat(32) },
     logger,
   );
   expectClean('query failed for one entity');

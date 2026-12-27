@@ -11,6 +11,27 @@
 
 import { getClientId } from '../client-id.js';
 
+/**
+ * Every request to the relay's `/v1/subgraph` and `/v1/bundler` carries the
+ * index scheme of this client (keyed search tags, internal#573).
+ */
+export const INDEX_SCHEME_HEADER = 'X-TotalReclaw-Index-Scheme';
+export const INDEX_SCHEME_VALUE = '1';
+
+/** Headers of the bundler and paymaster calls. */
+export function buildBundlerHeaders(opts: {
+  walletAddress?: string;
+  authKeyHex?: string;
+}): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-TotalReclaw-Client': getClientId(),
+    [INDEX_SCHEME_HEADER]: INDEX_SCHEME_VALUE,
+  };
+  if (opts.authKeyHex) headers['Authorization'] = `Bearer ${opts.authKeyHex}`;
+  if (opts.walletAddress) headers['X-Wallet-Address'] = opts.walletAddress;
+  return headers;
+}
+
 export function buildSubgraphHeaders(opts: {
   /** Smart Account address the request is for (the owner the query filters on). */
   walletAddress?: string;
@@ -19,6 +40,7 @@ export function buildSubgraphHeaders(opts: {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-TotalReclaw-Client': getClientId(),
+    [INDEX_SCHEME_HEADER]: INDEX_SCHEME_VALUE,
   };
   if (opts.walletAddress) headers['X-Wallet-Address'] = opts.walletAddress;
   if (opts.authKeyHex) headers['Authorization'] = `Bearer ${opts.authKeyHex}`;

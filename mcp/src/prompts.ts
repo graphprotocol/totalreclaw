@@ -150,15 +150,15 @@ WHEN NOT TO USE:
 Forget only what the user named. For another memory that says something like it (a rule, a restatement), do not forget it in the same turn: name it and ask first, forget it only after a yes.
 PARAMS: memory_id = fact_id from a recall result.`;
 
-export const EXPORT_TOOL_DESCRIPTION = `Export decrypted vault. Not available yet here: use the web vault (app.totalreclaw.xyz, Settings).
+export const EXPORT_TOOL_DESCRIPTION = `Only when the user asks to export, back up or download: save all memories to a readable (not encrypted) file; give its path.
 INVOKE WHEN USER SAYS:
-- "show everything you know about me" / "what do you have on me?"
-- "export / back up / download my memories"
-- "take my memory elsewhere" / "portable copy"
+- "export / back up my memories"
+- "save my memories to a file"
+- "move my memories elsewhere"
 WHEN NOT TO USE:
-- one thing → totalreclaw_recall
+- "what do you know about me", any question → totalreclaw_recall
 - cleanup → totalreclaw_consolidate/forget
-DOES: decrypt all → Markdown or JSON. Surfaces v1 type/source/scope/reasoning.
+DOES: JSON (keep for backup) or Markdown (to read). If the answer says incomplete, say so.
 PARAMS: format, include_metadata.`;
 
 export const STATUS_TOOL_DESCRIPTION = `Check tier + usage + quota.

@@ -9,6 +9,7 @@
  */
 
 import { readFailureCause } from '../subgraph/read-block.js';
+import { TOO_OLD, refusalIn } from '../subgraph/refused.js';
 import crypto from 'node:crypto';
 import { resolveMemoryId } from './helpers.js';
 import type { SubgraphSearchFact } from '../subgraph/search.js';
@@ -18,7 +19,8 @@ import {
   type RecentWriteInput,
   type Rewrite,
 } from '../subgraph/recent-writes.js';
-import { encodeFactProtobuf } from '../subgraph/store.js';
+import { encodeRecordKeyed } from '../subgraph/store.js';
+import { INDEX_SCHEME_OLDER_MSG, MEMORY_REMOVED_MSG, INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_UNCONFIRMED_CODE } from '../subgraph/index-scheme-guard.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import {
   VALID_MEMORY_TYPES_V1,
@@ -141,10 +143,19 @@ export interface MetadataOpDeps {
    * forget running beside it stops the write (#934).
    */
   submitBatch: (protobufPayloads: Buffer[], rewrite: Rewrite) => Promise<{ txHash: string; success: boolean }>;
+  /** The v2 fingerprint of a claim's text, for its rewritten row. */
+  contentFingerprint: (text: string) => string;
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
   }>;
+  /**
+   * internal#573 guard: the keyed-index scheme of the target fact (1 = keyed),
+   * or `null` when it cannot be confirmed. Facts this process wrote resolve to
+   * 1 without a query. A read block throws `RelayReadBlocked`. Required, so
+   * every harness has to choose a value.
+   */
+  fetchIndexScheme: (factId: string) => Promise<number | 'removed' | null>;
   /**
    * Optional read-after-write hook. Called after submitBatch returns success;
    * polls the subgraph for the new fact id. Returning `false` causes the op
@@ -172,6 +183,7 @@ export interface MetadataOpResult extends Partial<PinConfirmationFields> {
   idempotent?: boolean;
   tx_hash?: string;
   error?: string;
+  error_code?: typeof INDEX_SCHEME_UNCONFIRMED_CODE;
   /**
    * Set when the chain write succeeded but the subgraph indexer didn't
    * confirm the new fact id within the timeout window. The mutation IS
@@ -388,7 +400,9 @@ export async function executeMetadataOp<T>(
     return {
       success: false,
       memory_id: memoryId,
-      error: `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
+      error: refusalIn(err)
+        ? `Nothing was changed. ${TOO_OLD}`
+        : `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
     };
   }
   if (!existing) {
@@ -425,6 +439,33 @@ export async function executeMetadataOp<T>(
       previous_value: String(current),
       new_value: String(nextValue),
       idempotent: true,
+    };
+  }
+
+  // internal#573: refuse unless the fact is confirmed keyed (scheme 1). Before
+  // the confirmation ask, any tag derivation and any UserOp.
+  let scheme: number | 'removed' | null;
+  try {
+    scheme = await deps.fetchIndexScheme(memoryId);
+  } catch (err) {
+    // A read denial here is answered like one on the first read.
+    return {
+      success: false,
+      memory_id: memoryId,
+      error: refusalIn(err)
+        ? `Nothing was changed. ${TOO_OLD}`
+        : `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
+    };
+  }
+  if (scheme === 'removed') {
+    return { success: false, memory_id: memoryId, error: MEMORY_REMOVED_MSG };
+  }
+  if (scheme !== 1) {
+    return {
+      success: false,
+      memory_id: memoryId,
+      error: scheme === 0 ? INDEX_SCHEME_OLDER_MSG : INDEX_SCHEME_UNCONFIRMED_MSG,
+      error_code: INDEX_SCHEME_UNCONFIRMED_CODE,
     };
   }
 
@@ -470,8 +511,13 @@ export async function executeMetadataOp<T>(
   let trapdoors: { blindIndices: string[]; encryptedEmbedding?: string };
   try {
     trapdoors = await deps.generateIndices(extracted.text, (extracted.entities ?? []).map((e) => e.name).filter(Boolean));
-  } catch {
-    trapdoors = { blindIndices: [] };
+  } catch (err) {
+    // A row written without tags would not be found again.
+    return {
+      success: false,
+      memory_id: memoryId,
+      error: `Nothing was changed: the search tags could not be made (${err instanceof Error ? err.message : String(err)})`,
+    };
   }
 
   // 7. Build tombstone + new payloads
@@ -497,12 +543,12 @@ export async function executeMetadataOp<T>(
     blindIndices: trapdoors.blindIndices,
     decayScore: liveDecayScore(), // live fact = 1.0 (#789; was 0.85)
     source: `mcp_${opName}`,
-    contentFp: '',
+    contentFp: deps.contentFingerprint(extracted.text),
     agentId: deps.sourceAgent,
     encryptedEmbedding: trapdoors.encryptedEmbedding,
   };
 
-  const payloads = [encodeFactProtobuf(tombstonePayload), encodeFactProtobuf(newPayload)];
+  const payloads = [encodeRecordKeyed(tombstonePayload), encodeRecordKeyed(newPayload)];
 
   // 8. Submit
   try {

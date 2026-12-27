@@ -101,11 +101,12 @@ afterAll(() => {
 });
 
 /** A unit vector of its own for each text, so that no two facts are near each other. */
+/** One slot per distinct text: two different facts are never near duplicates. */
+const slots = new Map<string, number>();
 function vector(text: string): number[] {
+  if (!slots.has(text)) slots.set(text, slots.size);
   const out = new Array(640).fill(0);
-  let h = 0;
-  for (const c of text) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  out[h % 640] = 1;
+  out[slots.get(text)! % 640] = 1;
   return out;
 }
 

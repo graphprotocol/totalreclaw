@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,8 @@ from totalreclaw_enclave.settings import (
     assert_owner_eoa_permitted,
     load_settings,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 STAGING_REQUIRED = (
     "ENCLAVE_PUBLIC_URL",
@@ -61,6 +64,31 @@ def test_dev_defaults() -> None:
     assert s.db_path == Path(".enclave-dev/enclave.sqlite3")
     assert s.allow_owner_eoa is False
     assert s.transparency_url == "https://totalreclaw.xyz/enclave"
+
+
+def test_data_edges_match_the_deployment_record() -> None:
+    # contracts/deployed-addresses.json says which contract each environment
+    # writes to. When one of them moves, this test fails until settings follow.
+    record = json.loads((REPO_ROOT / "contracts" / "deployed-addresses.json").read_text())
+    live = {
+        name: entry["eventfulDataEdge"].lower()
+        for name, entry in record.items()
+        if isinstance(entry, dict) and str(entry.get("status", "")).startswith("LIVE")
+    }
+    staging = [edge for name, edge in live.items() if name.startswith("staging")]
+    prod = [edge for name, edge in live.items() if not name.startswith("staging")]
+    assert staging == [STAGING_DATA_EDGE]
+    assert prod == [PROD_DATA_EDGE]
+
+
+@pytest.mark.parametrize("env", ["dev", "staging"])
+def test_the_production_data_edge_is_refused_outside_prod(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: str
+) -> None:
+    monkeypatch.setattr("totalreclaw_enclave.settings.STAGING_DATA_EDGE", PROD_DATA_EDGE)
+    environ = {"ENCLAVE_ENV": "dev"} if env == "dev" else staging_env(tmp_path)
+    with pytest.raises(SettingsError, match="production DataEdge"):
+        load_settings(environ)
 
 
 def test_settings_are_frozen() -> None:

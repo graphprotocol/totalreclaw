@@ -17,6 +17,7 @@ import { armSetupNote, withSetupNote } from './setup-note.js';
 import type { ToolResponse } from './tools/types.js';
 import { isQuotaExceededError, rethrowIfQuota, shortErrorMessage, logWriteError } from './tools/write-errors.js';
 import { forgetQuotaFields, quotaExceededMessage } from './quota-copy.js';
+import { exportMemories } from './subgraph/export.js';
 import { forgetBusyFields } from './subgraph/relay-busy.js';
 import { pickMemoryId } from './tools/helpers.js';
 import { classifyForgetTarget, forgetNotFoundResponse, forgetLookupFailedResponse } from './tools/forget.js';
@@ -43,12 +44,10 @@ import {
   computeAuthKeyHash,
   encrypt,
   decrypt,
-  generateBlindIndices,
-  generateQueryBlindIndices,
-  generateContentFingerprint,
 } from './subgraph/crypto.js';
 import { isDerivablePhrase, type PhraseWarning } from './subgraph/phrase.js';
 import { LSHHasher } from './subgraph/lsh.js';
+import { KeyedTagger } from './subgraph/keyed-tags.js';
 import { generateEmbedding, getEmbeddingDims } from './subgraph/embedding.js';
 import {
   rerank,
@@ -58,7 +57,7 @@ import {
 } from './subgraph/reranker.js';
 import {
   submitFactBatchOnChain,
-  encodeFactProtobuf,
+  encodeRecordKeyed,
   getSubgraphConfig,
   DEFAULT_DATA_EDGE_ADDRESS,
   type FactPayload,
@@ -80,7 +79,8 @@ import {
 } from './subgraph/credentials.js';
 import type { UnusableCredentials } from './dispatch.js';
 import { bundleVaultToBuffers, redactedBundleSummary, type DerivedBundleV1 } from './subgraph/bundle.js';
-import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
+import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, lookupFactIndexScheme, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
+import { createIndexSchemeLookup } from './subgraph/index-scheme-guard.js';
 import {
   RelayReadBlocked,
   RelayReadFailed,
@@ -89,6 +89,7 @@ import {
   recallFailurePayload,
   withReadPauseNotice,
 } from './subgraph/read-block.js';
+import { TOO_OLD, refusalIn, relayTooOld, withTooOldNotice } from './subgraph/refused.js';
 import { liveDecayScore } from './subgraph/decay.js';
 import {
   MemoryBeingForgottenError,
@@ -126,8 +127,6 @@ import {
 } from './tools/set-scope.js';
 import {
   buildV1ClaimBlob,
-  computeEntityTrapdoor,
-  computeEntityTrapdoors,
   isDigestBlob,
   readBlobUnified,
   recallType,
@@ -144,7 +143,7 @@ import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatche
 const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter facts and save those.';
 const WRITE_NOT_ACCEPTED = 'The write was not accepted, so nothing was stored.';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
-import { submitOutcome } from './forget/submit-outcome.js';
+import { markNotSent, submitOutcome } from './forget/submit-outcome.js';
 import { pinConfirmations } from './pin-confirm.js';
 import { removeDecisionRows, sealDecisionLog } from './decision-log.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
@@ -290,12 +289,14 @@ const recentWrites = new RecentWrites();
 const forgetCore = (): SweepCore => require('@totalreclaw/core') as unknown as SweepCore;
 const eoaOf = (phrase: string): string =>
   (require('@totalreclaw/core') as { deriveEoa(m: string): { address: string } }).deriveEoa(phrase).address;
+const stateDirPath = (): string => process.env.TOTALRECLAW_STATE_DIR?.trim() || path.join(os.homedir(), '.totalreclaw');
+
 /**
  * What was forgotten (#934). With an account it is the sealed file that Hermes
  * and the OpenClaw plugin on this machine use too (#1075).
  */
 function savedListOf(state: SubgraphState): SharedForgottenList {
-  const dir = process.env.TOTALRECLAW_STATE_DIR?.trim() || path.join(os.homedir(), '.totalreclaw');
+  const dir = stateDirPath();
   return sharedForgottenList(
     dir, state.ownerAddress, state.encryptionKey,
     () => require('@totalreclaw/core') as unknown as LocalFileCore,
@@ -434,6 +435,8 @@ interface SubgraphState {
    */
   salt: Buffer;
   lshHasher: LSHHasher;
+  /** Makes every search tag and fingerprint that leaves this server. */
+  tagger: KeyedTagger;
   serverUrl: string;
   smartAccountAddress: string;
   /** Chain to write to — resolved verbatim from billing chain_id (#439). */
@@ -543,10 +546,20 @@ function submitBatchForState(state: SubgraphState, payloads: Buffer[], beforeSen
  * Every write of a new fact row goes through here: the row is pending while it
  * is sent, so that a forget running beside it sees it (#934).
  */
+/** A record the core cannot encode was never sent. */
+function encodeAll(records: FactPayload[]): Buffer[] {
+  try {
+    return records.map(encodeRecordKeyed);
+  } catch (error) {
+    markNotSent(error);
+    throw error;
+  }
+}
+
 function sendTracked(
   state: SubgraphState,
   records: FactPayload[],
-  payloads: Buffer[] = records.map(encodeFactProtobuf),
+  payloads: Buffer[] = encodeAll(records),
   stop: { replaces?: string; blocked?: () => boolean } = {},
 ) {
   return submitTracked({
@@ -646,6 +659,7 @@ async function initSubgraphState(
     dedupKey,
     salt,
     lshHasher,
+    tagger: new KeyedTagger(encryptionKey, dedupKey, lshHasher),
     serverUrl: SERVER_URL,
     smartAccountAddress,
     chainId,
@@ -776,6 +790,7 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
     // Bundle mode carries no salt — see the SubgraphState.salt doc comment.
     salt: Buffer.alloc(0),
     lshHasher,
+    tagger: new KeyedTagger(vault.encryptionKey, vault.dedupKey, lshHasher),
     serverUrl: SERVER_URL,
     smartAccountAddress,
     ...(accountNote ? { accountNote } : {}),
@@ -1202,7 +1217,7 @@ async function rememberSubgraph(
       contentFp: '',
       agentId: 'mcp-server',
     };
-    pendingPayloads.push(encodeFactProtobuf(tombstonePayload));
+    pendingPayloads.push(encodeRecordKeyed(tombstonePayload));
     pendingRecords.push(tombstonePayload);
     return true;
   };
@@ -1229,12 +1244,8 @@ async function rememberSubgraph(
     wantedTombstones = [];
     const before = { results: results.length, payloads: pendingPayloads.length };
     try {
-      // 1. Generate blind indices (word-based)
-      const wordIndices = generateBlindIndices(item.text);
-
-      // 2. Generate embedding and LSH indices
+      // 1. Embedding
       const embedding = embeddings.get(item) ?? await generateEmbedding(item.text);
-      const lshIndices = state.lshHasher.hash(embedding);
 
       // #934: an automatic write that would bring a forgotten fact back is
       // dropped; a forgotten reason is left out and the fact is kept.
@@ -1246,12 +1257,9 @@ async function rememberSubgraph(
         item.reasoning = undefined;
       }
 
-      // 3. Combine word + LSH indices
-      const allIndices = [...wordIndices, ...lshIndices];
-
-      // Write-gate candidate query: a QUERY, so stop-word trapdoors are
-      // dropped. `allIndices` above is stored with the fact and stays as is.
-      const gateQueryIndices = [...generateQueryBlindIndices(item.text), ...lshIndices];
+      // 3. The stored tags, and the trapdoors of the write-gate candidate query
+      const allIndices = state.tagger.factTags(item.text, embedding);
+      const gateQueryIndices = state.tagger.queryTrapdoors(item.text, embedding);
 
       // Explicit remember (single fact or host batch): validate `replaces`,
       // then core decideWrite. A close match writes nothing and returns the
@@ -1404,6 +1412,7 @@ async function rememberSubgraph(
           authKeyHex,
           encryptionKey: state.encryptionKey,
           deps: {
+            entityTag: (name) => state.tagger.entityTag(name),
             searchSubgraph: (owner, trapdoors, maxCandidates, authKey) =>
               searchSubgraph(owner, trapdoors, maxCandidates, state.serverUrl, authKey).then((rows) =>
                 rows.filter((r) => !mayBeRemoved(state, r.id)).map((r) => ({
@@ -1469,7 +1478,7 @@ async function rememberSubgraph(
       const encryptedBlob = encrypt(blobPlaintext, state.encryptionKey);
 
       // 5. Generate content fingerprint for dedup (over plaintext text, not blob)
-      const contentFp = generateContentFingerprint(item.text, state.dedupKey);
+      const contentFp = state.tagger.contentFp(item.text);
 
       // 6. Encrypt the embedding for on-chain storage
       const encryptedEmb = encryptEmbedding(embedding, state.encryptionKey);
@@ -1489,7 +1498,7 @@ async function rememberSubgraph(
       };
 
       // 8. Encode as protobuf and queue for batch submission
-      const protobuf = encodeFactProtobuf(factPayload);
+      const protobuf = encodeRecordKeyed(factPayload);
       const factIndex = pendingPayloads.length;
       pendingPayloads.push(protobuf);
       pendingRecords.push(factPayload);
@@ -1528,7 +1537,7 @@ async function rememberSubgraph(
                   ...factPayload,
                   encryptedBlob: Buffer.from(encrypt(buildBlob(undefined), state.encryptionKey), 'base64').toString('hex'),
                 };
-                pendingPayloads[factIndex] = encodeFactProtobuf(rebuilt);
+                pendingPayloads[factIndex] = encodeRecordKeyed(rebuilt);
                 pendingRecords[factIndex] = rebuilt;
               },
             }
@@ -1720,9 +1729,8 @@ function summaryDepsFor(state: SubgraphState): SummaryDeps {
     list: forgottenOf(state).list,
     owner: state.smartAccountAddress,
     embed: (text) => generateEmbedding(text),
-    lsh: (embedding) => state.lshHasher.hash(embedding),
-    words: (text) => generateBlindIndices(text),
-    fingerprint: (text) => generateContentFingerprint(text, state.dedupKey),
+    tags: (text, embedding) => state.tagger.factTags(text, embedding),
+    fingerprint: (text) => state.tagger.contentFp(text),
     encryptBlob: (plaintext) => Buffer.from(encrypt(plaintext, state.encryptionKey), 'base64').toString('hex'),
     encryptEmbedding: (embedding) => encryptEmbedding(embedding, state.encryptionKey),
     newId: () => crypto.randomUUID(),
@@ -1875,7 +1883,7 @@ async function handleDebriefSubgraph(
         continue;
       }
       const { payload, text, embedding, blob } = prepared;
-      pendingPayloads.push(encodeFactProtobuf(payload));
+      pendingPayloads.push(encodeRecordKeyed(payload));
       pendingRecords.push(payload);
       pendingFactMeta.push({ factId: payload.id, text, embedding, blob });
     } catch (error) {
@@ -1964,17 +1972,13 @@ async function handleRecallSubgraph(
   if (k > 50) k = 50;
 
   try {
-    // 1. Generate blind indices for the query (word + LSH trapdoors)
-    const wordTrapdoors = generateQueryBlindIndices(query.trim());
-    timer.mark('trapdoors');
-
-    // 2. Generate query embedding for LSH trapdoors and cosine reranking
+    // 1. Query embedding, for the similarity trapdoors and cosine reranking
     const queryEmbedding = await generateEmbedding(query.trim(), { isQuery: true });
     timer.mark('embedding');
-    const lshTrapdoors = state.lshHasher.hash(queryEmbedding);
 
-    // 3. Combine trapdoors
-    const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
+    // 2. Trapdoors
+    const allTrapdoors = state.tagger.queryTrapdoors(query.trim(), queryEmbedding);
+    timer.mark('trapdoors');
 
     // 4. Search the subgraph
     const maxCandidates = getMaxCandidatePool(k);
@@ -2188,6 +2192,47 @@ async function handleRecallSubgraph(
   }
 }
 
+/** Export on the managed service: every active memory, or an error. */
+async function handleExportSubgraph(state: SubgraphState, args: unknown): Promise<ToolResponse> {
+  const owner = state.smartAccountAddress;
+  const authKeyHex = Buffer.from(state.authKey).toString('hex');
+  try {
+    return await exportMemories(
+      {
+        owner,
+        stateDir: stateDirPath(),
+        readPage: (after, size) => readActiveRowsPage(owner, after, size, state.serverUrl, authKeyHex),
+        readNewest: (size) => searchSubgraphBroadened(owner, size, state.serverUrl, authKeyHex),
+        ownRows: () => recentWrites.entriesFor(owner),
+        pendingRows: () => recentWrites.pendingFor(owner),
+        knownIds: (ids) => readKnownIds(owner, ids, state.serverUrl, authKeyHex),
+        // Not `removals`: a change with no known outcome leaves the old row active.
+        removed: () => {
+          const listed = new Set(forgottenOf(state).list.entries().map((e) => toPayloadId(owner, e.id)));
+          return (id) => listed.has(id) || recentWrites.hides(owner, id);
+        },
+        forgottenUnread: () => forgottenOf(state).list.unreadable,
+        decryptBlob: (hex) =>
+          decrypt(Buffer.from(hex.startsWith('0x') ? hex.slice(2) : hex, 'hex').toString('base64'), state.encryptionKey),
+        log: (line) => console.error(line),
+      },
+      (args ?? {}) as Record<string, unknown>,
+    );
+  } catch (error) {
+    if (error instanceof RelayReadBlocked) {
+      return readBlockToolResult(error, owner, { mode: 'subgraph', export_note: 'Nothing was exported: there is no export file. Tell the user to ask again later.' });
+    }
+    console.error(`[export] failed (${shortErrorMessage(error)})`);
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({ ...recallFailurePayload(error), message: 'Nothing was exported.', mode: 'subgraph' }),
+      }],
+      isError: true,
+    };
+  }
+}
+
 /**
  * Handle forget in subgraph mode: submit a tombstone fact with isActive=false.
  *
@@ -2258,6 +2303,7 @@ async function handleForgetSubgraph(
           reason: 'reads_unavailable',
           complete: false,
           user_note: forgetCore().forgetUserNote(false, 'reads_unavailable'),
+          ...(refusalIn(lookupErr) ? { error: 'client_unsupported', message: TOO_OLD, user_note: `Nothing was deleted. ${TOO_OLD}` } : {}),
           ...(lookupErr instanceof RelayReadBlocked && lookupErr.retryAfterS !== null
             ? { retry_after: lookupErr.retryAfterS }
             : {}),
@@ -2287,12 +2333,8 @@ async function handleForgetSubgraph(
             encryptBlob: (plaintext) => Buffer.from(encrypt(plaintext, state.encryptionKey), 'base64').toString('hex'),
             encryptEmbedding: (embedding) => encryptEmbedding(embedding, state.encryptionKey),
             embed: (text) => generateEmbedding(text),
-            tags: (text, embedding, entityNames) => [
-              ...generateBlindIndices(text),
-              ...(embedding ? state.lshHasher.hash(embedding) : []),
-              ...computeEntityTrapdoors(entityNames.map((name) => ({ name, type: 'concept' as const }))),
-            ],
-            fingerprint: (text) => generateContentFingerprint(text, state.dedupKey),
+            tags: (text, embedding, entityNames) => state.tagger.factTags(text, embedding ?? undefined, entityNames),
+            fingerprint: (text) => state.tagger.contentFp(text),
             cosine: cosineSimilarity,
             newId: () => crypto.randomUUID(),
           },
@@ -2392,6 +2434,18 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
       ),
     }),
     recordWrites: (records) => recordSubmittedPayloads(recentWrites, state.smartAccountAddress, records, { success: true }),
+    // internal#573: facts this process wrote skip the query (keyed by
+    // construction); everything else is checked on the subgraph.
+    fetchIndexScheme: createIndexSchemeLookup({
+      owner: state.smartAccountAddress,
+      cache: recentWrites,
+      lookupSubgraph: (factId: string) => lookupFactIndexScheme(
+        state.smartAccountAddress,
+        factId,
+        state.serverUrl,
+        Buffer.from(state.authKey).toString('hex'),
+      ),
+    }),
     decryptBlob: (hexEncryptedBlob: string) => {
       const base64 = Buffer.from(hexEncryptedBlob, 'hex').toString('base64');
       return decrypt(base64, state.encryptionKey);
@@ -2413,21 +2467,19 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
       });
       return { txHash: batchResult.txHash, success: batchResult.success };
     },
+    contentFingerprint: (text: string) => state.tagger.contentFp(text),
     generateIndices: async (text: string, entityNames: string[]) => {
       if (!text) return { blindIndices: [] };
-      const wordIndices = generateBlindIndices(text);
-      let lshIndices: string[] = [];
+      let embedding: number[] | undefined;
       let encryptedEmbedding: string | undefined;
       try {
-        const embedding = await generateEmbedding(text);
-        lshIndices = state.lshHasher.hash(embedding);
+        embedding = await generateEmbedding(text);
         encryptedEmbedding = encryptEmbedding(embedding, state.encryptionKey);
       } catch {
         // Best-effort: if embedding fails, word trapdoors alone still surface the claim.
       }
-      const entityTrapdoors = entityNames.map((n) => computeEntityTrapdoor(n));
       return {
-        blindIndices: [...wordIndices, ...lshIndices, ...entityTrapdoors],
+        blindIndices: state.tagger.factTags(text, embedding, entityNames),
         encryptedEmbedding,
       };
     },
@@ -2458,6 +2510,8 @@ function buildMetadataOpDepsFromState(state: SubgraphState): MetadataOpDeps {
     encryptBlob: pinDeps.encryptBlob,
     submitBatch: pinDeps.submitBatch,
     generateIndices: pinDeps.generateIndices,
+    contentFingerprint: pinDeps.contentFingerprint,
+    fetchIndexScheme: pinDeps.fetchIndexScheme,
     confirmIndexed: pinDeps.confirmIndexed,
     recordWrites: pinDeps.recordWrites,
   };
@@ -2625,7 +2679,7 @@ async function statusHandler(args: unknown): Promise<ToolResponse> {
     // Best-effort cache — don't fail the status call.
   }
 
-  return withCaptureNotice(withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress));
+  return withTooOldNotice(withCaptureNotice(withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress)));
 }
 
 type CaptureState =
@@ -2802,8 +2856,7 @@ function subgraphBundle(state: SubgraphState): HandlerBundle {
     totalreclaw_unpin: (args) => handleUnpinSubgraph(state, args),
     totalreclaw_retype: (args) => handleRetypeWithDeps(args, buildMetadataOpDepsFromState(state)),
     totalreclaw_set_scope: (args) => handleSetScopeWithDeps(args, buildMetadataOpDepsFromState(state)),
-    totalreclaw_export: async () =>
-      unsupportedInSubgraph('Export is not available through this server on the managed service yet. The web vault exports all memories: https://app.totalreclaw.xyz (Settings).'),
+    totalreclaw_export: (args) => handleExportSubgraph(state, args),
     totalreclaw_import: async () =>
       unsupportedInSubgraph('Restoring a TotalReclaw export is not available on the managed service yet. Memories that are already in your account need no import.'),
     totalreclaw_import_from: async () =>
@@ -3048,6 +3101,7 @@ function startPollerSafely(): void {
       isPairingPending: () => !subgraphState,
       // No import-flow tracking in mcp-server today.
       isImportActive: () => false,
+      isRefused: relayTooOld,
       hasModel: () => captureState!()?.enabled !== false,
       // The agent is the folder: agents/<id>/sessions/.
       agentOff: (file) => llmClient.agentMemoryOff(path.basename(path.dirname(path.dirname(file)))) !== null,

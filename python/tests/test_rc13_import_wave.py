@@ -352,7 +352,7 @@ def test_export_facts_include_provenance(monkeypatch):
             "source": "external", "import_source": "chatgpt", "session_id": "0198-x",
         },
     }
-    monkeypatch.setattr(ops, "decrypt", lambda b64, key: b"blob")
+    monkeypatch.setattr(ops, "decrypt", lambda b64, key: json.dumps(blob_doc))
     monkeypatch.setattr(ops, "is_digest_blob", lambda blob: False)
     monkeypatch.setattr(ops, "read_claim_from_blob", lambda blob: blob_doc)
 
@@ -363,6 +363,7 @@ def test_export_facts_include_provenance(monkeypatch):
             "decayScore": "0.8",
         }]}},
         {"data": {"facts": []}},
+        {"data": {"facts": []}},  # the newest rows, after a full page
     ])
     keys = MagicMock(encryption_key=b"k" * 32)
 
@@ -450,14 +451,14 @@ async def test_find_duplicate_texts_maps_fingerprints():
     tr._ensure_address = _noop
     tr._ensure_registered = _noop
 
-    import totalreclaw.crypto as crypto_mod
+    from totalreclaw import blind_tags as blind_tags_mod
     fp_map = {"a": "fp-a", "b": "fp-b"}
 
-    def fake_fp(text, key):
+    def fake_fp(keys, text):
         return fp_map[text]
 
-    orig = crypto_mod.generate_content_fingerprint
-    crypto_mod.generate_content_fingerprint = fake_fp
+    orig = blind_tags_mod.content_fp
+    blind_tags_mod.content_fp = fake_fp
     try:
         async def fake_find(keys, owner, relay, fps):
             return {"fp-a"}
@@ -468,5 +469,5 @@ async def test_find_duplicate_texts_maps_fingerprints():
         finally:
             client_mod.find_existing_content_fps = orig_find
     finally:
-        crypto_mod.generate_content_fingerprint = orig
+        blind_tags_mod.content_fp = orig
     assert flags == [True, False]

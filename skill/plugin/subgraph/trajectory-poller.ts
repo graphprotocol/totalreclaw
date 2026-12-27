@@ -67,6 +67,7 @@
  *   text free of trigger markers.
  */
 
+import { isRefusedWrite } from '../billing/too-old.js';
 import { failureLabel } from '../extraction/store-plan.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -609,8 +610,17 @@ export function startTrajectoryPoller(
             const message = err instanceof Error ? err.message : String(err);
             // A used-up allowance is no failure of this part.
             // Nor is a call that OpenClaw did not make for want of an agent.
-            if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner')) {
+            // Nor is a relay that refuses this client, or cannot be reached.
+            if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner') || (!isRefusedWrite(err) && deps.isUnreachable?.())) {
               deps.logger.warn(`extractd: ${failureLabel(err)}`);
+              break;
+            }
+            // A write the relay cannot take is tried once: these messages are done.
+            if (isRefusedWrite(err)) {
+              deps.logger.warn(`extractd: a write was refused; ${batch.length} messages are not read again`);
+              failures.clear(file);
+              state[file] = done;
+              stateChanged = true;
               break;
             }
             const tries = failures.failed(file);

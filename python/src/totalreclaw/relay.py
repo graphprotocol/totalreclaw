@@ -97,6 +97,12 @@ def _client_version() -> str:
         return "unknown"
 
 
+#: Index-scheme header sent on every subgraph and bundler request (internal#573).
+#: The relay refuses trapdoor queries and UserOps without it.
+INDEX_SCHEME_HEADER = "X-TotalReclaw-Index-Scheme"
+INDEX_SCHEME_VALUE = "1"
+
+
 def _client_header_value(client_id: str) -> str:
     """Build the ``X-TotalReclaw-Client`` value: ``<client_id>/<version>``
     (e.g. ``python-client/2.4.5``). The relay buckets analytics on the part
@@ -285,6 +291,145 @@ class RelayRateLimited(RelayReadBlocked):
         return "TotalReclaw memory reads are paused: too many requests."
 
 
+#: The relay answers HTTP 426 to a client it no longer accepts.
+CLIENT_TOO_OLD_TEXT = (
+    "This version of TotalReclaw is too old. Update it to use your memory. "
+    "Nothing new is saved until you update. Send: Update TotalReclaw. See "
+    "https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/hermes-setup.md"
+)
+
+
+class RelayClientTooOld(RelayReadBlocked):
+    """HTTP 426 from ``/v1/subgraph`` or ``/v1/bundler``. A ``RelayReadBlocked``
+    so that no caller takes it for an empty vault."""
+
+    kind: ClassVar[str] = "client_too_old"
+
+    def _format_message(self) -> str:
+        return CLIENT_TOO_OLD_TEXT
+
+
+#: A refused client asks again after this long.
+TOO_OLD_RETRY_SECONDS = 3600.0
+
+#: ``(relay url, route)`` -> ``[ask again at (monotonic), one caller is asking]``.
+#: Per route: reads can pass while writes are refused.
+_refused: dict[tuple[str, str], list] = {}
+_refused_lock = threading.Lock()
+
+
+def is_client_too_old(resp: httpx.Response) -> bool:
+    """HTTP 426 with ``error_code`` ``client_unsupported``; no other 426."""
+    return resp.status_code == 426 and _error_code(resp) == "client_unsupported"
+
+
+def _error_code(resp: httpx.Response) -> Any:
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    return body.get("error_code") if isinstance(body, dict) else None
+
+
+def _too_old(url: str, route: str) -> "RelayClientTooOld":
+    """The refusal for a request that is not sent."""
+    path = f"{url}/v1/{route}"
+    return RelayClientTooOld(
+        httpx.Response(426, request=httpx.Request("POST", path)),
+        error_code="client_unsupported",
+    )
+
+
+def enter_route(url: str, route: str, *, probe: bool = True) -> bool:
+    """Raise when *route* refused this client and it is not yet time to ask
+    again, or another caller is asking. ``True`` when this caller is the one
+    that asks; it must call :func:`leave_route`."""
+    with _refused_lock:
+        state = _refused.get((url, route))
+        if state is None:
+            return False
+        if time.monotonic() >= state[0] and not state[1]:
+            state[1] = probe
+            return probe
+    raise _too_old(url, route)
+
+
+def leave_route(url: str, route: str) -> None:
+    with _refused_lock:
+        state = _refused.get((url, route))
+        if state is not None:
+            state[1] = False
+
+
+def note_refused(url: str, route: str) -> None:
+    with _refused_lock:
+        _refused[(url, route)] = [time.monotonic() + TOO_OLD_RETRY_SECONDS, False]
+
+
+def note_accepted(url: str, route: str) -> None:
+    with _refused_lock:
+        _refused.pop((url, route), None)
+
+
+def route_refused(url: str, route: str) -> bool:
+    """*route* refused this client less than an hour ago."""
+    with _refused_lock:
+        state = _refused.get((url, route))
+        return state is not None and time.monotonic() < state[0]
+
+
+def reset_refusals() -> None:
+    with _refused_lock:
+        _refused.clear()
+
+
+#: Only the answer to one of these says whether writes are accepted again.
+_WRITE_METHODS = ("pm_sponsorUserOperation", "pm_getPaymasterData", "eth_sendUserOperation")
+
+
+@contextlib.contextmanager
+def bundler_route(url: str, method: str):
+    """Around one ``/v1/bundler`` request. Yields the check of its response."""
+    probing = False
+    if method in _WRITE_METHODS or method == "pimlico_getUserOperationGasPrice":
+        probing = enter_route(url, "bundler", probe=method in _WRITE_METHODS)
+
+    def note(resp: httpx.Response) -> None:
+        if is_client_too_old(resp):
+            note_refused(url, "bundler")
+        raise_for_bundler_status(resp)
+        if method in _WRITE_METHODS:
+            note_accepted(url, "bundler")
+
+    try:
+        yield note
+    finally:
+        if probing:
+            leave_route(url, "bundler")
+
+
+#: The relay rejects a payload with these codes and sends nothing.
+_PAYLOAD_REFUSALS = {
+    "payload_too_large": "it is too large",
+    "payload_undecodable": "the service could not read it",
+}
+
+
+class RelayPayloadRefused(RuntimeError):
+    """One write is bad (HTTP 400). Nothing was sent. Not "too old"."""
+
+    nothing_sent = True
+
+    def __init__(self, code: str = "payload_too_large"):
+        self.error_code = code
+        self.why = _PAYLOAD_REFUSALS.get(code, "the service refused it")
+        super().__init__(f"This memory was not saved: {self.why}. Nothing was sent.")
+
+
+#: A UserOp with more calldata than this is refused by the relay.
+MAX_CALLDATA_BYTES = 128 * 1024
+
+
 def _parse_resets_at(raw: Any) -> Optional[datetime]:
     if not isinstance(raw, str) or not raw:
         return None
@@ -389,6 +534,9 @@ def _classify_subgraph_error(resp: httpx.Response) -> RelayReadError:
 
     status = resp.status_code
     retry_after_s = _retry_after_seconds(resp, body)
+
+    if is_client_too_old(resp):
+        return RelayClientTooOld(resp, error_code=code)
 
     if code == "read_quota_exceeded":
         return RelayReadQuotaExceeded(
@@ -526,6 +674,10 @@ def raise_for_bundler_status(resp: httpx.Response) -> None:
     """
     if resp.is_success:
         return
+    if is_client_too_old(resp):
+        raise RelayClientTooOld(resp, error_code="client_unsupported")
+    if resp.status_code == 400 and _error_code(resp) in _PAYLOAD_REFUSALS:
+        raise RelayPayloadRefused(_error_code(resp))
     err = _classify_bundler_error(resp)
     if err is not None:
         raise err
@@ -570,6 +722,8 @@ def _pause_seconds(err: RelayReadBlocked) -> float:
     """How long to pause reads for *err*. See §4.3 of the read-error-surfacing
     spec for the re-probe rationale (a fixed pause-until-``resets_at`` would
     stay stuck past a mid-episode cap raise, upgrade, or transient DB blip)."""
+    if isinstance(err, RelayClientTooOld):
+        return TOO_OLD_RETRY_SECONDS
     if isinstance(err, RelayRateLimited):
         base = err.retry_after_s if err.retry_after_s is not None else 300.0
         return _clamp(base, 30.0, 3600.0)
@@ -982,6 +1136,7 @@ class RelayClient:
         headers = {
             "Content-Type": "application/json",
             "X-TotalReclaw-Client": _client_header_value(self._client_id),
+            INDEX_SCHEME_HEADER: INDEX_SCHEME_VALUE,
         }
         if self._is_test:
             headers["X-TotalReclaw-Test"] = "true"
@@ -1051,6 +1206,7 @@ class RelayClient:
         if self._wallet_address:
             headers["X-Wallet-Address"] = self._wallet_address
         stop_if_silent()  # not a failure to back off for
+        probing = enter_route(self._relay_url, "subgraph")
         try:
             resp = await ask(lambda **kw: http.post(
                 f"{self._relay_url}/v1/subgraph",
@@ -1064,7 +1220,11 @@ class RelayClient:
             # steps back off (``read_backoff``); this call still fails as before.
             read_backoff.record_failure(type(exc).__name__)
             raise
+        finally:
+            if probing:
+                leave_route(self._relay_url, "subgraph")
         if resp.is_success:
+            note_accepted(self._relay_url, "subgraph")
             self._clear_read_block()
             body = resp.json()
             # Only a body with data is proof the subgraph answered: a 200 with
@@ -1074,6 +1234,8 @@ class RelayClient:
                 read_backoff.reset()
             return body
         err = _classify_subgraph_error(resp)
+        if isinstance(err, RelayClientTooOld):
+            note_refused(self._relay_url, "subgraph")
         if isinstance(err, RelayReadBlocked):
             self._set_read_block(err)  # quota / 429: the read pause, not the backoff
         elif resp.status_code >= 500:
@@ -1085,12 +1247,13 @@ class RelayClient:
         headers = self._base_headers()
         if self._wallet_address:
             headers["X-Wallet-Address"] = self._wallet_address
-        resp = await http.post(
-            f"{self._relay_url}/v1/bundler",
-            headers=headers,
-            json=json_rpc_body,
-        )
-        raise_for_bundler_status(resp)
+        with bundler_route(self._relay_url, str(json_rpc_body.get("method"))) as note:
+            resp = await http.post(
+                f"{self._relay_url}/v1/bundler",
+                headers=headers,
+                json=json_rpc_body,
+            )
+            note(resp)
         return resp.json()
 
     async def get_billing_status(self) -> BillingStatus:

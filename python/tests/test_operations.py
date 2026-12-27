@@ -1,6 +1,7 @@
 """Tests for TotalReclaw store/search operations."""
 import pytest
 import base64
+import json
 from unittest.mock import AsyncMock, patch
 
 from totalreclaw.crypto import derive_keys_from_mnemonic, encrypt
@@ -12,7 +13,7 @@ from totalreclaw.operations import (
     export_facts,
     APPLY_SOURCE_WEIGHTS_DEFAULT,
 )
-from totalreclaw.relay import RelayClient
+from totalreclaw.relay import RelayClient, SubgraphQueryError
 
 TEST_MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
 
@@ -312,7 +313,7 @@ class TestExportFacts:
 
         relay = AsyncMock(spec=RelayClient)
         relay.query_subgraph = AsyncMock(
-            return_value={
+            side_effect=[{
                 "data": {
                     "facts": [
                         {
@@ -326,7 +327,7 @@ class TestExportFacts:
                         }
                     ]
                 }
-            }
+            }, {"data": {"facts": []}}]
         )
         results = await export_facts(keys, OWNER, relay)
         assert len(results) == 1
@@ -346,7 +347,7 @@ class TestExportFacts:
         encrypted_hex = "0x" + base64.b64decode(encrypted_b64).hex()
         relay = AsyncMock(spec=RelayClient)
         relay.query_subgraph = AsyncMock(
-            return_value={
+            side_effect=[{
                 "data": {
                     "facts": [
                         {
@@ -360,11 +361,95 @@ class TestExportFacts:
                         }
                     ]
                 }
-            }
+            }, {"data": {"facts": []}}]
         )
         results = await export_facts(keys, OWNER, relay)
         assert results[0]["importance"] == 7
         assert isinstance(results[0]["importance"], int)
+
+
+def _export_row(key: bytes, fact_id: str, doc: dict, blob: str | None = None) -> dict:
+    if blob is None:
+        blob = "0x" + base64.b64decode(encrypt(json.dumps(doc), key)).hex()
+    return {"id": fact_id, "encryptedBlob": blob, "timestamp": "1774778400"}
+
+
+def _paged_relay(rows: list, size: int) -> AsyncMock:
+    async def query(_q, variables):
+        last = variables.get("lastId", "")  # the newest-rows read has none
+        after = [r for r in sorted(rows, key=lambda r: r["id"]) if r["id"] > last]
+        return {"data": {"facts": after[:size]}}
+
+    relay = AsyncMock(spec=RelayClient)
+    relay.query_subgraph = AsyncMock(side_effect=query)
+    return relay
+
+
+class TestExportCompleteness:
+    @pytest.fixture
+    def keys(self):
+        return derive_keys_from_mnemonic(TEST_MNEMONIC)
+
+    @pytest.mark.asyncio
+    async def test_all_fields(self, keys):
+        doc = {
+            "id": "a", "text": "Uses Neovim", "type": "preference", "source": "user",
+            "scope": "work", "volatility": "stable", "reasoning": "speed",
+            "entities": [{"name": "Neovim", "type": "tool"}], "pin_status": "pinned",
+            "created_at": "2026-01-02T03:04:05Z", "schema_version": "1.0", "importance": 8,
+        }
+        relay = _paged_relay([_export_row(keys.encryption_key, "a", doc)], 10)
+        (entry,) = await export_facts(keys, OWNER, relay)
+        for name in ("source", "scope", "volatility", "reasoning", "entities", "created_at"):
+            assert entry[name] == doc[name]
+        assert entry["type"] == "preference" and entry["pinned"] is True
+        assert entry["timestamp"] == "2026-03-29 10:00:00 UTC" and entry["importance"] == 8
+
+    @pytest.mark.asyncio
+    async def test_session_summary_content_in_metadata(self, keys):
+        meta = {
+            "session_summary": "Planned the trip and booked two nights",
+            "key_outcomes": ["booked"], "open_threads": ["train times"],
+            "lessons": ["book early"], "files_affected": ["trip.md"], "session_id": "s-1",
+        }
+        doc = {
+            "id": "a", "text": "Autumn trip", "type": "summary", "source": "derived",
+            "schema_version": "1.0", "metadata": meta, "confidence": 0.9,
+            "expires_at": "2027-01-01T00:00:00Z", "superseded_by": "old",
+        }
+        (entry,) = await export_facts(
+            keys, OWNER, _paged_relay([_export_row(keys.encryption_key, "a", doc)], 10)
+        )
+        assert entry["metadata"] == meta and entry["session_id"] == "s-1"
+        for name in ("confidence", "expires_at"):
+            assert entry[name] == doc[name]
+        # The stored field names the OLDER copy: the export says ``replaces``.
+        assert entry["replaces"] == "old" and "superseded_by" not in entry
+
+    @pytest.mark.asyncio
+    async def test_old_short_key_memory(self, keys):
+        doc = {"t": "Likes tea", "c": "pref", "i": 6, "e": [{"n": "tea", "tp": "drink"}]}
+        relay = _paged_relay([_export_row(keys.encryption_key, "a", doc)], 10)
+        (entry,) = await export_facts(keys, OWNER, relay)
+        assert entry["type"] == "preference"
+        assert entry["entities"] == [{"name": "tea", "type": "drink"}]
+        assert entry["created_at"] == "2026-03-29T10:00:00Z"
+        for name in ("scope", "volatility", "reasoning"):
+            assert name not in entry
+
+    @pytest.mark.asyncio
+    async def test_every_page_is_read_and_unreadable_rows_are_reported(self, keys):
+        key = keys.encryption_key
+        rows = [_export_row(key, f"f{i}", {"t": f"m{i}", "c": "fact"}) for i in range(5)]
+        rows.append(_export_row(key, "zz-bad", {}, blob="0x" + "ab" * 40))
+        rows.append(_export_row(key, "zz-gone", {}, blob="0x00"))
+        unreadable: list = []
+        out = await export_facts(
+            keys, OWNER, _paged_relay(rows, 2), page_size=2,
+            unreadable=unreadable, skip_ids=["f3"],
+        )
+        assert [e["text"] for e in out] == ["m0", "m1", "m2", "m4"]
+        assert unreadable == ["zz-bad"]
 
 
 class TestSourceWeightsDefault:
@@ -403,3 +488,113 @@ class TestSourceWeightsDefault:
                     f"search_facts passed apply_source_weights={kw['apply_source_weights']!r}; "
                     f"expected APPLY_SOURCE_WEIGHTS_DEFAULT ({APPLY_SOURCE_WEIGHTS_DEFAULT!r})"
                 )
+
+
+class TestExportAudit:
+    @pytest.fixture
+    def keys(self):
+        return derive_keys_from_mnemonic(TEST_MNEMONIC)
+
+    @pytest.mark.asyncio
+    async def test_a_row_rewritten_between_two_pages_is_read(self, keys):
+        key = keys.encryption_key
+        old = [_export_row(key, f"m{i}", {"t": f"m{i}", "c": "fact"}) for i in (1, 2, 3)]
+        # "m3" is rewritten after page 1, under an id the walk has passed.
+        new = _export_row(key, "a0", {"t": "m3 pinned", "c": "fact"})
+
+        async def query(q, variables):
+            if "ExportNewest" in q:
+                return {"data": {"facts": [new]}}
+            vault = old if variables["lastId"] == "" else old[:2] + [new]
+            after = sorted((r for r in vault if r["id"] > variables["lastId"]), key=lambda r: r["id"])
+            return {"data": {"facts": after[:2]}}
+
+        relay = AsyncMock(spec=RelayClient)
+        relay.query_subgraph = AsyncMock(side_effect=query)
+        changed: list = []
+        out = await export_facts(keys, OWNER, relay, page_size=2, changed=changed)
+        assert "m3 pinned" in [e["text"] for e in out] and changed == []
+
+    @pytest.mark.asyncio
+    async def test_more_changes_than_can_be_read_again_are_said(self, keys):
+        key = keys.encryption_key
+        rows = [_export_row(key, f"m{i}", {"t": f"m{i}", "c": "fact"}) for i in (1, 2, 3)]
+        later = [dict(_export_row(key, f"n{i}", {"t": "n", "c": "fact"}), timestamp="9999999999")
+                 for i in (1, 2)]
+        paged = _paged_relay(rows, 2).query_subgraph
+
+        async def query(q, variables):
+            if "ExportNewest" in q:
+                return {"data": {"facts": later}}
+            return await paged(q, variables)
+
+        relay = AsyncMock(spec=RelayClient)
+        relay.query_subgraph = AsyncMock(side_effect=query)
+        changed: list = []
+        await export_facts(keys, OWNER, relay, page_size=2, changed=changed)
+        assert changed == [True]
+
+    @pytest.mark.asyncio
+    async def test_an_index_that_cannot_serve_large_pages_is_asked_for_small_ones(self, keys):
+        rows = [_export_row(keys.encryption_key, "m1", {"t": "m1", "c": "fact"})]
+        paged = _paged_relay(rows, 100).query_subgraph
+
+        async def query(q, variables):
+            if variables["first"] > 100:
+                raise RuntimeError("502")
+            return await paged(q, variables)
+
+        relay = AsyncMock(spec=RelayClient)
+        relay.query_subgraph = AsyncMock(side_effect=query)
+        assert [e["text"] for e in await export_facts(keys, OWNER, relay)] == ["m1"]
+
+    @pytest.mark.asyncio
+    async def test_an_empty_text_counts_as_unreadable(self, keys):
+        rows = [_export_row(keys.encryption_key, "m1", {"t": " ", "c": "fact"})]
+        unreadable: list = []
+        out = await export_facts(keys, OWNER, _paged_relay(rows, 10), unreadable=unreadable)
+        assert out == [] and unreadable == ["m1"]
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_stored_object_is_kept(self, keys):
+        docs = {
+            "a": {"text": "x", "type": "riddle", "schema_version": "2.0", "source": "user"},
+            "b": {"t": "short", "c": "fact", "cf": 0.4},
+        }
+        rows = [_export_row(keys.encryption_key, i, d) for i, d in docs.items()]
+        out = {e["id"]: e for e in await export_facts(keys, OWNER, _paged_relay(rows, 10))}
+        assert out["a"]["stored"] == docs["a"]
+        assert out["b"]["stored"] == docs["b"] and out["b"]["confidence"] == 0.4
+
+    @pytest.mark.asyncio
+    async def test_the_auditors_rows(self, keys):
+        docs = {
+            "a": {"t": "old", "c": "dec", "sc": "work", "sa": "hermes", "e": [{"n": "E"}, None]},
+            "b": {"text": "no source", "type": "claim", "schema_version": "1.0"},
+            "c": {"text": "bad ents", "type": "claim", "schema_version": "1.0",
+                  "entities": [None, 5, {"name": "E", "type": None}]},
+            "d": {"text": "old plugin", "metadata": {"source": "user"}, "extra": 1},
+        }
+        rows = [_export_row(keys.encryption_key, i, d) for i, d in docs.items()]
+        out = {e["id"]: e for e in await export_facts(keys, OWNER, _paged_relay(rows, 10))}
+        assert "source" not in out["a"] and out["a"]["stored"] == docs["a"]
+        assert "source" not in out["b"] and "stored" not in out["b"]
+        assert out["a"]["entities"] == out["c"]["entities"] == [{"name": "E"}]
+        assert out["d"]["source"] == "user" and out["d"]["stored"] == docs["d"]
+
+    @pytest.mark.asyncio
+    async def test_facts_that_are_not_a_list_are_a_failed_read(self, keys):
+        relay = AsyncMock(spec=RelayClient)
+        relay.query_subgraph = AsyncMock(return_value={"data": {"facts": None}})
+        with pytest.raises(SubgraphQueryError):
+            await export_facts(keys, OWNER, relay)
+
+    @pytest.mark.asyncio
+    async def test_a_removed_row_is_not_counted_as_unreadable(self, keys):
+        rows = [
+            {"id": f"m{i}", "encryptedBlob": blob, "timestamp": "1700000000", "createdAt": "1700000000"}
+            for i, blob in enumerate(["0x", "0x00", "0x" + b"tombstone".hex()])
+        ]
+        unreadable: list = []
+        out = await export_facts(keys, OWNER, _paged_relay(rows, 10), unreadable=unreadable)
+        assert out == [] and unreadable == []

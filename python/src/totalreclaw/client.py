@@ -34,6 +34,7 @@ from .crypto import (
     decrypt,
     DerivedKeys,
 )
+from . import blind_tags
 from .lsh import LSHHasher
 from .phrase_account import account_from_phrase, phrase_problem
 from .relay import (
@@ -43,6 +44,8 @@ from .relay import (
     RelayWriteQuotaExceeded,
     _default_relay_url,
     _client_header_value,
+    RelayClientTooOld,
+    RelayPayloadRefused,
 )
 from .reranker import RerankerResult
 from .forget_guard import ForgetLedger
@@ -63,6 +66,7 @@ from .operations import (
     get_fact_source,
     get_fact_state,
     fact_removed,
+    require_keyed_fact,
     find_existing_content_fps,
     fetch_recent_facts as _fetch_recent_facts,
     # internal#448 — byte-capped batching + halve-on-simfail hoisted into the
@@ -73,7 +77,7 @@ from .operations import (
 )
 from .retype_setscope import execute_retype, execute_set_scope
 from .forget_op import forget_memory
-from .write_gate import ledger_for, register_writes, store_unblocked, update_view, view_cache_for
+from .write_gate import keyed_writes_for, ledger_for, register_writes, store_unblocked, update_view, view_cache_for
 from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
     _is_shutdown_error,
@@ -231,6 +235,9 @@ def _ledger_rename(client, fact_id: str, result, pinned) -> None:
         if isinstance(result, dict) and result.get("success") and result.get("new_fact_id"):
             # The rewrite reports the payload id of the fact it tombstoned.
             fact_id = str(result.get("fact_id") or fact_id)
+            # The rewrite payload was encoded by this process (keyed), so the
+            # pin / retype guard may skip its query for the new id (#573).
+            keyed_writes_for(client).add(str(result["new_fact_id"]))
             ledger_for(client).rename(fact_id, str(result["new_fact_id"]), pinned=pinned)
             view_cache_for(client).rename(fact_id, str(result["new_fact_id"]), pinned=pinned)
     except Exception:  # never fail a mutation over the ledger
@@ -353,8 +360,16 @@ class BatchStoreError(RuntimeError):
         maybe_ops: Optional[list[dict]] = None,
         not_stored: Optional[list[int]] = None,
         refused: Optional[list[int]] = None,
+        too_old: Optional[RelayClientTooOld] = None,
+        payload_refused: Optional[list[tuple[list[int], RelayPayloadRefused]]] = None,
     ):
         super().__init__(message)
+        #: The relay refused this client as too old. The group errors are only
+        #: text in the message, so the type is carried here.
+        self.too_old = too_old
+        #: ``(positions, error)`` per send that the relay refused for its
+        #: payload (400, or too large). Nothing of it was sent.
+        self.payload_refused = list(payload_refused or [])
         #: Positions whose group failed with proof that nothing was stored
         #: (the op reverted or was dropped). Unlike ``unsent``, sending again
         #: counts as a try (#1063).
@@ -1096,8 +1111,10 @@ class TotalReclaw:
         replaced, dropped or reverted. Take its facts out of the recent-write
         ledger so the write gate lets them be stored again."""
         led = ledger_for(self)
+        keyed = keyed_writes_for(self)
         for fact_id in fact_ids:
             led.lost(fact_id)
+            keyed.discard(fact_id)
 
     async def settle_pending_writes(
         self, *, profile: str = "background", deadline_s: Optional[float] = None
@@ -1250,7 +1267,7 @@ class TotalReclaw:
             "text": text, "fact_type": fact_type, "provenance": provenance,
             "extra_metadata": extra_metadata, "reasoning": reasoning, "entities": entities,
         }])[0]
-        return await store_fact(
+        fact_id = await store_fact(
             text=text,
             wallet=self._wallet_context(chain_id),
             relay=self._relay,
@@ -1276,6 +1293,10 @@ class TotalReclaw:
             write_id=write["_write_id"],
             pinned=pinned,
         )
+        # This process encoded the payload (keyed): the pin / retype guard may
+        # skip its query for this id (#573).
+        keyed_writes_for(self).add(fact_id)
+        return fact_id
 
     async def remember_batch(
         self,
@@ -1413,6 +1434,8 @@ class TotalReclaw:
         maybe_ops: list[dict] = []
         not_stored: list[int] = []
         refused: list[int] = []
+        too_old: list[RelayClientTooOld] = []
+        payload_refused: list[tuple[list[int], RelayPayloadRefused]] = []
         if on_lost is None:
             on_lost = self._release_lost_writes
 
@@ -1443,6 +1466,7 @@ class TotalReclaw:
                 unsent.extend(position[id(f)] for f in group if id(f) in position)
                 raise
             except UserOpAmbiguousError as e:
+                keyed_writes_for(self).add_many(e.fact_ids)
                 maybe_ops.append({
                     "hashes": list(e.hashes), "nonce": e.nonce,
                     "sent_block": e.sent_block, "fact_ids": list(e.fact_ids),
@@ -1451,12 +1475,17 @@ class TotalReclaw:
                 raise
             except Exception as e:
                 mine_now = [position[id(f)] for f in group if id(f) in position]
+                if isinstance(e, RelayClientTooOld):
+                    too_old.append(e)
+                elif isinstance(e, RelayPayloadRefused):
+                    payload_refused.append((mine_now, e))
                 if getattr(e, "nothing_sent", False) is True:
                     unsent.extend(mine_now)  # every build was refused
                     refused.extend(mine_now)
                 elif isinstance(e, (UserOpDroppedError, UserOpRevertedError)):
                     not_stored.extend(position[id(f)] for f in group if id(f) in position)
                 raise
+            keyed_writes_for(self).add_many(group_ids)
             for fact, fact_id in zip(stored, group_ids):
                 if id(fact) in position:
                     stored_at[position[id(fact)]] = fact_id
@@ -1467,7 +1496,11 @@ class TotalReclaw:
         # raise so the failure is never silently dropped (duplicate rejections
         # are swallowed inside the helper).
         ids, errors = await group_and_store_adaptive(
-            _store_group, facts, MAX_BATCH_GROUP_COUNT, MAX_BATCH_BYTES
+            _store_group,
+            facts,
+            MAX_BATCH_GROUP_COUNT,
+            MAX_BATCH_BYTES,
+            tag_count=blind_tags.tag_counter(getattr(self, "_keys", None)),
         )
         results = [stored_at.get(i) for i in range(len(facts))]
         if errors and quota_refusals:
@@ -1483,6 +1516,8 @@ class TotalReclaw:
                 maybe_ops=maybe_ops,
                 not_stored=sorted(set(not_stored)),
                 refused=sorted(set(refused)),
+                too_old=too_old[0] if too_old else None,
+                payload_refused=payload_refused,
             )
         return BatchIds(ids, results)
 
@@ -1641,6 +1676,7 @@ class TotalReclaw:
             # it indexes the tombstone; the ledger knows it is gone.
             ledger_for(self).forget(fact_id)
             view_cache_for(self).forget(fact_id)
+            keyed_writes_for(self).discard(fact_id)
         if success and suppress_reextraction:
             # The local decision log can hold this memory, encrypted (#1020).
             unopened = await asyncio.to_thread(
@@ -1716,6 +1752,8 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             recent=ledger_for(self),
+            lsh_hasher=self._get_lsh_hasher(),
+            wrote_here=keyed_writes_for(self).contains,
         )
         _ledger_rename(self, fact_id, result, pinned=True)
         return result
@@ -1745,9 +1783,23 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             recent=ledger_for(self),
+            lsh_hasher=self._get_lsh_hasher(),
+            wrote_here=keyed_writes_for(self).contains,
         )
         _ledger_rename(self, fact_id, result, pinned=False)
         return result
+
+    async def ensure_keyed_fact(self, fact_id: str) -> None:
+        """Raise ``IndexSchemeUnconfirmedError`` unless ``fact_id`` is confirmed
+        index-scheme 1 (internal#573). Facts this client wrote skip the query."""
+        await self._ensure_address()
+        await self._ensure_registered()
+        await require_keyed_fact(
+            fact_id,
+            self._wallet_address,
+            self._relay,
+            wrote_here=keyed_writes_for(self).contains,
+        )
 
     async def get_fact_pin_status(self, fact_id: str) -> bool:
         """Whether ``fact_id`` is pinned (PRD-04 F1 / DEP-5).
@@ -1833,6 +1885,8 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             recent=ledger_for(self),
+            lsh_hasher=self._get_lsh_hasher(),
+            wrote_here=keyed_writes_for(self).contains,
         )
         _ledger_rename(self, fact_id, result, pinned=None)
         return result
@@ -1864,15 +1918,50 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             recent=ledger_for(self),
+            lsh_hasher=self._get_lsh_hasher(),
+            wrote_here=keyed_writes_for(self).contains,
         )
         _ledger_rename(self, fact_id, result, pinned=None)
         return result
 
-    async def export_all(self) -> list[dict]:
-        """Export all active facts, decrypted."""
+    async def export_all(
+        self,
+        unreadable: Optional[list[str]] = None,
+        changed: Optional[list[bool]] = None,
+    ) -> list[dict]:
+        """Export all active facts, decrypted, without forgotten ones.
+
+        The ids of rows that cannot be read are added to ``unreadable``;
+        ``changed`` gets an entry when the export may miss rows that changed
+        during the read.
+        """
         await self._ensure_address()
         await self._ensure_registered()
-        return await export_facts(self._keys, self._wallet_address, self._relay)
+        return await export_facts(
+            self._keys,
+            self._wallet_address,
+            self._relay,
+            unreadable=unreadable,
+            # Also what this process removed: the index can still list it.
+            skip_ids=[e["id"] for e in self.forget_ledger.entries()]
+            + list(ledger_for(self).forgotten_ids()),
+            changed=changed,
+        )
+
+    def unconfirmed_writes(self, listed: set[str]) -> int:
+        """Memories saved or changed here that a read may not show yet: waiting
+        in the retry queue, or written by this process and not in ``listed``."""
+        ledger = ledger_for(self)
+        recent = (
+            {c["id"] for c in ledger.candidates()}
+            | ledger.pending_ids()
+            | {fact_id for fact_id, _, _ in ledger.blobs()}  # imports, pins
+        )
+        try:
+            waiting = self.pending_store.count()
+        except Exception:  # noqa: BLE001 - no queue for this client
+            waiting = 0
+        return waiting + len(recent - listed - ledger.forgotten_ids())
 
     async def fetch_recent_facts(self, limit: int = 10) -> list[dict]:
         """The ``limit`` newest active facts, decrypted, newest first.
@@ -1897,11 +1986,7 @@ class TotalReclaw:
             return []
         await self._ensure_address()
         await self._ensure_registered()
-        from .crypto import generate_content_fingerprint
-        fps = [
-            generate_content_fingerprint(t or "", self._keys.dedup_key)
-            for t in texts
-        ]
+        fps = [blind_tags.content_fp(self._keys, t or "") for t in texts]
         existing = await find_existing_content_fps(
             self._keys, self._wallet_address, self._relay, list(set(fps)),
         )

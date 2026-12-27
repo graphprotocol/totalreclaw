@@ -50,7 +50,7 @@
  * DESIGN: WHY THE DEPS OBJECT IS PRE-BUILT, NOT BUILT HERE.
  *   `buildRecallDeps` lives in index.ts (not here) on purpose:
  *     1. The real recall/getById closures capture unexported index.ts helpers
- *        (ensureInitialized, generateBlindIndices, generateEmbedding,
+ *        (ensureInitialized, stemTags, generateEmbedding,
  *        getLSHHasher, computeCandidatePool, isDigestBlob, readClaimFromBlob,
  *        searchSubgraph, fetchFactById) AND module-level state
  *        (authKeyHex / encryptionKey / userId / subgraphOwner). Moving them

@@ -33,8 +33,9 @@ function harness(withRecord = true) {
     lookupSubgraph: async (id) => { subgraphCalls.push(id); return { state: 'absent' }; }, // not indexed yet
   });
   const deps: PinOpDeps & MetadataOpDeps = {
-    owner: OWNER, sourceAgent: 'mcp-server', fetchFactById,
+    owner: OWNER, sourceAgent: 'mcp-server', fetchIndexScheme: async () => 1, fetchFactById,
     decryptBlob: UNHEX, encryptBlob: hex,
+    contentFingerprint: () => 'ab'.repeat(32),
     submitBatch: async (p, rewrite) => { submitted.push(p); copies.push(rewrite.blob); return { txHash: '0xabc', success: true }; },
     generateIndices: async () => ({ blindIndices: [] }),
     recordWrites: withRecord ? (r) => recordSubmittedPayloads(cache, OWNER, r, { success: true }) : undefined,

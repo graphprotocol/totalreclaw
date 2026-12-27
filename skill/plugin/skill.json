@@ -1,6 +1,6 @@
 {
   "name": "totalreclaw",
-  "version": "3.5.0",
+  "version": "3.5.1",
   "description": "End-to-end encrypted memory for AI agents — portable, yours forever. XChaCha20-Poly1305 E2EE: the server cannot decrypt memory text.",
   "author": "TotalReclaw Team",
   "license": "MIT",

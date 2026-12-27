@@ -23,6 +23,7 @@ import {
 } from './guard.js';
 import { submitOutcome } from './submit-outcome.js';
 import { busyIn, busyMessage } from '../subgraph/relay-busy.js';
+import { ClientTooOld, refusalIn } from '../subgraph/refused.js';
 import { isQuotaExceededError, shortErrorMessage } from '../tools/write-errors.js';
 
 export interface ForgottenCheck {
@@ -306,6 +307,14 @@ export function batchFailure(
   const { stored, notStored, unconfirmed } = report.failed;
   const quota = isQuotaExceededError(error);
   const cause = causeOf(error, quotaMessage, stored > 0);
+  const refusal = refusalIn(error);
+  if (refusal) {
+    // Sending it again does not help: say what happened and no more.
+    for (const r of report.results) {
+      if (!r.success) r.error = r.status === 'unconfirmed' ? UNCONFIRMED_TEXT : cause;
+    }
+    return refusal instanceof ClientTooOld ? { error: 'client_unsupported', message: cause } : { error: cause };
+  }
   const notSent =
     unconfirmed > 0
       ? 'Not sent, because an earlier write was not confirmed. Send it again.'
@@ -339,13 +348,15 @@ export function batchFailure(
 /** Why facts were not written: what an automatic writer waits for. */
 export interface WriteFailure {
   /** `refused`: the chain, the relay or the bundler said no. `other`: an outage. */
-  why: 'quota' | 'busy' | 'refused' | 'other';
+  why: 'quota' | 'busy' | 'refused' | 'other' | 'too_old' | 'rejected';
   /** Seconds the service asked to wait, when `why` is `busy`. */
   retryAfterS?: number;
 }
 
 /** `error` is what the send threw; undefined when the operation reverted. */
 export function writeFailure(error: unknown): WriteFailure {
+  const refusal = refusalIn(error);
+  if (refusal) return { why: refusal instanceof ClientTooOld ? 'too_old' : 'rejected' };
   if (isQuotaExceededError(error)) return { why: 'quota' };
   const busy = busyIn(error);
   if (busy) return { why: 'busy', retryAfterS: busy.retryAfterS };
@@ -421,8 +432,8 @@ export interface SummaryDeps {
   list: ForgottenList;
   owner: string;
   embed(text: string): Promise<number[]>;
-  lsh(embedding: number[]): string[];
-  words(text: string): string[];
+  /** The search tags of the summary. */
+  tags(text: string, embedding: number[]): string[];
   fingerprint(text: string): string;
   /** Plaintext to hex ciphertext. */
   encryptBlob(plaintext: string): string;
@@ -459,7 +470,7 @@ export async function prepareSummary(deps: SummaryDeps, blob: string): Promise<P
     timestamp: new Date().toISOString(),
     owner: deps.owner,
     encryptedBlob: deps.encryptBlob(cleaned.blob),
-    blindIndices: [...deps.words(text), ...deps.lsh(embedding)],
+    blindIndices: deps.tags(text, embedding),
     decayScore: deps.decayScore,
     source: 'mcp_debrief',
     contentFp: deps.fingerprint(text),

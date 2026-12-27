@@ -18,6 +18,8 @@ import time
 from typing import TYPE_CHECKING, Optional
 
 from ..relay import (
+    CLIENT_TOO_OLD_TEXT,
+    RelayClientTooOld,
     RelayRateLimited,
     RelayReadQuotaExceeded,
     read_pause_reprobe_seconds,
@@ -55,6 +57,13 @@ def format_read_block_notice(blk: "ReadBlockState", *, compact: bool = False) ->
     announced in full once this session (see
     ``AgentState.read_block_notice``).
     """
+    if isinstance(blk.error, RelayClientTooOld):
+        # Once per session: nothing on the turns after the first.
+        return "" if compact else (
+            f"[totalreclaw] {CLIENT_TOO_OLD_TEXT} Tell the user this. Saved "
+            "memories are safe. Do NOT say the user has no memories."
+        )
+
     if compact:
         hhmm = blk.paused_until_utc.strftime("%H:%M")
         return (
@@ -107,6 +116,13 @@ def read_block_tool_payload(
     reads as "0 results", which is exactly the confabulation this feature
     exists to prevent.
     """
+    if isinstance(err, RelayClientTooOld):
+        return {
+            "error": CLIENT_TOO_OLD_TEXT,
+            "error_code": "client_too_old",
+            "instruction": "Tell the user this. Do NOT say they have no memories.",
+        }
+
     is_quota = isinstance(err, RelayReadQuotaExceeded)
     tool_error_code = "read_quota_exceeded" if is_quota else "rate_limited"
 

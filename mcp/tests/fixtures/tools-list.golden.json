@@ -250,7 +250,7 @@
   },
   {
     "name": "totalreclaw_export",
-    "description": "Export decrypted vault. Not available yet here: use the web vault (app.totalreclaw.xyz, Settings).\nINVOKE WHEN USER SAYS:\n- \"show everything you know about me\" / \"what do you have on me?\"\n- \"export / back up / download my memories\"\n- \"take my memory elsewhere\" / \"portable copy\"\nWHEN NOT TO USE:\n- one thing → totalreclaw_recall\n- cleanup → totalreclaw_consolidate/forget\nDOES: decrypt all → Markdown or JSON. Surfaces v1 type/source/scope/reasoning.\nPARAMS: format, include_metadata.",
+    "description": "Only when the user asks to export, back up or download: save all memories to a readable (not encrypted) file; give its path.\nINVOKE WHEN USER SAYS:\n- \"export / back up my memories\"\n- \"save my memories to a file\"\n- \"move my memories elsewhere\"\nWHEN NOT TO USE:\n- \"what do you know about me\", any question → totalreclaw_recall\n- cleanup → totalreclaw_consolidate/forget\nDOES: JSON (keep for backup) or Markdown (to read). If the answer says incomplete, say so.\nPARAMS: format, include_metadata.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -260,8 +260,8 @@
             "markdown",
             "json"
           ],
-          "default": "markdown",
-          "description": "Output format"
+          "default": "json",
+          "description": "JSON always. Markdown only when the user names Markdown or asks for a copy to read."
         },
         "include_metadata": {
           "type": "boolean",
@@ -271,9 +271,9 @@
       }
     },
     "annotations": {
-      "readOnlyHint": true,
+      "readOnlyHint": false,
       "destructiveHint": false,
-      "idempotentHint": true
+      "idempotentHint": false
     }
   },
   {

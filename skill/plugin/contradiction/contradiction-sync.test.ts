@@ -33,7 +33,7 @@ import {
   type CanonicalClaim,
   type ResolutionDecision,
 } from './contradiction-sync.js';
-import { computeEntityTrapdoor } from '../extraction/claims-helper.js';
+import { entityTag } from '../crypto/vault-crypto.js';
 import { decrypt } from '../crypto/vault-crypto.js';
 
 let passed = 0;
@@ -653,7 +653,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
     c: 'pref',
   });
   const existingClaimJson = JSON.stringify(existingClaim);
-  const trapdoor = computeEntityTrapdoor('editor');
+  const trapdoor = entityTag('editor', Buffer.alloc(32));
   const search = fakeSubgraph({
     [trapdoor]: [
       {
@@ -683,7 +683,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
 // Skips rows that are the same id as the new claim.
 {
   const existingClaimJson = JSON.stringify(makeClaim({ t: 'I use VS Code' }));
-  const trapdoor = computeEntityTrapdoor('editor');
+  const trapdoor = entityTag('editor', Buffer.alloc(32));
   const search = fakeSubgraph({
     [trapdoor]: [
       { id: 'same-id', encryptedBlob: fakeEncrypt(existingClaimJson), encryptedEmbedding: null, isActive: true },
@@ -706,7 +706,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
   const digestJson = JSON.stringify({ t: 'd', c: 'dig', cf: 1, i: 10, sa: 's', ea: 'e' });
   const entityJson = JSON.stringify({ t: 'e', c: 'ent', cf: 1, i: 10, sa: 's', ea: 'e' });
   const activeJson = JSON.stringify(makeClaim({ t: 'keep me' }));
-  const trapdoor = computeEntityTrapdoor('editor');
+  const trapdoor = entityTag('editor', Buffer.alloc(32));
   const search = fakeSubgraph({
     [trapdoor]: [
       { id: 'digest-row', encryptedBlob: fakeEncrypt(digestJson), isActive: true },
@@ -733,8 +733,8 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
   const claimJson = JSON.stringify(
     makeClaim({ t: 'shared fact', e: [{ n: 'alpha', tp: 'concept' }, { n: 'beta', tp: 'concept' }] }),
   );
-  const tdAlpha = computeEntityTrapdoor('alpha');
-  const tdBeta = computeEntityTrapdoor('beta');
+  const tdAlpha = entityTag('alpha', Buffer.alloc(32));
+  const tdBeta = entityTag('beta', Buffer.alloc(32));
   const search = fakeSubgraph({
     [tdAlpha]: [{ id: 'shared', encryptedBlob: fakeEncrypt(claimJson), isActive: true }],
     [tdBeta]: [{ id: 'shared', encryptedBlob: fakeEncrypt(claimJson), isActive: true }],
@@ -791,7 +791,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
       sa: 'auto-extraction',
     });
     const existingEmb = embed([Math.cos(Math.PI / 4), Math.sin(Math.PI / 4), 0, 0], 8);
-    const trapdoor = computeEntityTrapdoor('editor');
+    const trapdoor = entityTag('editor', Buffer.alloc(32));
     const search = fakeSubgraph({
       [trapdoor]: [
         {
@@ -842,7 +842,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
   try {
     const pinnedClaim = { ...makeClaim({ t: 'I use Vim' }), st: 'p' };
     const existingEmb = embed([Math.cos(Math.PI / 4), Math.sin(Math.PI / 4), 0, 0], 8);
-    const trapdoor = computeEntityTrapdoor('editor');
+    const trapdoor = entityTag('editor', Buffer.alloc(32));
     const search = fakeSubgraph({
       [trapdoor]: [
         {
@@ -924,7 +924,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
       ea: '2025-06-01T00:00:00Z',
     });
     const existingEmb = embed([Math.cos(Math.PI / 4), Math.sin(Math.PI / 4), 0, 0], 8);
-    const trapdoor = computeEntityTrapdoor('editor');
+    const trapdoor = entityTag('editor', Buffer.alloc(32));
     const search = fakeSubgraph({
       [trapdoor]: [
         {
@@ -985,8 +985,8 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
       e: [{ n: 'beta', tp: 'concept' }],
     });
     const sameEmb = embed([Math.cos(Math.PI / 4), Math.sin(Math.PI / 4), 0, 0], 8);
-    const tdAlpha = computeEntityTrapdoor('alpha');
-    const tdBeta = computeEntityTrapdoor('beta');
+    const tdAlpha = entityTag('alpha', Buffer.alloc(32));
+    const tdBeta = entityTag('beta', Buffer.alloc(32));
     const search = fakeSubgraph({
       [tdAlpha]: [
         {
@@ -1076,7 +1076,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
     });
     const existingEmb = embed([Math.cos(Math.PI / 4), Math.sin(Math.PI / 4), 0, 0], 8);
 
-    const trapdoor = computeEntityTrapdoor('database');
+    const trapdoor = entityTag('database', Buffer.alloc(32));
     const search = fakeSubgraph({
       [trapdoor]: [
         {
@@ -1174,7 +1174,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
       e: [{ n: 'editor', tp: 'concept' }],
     });
     const existingEmb = embed([Math.cos(Math.PI / 4), Math.sin(Math.PI / 4), 0, 0], 8);
-    const trapdoor = computeEntityTrapdoor('editor');
+    const trapdoor = entityTag('editor', Buffer.alloc(32));
     const search = fakeSubgraph({
       [trapdoor]: [
         {
@@ -1255,7 +1255,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
       ],
     });
     const existingEmb = embed([Math.cos(Math.PI / 4), Math.sin(Math.PI / 4), 0, 0], 8);
-    const trapdoor = computeEntityTrapdoor('editor');
+    const trapdoor = entityTag('editor', Buffer.alloc(32));
     const search = fakeSubgraph({
       [trapdoor]: [
         {
@@ -1352,7 +1352,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
       e: [{ n: 'database', tp: 'concept' }],
     });
     const existingEmb = embed([Math.cos(Math.PI / 4), Math.sin(Math.PI / 4), 0, 0], 8);
-    const trapdoor = computeEntityTrapdoor('database');
+    const trapdoor = entityTag('database', Buffer.alloc(32));
     const search = fakeSubgraph({
       [trapdoor]: [
         {

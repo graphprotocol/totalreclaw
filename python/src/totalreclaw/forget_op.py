@@ -30,9 +30,9 @@ from totalreclaw_core import (
     rows_hits,
 )
 
+from . import blind_tags
 from . import fact_ids as _fact_ids
 from .claims_helper import (
-    compute_entity_trapdoors,
     is_stub_blob_hex,
     read_claim_from_blob,
 )
@@ -41,8 +41,6 @@ from .crypto import (
     decrypt_embedding,
     encrypt,
     encrypt_embedding,
-    generate_blind_indices,
-    generate_content_fingerprint,
 )
 from .embedding import get_embedding_dims
 from . import userop
@@ -52,10 +50,16 @@ from .tuning_loop import remove_decision_rows
 from .protobuf import (
     PROTOBUF_VERSION_V4,
     FactPayload,
-    encode_fact_protobuf,
-    encode_tombstone_protobuf,
+    encode_fact_protobuf_keyed,
+    encode_tombstone_protobuf_keyed,
 )
-from .relay import RelayWriteQuotaExceeded, parse_subgraph_data
+from .relay import (
+    CLIENT_TOO_OLD_TEXT,
+    RelayClientTooOld,
+    RelayPayloadRefused,
+    RelayWriteQuotaExceeded,
+    parse_subgraph_data,
+)
 from .reranker import cosine_similarity
 from .subgraph_time import parse_subgraph_timestamp
 from .userop import (
@@ -391,19 +395,21 @@ async def _replacement(client: Any, old_id: str, blob: str, old: _Row) -> tuple[
     keys = client._keys
     text = read_claim_from_blob(plaintext).get("text") or ""
     entities = claim.get("entities") or []
-    tags = generate_blind_indices(text)
     embedding = None
     if old.embedding is not None:
         embedding = await _embed_forgotten(text)
-    if embedding:
-        try:
-            tags = tags + client._get_lsh_hasher().hash(embedding)
-        except Exception as e:  # word and entity tags still find the row
-            logger.warning("forget: summary hashing failed (%s)", type(e).__name__)
-            embedding = None
-    if entities:
-        tags = tags + compute_entity_trapdoors(entities)
-    payload = encode_fact_protobuf(FactPayload(
+    names = blind_tags.entity_names(entities)
+    try:
+        tags = blind_tags.fact_tags(
+            keys, text, embedding=embedding or None,
+            lsh_hasher=client._get_lsh_hasher() if embedding else None,
+            entity_names=names,
+        )
+    except Exception as e:  # word and entity tags still find the row
+        logger.warning("forget: summary hashing failed (%s)", type(e).__name__)
+        embedding = None
+        tags = blind_tags.fact_tags(keys, text, entity_names=names)
+    payload = encode_fact_protobuf_keyed(FactPayload(
         id=new_id,
         timestamp=old.timestamp,
         owner=client._wallet_address,
@@ -411,7 +417,7 @@ async def _replacement(client: Any, old_id: str, blob: str, old: _Row) -> tuple[
         blind_indices=tags,
         decay_score=live_decay_score(),
         source="python-client",
-        content_fp=generate_content_fingerprint(text, keys.dedup_key),
+        content_fp=blind_tags.content_fp(keys, text),
         agent_id="python-client",
         encrypted_embedding=(
             encrypt_embedding(embedding, keys.encryption_key) if embedding else None
@@ -421,7 +427,7 @@ async def _replacement(client: Any, old_id: str, blob: str, old: _Row) -> tuple[
     return new_id, plaintext, payload, embedding
 
 
-async def _send(client: Any, payloads: list[bytes]) -> Optional[str]:
+async def _send(client: Any, payloads: list[bytes], why: list) -> Optional[str]:
     """One ``executeBatch``, never split. ``None`` when it was written, else
     ``"quota"`` / ``"write_failed"`` (certainly not written) or
     ``"write_unknown"``."""
@@ -449,6 +455,10 @@ async def _send(client: Any, payloads: list[bytes]) -> Optional[str]:
         return "write_failed"
     except Exception as e:
         logger.warning("forget: batch of %d calls failed (%s)", len(payloads), type(e).__name__)
+        if isinstance(e, RelayClientTooOld):
+            why.append(CLIENT_TOO_OLD_TEXT)
+        elif isinstance(e, RelayPayloadRefused):
+            why.append(f"The service refused the request: {e.why}.")
         # The writer says when it gave up before any send. Anything else
         # leaves it open.
         return "write_failed" if getattr(e, "nothing_sent", False) else "write_unknown"
@@ -600,6 +610,8 @@ async def _forget(
 
     try:
         rows, unreadable, on_chain, conflicts = await _read_vault(client)
+    except RelayClientTooOld:  # the user must hear to update
+        raise
     except Exception as e:
         logger.warning("forget: vault read failed (%s)", type(e).__name__)
         retry_after = getattr(e, "retry_after_s", None)
@@ -802,12 +814,12 @@ async def _forget(
         _clean_older(plan, rows, ledger.entries())
 
     tombstones: list[str] = plan["tombstone"]
-    payloads = [encode_tombstone_protobuf(i, client._wallet_address) for i in tombstones]
+    payloads = [encode_tombstone_protobuf_keyed(i, client._wallet_address) for i in tombstones]
     replaced: dict[str, tuple] = {}
     for item in plan["rewrite"]:
         new_id, blob, payload, emb = await _replacement(client, item["id"], item["blob"], rows[item["id"]])
         replaced[item["id"]] = (new_id, blob, emb, item["dropped"])
-        payloads += [encode_tombstone_protobuf(item["id"], client._wallet_address), payload]
+        payloads += [encode_tombstone_protobuf_keyed(item["id"], client._wallet_address), payload]
 
     under_way = fact_id in sent_hits  # the target itself may still be stored
     if under_way and fact_id in tombstones:
@@ -817,20 +829,21 @@ async def _forget(
         payloads = payloads[1:]
     removed = list(dict.fromkeys(tombstones + list(replaced) + [fact_id]))
     failure: Optional[str] = None
+    why: list[str] = []  # what the user can be told about a refused write
     sent = 0
     deleted = target is None and not under_way
     target_alone = False
     if payloads:
         writes.start_forgetting(removed)
         try:
-            failure = await _send(client, payloads)
+            failure = await _send(client, payloads, why)
             if failure is None:
                 sent = len(payloads)
                 deleted = not under_way and (target is None or fact_id in tombstones)
             elif failure != "write_unknown" and fact_id in tombstones and len(payloads) > 1:
                 second = await _send(client, [
-                    encode_tombstone_protobuf(fact_id, client._wallet_address)
-                ])
+                    encode_tombstone_protobuf_keyed(fact_id, client._wallet_address)
+                ], why)
                 if second is None:
                     sent, deleted, target_alone = 1, True, True
                 elif second == "write_unknown":
@@ -973,6 +986,8 @@ async def _forget(
         writes_used=sent,
         **({"not_stored": lost[:MAX_REMAINING_SHOWN]} if lost else {}),
     )
+    if why:  # too old, or a payload the service cannot take
+        out["user_note"] = f"{out['user_note']} {why[0]}"
     if deleted and fact_id in done:
         if pinned:
             out["was_pinned"] = True

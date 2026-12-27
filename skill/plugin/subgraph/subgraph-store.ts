@@ -14,7 +14,7 @@
 // Lazy-load WASM via createRequire — the shipped bundle is ESM-only and
 // the bare `require` global is undefined there (issue #124). Same pattern
 // as crypto / lsh / claims-helper / consolidation / digest-sync.
-import { TOO_LARGE } from '../billing/too-old.js';
+import { isRefusedWrite, TOO_LARGE } from '../billing/too-old.js';
 import { markNotSent, markUserOpSent, submitOutcome, type SentUserOpError } from '../forget/submit-outcome.js';
 import { factOwner } from '../forget/fact-owner.js';
 import type { BeforeSend } from '../forget/recent-writes.js';
@@ -105,7 +105,9 @@ const DUMMY_SIGNATURE =
  * preserves legacy v3 semantics (e.g. for tombstone tombstone rows that
  * should round-trip through pre-v3 readers).
  */
-export function encodeFactProtobuf(fact: FactPayload): Buffer {
+export function encodeFactProtobufKeyed(fact: FactPayload): Buffer {
+  // A row without life is a tombstone: it carries no content and no tags.
+  if (fact.decayScore === 0) return Buffer.from(getWasm().encodeTombstoneProtobufKeyed(fact.id, fact.owner));
   const json = JSON.stringify({
     id: fact.id,
     timestamp: fact.timestamp,
@@ -119,7 +121,8 @@ export function encodeFactProtobuf(fact: FactPayload): Buffer {
     encrypted_embedding: fact.encryptedEmbedding || null,
     version: fact.version ?? PROTOBUF_VERSION_LEGACY,
   });
-  return Buffer.from(getWasm().encodeFactProtobuf(json));
+  // Keyed encoding (index scheme 1): core sets field 14 and version 4.
+  return Buffer.from(getWasm().encodeFactProtobufKeyed(json));
 }
 
 // ---------------------------------------------------------------------------
@@ -543,6 +546,7 @@ const notSent = (err: unknown): never => {
 const sendFailed = (err: unknown): never => {
   // "Already being processed": the bundler has the operation, so it may land.
   const answered = !/already being processed/i.test(err instanceof Error ? err.message : '') && (
+    isRefusedWrite(err) ||
     typeof (err as { rpcCode?: unknown })?.rpcCode === 'number' ||
     /HTTP 4(?!08)\d\d\b/.test(err instanceof Error ? err.message : ''));
   if (answered) markNotSent(err);
@@ -607,7 +611,7 @@ function assertRecordsNameSender(payloads: Buffer[], sender: string): void {
 const MAX_RECORD_BYTES = 110_000;
 
 function assertSendable(payloads: Buffer[]): void {
-  if (payloads.some((p) => p.length > MAX_RECORD_BYTES)) throw new Error(TOO_LARGE);
+  if (payloads.some((p) => p.length > MAX_RECORD_BYTES)) notSent(new Error(TOO_LARGE));
 }
 
 export async function submitFactOnChain(
@@ -884,12 +888,29 @@ export interface BatchSubmitResult {
   groupResults: Array<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }>;
 }
 
+/**
+ * Asks the write path whether it takes this client; sends nothing. The answer
+ * is kept by `noteRelayResponse`, a failure is not the caller's business.
+ */
+export async function probeWrites(config: SubgraphStoreConfig): Promise<void> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (config.authKeyHex) headers['Authorization'] = `Bearer ${config.authKeyHex}`;
+  if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
+  await rpcWithRetry({
+    url: `${config.relayUrl}/v1/bundler`,
+    headers: buildRelayHeaders(headers),
+    method: 'pimlico_getUserOperationGasPrice',
+    params: [],
+  }).catch(() => {});
+}
+
 export async function submitFactBatchOnChain(
   protobufPayloads: Buffer[],
   config: SubgraphStoreConfig,
   /** `atomic`: one UserOp, never split. A forget must not land by halves (#934). */
   /** `beforeSend` runs right before each UserOp is sent and throws to stop it. */
-  opts: { atomic?: boolean; beforeSend?: () => void } = {},
+  /** `setAside`: split off a write the relay cannot take and store the rest. */
+  opts: { atomic?: boolean; setAside?: boolean; beforeSend?: () => void } = {},
 ): Promise<BatchSubmitResult> {
   if (!protobufPayloads.length) {
     return { txHash: '', userOpHash: '', success: true, batchSize: 0, errors: [], groupResults: [] };
@@ -901,7 +922,8 @@ export async function submitFactBatchOnChain(
     return { ...result, batchSize: 1, errors: [], groupResults: [{ ...result, batchSize: 1 }] };
   }
 
-  assertSendable(protobufPayloads);
+  const setAside = !!opts.setAside && !opts.atomic;
+  if (!setAside) assertSendable(protobufPayloads);
   assertDataEdgeOverride();
   if (!config.relayUrl) {
     throw new Error('Relay URL (TOTALRECLAW_SERVER_URL) is required for on-chain submission');
@@ -953,6 +975,7 @@ export async function submitFactBatchOnChain(
       let sent = false; // a group that never left is not unsure
       const beforeSend = opts.beforeSend
         && Object.assign(() => { opts.beforeSend!(); sent = true; }, opts.beforeSend);
+      assertSendable(group);
       const r = await runWithDataEdgeRetry(
         holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender, beforeSend),
       ).catch((err: unknown) => {
@@ -973,6 +996,7 @@ export async function submitFactBatchOnChain(
     };
     const { results, errors } = await groupAndStoreAdaptive(
       protobufPayloads, storeFn, maxCount, MAX_BATCH_BYTES, b => b.length,
+      setAside ? isRefusedWrite : undefined,
     );
     // Preserve the pre-#449 throw-on-failure contract: if NOTHING was stored,
     // surface the failure as a thrown error (e.g. an AA25-exhausted batch
