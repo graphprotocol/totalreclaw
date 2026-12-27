@@ -201,6 +201,13 @@ for (const send of [
   assert.match(res.message, /Nothing is lost: keep the file/);
 }
 
+// One text the model cannot take costs only itself.
+{
+  const w = world({ embed: async (t) => { if (t.endsWith('number 2')) throw new Error('bad input'); return [1, 0, 0]; } });
+  const res = await run(w, manyFile);
+  assert.deepEqual([res.imported, res.cannot_be_stored, res.finished], [69, 1, true]);
+}
+
 // Plan and limit.
 {
   const unknown = await run(world({ plan: async () => ({ tier: 'free' }) }), manyFile);

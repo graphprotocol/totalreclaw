@@ -320,6 +320,8 @@ function fileNotes(file: ReadFile, unreadableNow: number, badEntities: number): 
     );
   }
   if (badEntities > 0) notes.push(`${badEntities} names of people, places or things cannot be stored and are left out.`);
+  const cut = file.memories.filter((m) => (m.reasoning?.length ?? 0) > 256 || (m.entities?.length ?? 0) > 8).length;
+  if (cut > 0) notes.push(`${cut} memories have a longer reason or more names than can be stored; the rest of those is left out.`);
   const untyped = file.memories.filter((m) => !m.type).length;
   if (file.incomplete === 'unknown') {
     const none = untyped === file.memories.length && !file.memories.some((m) => m.pinned);
@@ -458,6 +460,12 @@ async function write(deps: OwnImportDeps, items: Item[]): Promise<Written> {
           reasonEmbedding = await deps.embed(item.memory.reasoning);
         }
       } catch {
+        // One text the model cannot take must not cost the others: ask it for another.
+        if (await deps.embed('test').then(() => true, () => false)) {
+          tried++;
+          cannotStore++;
+          continue;
+        }
         out.noModel = true;
         break;
       }
@@ -555,6 +563,8 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
       'Memories you forgot are checked by their words now. A last check by meaning runs during the import, so a few more may be left out then.',
     );
   }
+
+  if (file.rejected > 0 && sorted.sensitive.length > 0) notes.push('The entry numbers count the readable memories.');
 
   if (sorted.toStore.length === 0) {
     const gone = leftOut(file, sorted);
