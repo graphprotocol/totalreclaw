@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import itertools
 import json
 import threading
@@ -16,6 +17,7 @@ import totalreclaw_core
 
 from totalreclaw import operations, pii
 from totalreclaw.client import TotalReclaw
+from totalreclaw.crypto import encrypt
 from totalreclaw.imports import own_export
 from totalreclaw.imports.paths import own_export_refusal
 from totalreclaw.imports.state import (
@@ -379,7 +381,7 @@ def test_what_is_cut_is_said(env):
     entities = [{"name": f"e{i}", "type": "concept"} for i in range(9)]
     preview = _run(env, content=_file({"text": "Ann keeps bees", "reasoning": "x " * 200,
                                        "entities": entities}))
-    assert any("256 characters" in n for n in preview["notes"])
+    assert not any("reason" in n for n in preview["notes"])
     assert any("8 entities" in n for n in preview["notes"])
 
 
@@ -804,11 +806,10 @@ def test_the_shared_same_memory_table(env, case, turned):
 
 
 @pytest.mark.parametrize("entries", [
-    [{**_OBOE, "reasoning": "x" * 256 + "a"}, {**_OBOE, "reasoning": "x" * 256 + "b"}],
     [{**_OBOE, "created_at": "2025-03-01T10:00:00Z", "source": "user"},
      {**_OBOE, "created_at": "2025-04-09T10:00:00Z", "source": "derived"}],
 ])
-def test_a_long_reason_or_another_date_is_no_difference(env, entries):
+def test_another_date_alone_is_no_difference(env, entries):
     _import_twice(env, entries, {"imported": 1, "repeated_in_file": 1, "complete": True})
 
 
@@ -877,12 +878,28 @@ def test_an_abort_during_the_last_batch_is_a_finished_import(background, monkeyp
         return out
 
     monkeypatch.setattr(operations, "build_and_send_userop_batch", send)
-    gate.set()
     content = _many()
-    _import(env, content)
+    _import(env, content)  # the sends wait until the run is registered
     run = next(iter(own_export._runs.values()))
+    gate.set()
     _wait(run)
     done = _run(env, content=content)
     assert (done["status"], done["finished"], done["complete"], done["imported"]) == ("done", True, True, 30)
     assert "stopped" not in done["message"]
     assert read_import_state(run.import_id).status == "completed"
+
+
+def test_a_long_reason_comes_back_whole(env):
+    reason = "because of the sound " * 48  # 1,008 characters
+    content = _file({**_OBOE, "reasoning": reason})
+    _, done = _import(env, content)
+    assert done["imported"] == 1 and done["complete"] and not any("reason" in n for n in done["notes"])
+    stored = _stored(env)[0]
+    assert stored["reasoning"] == reason
+    # Out again and in again: the same memory, with nothing lost and nothing twice.
+    key = env[0]._keys.encryption_key
+    row = {"createdAt": "1700000000", "encryptedBlob": "0x" + base64.b64decode(encrypt(json.dumps(stored), key)).hex()}
+    entry = operations._export_entry(stored["id"], row, key)
+    assert entry["reasoning"] == reason
+    again = _finish(env, _entries_file([{k: v for k, v in entry.items() if k != "id"}]))
+    assert again["imported"] == 0 and again["already_in_your_account"] == 1 and again["complete"]

@@ -954,6 +954,8 @@ async def store_fact_batch(
                 pin_status=raw.get("pin_status"),
                 expires_at=raw.get("expires_at"),
                 env_agent_name=raw.get("env_agent_name", True),
+                # An imported reason is the user's, not a model's: never cut.
+                whole_reason=raw.get("whole_reason", False),
             )
 
             encrypted_blob = encrypt(blob_plaintext, keys.encryption_key)

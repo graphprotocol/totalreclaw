@@ -191,9 +191,6 @@ def _restates(
     return any(hit(t, None) for t in free if isinstance(t, str) and t)
 
 
-REASON_KEPT = 256  # the client cuts a longer reason
-
-
 def _facts_of(memory: dict, *, held: bool = False) -> dict:
     """What the same-memory rule compares, of a memory in a file or (*held*) in
     the account: in both, what an import of it would write."""
@@ -213,7 +210,7 @@ def _facts_of(memory: dict, *, held: bool = False) -> dict:
         else datetime.fromtimestamp(at, timezone.utc).date().isoformat(),
         "pinned": bool(memory.get("pinned")),
         "scope": None if scope in (None, "unspecified") else scope,
-        "reason": (memory.get("reasoning") or "")[:REASON_KEPT] or None,
+        "reason": memory.get("reasoning") or None,
         "expires": _time_of(memory.get("expires_at")),
     }
 
@@ -492,13 +489,10 @@ def _file_notes(file: dict, unreadable_now: int) -> list[str]:
 
 def _cut_notes(items: list[dict]) -> list[str]:
     """What core does not keep of the memories to be stored."""
-    reasons = sum(len(i["memory"].get("reasoning") or "") > 256 for i in items)
     entities = [_entities(i["memory"]) for i in items]
     lost = sum(n for _, n in entities)
     many = sum(len(good or []) > 8 for good, _ in entities)
     notes = []
-    if reasons:
-        notes.append(f"{reasons} memories have a reason over 256 characters; it is cut there.")
     if many:
         notes.append(f"{many} memories have more than 8 entities; the first 8 are kept.")
     if lost:
@@ -525,6 +519,7 @@ def _storable(fact: dict) -> bool:
             {**fact, "type": fact["fact_type"], "source": fact["provenance"]}, importance=5,
             created_at=fact["extracted_at"], expires_at=fact["expires_at"], pin_status=fact["pin_status"],
             extra_metadata=fact["extra_metadata"], agent_name=fact["agent_name"], env_agent_name=False,
+            whole_reason=True,
         )
     except Exception as e:  # noqa: BLE001
         logger.info("import: a memory is not valid (%s)", type(e).__name__)
@@ -560,6 +555,7 @@ def _record(item: dict, embedding: Optional[list]) -> dict:
         "extra_metadata": metadata or None,
         "agent_name": m.get("agent_name"),
         "env_agent_name": False,
+        "whole_reason": True,
     }
     return fact
 
