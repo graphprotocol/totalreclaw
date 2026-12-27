@@ -96,6 +96,9 @@ export interface TrajectoryPollerDeps {
   /** True when the user has not paired yet — skip extraction. */
   isPairingPending: () => boolean;
 
+  /** True while the relay refuses this version: nothing is read and no mark is made. */
+  isRefused?: () => boolean;
+
   /** False when no extraction model is configured, or the provider refused it. Asked at every poll. */
   hasModel?: () => boolean;
   /** True: this file's agent gets no automatic memory; its chats wait. */
@@ -207,6 +210,8 @@ export const HELD_MAX_MS = 24 * 60 * 60 * 1000;
 
 /** Wait before the next write after the monthly limit refused one. */
 export const QUOTA_WAIT_MS = 6 * 60 * 60 * 1000;
+/** The relay is asked again after this when it says the version is too old. */
+export const TOO_OLD_WAIT_MS = 60 * 60 * 1000;
 
 /** Failed extraction calls on one window before it is given up on. An outage is not counted here: it gets 24 hours. */
 export const OUTAGE_MAX_RETRIES = 5;
@@ -444,6 +449,7 @@ export function startTrajectoryPoller(
   const pollBody = async (): Promise<void> => {
     inFlight = null;
     try {
+      if (deps.isRefused?.()) return;
       try {
         await deps.ensureInitialized();
       } catch (err) {
@@ -573,6 +579,14 @@ export function startTrajectoryPoller(
           const unconfirmed = notStored?.unconfirmed ?? new Map<ExtractedFactLike, string>();
           const retries = (state[file]?.persistRetries ?? 0) + 1;
           const refusals = (state[file]?.persistRefusals ?? 0) + (failure.why === 'refused' ? 1 : 0);
+          if (failure.why === 'rejected') {
+            deps.logger.error(
+              `extractd: ${path.basename(file)}: the service cannot take this write; ${remaining.length} facts dropped`,
+            );
+            held.delete(file);
+            state[file] = { offset: batchEnd, seq: endSeq, turnsAccum: 0 };
+            return;
+          }
           if (refusals >= PERSIST_MAX_REFUSALS) {
             deps.logger.error(
               `extractd: ${path.basename(file)}: the write was refused ${refusals} times; giving up on ${remaining.length} facts`,
@@ -582,7 +596,9 @@ export function startTrajectoryPoller(
             return;
           }
           let waitMs =
-            failure.why === 'quota'
+            failure.why === 'too_old'
+              ? TOO_OLD_WAIT_MS
+              : failure.why === 'quota'
               ? QUOTA_WAIT_MS
               : failure.why === 'busy'
                 ? // At least the stated time: a short one is not retried every poll for a day.
@@ -593,6 +609,8 @@ export function startTrajectoryPoller(
           const why = {
             quota: 'monthly write limit',
             busy: 'service busy',
+            too_old: 'this version is too old',
+            rejected: 'write rejected',
             refused: 'write refused',
             other: err instanceof Error ? err.name : 'Error',
           }[failure.why];

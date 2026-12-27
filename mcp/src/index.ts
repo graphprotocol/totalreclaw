@@ -88,6 +88,7 @@ import {
   recallFailurePayload,
   withReadPauseNotice,
 } from './subgraph/read-block.js';
+import { relayTooOld, withTooOldNotice } from './subgraph/refused.js';
 import { liveDecayScore } from './subgraph/decay.js';
 import {
   MemoryBeingForgottenError,
@@ -2653,7 +2654,7 @@ async function statusHandler(args: unknown): Promise<ToolResponse> {
     // Best-effort cache — don't fail the status call.
   }
 
-  return withCaptureNotice(withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress));
+  return withTooOldNotice(withCaptureNotice(withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress)));
 }
 
 type CaptureState =
@@ -3075,6 +3076,7 @@ function startPollerSafely(): void {
       isPairingPending: () => !subgraphState,
       // No import-flow tracking in mcp-server today.
       isImportActive: () => false,
+      isRefused: relayTooOld,
       hasModel: () => captureState!()?.enabled !== false,
       // The agent is the folder: agents/<id>/sessions/.
       agentOff: (file) => llmClient.agentMemoryOff(path.basename(path.dirname(path.dirname(file)))) !== null,
