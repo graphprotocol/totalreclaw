@@ -432,7 +432,7 @@ const BEES = 'User keeps bees behind the garage';
 
 await check('a forgotten list saved by 3.5 is read, and what is sent after a yes is built anew', async () => {
   const account = accountAddress(phrase).toLowerCase();
-  writeFileSync(path.join(home, '.totalreclaw', `forget-ledger-${account}.sealed`), Buffer.from(LIST_OF_3_5, 'base64'));
+  writeFileSync(path.join(home, `forget-ledger-${account}.sealed`), Buffer.from(LIST_OF_3_5, 'base64'));
   assert.deepEqual(list().entries().map((e) => e.text), [BEES]);
   rows = [];
   const from = sent.length;
