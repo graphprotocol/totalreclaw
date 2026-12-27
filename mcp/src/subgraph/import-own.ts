@@ -17,7 +17,7 @@ import { buildV1ClaimBlob } from '../claims-helper.js';
 import { checkWrite, type ForgottenList, type GuardCore } from '../forget/guard.js';
 import { sendFactGroups, reportBatches, type FactGroup } from '../forget/write-path.js';
 import { memoryDecision } from '../pii-check.js';
-import { refusalIn } from './refused.js';
+import { ClientTooOld, refusalIn } from './refused.js';
 import { isQuotaExceededError, shortErrorMessage } from '../tools/write-errors.js';
 import { encrypt } from './crypto.js';
 import { liveDecayScore } from './decay.js';
@@ -117,10 +117,10 @@ function withGoodEntities(memories: FileMemory[]): number {
   let dropped = 0;
   for (const m of memories) {
     if (!m.entities) continue;
-    const good = m.entities.filter(
-      (e) => e.name.trim() !== '' && ENTITY_TYPES.has(e.type) && (e.role === undefined || typeof e.role === 'string'),
-    );
+    const good = m.entities.filter((e) => e.name.trim() !== '' && ENTITY_TYPES.has(e.type));
     dropped += m.entities.length - good.length;
+    // A role that is not text costs the role only.
+    for (const e of good) if (typeof e.role !== 'string') delete e.role;
     m.entities = good.length > 0 ? good : undefined;
   }
   return dropped;
@@ -388,13 +388,46 @@ function fileNotes(file: ReadFile, unreadableNow: number, badEntities: number): 
   return notes;
 }
 
-/** Memories of the file that are certainly not, or not certainly, in the account after this call. */
-function missing(file: ReadFile, sorted: Sorted): number {
-  return file.rejected + sorted.forgotten.length + sorted.sensitive.length + sorted.expired + sorted.notConfirmed;
+/** "entry 4", "entries 4 and 9": the place in the file, or among the readable memories when some are not. */
+function entryNumbers(file: ReadFile, items: Item[]): string {
+  const [one, many] = file.rejected > 0 ? ['readable memory', 'readable memories'] : ['entry', 'entries'];
+  const shown = items.slice(0, LISTED).map((i) => String(i.n));
+  if (items.length === 1) return `${one} ${shown[0]}`;
+  if (items.length > shown.length) return `${many} ${shown.join(', ')} and ${items.length - shown.length} more`;
+  return `${many} ${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
 }
 
-const KEEP = (n: number): string =>
-  `Keep the file: ${n} of its memories are not confirmed in your account (see the counts).`;
+/** What is left out on purpose: another run does not change it. */
+function leftOut(
+  file: ReadFile,
+  sorted: Sorted,
+  cannotStore = 0,
+  forgottenMeanwhile = 0,
+): { total: number; reasons: string[] } {
+  const parts: Array<[number, string]> = [
+    [sorted.forgotten.length, `you forgot (${entryNumbers(file, sorted.forgotten)})`],
+    [forgottenMeanwhile, 'you forgot while the import ran'],
+    [sorted.sensitive.length, `with sensitive data (${entryNumbers(file, sorted.sensitive)})`],
+    [sorted.expired, 'expired'],
+    [file.rejected, 'that cannot be read'],
+    [cannotStore, 'that cannot be stored (too long, or not a valid memory)'],
+  ];
+  const some = parts.filter(([n]) => n > 0);
+  return { total: some.reduce((sum, [n]) => sum + n, 0), reasons: some.map(([n, why]) => `${n} ${why}`) };
+}
+
+const KEEP = 'Keep the file and import it again.';
+
+/** The last words of an answer: whether there is more to do, and what stays out. */
+function closing(finished: boolean, out: { total: number; reasons: string[] }, forgot: boolean): string {
+  const parts: string[] = [];
+  if (!finished) parts.push(KEEP);
+  else if (out.total > 0) {
+    parts.push(`Finished. ${out.total} ${out.total === 1 ? 'was' : 'were'} left out: ${out.reasons.join(', ')}. Importing again does not change this.`);
+  }
+  if (forgot) parts.push('To store a forgotten one anyway, the user can tell the agent to remember it.');
+  return parts.map((p) => ` ${p}`).join('');
+}
 
 type ImportGroup = FactGroup & { item: Item };
 
@@ -449,6 +482,8 @@ interface Written {
   left: number;
   /** Left out by the check by meaning: forgotten. */
   forgotten: Item[];
+  /** The search model did not load: nothing more was tried. */
+  noModel?: boolean;
   error?: unknown;
 }
 
@@ -465,9 +500,19 @@ async function write(deps: ImportDeps, items: Item[], yesForgotten: Set<number>)
     const records: FactPayload[] = [];
     const payloads: Buffer[] = [];
     const groups: ImportGroup[] = [];
-    for (const item of chunk) {
+    for (const [place, item] of chunk.entries()) {
+      // Not inside the try below: a model that does not load says nothing about the memory.
+      let embedding: number[];
       try {
-        const embedding = await deps.embed(item.memory.text);
+        embedding = await deps.embed(item.memory.text);
+      } catch (err) {
+        deps.log(`[import] the search model did not load (${shortErrorMessage(err)})`);
+        out.noModel = true;
+        out.notStored += items.length - (next - chunk.length + place);
+        next = items.length;
+        break;
+      }
+      try {
         const entries = deps.forgotten.entries();
         const restates = (list: typeof entries): boolean =>
           checkWrite(deps.guard, item.memory.text, embedding, list) !== null;
@@ -606,21 +651,25 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   }
 
   if (sorted.toStore.length === 0) {
-    const gone = missing(file, sorted);
+    const gone = leftOut(file, sorted);
+    const finished = sorted.notConfirmed === 0;
     return answer({
       success: true,
-      complete: gone === 0,
+      complete: finished && gone.total === 0,
+      finished,
       imported: 0,
       ...counts(file, sorted),
       ...(sorted.forgotten.length + sorted.sensitive.length > 0 ? { confirm_token: issue() } : {}),
       notes,
-      message: `There is nothing new to import from this file.${gone > 0 ? ` ${KEEP(gone)}` : ''}`,
+      message: `There is nothing new to import from this file.${closing(finished, gone, sorted.forgotten.length > 0)}`,
     });
   }
   if (!gate.allowed) {
     return answer(
       {
         success: false,
+        complete: false,
+        finished: false,
         imported: 0,
         error: gate.reason,
         ...counts(file, sorted),
@@ -646,7 +695,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
       next_step:
         'Nothing was imported yet. Tell the user these numbers and ask. To import, call again with the same path and ' +
         'this confirm_token. To also store a memory that was left out, the user must name it: pass its n in ' +
-        'include_forgotten or include_sensitive.',
+        'include_forgotten or include_sensitive. To store a forgotten one anyway, the user can also tell you to remember it.',
     });
   }
 
@@ -654,17 +703,28 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   sorted.forgotten.push(...written.forgotten);
   const left = written.left + over;
   const failed = written.notStored + written.unconfirmed;
-  const gone = missing(file, sorted) + left + failed + written.cannotStore + written.forgottenMeanwhile;
-  const complete = gone === 0;
+  const gone = leftOut(file, sorted, written.cannotStore, written.forgottenMeanwhile);
+  // Finished: nothing that another run could still store or confirm.
+  const finished = left === 0 && failed === 0 && sorted.notConfirmed === 0;
+  const complete = finished && gone.total === 0;
   const quota = written.error !== undefined && isQuotaExceededError(written.error);
   const refusal = written.error === undefined ? undefined : refusalIn(written.error);
+  const error = written.noModel
+    ? 'model_not_loaded'
+    : refusal instanceof ClientTooOld
+      ? 'client_unsupported'
+      : refusal?.code;
   if (written.error !== undefined) deps.log(`[import] stopped (${shortErrorMessage(written.error)})`);
   deps.log(`[import] stored ${written.stored}, left ${left}, failed ${failed}`);
 
   let message: string;
   if (refusal) {
-    // Sending it again does not help: say what the service said and no more.
+    // Say what the service said and no more.
     message = `${shortErrorMessage(refusal)} ${written.stored} are stored.`;
+  } else if (written.noModel) {
+    message =
+      `The search model did not load, so ${written.notStored} memories were not stored. ` +
+      'Nothing is lost: keep the file and try again when the model has loaded.';
   } else if (quota) {
     message = `Stopped: this month's limit is reached. ${written.stored} are stored. Run the same import after the limit resets; it goes on from here.`;
   } else if (failed > 0) {
@@ -676,20 +736,16 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   } else {
     message = `${written.stored} memories imported.`;
   }
-  if (written.forgotten.length > 0) {
-    message += ` ${written.forgotten.length} more were left out because you forgot them; they are stored only if you name them (include_forgotten).`;
-  }
-  if (written.cannotStore > 0) {
-    message += ` ${written.cannotStore} cannot be stored (too long, or not a valid memory). Running the import again does not help for them.`;
-  }
-
-  if (!complete) message += ` ${KEEP(gone)}`;
+  // The model sentence already says to keep the file.
+  const last = closing(finished, gone, sorted.forgotten.length > 0);
+  message += written.noModel ? last.replace(` ${KEEP}`, '') : last;
 
   return answer(
     {
       success: written.stored > 0,
       complete,
-      ...(refusal ? { error: 'client_unsupported' } : {}),
+      finished,
+      ...(error ? { error } : {}),
       cannot_be_stored: written.cannotStore,
       imported: written.stored,
       not_stored: written.notStored,
