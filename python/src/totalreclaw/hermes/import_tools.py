@@ -301,20 +301,19 @@ def _lock_or_refusal(client, source: str, import_id: str):
     from totalreclaw.imports import own_export
     from totalreclaw.imports.state import lock_running_import, read_import_state
 
-    eoa = getattr(client, "eoa_address", None)
-    probe, _ = lock_running_import("totalreclaw", eoa if isinstance(eoa, str) else "", "probe")
-    if probe is None or own_export.running_here():
+    account = getattr(client, "eoa_address", None)
+    account = account if isinstance(account, str) else ""
+    release, running = lock_running_import(source, account, import_id)
+    if release is not None:
+        # This lock first, then a look at the own-export one: an import of the
+        # other kind that starts in between sees ours.
+        probe, _ = lock_running_import("totalreclaw", account, "probe")
         if probe is not None:
             probe()
+            if not own_export.running_here():
+                return release, None
+        release()
         return None, json.dumps({"error": own_export.ALREADY_RUNNING})
-    probe()
-
-    account = getattr(client, "eoa_address", None)
-    release, running = lock_running_import(
-        source, account if isinstance(account, str) else "", import_id,
-    )
-    if release is not None:
-        return release, None
     other = read_import_state(running) if running else None
     return None, json.dumps({
         "error": f"An import from {source} is already running for this account; "

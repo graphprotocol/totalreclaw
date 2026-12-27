@@ -403,7 +403,7 @@ async def _write(
     started = time.monotonic()
     out: dict = {
         "stored": 0, "forgotten": [], "not_stored": 0, "cannot": 0, "unconfirmed": 0, "left": 0,
-        "error": None, "no_vector": 0,
+        "error": None, "no_vector": 0, "already": 0, "unsure": 0,
     }
     tags = blind_tags.tag_counter(getattr(client, "_keys", None))
     nxt = 0
@@ -459,17 +459,21 @@ async def _write(
                 entries = ledger_entries(client)
                 if client.forget_ledger.unreadable:
                     raise _Stopped()
-                written = {
-                    totalreclaw_core.normalize_text(json.loads(blob).get("text") or "")
-                    for _, blob, _ in ledger_for(client).blobs()
-                }
+                pending = ledger_for(client).pending_ids()
+                written = {}  # text -> True while that write is not confirmed
+                for fact_id, blob, _ in ledger_for(client).blobs():
+                    key = totalreclaw_core.normalize_text(json.loads(blob).get("text") or "")
+                    written[key] = written.get(key, True) and fact_id in pending
                 for item, fact in list(zip(sending, facts)):
                     forgotten = bool(entries) and _restates(item, entries)
-                    if forgotten or totalreclaw_core.normalize_text(fact["text"]) in written:
+                    unsure = written.get(totalreclaw_core.normalize_text(fact["text"]))
+                    if forgotten or unsure is not None:
                         sending.remove(item)
                         facts.remove(fact)
                         if forgotten:
                             out["forgotten"].append(item)
+                        else:  # another write of this process has this text
+                            out["unsure" if unsure else "already"] += 1
                 if not facts:
                     return BatchIds([], [])
             tried = True
@@ -521,6 +525,8 @@ def _places(value: Any) -> set:
 def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, monthly: dict,
             background: bool = False) -> dict:
     """The answer about what a write did."""
+    sorted_["already_there"] += written["already"]
+    sorted_["unsure"] += written["unsure"]
     left = written["left"] + over
     failed = written["not_stored"] + written["unconfirmed"]
     found = written["forgotten"]  # by meaning: the preview compares words only

@@ -643,3 +643,31 @@ def test_a_record_left_running_hides_nothing(env):
     write_import_state(ImportState(
         import_id="own-1", source="totalreclaw", status="running", started_at=now, last_updated=now))
     assert read_most_recent_active_import() is None and read_most_recent_import() is None
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_a_text_written_during_the_pause_is_counted(background, monkeypatch, confirmed):
+    env, gate = background
+    gate.set()
+    send = operations.build_and_send_userop_batch
+    calls = []
+    text = "Ann fact number 22 about topic 154"
+
+    async def busy_once(**kw):
+        calls.append(1)
+        if len(calls) == 2:
+            blob = json.dumps({"text": text})
+            if confirmed:
+                ledger_for(env[0]).record_blob("other", blob)
+            else:
+                ledger_for(env[0]).record_pending([("other", blob)])
+            raise _busy_refusal()
+        return await send(**kw)
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", busy_once)
+    _import(env, _many())
+    run = next(iter(own_export._runs.values()))
+    _wait(run)
+    answer = run.answer
+    assert answer["imported"] == 29 and answer["complete"] is confirmed
+    assert (answer["already_in_your_account"], answer["not_confirmed"]) == ((1, 0) if confirmed else (0, 1))
