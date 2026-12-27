@@ -560,6 +560,24 @@ async function runTests(): Promise<void> {
       });
     }
 
+    // Memory cannot be reached for a while: what was said meanwhile is read later.
+    {
+      let down = false;
+      const r = await run('unreachable', { isUnreachable: () => down });
+      writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        r.seen.length = 0;
+        down = true;
+        await h.pollOnce();
+        writeTrajectoryFile(r.home, 'held', [['held 1', 'x']]);
+        await h.pollOnce();
+        down = false;
+        await h.pollOnce();
+        assertEq(r.seen, ['held 1'], 'unreachable: what was said meanwhile is read later');
+      });
+    }
+
     // A new session's position is saved by the poll that sees it, before any model call.
     {
       const r = await run('saved', {});

@@ -105,6 +105,9 @@ export interface TrajectoryPollerDeps {
   /** True when the user has not paired yet — skip extraction. */
   isPairingPending: () => boolean;
 
+  /** True while memory cannot be reached: skip, and read what was said then later. */
+  isUnreachable?: () => boolean;
+
   /** True when an import is mid-flight — skip to avoid re-import loops. */
   isImportActive: () => boolean;
   /** False: nothing is read and the saved positions are not touched. */
@@ -414,6 +417,8 @@ export function startTrajectoryPoller(
         standAside();
         return;
       }
+      // Not standing aside: the positions stay, so what is said now is read later.
+      if (deps.isUnreachable?.()) return;
       // Said before the lock is taken: another program may hold it, and stands
       // aside while this marker is fresh.
       const holds = deps.hookHolds?.() === true;
