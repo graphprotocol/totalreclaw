@@ -76,6 +76,15 @@ describe("decryptFacts", () => {
     expect(item.decayScore).toBe(1);
   });
 
+  it("an imported memory shows the date inside it, and keeps when it was written", () => {
+    const [item] = decryptFacts(
+      [makeFact({ ...baseClaim, created_at: "2025-03-04T09:30:00.000Z" }, { updated_at: "2026-02-02T00:00:00.000Z" })],
+      KEYS,
+    );
+    expect(item.createdAt).toEqual(new Date("2025-03-04T09:30:00.000Z"));
+    expect(item.writtenAt).toEqual(new Date("2026-02-02T00:00:00.000Z"));
+  });
+
   it("clamps an out-of-enum source to 'external'", () => {
     const items = decryptFacts(
       [makeFact({ ...baseClaim, source: "space-alien" })],

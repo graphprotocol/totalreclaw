@@ -7,8 +7,7 @@
  *
  * Same rules as `rust/totalreclaw-core/src/fact_id.rs` (`to_payload_id`,
  * `to_subgraph_id`, `lookup_ids`) and `confirm.rs` (`select_fact_row`). This is a
- * local, pure copy on purpose: the app pins `@totalreclaw/core` 2.5.6, which
- * has no fact-id functions, and the WASM must not be loaded on the read path
+ * local, pure copy on purpose: the WASM must not be loaded on the read path
  * (see `wasm.ts`). Keep the two in step.
  *
  * Rule for callers: the UI, the cache, exports and everything written use the

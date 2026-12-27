@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useCrypto } from "../contexts/CryptoContext";
 import { useVault } from "../hooks/useVault";
+import { LoadError } from "../components/LoadError";
 import { buildTimeline, sessionSlug } from "../lib/vault/timeline";
 import { AppHeader } from "../components/AppHeader";
 import { ClaimCard } from "../components/ClaimCard";
@@ -28,7 +29,7 @@ function CrystalList({ title, items }: { title: string; items: string[] }) {
 export function SessionDetailPage() {
   const { slug } = useParams();
   const { keys } = useCrypto();
-  const { data, isLoading } = useVault(keys);
+  const { data, isLoading, error } = useVault(keys);
   const items = data?.items ?? [];
 
   const group = useMemo(
@@ -48,7 +49,9 @@ export function SessionDetailPage() {
 
         {isLoading && <p className="mt-8 text-sm text-ink-muted">Decrypting…</p>}
 
-        {!isLoading && !group && (
+        <LoadError error={error} />
+
+        {!isLoading && !error && !group && (
           <p className="mt-8 text-sm text-ink-muted">That session couldn’t be found.</p>
         )}
 

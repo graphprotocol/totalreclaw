@@ -19,7 +19,7 @@ import {
   ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { SessionKeys } from "../lib/types";
+import { SessionKeys, TagKeys } from "../lib/types";
 import {
   deriveSessionKeys,
   deriveEoaPrivateKey,
@@ -36,6 +36,7 @@ import {
   loadVaultRecord,
   hasAnyVault,
   clearLocalRecords,
+  type VaultRecord,
   assertNoOtherVault,
   refreshVaultRecordTtl,
 } from "../lib/vault/idb";
@@ -101,14 +102,36 @@ function sessionKeysFromUnwrapped(
   authKey: Uint8Array,
   smartAccount: string,
   chainId: number,
+  tagKeys: TagKeys | undefined,
 ): SessionKeys {
   return {
+    ...(tagKeys ? { tagKeys } : {}),
     authKey,
     encryptionKey: vaultKey,
     authKeyHex: bytesToHex(authKey),
     eoaAddress: "",
     walletAddress: smartAccount,
     chainId,
+  };
+}
+
+/** The record fields that hold the search-tag keys, wrapped like the vault key. */
+function wrapTagKeys(
+  tagKeys: TagKeys | undefined,
+  prfSecret: Uint8Array,
+): Pick<VaultRecord, "wrapped_lsh_seed" | "wrapped_dedup_key"> {
+  if (!tagKeys) return {};
+  return {
+    wrapped_lsh_seed: wrapKey(tagKeys.lshSeed, prfSecret),
+    wrapped_dedup_key: wrapKey(tagKeys.dedupKey, prfSecret),
+  };
+}
+
+function unwrapTagKeys(rec: VaultRecord, prfSecret: Uint8Array): TagKeys | undefined {
+  if (!rec.wrapped_lsh_seed || !rec.wrapped_dedup_key) return undefined;
+  return {
+    lshSeed: unwrapKey(rec.wrapped_lsh_seed, prfSecret),
+    dedupKey: unwrapKey(rec.wrapped_dedup_key, prfSecret),
   };
 }
 
@@ -187,6 +210,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
           credential_id: b64urlEncode(credentialId),
           wrapped_vault_key: wrapKey(sk.encryptionKey, prfSecret),
           wrapped_auth_key: wrapKey(sk.authKey, prfSecret),
+          ...wrapTagKeys(sk.tagKeys, prfSecret),
           wrapped_master_key: wrapKey(masterPriv, masterWrapSecret),
           created_at: nowSeconds(),
         });
@@ -213,7 +237,13 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     try {
       const vaultKey = unwrapKey(rec.wrapped_vault_key, prfSecret);
       const authKey = unwrapKey(rec.wrapped_auth_key, prfSecret);
-      sk = sessionKeysFromUnwrapped(vaultKey, authKey, rec.smart_account, rec.chain_id);
+      sk = sessionKeysFromUnwrapped(
+        vaultKey,
+        authKey,
+        rec.smart_account,
+        rec.chain_id,
+        unwrapTagKeys(rec, prfSecret),
+      );
     } catch {
       // AEAD failure (wrong/foreign record, tamper) — nudge to recovery.
       throw new Error("Couldn’t unlock on this device. Try your recovery phrase.");
@@ -258,6 +288,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
             credential_id: b64urlEncode(credentialId),
             wrapped_vault_key: wrapKey(sk.encryptionKey, prfSecret),
             wrapped_auth_key: wrapKey(sk.authKey, prfSecret),
+            ...wrapTagKeys(sk.tagKeys, prfSecret),
             wrapped_master_key: wrapKey(masterPriv, masterWrapSecret),
             created_at: nowSeconds(),
           });
@@ -308,6 +339,8 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     if (keys) {
       keys.authKey.fill(0);
       keys.encryptionKey.fill(0);
+      keys.tagKeys?.lshSeed.fill(0);
+      keys.tagKeys?.dedupKey.fill(0);
     }
     credIdRef.current?.fill(0);
     credIdRef.current = null;
