@@ -2254,6 +2254,7 @@ async function handleImportSubgraph(state: SubgraphState, args: unknown): Promis
           core,
           guard: forgetCore(),
           owner,
+          stateDir: stateDirPath(),
           plan: () => readPlanNow(state),
           existing: async () => {
             const all = await collectMemories(exportDepsFor(state));

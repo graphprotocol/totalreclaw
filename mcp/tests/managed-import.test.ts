@@ -50,6 +50,7 @@ const deps = (): ImportDeps => ({
   },
   log: (line) => logs.push(line),
   now: () => clock,
+  stateDir: path.join(dir, 'state'),
 });
 
 const fact = (n: number, extra: Record<string, unknown> = {}) => ({
@@ -274,6 +275,42 @@ test.each([
   expect(await run({ content })).toMatchObject({ error, imported: 0, isError: true });
 });
 
+describe("the server's own folder", () => {
+  const body = () => fs.readFileSync(file([fact(1)]), 'utf8');
+  const put = (...parts: string[]) => {
+    const at = path.join(dir, 'state', ...parts);
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.writeFileSync(at, body());
+    return at;
+  };
+
+  test('reads an export from its exports folder', async () => {
+    expect((await run({ path: put('exports', 'totalreclaw-memories-1.json') })).preview).toBe(true);
+  });
+
+  test.each([
+    [['credentials.json']],
+    [['totalreclaw-memories-1.json']],
+    [['exports', 'notes.json']],
+    [['exports', 'old', 'totalreclaw-memories-1.json']],
+  ])('refuses %j', async (parts) => {
+    expect(await run({ path: put(...parts) })).toMatchObject({ error: 'file_not_allowed', isError: true });
+  });
+
+  test('a link does not get around it, from outside or from the exports folder', async () => {
+    const secret = put('credentials.json');
+    const outside = path.join(dir, 'totalreclaw-a.json');
+    fs.symlinkSync(secret, outside);
+    fs.mkdirSync(path.join(dir, 'state', 'exports'), { recursive: true });
+    const inside = path.join(dir, 'state', 'exports', 'totalreclaw-b.json');
+    fs.symlinkSync(secret, inside);
+    fs.symlinkSync(path.join(dir, 'state'), path.join(dir, 'door'));
+    for (const at of [outside, inside, path.join(dir, 'door', 'credentials.json')]) {
+      expect((await run({ path: at })).error).toBe('file_not_allowed');
+    }
+  });
+});
+
 test('no memory text or path in the log', async () => {
   await both(file([fact(1)]));
   expect(logs.join(' ')).not.toContain('attic');
@@ -291,7 +328,7 @@ describe('the tool of index.ts', () => {
     [200, { tier: 'free', free_writes_limit: 250, free_writes_used: 7 }, undefined],
     [500, {}, 'tier_unknown'],
   ])('reads the plan now (HTTP %i) and the vault, and writes nothing', async (status, billing, error) => {
-    process.env.TOTALRECLAW_STATE_DIR = dir;
+    process.env.TOTALRECLAW_STATE_DIR = path.join(dir, 'state');
     const asked: string[] = [];
     globalThis.fetch = (async (url: unknown) => {
       asked.push(String(url));
