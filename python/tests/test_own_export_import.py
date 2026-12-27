@@ -757,7 +757,7 @@ def _finish(env, content):
 def _filled(entry: dict) -> dict:
     entry = json.loads(json.dumps(entry))
     if (entry.get("metadata") or {}).get("note") == "LONG":
-        entry["metadata"] = {"note": "word " * 30000}
+        entry["metadata"] = {"note": "zzz " * 30000}
     if entry.get("reasoning") == "REASON":
         entry["reasoning"] = "because of the sound " * 40
     if entry.get("entities") == "TWELVE":
