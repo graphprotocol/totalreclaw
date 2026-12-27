@@ -391,4 +391,10 @@ await check('the extraction prompts hold core\'s rule about secrets', async () =
   assert.equal(rule(x.CRYSTAL_SYSTEM_PROMPT_CODING), rule(core));
 });
 
+await check('the text is read together with each detail', async () => {
+  const { memoryDecision } = await import('../forget/pii-check.js');
+  const others = { 'entity 1 name': 'Bank', 'entity 1 role': '4821' };
+  assert.equal(memoryDecision({ text: 'My bank PIN code', others }).decision, 'block');
+});
+
 process.exit(failed ? 1 : 0);

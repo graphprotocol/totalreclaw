@@ -530,3 +530,16 @@ describe('follow-up of the debrief check', () => {
     pii._setPiiFilterForTests(null);
   });
 });
+
+describe('the text is read together with each detail', () => {
+  const others = { 'entity 1 name': 'Bank', 'entity 1 role': '4821' };
+
+  test('one detail beside another does not hide the pair', () => {
+    expect(pii.memoryDecision({ text: 'My bank PIN code', others }).decision).toBe('block');
+    expect(pii.screenDebrief('My bank PIN code', { lessons: ['Bank', '4821'] }, false).notice).not.toBeNull();
+  });
+
+  test('an id is not read next to the text', () => {
+    expect(pii.memoryDecision({ text: 'My bank PIN code', others: { session_id: '4821' } }).decision).toBe('allow');
+  });
+});

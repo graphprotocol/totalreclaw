@@ -86,6 +86,9 @@ interface BlockedField {
   result: PiiDecision;
 }
 
+/** Fields that hold ids and fixed codes: checked on their own, not read next to the text. */
+const CODE_FIELDS = new Set(['subtype', 'session_id', 'source_message_ids', 'import_source']);
+
 export function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: BlockedField[] } {
   const results = Object.entries({ text: m.text, reasoning: m.reasoning, ...m.others })
     .filter((e): e is [string, string] => typeof e[1] === 'string' && e[1] !== '')
@@ -103,6 +106,19 @@ export function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: 
     const { field, result } = m.withEntries;
     if (result.decision === 'block' && !results.some((r) => r.result.decision === 'block' && r.result.category === result.category)) {
       results.push({ name: 'text and list entries together', field, result });
+    }
+  }
+  // The text is read next to each other detail, and next to all of them: a
+  // name can stand between "PIN code" in the text and its number in a role.
+  const details = Object.entries(m.others ?? {})
+    .filter((e): e is [string, string] => !CODE_FIELDS.has(e[0]) && typeof e[1] === 'string' && e[1] !== '');
+  const together: Array<[string, unknown[]]> = details.map(([name, value]) => [`text and ${name} together`, [m.text, value]]);
+  if (details.length > 1) together.push(['all fields together', [m.text, m.reasoning, ...details.map(([, v]) => v)]]);
+  for (const [name, parts] of together) {
+    const field = parts.filter((v) => typeof v === 'string' && v !== '').join('\n');
+    const result = piiDecision(field);
+    if (result.decision !== 'allow' && !results.some((r) => r.result.decision === result.decision && r.result.category === result.category)) {
+      results.push({ name, field, result });
     }
   }
   const blocked = results.filter((r) => r.result.decision === 'block');
@@ -200,6 +216,14 @@ export function cleanSummary(
     withEntries = { field, result: piiDecision(field) };
     // A check that cannot run on it is not a pass.
     if (withEntries.result.category === FILTER_ERROR_CATEGORY) failed = true;
+    // And next to each entry: another one can stand between the text and a number.
+    for (const entry of entries) {
+      if (withEntries.result.decision === 'block') break;
+      const pair = `${text}\n${entry}`;
+      const result = piiDecision(pair);
+      if (result.category === FILTER_ERROR_CATEGORY) failed = true;
+      if (result.decision === 'block') withEntries = { field: pair, result };
+    }
   }
   return { metadata: cleaned, removed, categories: [...categories], failed, withEntries };
 }
