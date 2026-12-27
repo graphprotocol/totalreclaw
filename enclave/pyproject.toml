@@ -30,9 +30,9 @@ dependencies = [
     # first (editable), which satisfies this floor. Later leaves raise it when
     # they need new client APIs (ENC-6: InferenceClient + extractor metadata).
     "totalreclaw>=2.5.2,<3",
-    # Core crypto (PyO3). Same floor as python/pyproject.toml; ENC-1 raises it
-    # when SecretPhraseHandle ships. CI builds it from rust/totalreclaw-core.
-    "totalreclaw-core>=2.6.0,<3",
+    # Core crypto (PyO3). Same range as python/pyproject.toml. CI builds it
+    # from rust/totalreclaw-core.
+    "totalreclaw-core>=3.0.0rc1,<4.0.0",
 ]
 
 [project.optional-dependencies]

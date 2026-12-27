@@ -20,7 +20,7 @@ def test_dependency_pins() -> None:
     deps = tomllib.loads(PYPROJECT.read_text())["project"]["dependencies"]
     assert "mcp>=2.2,<3" in deps
     assert "totalreclaw>=2.5.2,<3" in deps
-    assert "totalreclaw-core>=2.6.0,<3" in deps
+    assert "totalreclaw-core>=3.0.0rc1,<4.0.0" in deps
 
 
 def test_never_uploadable_to_pypi() -> None:
