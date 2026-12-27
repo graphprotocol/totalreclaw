@@ -9,6 +9,7 @@
 ### Fixed
 
 - The export names the older copy that a memory replaced `replaces`. The vault calls it `superseded_by`, which reads as if the memory itself was replaced, and assistants took pinned memories for outdated ones. Every exported memory is current.
+- `totalreclaw_export` asks for JSON unless you name Markdown or want a copy to read, and a Markdown export says that it cannot be used to import later.
 
 ## [3.9.0] - 2026-12-27
 

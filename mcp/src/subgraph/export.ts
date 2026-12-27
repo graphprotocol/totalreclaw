@@ -398,6 +398,9 @@ export async function exportMemories(
       count: memories.length,
     }, true);
   }
+  const forReading = format === 'json'
+    ? ''
+    : ' This copy is for reading; for a backup that can be imported later, ask for JSON.';
   const saved = {
     export_path: file,
     message:
@@ -405,11 +408,11 @@ export async function exportMemories(
       'Tell the user the path, to move the file to a safe place, and to delete it when it is no longer needed. ' +
       'Nothing deletes it automatically.',
   };
-  if (inline) return answer({ ...head, ...saved, ...body });
+  if (inline) return answer({ ...head, ...saved, message: saved.message + forReading, ...body });
   return answer({
     ...head,
     ...saved,
-    message: `${saved.message} Do not paste the file into the chat.`,
+    message: `${saved.message} Do not paste the file into the chat.${forReading}`,
     summary: summarize(found.memories),
   });
 }

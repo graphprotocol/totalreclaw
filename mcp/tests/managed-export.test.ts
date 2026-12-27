@@ -10,6 +10,7 @@ import { SharedForgottenList } from '../src/forget/ledger';
 import { encrypt } from '../src/subgraph/crypto';
 import { resetReadBlock, setReadBlockLogger } from '../src/subgraph/read-block';
 import { writeExportFile } from '../src/subgraph/export';
+import { exportToolDefinition } from '../src/tools/export';
 import { submitTracked, TOMBSTONE_BLOB_HEX, type RecentWrites } from '../src/subgraph/recent-writes';
 import { indexHandlers } from './helpers/index-handlers';
 
@@ -434,4 +435,18 @@ test('new rows long before the export do not count as changes during it', async 
   const out = await run();
   expect(out.count).toBe(3000);
   expect(out).not.toHaveProperty('changed_during_export');
+});
+
+test('a Markdown export says that it is for reading; a JSON export does not', async () => {
+  rows = [row(1, claim('kept'))];
+  const md = await run({ format: 'markdown' });
+  expect(md.message).toMatch(/This copy is for reading; for a backup that can be imported later, ask for JSON\.$/);
+  expect((await run({ format: 'json' })).message).not.toMatch(/for reading/);
+});
+
+test('the tool asks for JSON unless Markdown is named, and runs only on request', () => {
+  expect(exportToolDefinition.description).toMatch(/^Only when the user asks to export, back up or download/);
+  expect(exportToolDefinition.inputSchema.properties.format.description).toBe(
+    'JSON always. Markdown only when the user names Markdown or asks for a copy to read.',
+  );
 });
