@@ -10,6 +10,7 @@ Same words and rules as the MCP server's ``totalreclaw_import``.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -508,6 +509,55 @@ def _counts(file: dict, sorted_: dict) -> dict:
     return out
 
 
+# ── The time of the last send ────────────────────────────────────────────
+# The index is behind for a while, and a new process does not know what an
+# earlier one sent. The file holds the time only, in milliseconds; MCP and the
+# OpenClaw plugin use the same file.
+
+LAST_SEND_WAIT_S = 60.0
+
+WAITED_NOTE = "Waiting a moment until the last import is visible."
+
+
+def _last_send_path(client):
+    ledger = client.forget_ledger.path  # the same folder and spelling of the account
+    return ledger.with_name("import-last-send-" + ledger.stem.removeprefix("forget-ledger-"))
+
+
+def _note_send(client) -> None:
+    """Written in one step, so that no reader sees half a number. A failure is
+    logged: the import goes on."""
+    try:
+        path = _last_send_path(client)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
+            handle.write(str(int(time.time() * 1000)))
+        os.replace(temp, path)
+    except OSError as e:
+        logger.warning("import: could not note the time of a send (%s)", type(e).__name__)
+
+
+async def _wait_for_last_send(client) -> bool:
+    """Waits until what an earlier import sent is visible; True if it waited.
+    A time that cannot be read, or one in the future, counts as now."""
+    now = time.time()
+    try:
+        at = int(_last_send_path(client).read_text(encoding="ascii").strip()) / 1000
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, OverflowError):
+        at = now
+    wait = min(at, now) + LAST_SEND_WAIT_S - now
+    if wait <= 0:
+        return False
+    logger.warning("import: %s", WAITED_NOTE)
+    await asyncio.sleep(wait)
+    if at > now:  # waited for once, not on every run
+        _note_send(client)
+    return True
+
+
 def _file_notes(file: dict, unreadable_now: int) -> list[str]:
     notes: list[str] = []
     memories = file["memories"]
@@ -642,10 +692,14 @@ async def _write(
     async def store(batch: list, check_again) -> Any:
         nonlocal cap
 
-        def send_at(size: int) -> Any:
-            return client.remember_batch(
-                batch, source="import", max_batch_bytes=size, max_single_refusals=SINGLE_REFUSALS,
-            )
+        async def send_at(size: int) -> Any:
+            _note_send(client)  # before: the process can be stopped during the send
+            try:
+                return await client.remember_batch(
+                    batch, source="import", max_batch_bytes=size, max_single_refusals=SINGLE_REFUSALS,
+                )
+            finally:
+                _note_send(client)
 
         try:
             return await send_at(cap)
@@ -935,6 +989,7 @@ async def import_own_export(
                 agreed_sensitive = agreed_sensitive | yes_sensitive
 
     unreadable: list[str] = []
+    waited = await _wait_for_last_send(client)
     existing = await client.export_all(unreadable=unreadable)
     # Also what this process wrote and the index may not show yet.
     # Of them, only a confirmed write counts as stored.
@@ -982,6 +1037,8 @@ async def import_own_export(
         return {"limit": limit, "used": used, "this_import_uses": fits, "do_not_fit": over}
 
     notes = _file_notes(file, len(unreadable))
+    if waited:
+        notes.insert(0, WAITED_NOTE)
     to_store = sorted_["to_store"]
     if ledger_entries(client):
         notes.append(

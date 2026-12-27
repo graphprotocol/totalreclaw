@@ -75,6 +75,7 @@ def env(monkeypatch, tmp_path):
     client.status = AsyncMock(return_value=BillingStatus("free", 0, 250))
     monkeypatch.setattr(own_export, "get_embedding", lambda text: None)
     own_export.clear_import_tokens()
+    monkeypatch.setattr(own_export, "LAST_SEND_WAIT_S", 0.0)
     sends: list = []
 
     async def send(**kw):
@@ -985,3 +986,52 @@ def test_a_write_during_the_pause_with_fewer_details_is_said(background, monkeyp
     _wait(run)
     assert run.answer["other_details"] == 1 and run.answer["already_in_your_account"] == 0
     assert run.answer["imported"] == 29 and not run.answer["complete"] and run.answer["finished"]
+
+
+# ── A run soon after another one ─────────────────────────────────────────
+
+
+@pytest.fixture
+def waits(env, monkeypatch):
+    slept: list = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(own_export, "LAST_SEND_WAIT_S", 60.0)
+    monkeypatch.setattr(own_export.asyncio, "sleep", sleep)
+    return slept
+
+
+def _last_send(env):
+    return own_export._last_send_path(env[0])
+
+
+def test_a_send_leaves_its_time_and_the_next_run_waits(env, waits):
+    _, done = _import(env, _file({"text": "Ann keeps bees"}))
+    assert done["imported"] == 1 and not waits  # nothing was sent before these two calls
+    path = _last_send(env)
+    assert path.name.startswith("import-last-send-0x") and path.stat().st_mode & 0o777 == 0o600
+    assert abs(int(path.read_text()) / 1000 - time.time()) < 5
+    later = _run(env, content=_file({"text": "Ann keeps hens"}))
+    assert len(waits) == 1 and 50 < waits[0] <= 60 and later["notes"][0] == own_export.WAITED_NOTE
+
+
+def test_an_old_send_is_not_waited_for(env, waits):
+    _last_send(env).write_text(str(int((time.time() - 61) * 1000)))
+    _run(env, content=_file({"text": "Ann keeps bees"}))
+    assert not waits
+
+
+@pytest.mark.parametrize("content", ["soon", "", str(10**30)])
+def test_a_time_that_cannot_be_read_is_waited_for(env, waits, content):
+    _last_send(env).write_text(content)
+    _run(env, content=_file({"text": "Ann keeps bees"}))
+    assert len(waits) == 1 and 59 < waits[0] <= 60
+
+
+def test_a_time_in_the_future_is_waited_for_once(env, waits):
+    _last_send(env).write_text(str(int((time.time() + 3600) * 1000)))
+    _run(env, content=_file({"text": "Ann keeps bees"}))
+    assert len(waits) == 1 and 59 < waits[0] <= 60
+    assert int(_last_send(env).read_text()) / 1000 <= time.time()
