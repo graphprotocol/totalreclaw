@@ -642,6 +642,22 @@ describe('two real processes', () => {
   }, 60_000);
 });
 
+describe('turns behind an old hold', () => {
+  it('are read at once, not in pieces', async () => {
+    const said = chat('held', 1, 9);
+    const file = path.join(home, '.openclaw', 'agents', 'main', 'sessions', 'held.trajectory.jsonl');
+    fs.writeFileSync(stateFile, JSON.stringify({ [file]: { offset: 0, turnsAccum: 0 } }), { mode: 0o600 });
+    fs.writeFileSync(path.join(home, '.totalreclaw', 'extract-hook.active'), 'left');
+    const r = reader();
+    try {
+      await r.handle.pollOnce();
+      expect(r.read).toEqual(said);
+    } finally {
+      r.handle.stop();
+    }
+  });
+});
+
 describe('the cut-off after a time without a model (#1282)', () => {
   /** A reader whose model can be taken away; no poll runs on its own. */
   function modelReader() {

@@ -630,6 +630,60 @@ describe('outage retry', () => {
     expect(readState(r.stateFile)[file].waiting).toMatchObject({ count: 1, partly: true });
   });
 
+  it('a backlog is read in pieces of the normal number of turns, the last one too', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 7);
+    await r.poll(1, 6);
+    expect(r.calls.map((c) => c.messages.length)).toEqual([4, 4, 4, 2]);
+    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
+  });
+
+  it('a backlog is read at most 20 pieces an hour', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 50);
+    let rounds = 0;
+    let now: jest.SpyInstance | undefined;
+    try {
+      await r.poll(1, 30, () => {
+        if (++rounds !== 25) return;
+        expect(r.calls).toHaveLength(20);
+        const at = Date.now() + 61 * 60_000;
+        now = jest.spyOn(Date, 'now').mockReturnValue(at);
+      });
+    } finally {
+      now?.mockRestore();
+    }
+    expect(r.calls).toHaveLength(25);
+    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
+  });
+
+  it('a file cut during a backlog does not stay in catch-up', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 0);
+    // Numbered events, as OpenClaw writes them: the mark follows them after a cut.
+    let seq = 0;
+    const say = (turn: number) => {
+      for (const [type, data] of [
+        ['prompt.submitted', { prompt: `user ${turn}` }],
+        ['model.completed', { assistantTexts: [`assistant ${turn}`] }],
+      ] as const) {
+        fs.appendFileSync(file, `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type, sourceSeq: ++seq, data })}\n`);
+      }
+    };
+    fs.writeFileSync(file, '');
+    for (let turn = 1; turn <= 9; turn++) say(turn);
+    let round = 0;
+    await r.poll(1, 8, () => {
+      round++;
+      // OpenClaw cuts the two oldest turns from the front.
+      if (round === 1) fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').split('\n').slice(4).join('\n'));
+      // One turn more, below the interval of 2, after the backlog is read.
+      if (round === 6) say(10);
+    });
+    expect(r.calls.map((c) => c.messages.length)).toEqual([4, 4, 4, 4, 2]);
+    expect(r.calls.map((c) => c.messages[0]!.content)).toEqual(['user 1', 'user 3', 'user 5', 'user 7', 'user 9']);
+  });
+
   it('a busy service is waited out for the time it states', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);

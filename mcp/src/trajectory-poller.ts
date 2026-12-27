@@ -368,9 +368,9 @@ export function startTrajectoryPoller(
     deps.logger.info(`extractd: not reading: ${reason}`);
   };
   let downUntil = 0;
-  // Files that are behind, with the offset where the backlog ends, and when the
-  // pieces of the last hour were read.
-  const catchUp = new Map<string, number>();
+  // Files that are behind: where the backlog ends, and the mark as last seen.
+  // And when the pieces of the last hour were read.
+  const catchUp = new Map<string, { end: number; from: number }>();
   let pieces: number[] = [];
   const lock = captureLock(lockPathFor(stateFile), opts.lockTimes);
   // The files the provider refused in this run. A refused file is read after
@@ -490,11 +490,15 @@ export function startTrajectoryPoller(
     lock.release();
   };
 
+  // Said once for each poll that others run into.
+  let saidRunning = false;
   const pollAndExtract = async (): Promise<void> => {
     if (polling) {
-      deps.logger.info('extractd: not reading: a poll is running');
+      if (!saidRunning) deps.logger.info('extractd: not reading: a poll is running');
+      saidRunning = true;
       return;
     }
+    saidRunning = false;
     polling = true;
     pollStartedAt = Date.now();
     try {
@@ -983,15 +987,24 @@ export function startTrajectoryPoller(
           }
 
           const turns = countTurns(messages);
-          if (lastEntry.offset >= (catchUp.get(file) ?? Infinity)) catchUp.delete(file);
-          if (turns > 2 * extractInterval && !catchUp.has(file)) catchUp.set(file, readEnd);
-          const catching = catchUp.has(file);
+          // Over when the mark passed the end. A mark that went back means that
+          // the file was cut or rewritten: the backlog is measured again.
+          const known = catchUp.get(file);
+          if (known && (lastEntry.offset >= known.end || lastEntry.offset < known.from)) catchUp.delete(file);
+          // Turns behind an old hold have one hour: they are read as they come,
+          // not in pieces.
+          const oldHold = hookWantsAll(stateFile);
+          if (!oldHold && turns > 2 * extractInterval && !catchUp.has(file)) {
+            catchUp.set(file, { end: readEnd, from: lastEntry.offset });
+          }
+          const behind = catchUp.get(file);
+          const catching = !oldHold && behind !== undefined;
           if (catching) pieces = pieces.filter((at) => Date.now() - at < 60 * 60 * 1000);
           const shouldExtract =
             !(catching && pieces.length >= CATCH_UP_PIECES_PER_HOUR) &&
             // Turns behind an old hold, and facts that wait, are not held back for being few.
             // Nor is the end of a backlog.
-            turns >= (lastEntry.waiting || catching || hookWantsAll(stateFile) ? 1 : extractInterval) &&
+            turns >= (lastEntry.waiting || catching || oldHold ? 1 : extractInterval) &&
             messages.length >= 2 &&
             extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL;
 
@@ -1144,6 +1157,8 @@ export function startTrajectoryPoller(
         } finally {
           // Now, not at the end of the poll: a later error or a stop must not
           // make a consumed window be read again.
+          const backlog = catchUp.get(file);
+          if (backlog) backlog.from = state[file]?.offset ?? 0;
           if (stateChanged && stillMine()) {
             stateChanged = false;
             save();
