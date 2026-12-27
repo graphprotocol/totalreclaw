@@ -76,11 +76,13 @@ def _hermes_command_line(monkeypatch):
 def _reset_read_backoff():
     """The relay read-failure backoff is process-level state: no test may
     inherit another test's 5xx / network failure."""
-    from totalreclaw import read_backoff
+    from totalreclaw import read_backoff, relay
 
     read_backoff.reset()
+    relay.reset_refusals()
     yield
     read_backoff.reset()
+    relay.reset_refusals()
 
 
 @pytest.fixture(autouse=True)
