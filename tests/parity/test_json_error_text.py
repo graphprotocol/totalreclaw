@@ -180,3 +180,18 @@ def test_the_export_reader_answers_with_a_code_only(text):
     result = json.loads(core.read_export_file(text))
     assert list(result) == ["error"]
     assert MARKER not in result["error"]
+
+
+# The same billing values as in json-error-text.test.ts, with the same answers.
+NOT_A_COUNT = [float("nan"), "5", {}, -1, 1.5, None, True, 2**32, 10**400]
+
+
+@pytest.mark.parametrize("bad", NOT_A_COUNT)
+def test_a_billing_number_that_is_not_a_count_is_unknown(bad):
+    for limit, used in [(bad, 0), (250, bad)]:
+        got = json.loads(core.own_export_gate(True, "free", limit, used, 1))
+        assert got == {"allowed": False, "reason": "limit_unknown"}
+
+
+def test_a_whole_float_counts_as_in_javascript():
+    assert json.loads(core.own_export_gate(True, "free", 250.0, 0.0, 1))["allowed"] is True

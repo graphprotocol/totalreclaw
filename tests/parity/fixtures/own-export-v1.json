@@ -145,6 +145,16 @@
       "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "yes", "memories": [{ "id": "a", "text": "a", "type": "claim" }] }
     },
     {
+      "case": "every value that cannot be read is counted",
+      "input": { "format": "totalreclaw-export", "version": 1, "facts": [{ "id": "a", "text": "allergic to peanuts", "type": "directive", "pinned": "yes", "pin_status": "PINNED", "reasoning": 1, "session_id": 42, "agent_name": {}, "import_source": [1], "stored": "x", "metadata": "y", "entities": "attic" }] },
+      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no", "left_out": { "agent_name": 1, "entities": 1, "import_source": 1, "metadata": 1, "pin_status": 1, "pinned": 1, "reasoning": 1, "session_id": 1, "stored": 1 }, "memories": [{ "id": "a", "text": "allergic to peanuts", "type": "directive" }] }
+    },
+    {
+      "case": "the short type names dec and ctx of older Hermes exports",
+      "input": { "count": 2, "facts": [{ "id": "a", "text": "chose Postgres", "type": "dec", "timestamp": "2026-03-02 09:00:05 UTC" }, { "id": "b", "text": "moving house", "type": "ctx", "timestamp": "2026-03-02 09:00:05 UTC" }], "summary": "2" },
+      "expect": { "file": "hermes", "rejected": 0, "unreadable_at_export": 0, "incomplete": "unknown", "memories": [{ "id": "a", "text": "chose Postgres", "type": "claim", "created_at": "2026-03-02T09:00:05Z" }, { "id": "b", "text": "moving house", "type": "claim", "created_at": "2026-03-02T09:00:05Z" }] }
+    },
+    {
       "case": "an empty export",
       "input": { "format": "totalreclaw-export", "version": 1, "facts": [] },
       "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no", "memories": [] }

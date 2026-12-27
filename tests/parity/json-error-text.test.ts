@@ -130,6 +130,9 @@ for (const bad of [Number.NaN, '5', {}, -1, 1.5, null, undefined]) {
   }
 }
 check(JSON.parse(wasm.ownExportGate(true, 'free', 250, 0, 1)).allowed === true, 'ownExportGate with numbers');
+for (const bad of [true, 2 ** 32]) {
+  check(JSON.parse(wasm.ownExportGate(true, 'free', bad, 0, 1)).reason === 'limit_unknown', `ownExportGate(${bad}, 0)`);
+}
 
 // Half an emoji: tests/parity/fixtures/half-emoji-v1.json pins these results for
 // both bindings.

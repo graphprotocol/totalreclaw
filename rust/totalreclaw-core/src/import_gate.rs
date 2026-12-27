@@ -158,6 +158,13 @@ pub fn own_export_gate(
     }
 }
 
+/// A billing number as the bindings take it: only a whole number from 0 counts,
+/// so both give the same answer for anything else.
+#[cfg(any(feature = "wasm", feature = "python"))]
+fn whole(n: f64) -> Option<u64> {
+    (n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n)).then_some(n as u64)
+}
+
 // ---------------------------------------------------------------------------
 // WASM binding
 // ---------------------------------------------------------------------------
@@ -184,11 +191,9 @@ mod wasm_bindings {
         used: JsValue,
         wanted: u32,
     ) -> String {
-        // Only a whole number from 0 counts: JavaScript would otherwise make
-        // `NaN` or text into 0, and -1 into the largest limit.
-        let count = |v: JsValue| {
-            v.as_f64().filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n)).map(|n| n as u64)
-        };
+        // JavaScript would otherwise make `NaN` or text into 0, and -1 into
+        // the largest limit.
+        let count = |v: JsValue| v.as_f64().and_then(super::whole);
         super::own_export_gate(managed, tier.as_deref(), count(limit), count(used), wanted.into()).to_json()
     }
 }
@@ -219,12 +224,19 @@ fn py_import_tier_gate(managed: bool, tier: Option<&str>) -> String {
 fn py_own_export_gate(
     managed: bool,
     tier: Option<&pyo3::Bound<'_, pyo3::types::PyString>>,
-    limit: Option<u64>,
-    used: Option<u64>,
+    limit: Option<&pyo3::Bound<'_, pyo3::types::PyAny>>,
+    used: Option<&pyo3::Bound<'_, pyo3::types::PyAny>>,
     wanted: u64,
 ) -> String {
+    use pyo3::types::PyAnyMethods;
     let tier = tier.map(crate::python::lossy);
-    own_export_gate(managed, tier.as_deref(), limit, used, wanted).to_json()
+    // `bool` is an `int` in Python and not a number in JavaScript.
+    let count = |v: Option<&pyo3::Bound<'_, pyo3::types::PyAny>>| {
+        v.filter(|v| !v.is_instance_of::<pyo3::types::PyBool>())
+            .and_then(|v| v.extract::<f64>().ok())
+            .and_then(whole)
+    };
+    own_export_gate(managed, tier.as_deref(), count(limit), count(used), wanted).to_json()
 }
 
 /// Register the PyO3 functions of this module.

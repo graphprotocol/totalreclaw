@@ -121,7 +121,7 @@ fn one_of(value: Option<&Value>, allowed: &[&str]) -> Option<String> {
 
 fn memory_type(name: &str) -> Option<&'static str> {
     Some(match name {
-        "claim" | "fact" | "context" | "decision" => "claim",
+        "claim" | "fact" | "context" | "decision" | "ctx" | "dec" => "claim",
         "preference" | "pref" => "preference",
         "directive" | "rule" => "directive",
         "commitment" | "goal" => "commitment",
@@ -170,11 +170,11 @@ fn present(value: Option<&Value>) -> bool {
 }
 
 /// `read(value)`, counted under `name` when the value is there and is not read.
-fn take<T>(
+fn take<'a, T>(
     left_out: &mut BTreeMap<&'static str, u64>,
     name: &'static str,
-    value: Option<&Value>,
-    read: impl FnOnce(Option<&Value>) -> Option<T>,
+    value: Option<&'a Value>,
+    read: impl FnOnce(Option<&'a Value>) -> Option<T>,
 ) -> Option<T> {
     let got = read(value);
     if got.is_none() && present(value) {
@@ -195,7 +195,7 @@ fn memory(
     let metadata = entry.get("metadata").and_then(Value::as_object).filter(|m| !m.is_empty());
     let older = metadata.filter(|_| !marked);
     let field = |key: &str| entry.get(key).or_else(|| older.and_then(|m| m.get(key)));
-    let listed = entry.get("entities").and_then(Value::as_array);
+    let listed = take(left_out, "entities", field("entities"), |v| v.and_then(Value::as_array));
     let entities: Vec<Value> = listed
         .into_iter()
         .flatten()
@@ -206,6 +206,13 @@ fn memory(
     if lost > 0 {
         *left_out.entry("entities").or_default() += lost;
     }
+    // Read before `left_out` is borrowed by the closures below.
+    let pinned = take(left_out, "pinned", entry.get("pinned"), |v| v.and_then(Value::as_bool));
+    let status = take(left_out, "pin_status", field("pin_status"), |v| one_of(v, &["pinned", "unpinned"]));
+    let [reasoning, import_source, session_id, agent_name] =
+        ["reasoning", "import_source", "session_id", "agent_name"].map(|name| take(left_out, name, field(name), string));
+    let stored = take(left_out, "stored", entry.get("stored"), |v| v.filter(|v| v.is_object()).cloned());
+    take(left_out, "metadata", entry.get("metadata"), |v| v.and_then(Value::as_object));
     let date_of = |name: &'static str, left_out: &mut _| take(left_out, name, field(name), date);
     let allowed = |name: &'static str, values: &[&str], left_out: &mut _| {
         take(left_out, name, field(name), |v| one_of(v, values))
@@ -227,17 +234,16 @@ fn memory(
             left_out,
         ),
         volatility: allowed("volatility", &["stable", "updatable", "ephemeral"], left_out),
-        reasoning: string(field("reasoning")),
+        reasoning,
         entities,
-        pinned: entry.get("pinned").and_then(Value::as_bool) == Some(true)
-            || field("pin_status").and_then(Value::as_str) == Some("pinned"),
-        import_source: string(field("import_source")),
-        session_id: string(field("session_id")),
-        agent_name: string(field("agent_name")),
+        pinned: pinned == Some(true) || status.as_deref() == Some("pinned"),
+        import_source,
+        session_id,
+        agent_name,
         confidence: take(left_out, "confidence", field("confidence"), |v| v.and_then(Value::as_f64)),
         expires_at: date_of("expires_at", left_out),
         metadata: metadata.cloned(),
-        stored: entry.get("stored").filter(|v| v.is_object()).cloned(),
+        stored,
     })
 }
 
