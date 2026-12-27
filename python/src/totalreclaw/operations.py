@@ -2506,17 +2506,23 @@ async def export_facts(
         # (internal#559). An index that cannot serve a large page is asked for
         # small ones; a paused account is not asked again.
         nonlocal size
-        try:
+
+        async def once() -> list[dict]:
             data = await relay.query_subgraph(query, {**variables, "first": size})
-            return parse_subgraph_data(data)["facts"]
+            facts = parse_subgraph_data(data).get("facts")
+            if not isinstance(facts, list):  # not the end of the vault
+                raise SubgraphQueryError("vault read gave no list of memories")
+            return facts
+
+        try:
+            return await once()
         except RelayReadBlocked:
             raise
         except Exception:
             if size <= EXPORT_SMALL_PAGE:
                 raise
             size = EXPORT_SMALL_PAGE
-            data = await relay.query_subgraph(query, {**variables, "first": size})
-            return parse_subgraph_data(data)["facts"]
+            return await once()
 
     rows: list[dict] = []
     last_id = ""
@@ -2606,7 +2612,16 @@ def _export_entry(fact_id: str, fact: dict, key: bytes) -> Optional[dict]:
         entry["created_at"] = created_at
     # #425 / #317 — provenance.
     doc_meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
-    for name in ("source", "import_source", "session_id", "agent_name"):
+    # ``source`` only as the row stores it: a read fills in a default, and old
+    # rows name the writer, which is not a source.
+    if "schema_version" in raw or is_v1_rewrite_blob(raw):
+        source = raw.get("source")
+    else:
+        nested = raw.get("metadata")
+        source = nested.get("source") if isinstance(nested, dict) else None
+    if isinstance(source, str) and source:
+        entry["source"] = source
+    for name in ("import_source", "session_id", "agent_name"):
         val = doc_meta.get(name)
         if isinstance(val, str) and val:
             entry[name] = val
@@ -2618,12 +2633,18 @@ def _export_entry(fact_id: str, fact: dict, key: bytes) -> Optional[dict]:
     entities = raw.get("entities")
     if not isinstance(entities, list) and isinstance(raw.get("e"), list):
         entities = [
-            {"name": e.get("n"), "type": e.get("tp"), **({"role": e["r"]} if e.get("r") else {})}
+            {"name": e.get("n"), "type": e.get("tp"), "role": e.get("r")}
             for e in raw["e"]
             if isinstance(e, dict)
         ]
-    if isinstance(entities, list) and entities:
-        entry["entities"] = entities
+    if isinstance(entities, list):
+        kept = [
+            {k: v for k, v in e.items() if v not in (None, "")}
+            for e in entities
+            if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"]
+        ]
+        if kept:
+            entry["entities"] = kept
     for name in ("confidence", "expires_at", "superseded_by"):
         val = raw.get(name)
         if val is not None and val != "":

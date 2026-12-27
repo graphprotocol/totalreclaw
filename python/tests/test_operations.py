@@ -13,7 +13,7 @@ from totalreclaw.operations import (
     export_facts,
     APPLY_SOURCE_WEIGHTS_DEFAULT,
 )
-from totalreclaw.relay import RelayClient
+from totalreclaw.relay import RelayClient, SubgraphQueryError
 
 TEST_MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
 
@@ -563,3 +563,26 @@ class TestExportAudit:
         out = {e["id"]: e for e in await export_facts(keys, OWNER, _paged_relay(rows, 10))}
         assert out["a"]["stored"] == docs["a"]
         assert out["b"]["stored"] == docs["b"] and out["b"]["confidence"] == 0.4
+
+    @pytest.mark.asyncio
+    async def test_the_auditors_rows(self, keys):
+        docs = {
+            "a": {"t": "old", "c": "dec", "sc": "work", "sa": "hermes", "e": [{"n": "E"}, None]},
+            "b": {"text": "no source", "type": "claim", "schema_version": "1.0"},
+            "c": {"text": "bad ents", "type": "claim", "schema_version": "1.0",
+                  "entities": [None, 5, {"name": "E", "type": None}]},
+            "d": {"text": "old plugin", "metadata": {"source": "user"}, "extra": 1},
+        }
+        rows = [_export_row(keys.encryption_key, i, d) for i, d in docs.items()]
+        out = {e["id"]: e for e in await export_facts(keys, OWNER, _paged_relay(rows, 10))}
+        assert "source" not in out["a"] and out["a"]["stored"] == docs["a"]
+        assert "source" not in out["b"] and "stored" not in out["b"]
+        assert out["a"]["entities"] == out["c"]["entities"] == [{"name": "E"}]
+        assert out["d"]["source"] == "user" and out["d"]["stored"] == docs["d"]
+
+    @pytest.mark.asyncio
+    async def test_facts_that_are_not_a_list_are_a_failed_read(self, keys):
+        relay = AsyncMock(spec=RelayClient)
+        relay.query_subgraph = AsyncMock(return_value={"data": {"facts": None}})
+        with pytest.raises(SubgraphQueryError):
+            await export_facts(keys, OWNER, relay)

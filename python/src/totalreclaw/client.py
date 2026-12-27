@@ -1886,7 +1886,9 @@ class TotalReclaw:
             self._wallet_address,
             self._relay,
             unreadable=unreadable,
-            skip_ids=[e["id"] for e in self.forget_ledger.entries()],
+            # Also what this process removed: the index can still list it.
+            skip_ids=[e["id"] for e in self.forget_ledger.entries()]
+            + list(ledger_for(self).forgotten_ids()),
             changed=changed,
         )
 
@@ -1894,7 +1896,11 @@ class TotalReclaw:
         """Memories saved or changed here that a read may not show yet: waiting
         in the retry queue, or written by this process and not in ``listed``."""
         ledger = ledger_for(self)
-        recent = {c["id"] for c in ledger.candidates()} | ledger.pending_ids()
+        recent = (
+            {c["id"] for c in ledger.candidates()}
+            | ledger.pending_ids()
+            | {fact_id for fact_id, _, _ in ledger.blobs()}  # imports, pins
+        )
         try:
             waiting = self.pending_store.count()
         except Exception:  # noqa: BLE001 - no queue for this client

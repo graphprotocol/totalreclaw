@@ -542,3 +542,51 @@ class TestExportAudit:
 
         text = schemas.EXPORT["description"]
         assert "ONLY when the user asks" in text and "is recall, not export" in text
+
+
+class TestExportAuditRealClient:
+    """The auditor's cases, with the real client."""
+
+    @pytest.fixture(autouse=True)
+    def _state_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+
+    @staticmethod
+    async def _run(listed: list):
+        from totalreclaw.client import TotalReclaw
+        from totalreclaw.write_gate import ledger_for
+
+        client = TotalReclaw.__new__(TotalReclaw)
+        client.export_all = AsyncMock(return_value=[_fact(i) for i in listed])
+        state = MagicMock()
+        state.get_client.return_value = client
+        return ledger_for(client), state
+
+    @pytest.mark.asyncio
+    async def test_an_import_or_a_pin_that_is_not_listed_is_said(self):
+        ledger, state = await self._run(["kept"])
+        ledger.record_blob("imported", "{}", pending=True)
+        ledger.record_blob("imported", "{}")  # confirmed; no record_write
+        ledger.record_blob("pinned-copy", "{}")
+        ledger.rename("old", "pinned-copy", pinned=True)
+        result = json.loads(await tools.export_all({}, state))
+        assert result["unconfirmed"] == 2 and result["incomplete"] is True
+
+    @pytest.mark.asyncio
+    async def test_removed_copies_are_left_out_while_the_index_is_behind(self):
+        from totalreclaw.client import TotalReclaw
+        from totalreclaw.write_gate import ledger_for
+
+        client = TotalReclaw.__new__(TotalReclaw)
+        client._ensure_address = AsyncMock()
+        client._ensure_registered = AsyncMock()
+        client._keys = MagicMock()
+        client._wallet_address = "0x" + "ab" * 20
+        client._eoa_address = "0x" + "cd" * 20
+        client._relay = MagicMock()
+        ledger_for(client).forget("exact-copy")
+        forgotten = MagicMock(entries=lambda: [{"id": "forgotten"}])
+        with patch("totalreclaw.client.export_facts", new=AsyncMock(return_value=[])) as read, \
+                patch.object(TotalReclaw, "forget_ledger", forgotten):
+            await client.export_all()
+        assert {"forgotten", "exact-copy"} <= set(read.call_args.kwargs["skip_ids"])
