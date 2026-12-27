@@ -127,6 +127,7 @@ import {
 import {
   buildV1ClaimBlob,
   computeEntityTrapdoor,
+  computeEntityTrapdoors,
   isDigestBlob,
   readBlobUnified,
   recallType,
@@ -2286,8 +2287,11 @@ async function handleForgetSubgraph(
             encryptBlob: (plaintext) => Buffer.from(encrypt(plaintext, state.encryptionKey), 'base64').toString('hex'),
             encryptEmbedding: (embedding) => encryptEmbedding(embedding, state.encryptionKey),
             embed: (text) => generateEmbedding(text),
-            lshHash: (embedding) => state.lshHasher.hash(embedding),
-            wordIndices: (text) => generateBlindIndices(text),
+            tags: (text, embedding, entityNames) => [
+              ...generateBlindIndices(text),
+              ...(embedding ? state.lshHasher.hash(embedding) : []),
+              ...computeEntityTrapdoors(entityNames.map((name) => ({ name, type: 'concept' as const }))),
+            ],
             fingerprint: (text) => generateContentFingerprint(text, state.dedupKey),
             cosine: cosineSimilarity,
             newId: () => crypto.randomUUID(),
