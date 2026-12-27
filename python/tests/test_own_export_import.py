@@ -1244,3 +1244,10 @@ def test_an_error_of_a_run_that_waited_is_said(background, monkeypatch, caplog):
     answer = own_export.status_of(run.import_id, CONV)
     assert answer["error"] == "no answer" and not answer["finished"] and env[1] == []
     assert "totalreclaw_import_from failed: OSError" in caplog.text
+
+
+def test_a_left_out_summary_after_an_untyped_entry_is_not_a_repeat(env):
+    barred = {"text": "Trip planning", "type": "summary", "metadata": {"key_outcomes": [CARD]}}
+    preview = _run(env, content=_entries_file([{"text": "Trip planning"}, barred]))
+    assert preview["repeated_in_file"] == 0 and preview["sensitive_left_out"] == 1
+    assert preview["to_import"] == 1
