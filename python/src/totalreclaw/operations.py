@@ -547,10 +547,10 @@ async def store_fact(
 #: estimate for representative prose (~88 indices for a 300-char fact once stems
 #: are counted), so we bound the real term by COMPUTING the index count.
 _BYTES_PER_BLIND_INDEX = 68
-#: Encrypted 640-dim f32 embedding: 2560B packed → base64 (~3416) → XChaCha20
-#: ciphertext → base64 string ≈ 4608B on the wire (field 13). Plus 20 LSH
-#: bucket indices (one per table). Measured 4611 + 20×66 = 5931; 6060 for margin.
-_BYTES_PER_EMBEDDING = 4700 + 20 * _BYTES_PER_BLIND_INDEX
+#: Encrypted 640-dim f16 embedding (the only form this client writes): 1280B
+#: packed, base64, XChaCha20, base64 again is about 2340B on the wire (field 13).
+#: Plus 20 LSH bucket indices (one per table).
+_BYTES_PER_EMBEDDING = 2400 + 20 * _BYTES_PER_BLIND_INDEX
 #: Scalar-field + cipher overhead floor (id, timestamp, owner, content_fp,
 #: version, decay/is_active, XChaCha20 nonce+tag on the claim blob, ABI slop).
 _BYTES_FIXED_OVERHEAD = 620

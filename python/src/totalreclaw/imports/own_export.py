@@ -23,11 +23,12 @@ from typing import Any, Optional
 
 import totalreclaw_core
 
-from .. import pii, userop
+from .. import blind_tags, pii, userop
 from ..claims_helper import CORE_ENTITY_TYPES, build_canonical_claim_v1
 from ..client import batch_outcome_flags
 from ..embedding import get_embedding
 from ..forget_write import core_check, ledger_entries, write_hit
+from ..operations import MAX_BATCH_BYTES, MAX_BATCH_GROUP_COUNT, estimate_payload_bytes
 from ..relay import CLIENT_TOO_OLD_TEXT, RelayClientTooOld, RelayWriteQuotaExceeded
 from ..write_gate import ledger_for
 from .paths import own_export_refusal
@@ -38,7 +39,6 @@ SOURCE = "totalreclaw"
 MAX_FILE_BYTES = 50 * 1024 * 1024
 #: After this long, a call reports and asks to be called again.
 TIME_BUDGET_S = 40.0
-CHUNK = 8
 LISTED = 20
 _CATEGORY = "own_export_import"
 
@@ -389,33 +389,42 @@ async def _write(client, items: list[dict]) -> dict:
         "stored": 0, "forgotten": [], "not_stored": 0, "cannot": 0, "unconfirmed": 0, "left": 0,
         "error": None, "no_vector": 0,
     }
+    tags = blind_tags.tag_counter(getattr(client, "_keys", None))
     nxt = 0
     while nxt < len(items):
         if nxt and time.monotonic() - started >= TIME_BUDGET_S:
             break
+        # One full batch, cut by size as remember_batch cuts it.
         sending: list[dict] = []
         facts: list[dict] = []
-        for item in items[nxt:nxt + CHUNK]:
+        size = 0
+        while nxt < len(items) and len(facts) < MAX_BATCH_GROUP_COUNT:
             # Read before each memory: the check against a long list takes time.
             if nxt and time.monotonic() - started >= TIME_BUDGET_S:
                 break
-            nxt += 1
+            item, place = items[nxt], nxt
             try:
                 embedding = item.get("embedding") or _embed(item["memory"]["text"])
                 item["embedding"] = embedding
+                fact = _record(item, embedding)
+                estimate = estimate_payload_bytes(fact, tags)
+                if facts and size + estimate > MAX_BATCH_BYTES:
+                    break
+                nxt += 1
                 # Directly before the send: nothing the user forgot meanwhile.
                 entries = ledger_entries(client)
                 if entries and _restates(item, entries):
                     out["forgotten"].append(item)
                     continue
-                fact = _record(item, embedding)
                 if not _storable(fact):
                     out["cannot"] += 1
                     continue
                 out["no_vector"] += not embedding
+                size += estimate
                 facts.append(fact)
                 sending.append(item)
             except Exception as e:  # noqa: BLE001 - one memory must not stop the rest
+                nxt = place + 1
                 out["not_stored"] += 1
                 logger.warning("import: could not prepare a memory (%s)", type(e).__name__)
         if client.forget_ledger.unreadable:

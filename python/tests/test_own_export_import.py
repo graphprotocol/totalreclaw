@@ -423,3 +423,12 @@ def test_a_reason_that_restates_a_forgotten_fact_in_other_words(env, monkeypatch
     env[0].forget_ledger.record("old-9", old, embed(old))
     _, done = _import(env, _file({"text": "Bees like clover", "reasoning": reason}))
     assert done["imported"] == 0 and done["forgotten_left_out"] == 1 and env[1] == []
+
+
+def test_the_batches_are_cut_by_size(env, monkeypatch):
+    monkeypatch.setattr(own_export, "get_embedding", lambda t: [0.04] * 640)
+    content = _file(*[{"text": f"Ann fact number {i} about topic {i * 7}"} for i in range(20)])
+    _, done = _import(env, content)
+    sizes = [len(call) for call in env[1]]
+    assert done["imported"] == 20 and sum(sizes) == 20
+    assert len(sizes) <= 4 and min(sizes[:-1]) >= 5
