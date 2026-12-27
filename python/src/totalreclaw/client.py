@@ -1868,11 +1868,20 @@ class TotalReclaw:
         _ledger_rename(self, fact_id, result, pinned=None)
         return result
 
-    async def export_all(self) -> list[dict]:
-        """Export all active facts, decrypted."""
+    async def export_all(self, unreadable: Optional[list[str]] = None) -> list[dict]:
+        """Export all active facts, decrypted, without forgotten ones.
+
+        The ids of rows that cannot be decrypted are added to ``unreadable``.
+        """
         await self._ensure_address()
         await self._ensure_registered()
-        return await export_facts(self._keys, self._wallet_address, self._relay)
+        return await export_facts(
+            self._keys,
+            self._wallet_address,
+            self._relay,
+            unreadable=unreadable,
+            skip_ids=[e["id"] for e in self.forget_ledger.entries()],
+        )
 
     async def fetch_recent_facts(self, limit: int = 10) -> list[dict]:
         """The ``limit`` newest active facts, decrypted, newest first.

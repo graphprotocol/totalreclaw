@@ -209,7 +209,8 @@ EXPORT = {
         "real data). For large vaults the full dump is written to a file and "
         "the path is returned instead of inlining it, to avoid chat "
         "truncation; provenance is always summarized so it is never reported "
-        "as absent. Small exports inline the facts."
+        "as absent. Small exports inline the facts. Export files are readable "
+        "text and are kept until the user deletes them."
     ),
     "parameters": {
         "type": "object",

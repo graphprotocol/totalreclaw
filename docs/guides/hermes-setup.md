@@ -415,7 +415,7 @@ host's files can then read the phrase.
 | `totalreclaw_forget` | Remove a memory, only when the user asks for it. |
 | `totalreclaw_pin` / `_unpin` | Protect a memory from automatic changes, or end that. A pinned memory ranks higher when it matches; it is not added to every recall. |
 | `totalreclaw_retype` / `_set_scope` | Change the type or the scope (work, health, ...) of one memory. |
-| `totalreclaw_export` | Export the full vault. |
+| `totalreclaw_export` | Export the full vault. A large export is saved in `~/.totalreclaw/exports` as `totalreclaw-memories-<time>.json`. The file is readable text, not encrypted: move it to a safe place and delete it when you no longer need it. Export files are kept until you delete them (Hermes 2.7.0 and older deleted them after 24 hours). |
 | `totalreclaw_status` | Report tier, usage and the extraction model. |
 | `totalreclaw_debrief` | Save a summary of the conversation when the user asks for a recap. Otherwise automatic. |
 | `totalreclaw_import_from` / `_import_batch` / `_import_status` / `_import_abort` | Import from ChatGPT, Gemini, Claude, Mem0 or MCP Memory (Pro). See [importing-memories.md](importing-memories.md). |

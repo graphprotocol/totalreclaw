@@ -15,6 +15,7 @@ import functools
 import json
 import logging
 import os
+import secrets
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1416,67 +1417,41 @@ def _exports_dir() -> Path:
     return _resolve_state_dir() / "exports"
 
 
-#: Export dumps are the whole decrypted vault; they are pruned after this long.
-EXPORT_RETENTION_SECONDS = 24 * 60 * 60
+# Not ``totalreclaw-export-``: Hermes 2.7.0 and older delete files of that name,
+# in the same folder, after a day.
+_EXPORT_FILE_PREFIX = "totalreclaw-memories-"
+_UNFINISHED_PREFIXES = (_EXPORT_FILE_PREFIX, "totalreclaw-export-")
+#: A younger unfinished file may still be in the writing by another process.
+_UNFINISHED_AGE_SECONDS = 60 * 60
 
-_EXPORT_FILE_PREFIX = "totalreclaw-export-"
 
-
-def _prune_old_exports(directory: Path, max_age_seconds: float = EXPORT_RETENTION_SECONDS) -> int:
-    """Delete stale ``totalreclaw-export-*`` dumps from ``directory`` (internal#645).
-
-    Only regular files (never symlinks) directly inside ``directory`` whose
-    name matches the export pattern are considered, so nothing outside the
-    exports dir, and nothing else inside it, is ever touched. Best-effort:
-    failures are logged and never break the export. Returns the number removed.
-    """
-    removed = 0
-    cutoff = time.time() - max_age_seconds
+def _remove_unfinished_exports(directory: Path) -> None:
+    """Delete what a stopped export left (``.tmp``). Never a finished export: it
+    can be the only copy of the user's memories. Best-effort."""
+    cutoff = time.time() - _UNFINISHED_AGE_SECONDS
     try:
-        entries = list(directory.iterdir())
-    except OSError as e:
-        logger.warning("could not list exports dir %s for pruning: %s", directory.name, e)
-        return 0
-    for entry in entries:
-        name = entry.name
-        if not name.startswith(_EXPORT_FILE_PREFIX) or not (
-            name.endswith(".json") or name.endswith(".json.tmp")
-        ):
-            continue
-        try:
+        for entry in directory.iterdir():
+            if not (entry.name.startswith(_UNFINISHED_PREFIXES) and entry.name.endswith(".tmp")):
+                continue
             if entry.is_symlink() or not entry.is_file():
                 continue
             if entry.stat().st_mtime < cutoff:
                 entry.unlink()
-                removed += 1
-        except OSError as e:
-            logger.warning("could not prune old export %s: %s", name, e)
-    return removed
+    except OSError as e:
+        logger.warning("could not remove unfinished export files: %s", e)
 
 
-_startup_prune_done = False
-
-
-def prune_exports_once_per_process() -> None:
-    """Prune stale export dumps the first time it is called in this process.
-
-    Called from the session-start hook so a dump is removed even if the user
-    never exports again (internal#645). Never raises, never blocks on the network.
-    """
-    global _startup_prune_done
-    if _startup_prune_done:
-        return
-    _startup_prune_done = True
+def _publish(tmp: Path, path: Path) -> bool:
+    """Give the written file its name. ``False`` when the name is taken."""
     try:
-        _prune_old_exports(_exports_dir())
-    except Exception as e:  # noqa: BLE001 — must never break session start
-        logger.warning("startup export prune failed: %s", e)
-
-
-def _export_filename() -> str:
-    """Sortable, filesystem-safe UTC stamp — ``totalreclaw-export-<UTC>.json``."""
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    return f"totalreclaw-export-{stamp}.json"
+        os.link(tmp, path)
+    except FileExistsError:
+        return False
+    except OSError:  # a file system without hard links
+        if os.path.lexists(path):
+            return False
+        os.rename(tmp, path)
+    return True
 
 
 def _utc_now_iso() -> str:
@@ -1546,30 +1521,38 @@ def _summarize_export(facts: list[dict]) -> dict:
     }
 
 
-def _write_export_file(path: Path, payload: dict) -> None:
-    """Atomically write the export payload as JSON.
+def _write_export_file(directory: Path, payload: dict) -> Path:
+    """Write the export as JSON to a new file in ``directory`` and return it.
 
-    Raises ``OSError`` on any disk failure so ``export_all`` can surface it
-    instead of silently degrading. ``tmp.replace`` is atomic on the same
-    filesystem, so a crash mid-write never leaves a partial dump.
+    The file gets its name when it is whole, and never replaces another file.
+    Raises ``OSError`` on any disk failure so ``export_all`` can surface it.
 
-    The dump is the ENTIRE DECRYPTED VAULT in cleartext, so it follows the
-    repo's sensitive-file convention (credentials.json, pending queue,
-    session store): directory 0700, file created 0600 via ``os.open`` so
-    there is never a world-readable window — mirrors
-    ``pair/session_store.py``.
+    The file is the ENTIRE DECRYPTED VAULT in cleartext: directory 0700, file
+    created 0600.
     """
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if directory.is_symlink():
+        raise OSError("the exports folder is a link")
     try:
-        os.chmod(path.parent, 0o700)
+        os.chmod(directory, 0o700)
     except OSError as e:
-        logger.warning("could not set exports dir %s to 0700: %s", path.parent.name, e)
-    _prune_old_exports(path.parent)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(payload))
-    tmp.replace(path)
+        logger.warning("could not set exports dir %s to 0700: %s", directory.name, e)
+    _remove_unfinished_exports(directory)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    tmp = directory / f"{_EXPORT_FILE_PREFIX}{stamp}-{os.getpid()}-{secrets.token_hex(4)}.tmp"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload))
+            fh.flush()
+            os.fsync(fh.fileno())
+        for n in range(1, 101):
+            path = directory / f"{_EXPORT_FILE_PREFIX}{stamp}{f'-{n}' if n > 1 else ''}.json"
+            if _publish(tmp, path):
+                return path
+        raise OSError("no free file name")
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 async def export_all(args: dict, state: "PluginState", **kwargs) -> str:
@@ -1585,8 +1568,9 @@ async def export_all(args: dict, state: "PluginState", **kwargs) -> str:
     if not client:
         return _not_configured(state)
 
+    unreadable: list[str] = []
     try:
-        facts = await client.export_all()
+        facts = await client.export_all(unreadable=unreadable)
     except RelayReadBlocked as e:
         return _read_block_response(state, client, e)
     except Exception as e:
@@ -1594,29 +1578,50 @@ async def export_all(args: dict, state: "PluginState", **kwargs) -> str:
         return json.dumps(error_fields(e))
 
     summary = _summarize_export(facts)
+    missing: dict = {}
+    if unreadable:
+        missing = {
+            "incomplete": True,
+            "unreadable": len(unreadable),
+            "incomplete_note": (
+                f"{len(unreadable)} memories could not be decrypted and are NOT in "
+                "this export. Try the export again."
+            ),
+        }
+        if not facts:
+            return json.dumps({
+                "error": (
+                    f"None of the {len(unreadable)} memories could be decrypted, "
+                    "so nothing was exported."
+                ),
+                **missing,
+            })
     facts_json = json.dumps(facts)
 
     if len(facts_json.encode("utf-8")) <= EXPORT_INLINE_MAX_BYTES:
         # Small enough to return inline — preserve the legacy count + facts
         # shape and add the summary so provenance is always visible.
         return json.dumps({
+            **missing,
             "count": len(facts),
             "facts": facts,
             "summary": summary,
             "inline": True,
         })
 
-    # Large vault: write the full dump to disk and return path + summary.
+    # Large vault: write the full export to disk and return path + summary.
     # Never inline the oversized payload — that is the truncation bug.
     try:
-        path = _exports_dir() / _export_filename()
-        _write_export_file(
-            path,
+        path = _write_export_file(
+            _exports_dir(),
             {
-                "count": len(facts),
-                "facts": facts,
-                "summary": summary,
+                "format": "totalreclaw-export",
+                "version": 1,
                 "exported_at": _utc_now_iso(),
+                "count": len(facts),
+                **missing,
+                "summary": summary,
+                "facts": facts,
             },
         )
     except OSError as e:
@@ -1624,26 +1629,30 @@ async def export_all(args: dict, state: "PluginState", **kwargs) -> str:
         # Do NOT fall back to inlining the full payload — that reintroduces
         # truncation. Surface the error alongside the accurate summary.
         return json.dumps({
+            **missing,
             "count": len(facts),
             "summary": summary,
             "inline": False,
             "error": (
                 "Export is too large to return inline and could not be saved "
-                f"to disk ({e}). Accurate summary shown above; check exports "
-                "dir permissions or free space and retry."
+                f"to disk ({e}). Nothing was exported. Check the exports dir "
+                "permissions and free space, then retry."
             ),
         })
 
     return json.dumps({
+        **missing,
         "count": len(facts),
         "summary": summary,
         "inline": False,
         "export_path": str(path),
         "format": "json",
         "note": (
-            "Full export saved to export_path — do NOT paste it into chat. "
-            "Provenance IS present (see summary); tell the user the path and "
-            "offer to summarize or filter by type/source/agent."
+            "Saved to export_path. The file is readable text, not encrypted: anyone "
+            "who can read it can read the memories. Tell the user the path, to move "
+            "the file to a safe place, and to delete it when it is no longer needed. "
+            "Export files are kept until you delete them. Do not paste the file into "
+            "the chat."
         ),
     })
 

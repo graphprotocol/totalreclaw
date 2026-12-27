@@ -14,7 +14,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 
 logger = logging.getLogger(__name__)
@@ -188,23 +188,20 @@ FACT_BY_ID_QUERY = """
   }
 """
 
+# By id, not by ``skip``: the gateway refuses a large ``skip``, and rows that
+# move between two pages would be missed.
 EXPORT_QUERY = """
-  query ExportFacts($owner: Bytes!, $first: Int!, $skip: Int!) {
+  query ExportFacts($owner: Bytes!, $lastId: ID!, $first: Int!) {
     facts(
-      where: { owner: $owner, isActive: true }
+      where: { owner: $owner, isActive: true, id_gt: $lastId }
       first: $first
-      skip: $skip
-      orderBy: timestamp
-      orderDirection: desc
+      orderBy: id
+      orderDirection: asc
     ) {
       id
       encryptedBlob
-      encryptedEmbedding
-      decayScore
       timestamp
       createdAt
-      isActive
-      contentFp
     }
   }
 """
@@ -2467,90 +2464,116 @@ async def export_facts(
     owner: str,
     relay: RelayClient,
     page_size: int = 1000,
+    *,
+    unreadable: Optional[list[str]] = None,
+    skip_ids: Iterable[str] = (),
 ) -> list[dict]:
-    """Export all active facts, decrypted."""
+    """Every active memory of the account, decrypted, oldest first.
+
+    A page that cannot be read raises: the result is never a shorter vault. The
+    id of each row that cannot be decrypted is added to ``unreadable``.
+    ``skip_ids`` are memories the user forgot.
+    """
     # Normalize owner address to lowercase for subgraph Bytes! type
     owner = owner.lower() if owner else owner
 
-    results: list[dict] = []
     rows: list[dict] = []
-    skip = 0
-
+    last_id = ""
     while True:
-        # #662 — no outer ``except Exception: break`` here. It used to turn
-        # *any* failure (including a read-quota/rate-limit denial) into a
-        # silent partial or empty export; a relay failure must now propagate
-        # (RelayReadBlocked or otherwise) rather than pass as "done
-        # exporting". Per-fact decrypt failures still degrade individually
-        # below — one bad blob shouldn't fail the whole export.
+        # #662 — no ``except`` here: a failed page, or an error body, fails the
+        # export (internal#559).
         data = await relay.query_subgraph(
-            EXPORT_QUERY,
-            {"owner": owner, "first": page_size, "skip": skip},
+            EXPORT_QUERY, {"owner": owner, "lastId": last_id, "first": page_size}
         )
-        # An error body mid-pagination must fail the export, not end it
-        # early as a silently truncated "complete" result (internal#559).
-        facts = parse_subgraph_data(data).get("facts", [])
-        rows.extend(facts)
-        if len(facts) < page_size:
+        page = parse_subgraph_data(data)["facts"]
+        if not page:  # a short page need not be the last one
             break
-        skip += page_size
+        if page[-1]["id"] <= last_id:  # would read the same rows for ever
+            raise RuntimeError("vault read does not advance")
+        last_id = page[-1]["id"]
+        rows.extend(page)
 
+    results: list[dict] = []
+    skip = set(skip_ids)
     for fact_id, fact in _fact_ids.by_payload_id(owner, rows).items():
-        try:
-            encrypted_hex = fact.get("encryptedBlob", "")
-            if encrypted_hex.startswith("0x"):
-                encrypted_hex = encrypted_hex[2:]
-            encrypted_b64 = base64.b64encode(
-                bytes.fromhex(encrypted_hex)
-            ).decode("ascii")
-            decrypted_blob = decrypt(encrypted_b64, keys.encryption_key)
-            if is_digest_blob(decrypted_blob):
-                continue
-            doc = read_claim_from_blob(decrypted_blob)
-            text = doc["text"]
-
-            # Prefer createdAt (per-fact client timestamp) over
-            # timestamp (block time). Both are BigInt strings from
-            # the subgraph representing Unix seconds.
-            ts_secs = parse_subgraph_timestamp(
-                fact.get("createdAt")
-            ) or parse_subgraph_timestamp(fact.get("timestamp"))
-            formatted_ts = ""
-            if ts_secs:
-                formatted_ts = datetime.fromtimestamp(
-                    ts_secs, tz=timezone.utc
-                ).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-            entry = {
-                "id": fact_id,
-                "text": text,
-                "timestamp": formatted_ts,
-                "importance": doc.get("importance", 5),  # blob int 1-10, not decayScore (#789)
-                "type": doc.get("category", "fact"),
-            }
-            # #425 — export carries provenance: source +
-            # import_source + session_id (tagged on write since
-            # #356/#363 but previously dropped here).
-            # #317 — agent_name rides the same provenance passthrough.
-            doc_meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
-            for key in ("source", "import_source", "session_id", "agent_name"):
-                val = doc_meta.get(key)
-                if isinstance(val, str) and val:
-                    entry[key] = val
-            # H14 — mark pinned facts (same test as get_fact_pin_status),
-            # from the blob already decrypted here. Key absent otherwise.
-            try:
-                if _core.is_pinned_claim(decrypted_blob) or _has_raw_pin_sentinel(
-                    decrypted_blob
-                ):
-                    entry["pinned"] = True
-            except Exception:
-                pass
-            results.append(entry)
-        except Exception:
+        if fact_id in skip or is_stub_blob_hex(fact.get("encryptedBlob", "") or ""):
             continue
+        try:
+            entry = _export_entry(fact_id, fact, keys.encryption_key)
+        except Exception:
+            if unreadable is not None:
+                unreadable.append(fact_id)
+            continue
+        if entry is not None:
+            results.append(entry)
 
+    results.sort(key=lambda e: (e.get("created_at", ""), e["id"]))
     return results
+
+
+def _export_entry(fact_id: str, fact: dict, key: bytes) -> Optional[dict]:
+    """One memory with the MCP server's export key names, or ``None`` for a row
+    that is not a memory. Raises when the row cannot be decrypted."""
+    encrypted_hex = fact.get("encryptedBlob", "")
+    if encrypted_hex.startswith("0x"):
+        encrypted_hex = encrypted_hex[2:]
+    encrypted_b64 = base64.b64encode(bytes.fromhex(encrypted_hex)).decode("ascii")
+    decrypted_blob = decrypt(encrypted_b64, key)
+    if is_digest_blob(decrypted_blob):
+        return None
+    doc = read_claim_from_blob(decrypted_blob)
+    try:
+        raw = json.loads(decrypted_blob)
+    except (ValueError, TypeError):
+        raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+
+    # Prefer createdAt (per-fact client timestamp) over timestamp (block
+    # time). Both are BigInt strings of Unix seconds.
+    ts_secs = parse_subgraph_timestamp(fact.get("createdAt")) or parse_subgraph_timestamp(
+        fact.get("timestamp")
+    )
+    stored = datetime.fromtimestamp(ts_secs, tz=timezone.utc) if ts_secs else None
+
+    entry = {
+        "id": fact_id,
+        "text": doc["text"],
+        "timestamp": stored.strftime("%Y-%m-%d %H:%M:%S UTC") if stored else "",
+        "importance": doc.get("importance", 5),  # blob int 1-10, not decayScore (#789)
+        "type": recall_type(doc.get("category", "fact")),
+    }
+    created_at = original_created_at(decrypted_blob) or (
+        stored.strftime("%Y-%m-%dT%H:%M:%SZ") if stored else ""
+    )
+    if created_at:
+        entry["created_at"] = created_at
+    # #425 / #317 — provenance.
+    doc_meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+    for name in ("source", "import_source", "session_id", "agent_name"):
+        val = doc_meta.get(name)
+        if isinstance(val, str) and val:
+            entry[name] = val
+    # What the memory itself holds, without the defaults a read fills in.
+    for name in ("scope", "volatility", "reasoning"):
+        val = raw.get(name)
+        if isinstance(val, str) and val:
+            entry[name] = val
+    entities = raw.get("entities")
+    if not isinstance(entities, list) and isinstance(raw.get("e"), list):
+        entities = [
+            {"name": e.get("n"), "type": e.get("tp"), **({"role": e["r"]} if e.get("r") else {})}
+            for e in raw["e"]
+            if isinstance(e, dict)
+        ]
+    if isinstance(entities, list) and entities:
+        entry["entities"] = entities
+    # H14 — mark pinned facts (same test as get_fact_pin_status).
+    try:
+        if _core.is_pinned_claim(decrypted_blob) or _has_raw_pin_sentinel(decrypted_blob):
+            entry["pinned"] = True
+    except Exception:
+        pass
+    return entry
 
 
 async def find_existing_content_fps(

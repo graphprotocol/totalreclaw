@@ -6,6 +6,15 @@ Hermes Agent plugin are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Export files are kept until you delete them.** 2.7.0 and older deleted export files after 24 hours. New files are named `totalreclaw-memories-<time>.json` in `~/.totalreclaw/exports`, so an older Hermes on the same machine does not delete them. The file is readable text, not encrypted: move it to a safe place and delete it when you no longer need it. Copy any `totalreclaw-export-*.json` file that you want to keep before an older Hermes runs.
+- The export holds every field of a memory (scope, volatility, reasoning, entities, creation date, pin), with the six memory type names. Forgotten memories are not in it.
+- An export reads the whole vault by id. A memory that cannot be decrypted is counted, and the answer and the file say that the export is incomplete.
+- A memory stored without a format version (the shared core leaves "1.0" out) is read with its type, source and importance, in recall too. It was read as a plain fact.
+
 ## [2.7.0] - 2026-12-27
 
 ### After the update

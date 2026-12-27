@@ -1,6 +1,7 @@
 """Tests for TotalReclaw store/search operations."""
 import pytest
 import base64
+import json
 from unittest.mock import AsyncMock, patch
 
 from totalreclaw.crypto import derive_keys_from_mnemonic, encrypt
@@ -312,7 +313,7 @@ class TestExportFacts:
 
         relay = AsyncMock(spec=RelayClient)
         relay.query_subgraph = AsyncMock(
-            return_value={
+            side_effect=[{
                 "data": {
                     "facts": [
                         {
@@ -326,7 +327,7 @@ class TestExportFacts:
                         }
                     ]
                 }
-            }
+            }, {"data": {"facts": []}}]
         )
         results = await export_facts(keys, OWNER, relay)
         assert len(results) == 1
@@ -346,7 +347,7 @@ class TestExportFacts:
         encrypted_hex = "0x" + base64.b64decode(encrypted_b64).hex()
         relay = AsyncMock(spec=RelayClient)
         relay.query_subgraph = AsyncMock(
-            return_value={
+            side_effect=[{
                 "data": {
                     "facts": [
                         {
@@ -360,11 +361,73 @@ class TestExportFacts:
                         }
                     ]
                 }
-            }
+            }, {"data": {"facts": []}}]
         )
         results = await export_facts(keys, OWNER, relay)
         assert results[0]["importance"] == 7
         assert isinstance(results[0]["importance"], int)
+
+
+def _export_row(key: bytes, fact_id: str, doc: dict, blob: str | None = None) -> dict:
+    if blob is None:
+        blob = "0x" + base64.b64decode(encrypt(json.dumps(doc), key)).hex()
+    return {"id": fact_id, "encryptedBlob": blob, "timestamp": "1774778400"}
+
+
+def _paged_relay(rows: list, size: int) -> AsyncMock:
+    async def query(_q, variables):
+        after = [r for r in sorted(rows, key=lambda r: r["id"]) if r["id"] > variables["lastId"]]
+        return {"data": {"facts": after[:size]}}
+
+    relay = AsyncMock(spec=RelayClient)
+    relay.query_subgraph = AsyncMock(side_effect=query)
+    return relay
+
+
+class TestExportCompleteness:
+    @pytest.fixture
+    def keys(self):
+        return derive_keys_from_mnemonic(TEST_MNEMONIC)
+
+    @pytest.mark.asyncio
+    async def test_all_fields(self, keys):
+        doc = {
+            "id": "a", "text": "Uses Neovim", "type": "preference", "source": "user",
+            "scope": "work", "volatility": "stable", "reasoning": "speed",
+            "entities": [{"name": "Neovim", "type": "tool"}], "pin_status": "pinned",
+            "created_at": "2026-01-02T03:04:05Z", "schema_version": "1.0", "importance": 8,
+        }
+        relay = _paged_relay([_export_row(keys.encryption_key, "a", doc)], 10)
+        (entry,) = await export_facts(keys, OWNER, relay)
+        for name in ("source", "scope", "volatility", "reasoning", "entities", "created_at"):
+            assert entry[name] == doc[name]
+        assert entry["type"] == "preference" and entry["pinned"] is True
+        assert entry["timestamp"] == "2026-03-29 10:00:00 UTC" and entry["importance"] == 8
+
+    @pytest.mark.asyncio
+    async def test_old_short_key_memory(self, keys):
+        doc = {"t": "Likes tea", "c": "pref", "i": 6, "e": [{"n": "tea", "tp": "drink"}]}
+        relay = _paged_relay([_export_row(keys.encryption_key, "a", doc)], 10)
+        (entry,) = await export_facts(keys, OWNER, relay)
+        assert entry["type"] == "preference"
+        assert entry["entities"] == [{"name": "tea", "type": "drink"}]
+        assert entry["created_at"] == "2026-03-29T10:00:00Z"
+        for name in ("scope", "volatility", "reasoning"):
+            assert name not in entry
+
+    @pytest.mark.asyncio
+    async def test_every_page_is_read_and_unreadable_rows_are_reported(self, keys):
+        key = keys.encryption_key
+        rows = [_export_row(key, f"f{i}", {"t": f"m{i}", "c": "fact"}) for i in range(5)]
+        rows.append(_export_row(key, "zz-bad", {}, blob="0x" + "ab" * 40))
+        rows.append(_export_row(key, "zz-gone", {}, blob="0x00"))
+        unreadable: list = []
+        out = await export_facts(
+            keys, OWNER, _paged_relay(rows, 2), page_size=2,
+            unreadable=unreadable, skip_ids=["f3"],
+        )
+        assert [e["text"] for e in out] == ["m0", "m1", "m2", "m4"]
+        assert unreadable == ["zz-bad"]
 
 
 class TestSourceWeightsDefault:

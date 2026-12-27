@@ -299,131 +299,148 @@ class TestExportSchema:
 # ---------------------------------------------------------------------------
 
 
-class TestExportPruning:
-    def _age(self, path: Path, hours: float) -> None:
-        import time
+def _age(path: Path, hours: float) -> None:
+    import time
 
-        t = time.time() - hours * 3600
-        os.utime(path, (t, t))
+    t = time.time() - hours * 3600
+    os.utime(path, (t, t))
 
-    def test_prunes_only_old_export_files_in_exports_dir(self, tmp_path):
-        exports = tmp_path / "exports"
-        exports.mkdir()
-        old = exports / "totalreclaw-export-20200101T000000Z.json"
-        fresh = exports / "totalreclaw-export-20990101T000000Z.json"
-        other = exports / "notes.txt"
-        for p in (old, fresh, other):
+
+class TestExportFilesAreKept:
+    @pytest.fixture(autouse=True)
+    def _to_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(tools, "EXPORT_INLINE_MAX_BYTES", 4)
+        monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+        self.exports = tmp_path / "exports"
+
+    async def _export(self, facts=None) -> dict:
+        state = _make_state_with_facts(facts or [_fact("1"), _fact("2")])
+        return json.loads(await tools.export_all({}, state))
+
+    @pytest.mark.asyncio
+    async def test_old_finished_exports_are_never_deleted(self):
+        self.exports.mkdir()
+        old = [
+            self.exports / "totalreclaw-export-20200101T000000Z.json",
+            self.exports / "totalreclaw-memories-20200101T000000Z.json",
+            self.exports / "totalreclaw-memories-20200101T000000Z.md",
+        ]
+        for p in old:
+            p.write_text("keep")
+            _age(p, 24 * 400)
+        await self._export()
+        assert [p.read_text() for p in old] == ["keep"] * 3
+
+    @pytest.mark.asyncio
+    async def test_only_old_unfinished_files_of_this_tool_are_removed(self, tmp_path):
+        self.exports.mkdir()
+        old = self.exports / "totalreclaw-memories-20200101T000000Z-1-aa.tmp"
+        older_release = self.exports / "totalreclaw-export-20200101T000000Z.json.tmp"
+        fresh = self.exports / "totalreclaw-memories-20990101T000000Z-1-aa.tmp"
+        other = self.exports / "notes.tmp"
+        target = tmp_path / "precious"
+        link = self.exports / "totalreclaw-memories-link.tmp"
+        for p in (old, older_release, fresh, other, target):
             p.write_text("x")
-        self._age(old, 25)
-        self._age(other, 100)
-        outside = tmp_path / "totalreclaw-export-20200101T000000Z.json"
-        outside.write_text("x")
-        self._age(outside, 100)
-
-        assert tools._prune_old_exports(exports) == 1
-
-        assert not old.exists()
-        assert fresh.exists()
-        assert other.exists()      # non-export name in the dir is untouched
-        assert outside.exists()    # nothing outside the exports dir is touched
-
-    def test_does_not_follow_symlinks(self, tmp_path):
-        exports = tmp_path / "exports"
-        exports.mkdir()
-        target = tmp_path / "precious.json"
-        target.write_text("x")
-        self._age(target, 100)
-        link = exports / "totalreclaw-export-20200101T000000Z.json"
         link.symlink_to(target)
-        tools._prune_old_exports(exports)
-        assert target.exists() and link.is_symlink()
-
-    def test_missing_dir_is_a_noop(self, tmp_path):
-        assert tools._prune_old_exports(tmp_path / "nope") == 0
-
-    @pytest.mark.asyncio
-    async def test_export_run_prunes_stale_dump_and_keeps_new_0600(self, tmp_path, monkeypatch):
-        import stat as _stat
-
-        monkeypatch.setattr(tools, "EXPORT_INLINE_MAX_BYTES", 4)
-        monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
-        exports = tmp_path / "exports"
-        exports.mkdir(mode=0o755)
-        stale = exports / "totalreclaw-export-20200101T000000Z.json"
-        stale.write_text("{}")
-        self._age(stale, 48)
-
-        state = _make_state_with_facts([_fact("1"), _fact("2")])
-        result = json.loads(await tools.export_all({}, state))
-
-        assert not stale.exists()
-        new = Path(result["export_path"])
-        assert new.exists()
-        assert _stat.S_IMODE(os.stat(new).st_mode) == 0o600
-        assert _stat.S_IMODE(os.stat(exports).st_mode) == 0o700
-
-    def test_prunes_stale_tmp_files(self, tmp_path):
-        exports = tmp_path / "exports"
-        exports.mkdir()
-        tmp = exports / "totalreclaw-export-20200101T000000Z.json.tmp"
-        tmp.write_text("x")
-        self._age(tmp, 30)
-        assert tools._prune_old_exports(exports) == 1
-        assert not tmp.exists()
-
-    def test_prune_warns_when_listing_fails(self, tmp_path, caplog):
-        with caplog.at_level("WARNING"):
-            assert tools._prune_old_exports(tmp_path / "nope") == 0
-        assert any("could not list exports dir" in r.getMessage() for r in caplog.records)
+        for p in (old, older_release, other, target):
+            _age(p, 2)
+        await self._export()
+        assert not old.exists() and not older_release.exists()
+        assert fresh.exists() and other.exists() and target.exists() and link.is_symlink()
 
     @pytest.mark.asyncio
-    async def test_prune_error_never_breaks_export(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(tools, "EXPORT_INLINE_MAX_BYTES", 4)
-        monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
-        exports = tmp_path / "exports"
-        exports.mkdir()
-        stale = exports / "totalreclaw-export-20200101T000000Z.json"
-        stale.write_text("{}")
-        self._age(stale, 48)
+    async def test_a_second_export_never_replaces_the_first(self, monkeypatch):
+        from datetime import datetime, timezone
 
-        def _boom(self, *a, **k):
-            raise PermissionError("nope")
+        class _Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
-        monkeypatch.setattr(Path, "unlink", _boom)
-        state = _make_state_with_facts([_fact("1"), _fact("2")])
-        result = json.loads(await tools.export_all({}, state))
-        assert "error" not in result
+        monkeypatch.setattr(tools, "datetime", _Frozen)
+        first = Path((await self._export([_fact("1")]))["export_path"])
+        second = Path((await self._export([_fact("2")]))["export_path"])
+        assert first.name == "totalreclaw-memories-20260102T030405Z.json"
+        assert second.name == "totalreclaw-memories-20260102T030405Z-2.json"
+        assert json.loads(first.read_text())["facts"][0]["id"] == "1"
+        assert not list(self.exports.glob("*.tmp"))
+
+    @pytest.mark.asyncio
+    async def test_file_system_without_hard_links(self, monkeypatch):
+        def _no_link(*a, **k):
+            raise PermissionError("no hard links")
+
+        monkeypatch.setattr(os, "link", _no_link)
+        result = await self._export()
         assert Path(result["export_path"]).exists()
+        assert not list(self.exports.glob("*.tmp"))
 
-    def test_startup_prune_runs_once_and_never_raises(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
-        monkeypatch.setattr(tools, "_startup_prune_done", False)
-        exports = tmp_path / "exports"
-        exports.mkdir()
-        stale = exports / "totalreclaw-export-20200101T000000Z.json"
-        stale.write_text("{}")
-        self._age(stale, 48)
-        tools.prune_exports_once_per_process()
-        assert not stale.exists()
-        # second call is a no-op (flag set)
-        stale.write_text("{}")
-        self._age(stale, 48)
-        tools.prune_exports_once_per_process()
-        assert stale.exists()
-        # an internal failure is swallowed
-        monkeypatch.setattr(tools, "_startup_prune_done", False)
-        monkeypatch.setattr(tools, "_prune_old_exports", lambda *_a, **_k: 1 / 0)
-        tools.prune_exports_once_per_process()
+    @pytest.mark.asyncio
+    async def test_failed_write_leaves_no_file(self, monkeypatch):
+        def _full(*a, **k):
+            raise OSError("disk full")
 
-    def test_session_start_hook_prunes(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(os, "fsync", _full)
+        result = await self._export()
+        assert "Nothing was exported" in result["error"]
+        assert "export_path" not in result
+        assert not list(self.exports.iterdir())
+
+    @pytest.mark.asyncio
+    async def test_answer_and_file_say_what_the_file_is(self):
+        result = await self._export()
+        note = result["note"]
+        for words in ("not encrypted", "safe place", "delete it", "kept until you delete them"):
+            assert words in note
+        assert "24" not in note
+        on_disk = json.loads(Path(result["export_path"]).read_text())
+        assert on_disk["format"] == "totalreclaw-export" and on_disk["version"] == 1
+        assert "incomplete" not in on_disk and "incomplete" not in result
+
+    def test_session_start_does_not_touch_exports(self):
         from totalreclaw.hermes import hooks
 
-        monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
-        monkeypatch.setattr(tools, "_startup_prune_done", False)
-        called = []
-        monkeypatch.setattr(tools, "prune_exports_once_per_process", lambda: called.append(1))
+        self.exports.mkdir()
+        old = self.exports / "totalreclaw-export-20200101T000000Z.json"
+        old.write_text("x")
+        _age(old, 100)
         try:
             hooks.on_session_start(MagicMock(), session_id="s1")
         except Exception:
-            pass  # rest of the hook is not under test; the prune runs first
-        assert called == [1]
+            pass  # the rest of the hook is not under test
+        assert old.exists()
+
+
+def _vault_state(facts, unreadable):
+    """A state whose export leaves ``unreadable`` ids out."""
+    state = _make_state_with_facts(facts)
+
+    async def _export_all(unreadable_out=None, **kwargs):
+        kwargs.get("unreadable", unreadable_out).extend(unreadable)
+        return facts
+
+    state.get_client().export_all = _export_all
+    return state
+
+
+class TestExportIncomplete:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("to_file", [False, True])
+    async def test_unreadable_rows_are_counted(self, tmp_path, monkeypatch, to_file):
+        if to_file:
+            monkeypatch.setattr(tools, "EXPORT_INLINE_MAX_BYTES", 4)
+        monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+        result = json.loads(await tools.export_all({}, _vault_state([_fact("1")], ["x", "y"])))
+        answers = [result]
+        if to_file:
+            answers.append(json.loads(Path(result["export_path"]).read_text()))
+        for answer in answers:
+            assert answer["incomplete"] is True and answer["unreadable"] == 2
+            assert "NOT in this export" in answer["incomplete_note"]
+
+    @pytest.mark.asyncio
+    async def test_nothing_readable_is_an_error(self):
+        result = json.loads(await tools.export_all({}, _vault_state([], ["x"])))
+        assert "nothing was exported" in result["error"]
+        assert "facts" not in result and result["unreadable"] == 1
