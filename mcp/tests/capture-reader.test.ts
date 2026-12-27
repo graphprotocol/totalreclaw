@@ -670,6 +670,26 @@ describe('the cut-off after a time without a model (#1282)', () => {
     },
   );
 
+  it('an unpaired time inside a refused version stays out', async () => {
+    const state = { refused: false, paired: true };
+    const r = reader({ isRefused: () => state.refused, isPairingPending: () => !state.paired });
+    try {
+      await r.handle.pollOnce();
+      state.refused = true;
+      state.paired = false;
+      await r.handle.pollOnce();
+      await sleep(2);
+      chat('unpaired', 1, 2);
+      await sleep(2);
+      state.paired = true;
+      state.refused = false;
+      for (let i = 0; i < 3; i++) await r.handle.pollOnce();
+      expect(r.read).toEqual([]);
+    } finally {
+      r.handle.stop();
+    }
+  });
+
   it('what was said before the pairing still stays out', async () => {
     const r = modelReader();
     try {

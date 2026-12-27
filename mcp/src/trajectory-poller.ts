@@ -507,7 +507,14 @@ export function startTrajectoryPoller(
   const pollBody = async (): Promise<void> => {
     inFlight = null;
     try {
-      if (deps.isRefused?.()) return skip('this version is refused');
+      if (deps.isRefused?.()) {
+        // An unpaired time inside a refused one still keeps what was said out.
+        if (deps.isPairingPending()) {
+          blocked = true;
+          modelMissingAt = cutOff = undefined;
+        }
+        return skip('this version is refused');
+      }
       try {
         await deps.ensureInitialized();
       } catch (err) {
