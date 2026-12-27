@@ -70,7 +70,7 @@ import {
   type FactPayload,
 } from '../subgraph/subgraph-store.js';
 import { exportAllFacts } from './tr-cli-export-helper.js';
-import { exportWarnings, FORGOTTEN_UNREAD_NOTE, toMarkdown, unreadableNote } from './export-format.js';
+import { allNotes, exportWarnings, toMarkdown } from './export-format.js';
 import { applyWriteRouting, fetchBillingStatus } from '../billing/routing.js';
 import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 
@@ -576,36 +576,31 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
   // tr-cli.ts already includes `fs.readFileSync` (status command), and
   // adding outbound HTTP here would trip the OpenClaw scanner's
   // potential-exfiltration rule. See tr-cli-export-helper.ts.
-  const { facts: allFacts, unreadable } = await exportAllFacts(
+  const { facts: allFacts, unreadable, changed } = await exportAllFacts(
     ctx.walletAddress,
     ctx.authKeyHex,
     ctx.encryptionKey,
     forgottenRows(ctx.forgotten),
   );
-  const forgottenUnread = ctx.forgotten.unreadable;
-  if (unreadable > 0) {
-    process.stderr.write(`tr: ${unreadableNote(unreadable)}\n`);
-  }
-  if (forgottenUnread) {
-    process.stderr.write(`tr: ${FORGOTTEN_UNREAD_NOTE}\n`);
-  }
+  const gaps = { unreadable, changed, forgottenUnread: ctx.forgotten.unreadable };
+  for (const note of allNotes(gaps)) process.stderr.write(`tr: ${note}\n`);
   process.stderr.write(
     'tr: this is readable text, not encrypted. A file you make from it may be readable by others on this computer; ' +
       '`openclaw totalreclaw export` makes a file only you can read.\n',
   );
 
   if (format === 'markdown') {
-    log(toMarkdown(allFacts, unreadable, forgottenUnread));
+    log(toMarkdown(allFacts, gaps));
     return;
   }
 
   // json format (default — both --json mode and --format=json end up here)
   if (jsonMode) {
-    log(JSON.stringify({ count: allFacts.length, unreadable, ...exportWarnings(unreadable, forgottenUnread), facts: allFacts }));
+    log(JSON.stringify({ count: allFacts.length, unreadable, ...exportWarnings(gaps), facts: allFacts }));
   } else {
     log(JSON.stringify(allFacts, null, 2));
     // A bare array cannot say that rows are missing; the exit code does.
-    if (unreadable > 0) process.exitCode = 1;
+    if (unreadable > 0 || changed) process.exitCode = 1;
   }
 }
 

@@ -33,8 +33,14 @@ function fromHexBlob(hexBlob: string, encryptionKey: Buffer): string {
 interface FactRow {
   id: string;
   encryptedBlob: string;
+  /** Block time. */
   timestamp: string;
+  /** The time the client gave the write. */
+  createdAt?: string;
 }
+
+/** How far a block time can be behind this computer's clock and still count as "during the export". */
+const CLOCK_MARGIN_S = 600;
 
 /** What a removal leaves (nothing, zeros, or the marker) is not a memory. */
 function isRemovalStub(hex: string): boolean {
@@ -56,7 +62,7 @@ export async function exportAllFacts(
   authKeyHex: string,
   encryptionKey: Buffer,
   hidden?: (plaintexts: string[]) => Set<number>,
-): Promise<{ facts: ExportedFact[]; unreadable: number }> {
+): Promise<{ facts: ExportedFact[]; unreadable: number; changed: boolean }> {
   const relayUrl = CONFIG.serverUrl || 'https://api.totalreclaw.xyz';
   const subgraphUrl = `${relayUrl}/v1/subgraph`;
   const PAGE_SIZE = 1000;
@@ -102,13 +108,27 @@ export async function exportAllFacts(
     const after = lastId !== '';
     const { facts } = await gql<{ facts?: FactRow[] }>(
       after
-        ? `query($owner:Bytes!,$first:Int!,$lastId:String!){facts(where:{owner:$owner,isActive:true,id_gt:$lastId},first:$first,orderBy:id,orderDirection:asc){id encryptedBlob timestamp}}`
-        : `query($owner:Bytes!,$first:Int!){facts(where:{owner:$owner,isActive:true},first:$first,orderBy:id,orderDirection:asc){id encryptedBlob timestamp}}`,
+        ? `query($owner:Bytes!,$first:Int!,$lastId:String!){facts(where:{owner:$owner,isActive:true,id_gt:$lastId},first:$first,orderBy:id,orderDirection:asc){id encryptedBlob timestamp createdAt}}`
+        : `query($owner:Bytes!,$first:Int!){facts(where:{owner:$owner,isActive:true},first:$first,orderBy:id,orderDirection:asc){id encryptedBlob timestamp createdAt}}`,
       after ? { owner: walletAddress, first: size, lastId } : { owner: walletAddress, first: size },
     );
     if (!Array.isArray(facts)) throw new Error('export could not read the vault (no facts in the answer); nothing was exported. Try again.');
     return facts;
   };
+
+  /** The newest rows by block time. */
+  const readNewest = async (first: number): Promise<FactRow[]> => {
+    const { facts } = await gql<{ facts?: FactRow[] }>(
+      `query($owner:Bytes!,$first:Int!){facts(where:{owner:$owner,isActive:true},first:$first,orderBy:timestamp,orderDirection:desc){id encryptedBlob timestamp createdAt}}`,
+      { owner: walletAddress, first },
+    );
+    if (!Array.isArray(facts)) throw new Error('export could not read the vault (no facts in the answer); nothing was exported. Try again.');
+    return facts;
+  };
+
+  const startedAt = Math.floor(Date.now() / 1000);
+  let pages = 0;
+  let changed = false;
 
   // Only an empty page ends the read: a relay may answer with fewer rows than asked.
   for (;;) {
@@ -124,7 +144,26 @@ export async function exportAllFacts(
     const next = page[page.length - 1].id;
     if (next <= lastId) throw new Error('export could not read the vault (the pages did not advance); nothing was exported. Try again.');
     rows.push(...page);
+    pages++;
     lastId = next;
+  }
+
+  // Pages are read one after another. A memory replaced in between gets a new
+  // id that can sort before the pages already read: read the newest rows again.
+  if (pages > 1) {
+    let first = size;
+    let newest: FactRow[];
+    try {
+      newest = await readNewest(first);
+    } catch (err) {
+      if (first === RETRY_PAGE_SIZE) throw err;
+      first = RETRY_PAGE_SIZE;
+      newest = await readNewest(first);
+    }
+    const have = new Set(rows.map((r) => r.id));
+    rows.push(...newest.filter((r) => !have.has(r.id)));
+    changed = newest.length >= first
+      && Math.min(...newest.map((r) => parseInt(r.timestamp, 10) || 0)) > startedAt - CLOCK_MARGIN_S;
   }
 
   const read: Array<{ id: string; plain: string; timestamp: string }> = [];
@@ -136,7 +175,7 @@ export async function exportAllFacts(
     const id = toPayloadId(walletAddress, f.id);
     if (keep.get(id) !== f || isRemovalStub(f.encryptedBlob)) continue;
     try {
-      read.push({ id, plain: fromHexBlob(f.encryptedBlob, encryptionKey), timestamp: f.timestamp });
+      read.push({ id, plain: fromHexBlob(f.encryptedBlob, encryptionKey), timestamp: f.createdAt ?? f.timestamp });
     } catch {
       unreadable++;
     }
@@ -156,5 +195,5 @@ export async function exportAllFacts(
   if (unreadable > 0 && allFacts.length === 0) {
     throw new Error(`export could not decrypt any of the ${unreadable} memories in the vault; nothing was exported.`);
   }
-  return { facts: allFacts, unreadable };
+  return { facts: allFacts, unreadable, changed };
 }

@@ -7,10 +7,11 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { FORGOTTEN_UNREAD_NOTE, unreadableNote } from './export-format.js';
+import { allNotes, type ExportGaps } from './export-format.js';
 
-const PREFIX = 'openclaw-export-';
-const UNFINISHED = /^openclaw-export-.*\.tmp$/;
+// The name of every client. Not `totalreclaw-export-`: older Hermes versions remove those.
+const PREFIX = 'totalreclaw-memories-';
+const UNFINISHED = /^totalreclaw-memories-.*\.tmp$/;
 const UNFINISHED_AGE_MS = 3_600_000;
 
 /** Removes what a killed export left behind. Finished exports are never removed. */
@@ -43,8 +44,7 @@ function publish(tmp: string, file: string): boolean {
 /**
  * Writes a new file with mode 0600 in `<stateDir>/exports` (0700). The file has
  * its name only when it is whole. Never writes over a file and never through a
- * link. The name is not the one the MCP server and Hermes use, because they
- * remove their own old exports.
+ * link.
  */
 export function writeExportFile(stateDir: string, extension: 'json' | 'md', content: string, now = new Date()): string {
   const dir = path.join(stateDir, 'exports');
@@ -74,14 +74,13 @@ export function writeExportFile(stateDir: string, extension: 'json' | 'md', cont
 }
 
 /** What `openclaw totalreclaw export` prints. */
-export function exportReport(count: number, unreadable: number, file: string | null, forgottenUnread = false): string {
-  const warning =
-    (unreadable > 0 ? `${unreadableNote(unreadable)}\n` : '') +
-    (forgottenUnread ? `${FORGOTTEN_UNREAD_NOTE}\n` : '');
+export function exportReport(count: number, gaps: ExportGaps, file: string | null): string {
+  const warning = allNotes(gaps).map((n) => `${n}\n`).join('');
   if (file === null) return `${warning}There are no memories to export.\n`;
   return (
     `${warning}Exported ${count} memories to ${file}\n` +
     'The file is readable text, not encrypted: anyone who can read it can read your memories. ' +
-    'TotalReclaw does not delete it.\n'
+    'Move it to a safe place and delete it when you no longer need it. TotalReclaw does not delete it.\n' +
+    'Memories saved in the last few minutes may not be in it yet.\n'
   );
 }

@@ -4065,23 +4065,23 @@ const plugin = {
                   throw new Error('Auth credentials are not available. Pair first (`openclaw totalreclaw pair`).');
                 }
                 const forgotten = forgottenList();
-                const { facts, unreadable } = await exportAllFacts(
+                const { facts, unreadable, changed } = await exportAllFacts(
                   accountOwner(), authKeyHex, encryptionKey, forgottenRows(forgotten),
                 );
-                const forgottenUnread = !!forgotten?.unreadable;
+                const gaps = { unreadable, changed, forgottenUnread: !!forgotten?.unreadable };
                 const now = new Date();
                 const path = facts.length === 0 ? null : writeExportFile(
                   nodePath.dirname(CREDENTIALS_PATH),
                   opts.format === 'json' ? 'json' : 'md',
-                  toFileContent(facts, unreadable, opts.format, now, forgottenUnread),
+                  toFileContent(facts, gaps, opts.format, now),
                   now,
                 );
                 process.stdout.write(opts.json
                   ? JSON.stringify({
-                      ok: true, count: facts.length, unreadable, ...exportWarnings(unreadable, forgottenUnread), path,
-                      ...(path ? { note: 'The file is readable text, not encrypted.' } : {}),
+                      ok: true, count: facts.length, unreadable, ...exportWarnings(gaps), path,
+                      ...(path ? { note: 'The file is readable text, not encrypted. Keep it safe and delete it when no longer needed. Memories saved in the last few minutes may not be in it yet.' } : {}),
                     }) + '\n'
-                  : exportReport(facts.length, unreadable, path, forgottenUnread));
+                  : exportReport(facts.length, gaps, path));
               } catch (err: unknown) {
                 const message = err instanceof Error ? err.message : String(err);
                 if (opts.json) process.stdout.write(JSON.stringify({ ok: false, error: message }) + '\n');

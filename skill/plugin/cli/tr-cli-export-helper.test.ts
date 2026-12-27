@@ -38,7 +38,8 @@ globalThis.fetch = (async () => new Response('', { status: 503 })) as typeof fet
 await assert.rejects(exportAllFacts(owner, 'k', key), /export could not read/);
 
 // Every page read: the facts come back.
-const later = [JSON.stringify({ data: { facts: [row(1000)] } }), JSON.stringify({ data: { facts: [] } })];
+// Second page, the empty one, then the newest rows again.
+const later = [[row(1000)], [], [row(1000)]].map((facts) => JSON.stringify({ data: { facts } }));
 let calls = 0;
 globalThis.fetch = (async () => new Response(++calls === 1 ? firstPage : later[calls - 2])) as typeof fetch;
 const whole = await exportAllFacts(owner, 'k', key);
@@ -62,6 +63,6 @@ await assert.rejects(exportAllFacts(owner, 'k', key), /could not decrypt any of 
 
 // An empty vault stays an empty list.
 page([]);
-assert.deepEqual(await exportAllFacts(owner, 'k', key), { facts: [], unreadable: 0 });
+assert.deepEqual(await exportAllFacts(owner, 'k', key), { facts: [], unreadable: 0, changed: false });
 
 console.log('tr-cli-export-helper.test: ok');

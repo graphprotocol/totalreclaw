@@ -38,7 +38,20 @@ export interface ExportedFact {
   confidence?: number;
   expires_at?: string;
   superseded_by?: string;
+  /** The whole stored object of a memory that is not in the current format. */
+  stored?: Record<string, unknown>;
 }
+
+/** Why an export may miss something, or hold more than it should. */
+export interface ExportGaps {
+  unreadable: number;
+  /** More memories changed during the read than could be read again. */
+  changed?: boolean;
+  forgottenUnread?: boolean;
+}
+
+const TYPES = ['claim', 'preference', 'directive', 'commitment', 'episode', 'summary'];
+const SOURCES = ['user', 'user-inferred', 'assistant', 'external', 'derived', 'unknown'];
 
 const text = (value: unknown): string | undefined =>
   typeof value === 'string' && value ? value : undefined;
@@ -68,15 +81,19 @@ export function toExportedFact(id: string, plain: string, storedAt: string): Exp
     ?? (shortKeys
       ? V0_CATEGORY_TO_V1_TYPE[String(raw.c)] ?? 'claim'
       : normalizeToV1Type(text(nested.type) ?? 'claim'));
+  const objects = (list: unknown[]) => list.map(record);
   const entities = Array.isArray(raw.entities)
-    ? (raw.entities as ExportedFact['entities'])
+    ? (objects(raw.entities).filter((e) => typeof e.name === 'string') as ExportedFact['entities'])
     : Array.isArray(raw.e)
-      ? (raw.e as Array<{ n: string; tp: string; r?: string }>).map((e) => ({
+      ? (objects(raw.e).filter((e) => typeof e.n === 'string') as Array<{ n: string; tp: string; r?: string }>).map((e) => ({
           name: e.n,
           type: e.tp,
           ...(e.r ? { role: e.r } : {}),
         }))
       : undefined;
+
+  const current = typeof raw.text === 'string' && TYPES.includes(String(raw.type))
+    && (raw.schema_version === undefined || raw.schema_version === null || raw.schema_version === '1.0');
 
   // Some early current-format rows hold importance from 0 to 1.
   const fraction = typeof raw.importance === 'number' && raw.importance > 0 && raw.importance < 1;
@@ -101,6 +118,8 @@ export function toExportedFact(id: string, plain: string, storedAt: string): Exp
     confidence: v1 && typeof raw.confidence === 'number' ? raw.confidence : undefined,
     expires_at: v1 ? text(raw.expires_at) : undefined,
     superseded_by: v1 ? text(raw.superseded_by) : undefined,
+    // Nothing of an older or unknown format is lost.
+    stored: !current && Object.keys(raw).length > 0 ? raw : undefined,
   };
   return JSON.parse(JSON.stringify(fact)) as ExportedFact;
 }
@@ -113,11 +132,26 @@ export const unreadableNote = (unreadable: number): string =>
 export const FORGOTTEN_UNREAD_NOTE =
   'The list of forgotten memories cannot all be read, so this export may hold memories that were forgotten.';
 
-export function toMarkdown(facts: ExportedFact[], unreadable: number, forgottenUnread = false): string {
-  if (facts.length === 0) return '*No memories stored.*';
+export const CHANGED_NOTE =
+  'INCOMPLETE: the memories changed while they were read, so this export may miss some. Export again.';
+
+/** The reasons why memories may be missing, in words. */
+export const missingNotes = (gaps: ExportGaps): string[] => [
+  ...(gaps.unreadable > 0 ? [unreadableNote(gaps.unreadable)] : []),
+  ...(gaps.changed ? [CHANGED_NOTE] : []),
+];
+
+export const allNotes = (gaps: ExportGaps): string[] => [
+  ...missingNotes(gaps),
+  ...(gaps.forgottenUnread ? [FORGOTTEN_UNREAD_NOTE] : []),
+];
+
+export function toMarkdown(facts: ExportedFact[], gaps: ExportGaps): string {
+  const warnings = allNotes(gaps).map((w) => `**${w}**\n\n`).join('');
+  if (facts.length === 0) return `${warnings}*No memories stored.*`;
   const lines = facts.map((f) => {
     const about = Object.entries(f)
-      .filter(([key]) => !['id', 'text', 'type', 'timestamp', 'entities', 'metadata'].includes(key))
+      .filter(([key]) => !['id', 'text', 'type', 'timestamp', 'entities', 'metadata', 'stored'].includes(key))
       .map(([key, value]) => `${key}: ${oneLine(String(value))}`);
     // A session summary keeps much of its content here.
     for (const [key, value] of Object.entries(f.metadata)) {
@@ -127,41 +161,44 @@ export function toMarkdown(facts: ExportedFact[], unreadable: number, forgottenU
     if (f.entities) about.push(`entities: ${f.entities.map((e) => oneLine(`${e.name} (${e.type})`)).join(', ')}`);
     return `- **[${f.type}]** ${oneLine(f.text)}\n  ${[`id: ${f.id}`, ...about].join(' | ')}`;
   });
-  const warnings = [
-    ...(unreadable > 0 ? [unreadableNote(unreadable)] : []),
-    ...(forgottenUnread ? [FORGOTTEN_UNREAD_NOTE] : []),
-  ].map((w) => `**${w}**\n\n`).join('');
   return `# Exported Memories (${facts.length})\n\n${warnings}${lines.join('\n')}`;
 }
 
 /** What the JSON file and the JSON answers say about an export that may be wrong. */
-export const exportWarnings = (unreadable: number, forgottenUnread: boolean): Record<string, unknown> => ({
-  ...(unreadable > 0 ? { incomplete: true, incomplete_note: unreadableNote(unreadable) } : {}),
-  ...(forgottenUnread ? { forgotten_check: FORGOTTEN_UNREAD_NOTE } : {}),
-});
+export function exportWarnings(gaps: ExportGaps): Record<string, unknown> {
+  const missing = missingNotes(gaps);
+  return {
+    ...(gaps.changed ? { changed_during_export: true } : {}),
+    ...(missing.length > 0 ? { incomplete: true, incomplete_note: missing.join(' ') } : {}),
+    ...(gaps.forgottenUnread ? { forgotten_check: FORGOTTEN_UNREAD_NOTE } : {}),
+  };
+}
 
-function countBy(facts: ExportedFact[], key: 'type' | 'source'): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const f of facts) {
-    const value = f[key];
-    if (value) out[value] = (out[value] ?? 0) + 1;
-  }
-  return out;
+function summarize(facts: ExportedFact[]): Record<string, Record<string, number>> {
+  const count = (key: 'type' | 'source'): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const f of facts) {
+      // A stored source is free text; only the names of the taxonomy are repeated here.
+      const value = f[key] ?? 'unknown';
+      const name = key === 'type' || SOURCES.includes(value) ? value : 'other';
+      out[name] = (out[name] ?? 0) + 1;
+    }
+    return out;
+  };
+  return { by_type: count('type'), by_source: count('source') };
 }
 
 /** The content of an export file. The JSON form is `totalreclaw-export` version 1. */
-export function toFileContent(
-  facts: ExportedFact[], unreadable: number, format: ExportFormat, now: Date, forgottenUnread = false,
-): string {
-  if (format === 'markdown') return `${toMarkdown(facts, unreadable, forgottenUnread)}\n`;
+export function toFileContent(facts: ExportedFact[], gaps: ExportGaps, format: ExportFormat, now: Date): string {
+  if (format === 'markdown') return `${toMarkdown(facts, gaps)}\n`;
   return `${JSON.stringify({
     format: 'totalreclaw-export',
     version: 1,
     exported_at: now.toISOString(),
     count: facts.length,
-    ...(unreadable > 0 ? { unreadable } : {}),
-    ...exportWarnings(unreadable, forgottenUnread),
-    summary: { by_type: countBy(facts, 'type'), by_source: countBy(facts, 'source') },
+    ...(gaps.unreadable > 0 ? { unreadable: gaps.unreadable } : {}),
+    ...exportWarnings(gaps),
+    summary: summarize(facts),
     facts,
   }, null, 2)}\n`;
 }

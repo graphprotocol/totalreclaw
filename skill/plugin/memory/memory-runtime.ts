@@ -569,10 +569,11 @@ export function buildPromptSection(
   // result, which is a part of the vault, as one.
   if (hasSearch) {
     out.push(
-      'If the user asks to export or download their memories: you cannot make the export, and search results are not one. ' +
+      'If the user asks to export, back up, download or move their memories: you cannot make the export, and search results are not one. ' +
         'Tell them to run `openclaw totalreclaw export` in a terminal on the computer that runs OpenClaw; it saves a file ' +
         'that only their user can read. Without a terminal: app.totalreclaw.xyz, unlock with the recovery phrase, ' +
-        'Settings, Export. Never ask for the phrase in the chat.',
+        'Settings, Export. Never ask for the phrase in the chat. ' +
+        'A question about what you know or remember about them is a search, not an export.',
     );
   }
 
