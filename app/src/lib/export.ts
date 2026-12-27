@@ -56,7 +56,9 @@ function exportedFact(item: VaultItem): Record<string, unknown> {
   if (c.reasoning) base.reasoning = c.reasoning;
   if (c.expires_at) base.expires_at = c.expires_at;
   if (c.confidence != null) base.confidence = c.confidence;
-  if (c.superseded_by) base.superseded_by = c.superseded_by;
+  // Stored as `superseded_by`, and it is the id of the OLDER copy this memory
+  // replaced. The name reads as the opposite, so the file says `replaces`.
+  if (c.superseded_by) base.replaces = c.superseded_by;
   if (c.entities?.length) base.entities = c.entities;
   // Additive fields the MCP export doesn't carry (importers ignore them).
   if (c.agent_name) base.agent_name = c.agent_name;
