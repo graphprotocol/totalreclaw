@@ -2200,7 +2200,7 @@ async function handleExportSubgraph(state: SubgraphState, args: unknown): Promis
         owner,
         stateDir: stateDirPath(),
         readPage: (after, size) => readActiveRowsPage(owner, after, size, state.serverUrl, authKeyHex),
-        readNewest: () => searchSubgraphBroadened(owner, 1000, state.serverUrl, authKeyHex),
+        readNewest: (size) => searchSubgraphBroadened(owner, size, state.serverUrl, authKeyHex),
         ownRows: () => recentWrites.entriesFor(owner),
         pendingRows: () => recentWrites.pendingFor(owner),
         knownIds: (ids) => readKnownIds(owner, ids, state.serverUrl, authKeyHex),

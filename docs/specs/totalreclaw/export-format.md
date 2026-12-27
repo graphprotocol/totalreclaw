@@ -6,7 +6,7 @@ This is THE export format of TotalReclaw. A later import reads it. The MCP serve
 
 Every ACTIVE memory of the account, decrypted on the user's computer, oldest first. Not in it: removed (tombstoned) rows, memories on the forgotten list, and the plugin's digest rows. Session summaries are ordinary memories of type `summary`.
 
-A read that fails is an error and nothing is written. Rows that cannot be decrypted are counted in `unreadable`, and the answer and the file then have `incomplete: true` and `incomplete_note`, which says to try again. When the forgotten list cannot all be read, they have `forgotten_check`. Also `incomplete`: `unconfirmed` (a change made here has no known outcome yet, so its new text is missing) and `changed_during_export` (more rows changed during a read of several pages than could be read again). A row that stores an empty text counts as unreadable.
+An export is not one fixed moment: the vault is read in several requests, and an index server that is behind the others can leave a just-replaced memory out. A read that fails is an error and nothing is written. Rows that cannot be decrypted are counted in `unreadable`, and the answer and the file then have `incomplete: true` and `incomplete_note`, which says to try again. When the forgotten list cannot all be read, they have `forgotten_check`. Also `incomplete`: `unconfirmed` (a change made here has no known outcome yet, so its new text is missing) and `changed_during_export` (more rows changed during a read of several pages than could be read again). A row that stores an empty text counts as unreadable.
 
 ## The file
 

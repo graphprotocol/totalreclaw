@@ -385,3 +385,26 @@ test('when a small export cannot be saved, it is still shown and that is said', 
   expect(out.file_error).toContain('No file was saved');
   expect(out).not.toHaveProperty('export_path');
 });
+
+test('an index that cannot serve 1000 rows still gives an export', async () => {
+  rows = Array.from({ length: 350 }, (_v, n) => row(n, claim(`memory ${n}`)));
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (u: never, init: { body: string }) =>
+    JSON.parse(init.body).variables.first > 100 ? new Response('too slow', { status: 502 }) : real(u, init as never)) as typeof fetch;
+  const out = await run();
+  expect(out).toMatchObject({ count: 350, isError: false });
+});
+
+test('a change confirmed while the index is asked about own rows is in the export', async () => {
+  rows = [row(1, claim('old text'))];
+  recentWrites.recordWrite(OWNER, written(5, claim('just saved')));
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (u: never, init: { body: string }) => {
+    if (init.body.includes('KnownRows')) {
+      recentWrites.recordTombstone(OWNER, id(1));
+      recentWrites.recordWrite(OWNER, written(6, claim('new text')));
+    }
+    return real(u, init as never);
+  }) as typeof fetch;
+  expect((await run()).facts.map((f: { text: string }) => f.text).sort()).toEqual(['just saved', 'new text']);
+});

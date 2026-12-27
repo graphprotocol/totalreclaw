@@ -13,6 +13,7 @@ import path from 'node:path';
 import { blobIsPinned, isDigestBlob, readBlobUnified, recallType } from '../claims-helper.js';
 import { readAllPages, type VaultRow } from '../forget/sweep.js';
 import { RECALL_DATA_NOTE, RECALL_DATA_SOURCE } from '../recall-format.js';
+import { RelayReadBlocked } from './read-block.js';
 import { toPayloadId } from './fact-ids.js';
 
 /** As Hermes: larger exports go to a file, so the host does not cut them. */
@@ -54,8 +55,8 @@ export interface ExportedMemory {
 export interface ExportDeps {
   owner: string;
   readPage(afterId: string | null, size: number): Promise<VaultRow[]>;
-  /** The newest active rows by block time, at most NEWEST_ROWS. Throws. */
-  readNewest(): Promise<VaultRow[]>;
+  /** The newest active rows by block time, at most `size`. Throws. */
+  readNewest(size: number): Promise<VaultRow[]>;
   /** Rows this process wrote; the index may not list them yet. */
   ownRows(): VaultRow[];
   /** Rows sent with no known outcome yet, or being sent. */
@@ -73,6 +74,8 @@ export interface ExportDeps {
 }
 
 const NEWEST_ROWS = 1000;
+/** For an index that cannot serve NEWEST_ROWS. */
+const NEWEST_ROWS_RETRY = 100;
 
 const isStub = (hex: string): boolean => /^(0x)?0*$/i.test(hex);
 
@@ -156,9 +159,18 @@ export async function collectMemories(deps: ExportDeps): Promise<Collected> {
   // Pages are read one after another. A memory replaced in between gets a new
   // id that can sort before the page already read, so the newest rows are read again.
   if (calls > 1) {
-    const newest = await deps.readNewest();
+    let size = NEWEST_ROWS;
+    let newest: VaultRow[];
+    try {
+      newest = await deps.readNewest(size);
+    } catch (err) {
+      // A paused account is not asked again.
+      if (err instanceof RelayReadBlocked) throw err;
+      size = NEWEST_ROWS_RETRY;
+      newest = await deps.readNewest(size);
+    }
     walked.push(...newest.filter((row) => !read.has(idOf(row))));
-    changed = newest.length >= NEWEST_ROWS && Math.min(...newest.map(blockTime)) > newestOfFirstPage;
+    changed = newest.length >= size && Math.min(...newest.map(blockTime)) > newestOfFirstPage;
     for (const row of newest) read.add(idOf(row));
   }
   // Own writes the index did not return. One it knows as removed was removed by someone else.
@@ -166,6 +178,9 @@ export async function collectMemories(deps: ExportDeps): Promise<Collected> {
   if (own.length > 0) {
     const known = await deps.knownIds(own.map(idOf));
     walked.push(...own.filter((row) => known.get(idOf(row)) !== false));
+    // A change confirmed during that wait: the old row is removed, so take the new one.
+    const asked = new Set(own.map(idOf));
+    walked.push(...deps.ownRows().filter((row) => !read.has(idOf(row)) && !asked.has(idOf(row))));
   }
 
   const removed = deps.removed();
