@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 APPLY_SOURCE_WEIGHTS_DEFAULT = False
 
 import json as _json
+import os
 
 import totalreclaw_core as _core
 
@@ -570,6 +571,13 @@ MAX_BATCH_BYTES: int = 32_000
 MAX_BATCH_GROUP_COUNT: int = 15
 
 
+def _json_bytes(value: Any) -> int:
+    """Bytes of *value* as the claim blob writes it (UTF-8 JSON)."""
+    return len(_json.dumps(
+        value, ensure_ascii=False, default=lambda o: getattr(o, "__dict__", None) or str(o),
+    ).encode("utf-8", "replace"))
+
+
 def estimate_payload_bytes(
     payload: dict, tag_count: Optional[Callable[[dict], int]] = None
 ) -> int:
@@ -579,7 +587,8 @@ def estimate_payload_bytes(
     ``est ≥ real``, in ``test_batch_sizing_rc4.py``). Terms:
 
       * fixed overhead (scalar fields + cipher nonce/tag) — ``_BYTES_FIXED_OVERHEAD``;
-      * the encrypted claim blob ≈ ciphertext of ``text`` + ``extra_metadata``;
+      * the encrypted claim blob ≈ ciphertext of every stored text field:
+        ``text``, ``reasoning``, ``entities``, ``agent_name``, ``extra_metadata``;
       * the blind indices — the dominant, entropy-dependent term — bounded by
         the ACTUAL tag count × per-index wire cost (a char-linear estimate
         cannot bound this, hence the PR #461 review NO-GO). The count comes
@@ -596,13 +605,21 @@ def estimate_payload_bytes(
     # (build_canonical_claim_v1 uses ensure_ascii=False), so the blob term must
     # count UTF-8 bytes, not code points — CJK ≈3B/char, emoji ≈4B/cp (PR #461
     # re-review Finding A). ASCII is unaffected (len == utf-8 length).
-    est = _BYTES_FIXED_OVERHEAD + len(text.encode("utf-8"))
+    est = _BYTES_FIXED_OVERHEAD + _json_bytes(text)
+
+    # Stored in the same blob. Core cuts the reason and the entity list, so
+    # counting all of them can only give a smaller batch.
+    extra = {k: payload[k] for k in ("reasoning", "entities", "agent_name") if payload.get(k)}
+    if "agent_name" not in extra and os.environ.get("TOTALRECLAW_AGENT_NAME"):
+        extra["agent_name"] = os.environ["TOTALRECLAW_AGENT_NAME"]
+    if extra:
+        est += int(_json_bytes(extra) * 1.5)
 
     meta = payload.get("extra_metadata")
     if isinstance(meta, dict) and meta:
         # Crystal facts carry key_outcomes / open_threads / topics in the
         # encrypted blob — count them (1.5× for JSON + cipher slack).
-        est += int(len(_json.dumps(meta)) * 1.5)
+        est += int(_json_bytes(meta) * 1.5)
 
     n_indices = None
     if tag_count is not None:
@@ -612,7 +629,7 @@ def estimate_payload_bytes(
             n_indices = None
     if n_indices is None:
         # Conservative fallback: ~2 stemmed indices per ~6-char word.
-        n_indices = int(len(text) / 3)
+        n_indices = int(len(text) / 3) + len(payload.get("entities") or [])
     est += n_indices * _BYTES_PER_BLIND_INDEX
 
     if payload.get("embedding"):
