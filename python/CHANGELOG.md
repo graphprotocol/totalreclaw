@@ -10,10 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Needs a relay that accepts keyed search tags and a subgraph that has `indexScheme`. Needs `totalreclaw-core` 3.0.
 
-### Added
-
-- **Import of TotalReclaw's own export files** (`totalreclaw_import_from` with source `totalreclaw`). Every plan, within the monthly limit; no model reads the file. The first call previews and writes nothing; after your answer it imports. Forgotten and sensitive memories are stored only when you name them.
-
 ### Changed
 
 - **Search tags are made with your key.** The words, names and content fingerprints that are used for search are now keyed tags (index scheme 1), for every new and changed memory, and every search uses them.
