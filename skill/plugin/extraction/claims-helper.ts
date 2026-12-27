@@ -9,7 +9,6 @@
  * `canonicalizeClaim()` in @totalreclaw/core.
  */
 
-import { entityTag } from '../crypto/vault-crypto.js';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import type {
@@ -905,20 +904,3 @@ export function shouldRecompile(input: RecompileGuardInput): boolean {
 // Entity trapdoors
 // ---------------------------------------------------------------------------
 
-/**
- * Compute entity trapdoors for every entity on a fact, deduplicated.
- * Returns an empty array when the fact has no entities.
- */
-export function computeEntityTrapdoors(entities: readonly ExtractedEntity[] | undefined, encryptionKey: Buffer): string[] {
-  if (!entities || entities.length === 0) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const e of entities) {
-    const td = entityTag(e.name, encryptionKey);
-    if (!seen.has(td)) {
-      seen.add(td);
-      out.push(td);
-    }
-  }
-  return out;
-}

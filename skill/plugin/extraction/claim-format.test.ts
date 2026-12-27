@@ -15,7 +15,6 @@
 import crypto from 'node:crypto';
 import {
   buildCanonicalClaim,
-  computeEntityTrapdoors,
   mapTypeToCategory,
   readClaimFromBlob,
 } from './claims-helper.js';
@@ -142,26 +141,6 @@ assert(mapTypeToCategory('rule') === 'rule', 'category: v0 rule → rule');
   });
   const parsed = JSON.parse(canonical) as Record<string, unknown>;
   assertEq(parsed.type, 'claim', 'v1: legacy "decision" coerced to "claim"');
-}
-
-// ---------------------------------------------------------------------------
-// Entity trapdoors
-// ---------------------------------------------------------------------------
-
-// Multi-entity dedup: two references to the same name → one trapdoor.
-{
-  const td = computeEntityTrapdoors([
-    { name: 'Pedro', type: 'person' },
-    { name: 'pedro', type: 'person' },
-    { name: '  PEDRO ', type: 'person' },
-  ], Buffer.alloc(32));
-  assert(td.length === 1, 'trapdoors: three aliases dedup to one');
-}
-
-// Empty / undefined inputs → empty array.
-{
-  assert(computeEntityTrapdoors(undefined).length === 0, 'trapdoors: undefined → []', Buffer.alloc(32));
-  assert(computeEntityTrapdoors([]).length === 0, 'trapdoors: empty array → []', Buffer.alloc(32));
 }
 
 // ---------------------------------------------------------------------------
