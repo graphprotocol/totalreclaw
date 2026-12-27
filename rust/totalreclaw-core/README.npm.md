@@ -44,9 +44,9 @@ const key = randomBytes(32).toString('hex');
 const blob = core.encrypt('prefers dark mode', key); // base64: nonce || tag || ciphertext
 console.log(core.decrypt(blob, key));                 // 'prefers dark mode'
 
-// Blind indices: hex SHA-256 hashes of the normalized tokens and their stems.
-// The server matches on these. They are unkeyed, so a word list reverses them.
-console.log(core.generateBlindIndices('prefers dark mode'));
+// Search tags: HMAC-SHA256 of the word stems, under a key derived from the
+// vault's encryption key. The server matches on them without reading the words.
+console.log(new core.WasmBlindIndexer(key).stemTags('prefers dark mode'));
 ```
 
 Browser:
@@ -61,9 +61,9 @@ await init(); // fetches totalreclaw_core_bg.wasm from next to the module
 
 Function names below are the JavaScript exports. Most functions take and return plain strings (hex keys, base64 blobs, JSON); see `totalreclaw_core.d.ts` for exact signatures.
 
-- **Encryption and indexing**: `encrypt`, `decrypt`, `generateBlindIndices`, `generateContentFingerprint`, `normalizeText`, `computeAuthKeyHash`.
+- **Encryption and indexing**: `encrypt`, `decrypt`, `WasmBlindIndexer`, `generateContentFingerprintV2`, `normalizeText`, `computeAuthKeyHash`.
 - **Key derivation**: `deriveKeysFromMnemonic`, `deriveLshSeed`, `deriveBundleFromMnemonic`, plus `parseBundleV1` / `validateBundleV1` for credential bundles.
-- **Store and search**: `prepareFact`, `prepareTombstone`, `encodeFactProtobuf`, `canonicalizeClaim`, `generateSearchTrapdoors`, `parseSearchResponse`, `rerank`, `rerankWithConfig`, `decryptAndRerank`, `cosineSimilarity`.
+- **Store and search**: `encodeFactProtobufKeyed`, `encodeTombstoneProtobufKeyed`, `canonicalizeClaim`, `generateSearchTrapdoorsKeyed`, `parseSearchResponse`, `rerank`, `rerankWithConfig`, `decryptAndRerank`, `cosineSimilarity`.
 - **Wallet and ERC-4337**: `deriveEoa`, `deriveEoaAddress`, `encodeSingleCall`, `encodeBatchCall`, `hashUserOp`, `signUserOp`.
 - **Dedup, contradictions and pins**: `detectContradictions`, `resolvePair`, `resolveWithCandidates`, `classifyPinIntent`, `isPinnedClaim`, decision-log helpers.
 - **Extraction prompts**: `getExtractionSystemPrompt`, `getCompactionSystemPrompt`, `getDebriefSystemPrompt`.

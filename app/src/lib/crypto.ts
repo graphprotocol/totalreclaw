@@ -161,6 +161,8 @@ async function fetchSmartAccountAddress(
  *   salt     = seed[0:32]
  *   authKey  = HKDF-SHA256(seed, salt, "totalreclaw-auth-key-v1",       32)
  *   encKey   = HKDF-SHA256(seed, salt, "totalreclaw-encryption-key-v1", 32)
+ *   lshSeed  = HKDF-SHA256(seed, salt, "openmemory-lsh-seed-v1",         32)
+ *   dedupKey = HKDF-SHA256(seed, salt, "openmemory-dedup-v1",            32)
  *   eoa      = keccak256(secp256k1_pubkey(BIP32(m/44'/60'/0'/0/0)))[-20:]
  *   wallet   = SimpleAccountFactory.getAddress(eoa, 0) [via relay]
  */
@@ -176,9 +178,12 @@ export async function deriveSessionKeys(
 
   const seed = await mnemonicToSeed(normalized); // 512-bit BIP-39 seed
   const salt = seed.slice(0, 32);
-  const [authKey, encryptionKey, eoaAddress] = await Promise.all([
+  const [authKey, encryptionKey, lshSeed, dedupKey, eoaAddress] = await Promise.all([
     hkdf(seed, salt, "totalreclaw-auth-key-v1", 32),
     hkdf(seed, salt, "totalreclaw-encryption-key-v1", 32),
+    // The same labels as core: the tags must equal the other clients' tags.
+    hkdf(seed, salt, "openmemory-lsh-seed-v1", 32),
+    hkdf(seed, salt, "openmemory-dedup-v1", 32),
     Promise.resolve(deriveEoaFromSeed(seed)),
   ]);
 
@@ -192,6 +197,7 @@ export async function deriveSessionKeys(
     authKey,
     encryptionKey,
     authKeyHex: bytesToHex(authKey),
+    tagKeys: { lshSeed, dedupKey },
     eoaAddress,
     walletAddress,
     chainId,

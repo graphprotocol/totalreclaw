@@ -78,9 +78,6 @@ dependencies = [
     # >=2.8.0rc2: `totalreclaw.fact_ids` (fact ids on DataEdge V1 and V2)
     # calls `lookup_ids`, `to_payload_id`, `select_fact_row` and
     # `confirm_lookup_*` with no local fallback; rc1 does not have them.
-    # >=2.8.0rc3: `generate_query_blind_indices` (query stop-word filter,
-    # internal plan 2026-12-01) first ships in core 2.8.0rc3. `search_facts`
-    # calls it with no fallback to the unfiltered function.
     # >=2.9.0rc1: the sealed local state files (#945) need `seal_local_file`,
     # `open_local_file` and `local_file_version`, and the complete forget
     # (#934) its new functions. With an older core nothing is sealed and
@@ -92,7 +89,9 @@ dependencies = [
     # >=2.9.0rc8: the extraction prompt keeps nothing about the memory itself.
     # >=2.9.0: two facts about one person are no duplicates because of the name.
     # >=3.0.0rc1: keyed search tags only (index scheme 1).
-    "totalreclaw-core>=3.0.0rc1,<4.0.0",
+    # >=3.0.0rc2: reads our own export files (rc1 has no reader).
+    # >=3.0.0rc3: no unkeyed function; the reader says each memory's place in the file.
+    "totalreclaw-core>=3.0.0rc3,<4.0.0",
     # <1: httpx 1.0 (pre-releases on PyPI since 2026-08-31, e.g. 1.0.dev6) is a
     # rewrite with no `httpx.HTTPStatusError`, which `relay.py` subclasses at
     # import time (`RelayReadError`, #662). Any `pip install --pre totalreclaw`

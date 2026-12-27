@@ -31,7 +31,6 @@ const wasmPath = resolve(
 );
 const wasm = require(wasmPath) as {
   normalizeEntityName: (name: string) => string;
-  deterministicEntityId: (name: string) => string;
   parseClaimOrLegacy: (decrypted: string) => string;
   canonicalizeClaim: (claimJson: string) => string;
   buildTemplateDigest: (claimsJson: string, nowUnix: bigint) => string;
@@ -51,7 +50,6 @@ const wasm = require(wasmPath) as {
 interface EntityVector {
   input: string;
   normalized: string;
-  entity_id: string;
 }
 interface CanonicalVector {
   input: string;
@@ -150,13 +148,6 @@ runCategory('entity_normalization', fixtures.entity_normalization.length, (recor
       `normalizeEntityName(${JSON.stringify(v.input)})`,
       v.normalized,
       norm
-    );
-    const id = wasm.deterministicEntityId(v.input);
-    record(
-      id === v.entity_id,
-      `deterministicEntityId(${JSON.stringify(v.input)})`,
-      v.entity_id,
-      id
     );
   }
 });

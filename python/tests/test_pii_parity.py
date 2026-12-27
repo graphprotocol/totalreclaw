@@ -59,3 +59,22 @@ def test_corpus_meets_prd04_g4_sizes() -> None:
     items = _items()
     assert len(items) >= 150
     assert {i["set"] for i in items} == {"negative", "positive"}
+
+
+_JOIN = json.loads(
+    (Path(__file__).parents[2] / "tests" / "parity" / "fixtures" / "sensitive-join-v1.json").read_text(encoding="utf-8")
+)["cases"]
+
+
+@pytest.mark.parametrize("case", _JOIN, ids=[c["name"] for c in _JOIN])
+def test_the_shared_join_cases(case):
+    """The same parts give the same decision on Hermes, MCP and the plugin."""
+    from totalreclaw import pii
+
+    details = [*case.get("details", []), *case.get("entries", [])]
+    memory = pii.check_memory(case["text"], case.get("reasoning"), details)
+    assert memory.decision == case["decision"]
+    if case.get("entries") and not case.get("reasoning") and not case.get("details"):
+        result, kept = pii.screen_summary(case["text"], {"key_outcomes": case["entries"]})
+        removed = len(kept["key_outcomes"]) < len(case["entries"])
+        assert ("block" if removed else result.decision) == case["decision"]

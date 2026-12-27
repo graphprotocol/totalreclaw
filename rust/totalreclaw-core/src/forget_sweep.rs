@@ -733,7 +733,7 @@ impl Batch {
     /// limit, or a long summary could never be cleaned.
     fn pair(&mut self, cleaned: &CleanedSummary) -> bool {
         let row = read_row(&cleaned.blob);
-        let tags = crate::blind::generate_blind_indices(&row.text).len()
+        let tags = crate::blind::stem_tag_count(&row.text)
             + object(&cleaned.blob)
                 .and_then(|o| field::<Vec<Value>>(&o, entities_key(&o)))
                 .map_or(0, |e| e.len());
@@ -1187,4 +1187,26 @@ pub fn rows_hits_json(rows_json: &str, entries_json: &str) -> Result<String, Str
 pub fn clean_summary_json(blob: &str, entries_json: &str) -> Result<String, String> {
     let entries: Vec<ForgottenEntry> = guard::parse_private("entries", entries_json)?;
     serde_json::to_string(&clean_summary(blob, &entries)).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cleaned_summary_is_sized_with_the_keyed_tags_of_its_text() {
+        // Split accents (NFD): the tokenizer joins them, so "é" and "éb" are
+        // words with a tag each.
+        let text = "cafe\u{301} e\u{301} e\u{301}b and the report";
+        let blob = serde_json::json!({ "text": text }).to_string();
+        let tags = crate::blind::BlindIndexer::new(&[7; 32]).unwrap().stem_tags(&read_row(&blob).text).len();
+        assert_eq!(tags, 4);
+
+        let mut batch = Batch::default();
+        assert!(batch.pair(&CleanedSummary { blob: blob.clone(), dropped: Vec::new(), lost_title: false }));
+        assert_eq!(
+            batch.bytes,
+            2 * BYTES_PER_CALL + blob.len() + tags * BYTES_PER_SEARCH_TAG + BYTES_PER_EMBEDDING
+        );
+    }
 }

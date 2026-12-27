@@ -82,7 +82,7 @@ def main() -> int:
 
     results: List[CategoryResult] = []
 
-    # ---- Category 1: entity normalization + deterministic IDs ----
+    # ---- Category 1: entity normalization ----
     def cat_entity(r: CategoryResult) -> None:
         for v in fixtures["entity_normalization"]:
             inp = v["input"]
@@ -92,13 +92,6 @@ def main() -> int:
                 f"normalize_entity_name({inp!r})",
                 v["normalized"],
                 norm,
-            )
-            ent_id = core.deterministic_entity_id(inp)
-            r.record(
-                ent_id == v["entity_id"],
-                f"deterministic_entity_id({inp!r})",
-                v["entity_id"],
-                ent_id,
             )
 
     results.append(run_category("entity_normalization", cat_entity))

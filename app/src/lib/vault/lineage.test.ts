@@ -64,4 +64,16 @@ describe("listChangedChains", () => {
     expect(chains[0].map((i) => i.claim.id)).toEqual(["P", "Q"]);
     expect(chains[1].map((i) => i.claim.id)).toEqual(["A", "B"]);
   });
+
+  it("goes by when the change was written, not by the date of the memory", () => {
+    // A pinned or retyped memory keeps its date, so both rows of a chain can carry an old one.
+    const at = (item: VaultItem, writtenAt: string): VaultItem => ({ ...item, writtenAt: new Date(writtenAt) });
+    const items = [
+      at(it_("old", "2025-01-01T00:00:00Z", "old2", false), "2026-06-01T00:00:00Z"),
+      at(it_("old2", "2025-01-01T00:00:00Z"), "2026-07-01T00:00:00Z"),
+      at(it_("new", "2026-01-01T00:00:00Z", "new2", false), "2026-02-01T00:00:00Z"),
+      at(it_("new2", "2026-01-01T00:00:00Z"), "2026-03-01T00:00:00Z"),
+    ];
+    expect(listChangedChains(items).map((c) => c[0].claim.id)).toEqual(["old", "new"]);
+  });
 });

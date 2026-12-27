@@ -1,6 +1,6 @@
-//! Content fingerprint (HMAC-SHA256 with NFC normalization).
-//!
-//! Matches `generateContentFingerprint()` in `mcp/src/subgraph/crypto.ts`.
+//! Content fingerprint (HMAC-SHA256 under `fpKeyV2`, index scheme 1) and the
+//! text normalizers. [`normalize_text`] is also the exact-match form of the
+//! forget guard and the same-fact judge.
 //!
 //! Normalization:
 //!   1. Unicode NFC normalization
@@ -8,13 +8,9 @@
 //!   3. Collapse whitespace (spaces/tabs/newlines to single space)
 //!   4. Trim leading/trailing whitespace
 
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::Result;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Normalize text for deterministic fingerprinting.
 ///
@@ -69,26 +65,25 @@ pub fn normalize_text_v2(text: &str) -> String {
 /// Content fingerprint v2 (index scheme 1):
 /// `hex(HMAC-SHA256(fpKeyV2, normalize_text_v2(text)))`, where
 /// `fpKeyV2 = HKDF(dedupKey, "", "totalreclaw-content-fp-v2")`.
-/// Not interchangeable with [`generate_content_fingerprint`] (v1).
 pub fn generate_content_fingerprint_v2(plaintext: &str, dedup_key: &[u8; 32]) -> Result<String> {
     let key = crate::crypto::derive_content_fp_key_v2(dedup_key)?;
     Ok(key.hmac_hex(normalize_text_v2(plaintext).as_bytes()))
 }
 
-/// Compute an HMAC-SHA256 content fingerprint.
-///
-/// Returns a 64-character hex string.
-pub fn generate_content_fingerprint(plaintext: &str, dedup_key: &[u8; 32]) -> String {
-    let normalized = normalize_text(plaintext);
-    let mut mac = HmacSha256::new_from_slice(dedup_key).expect("HMAC key length is always valid");
-    mac.update(normalized.as_bytes());
-    let result = mac.finalize().into_bytes();
-    hex::encode(result)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    type HmacSha256 = Hmac<Sha256>;
+
+    /// HMAC of `normalize_text`, the form the shared fixture pins the normalizer in.
+    fn hmac_of_normalized(text: &str, key: &[u8; 32]) -> String {
+        let mut mac = HmacSha256::new_from_slice(key).unwrap();
+        mac.update(normalize_text(text).as_bytes());
+        hex::encode(mac.finalize().into_bytes())
+    }
 
     #[test]
     fn test_fingerprint_parity() {
@@ -111,7 +106,7 @@ mod tests {
             let text = tc["text"].as_str().unwrap();
             let expected = tc["fingerprint"].as_str().unwrap();
 
-            let result = generate_content_fingerprint(text, &dedup_key);
+            let result = hmac_of_normalized(text, &dedup_key);
             assert_eq!(
                 result, expected,
                 "Fingerprint mismatch for text: {:?}",
@@ -124,8 +119,8 @@ mod tests {
     fn test_normalization_collapses_whitespace() {
         // Two texts that normalize to the same thing should produce the same fingerprint
         let key = [0u8; 32];
-        let fp1 = generate_content_fingerprint("hello  world", &key);
-        let fp2 = generate_content_fingerprint("  hello   world  ", &key);
+        let fp1 = hmac_of_normalized("hello  world", &key);
+        let fp2 = hmac_of_normalized("  hello   world  ", &key);
         assert_eq!(fp1, fp2);
     }
 }

@@ -140,7 +140,7 @@ class TestPiiModule:
 
 REASON_TEXT = "User pays by card at the market"
 REASON = f"the card is {CARD}"
-SPLIT_NOT_SEEN = [("Set a new PIN code for the phone", "4821"), ("4821", "my PIN code")]
+SPLIT_NOT_SEEN = [("Set a new PIN code for the phone", "4821")]
 
 
 class TestEveryStoredField:
@@ -156,6 +156,8 @@ class TestEveryStoredField:
         for text, reason in SPLIT_NOT_SEEN:
             assert pii.check(f"{text} {reason}").is_allow
             assert pii.check_memory(text, reason).is_allow
+        # Both orders are read.
+        assert pii.check_memory("4821", "my PIN code").category == "password"
         # The value whole in the text, whatever the reason says.
         assert pii.check_memory("User's PIN code is 4821", "it changed").category == "password"
         assert pii.check_memory("User has a form", FLAG_TEXT).decision == "flag"
@@ -568,7 +570,7 @@ def test_a_filter_that_fails_on_the_joined_summary_is_not_a_pass(monkeypatch) ->
     assert (result.decision, result.category) == ("flag", pii.FILTER_ERROR_CATEGORY)
 
 
-def test_a_merely_flagged_joined_summary_is_stored(monkeypatch) -> None:
+def test_a_merely_flagged_joined_summary_is_not_stored(monkeypatch) -> None:
     def fake(text: str) -> pii.PiiResult:
         if "alpha" in text and "beta" in text:
             return pii.PiiResult(decision="flag", category="government_id")
@@ -576,7 +578,7 @@ def test_a_merely_flagged_joined_summary_is_stored(monkeypatch) -> None:
 
     monkeypatch.setattr(pii, "check", fake)
     result, meta = pii.screen_summary("alpha", {"lessons": ["beta"]})
-    assert result.is_allow and meta == {"lessons": ["beta"]}
+    assert result.decision == "flag" and meta == {"lessons": ["beta"]}
 
 
 def test_a_filter_that_fails_on_one_entry_drops_that_entry(monkeypatch) -> None:
@@ -1086,3 +1088,47 @@ def test_evicted_conversation_counter_asks_again(monkeypatch) -> None:
     assert s.redeem(t, "payment_card", CARD_TEXT, "A") == "same_turn"
     s.note_turn_started("A", 4.0)
     assert s.redeem(t, "payment_card", CARD_TEXT, "A") is None
+
+
+def test_the_text_is_read_with_each_detail():
+    others = ["Bank", "company", "4821"]
+    assert pii.check_memory("My bank PIN code", others=others).decision == "block"
+    assert not pii.drop_sensitive_facts([ExtractedFact(
+        text="My bank PIN code", type="claim", importance=8, action="ADD",
+        entities=[ExtractedEntity(name="Bank", type="company", role="4821")],
+    )])
+    result, _ = pii.screen_summary("My bank PIN code", {"key_outcomes": ["Trip planned", "4821"]})
+    assert result.decision == "block"
+
+
+@pytest.mark.parametrize("text,others", [
+    ("Note", ["PIN code", "4821"]),  # two details, without the text
+    ("Note", ["4821", "PIN code"]),  # in the other order
+    ("My card number is 4111 1111", ["1111 1111"]),  # not two lines
+    ("x" * 17_000 + " My bank PIN code", ["4821"]),
+    ("4821 " + "x" * 17_000, ["My bank PIN code"]),
+])
+def test_every_two_parts_are_read_together(text, others):
+    assert pii.check_memory(text, others=others).decision == "block"
+
+
+def test_above_200_parts_the_text_is_read_with_each():
+    others = [f"item {i}" for i in range(250)]
+    assert pii.check_memory("My bank PIN code", others=[*others, "4821"]).decision == "block"
+    assert pii.check_memory("Trip", others=others).decision == "allow"
+
+
+def test_a_line_break_does_not_hide_a_number_split_over_two_parts():
+    assert pii.check_memory("My card number is 4111 1111 1111\n", "1111").decision == "block"
+
+
+def test_every_blocked_pair_is_kept_for_the_confirmation():
+    blocked, _ = pii._blocked_fields("My bank PIN code", None, ["4821", "1234"])
+    assert {field for field, _ in blocked} >= {"My bank PIN code 4821", "My bank PIN code 1234"}
+
+
+def test_a_number_over_two_lines_in_one_part_is_seen():
+    over_two = "4111 1111\n1111 1111"
+    assert pii.check_memory(over_two).decision == "block"
+    result, kept = pii.screen_summary("Note", {"key_outcomes": [over_two, "done"]})
+    assert kept["key_outcomes"] == ["done"]

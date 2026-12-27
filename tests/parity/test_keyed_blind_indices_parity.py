@@ -60,7 +60,7 @@ def test_lsh_keyed():
     lsh = FX["lsh"]
     hasher = core.LshHasher(SEED, lsh["dims"], lsh["n_tables"], lsh["n_bits"])
     assert hasher.hash_keyed(lsh["embedding"]) == lsh["keyed_tags"]
-    assert hasher.hash(lsh["embedding"]) == lsh["legacy_sha256_tags"]
+    assert not set(lsh["keyed_tags"]) & set(lsh["legacy_sha256_tags"])
 
 
 def test_content_fingerprint_v2():
@@ -71,7 +71,6 @@ def test_content_fingerprint_v2():
 def test_wire_bytes():
     fact = FX["wire"]["fact"]
     assert core.encode_fact_protobuf_keyed(json.dumps(fact["input"])).hex() == fact["expected_hex"]
-    assert core.encode_fact_protobuf(json.dumps(fact["input"])).hex() != fact["expected_hex"]
     t = FX["wire"]["tombstone"]
     out = core.encode_tombstone_protobuf_keyed(t["fact_id"], t["owner"]).hex()
     assert out.startswith(t["prefix_hex"]) and out.endswith(t["suffix_hex"])
@@ -97,8 +96,8 @@ def test_keyed_query_trapdoors():
     trap = core.generate_search_trapdoors_keyed(text, names, lsh["embedding"], ix, hasher)
     expect = sorted(set(ix.stem_tags(text)) | {ix.entity_tag(n) for n in names} | set(hasher.hash_keyed(lsh["embedding"])))
     assert trap == expect
-    legacy = set(core.generate_search_trapdoors(text, lsh["embedding"], hasher))
-    assert not set(trap) & legacy
+    banned = FX["legacy_sha256"]
+    assert not set(trap) & set(banned["tokens"] + banned["stems"] + banned["entities"] + banned["lsh"])
 
 
 def test_no_keyed_tag_equals_a_legacy_sha256_value():

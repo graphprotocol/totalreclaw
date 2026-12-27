@@ -12,25 +12,6 @@ use super::bind_crypto::WasmBlindIndexer;
 // Search pipeline (feature-gated: managed)
 // ---------------------------------------------------------------------------
 
-/// Generate all search trapdoors for a query (word hashes + LSH bucket hashes).
-///
-/// `query`: The search query text.
-/// `query_embedding`: Float32Array of the query embedding.
-/// `lsh_hasher`: A `WasmLshHasher` instance.
-///
-/// Returns a JsValue (JSON array of hex-encoded trapdoor strings).
-#[cfg(feature = "managed")]
-#[wasm_bindgen(js_name = "generateSearchTrapdoors")]
-pub fn wasm_generate_search_trapdoors(
-    query: &str,
-    query_embedding: &[f32],
-    lsh_hasher: &WasmLshHasher,
-) -> Result<JsValue, JsError> {
-    let trapdoors = search::generate_search_trapdoors(query, query_embedding, &lsh_hasher.inner)
-        .map_err(to_js_error)?;
-    serde_wasm_bindgen::to_value(&trapdoors).map_err(|e| JsError::new(&e.to_string()))
-}
-
 /// Keyed search trapdoors (index scheme 1): stem tags + one entity tag per name +
 /// keyed LSH tags, sorted and deduplicated. `entity_names`: JSON array of strings.
 /// Returns a JsValue (JSON array of hex strings); final, batch as is.
@@ -157,32 +138,6 @@ pub fn wasm_trapdoor_batch_size() -> usize {
 #[wasm_bindgen(js_name = "getPageSize")]
 pub fn wasm_page_size() -> usize {
     search::PAGE_SIZE
-}
-
-/// Generate trapdoors for multiple query reformulations (expansion pipeline).
-///
-/// `queries_json`: JSON array of query strings (original + reformulations).
-/// `embeddings_json`: JSON array of Float32Array-compatible arrays (one per query).
-/// `lsh_hasher`: A `WasmLshHasher` instance.
-///
-/// Returns a JsValue (JSON array of trapdoor-string arrays, one per query).
-#[cfg(feature = "managed")]
-#[wasm_bindgen(js_name = "generateExpansionTrapdoors")]
-pub fn wasm_generate_expansion_trapdoors(
-    queries_json: &str,
-    embeddings_json: &str,
-    lsh_hasher: &WasmLshHasher,
-) -> Result<JsValue, JsError> {
-    let queries: Vec<String> = serde_json::from_str(queries_json)
-        .map_err(|e| JsError::new(&format!("Invalid queries JSON: {}", crate::forget_guard::json_place(&e))))?;
-    let embeddings: Vec<Vec<f32>> = serde_json::from_str(embeddings_json)
-        .map_err(|e| JsError::new(&format!("Invalid embeddings JSON: {}", crate::forget_guard::json_place(&e))))?;
-    let query_refs: Vec<&str> = queries.iter().map(|s| s.as_str()).collect();
-    let embedding_refs: Vec<&[f32]> = embeddings.iter().map(|v| v.as_slice()).collect();
-    let result =
-        search::generate_expansion_trapdoors(&query_refs, &embedding_refs, &lsh_hasher.inner)
-            .map_err(to_js_error)?;
-    serde_wasm_bindgen::to_value(&result).map_err(|e| JsError::new(&e.to_string()))
 }
 
 /// Merge multiple SubgraphFact sets from parallel query reformulations via RRF.

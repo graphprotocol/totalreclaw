@@ -13,7 +13,7 @@
 #![cfg(feature = "managed")]
 
 use serde_json::Value;
-use totalreclaw_core::protobuf::{encode_fact_protobuf, FactPayload};
+use totalreclaw_core::protobuf::{encode_fact_protobuf_keyed, FactPayload};
 use totalreclaw_core::userop::{encode_batch_call_to, encode_single_call_to};
 
 const FIXTURE: &str = include_str!("../../../tests/parity/fixtures/outer-protobuf-v1.json");
@@ -153,7 +153,6 @@ fn payload_from(input: &Value) -> FactPayload {
         content_fp: s("content_fp"),
         agent_id: s("agent_id"),
         encrypted_embedding: input["encrypted_embedding"].as_str().map(str::to_string),
-        version: input["version"].as_u64().expect("version") as u32,
     }
 }
 
@@ -172,40 +171,44 @@ fn assert_no_forbidden(fields: &[u64], forbidden: &[u64], context: &str) {
     }
 }
 
+/// Core writes keyed records only (3.0.0). The fixture's `expected_*_hex` are
+/// the unkeyed layout the clients still have to move off, so bytes are not
+/// compared here; keyed bytes are pinned by `keyed-blind-indices-v1.json`.
+fn keyed_layout(vector: &Value) -> Vec<u64> {
+    let mut fields = expected_fields(vector);
+    fields.push(14);
+    fields
+}
+
+fn encode(vector: &Value) -> Vec<u8> {
+    encode_fact_protobuf_keyed(&payload_from(&vector["input"])).expect("64-hex tags")
+}
+
 #[test]
-fn rust_encoder_matches_fixture_and_omits_fields_9_and_11() {
+fn rust_encoder_omits_fields_9_and_11() {
     let fx = fixture();
     let forbidden = forbidden(&fx);
     for vector in fx["vectors"].as_array().expect("vectors") {
         let name = vector["name"].as_str().expect("name");
-        let encoded = encode_fact_protobuf(&payload_from(&vector["input"]));
-        assert_eq!(
-            hex::encode(&encoded),
-            vector["expected_protobuf_hex"].as_str().expect("expected_protobuf_hex"),
-            "{name}: Rust protobuf diverges from the shared fixture"
-        );
-        let fields = field_numbers(&encoded);
+        // The tombstone vector has no tags; its keyed form has its own encoder.
+        if vector["input"]["blind_indices"].as_array().expect("blind_indices").is_empty() {
+            continue;
+        }
+        let fields = field_numbers(&encode(vector));
         assert_no_forbidden(&fields, &forbidden, name);
-        assert_eq!(fields, expected_fields(vector), "{name}: field layout");
+        assert_eq!(fields, keyed_layout(vector), "{name}: field layout");
     }
 }
 
 #[test]
-fn rust_execute_calldata_matches_fixture_and_decodes_clean() {
+fn rust_execute_calldata_decodes_clean() {
     let fx = fixture();
     let forbidden = forbidden(&fx);
     let edge = data_edge(&fx);
     for vector in fx["vectors"].as_array().expect("vectors") {
         let name = vector["name"].as_str().expect("name");
-        let encoded = encode_fact_protobuf(&payload_from(&vector["input"]));
+        let encoded = encode(vector);
         let calldata = encode_single_call_to(&encoded, &edge).expect("valid DataEdge address");
-        assert_eq!(
-            hex::encode(&calldata),
-            vector["expected_execute_calldata_hex"]
-                .as_str()
-                .expect("expected_execute_calldata_hex"),
-            "{name}: Rust execute() calldata diverges from the shared fixture"
-        );
         let (dest, inner) = decode_execute(&calldata);
         assert_eq!(dest, edge.to_lowercase(), "{name}: execute() destination");
         assert_eq!(inner, encoded, "{name}: decoded payload");
@@ -214,7 +217,7 @@ fn rust_execute_calldata_matches_fixture_and_decodes_clean() {
 }
 
 #[test]
-fn rust_batch_calldata_matches_fixture_and_decodes_clean() {
+fn rust_batch_calldata_decodes_clean() {
     let fx = fixture();
     let forbidden = forbidden(&fx);
     let edge = data_edge(&fx);
@@ -229,17 +232,10 @@ fn rust_batch_calldata_matches_fixture_and_decodes_clean() {
                 .iter()
                 .find(|v| v["name"].as_str() == Some(name))
                 .expect("batch vector exists");
-            encode_fact_protobuf(&payload_from(&vector["input"]))
+            encode(vector)
         })
         .collect();
     let calldata = encode_batch_call_to(&payloads, &edge).expect("valid batch");
-    assert_eq!(
-        hex::encode(&calldata),
-        fx["batch"]["expected_calldata_hex"]
-            .as_str()
-            .expect("batch.expected_calldata_hex"),
-        "Rust executeBatch() calldata diverges from the shared fixture"
-    );
     let calls = decode_execute_batch(&calldata);
     assert_eq!(calls.len(), payloads.len());
     for (k, (dest, inner)) in calls.iter().enumerate() {

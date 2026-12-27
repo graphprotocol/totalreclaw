@@ -9,30 +9,13 @@ use super::*;
 // Protobuf encoding
 // ---------------------------------------------------------------------------
 
-/// Encode a fact payload as minimal protobuf wire format.
-///
-/// Args:
-///     json_str: JSON string with keys: id, timestamp, owner, encrypted_blob_hex,
-///               blind_indices, decay_score, source, content_fp, agent_id,
-///               encrypted_embedding (optional).
-///
-/// Returns:
-///     bytes (protobuf wire format).
-#[pyfunction]
-#[pyo3(name = "encode_fact_protobuf")]
-pub(crate) fn py_encode_fact_protobuf<'py>(py: Python<'py>, json_str: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Bound<'py, PyBytes>> {
-    let json_str = crate::python::input(json_str)?;
-    let payload = fact_payload_from_json(json_str)?;
-    let encoded = protobuf::encode_fact_protobuf(&payload);
-    Ok(PyBytes::new(py, &encoded))
-}
-
 /// Encode a scheme-1 fact: field 5 sorted and deduplicated, field 14 `index_scheme = 1`,
 /// outer version always 4 (any ``version`` in the JSON is ignored).
 ///
 /// Args:
-///     json_str: same JSON as ``encode_fact_protobuf``; every ``blind_indices`` entry must be
-///               64 lowercase hex characters (raises ``ValueError`` otherwise).
+///     json_str: ``id``, ``timestamp``, ``owner``, ``encrypted_blob_hex``, ``blind_indices``,
+///               ``decay_score``, ``content_fp``; optional ``source``, ``agent_id``,
+///               ``encrypted_embedding``. Every ``blind_indices`` entry must be 64 lowercase hex characters (raises ``ValueError`` otherwise).
 ///
 /// Returns:
 ///     bytes (protobuf wire format).
@@ -106,40 +89,8 @@ fn fact_payload_from_json(json_str: &str) -> PyResult<protobuf::FactPayload> {
             .get("encrypted_embedding")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
-        version: obj
-            .get("version")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as u32)
-            .unwrap_or(protobuf::DEFAULT_PROTOBUF_VERSION),
     };
     Ok(payload)
-}
-
-/// Encode a tombstone protobuf for soft-deleting a fact.
-///
-/// Args:
-///     fact_id: The fact ID to tombstone.
-///     owner: The owner address.
-///     version: Outer protobuf schema version (optional, default 3).
-///         Pass 4 for Memory Taxonomy v1 tombstones.
-///
-/// Returns:
-///     bytes (protobuf wire format).
-#[pyfunction]
-#[pyo3(signature = (fact_id, owner, version=None))]
-#[pyo3(name = "encode_tombstone_protobuf")]
-pub(crate) fn py_encode_tombstone_protobuf<'py>(
-    py: Python<'py>,
-    fact_id: &str,
-    owner: &str,
-    version: Option<u32>,
-) -> PyResult<Bound<'py, PyBytes>> {
-    let encoded = protobuf::encode_tombstone_protobuf(
-        fact_id,
-        owner,
-        version.unwrap_or(protobuf::DEFAULT_PROTOBUF_VERSION),
-    );
-    Ok(PyBytes::new(py, &encoded))
 }
 
 

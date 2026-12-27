@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useMemo, useState, type ReactNode } from "react";
 import { clsx } from "clsx";
 import { useCrypto } from "../contexts/CryptoContext";
+import { writeFailure } from "../lib/relay";
 import { useVault, useDeleteFact, usePinFact, useRetypeFact, useSetFactScope } from "../hooks/useVault";
 import { buildTimeline, importSourceOf, type SessionGroup } from "../lib/vault/timeline";
 import { buildMindGraph, SCOPES, type Scope } from "../lib/vault/mindmap";
@@ -247,22 +248,22 @@ export function MemoryPage() {
           <>
             {del.isError && (
               <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">
-                Couldn’t forget that memory: {del.error instanceof Error ? del.error.message : String(del.error)}
+                {writeFailure("Couldn’t forget that memory", del.error)}
               </p>
             )}
             {pin.isError && (
               <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">
-                Couldn’t update that pin: {pin.error instanceof Error ? pin.error.message : String(pin.error)}
+                {writeFailure("Couldn’t update that pin", pin.error)}
               </p>
             )}
             {retype.isError && (
               <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">
-                Couldn’t retype that memory: {retype.error instanceof Error ? retype.error.message : String(retype.error)}
+                {writeFailure("Couldn’t retype that memory", retype.error)}
               </p>
             )}
             {rescope.isError && (
               <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">
-                Couldn’t change that scope: {rescope.error instanceof Error ? rescope.error.message : String(rescope.error)}
+                {writeFailure("Couldn’t change that scope", rescope.error)}
               </p>
             )}
             {shownItems.length > 0 ? (

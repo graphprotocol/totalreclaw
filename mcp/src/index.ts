@@ -126,6 +126,7 @@ import {
   handleSetScopeWithDeps,
 } from './tools/set-scope.js';
 import {
+  memoryUnix,
   buildV1ClaimBlob,
   isDigestBlob,
   readBlobUnified,
@@ -1442,12 +1443,12 @@ async function rememberSubgraph(
             if (decision.reason === 'existing_pinned') {
               console.error(
                 `Auto-resolve: skipped new write — existing claim ${decision.existingFactId.slice(0, 10)}… is pinned ` +
-                  `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
+                  `(sim=${decision.similarity.toFixed(3)})`,
               );
             } else {
               console.error(
                 `Auto-resolve: skipped new write — existing ${decision.existingFactId.slice(0, 10)}… wins ` +
-                  `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
+                  `(sim=${decision.similarity.toFixed(3)})`,
               );
             }
             contradictionSkipNew = true;
@@ -1506,7 +1507,7 @@ async function rememberSubgraph(
         queueTombstone(decision.existingFactId, 'mcp_contradiction');
         console.error(
           `Auto-resolve: queued supersede for ${decision.existingFactId.slice(0, 10)}… ` +
-            `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
+            `(sim=${decision.similarity.toFixed(3)})`,
         );
       }
       // `replaces`: tombstone the old fact in the same UserOp, after the new
@@ -2094,7 +2095,8 @@ async function handleRecallSubgraph(
           text,
           embedding,
           importance: doc.importance, // blob importance 1-10, not decayScore (#789)
-          createdAt: parseInt(c.timestamp) || undefined,
+          // The date shown; core's ranking takes no date into account.
+          createdAt: memoryUnix(decryptedBlob, c),
           source: sourceMap.get(c.id),
           pinned,
         });

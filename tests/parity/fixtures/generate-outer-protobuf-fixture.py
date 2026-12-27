@@ -31,7 +31,8 @@ the PyO3 wheel (``totalreclaw_core.encode_fact_protobuf`` /
 ``_legacy_mcp_encode`` below, a FROZEN mirror of the pre-fix TS encoder at
 public main 17ffb82 -- do not "fix" it.
 
-Run from the repo root (needs ``totalreclaw_core`` >= 2.5.0 importable)::
+The vectors are frozen: core 3.0.0 has no ``encode_fact_protobuf`` any more.
+Run from the repo root (needs ``totalreclaw_core`` 2.x, 2.5.0 or later)::
 
     python tests/parity/fixtures/generate-outer-protobuf-fixture.py
 """

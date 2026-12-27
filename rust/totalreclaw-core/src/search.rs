@@ -209,31 +209,6 @@ impl Default for ExpansionConfig {
 // Trapdoor generation
 // ---------------------------------------------------------------------------
 
-/// Generate all search trapdoors for a query (word hashes + LSH bucket hashes).
-///
-/// Combines:
-/// 1. Word blind indices (SHA-256 hashes of tokens + stems) from query text,
-///    with English stop words dropped (`blind::generate_query_blind_indices`)
-/// 2. LSH bucket hashes from query embedding
-///
-/// The host batches these trapdoors (in groups of `TRAPDOOR_BATCH_SIZE`) and
-/// sends each batch as a GraphQL query variable.
-pub fn generate_search_trapdoors(
-    query: &str,
-    query_embedding: &[f32],
-    lsh_hasher: &LshHasher,
-) -> Result<Vec<String>> {
-    // 1. Word blind indices (query filter: stop words give no trapdoor)
-    let mut trapdoors = blind::generate_query_blind_indices(query);
-
-    // 2. LSH bucket hashes
-    let embedding_f64: Vec<f64> = query_embedding.iter().map(|&f| f as f64).collect();
-    let lsh_buckets = lsh_hasher.hash(&embedding_f64)?;
-    trapdoors.extend(lsh_buckets);
-
-    Ok(trapdoors)
-}
-
 /// Keyed search trapdoors (index scheme 1): stem tags of the query, one entity
 /// tag per name in `entity_names`, and keyed LSH bucket tags, combined, sorted
 /// and deduplicated.
@@ -257,30 +232,6 @@ pub fn generate_search_trapdoors_keyed(
     let embedding_f64: Vec<f64> = query_embedding.iter().map(|&f| f as f64).collect();
     trapdoors.extend(lsh_hasher.hash_keyed(&embedding_f64)?);
     Ok(blind::sort_dedup_tags(trapdoors))
-}
-
-/// Generate trapdoors for multiple query reformulations in one call.
-///
-/// Convenience batch wrapper around `generate_search_trapdoors` for the
-/// expansion pipeline. Returns one `Vec<String>` of trapdoors per input query.
-/// `queries` and `query_embeddings` must have the same length.
-pub fn generate_expansion_trapdoors(
-    queries: &[&str],
-    query_embeddings: &[&[f32]],
-    lsh_hasher: &LshHasher,
-) -> Result<Vec<Vec<String>>> {
-    if queries.len() != query_embeddings.len() {
-        return Err(crate::Error::InvalidInput(format!(
-            "queries.len() ({}) != query_embeddings.len() ({})",
-            queries.len(),
-            query_embeddings.len()
-        )));
-    }
-    queries
-        .iter()
-        .zip(query_embeddings.iter())
-        .map(|(q, e)| generate_search_trapdoors(q, e, lsh_hasher))
-        .collect()
 }
 
 /// Merge multiple ordered `SubgraphFact` lists from parallel query reformulations.
@@ -574,28 +525,6 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_search_trapdoors_drops_stop_words_keeps_lsh() {
-        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-        let keys = crate::crypto::derive_keys_from_mnemonic(mnemonic).unwrap();
-        let lsh_seed = crate::crypto::derive_lsh_seed(mnemonic, &keys.salt).unwrap();
-        let lsh_hasher = LshHasher::new(&lsh_seed, 640).unwrap();
-        let embedding = vec![0.5f32; 640];
-
-        let trapdoors =
-            generate_search_trapdoors("what is my dog's name", &embedding, &lsh_hasher).unwrap();
-        let words = blind::generate_query_blind_indices("what is my dog's name");
-        assert!(trapdoors.starts_with(&words));
-        // LSH buckets are appended unchanged.
-        let lsh = lsh_hasher
-            .hash(&embedding.iter().map(|&f| f as f64).collect::<Vec<f64>>())
-            .unwrap();
-        assert_eq!(&trapdoors[words.len()..], lsh.as_slice());
-        // No stop-word trapdoor.
-        let what = blind::generate_blind_indices("what");
-        assert!(!trapdoors.contains(&what[0]));
-    }
-
-    #[test]
     fn test_generate_search_trapdoors_keyed_drops_stop_words_keeps_lsh() {
         let lsh_hasher = LshHasher::new(&[0x5a; 32], 640).unwrap();
         let indexer = blind::BlindIndexer::new(&[0x5a; 32]).unwrap();
@@ -616,40 +545,6 @@ mod tests {
         let trapdoors =
             generate_search_trapdoors_keyed("who am I", &[], &embedding, &indexer, &lsh_hasher).unwrap();
         assert_eq!(trapdoors, blind::sort_dedup_tags(lsh_tags()));
-    }
-
-    #[test]
-    fn test_generate_search_trapdoors() {
-        let keys = crate::crypto::derive_keys_from_mnemonic(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-        )
-        .unwrap();
-        let lsh_seed = crate::crypto::derive_lsh_seed(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-            &keys.salt,
-        )
-        .unwrap();
-        let lsh_hasher = LshHasher::new(&lsh_seed, 640).unwrap();
-
-        let embedding = vec![0.5f32; 640];
-        let trapdoors =
-            generate_search_trapdoors("dark mode preference", &embedding, &lsh_hasher).unwrap();
-
-        // Should have word hashes + stem hashes + 20 LSH bucket hashes
-        assert!(
-            trapdoors.len() > 20,
-            "Should have word + stem + LSH trapdoors, got {}",
-            trapdoors.len()
-        );
-
-        // All should be hex strings
-        for t in &trapdoors {
-            assert!(
-                hex::decode(t).is_ok(),
-                "Trapdoor should be valid hex: {}",
-                t
-            );
-        }
     }
 
     #[test]
@@ -1020,48 +915,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_generate_expansion_trapdoors_length_mismatch_errors() {
-        let keys = crate::crypto::derive_keys_from_mnemonic(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-        )
-        .unwrap();
-        let lsh_seed = crate::crypto::derive_lsh_seed(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-            &keys.salt,
-        )
-        .unwrap();
-        let lsh_hasher = LshHasher::new(&lsh_seed, 640).unwrap();
-
-        let queries = ["q1", "q2"];
-        let embeddings: Vec<&[f32]> = vec![&[0.5f32; 640]]; // length mismatch
-        assert!(
-            generate_expansion_trapdoors(&queries, &embeddings, &lsh_hasher).is_err(),
-            "mismatched lengths should return an error"
-        );
-    }
-
-    #[test]
-    fn test_generate_expansion_trapdoors_returns_one_vec_per_query() {
-        let keys = crate::crypto::derive_keys_from_mnemonic(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-        )
-        .unwrap();
-        let lsh_seed = crate::crypto::derive_lsh_seed(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-            &keys.salt,
-        )
-        .unwrap();
-        let lsh_hasher = LshHasher::new(&lsh_seed, 640).unwrap();
-
-        let emb = vec![0.5f32; 640];
-        let queries = ["dark mode", "theme settings", "UI color scheme"];
-        let embeddings: Vec<&[f32]> = vec![&emb, &emb, &emb];
-        let result = generate_expansion_trapdoors(&queries, &embeddings, &lsh_hasher).unwrap();
-
-        assert_eq!(result.len(), 3, "one trapdoor vec per query");
-        for vec in &result {
-            assert!(!vec.is_empty(), "each query should produce trapdoors");
-        }
-    }
 }
