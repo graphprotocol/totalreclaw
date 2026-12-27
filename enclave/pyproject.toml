@@ -17,22 +17,25 @@ authors = [{ name = "TotalReclaw Team" }]
 classifiers = ["Private :: Do Not Upload"]
 dependencies = [
     # MCP Python SDK 2.x: one MCPServer serves the 2025-11-25 and 2026-07-28
-    # eras (P0 spike Q1). 2.2.0 is the floor the spike verified; <3 because a
-    # 3.x SDK is a breaking change the ENC-4 endpoint must re-verify.
-    "mcp>=2.2,<3",
-    # ASGI app + server. mcp 2.2.0 already depends on both (starlette>=0.27,
-    # uvicorn>=0.31.1); these floors pin the versions the scaffold was written
-    # against (Starlette 1.x: lifespan-only, no on_startup/on_shutdown).
+    # eras. >=2.4.1: stricter Host and Origin checks and bounded decoding of
+    # request bodies on Streamable HTTP. <3 because a 3.x SDK is a breaking
+    # change the ENC-4 endpoint must re-verify.
+    "mcp>=2.4.1,<3",
+    # ASGI app + server. The SDK depends on both; these floors pin the versions
+    # the scaffold was written against (Starlette 1.x: lifespan-only, no
+    # on_startup/on_shutdown).
     "starlette>=1.7,<2",
     "uvicorn>=0.54,<1",
-    # TotalReclaw Python client (memory tools, agent/ pipeline). Release floor =
-    # the current PyPI release; in dev and CI the in-repo ../python is installed
-    # first (editable), which satisfies this floor. Later leaves raise it when
-    # they need new client APIs (ENC-6: InferenceClient + extractor metadata).
-    "totalreclaw>=2.5.2,<3",
-    # Core crypto (PyO3). Same floor as python/pyproject.toml; ENC-1 raises it
-    # when SecretPhraseHandle ships. CI builds it from rust/totalreclaw-core.
-    "totalreclaw-core>=2.6.0,<3",
+    # TotalReclaw Python client (memory tools, agent/ pipeline). Install the
+    # in-repo ../python first (editable), as CI does: the floor may be a release
+    # that is not on PyPI yet. Later leaves raise it when they need new client
+    # APIs (ENC-6: InferenceClient + extractor metadata).
+    # >=2.7.0: the first release that handles the fact ids of DataEdge V2,
+    # which staging uses.
+    "totalreclaw>=2.7.0,<3",
+    # Core crypto (PyO3). Same range as python/pyproject.toml
+    # (tests/test_packaging.py checks it). CI builds it from rust/totalreclaw-core.
+    "totalreclaw-core>=2.9.0,<3.0.0",
 ]
 
 [project.optional-dependencies]

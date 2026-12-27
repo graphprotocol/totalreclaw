@@ -59,11 +59,13 @@ jobs:
               - 'skill/plugin/skill.json'
               - 'scripts/check-docs.sh'
             # The enclave imports the in-repo Python client and core, so
-            # changes there must re-run its tests too.
+            # changes there must re-run its tests too. Its settings are tested
+            # against the contract deployment record.
             enclave:
               - 'enclave/**'
               - 'python/**'
               - 'rust/totalreclaw-core/**'
+              - 'contracts/deployed-addresses.json'
               - '.github/workflows/ci.yml'
 
   docs-check:
