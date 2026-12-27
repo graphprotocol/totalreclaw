@@ -208,6 +208,10 @@ export const PERSIST_MAX_REFUSALS = 10;
 /** Longest time facts wait to be written, whatever holds them back. */
 export const HELD_MAX_MS = 24 * 60 * 60 * 1000;
 
+/** This many refused single writes in a row, none sent between: the fault is not one fact. */
+const DOWN_AFTER_REJECTED = 2;
+const DOWN_WAIT_MS = 60 * 60 * 1000;
+
 /** Wait before the next write after the monthly limit refused one. */
 export const QUOTA_WAIT_MS = 6 * 60 * 60 * 1000;
 /** The relay is asked again after this when it says the version is too old. */
@@ -317,6 +321,10 @@ export function startTrajectoryPoller(
     turns: ReaderTurn[];
   }
   const held = new Map<string, Held>();
+  // Single writes refused since the last one that was sent, and the hour in
+  // which nothing is read because of them.
+  let rejectedInRow = 0;
+  let downUntil = 0;
   const lock = captureLock(lockPathFor(stateFile), opts.lockTimes);
   // The files the provider refused in this run. A refused file is read after
   // the others, so that a provider that refuses one chat does not keep the rest
@@ -468,6 +476,8 @@ export function startTrajectoryPoller(
         standAside();
         return;
       }
+      // The service takes no write: the positions stay, so what is said now is read later.
+      if (Date.now() < downUntil) return;
 
       if (marks) stillMine();
       let mine: boolean;
@@ -558,38 +568,63 @@ export function startTrajectoryPoller(
       const persist = async (file: string, facts: ExtractedFactLike[]): Promise<number> => {
         const rejected = (e: unknown): e is FactsNotStoredError =>
           e instanceof FactsNotStoredError && e.failure.why === 'rejected';
-        const setAside = (count: number) => deps.logger.error(
-          `extractd: ${path.basename(file)}: the service cannot take this write; ${count} facts dropped`,
-        );
+        const send = async (some: ExtractedFactLike[]): Promise<number> => {
+          const stored = await deps.persistFacts(some);
+          rejectedInRow = 0;
+          return stored;
+        };
+        // Refused alone and not yet given up: the next write tells whether it was the fact.
+        const bad: ExtractedFactLike[] = [];
+        const setAside = () => {
+          if (bad.length === 0) return;
+          deps.logger.error(
+            `extractd: ${path.basename(file)}: the service cannot take this write; ${bad.length} facts dropped`,
+          );
+          bad.length = 0;
+        };
         try {
-          return await deps.persistFacts(facts);
+          return await send(facts);
         } catch (err) {
           if (!rejected(err)) throw err;
           const open = err.remaining;
           let stored = 0;
-          let dropped = 0;
           // True once any fact of the window is stored or settled: it is then
           // not extracted again.
           let someStored = !!err.someStored;
-          for (let i = 0; i < open.length; i++) {
-            if (open.length === 1) { dropped = 1; break; }
-            try {
-              stored += await deps.persistFacts([open[i]]);
-              someStored = true;
-            } catch (one) {
-              if (rejected(one)) { dropped++; continue; }
-              if (dropped > 0) setAside(dropped);
-              const rest = open.slice(i + 1);
-              const known = one instanceof FactsNotStoredError ? one : undefined;
-              throw new FactsNotStoredError(
-                [...(known?.remaining ?? [open[i]]), ...rest],
-                known?.failure ?? { why: 'other' },
-                known?.unconfirmed ?? new Map(),
-                someStored || !!known?.someStored,
-              );
+          const down = (rest: ExtractedFactLike[]) => {
+            downUntil = Date.now() + DOWN_WAIT_MS;
+            deps.logger.warn(
+              `extractd: the service refused ${rejectedInRow} writes in a row; nothing is read for ${DOWN_WAIT_MS / 60_000} minutes`,
+            );
+            // The refused facts go last: the next try sends the others before them.
+            return new FactsNotStoredError([...rest, ...bad], { why: 'rejected' }, new Map(), someStored);
+          };
+          if (open.length === 1) {
+            bad.push(open[0]);
+            if (++rejectedInRow >= DOWN_AFTER_REJECTED) throw down([]);
+          } else {
+            for (let i = 0; i < open.length; i++) {
+              try {
+                stored += await send([open[i]]);
+                someStored = true;
+                setAside();
+              } catch (one) {
+                if (rejected(one)) {
+                  bad.push(open[i]);
+                  if (++rejectedInRow >= DOWN_AFTER_REJECTED) throw down(open.slice(i + 1));
+                  continue;
+                }
+                const known = one instanceof FactsNotStoredError ? one : undefined;
+                throw new FactsNotStoredError(
+                  [...(known?.remaining ?? [open[i]]), ...open.slice(i + 1), ...bad],
+                  known?.failure ?? { why: 'other' },
+                  known?.unconfirmed ?? new Map(),
+                  someStored || !!known?.someStored,
+                );
+              }
             }
           }
-          if (dropped > 0) setAside(dropped);
+          setAside();
           return stored;
         }
       };
@@ -620,9 +655,10 @@ export function startTrajectoryPoller(
           const failure = notStored?.failure ?? { why: 'other' as const };
           const remaining = notStored?.remaining ?? facts;
           const unconfirmed = notStored?.unconfirmed ?? new Map<ExtractedFactLike, string>();
-          // A refused version is not a failed try.
+          // A refused version, or a service that takes no write, is not a failed try.
           const tooOld = failure.why === 'too_old';
-          const retries = (state[file]?.persistRetries ?? 0) + (tooOld ? 0 : 1);
+          const uncounted = tooOld || failure.why === 'rejected';
+          const retries = (state[file]?.persistRetries ?? 0) + (uncounted ? 0 : 1);
           const refusals = (state[file]?.persistRefusals ?? 0) + (failure.why === 'refused' ? 1 : 0);
           if (refusals >= PERSIST_MAX_REFUSALS) {
             deps.logger.error(
@@ -635,6 +671,8 @@ export function startTrajectoryPoller(
           let waitMs =
             failure.why === 'too_old'
               ? TOO_OLD_WAIT_MS
+              : failure.why === 'rejected'
+              ? DOWN_WAIT_MS
               : failure.why === 'quota'
               ? QUOTA_WAIT_MS
               : failure.why === 'busy'
