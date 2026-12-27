@@ -472,8 +472,13 @@ export async function executeMetadataOp<T>(
   let trapdoors: { blindIndices: string[]; encryptedEmbedding?: string };
   try {
     trapdoors = await deps.generateIndices(extracted.text, (extracted.entities ?? []).map((e) => e.name).filter(Boolean));
-  } catch {
-    trapdoors = { blindIndices: [] };
+  } catch (err) {
+    // A row written without tags would not be found again.
+    return {
+      success: false,
+      memory_id: memoryId,
+      error: `Nothing was changed: the search tags could not be made (${err instanceof Error ? err.message : String(err)})`,
+    };
   }
 
   // 7. Build tombstone + new payloads

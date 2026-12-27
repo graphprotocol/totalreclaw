@@ -443,3 +443,17 @@ describe('rewrite of older blob shapes (#954)', () => {
     expect(names).toEqual([['Vim']]);
   });
 });
+
+test('when the tags cannot be made, nothing is written (internal#573)', async () => {
+  const submitBatch = jest.fn();
+  const deps = makeDeps({
+    async fetchFactById(id) {
+      return { id, encryptedBlob: JSON.stringify({ text: 'x y z', type: 'claim', source: 'user', schema_version: '1.1' }), encryptedEmbedding: null, decayScore: '0.8', timestamp: '1700000000', isActive: true };
+    },
+    async generateIndices() { throw new Error('no core function'); },
+    submitBatch,
+  });
+  const res = await executeSetScope('old-id', 'work', deps);
+  expect(res).toMatchObject({ success: false, error: expect.stringContaining('Nothing was changed') });
+  expect(submitBatch).not.toHaveBeenCalled();
+});

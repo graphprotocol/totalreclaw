@@ -808,8 +808,13 @@ export async function executePinOperation(
   let regenerated: { blindIndices: string[]; encryptedEmbedding?: string };
   try {
     regenerated = await deps.generateIndices(v1View.text, entityNames);
-  } catch {
-    regenerated = { blindIndices: [] };
+  } catch (err) {
+    // A row written without tags would not be found again.
+    return {
+      success: false,
+      fact_id: factId,
+      error: `Nothing was changed: the search tags could not be made (${err instanceof Error ? err.message : String(err)})`,
+    };
   }
 
   // 6. Build tombstone + new protobuf payloads.
