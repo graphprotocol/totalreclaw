@@ -172,3 +172,31 @@ def test_half_an_emoji_reads_as_in_wasm(case):
     assert indexer.stem_tags(text) == case["stem_tags"]
     assert indexer.entity_tag(text) == case["entity_tag"]
     assert _present(json.loads(core.parse_gemini(text))) == _present(case["parse_gemini"])
+
+
+@pytest.mark.parametrize("text", ["{", WRONG, WRONG_ITEM])
+def test_the_export_reader_answers_with_a_code_only(text):
+    """It does not raise: a refusal is {"error": <fixed code>}."""
+    result = json.loads(core.read_export_file(text))
+    assert list(result) == ["error"]
+    assert MARKER not in result["error"]
+
+
+# The same billing values as in json-error-text.test.ts, with the same answers.
+NOT_A_COUNT = [float("nan"), "5", {}, -1, 1.5, None, True, 2**32, 10**400]
+
+
+@pytest.mark.parametrize("bad", NOT_A_COUNT)
+def test_a_billing_number_that_is_not_a_count_is_unknown(bad):
+    for limit, used in [(bad, 0), (250, bad)]:
+        got = json.loads(core.own_export_gate(True, "free", limit, used, 1))
+        assert got == {"allowed": False, "reason": "limit_unknown"}
+
+
+def test_a_whole_float_counts_as_in_javascript():
+    assert json.loads(core.own_export_gate(True, "free", 250.0, 0.0, 1))["allowed"] is True
+
+
+def test_the_export_reader_has_the_same_entry_limit_as_in_javascript():
+    content = '{"format":"totalreclaw-export","version":1,"facts":[' + '{"a":0},' * 200_000 + "0]}"
+    assert json.loads(core.read_export_file(content)) == {"error": "too_many_entries", "max_entries": 200000}

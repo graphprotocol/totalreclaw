@@ -25,6 +25,7 @@
 //! - [`userop`] — ERC-4337 v0.7 UserOp building + signing (feature: `managed`)
 //! - [`hotcache`] — Generic in-memory hot cache for semantic query dedup (no WASM binding)
 //! - [`consolidation`] — Store-time near-duplicate detection + supersede logic
+//! - [`export_file`] — Reader for TotalReclaw's own export files
 //! - [`import_gate`] — Import plan gate: import is Pro-only on the managed service (#911)
 //! - [`smart_import`] — Smart import profiling (prompt construction + response parsing)
 //! - [`local_file`] — Sealed local state files: one subkey per file role, bound to owner and version (#945)
@@ -70,6 +71,7 @@ pub mod protobuf;
 pub mod recall_context;
 pub mod session_segmentation;
 pub mod import_parsers;
+pub mod export_file;
 pub mod import_gate;
 pub mod reranker;
 pub mod secrets;
