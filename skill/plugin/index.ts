@@ -4755,6 +4755,7 @@ const plugin = {
             };
           }
 
+          // One-time welcome message (first conversation after setup or returning user)
           const welcomeBack = takeWelcome();
 
           // Billing cache check — warn if quota is approaching limit.
