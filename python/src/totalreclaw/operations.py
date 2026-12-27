@@ -876,103 +876,108 @@ async def store_fact_batch(
     protobuf_payloads: list[bytes] = []
     written: list[tuple[str, str]] = []  # (id, blob) handed to on_blob
 
-    for idx, raw in enumerate(facts):
-        if not isinstance(raw, dict):
-            raise ValueError(
-                f"store_fact_batch: fact at index {idx} is not a dict"
+    try:
+        for idx, raw in enumerate(facts):
+            if not isinstance(raw, dict):
+                raise ValueError(
+                    f"store_fact_batch: fact at index {idx} is not a dict"
+                )
+            text = raw.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(
+                    f"store_fact_batch: fact at index {idx} has empty/missing text"
+                )
+
+            importance_raw = raw.get("importance", 0.5)
+            # Accept either a 1-10 int or a 0-1 float — identical to
+            # ``store_fact``'s coercion logic.
+            importance_int = normalize_importance(importance_raw)
+
+            fact_id = raw.get("_write_id") or str(uuid.uuid4())
+            fact_ids.append(fact_id)
+
+            embedding = raw.get("embedding")
+            fact_type = raw.get("fact_type") or "claim"
+            entities = raw.get("entities")
+            confidence = raw.get("confidence", 0.85)
+            provenance = raw.get("provenance", "user")
+            scope = raw.get("scope", "unspecified")
+            reasoning = raw.get("reasoning")
+            volatility = raw.get("volatility")
+            extracted_at = raw.get("extracted_at")
+            # Per-fact typed metadata (#356): session_id + import_source for
+            # imports, Crystal fields for session-summary claims. Threaded into the
+            # canonical claim's ``metadata`` exactly like the single-fact
+            # ``store_fact`` path; absent for normal writes.
+            extra_metadata = raw.get("extra_metadata")
+            # Issue #317 — per-fact agent-instance name; None falls back to
+            # TOTALRECLAW_AGENT_NAME inside build_canonical_claim_v1.
+            agent_name = raw.get("agent_name")
+
+            # v1 canonical claim — identical shape to ``store_fact``.
+            fact_stub = {
+                "text": text,
+                "type": fact_type,
+                "source": provenance,
+                "scope": scope,
+                "reasoning": reasoning,
+                "confidence": confidence,
+                "entities": entities,
+                "volatility": volatility,
+            }
+            blob_plaintext = build_canonical_claim_v1(
+                fact_stub,
+                importance=importance_int,
+                created_at=extracted_at or shared_timestamp,
+                claim_id=fact_id,
+                extra_metadata=extra_metadata,
+                agent_name=agent_name,
+                # An imported memory keeps its pin and end date, and takes no
+                # name from this process.
+                pin_status=raw.get("pin_status"),
+                expires_at=raw.get("expires_at"),
+                env_agent_name=raw.get("env_agent_name", True),
             )
-        text = raw.get("text")
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError(
-                f"store_fact_batch: fact at index {idx} has empty/missing text"
+
+            encrypted_blob = encrypt(blob_plaintext, keys.encryption_key)
+            encrypted_hex = base64.b64decode(encrypted_blob).hex()
+
+            all_indices = blind_tags.fact_tags(
+                keys,
+                text,
+                embedding=embedding if embedding else None,
+                lsh_hasher=lsh_hasher,
+                entity_names=blind_tags.entity_names(entities),
             )
 
-        importance_raw = raw.get("importance", 0.5)
-        # Accept either a 1-10 int or a 0-1 float — identical to
-        # ``store_fact``'s coercion logic.
-        importance_int = normalize_importance(importance_raw)
+            content_fp = blind_tags.content_fp(keys, text)
 
-        fact_id = raw.get("_write_id") or str(uuid.uuid4())
-        fact_ids.append(fact_id)
+            encrypted_emb: Optional[str] = None
+            if embedding:
+                encrypted_emb = encrypt_embedding(embedding, keys.encryption_key)
 
-        embedding = raw.get("embedding")
-        fact_type = raw.get("fact_type") or "claim"
-        entities = raw.get("entities")
-        confidence = raw.get("confidence", 0.85)
-        provenance = raw.get("provenance", "user")
-        scope = raw.get("scope", "unspecified")
-        reasoning = raw.get("reasoning")
-        volatility = raw.get("volatility")
-        extracted_at = raw.get("extracted_at")
-        # Per-fact typed metadata (#356): session_id + import_source for
-        # imports, Crystal fields for session-summary claims. Threaded into the
-        # canonical claim's ``metadata`` exactly like the single-fact
-        # ``store_fact`` path; absent for normal writes.
-        extra_metadata = raw.get("extra_metadata")
-        # Issue #317 — per-fact agent-instance name; None falls back to
-        # TOTALRECLAW_AGENT_NAME inside build_canonical_claim_v1.
-        agent_name = raw.get("agent_name")
+            payload = FactPayload(
+                id=fact_id,
+                timestamp=shared_timestamp,
+                owner=owner,
+                encrypted_blob=encrypted_hex,
+                blind_indices=all_indices,
+                decay_score=live_decay_score(),  # constant 1.0, no importance (#789)
+                source=source,
+                content_fp=content_fp,
+                agent_id=agent_id,
+                encrypted_embedding=encrypted_emb,
+                version=PROTOBUF_VERSION_V4,
+            )
 
-        # v1 canonical claim — identical shape to ``store_fact``.
-        fact_stub = {
-            "text": text,
-            "type": fact_type,
-            "source": provenance,
-            "scope": scope,
-            "reasoning": reasoning,
-            "confidence": confidence,
-            "entities": entities,
-            "volatility": volatility,
-        }
-        blob_plaintext = build_canonical_claim_v1(
-            fact_stub,
-            importance=importance_int,
-            created_at=extracted_at or shared_timestamp,
-            claim_id=fact_id,
-            extra_metadata=extra_metadata,
-            agent_name=agent_name,
-            # An imported memory keeps its pin and end date, and takes no
-            # name from this process.
-            pin_status=raw.get("pin_status"),
-            expires_at=raw.get("expires_at"),
-            env_agent_name=raw.get("env_agent_name", True),
-        )
-
-        encrypted_blob = encrypt(blob_plaintext, keys.encryption_key)
-        encrypted_hex = base64.b64decode(encrypted_blob).hex()
-
-        all_indices = blind_tags.fact_tags(
-            keys,
-            text,
-            embedding=embedding if embedding else None,
-            lsh_hasher=lsh_hasher,
-            entity_names=blind_tags.entity_names(entities),
-        )
-
-        content_fp = blind_tags.content_fp(keys, text)
-
-        encrypted_emb: Optional[str] = None
-        if embedding:
-            encrypted_emb = encrypt_embedding(embedding, keys.encryption_key)
-
-        payload = FactPayload(
-            id=fact_id,
-            timestamp=shared_timestamp,
-            owner=owner,
-            encrypted_blob=encrypted_hex,
-            blind_indices=all_indices,
-            decay_score=live_decay_score(),  # constant 1.0, no importance (#789)
-            source=source,
-            content_fp=content_fp,
-            agent_id=agent_id,
-            encrypted_embedding=encrypted_emb,
-            version=PROTOBUF_VERSION_V4,
-        )
-
-        protobuf_payloads.append(encode_fact_protobuf_keyed(payload))
-        if on_blob:  # before the send, so that a forget running now sees it (#934)
-            on_blob(fact_id, blob_plaintext, shared_timestamp, pending=True)
-            written.append((fact_id, blob_plaintext))
+            protobuf_payloads.append(encode_fact_protobuf_keyed(payload))
+            if on_blob:  # before the send, so that a forget running now sees it (#934)
+                on_blob(fact_id, blob_plaintext, shared_timestamp, pending=True)
+                written.append((fact_id, blob_plaintext))
+    except BaseException:
+        for built_id, _ in written:  # nothing was sent: take the notes back
+            on_blob(built_id, None, "")
+        raise
 
     # One UserOp for all N facts — ~8s regardless of N, vs 15 × ~4s
     # sequential = 60s for the single-fact path.

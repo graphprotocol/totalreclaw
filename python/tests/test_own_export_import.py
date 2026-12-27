@@ -314,3 +314,45 @@ def test_a_bad_entity_or_a_huge_memory_does_not_stop_the_rest(env):
     )
     _, done = _import(env, content)
     assert done["imported"] == 1 and done["cannot_be_stored"] == 1 and "confirm_token" not in done
+
+
+def test_a_write_that_is_not_confirmed_is_never_complete(env, monkeypatch):
+    from totalreclaw.userop import UserOpAmbiguousError
+
+    async def send(**kw):
+        raise UserOpAmbiguousError("no receipt", hashes=["0x1"], nonce=1, sent_block=1,
+                                   fact_ids=kw["fact_ids"])
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", send)
+    content = _file({"text": "Ann keeps bees"})
+    _, done = _import(env, content)
+    assert done["unconfirmed"] == 1 and not done["complete"]
+    again = _run(env, content=content)
+    assert again["not_confirmed_yet"] == 1 and again["already_in_your_account"] == 0
+    assert not again["complete"]
+
+
+def test_a_batch_that_cannot_be_built_leaves_no_note(env, monkeypatch):
+    real = operations.encrypt
+    seen: list = []
+
+    def encrypt(plain, key):
+        seen.append(1)
+        if len(seen) == 3:
+            raise ValueError("broken")
+        return real(plain, key)
+
+    monkeypatch.setattr(operations, "encrypt", encrypt)
+    content = _file(*[{"text": f"Ann fact number {i}"} for i in range(5)])
+    _, done = _import(env, content)
+    assert done["imported"] == 0
+    again = _run(env, content=content)
+    assert again["already_in_your_account"] == 0 and again["to_import"] == 5
+
+
+def test_what_is_cut_is_said(env):
+    entities = [{"name": f"e{i}", "type": "concept"} for i in range(9)]
+    preview = _run(env, content=_file({"text": "Ann keeps bees", "reasoning": "x " * 200,
+                                       "entities": entities}))
+    assert any("256 characters" in n for n in preview["notes"])
+    assert any("8 entities" in n for n in preview["notes"])

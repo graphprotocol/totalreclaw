@@ -1503,6 +1503,11 @@ class TotalReclaw:
             tag_count=blind_tags.tag_counter(getattr(self, "_keys", None)),
         )
         results = [stored_at.get(i) for i in range(len(facts))]
+        # A fact that was not stored and is not in flight leaves no note of a write.
+        in_flight = {i for op in maybe_ops for i in op.get("indices") or []}
+        for i, fact in enumerate(facts):
+            if results[i] is None and i not in in_flight and isinstance(fact, dict):
+                ledger_for(self).record_blob(fact.get("_write_id"), None)
         if errors and quota_refusals:
             err = quota_refusals[0]
             err.batch_results = results

@@ -85,6 +85,11 @@ def _read_content(args: dict, exports_dir: str) -> Any:
         if isinstance(content, str) and content:
             return content
         return _refuse("invalid_input", "Give the path of the export file.")
+    try:
+        real = os.path.realpath(os.path.expanduser(given))
+        checked = os.stat(real) if os.path.exists(real) else None
+    except (OSError, ValueError):
+        checked = None
     refusal = own_export_refusal(given, exports_dir)
     if refusal:
         return _refuse(*refusal)
@@ -93,7 +98,7 @@ def _read_content(args: dict, exports_dir: str) -> Any:
         fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
         with os.fdopen(fd, "rb") as handle:
             found = os.fstat(handle.fileno())
-            if not stat.S_ISREG(found.st_mode):
+            if not stat.S_ISREG(found.st_mode) or (checked and not os.path.samestat(checked, found)):
                 return _refuse("file_not_read", "That path is not a file.")
             if found.st_size > MAX_FILE_BYTES:
                 return _refuse("too_large", ERRORS["too_large"])
@@ -160,10 +165,15 @@ def _restates(item: dict, entries: list[dict], words_only: bool = False) -> bool
     return any(hit(t, None) for t in free if isinstance(t, str) and t)
 
 
-def _sort(client, memories: list[dict], have: set, yes_forgotten: set, yes_sensitive: set) -> dict:
-    """Which memories of the file are to be written, and why the others are not."""
+def _sort(
+    client, memories: list[dict], have: set, unsure: set, yes_forgotten: set, yes_sensitive: set,
+    found: set,
+) -> dict:
+    """*unsure*: texts of writes that are not confirmed. *found*: places an
+    earlier write of this import found to restate a forgotten memory."""
     out: dict = {
-        "to_store": [], "already_there": 0, "repeated": 0, "forgotten": [], "sensitive": [], "expired": 0,
+        "to_store": [], "already_there": 0, "unsure": 0, "repeated": 0, "forgotten": [], "sensitive": [],
+        "expired": 0,
     }
     seen: set = set()
     entries = ledger_entries(client)
@@ -173,6 +183,9 @@ def _sort(client, memories: list[dict], have: set, yes_forgotten: set, yes_sensi
         key = totalreclaw_core.normalize_text(memory["text"])
         if key in have:
             out["already_there"] += 1
+            continue
+        if key in unsure:  # not written again, and not counted as stored
+            out["unsure"] += 1
             continue
         if key in seen:
             out["repeated"] += 1
@@ -191,7 +204,7 @@ def _sort(client, memories: list[dict], have: set, yes_forgotten: set, yes_sensi
                 item["exempt"] = {e.get("id") for e in entries}
                 item["release"] = [e.get("id") for e in entries if _restates(item, [e])]
             # The id of a file only leaves a memory out. It never releases an entry.
-            elif (
+            elif n in found or (
                 bool(memory.get("id")) and any(e.get("id") == memory["id"] for e in entries)
             ) or _restates(item, entries, words_only=True):
                 out["forgotten"].append(item)
@@ -223,6 +236,7 @@ def _counts(file: dict, sorted_: dict) -> dict:
         },
         "already_in_your_account": sorted_["already_there"],
         "repeated_in_file": sorted_["repeated"],
+        "not_confirmed_yet": sorted_["unsure"],
         "expired": sorted_["expired"],
         "cannot_be_read": file["rejected"],
         "forgotten_left_out": len(sorted_["forgotten"]),
@@ -263,6 +277,22 @@ def _file_notes(file: dict, unreadable_now: int) -> list[str]:
         )
     if unreadable_now:
         notes.append(f"{unreadable_now} memories in your account cannot be read, so copies of them are not detected.")
+    return notes
+
+
+def _cut_notes(items: list[dict]) -> list[str]:
+    """What core does not keep of the memories to be stored."""
+    reasons = sum(len(i["memory"].get("reasoning") or "") > 256 for i in items)
+    entities = [_entities(i["memory"]) for i in items]
+    lost = sum(n for _, n in entities)
+    many = sum(len(good or []) > 8 for good, _ in entities)
+    notes = []
+    if reasons:
+        notes.append(f"{reasons} memories have a reason over 256 characters; it is cut there.")
+    if many:
+        notes.append(f"{many} memories have more than 8 entities; the first 8 are kept.")
+    if lost:
+        notes.append(f"{lost} entities could not be stored and are left out.")
     return notes
 
 
@@ -329,7 +359,7 @@ async def _write(client, items: list[dict]) -> dict:
     started = time.monotonic()
     out: dict = {
         "stored": 0, "forgotten": [], "not_stored": 0, "cannot": 0, "unconfirmed": 0, "left": 0,
-        "error": None,
+        "error": None, "no_vector": 0,
     }
     nxt = 0
     while nxt < len(items):
@@ -352,6 +382,7 @@ async def _write(client, items: list[dict]) -> dict:
                 if not _storable(fact):
                     out["cannot"] += 1
                     continue
+                out["no_vector"] += not embedding
                 facts.append(fact)
                 sending.append(item)
             except Exception as e:  # noqa: BLE001 - one memory must not stop the rest
@@ -396,7 +427,7 @@ def _places(value: Any) -> set:
     for n in value:
         try:
             number = int(n)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if number > 0:
             out.add(number)
@@ -450,11 +481,17 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
     existing = await client.export_all(unreadable=unreadable)
     have = {totalreclaw_core.normalize_text(f.get("text") or "") for f in existing}
     # Also what this process wrote and the index may not show yet.
-    have |= {totalreclaw_core.normalize_text(json.loads(blob).get("text") or "") for _, blob, _ in ledger_for(client).blobs()}
+    # Of them, only a confirmed write counts as stored.
+    pending = ledger_for(client).pending_ids()
+    unsure: set = set()
+    for fact_id, blob, _ in ledger_for(client).blobs():
+        key = totalreclaw_core.normalize_text(json.loads(blob).get("text") or "")
+        (unsure if fact_id in pending else have).add(key)
     # Without a valid token nothing is left in by name: the preview lists it all.
     sorted_ = _sort(
-        client, file["memories"], have,
+        client, file["memories"], have, unsure - have,
         agreed_forgotten if valid else set(), agreed_sensitive if valid else set(),
+        grant["found"] if valid else set(),
     )
 
     try:
@@ -465,13 +502,16 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
         tier = limit = used = None
     gate = json.loads(totalreclaw_core.own_export_gate(True, tier, limit, used, len(sorted_["to_store"])))
 
-    def issue(confirmed: bool) -> str:
+    found_before = set(grant["found"]) if valid else set()
+
+    def issue(confirmed: bool, found: set = frozenset()) -> str:
         token = pii.confirmations.issue(_CATEGORY, digest, conversation_id)
         _grants[token] = {
             "digest": digest, "conversation": conversation_id, "asker": pii._asker.get(),
             "at": time.time(), "confirmed": confirmed,
             "forgotten": set(agreed_forgotten) if confirmed else set(),
             "sensitive": set(agreed_sensitive) if confirmed else set(),
+            "found": found_before | set(found),
         }
         while len(_grants) > pii.CONFIRM_TOKEN_MAX_LIVE:
             _grants.pop(next(iter(_grants)))
@@ -487,10 +527,15 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
 
     notes = _file_notes(file, len(unreadable))
     to_store = sorted_["to_store"]
+    if sorted_["unsure"]:
+        notes.append(
+            f"{sorted_['unsure']} memories from an earlier run are not confirmed yet, so they may be "
+            "missing. Run the import again later and keep the file."
+        )
     if not to_store:
         left_out = sorted_["forgotten"] or sorted_["sensitive"]
         return answer({
-            "success": True, "complete": True, "imported": 0, **_counts(file, sorted_),
+            "success": True, "complete": not sorted_["unsure"], "imported": 0, **_counts(file, sorted_),
             **({"confirm_token": issue(False)} if left_out else {}),
             "notes": notes, "message": "There is nothing new to import from this file.",
         })
@@ -503,6 +548,7 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
     fits = gate.get("fits", len(to_store))
     over = len(to_store) - fits
 
+    notes += _cut_notes(to_store[:fits])
     if not valid:
         return answer({
             "success": True, "preview": True, "imported": 0, **_counts(file, sorted_),
@@ -521,10 +567,12 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
     failed = written["not_stored"] + written["unconfirmed"]
     found = written["forgotten"]  # by meaning: the preview compares words only
     sorted_["forgotten"] = sorted_["forgotten"] + found
-    complete = not left and not failed and not found and not written["cannot"]
-    lost = sum(_entities(i["memory"])[1] for i in to_store[:fits])
-    if lost:
-        notes.append(f"{lost} entities could not be stored and are left out.")
+    complete = not (left or failed or found or written["cannot"] or sorted_["unsure"])
+    if written["no_vector"]:
+        notes.append(
+            f"{written['no_vector']} memories were stored without a search vector (the model did not "
+            "load), so they are found less well."
+        )
     if written["cannot"]:
         notes.append(
             f"{written['cannot']} memories are too long or not valid and cannot be imported; "
@@ -568,6 +616,6 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
         **_counts(file, sorted_),
         "monthly": monthly(stored, over),
         "notes": notes,
-        **({"confirm_token": issue(True)} if left or failed or found else {}),
+        **({"confirm_token": issue(True, {i["n"] for i in found})} if left or failed or found else {}),
         "message": message,
     })
