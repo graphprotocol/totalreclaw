@@ -121,6 +121,9 @@ describe('memoryUnix', () => {
   test.each([['created_at'], ['ea']])('reads %s', (key) => {
     expect(at({ [key]: '2025-03-01T00:00:00Z' })).toBe(march);
   });
+  test('a createdAt of 0 is no date: the timestamp counts', () => {
+    expect(at({}, { createdAt: '0', timestamp: row.timestamp })).toBe(DAY + 86_400 * 3);
+  });
   test.each([['T'], [' ']])('a time without a zone is UTC (date and time split by "%s")', (between) => {
     expect(at({ created_at: `2025-03-01${between}23:30:00` })).toBe(march + 23.5 * 3600);
   });
