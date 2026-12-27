@@ -1,1 +1,2 @@
 - An import that could not store anything stops and can be resumed.
+- `tr export` and `openclaw totalreclaw export` say to update when the version is too old, and write no file.

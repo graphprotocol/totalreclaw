@@ -125,6 +125,12 @@ process.exit = exit;
 process.stderr.write = write;
 assert.ok(errors.includes(told), `tr says to update: ${errors.slice(0, 300)}`);
 
+// An export says the same, asks once, and does not say to try again. It throws, so no file is written.
+const { exportAllFacts } = await import('./cli/tr-cli-export-helper.js');
+const before = guarded;
+await assert.rejects(exportAllFacts(`0x${'1'.repeat(40)}`, 'ab'.repeat(32), Buffer.alloc(32)), { message: TOO_OLD });
+assert.equal(guarded, before + 1, 'not asked twice');
+
 // A run that is built again (a model retry) gets it again.
 assert.ok((await turn('s3', 'r1')).includes(told) && (await turn('s3', 'r1')).includes(told), 'again for the same run');
 assert.ok(!(await turn('s3', 'r2')).includes(told), 'not for the next run');
