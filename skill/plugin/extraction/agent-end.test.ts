@@ -841,6 +841,10 @@ await say('o2', Date.now() + 1000);
 const onAgain = realNow() + 1001 * 60 * 60 * 1000;
 Date.now = () => onAgain;
 model5();
+// The next turn begins, and ends after some seconds, before any poll: its
+// message is older than the first finished turn that sees the switch on.
+await hooks.get('before_prompt_build')!({ prompt: 'hi', messages: [] }, { sessionKey: 'off' });
+Date.now = () => onAgain + 30_000;
 const offPrompts: string[] = [];
 await say('o3', onAgain + 1000);
 offPrompts.push(...prompts);

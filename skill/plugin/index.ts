@@ -3635,6 +3635,10 @@ const plugin = {
 
     // The user's off switch: hooks and poller leave out what was said while it was off.
     const offSwitch = createOffSwitch(nodePath.join(homedir() || CONFIG.home, '.totalreclaw'), extractionSwitchedOff, (line) => api.logger.warn(line));
+    // A change of the setting loads the plugin again or shows at the next message:
+    // looked at there, so that the first turn after a switch-on is read.
+    const registration = (api as { registrationMode?: string }).registrationMode;
+    if (!listing && (registration === undefined || registration === 'full')) offSwitch.observe();
     let poller: ReturnType<typeof startTrajectoryPoller> | undefined;
     api.registerService({
       id: 'totalreclaw',
@@ -4605,6 +4609,7 @@ const plugin = {
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
+        offSwitch.observe();
         const evt = event as { from?: string; senderId?: string; metadata?: { senderId?: string } } | undefined;
         const c = ctx as { channelId?: string; sessionKey?: string; senderId?: string } | undefined;
         const sessionKey = c?.sessionKey ?? (event as { sessionKey?: string } | undefined)?.sessionKey;
@@ -5253,6 +5258,7 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         // Before the run's tool calls: the chat they ask in.
         noteRun(ctx);
+        offSwitch.observe(); // as at message_received, for a turn without a channel
         const decision = await chatGate.beginTurn(event, ctx);
         if (!decision.on) {
           ensureMemoryHeader(api.logger);
