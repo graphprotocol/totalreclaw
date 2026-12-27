@@ -195,3 +195,8 @@ def test_a_billing_number_that_is_not_a_count_is_unknown(bad):
 
 def test_a_whole_float_counts_as_in_javascript():
     assert json.loads(core.own_export_gate(True, "free", 250.0, 0.0, 1))["allowed"] is True
+
+
+def test_the_export_reader_has_the_same_entry_limit_as_in_javascript():
+    content = '{"format":"totalreclaw-export","version":1,"facts":[' + '{"a":0},' * 200_000 + "0]}"
+    assert json.loads(core.read_export_file(content)) == {"error": "too_many_entries", "max_entries": 200000}
