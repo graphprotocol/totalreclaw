@@ -66,16 +66,22 @@ export function SettingsPage() {
     enabled: !!keys,
   });
   const [readFailed, setReadFailed] = useState(false);
+  const [emptyAtClick, setEmptyAtClick] = useState(false);
 
   // The vault is read again at the click: a page can stay open for hours.
   const onExport = async (format: "json" | "md") => {
     setReadFailed(false);
+    setEmptyAtClick(false);
     const fresh = await refetch();
     if (fresh.isError || !fresh.data) {
       setReadFailed(true);
       return;
     }
     const { items: now, unreadable, changed } = fresh.data;
+    if (!now.length && !unreadable) {
+      setEmptyAtClick(true);
+      return;
+    }
     confirmThenExport(now, { unreadable, changed }, format);
   };
   const [busy, setBusy] = useState(false);
@@ -158,8 +164,14 @@ export function SettingsPage() {
               {note}
             </p>
           ))}
-          {!isFetching && !isError && items.length === 0 && !gaps.unreadable && (
-            <p className="mt-2">There are no memories to export.</p>
+          {emptyAtClick ? (
+            <p role="alert" className="mt-2 font-semibold text-clay-deep">
+              There is nothing to export, so no file was made.
+            </p>
+          ) : (
+            !isFetching && !isError && items.length === 0 && !gaps.unreadable && (
+              <p className="mt-2">There are no memories to export.</p>
+            )
           )}
           <p className="mt-2 text-sm text-ink-muted">
             {RECENT_NOTE} {FORGOTTEN_NOTE}

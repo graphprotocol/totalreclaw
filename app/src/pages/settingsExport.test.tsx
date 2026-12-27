@@ -74,4 +74,13 @@ describe("Settings export", () => {
     expect(host.textContent).toContain("nothing was exported");
     vi.unstubAllGlobals();
   });
+  it("writes no file when the vault is empty at the click", async () => {
+    const [json] = await show({ refetch: vi.fn(async () => ({ data: { items: [], unreadable: 0 } })) });
+    const asked = vi.fn(() => true);
+    vi.stubGlobal("confirm", asked);
+    await act(async () => json.click());
+    expect(asked).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("There is nothing to export");
+    vi.unstubAllGlobals();
+  });
 });
