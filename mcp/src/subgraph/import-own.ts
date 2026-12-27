@@ -111,6 +111,7 @@ const ERRORS: Record<string, string> = {
   not_a_totalreclaw_export: 'This is not a TotalReclaw export file. Only TotalReclaw exports can be imported here.',
   newer_version: 'This export was written by a newer version of TotalReclaw. Update this server, then import it.',
   too_large: 'The file is over 50 MB, too large to import.',
+  too_many_entries: 'The file has more than 200,000 entries, too many to import.',
 };
 
 const PLAN_REFUSALS: Record<string, string> = {

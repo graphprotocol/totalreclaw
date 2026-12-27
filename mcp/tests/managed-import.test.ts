@@ -275,6 +275,13 @@ test.each([
   expect(await run({ content })).toMatchObject({ error, imported: 0, isError: true });
 });
 
+test('a file with more entries than core reads gets its own sentence', async () => {
+  const content = `{"format":"totalreclaw-export","version":1,"facts":[${'0,'.repeat(200_000)}0]}`;
+  const out = await run({ content });
+  expect(out).toMatchObject({ error: 'too_many_entries', imported: 0, isError: true });
+  expect(JSON.stringify(out)).toContain('200,000 entries');
+});
+
 describe("the server's own folder", () => {
   const body = () => fs.readFileSync(file([fact(1)]), 'utf8');
   const put = (...parts: string[]) => {
