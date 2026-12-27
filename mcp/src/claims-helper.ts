@@ -393,7 +393,7 @@ export function memoryUnix(
   record: { createdAt?: string | null; timestamp?: string | null },
 ): number | undefined {
   const inside = storedCreatedAt(decrypted) ?? '';
-  const at = /^\d{4}-\d{2}-\d{2}/.test(inside) ? Date.parse(inside) : NaN;
+  const at = /^\d{4}-\d{2}-\d{2}/.test(inside) ? Date.parse(/[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(inside) ? `${inside.replace(' ', 'T')}Z` : inside) : NaN;
   if (at >= YEAR_2000 && at <= Date.now()) return Math.floor(at / 1000);
   return parseInt(record.createdAt || record.timestamp || '', 10) || undefined;
 }

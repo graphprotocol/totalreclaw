@@ -121,6 +121,9 @@ describe('memoryUnix', () => {
   test.each([['created_at'], ['ea']])('reads %s', (key) => {
     expect(at({ [key]: '2025-03-01T00:00:00Z' })).toBe(march);
   });
+  test.each([['T'], [' ']])('a time without a zone is UTC (date and time split by "%s")', (between) => {
+    expect(at({ created_at: `2025-03-01${between}23:30:00` })).toBe(march + 23.5 * 3600);
+  });
   test.each([['nothing', undefined], ['no date', 'yesterday'], ['a number', '1'], ['no such day', '2025-13-45']])(
     'with %s inside it is the record: createdAt, then timestamp',
     (_name, inside) => {
