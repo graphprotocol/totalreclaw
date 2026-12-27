@@ -1028,3 +1028,59 @@ describe('a service that refuses every memory', () => {
     expect(out.message).toContain('Keep the file and import it again');
   });
 });
+
+describe('the answer and the checks when a send goes wrong', () => {
+  const run = async (given: ImportDeps, rows: unknown[]) => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    const at = file(rows as never);
+    const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+    return { preview, out: preview.preview ? JSON.parse((await importOwnExport(given, { path: at, confirm_token: preview.confirm_token })).content[0].text) : preview };
+  };
+  const boxes = (n: number) => Array.from({ length: n }, (_v, i) => fact(i, { text: `Fact number ${i}. ${'zzz '.repeat(400)}` }));
+
+  test('what was sent and is not confirmed is not called "not imported"', async () => {
+    const base = deps();
+    let calls = 0;
+    const { out } = await run(
+      {
+        ...base,
+        send: async (...args) => {
+          if (++calls === 1) throw new Error('the answer was lost');
+          throw new ClientTooOld();
+        },
+      },
+      boxes(30),
+    );
+    expect(out.unconfirmed).toBeGreaterThan(0);
+    expect(out.message).toContain(`${out.unconfirmed} were sent and are not confirmed`);
+    expect(out.message).not.toContain('30 are not');
+  });
+
+  test('a refused large batch is checked against the forgotten list again', async () => {
+    const base = deps();
+    let calls = 0;
+    const { out } = await run(
+      {
+        ...base,
+        send: async (records, payloads, blocked) => {
+          if (++calls > 1) return base.send(records, payloads, blocked);
+          forgotten.add({ id: 'zz', text: 'Fact number 3.' + ' zzz'.repeat(400) });
+          throw Object.assign(new Error('refused'), { userOpNotSent: true });
+        },
+      },
+      boxes(8),
+    );
+    expect(sent.map((p) => blobOf(p).text).filter((t: string) => t.startsWith('Fact number 3.'))).toEqual([]);
+    expect(out).toMatchObject({ imported: 7, forgotten_left_out: 1 });
+  });
+
+  test('all free text of one memory is read together', async () => {
+    const { preview } = await run(deps(), [fact(1, { text: 'The PIN code is', type: 'summary', metadata: { key_outcomes: ['4821'] } })]);
+    expect(preview).toMatchObject({ sensitive_left_out: 1 });
+  });
+
+  test('an account that changed while it was read is said', async () => {
+    const { preview } = await run({ ...deps(), existing: async () => ({ texts: [], pending: [], unreadable: 0, changed: true }) }, [fact(1)]);
+    expect(preview.notes.join(' ')).toContain('changed while they were read');
+  });
+});

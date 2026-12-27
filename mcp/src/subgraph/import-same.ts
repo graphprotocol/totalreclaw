@@ -69,7 +69,8 @@ export function formOf(normalize: (text: string) => string, memory: StoredMemory
 export function same(a: Form, b: Form): boolean {
   if (a.text !== b.text) return false;
   if (a.type && b.type && a.type !== b.type) return false;
-  if ((a.type === 'summary' || b.type === 'summary') && a.content !== b.content) return false;
+  // Without a type it matches a summary too, whatever that one holds besides its title.
+  if (a.type && b.type && (a.type === 'summary' || b.type === 'summary') && a.content !== b.content) return false;
   if ((a.type === 'episode' || b.type === 'episode') && a.day && b.day && a.day !== b.day) return false;
   return true;
 }

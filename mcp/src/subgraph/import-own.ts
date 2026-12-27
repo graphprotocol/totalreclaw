@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { ForgottenList, GuardCore } from '../forget/guard.js';
-import { memoryDecision } from '../pii-check.js';
+import { memoryDecision, piiDecision } from '../pii-check.js';
 import { ClientTooOld, refusalIn } from './refused.js';
 import { shortErrorMessage } from '../tools/write-errors.js';
 import {
@@ -87,7 +87,13 @@ export interface ImportDeps {
   plan(): Promise<Plan | null>;
   /** Every memory of the account. Throws when they cannot all be asked for. */
   /** `pending`: texts of writes that may or may not have landed. */
-  existing(): Promise<{ texts: StoredMemory[]; pending: StoredMemory[]; unreadable: number }>;
+  existing(): Promise<{
+    texts: StoredMemory[];
+    pending: StoredMemory[];
+    unreadable: number;
+    /** More changed during the read than could be read again. */
+    changed?: boolean;
+  }>;
   embed(text: string): Promise<number[]>;
   forgotten: ForgottenList;
   /** Texts this process wrote lately, so that one saved during a run is not stored twice. */
@@ -325,7 +331,7 @@ async function sort(
       return;
     }
     // Before anything of this memory can be shown to anyone.
-    const pii = memoryDecision({ text: m.text, reasoning: m.reasoning, others: otherTexts(m) });
+    const pii = memoryDecision({ text: m.text, reasoning: m.reasoning, others: otherTexts(m), withEntries: together(m) });
     const refused = forgetCheck(deps.guard, m, null, entries);
     if (refused) item.own = refused;
     else if (pii.decision === 'block' && !yesSensitive.has(item.n)) {
@@ -354,9 +360,12 @@ async function sort(
     if (first) {
       // A copy without a type or an episode date takes them from a later one, or
       // the next import of the file would store that one too.
-      if (!first.memory.type && memory.type) {
-        first.memory = { ...first.memory, type: memory.type };
+      if (!first.memory.type && memory.type && !(item.own && memory.type === 'summary')) {
+        // A summary brings what it holds besides its title.
+        const metadata = memory.type === 'summary' ? (first.memory.metadata ?? memory.metadata) : first.memory.metadata;
+        first.memory = { ...first.memory, type: memory.type, ...(metadata ? { metadata } : {}) };
         first.form.type = form.type;
+        first.form.content ||= form.content;
       }
       if (first.form.type === 'episode' && !first.form.day && form.day) {
         first.memory = { ...first.memory, created_at: memory.created_at };
@@ -417,6 +426,24 @@ function counts(file: ReadFile, sorted: Sorted): Record<string, unknown> {
       ? { sensitive: sorted.sensitive.slice(0, LISTED).map((i) => ({ n: i.n, category: i.category })) }
       : {}),
   };
+}
+
+/** Metadata keys that hold ids and fixed codes, not memory content. */
+const CODE_KEYS = new Set(['subtype', 'session_id', 'source_message_ids', 'import_source']);
+
+/** Every free text of one memory read as one: "PIN code" in the text, the number in a list. */
+function together(m: FileMemory): { field: string; result: ReturnType<typeof piiDecision> } | undefined {
+  const texts: string[] = [];
+  const walk = (value: unknown): void => {
+    if (typeof value === 'string' || typeof value === 'number') texts.push(String(value));
+    else if (value && typeof value === 'object') {
+      for (const [key, inner] of Object.entries(value)) if (!CODE_KEYS.has(key)) walk(inner);
+    }
+  };
+  walk([m.text, m.reasoning, (m.entities ?? []).map((e) => [e.name, e.role]), m.metadata]);
+  if (texts.length < 2) return undefined;
+  const field = texts.join('\n');
+  return { field, result: piiDecision(field) };
 }
 
 function fileNotes(file: ReadFile, unreadableNow: number, badEntities: number): string[] {
@@ -610,6 +637,9 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     do_not_fit: over,
   });
   const notes = fileNotes(file, existing.unreadable, badEntities);
+  if (existing.changed) {
+    notes.push('Your memories changed while they were read, so a copy of one stored just now may not be detected.');
+  }
   if (file.rejected > 0 && sorted.sensitive.length > 0) notes.push('The numbers n count the readable memories.');
   if (deps.forgotten.entries().length > 0) {
     notes.push(
@@ -712,19 +742,23 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
         : refusal?.code;
     deps.log(`[import] stored ${written.stored}, left ${left}, failed ${failed}`);
 
+    // What was sent may be stored: it is never counted as "not imported".
+    const sure = left + notStored;
+    const unsure = unconfirmed > 0 ? ` ${unconfirmed} were sent and are not confirmed: they may be stored.` : '';
+
     let message: string;
     if (noModel) {
-      const what = written.stored === 0 ? 'nothing was imported' : `${left + failed} memories were not stored`;
+      const what = written.stored === 0 ? 'nothing was imported' : `${sure} memories were not stored`;
       message =
         `The search model did not load, so ${what}. ` +
-        'This is temporary: nothing is lost, keep the file and try again when the model has loaded.';
+        `This is temporary: nothing is lost, keep the file and try again when the model has loaded.${unsure}`;
     } else if (noList) {
-      message = listUnreadable(deps.stateDir, `${written.stored} are imported, ${left + failed} are not.`);
+      message = listUnreadable(deps.stateDir, `${written.stored} are imported, ${sure} are not.`) + unsure;
     } else if (refusal) {
       // Say what the service said and no more.
-      message = `${shortErrorMessage(refusal)} ${written.stored} are imported.`;
+      message = `${shortErrorMessage(refusal)} ${written.stored} are imported.${unsure}`;
     } else if (written.stopped) {
-      message = `${STOPPED[written.stopped] ?? 'Stopped.'} ${written.stored} are imported, ${left + failed} are not.`;
+      message = `${STOPPED[written.stopped] ?? 'Stopped.'} ${written.stored} are imported, ${sure} are not.${unsure}`;
     } else if (failed > 0) {
       message = `Not finished: ${written.stored} are stored, ${failed} failed or are unconfirmed.`;
     } else if (over > 0) {

@@ -2285,7 +2285,7 @@ async function handleImportSubgraph(state: SubgraphState, args: unknown): Promis
             const all = await collectMemories(deps);
             // Writes with no answer: not written again, and not reported as stored.
             const pending = storedIn(deps.pendingRows(), deps.decryptBlob);
-            return { texts: all.memories, pending, unreadable: all.unreadable };
+            return { texts: all.memories, pending, unreadable: all.unreadable, changed: all.changed };
           },
           embed: (text) => generateEmbedding(text),
           forgotten: forgottenOf(state).list,
