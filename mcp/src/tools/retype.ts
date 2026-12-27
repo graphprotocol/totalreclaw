@@ -444,7 +444,19 @@ export async function executeMetadataOp<T>(
 
   // internal#573: refuse unless the fact is confirmed keyed (scheme 1). Before
   // the confirmation ask, any tag derivation and any UserOp.
-  const scheme = await deps.fetchIndexScheme(memoryId);
+  let scheme: number | null;
+  try {
+    scheme = await deps.fetchIndexScheme(memoryId);
+  } catch (err) {
+    // A read denial here is answered like one on the first read.
+    return {
+      success: false,
+      memory_id: memoryId,
+      error: refusalIn(err)
+        ? `Nothing was changed. ${TOO_OLD}`
+        : `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
+    };
+  }
   if (scheme !== 1) {
     return {
       success: false,

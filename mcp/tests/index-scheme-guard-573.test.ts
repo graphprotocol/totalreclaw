@@ -22,7 +22,7 @@ import { buildV1ClaimBlob } from '../src/claims-helper';
 import { lookupFactById, lookupFactIndexScheme, FACT_INDEX_SCHEME_QUERY } from '../src/subgraph/search';
 import { FactIdError } from '../src/subgraph/fact-ids';
 import { createRewriteLookup } from '../src/subgraph/fact-lookup';
-import { RelayReadBlocked, clearReadBlock } from '../src/subgraph/read-block';
+import { clearReadBlock } from '../src/subgraph/read-block';
 import { RecentWrites, recordSubmittedPayloads } from '../src/subgraph/recent-writes';
 import { createIndexSchemeLookup, INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_OLDER_MSG } from '../src/subgraph/index-scheme-guard';
 import { confirmed } from './helpers/confirmed';
@@ -172,10 +172,12 @@ for (const op of OPS) {
       expect(r.success).toBe(true);
     });
 
-    test('a read block propagates unchanged (so the "reads paused" response shows)', async () => {
+    test('a read block is answered like one on the first read, and writes nothing', async () => {
       answer = () => ({ status: GENERIC_BLOCK.status, body: GENERIC_BLOCK.body });
       const h = harness({ blob: blobFor(op.name) });
-      await expect(op.run(h.deps)).rejects.toBeInstanceOf(RelayReadBlocked);
+      const r = await op.run(h.deps);
+      expect(r.success).toBe(false);
+      expect(r.error).toContain('the memory could not be read');
       expect(h.submitted).toHaveLength(0);
     });
   });
