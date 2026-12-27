@@ -77,7 +77,7 @@ interface Run {
   writes: string[][];
   persistImpl?: (facts: ExtractedFactLike[]) => void;
   /** The gate of the server: no model, or a refused one. */
-  gate?: Pick<TrajectoryPollerDeps, 'hasModel' | 'reopenModel' | 'isSwitchedOff'>;
+  gate?: Pick<TrajectoryPollerDeps, 'hasModel' | 'reopenModel' | 'isSwitchedOff' | 'isRefused'>;
   errors: string[];
   /** The ids looked up, and what the vault says. */
   lookups: string[];
@@ -263,6 +263,43 @@ describe('with the gate of the server', () => {
     const read = r.calls.flatMap((c) => c.messages.map((m) => m.content));
     expect(read).toContain('before');
     expect(read).toContain('after');
+    expect(read.filter((text) => text.startsWith('off'))).toEqual([]);
+  });
+
+  it('what is said after capture is on again is read, also when the poll gets no further for a while', async () => {
+    const r = setup(1);
+    const tick = () => {
+      const t = Date.now();
+      while (Date.now() < t + 3);
+    };
+    const say = (file: string, text: string) => {
+      tick();
+      const ts = new Date().toISOString();
+      const sessionKey = 'agent:main:telegram:direct:1';
+      fs.appendFileSync(
+        file,
+        JSON.stringify({ ts, sessionKey, type: 'prompt.submitted', data: { prompt: text } }) + '\n' +
+          JSON.stringify({ ts, sessionKey, type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n',
+      );
+      tick();
+    };
+    const a = writeFile(r.home, 'a', 0);
+    const b = path.join(sessionsDir(r.home), 'b.trajectory.jsonl');
+    let off = false;
+    let refused = false;
+    const c = path.join(sessionsDir(r.home), 'c.trajectory.jsonl');
+    r.gate = { isSwitchedOff: () => off, hasModel: () => !off, isRefused: () => refused };
+    r.extractor = async () => [];
+    const steps = [
+      () => { off = true; say(a, 'off'); say(c, 'off, new chat'); },
+      () => { off = false; refused = true; },
+      () => { say(a, 'after'); say(b, 'after, new chat'); say(c, 'after, chat from then'); refused = false; },
+      () => {},
+    ];
+    let i = 0;
+    await r.poll(1, 7, () => steps[i++]?.());
+    const read = r.calls.flatMap((c) => c.messages.map((m) => m.content));
+    expect(read).toEqual(expect.arrayContaining(['after', 'after, new chat', 'after, chat from then']));
     expect(read.filter((text) => text.startsWith('off'))).toEqual([]);
   });
 

@@ -76,6 +76,7 @@ import {
 } from './capture/capture-state.js';
 import { chatGate, clearMarksFailure, type ReaderTurn } from './capture/chat-gate.js';
 import { closeRange, isReadable, type Range } from './chat-groups/closed.js';
+import { clearOffTime, noteCaptureOff, noteCaptureOn, readOffTime } from './capture/extract-off.js';
 import { shownId } from './chat-groups/owner-list.js';
 
 // ---------------------------------------------------------------------------
@@ -386,17 +387,7 @@ export function startTrajectoryPoller(
     tooOld?: boolean;
   }
   let suspects: Suspect[] = [];
-  // Kept on disk while capture is switched off, so that a restart does not
-  // forget it: the time from which nothing is read.
   const offFile = path.join(path.dirname(stateFile), 'extract-off');
-  const offSince = (): number | undefined => {
-    try {
-      const from = Number(fs.readFileSync(offFile, 'utf8'));
-      return Number.isFinite(from) ? from : 0;
-    } catch (err) {
-      return (err as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : 0;
-    }
-  };
   // The last poll that saw capture on. 0: none, so it is not known since when it is off.
   let lastOnAt = 0;
   // The last poll that saw no model; undefined when reading stopped for another reason.
@@ -561,21 +552,20 @@ export function startTrajectoryPoller(
       const off = deps.isSwitchedOff?.() === true;
       if (off) {
         try {
-          fs.mkdirSync(path.dirname(offFile), { recursive: true });
-          // 'wx': the first time stays.
-          fs.writeFileSync(offFile, String(lastOnAt), { flag: 'wx', mode: 0o600 });
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
-            deps.logger.warn(`extractd: ${offFile} cannot be written; after a restart, what was said while capture was off may be read`);
-          }
+          noteCaptureOff(offFile, lastOnAt);
+        } catch {
+          deps.logger.warn(`extractd: ${offFile} cannot be written; after a restart, what was said while capture was off may be read`);
         }
-      } else {
-        lastOnAt = Date.now();
-      }
-      // Off now, or before a restart: a chat that began meanwhile is not read.
-      if (off || offSince() !== undefined) {
         blocked = true;
         modelMissingAt = cutOff = undefined;
+      } else {
+        lastOnAt = Date.now();
+        // The off time ends here, also when this poll gets no further.
+        const ended = noteCaptureOn(offFile, lastOnAt);
+        if (ended) {
+          blocked = true;
+          cutOff ??= ended.to;
+        }
       }
       if (deps.isRefused?.()) {
         // An unpaired time inside a refused one still keeps what was said out.
@@ -606,7 +596,7 @@ export function startTrajectoryPoller(
         blocked = true;
         modelMissingAt = away ? undefined : Date.now();
         cutOff = undefined;
-        skip(away ? 'not paired or an import runs' : 'no model');
+        skip(off ? 'extraction is switched off' : away ? 'not paired or an import runs' : 'no model');
       } else if (blocked) {
         cutOff ??= modelMissingAt ?? Date.now();
       }
@@ -653,18 +643,18 @@ export function startTrajectoryPoller(
         // The gate records its first start now, before any chat is waited for.
         newGate();
       }
-      const offFrom = closed ? undefined : offSince();
-      if (offFrom !== undefined) {
+      const offTime = closed ? undefined : readOffTime(offFile);
+      if (offTime !== undefined) {
+        // A chat begun while it was off is marked from its start: the closed time
+        // keeps that part out, and what was said in it since is read.
+        const end = offTime.to ?? Date.now();
+        if (offTime.from > 0 && since <= end) updateMarks(marks, findTrajectoryFiles(), offTime.from);
         for (const [file, mark] of Object.entries(marks)) {
           const ranges = shut.get(file) ?? mark.off ?? [];
-          shut.set(file, closeRange(ranges, offFrom, cutOff ?? Date.now()));
+          shut.set(file, closeRange(ranges, offTime.from, end));
         }
         if (!save()) return;
-        try {
-          fs.unlinkSync(offFile);
-        } catch {
-          // It stays: the next poll closes the time again.
-        }
+        clearOffTime(offFile);
       }
       if (!closed) {
         readBefore = true;
