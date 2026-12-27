@@ -5,7 +5,8 @@
  * The first call writes nothing: it says what the file holds and gives a
  * token. A call with that token writes. Text the account already has is
  * skipped, so running the same file again goes on where the last run stopped.
- * Forgotten and sensitive memories are left out unless the user names them.
+ * A forgotten memory is never imported; a sensitive one only when the user
+ * names it.
  * No memory text is logged.
  */
 import { createHmac, randomBytes } from 'node:crypto';
@@ -245,9 +246,6 @@ export interface Item {
   n: number;
   memory: FileMemory;
   embedding?: number[];
-  /** Forgotten-list entries the user said yes to restating. */
-  exemptIds?: Set<string>;
-  releaseIds?: string[];
 }
 
 interface Sorted {
@@ -274,7 +272,6 @@ async function sort(
   memories: FileMemory[],
   have: Set<string>,
   pending: Set<string>,
-  yesForgotten: Set<number>,
   yesSensitive: Set<number>,
 ): Promise<Sorted | null> {
   const out: Sorted = { toStore: [], alreadyThere: 0, notConfirmed: 0, repeatedInFile: 0, forgotten: [], sensitive: [], expired: 0 };
@@ -312,19 +309,14 @@ async function sort(
       const free = Object.values({ reasoning: memory.reasoning, ...otherTexts(memory) }).filter(
         (t): t is string => typeof t === 'string' && t !== '',
       );
-      const restates = (list: typeof entries): boolean =>
-        checkWrite(deps.guard, memory.text, null, list) !== null ||
-        free.some((t) => checkWrite(deps.guard, t, null, list) !== null);
-      // The id of a file only leaves a memory out. It never releases an entry.
       const sameId = memory.id !== undefined && entries.some((e) => e.id === memory.id);
-      const restated = restates(entries);
-      if (sameId || restated) {
-        if (!yesForgotten.has(item.n)) {
-          out.forgotten.push(item);
-          continue;
-        }
-        item.exemptIds = new Set(entries.map((e) => e.id));
-        item.releaseIds = restated ? entries.filter((e) => restates([e])).map((e) => e.id) : [];
+      if (
+        sameId ||
+        checkWrite(deps.guard, memory.text, null, entries) !== null ||
+        free.some((t) => checkWrite(deps.guard, t, null, entries) !== null)
+      ) {
+        out.forgotten.push(item);
+        continue;
       }
     }
     if (category !== undefined && !yesSensitive.has(item.n)) {
@@ -354,9 +346,6 @@ function counts(file: ReadFile, sorted: Sorted): Record<string, unknown> {
     expired: sorted.expired,
     cannot_be_read: file.rejected,
     forgotten_left_out: sorted.forgotten.length,
-    ...(sorted.forgotten.length > 0
-      ? { forgotten: sorted.forgotten.slice(0, LISTED).map((i) => ({ n: i.n })) }
-      : {}),
     sensitive_left_out: sorted.sensitive.length,
     // Never the text: it holds what the filter keeps out.
     ...(sorted.sensitive.length > 0
@@ -396,6 +385,12 @@ function fileNotes(file: ReadFile, unreadableNow: number, badEntities: number): 
   return notes;
 }
 
+const refuseRunning = (job: ImportJob): ImportResult =>
+  refuse(
+    'import_running',
+    `Another import is running (${job.stored} of ${job.total}). Only one at a time: wait for it, then import this file.`,
+  );
+
 /** The answer while the import goes on. Its first words say that it has not ended. */
 function progress(job: ImportJob): ImportResult {
   const left = job.total - job.stored;
@@ -420,15 +415,6 @@ const STOPPED: Record<string, string> = {
   failed: 'Stopped after 3 failed tries.',
 };
 
-/** "entry 4", "entries 4 and 9": the place in the file, or among the readable memories when some are not. */
-function entryNumbers(file: ReadFile, items: Item[]): string {
-  const [one, many] = file.rejected > 0 ? ['readable memory', 'readable memories'] : ['entry', 'entries'];
-  const shown = items.slice(0, LISTED).map((i) => String(i.n));
-  if (items.length === 1) return `${one} ${shown[0]}`;
-  if (items.length > shown.length) return `${many} ${shown.join(', ')} and ${items.length - shown.length} more`;
-  return `${many} ${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
-}
-
 /** What is left out on purpose: another run does not change it. */
 function leftOut(
   file: ReadFile,
@@ -437,12 +423,11 @@ function leftOut(
   forgottenMeanwhile = 0,
 ): { total: number; reasons: string[] } {
   const parts: Array<[number, string]> = [
-    [sorted.forgotten.length, `you forgot (${entryNumbers(file, sorted.forgotten)})`],
-    [forgottenMeanwhile, 'you forgot while the import ran'],
-    [sorted.sensitive.length, `with sensitive data (${entryNumbers(file, sorted.sensitive)})`],
+    [sorted.forgotten.length + forgottenMeanwhile, 'you had forgotten'],
+    [sorted.sensitive.length, 'with sensitive data'],
     [sorted.expired, 'expired'],
-    [file.rejected, 'that cannot be read'],
-    [cannotStore, 'that cannot be stored (too long, or not a valid memory)'],
+    [file.rejected, 'that cannot be read from the file'],
+    [cannotStore, 'too long or not a valid memory'],
   ];
   const some = parts.filter(([n]) => n > 0);
   return { total: some.reduce((sum, [n]) => sum + n, 0), reasons: some.map(([n, why]) => `${n} ${why}`) };
@@ -455,17 +440,17 @@ function closing(finished: boolean, out: { total: number; reasons: string[] }, f
   const parts: string[] = [];
   if (!finished) parts.push(KEEP);
   else if (out.total > 0) {
-    parts.push(`Finished. ${out.total} ${out.total === 1 ? 'was' : 'were'} left out: ${out.reasons.join(', ')}. Importing again does not change this.`);
+    const were = out.total === 1 ? 'was' : 'were';
+    parts.push(`Finished. ${out.total} ${were} left out: ${out.reasons.join(', ')}. Importing again does not change this.`);
   }
-  if (forgot) parts.push('To store a forgotten one anyway, the user can tell the agent to remember it.');
+  if (forgot) parts.push('To store a forgotten one anyway, the user can tell you to remember it.');
   return parts.map((p) => ` ${p}`).join('');
 }
 
 export async function importOwnExport(deps: ImportDeps, args: Record<string, unknown>): Promise<ImportResult> {
   const given = typeof args.confirm_token === 'string' ? args.confirm_token : '';
-  const yesForgotten = places(args.include_forgotten);
   const yesSensitive = places(args.include_sensitive);
-  const asksYes = yesForgotten.size + yesSensitive.size > 0;
+  const asksYes = yesSensitive.size > 0;
   const digestOf = (text: string): string =>
     createHmac('sha256', tokenKey).update(deps.owner).update('\0').update(text).digest('hex');
 
@@ -477,10 +462,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
         const other = readContent(args, deps.stateDir);
         if (typeof other !== 'string') return other;
         if (digestOf(other) !== job.digest) {
-          return refuse(
-            'import_running',
-            `Another import is running (${job.stored} of ${job.total}). Only one at a time: wait for it, then import this file.`,
-          );
+          return refuseRunning(job);
         }
       }
       return progress(job);
@@ -520,7 +502,6 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     file.memories,
     have,
     pending,
-    valid ? yesForgotten : new Set(),
     valid ? yesSensitive : new Set(),
   );
   if (!sorted) {
@@ -544,6 +525,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     do_not_fit: over,
   });
   const notes = fileNotes(file, existing.unreadable, badEntities);
+  if (file.rejected > 0 && sorted.sensitive.length > 0) notes.push('The numbers n count the readable memories.');
   if (deps.forgotten.entries().length > 0) {
     notes.push(
       'Memories you forgot are checked by their words now. A last check by meaning runs during the import, so a few more may be left out then.',
@@ -559,7 +541,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
       finished,
       imported: 0,
       ...counts(file, sorted),
-      ...(sorted.forgotten.length + sorted.sensitive.length > 0 ? { confirm_token: issue() } : {}),
+      ...(sorted.sensitive.length > 0 ? { confirm_token: issue() } : {}),
       notes,
       message: `There is nothing new to import from this file.${closing(finished, gone, sorted.forgotten.length > 0)}`,
     });
@@ -594,13 +576,17 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
       confirm_token: issue(),
       next_step:
         'Nothing was imported yet. Tell the user these numbers and ask. To import, call again with the same path and ' +
-        'this confirm_token. To also store a memory that was left out, the user must name it: pass its n in ' +
-        'include_forgotten or include_sensitive. To store a forgotten one anyway, the user can also tell you to remember it.',
+        'this confirm_token. To also store a sensitive memory, the user must name it: pass its n in include_sensitive. ' +
+        'Forgotten memories are never imported: to store one anyway, the user can tell you to remember it.',
     });
   }
 
-  // The token starts one import: the same yes cannot write the file twice.
-  tokens.delete(given);
+  // One start per yes and one import at a time: nothing waits between here and the job.
+  const other = currentImport();
+  if (other && !other.result) return other.digest === digest ? progress(other) : refuseRunning(other);
+  if (!tokens.has(given)) return refuse('confirmation_used', 'This yes was already used. Show the preview again and ask.');
+  // No yes given before this run starts anything after it.
+  for (const [key, value] of tokens) if (value.digest === digest) tokens.delete(key);
   const finish = (written: Written): ImportResult => {
     sorted.forgotten.push(...written.forgotten);
     const left = written.left + over;
@@ -620,9 +606,10 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
 
     let message: string;
     if (noModel) {
+      const what = written.stored === 0 ? 'nothing was imported' : `${left + failed} memories were not stored`;
       message =
-        `The search model did not load, so ${left + failed} memories were not stored. ` +
-        'Nothing is lost: keep the file and try again when the model has loaded.';
+        `The search model did not load, so ${what}. ` +
+        'This is temporary: nothing is lost, keep the file and try again when the model has loaded.';
     } else if (refusal) {
       // Say what the service said and no more.
       message = `${shortErrorMessage(refusal)} ${written.stored} are imported.`;
@@ -655,7 +642,6 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
         ...counts(file, sorted),
         monthly: monthly(written.stored, over),
         notes,
-        ...(left > 0 || failed > 0 || sorted.forgotten.length > 0 ? { confirm_token: issue() } : {}),
         message,
       },
       written.stored === 0 && (failed > 0 || written.cannotStore > 0),
@@ -665,13 +651,15 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     digest,
     token: given,
     items: sorted.toStore.slice(0, fits),
-    yesForgotten,
     finish,
     failed: (error) => {
       deps.log(`[import] failed (${shortErrorMessage(error)})`);
       return refuse('import_failed', 'The import failed. Import the same file again; what is stored is skipped.');
     },
   });
+  if (!started) {
+    return refuse('import_running', 'Another program on this computer is importing. Wait for it, then import this file again.');
+  }
   await waitForImport(deps, started);
   return started.result ?? progress(started);
 }

@@ -5,6 +5,9 @@
  */
 import { randomUUID } from 'node:crypto';
 
+import path from 'node:path';
+
+import { captureLock } from '../capture/capture-state.js';
 import { buildV1ClaimBlob } from '../claims-helper.js';
 import { checkWrite } from '../forget/guard.js';
 import { sendFactGroups, reportBatches, type FactGroup } from '../forget/write-path.js';
@@ -78,17 +81,25 @@ export function startImport(
     digest: string;
     token: string;
     items: Item[];
-    yesForgotten: Set<number>;
     finish: (written: Written) => ImportResult;
     failed: (error: unknown) => ImportResult;
   },
-): ImportJob {
+): ImportJob | null {
+  // One import at a time on this computer, also from another program.
+  const lock = captureLock(path.join(deps.stateDir, 'import.lock'));
+  if (!lock.take()) return null;
+  const renew = setInterval(lock.renew, LOCK_RENEW_MS);
+  renew.unref();
   const job: ImportJob = { digest: opts.digest, token: opts.token, total: opts.items.length, stored: 0, done: Promise.resolve() };
   current = job;
-  job.done = write(deps, job, opts.items, opts.yesForgotten)
+  job.done = write(deps, job, opts.items)
     .then(opts.finish)
     .catch(opts.failed)
-    .then((result) => void (job.result = result));
+    .then((result) => {
+      clearInterval(renew);
+      lock.release();
+      job.result = result;
+    });
   return job;
 }
 
@@ -142,8 +153,21 @@ function record(deps: ImportDeps, item: Item, embedding: number[]): FactPayload 
   };
 }
 
+/** How often the holder of the lock says that it is alive. */
+const LOCK_RENEW_MS = 10 * 1000;
+
+/** Whether the loaded model embeds at all: then the text was the problem. */
+async function modelWorks(deps: ImportDeps): Promise<boolean> {
+  try {
+    await deps.embed('hello');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Writes `items` until done or until something says to stop. */
-async function write(deps: ImportDeps, job: ImportJob, items: Item[], yesForgotten: Set<number>): Promise<Written> {
+async function write(deps: ImportDeps, job: ImportJob, items: Item[]): Promise<Written> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const out: Written = { stored: 0, forgottenMeanwhile: 0, notStored: 0, cannotStore: 0, unconfirmed: 0, left: 0, forgotten: [] };
   const queue = [...items];
@@ -162,6 +186,11 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], yesForgott
       try {
         item.embedding ??= await deps.embed(item.memory.text);
       } catch (err) {
+        if (await modelWorks(deps)) {
+          out.cannotStore++;
+          deps.log(`[import] the model did not take a memory (${shortErrorMessage(err)})`);
+          continue;
+        }
         deps.log(`[import] the search model did not load (${shortErrorMessage(err)})`);
         noModel = err;
         queue.unshift(...chunk.slice(place));
@@ -170,15 +199,10 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], yesForgott
       try {
         const embedding = item.embedding as number[];
         const entries = deps.forgotten.entries();
-        const restates = (list: typeof entries): boolean =>
-          checkWrite(deps.guard, item.memory.text, embedding, list) !== null;
-        if (!item.exemptIds && entries.length > 0 && restates(entries)) {
-          if (!yesForgotten.has(item.n)) {
-            out.forgotten.push(item);
-            continue;
-          }
-          item.exemptIds = new Set(entries.map((e) => e.id));
-          item.releaseIds = entries.filter((e) => restates([e])).map((e) => e.id);
+        // Read again on every try: the user may have forgotten it during a wait.
+        if (entries.length > 0 && checkWrite(deps.guard, item.memory.text, embedding, entries) !== null) {
+          out.forgotten.push(item);
+          continue;
         }
         const fact = record(deps, item, embedding);
         const start = payloads.length;
@@ -190,8 +214,6 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], yesForgott
           text: item.memory.text,
           embedding,
           reasoning: item.memory.reasoning,
-          exemptIds: item.exemptIds,
-          releaseIds: item.releaseIds,
           start,
           end: start + 1,
         });
@@ -239,7 +261,8 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], yesForgott
       again = groups.map((g) => g.item);
       error = err;
     }
-    if (noModel !== undefined) {
+    // A failed send is answered first; the model is tried again with what is left.
+    if (noModel !== undefined && error === undefined) {
       // Nothing more is tried: what is left counts as not stored.
       out.notStored += again.length + queue.length;
       queue.length = 0;

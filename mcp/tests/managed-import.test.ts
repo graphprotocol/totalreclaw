@@ -225,17 +225,15 @@ test.each([
   expect(sent).toEqual([]);
 });
 
-test('a forgotten memory is left out unless the user names it', async () => {
+test('a forgotten memory is never imported, whatever is passed', async () => {
   forgotten.add({ id: fact(1).id, text: fact(1).text });
   const at = file([fact(1), fact(2)]);
   const preview = await run({ path: at });
-  expect(preview.forgotten).toEqual([{ n: 1 }]);
-  const done = await both(at);
-  expect(done).toMatchObject({ imported: 1, forgotten_left_out: 1 });
+  expect(preview).toMatchObject({ forgotten_left_out: 1 });
+  expect(preview.forgotten).toBeUndefined();
+  expect(await both(at, { include_forgotten: [1] })).toMatchObject({ imported: 1, forgotten_left_out: 1 });
   expect(sent.map((p) => blobOf(p).text)).toEqual([fact(2).text]);
-  const yes = await both(at, { include_forgotten: [1] });
-  expect(yes).toMatchObject({ imported: 1, forgotten_left_out: 0 });
-  expect(forgotten.entries()).toEqual([]);
+  expect(forgotten.entries()).toHaveLength(1);
 });
 
 test('a sensitive memory is left out, never quoted, and stored only when named', async () => {
@@ -375,12 +373,9 @@ test('says what the file claims before the yes, and takes no date in the future'
   expect(blobOf(sent[0]).created_at.startsWith('2099')).toBe(false);
 });
 
-test("an id in the file does not release another forgotten memory's entry", async () => {
+test('an id on the forgotten list leaves a memory out, also with another text', async () => {
   forgotten.add({ id: fact(1).id, text: 'something else entirely about gardening' });
-  const at = file([fact(1)]);
-  expect((await run({ path: at })).forgotten_left_out).toBe(1);
-  await both(at, { include_forgotten: [1] });
-  expect(forgotten.entries()).toHaveLength(1);
+  expect((await run({ path: file([fact(1)]) })).forgotten_left_out).toBe(1);
 });
 
 test('superseded_by does not make a memory obsolete', async () => {
@@ -405,14 +400,14 @@ test('a file with more entries than core reads gets its own sentence', async () 
 describe('preview, checks and answers', () => {
   const card = '4111 1111 1111 1111';
 
-  test('left-out memories are named by their place only', async () => {
+  test('forgotten memories are only counted', async () => {
     const plain = fact(1);
     const private_ = fact(2, { text: `My card number is ${card}` });
     forgotten.add({ id: plain.id, text: plain.text });
     forgotten.add({ id: private_.id, text: private_.text });
     const out = await run({ path: file([plain, private_]) });
     expect(out.forgotten_left_out).toBe(2);
-    expect(out.forgotten).toEqual([{ n: 1 }, { n: 2 }]);
+    expect(out.forgotten).toBeUndefined();
     expect(JSON.stringify(out)).not.toMatch(/4111|attic/);
   });
 
@@ -446,20 +441,15 @@ describe('preview, checks and answers', () => {
     expect(out.notes.join(' ')).toContain('during the import');
   });
 
-  test('the import checks by meaning, and takes a yes for what it leaves out', async () => {
+  test('the import checks by meaning', async () => {
     // The pair of the shared guard cases: only the vectors tie the two together.
     forgotten.add({ id: fact(9).id, text: 'User is vegetarian', embedding: Array(640).fill(0.1) });
-    const paraphrase = fact(1, { text: 'User does not eat meat' });
-    const at = file([paraphrase, fact(2)]);
+    const at = file([fact(1, { text: 'User does not eat meat' }), fact(2)]);
     const preview = await run({ path: at });
     expect(preview).toMatchObject({ to_import: 2, forgotten_left_out: 0 });
     const done = await run({ path: at, confirm_token: preview.confirm_token });
-    expect(done).toMatchObject({ imported: 1, forgotten_left_out: 1, forgotten: [{ n: 1 }] });
+    expect(done).toMatchObject({ imported: 1, forgotten_left_out: 1, finished: true, complete: false });
     expect(sent.map((p) => blobOf(p).text)).toEqual([fact(2).text]);
-    clock += 6000;
-    const named = await run({ path: at, confirm_token: done.confirm_token, include_forgotten: [1] });
-    expect(named).toMatchObject({ imported: 1, forgotten_left_out: 0 });
-    expect(blobOf(sent[1]).text).toBe(paraphrase.text);
   });
 
   test('a preview that takes too long says so', async () => {
@@ -492,7 +482,7 @@ describe('preview, checks and answers', () => {
   test('a memory that cannot be stored is not answered with "run it again"', async () => {
     const out = await both(file([fact(1, { text: 'a '.repeat(30_000) })]));
     expect(out).toMatchObject({ imported: 0, cannot_be_stored: 1 });
-    expect(out.message).toContain('Finished. 1 was left out: 1 that cannot be stored');
+    expect(out.message).toContain('Finished. 1 was left out: 1 too long or not a valid memory');
   });
 
   test('a version that is too old gets that answer', async () => {
@@ -625,25 +615,25 @@ describe('the tool of index.ts', () => {
 });
 
 describe('the answer says whether there is more to do', () => {
-  test('left out on purpose: finished, not complete, with reasons and entry numbers', async () => {
+  test('left out on purpose: finished, not complete, with reasons', async () => {
     forgotten.add({ id: fact(2).id, text: fact(2).text });
     forgotten.add({ id: fact(4).id, text: fact(4).text });
     const at = file([fact(1), fact(2), fact(3, { expires_at: '2020-01-01T00:00:00Z' }), fact(4)]);
     const done = await both(at);
     expect(done).toMatchObject({ complete: false, finished: true, imported: 1 });
-    expect(done.message).toContain('Finished. 3 were left out: 2 you forgot (entries 2 and 4), 1 expired. Importing again does not change this.');
-    expect(done.message).toContain('To store a forgotten one anyway, the user can tell the agent to remember it.');
+    expect(done.message).toContain('Finished. 3 were left out: 2 you had forgotten, 1 expired. Importing again does not change this.');
+    expect(done.message).toContain('To store a forgotten one anyway, the user can tell you to remember it.');
     expect(done.message).not.toContain('attic');
     const again = await both(at);
     expect(again).toMatchObject({ complete: false, finished: true, imported: 0 });
     expect(again.message).toContain('Finished. 3 were left out');
   });
 
-  test('numbers count the readable memories when the file has entries that cannot be read', async () => {
-    forgotten.add({ id: fact(2).id, text: fact(2).text });
-    const done = await both(file([{ id: 'x', created_at: '2025-01-01T00:00:00Z' }, fact(1), fact(2)]));
-    expect(done.message).toContain('1 you forgot (readable memory 2)');
-    expect(done.message).toContain('1 that cannot be read');
+  test('the numbers of sensitive memories count the readable ones, and the answer says so', async () => {
+    const card_ = fact(2, { text: 'My card number is 4111 1111 1111 1111' });
+    const out = await run({ path: file([{ id: 'x', created_at: '2025-01-01T00:00:00Z' }, fact(1), card_]) });
+    expect(out.sensitive).toEqual([{ n: 2, category: expect.any(String) }]);
+    expect(out.notes).toContain('The numbers n count the readable memories.');
   });
 
   test('everything stored is complete and finished', async () => {
@@ -662,14 +652,14 @@ describe('the answer says whether there is more to do', () => {
     modelFailsAfter = 0;
     const at = file(Array.from({ length: 30 }, (_v, i) => fact(i + 1)));
     const out = await both(at);
-    expect(embeds).toBe(1);
+    expect(embeds).toBe(2);
     expect(out).toMatchObject({ complete: false, finished: false, imported: 0, not_stored: 30, cannot_be_stored: 0 });
     expect(out.error).toBe('model_not_loaded');
-    expect(out.message).toContain('Nothing is lost: keep the file and try again when the model has loaded.');
-    expect(out.confirm_token).toEqual(expect.any(String));
+    expect(out.message).toContain('nothing was imported. This is temporary: nothing is lost, keep the file');
+    // No yes is left: the next run shows the preview again.
+    expect(out.confirm_token).toBeUndefined();
     modelFailsAfter = Infinity;
-    clock += 6000;
-    expect(await run({ path: at, confirm_token: out.confirm_token })).toMatchObject({ complete: true, imported: 30 });
+    expect(await both(at)).toMatchObject({ complete: true, imported: 30 });
   });
 
   test('what was prepared before the model failed is still stored', async () => {
@@ -688,5 +678,63 @@ test('a model that fails in a later chunk stores what was ready and stops', asyn
   modelFailsAfter = 40;
   const out = await both(file(Array.from({ length: 70 }, (_v, i) => fact(i + 1))));
   expect(out).toMatchObject({ imported: 40, not_stored: 30, finished: false, error: 'model_not_loaded' });
-  expect(out.message).toContain('Nothing is lost: keep the file');
+  expect(out.message).toContain('nothing is lost, keep the file');
+});
+
+describe('what may start and go on', () => {
+  const many = (n: number) => file(Array.from({ length: n }, (_v, i) => fact(i + 1)));
+
+  test('one text that the model refuses is counted and the rest goes on', async () => {
+    const at = file([fact(1), fact(2, { text: 'refused text in the attic' }), fact(3)]);
+    const bad = { ...deps(), embed: async (text: string) => {
+      if (text.startsWith('refused')) throw new Error('too long for the model');
+      return deps().embed(text);
+    } };
+    const preview = JSON.parse((await importOwnExport(bad, { path: at })).content[0].text);
+    const out = JSON.parse((await importOwnExport(bad, { path: at, confirm_token: preview.confirm_token })).content[0].text);
+    expect(out).toMatchObject({ imported: 2, cannot_be_stored: 1, finished: true, complete: false });
+  });
+
+  test('two calls with one yes start one import', async () => {
+    const at = many(3);
+    const preview = await run({ path: at });
+    const args = { path: at, confirm_token: preview.confirm_token };
+    await Promise.all([run(args), run(args)]);
+    expect(sent).toHaveLength(3);
+  });
+
+  test('another program that is importing holds it off', async () => {
+    const at = many(3);
+    const preview = await run({ path: at });
+    fs.mkdirSync(path.join(dir, 'state'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'state', 'import.lock'), JSON.stringify({ pid: process.ppid, token: 'x' }));
+    const out = await run({ path: at, confirm_token: preview.confirm_token });
+    expect(out).toMatchObject({ error: 'import_running', imported: 0 });
+    expect(sent).toEqual([]);
+  });
+
+  test('a stopped import leaves no yes behind', async () => {
+    const at = many(3);
+    const first = await run({ path: at });
+    const second = await run({ path: at });
+    sendFails = () => new Error('quota_exceeded');
+    const out = await run({ path: at, confirm_token: first.confirm_token });
+    expect(out.confirm_token).toBeUndefined();
+    sendFails = null;
+    // The token that started it gives the same last answer and starts nothing.
+    expect(await run({ path: at, confirm_token: first.confirm_token })).toEqual(out);
+    expect(await run({ path: at, confirm_token: second.confirm_token })).toMatchObject({ preview: true, imported: 0 });
+    expect(sent).toEqual([]);
+  });
+
+  test('a memory forgotten while the service was busy is not written', async () => {
+    const busy = Object.assign(new Error('busy'), { name: 'RelayBusyError', retryAfterS: 60 });
+    sendFails = (call) => (call === 1 ? busy : null);
+    const at = many(2);
+    const sleeping = { ...deps(), sleep: async () => void forgotten.add({ id: fact(2).id, text: fact(2).text }) };
+    const preview = JSON.parse((await importOwnExport(sleeping, { path: at })).content[0].text);
+    const out = JSON.parse((await importOwnExport(sleeping, { path: at, confirm_token: preview.confirm_token })).content[0].text);
+    expect(sent.map((p) => blobOf(p).text)).toEqual([fact(1).text]);
+    expect(out).toMatchObject({ imported: 1, finished: true });
+  });
 });

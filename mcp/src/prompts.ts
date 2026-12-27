@@ -201,7 +201,7 @@ WHEN NOT TO USE:
 - Mem0/ChatGPT/Claude → totalreclaw_import_from
 - single fact → totalreclaw_remember
 DOES: first call previews and writes nothing. Show the numbers; on a yes, call with confirm_token. "running": not done, call with no args.
-include_forgotten / include_sensitive: only what the user named.`;
+include_sensitive: only what the user named.`;
 
 export const SUPPORT_TOOL_DESCRIPTION = `Support contact, docs, troubleshooting.
 INVOKE WHEN USER SAYS:
