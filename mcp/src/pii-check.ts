@@ -75,8 +75,10 @@ export interface MemoryFields {
   reasoning?: unknown;
   /** Other free text that is stored, by field name. */
   others?: Record<string, unknown>;
-  /** A summary's text read together with its list entries, and the filter's answer for it. */
-  withEntries?: { field: string; result: PiiDecision };
+  /** A summary's list entries: each was checked on its own, here they are read with the rest. */
+  entries?: string[];
+  /** Answers the filter already gave, so that no text is asked twice. */
+  asked?: Map<string, PiiDecision>;
 }
 
 interface BlockedField {
@@ -85,33 +87,126 @@ interface BlockedField {
   result: PiiDecision;
 }
 
-export function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: BlockedField[] } {
-  const results = Object.entries({ text: m.text, reasoning: m.reasoning, ...m.others })
-    .filter((e): e is [string, string] => typeof e[1] === 'string' && e[1] !== '')
-    .map(([name, field]) => ({ name, field, result: piiDecision(field) }));
-  if (typeof m.reasoning === 'string' && m.reasoning) {
-    // The reason is also read next to the text: "PIN code" and "4821".
-    const field = `${m.text}\n${m.reasoning}`;
-    const result = piiDecision(field);
-    if (!results.some((r) => r.result.decision === 'block' && r.result.category === result.category)) {
-      results.push({ name: 'text and reasoning together', field, result });
+/** Above this many parts only the text is paired with each, and neighbours. */
+const PAIRED_PARTS = 200;
+/** A longer part is paired by its start and end only; on its own it is read whole. */
+const LONG_PART = 1_000;
+const PART_EDGE = 500;
+/** Fields that hold ids and fixed codes: checked on their own, not read together. */
+const CODE_FIELDS = new Set(['subtype', 'session_id', 'source_message_ids', 'import_source']);
+
+interface Part {
+  name: string;
+  value: string;
+}
+
+function ask(text: string, asked: Map<string, PiiDecision>): PiiDecision {
+  const known = asked.get(text);
+  if (known) return known;
+  const result = piiDecision(text);
+  asked.set(text, result);
+  return result;
+}
+
+const squeeze = (value: string): string => value.replace(/\s+/g, ' ').trim();
+
+/**
+ * One part on its own: as it is, and with every run of white space as one space,
+ * so that a number written over two lines shows. A block wins.
+ */
+function askPart(value: string, asked: Map<string, PiiDecision>): { field: string; result: PiiDecision } {
+  const first = ask(value, asked);
+  const flat = squeeze(value);
+  if (first.decision === 'block' || flat === value || flat === '') return { field: value, result: first };
+  const second = ask(flat, asked);
+  return second.decision === 'block' || first.decision === 'allow'
+    ? { field: flat, result: second }
+    : { field: value, result: first };
+}
+
+const nameTogether = (a: string, b: string): string => (a === b ? `${a} together` : `${a} and ${b} together`);
+
+/**
+ * The parts of one memory read together: every two, in both orders, and all as
+ * one text ("PIN code" and "4821" can stand in any two of them). Joined with a
+ * space: core reads no card or account number over a line end. Returns what is
+ * not `allow`.
+ */
+function readTogether(parts: Part[], asked: Map<string, PiiDecision>): BlockedField[] {
+  if (parts.length < 2) return [];
+  // A line end inside a part hides a split number as one between parts does.
+  const flat = parts.map((p) => squeeze(p.value));
+  const short = flat.map((v) => (v.length > LONG_PART ? `${v.slice(0, PART_EDGE)} ${v.slice(-PART_EDGE)}` : v));
+  const hits: BlockedField[] = [];
+  const read = (name: string, field: string): void => {
+    const result = ask(field, asked);
+    if (result.decision !== 'allow') hits.push({ name, field, result });
+  };
+  const firsts = parts.length > PAIRED_PARTS ? 1 : parts.length;
+  for (let i = 0; i < firsts; i++) {
+    for (let j = i + 1; j < parts.length; j++) {
+      const name = nameTogether(parts[i]!.name, parts[j]!.name);
+      read(name, `${short[i]} ${short[j]}`);
+      read(name, `${short[j]} ${short[i]}`);
     }
   }
-  if (m.withEntries) {
-    // A summary's text and its entries go into one memory: "PIN code" and "4821".
-    const { field, result } = m.withEntries;
-    if (result.decision === 'block' && !results.some((r) => r.result.decision === 'block' && r.result.category === result.category)) {
-      results.push({ name: 'text and list entries together', field, result });
+  // With more parts than are paired, two that stand next to each other still are.
+  for (let i = 1; firsts === 1 && i + 1 < parts.length; i++) {
+    const name = nameTogether(parts[i]!.name, parts[i + 1]!.name);
+    read(name, `${short[i]} ${short[i + 1]}`);
+    read(name, `${short[i + 1]} ${short[i]}`);
+  }
+  read('all fields together', flat.join(' '));
+  return hits;
+}
+
+const asParts = (fields: Array<[string, unknown]>): Part[] =>
+  fields.flatMap(([name, value]) => (typeof value === 'string' && value !== '' ? [{ name, value }] : []));
+
+const entryParts = (entries: string[]): Part[] => asParts(entries.map((e): [string, unknown] => ['list entries', e]));
+
+/**
+ * The blocked fields a yes is bound to, without the harmless ones beside them: a
+ * part blocked alone, else the pairs that are, else all parts as one text.
+ */
+function boundFields(alone: BlockedField[], together: BlockedField[]): string[] {
+  const blocks = (r: BlockedField): boolean => r.result.decision === 'block';
+  const single = alone.filter(blocks);
+  const flat = single.map((r) => ({ value: squeeze(r.field), category: r.result.category }));
+  // A pair is blocked by the part alone only when it is blocked for the same thing.
+  const combined = together.filter((r) => blocks(r)
+    && !flat.some((s) => s.category === r.result.category && r.field.includes(s.value)));
+  const pairs = combined.filter((r) => r.name !== 'all fields together');
+  const covered = new Set(pairs.map((r) => r.result.category));
+  const all = combined.filter((r) => r.name === 'all fields together' && !covered.has(r.result.category));
+  return [...single, ...pairs, ...all].map((r) => r.field);
+}
+
+/**
+ * `blocked` holds one field per category, to name them. `bound` holds every
+ * blocked field: a yes of the user covers these and no others.
+ */
+export function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: BlockedField[]; bound: string[] } {
+  const asked = m.asked ?? new Map<string, PiiDecision>();
+  const fields: Array<[string, unknown]> = Object.entries({ text: m.text, reasoning: m.reasoning, ...m.others });
+  const results = asParts(fields).map(({ name, value }) => ({ name, ...askPart(value, asked) }));
+  const parts = [...asParts(fields.filter(([name]) => !CODE_FIELDS.has(name))), ...entryParts(m.entries ?? [])];
+  const together = readTogether(parts, asked);
+  const bound = boundFields(results, together);
+  for (const hit of together) {
+    if (!results.some((r) => r.result.decision === hit.result.decision && r.result.category === hit.result.category)) {
+      results.push(hit);
     }
   }
   const blocked = results.filter((r) => r.result.decision === 'block');
   if (blocked.length === 0) {
     const flagged = results.find((r) => r.result.decision !== 'allow')?.result;
-    return { decision: flagged ?? { decision: 'allow' }, blocked };
+    return { decision: flagged ?? { decision: 'allow' }, blocked, bound };
   }
   const each = new Map(blocked.map((b) => [b.result.category, b.result.message]));
   return {
     blocked,
+    bound,
     decision: {
       decision: 'block',
       category: [...each.keys()].map(String).join(', '),
@@ -149,8 +244,9 @@ export function cutChecked(value: string, max: number): string {
 /**
  * A summary before it is stored. A list entry (outcome, file name, …) that is
  * not `allow` is removed on its own, and so is a blocked `session_id`.
- * `withEntries` is the text read together with the kept entries. `failed`: the
- * filter itself did not run on an entry or on that joined text, so the caller
+ * `entries` are the kept ones and `others` the single free texts, for
+ * {@link checkFields}. `failed`: the filter
+ * itself did not run on an entry or on a text read together, so the caller
  * stores nothing rather than a summary without its lists.
  */
 export function cleanSummary(
@@ -161,27 +257,31 @@ export function cleanSummary(
   removed: number;
   categories: string[];
   failed: boolean;
-  withEntries: MemoryFields['withEntries'];
+  entries: string[];
+  others: Record<string, string>;
+  asked: Map<string, PiiDecision>;
 } {
   let removed = 0;
   let failed = false;
   const categories = new Set<string>();
+  const asked = new Map<string, PiiDecision>();
   const storable = (value: string): boolean => {
-    const result = piiDecision(value);
+    const { result } = askPart(value, new Map());
     if (result.category === FILTER_ERROR_CATEGORY) failed = true;
     if (result.decision !== 'allow') categories.add(String(result.category));
     return result.decision === 'allow';
   };
   const cleaned: Record<string, unknown> = {};
   const entries: string[] = [];
+  const others: Record<string, string> = {};
   for (const [key, value] of Object.entries(metadata)) {
     if (Array.isArray(value)) {
       let kept = value.filter((v) => storable(String(v)));
       // Two harmless entries can hold one value: "PIN code" and "4821".
-      if (kept.length > 1 && !storable(kept.map(String).join('\n'))) kept = [];
+      if (!CODE_FIELDS.has(key) && kept.length > 1 && !storable(kept.map(String).join(' '))) kept = [];
       removed += value.length - kept.length;
       cleaned[key] = kept;
-      entries.push(...kept.map(String));
+      if (!CODE_FIELDS.has(key)) entries.push(...kept.map(String));
     } else {
       const id = key === 'session_id' ? piiDecision(String(value)) : undefined;
       if (id?.decision === 'block') {
@@ -189,16 +289,13 @@ export function cleanSummary(
         categories.add(String(id.category));
       } else {
         cleaned[key] = value;
+        if (!CODE_FIELDS.has(key) && (typeof value === 'string' || typeof value === 'number')) others[key] = String(value);
       }
     }
   }
   // Asked once: a second run could fail where the first one found a value.
-  let withEntries: MemoryFields['withEntries'];
-  if (entries.length > 0) {
-    const field = [text, ...entries].join('\n');
-    withEntries = { field, result: piiDecision(field) };
-    // A check that cannot run on it is not a pass.
-    if (withEntries.result.category === FILTER_ERROR_CATEGORY) failed = true;
-  }
-  return { metadata: cleaned, removed, categories: [...categories], failed, withEntries };
+  const together = readTogether([...asParts([['text', text], ...Object.entries(others)]), ...entryParts(entries)], asked);
+  // A check that cannot run on it is not a pass.
+  if (together.some((h) => h.result.category === FILTER_ERROR_CATEGORY)) failed = true;
+  return { metadata: cleaned, removed, categories: [...categories], failed, entries, others, asked };
 }
