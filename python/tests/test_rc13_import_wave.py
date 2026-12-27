@@ -352,7 +352,7 @@ def test_export_facts_include_provenance(monkeypatch):
             "source": "external", "import_source": "chatgpt", "session_id": "0198-x",
         },
     }
-    monkeypatch.setattr(ops, "decrypt", lambda b64, key: b"blob")
+    monkeypatch.setattr(ops, "decrypt", lambda b64, key: json.dumps(blob_doc))
     monkeypatch.setattr(ops, "is_digest_blob", lambda blob: False)
     monkeypatch.setattr(ops, "read_claim_from_blob", lambda blob: blob_doc)
 
@@ -363,6 +363,7 @@ def test_export_facts_include_provenance(monkeypatch):
             "decayScore": "0.8",
         }]}},
         {"data": {"facts": []}},
+        {"data": {"facts": []}},  # the newest rows, after a full page
     ])
     keys = MagicMock(encryption_key=b"k" * 32)
 
