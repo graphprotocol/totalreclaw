@@ -44,9 +44,8 @@ describe('MCP Tool Definitions', () => {
 
   it('should define import tool with correct schema', () => {
     expect(importToolDefinition.name).toBe('totalreclaw_import');
-    expect(importToolDefinition.inputSchema.required).toContain('content');
-    expect(importToolDefinition.inputSchema.properties.merge_strategy.enum).toContain('skip_existing');
-    expect(importToolDefinition.inputSchema.properties.merge_strategy.enum).toContain('overwrite');
-    expect(importToolDefinition.inputSchema.properties.merge_strategy.enum).toContain('merge');
+    expect(Object.keys(importToolDefinition.inputSchema.properties)).toEqual(
+      ['path', 'confirm_token', 'stop', 'include_sensitive'],
+    );
   });
 });

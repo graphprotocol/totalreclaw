@@ -53,7 +53,7 @@ Current stable versions (2026-12-27): OpenClaw plugin `@totalreclaw/totalreclaw`
 
 > **Search tags are not keyed yet.** The server can recover keywords from them. It cannot decrypt memory text. See [security](../SECURITY.md#what-the-search-tags-reveal).
 
-> **Import is a Pro feature on the managed service.** Hermes and OpenClaw check your plan before an import starts; a dry run works on every plan. The MCP server cannot import yet.
+> **Import is a Pro feature on the managed service.** Hermes and OpenClaw check your plan before an import starts; a dry run works on every plan. The MCP server imports only TotalReclaw export files, and that is open to every plan within its monthly limit.
 
 ---
 
