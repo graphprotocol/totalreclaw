@@ -1308,6 +1308,7 @@ class TotalReclaw:
         on_lost: Optional[Callable[[list[str]], Any]] = None,
         max_batch_bytes: int = MAX_BATCH_BYTES,
         max_single_refusals: Optional[int] = None,
+        on_operation: Optional[Callable[[], Any]] = None,
     ) -> "BatchIds":
         """Store N facts via byte-capped, adaptive batched UserOperations.
 
@@ -1511,12 +1512,19 @@ class TotalReclaw:
                     stored_at[position[id(fact)]] = fact_id
             return group_ids
 
+        async def _operation(group: list[dict]) -> list[str]:
+            try:
+                return await _store_group(group)
+            finally:
+                if on_operation:  # after each one, whatever it came to
+                    on_operation()
+
         # internal#448: dual-cap group + adaptive halve-on-simfail. A floor-1
         # group that still fails surfaces here as a non-empty error list → we
         # raise so the failure is never silently dropped (duplicate rejections
         # are swallowed inside the helper).
         ids, errors = await group_and_store_adaptive(
-            _store_group,
+            _operation,
             facts,
             MAX_BATCH_GROUP_COUNT,
             max_batch_bytes,
