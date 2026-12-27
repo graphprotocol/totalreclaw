@@ -48,6 +48,9 @@ from .grant import (
 )
 from .unreachable import UnusableAnswer, ask, stop_if_silent
 from .relay import (
+    INDEX_SCHEME_HEADER,
+    INDEX_SCHEME_VALUE,
+    RelayClientTooOld,
     RelayWriteQuotaExceeded,
     _client_header_value,
     raise_for_bundler_status,
@@ -1043,7 +1046,7 @@ async def _fate_once(
                 "eth_getUserOperationReceipt", [h], rpc_id=4,
             )
         except Exception as e:
-            if isinstance(e, RelayWriteQuotaExceeded) or _is_shutdown_error(e):
+            if isinstance(e, (RelayWriteQuotaExceeded, RelayClientTooOld)) or _is_shutdown_error(e):
                 raise
             logger.debug("receipt lookup failed (%s)", type(e).__name__)
             continue
@@ -1085,7 +1088,7 @@ async def _fate_once(
                 "pimlico_getUserOperationStatus", [h], rpc_id=5,
             )
         except Exception as e:
-            if isinstance(e, RelayWriteQuotaExceeded) or _is_shutdown_error(e):
+            if isinstance(e, (RelayWriteQuotaExceeded, RelayClientTooOld)) or _is_shutdown_error(e):
                 raise
             return Fate("unknown")
         result = resp.get("result") if isinstance(resp, dict) else None
@@ -1281,7 +1284,7 @@ async def _settle_pending(
         try:
             fate = await resolve_fate(http, ctx, rec.hashes, rec.nonce, rec.sent_block)
         except Exception as e:
-            if isinstance(e, RelayWriteQuotaExceeded) or _is_shutdown_error(e):
+            if isinstance(e, (RelayWriteQuotaExceeded, RelayClientTooOld)) or _is_shutdown_error(e):
                 raise
             continue
         if fate.kind == "executed":
@@ -1464,6 +1467,7 @@ def _make_ctx(
         "Authorization": f"Bearer {auth_key_hex}",
         "X-TotalReclaw-Client": _client_header_value(client_id),
         "X-Wallet-Address": wallet_address,
+        INDEX_SCHEME_HEADER: INDEX_SCHEME_VALUE,
     }
     if session_id:
         headers["X-TotalReclaw-Session"] = session_id
@@ -1607,7 +1611,7 @@ async def _build_sign_send(
             http, ctx.relay_url, ctx.headers, "eth_sendUserOperation",
             [user_op, ENTRYPOINT_V07], rpc_id=3,
         )
-    except RelayWriteQuotaExceeded:
+    except (RelayWriteQuotaExceeded, RelayClientTooOld):
         att["sending"] = False
         raise
     except asyncio.CancelledError:

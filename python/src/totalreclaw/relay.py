@@ -97,6 +97,12 @@ def _client_version() -> str:
         return "unknown"
 
 
+#: Index-scheme header sent on every subgraph and bundler request (internal#573).
+#: The relay refuses trapdoor queries and UserOps without it.
+INDEX_SCHEME_HEADER = "X-TotalReclaw-Index-Scheme"
+INDEX_SCHEME_VALUE = "1"
+
+
 def _client_header_value(client_id: str) -> str:
     """Build the ``X-TotalReclaw-Client`` value: ``<client_id>/<version>``
     (e.g. ``python-client/2.4.5``). The relay buckets analytics on the part
@@ -285,6 +291,24 @@ class RelayRateLimited(RelayReadBlocked):
         return "TotalReclaw memory reads are paused: too many requests."
 
 
+#: The relay answers HTTP 426 to a client it no longer accepts.
+CLIENT_TOO_OLD_TEXT = (
+    "This version of TotalReclaw is too old. Update it to use your memory. "
+    "Send: Update TotalReclaw. See "
+    "https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/hermes-setup.md"
+)
+
+
+class RelayClientTooOld(RelayReadBlocked):
+    """HTTP 426 from ``/v1/subgraph`` or ``/v1/bundler``. A ``RelayReadBlocked``
+    so that no caller takes it for an empty vault."""
+
+    kind: ClassVar[str] = "client_too_old"
+
+    def _format_message(self) -> str:
+        return CLIENT_TOO_OLD_TEXT
+
+
 def _parse_resets_at(raw: Any) -> Optional[datetime]:
     if not isinstance(raw, str) or not raw:
         return None
@@ -389,6 +413,9 @@ def _classify_subgraph_error(resp: httpx.Response) -> RelayReadError:
 
     status = resp.status_code
     retry_after_s = _retry_after_seconds(resp, body)
+
+    if status == 426:  # by status, not by the body
+        return RelayClientTooOld(resp, error_code=code)
 
     if code == "read_quota_exceeded":
         return RelayReadQuotaExceeded(
@@ -526,6 +553,8 @@ def raise_for_bundler_status(resp: httpx.Response) -> None:
     """
     if resp.is_success:
         return
+    if resp.status_code == 426:
+        raise RelayClientTooOld(resp)
     err = _classify_bundler_error(resp)
     if err is not None:
         raise err
@@ -982,6 +1011,7 @@ class RelayClient:
         headers = {
             "Content-Type": "application/json",
             "X-TotalReclaw-Client": _client_header_value(self._client_id),
+            INDEX_SCHEME_HEADER: INDEX_SCHEME_VALUE,
         }
         if self._is_test:
             headers["X-TotalReclaw-Test"] = "true"

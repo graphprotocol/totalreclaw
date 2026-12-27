@@ -55,7 +55,7 @@ from .protobuf import (
     encode_fact_protobuf,
     encode_tombstone_protobuf,
 )
-from .relay import RelayWriteQuotaExceeded, parse_subgraph_data
+from .relay import RelayClientTooOld, RelayWriteQuotaExceeded, parse_subgraph_data
 from .reranker import cosine_similarity
 from .subgraph_time import parse_subgraph_timestamp
 from .userop import (
@@ -600,6 +600,8 @@ async def _forget(
 
     try:
         rows, unreadable, on_chain, conflicts = await _read_vault(client)
+    except RelayClientTooOld:  # the user must hear to update
+        raise
     except Exception as e:
         logger.warning("forget: vault read failed (%s)", type(e).__name__)
         retry_after = getattr(e, "retry_after_s", None)
