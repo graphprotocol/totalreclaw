@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An export reads the whole vault by id. A memory that cannot be decrypted is counted, and the answer and the file say that the export is incomplete.
 - Every export is also saved to a file, a small one too. Memories written just now that the service does not list yet are counted, and memories removed just now are left out. The answer and the file say when a change is not confirmed yet, or when more memories changed during the read than could be read again. A memory in an older format also keeps its whole stored object under `stored`. The agent is told to export only when you ask for it. An empty vault gives no file.
 - A memory stored without a format version (the shared core leaves "1.0" out) is read with its type, source and importance, in recall too. It was read as a plain fact.
+- The export names the older copy that a memory replaced `replaces`. The vault calls it `superseded_by`, which reads as if the memory itself was replaced, and assistants took pinned memories for outdated ones. Every exported memory is current.
 
 ## [2.7.0] - 2026-12-27
 

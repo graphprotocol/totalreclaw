@@ -150,8 +150,8 @@ WHEN NOT TO USE:
 Forget only what the user named. For another memory that says something like it (a rule, a restatement), do not forget it in the same turn: name it and ask first, forget it only after a yes.
 PARAMS: memory_id = fact_id from a recall result.`;
 
-export const EXPORT_TOOL_DESCRIPTION = `Export all memories to a readable (not encrypted) file; give the user its path.
-INVOKE WHEN USER SAYS (only then):
+export const EXPORT_TOOL_DESCRIPTION = `Only when the user asks to export, back up or download: save all memories to a readable (not encrypted) file; give its path.
+INVOKE WHEN USER SAYS:
 - "export / back up my memories"
 - "save my memories to a file"
 - "move my memories elsewhere"

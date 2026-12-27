@@ -37,7 +37,8 @@ export interface ExportedFact {
   agent_name?: string;
   confidence?: number;
   expires_at?: string;
-  superseded_by?: string;
+  /** Id of the older copy this memory replaced. Stored as `superseded_by`, which reads as the opposite. */
+  replaces?: string;
   /** The whole stored object of a memory that is not in the current format. */
   stored?: Record<string, unknown>;
 }
@@ -125,7 +126,7 @@ export function toExportedFact(id: string, plain: string, storedAt: string): Exp
     agent_name: text(raw.agent_name) ?? text(nested.agent_name),
     confidence: v1 && typeof raw.confidence === 'number' ? raw.confidence : undefined,
     expires_at: v1 ? text(raw.expires_at) : undefined,
-    superseded_by: v1 ? text(raw.superseded_by) : undefined,
+    replaces: v1 ? text(raw.superseded_by) : undefined,
     // Nothing of an older or unknown format is lost.
     stored: !current && Object.keys(raw).length > 0 ? raw : undefined,
   };
@@ -160,7 +161,7 @@ export function toMarkdown(facts: ExportedFact[], gaps: ExportGaps): string {
   if (facts.length === 0) return `${warnings}*No memories stored.*`;
   const lines = facts.map((f) => {
     const about = Object.entries(f)
-      .filter(([key]) => !['id', 'text', 'type', 'timestamp', 'entities', 'metadata', 'stored'].includes(key))
+      .filter(([key]) => !['id', 'text', 'type', 'timestamp', 'replaces', 'entities', 'metadata', 'stored'].includes(key))
       .map(([key, value]) => `${key}: ${oneLine(String(value))}`);
     // A session summary keeps much of its content here.
     for (const [key, value] of Object.entries(f.metadata)) {

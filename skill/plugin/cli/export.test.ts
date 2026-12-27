@@ -180,7 +180,10 @@ assert.equal((await exportAllFacts(owner, 'k', key)).facts.length, 250);
 // The other taxonomy fields, and an importance written on the old 0-1 scale.
 serve([row('t', JSON.stringify({ ...current, importance: 0.7, confidence: 0.8, expires_at: '2027-01-01T00:00:00Z', superseded_by: 'z' }))]);
 const [extra] = (await exportAllFacts(owner, 'k', key)).facts;
-assert.deepEqual([extra.importance, extra.confidence, extra.expires_at, extra.superseded_by], [7, 0.8, '2027-01-01T00:00:00Z', 'z']);
+// The stored `superseded_by` is the id of the OLDER copy: the export says `replaces`.
+assert.deepEqual([extra.importance, extra.confidence, extra.expires_at, extra.replaces], [7, 0.8, '2027-01-01T00:00:00Z', 'z']);
+assert.ok(!('superseded_by' in extra));
+assert.doesNotMatch(toMarkdown([extra], { unreadable: 0 }), /replaces|superseded/);
 
 // A session summary's content is in both formats.
 const crystal = {
