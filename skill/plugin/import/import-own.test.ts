@@ -339,6 +339,12 @@ for (const send of [
   };
   const spelled = (value: unknown): unknown =>
     JSON.parse(JSON.stringify(value), (_k, v) => (typeof v === 'string' && v in long ? long[v] : v));
+  table.cases.push({
+    name: 'a memory without a type is already there as a stored summary',
+    entries: [{ text: 'Trip planning' }],
+    account: [{ text: 'Trip planning', type: 'summary', metadata: { key_outcomes: ['booked the train'] } }],
+    expect: { imported: 0, already_in_your_account: 1, complete: true },
+  });
   for (const c of table.cases) {
     for (const [order, expect] of [['as written', c.expect], ['turned', c.expect_turned]] as const) {
       if (!expect) continue;

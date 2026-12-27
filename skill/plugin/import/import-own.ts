@@ -337,7 +337,8 @@ function sameKey(a: Shape, b: Shape): boolean {
   const is = (type: string): boolean => a.type === type || b.type === type;
   return a.text === b.text
     && (a.type === undefined || b.type === undefined || a.type === b.type)
-    && (!is('summary') || a.content === b.content)
+    // A memory without a type has no content to compare: it matches a summary by its text.
+    && (a.type === undefined || b.type === undefined || a.type !== 'summary' || a.content === b.content)
     && (!is('episode') || a.day === undefined || b.day === undefined || a.day === b.day);
 }
 
