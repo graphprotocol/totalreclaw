@@ -482,6 +482,11 @@ function isLocalServer(url: string): boolean {
 
 let _noModel: string | null = null;
 
+/** True when the user switched automatic extraction off (extraction.enabled=false). */
+export function extractionSwitchedOff(pluginConfig: Record<string, unknown> | undefined): boolean {
+  return (pluginConfig?.extraction as Record<string, unknown> | undefined)?.enabled === false;
+}
+
 /** Why there is no model for extraction, and what to set. Null when there is one. */
 export function noModelReason(): string | null {
   return _initialized && !_cachedConfig ? _noModel : null;
@@ -531,7 +536,7 @@ export function initLLMClient(options: {
 
   // Check if extraction is explicitly disabled
   const extraction = pluginConfig?.extraction as Record<string, unknown> | undefined;
-  if (extraction?.enabled === false) {
+  if (extractionSwitchedOff(pluginConfig)) {
     _noModel = 'Automatic extraction is off (extraction.enabled=false in the plugin config).';
     _logger?.info?.(
       'TotalReclaw extraction LLM: disabled via plugin config (extraction.enabled=false).',

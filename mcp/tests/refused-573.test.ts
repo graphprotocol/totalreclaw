@@ -152,6 +152,7 @@ describe('426 client_unsupported', () => {
       logger: { info: () => {}, warn: () => {}, error: () => {} },
       ensureInitialized,
       isRefused: () => true,
+      isPairingPending: () => false,
     } as unknown as TrajectoryPollerDeps;
     const poller = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
     try {

@@ -77,7 +77,7 @@ interface Run {
   writes: string[][];
   persistImpl?: (facts: ExtractedFactLike[]) => void;
   /** The gate of the server: no model, or a refused one. */
-  gate?: Pick<TrajectoryPollerDeps, 'hasModel' | 'reopenModel'>;
+  gate?: Pick<TrajectoryPollerDeps, 'hasModel' | 'reopenModel' | 'isSwitchedOff' | 'isRefused'>;
   errors: string[];
   /** The ids looked up, and what the vault says. */
   lookups: string[];
@@ -217,6 +217,123 @@ describe('with the gate of the server', () => {
     expect(read.slice(4)).toEqual(counted ? ['b'] : []);
     expect(closed).toBe(!counted);
     expect(readState(r.stateFile)[a]?.failures ?? 0).toBe(counted ? 1 : 0);
+  });
+
+  it.each([
+    ['while the server runs', false],
+    ['over a restart', true],
+  ])('what is said while capture is switched off is never read, %s', async (_, restart) => {
+    const r = setup(1);
+    const tick = () => {
+      const t = Date.now();
+      while (Date.now() < t + 3);
+    };
+    const say = (file: string, text: string) => {
+      tick();
+      const ts = new Date().toISOString();
+      const sessionKey = 'agent:main:telegram:direct:1';
+      fs.appendFileSync(
+        file,
+        JSON.stringify({ ts, sessionKey, type: 'prompt.submitted', data: { prompt: text } }) + '\n' +
+          JSON.stringify({ ts, sessionKey, type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n',
+      );
+      tick();
+    };
+    const a = writeFile(r.home, 'a', 0);
+    let off = false;
+    r.gate = { isSwitchedOff: () => off, hasModel: () => !off };
+    r.extractor = async () => [];
+    const b = path.join(sessionsDir(r.home), 'b.trajectory.jsonl');
+    const steps = [
+      () => { off = true; say(a, 'off 1'); say(b, 'off new chat'); },
+      () => { say(a, 'off 2'); off = false; },
+      () => { say(a, 'after'); },
+    ];
+    say(a, 'before');
+    if (restart) {
+      await r.poll();
+      for (const step of steps) {
+        step();
+        await r.poll();
+      }
+    } else {
+      let i = 0;
+      await r.poll(1, 4, () => steps[i++]());
+    }
+    const read = r.calls.flatMap((c) => c.messages.map((m) => m.content));
+    expect(read).toContain('before');
+    expect(read).toContain('after');
+    expect(read.filter((text) => text.startsWith('off'))).toEqual([]);
+  });
+
+  it('what is said after capture is on again is read, also when the poll gets no further for a while', async () => {
+    const r = setup(1);
+    const tick = () => {
+      const t = Date.now();
+      while (Date.now() < t + 3);
+    };
+    const say = (file: string, text: string) => {
+      tick();
+      const ts = new Date().toISOString();
+      const sessionKey = 'agent:main:telegram:direct:1';
+      fs.appendFileSync(
+        file,
+        JSON.stringify({ ts, sessionKey, type: 'prompt.submitted', data: { prompt: text } }) + '\n' +
+          JSON.stringify({ ts, sessionKey, type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n',
+      );
+      tick();
+    };
+    const a = writeFile(r.home, 'a', 0);
+    const b = path.join(sessionsDir(r.home), 'b.trajectory.jsonl');
+    let off = false;
+    let refused = false;
+    const c = path.join(sessionsDir(r.home), 'c.trajectory.jsonl');
+    r.gate = { isSwitchedOff: () => off, hasModel: () => !off, isRefused: () => refused };
+    r.extractor = async () => [];
+    const steps = [
+      () => { off = true; say(a, 'off'); say(c, 'off, new chat'); },
+      () => { off = false; refused = true; },
+      () => { say(a, 'after'); say(b, 'after, new chat'); say(c, 'after, chat from then'); refused = false; },
+      () => {},
+    ];
+    let i = 0;
+    await r.poll(1, 7, () => steps[i++]?.());
+    const read = r.calls.flatMap((c) => c.messages.map((m) => m.content));
+    expect(read).toEqual(expect.arrayContaining(['after', 'after, new chat', 'after, chat from then']));
+    expect(read.filter((text) => text.startsWith('off'))).toEqual([]);
+  });
+
+  it('a switch-off during a slow write keeps what is said then from that poll', async () => {
+    const r = setup(1);
+    const say = (name: string, text: string) => {
+      const ts = new Date().toISOString();
+      const sessionKey = 'agent:main:telegram:direct:1';
+      fs.appendFileSync(
+        path.join(sessionsDir(r.home), `${name}.trajectory.jsonl`),
+        JSON.stringify({ ts, sessionKey, type: 'prompt.submitted', data: { prompt: text } }) + '\n' +
+          JSON.stringify({ ts, sessionKey, type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n',
+      );
+    };
+    const others = ['b', 'c', 'd', 'e'];
+    for (const name of ['a', ...others]) writeFile(r.home, name, 0);
+    say('a', 'first');
+    let off = false;
+    let sends = 0;
+    r.gate = { isSwitchedOff: () => off, hasModel: () => !off };
+    r.persistImpl = (facts) => {
+      if (++sends === 1) throw new FactsNotStoredError(facts, { why: 'quota' });
+      off = true;
+      for (const name of others) say(name, 'off');
+    };
+    let at = Date.now();
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+    try {
+      await r.poll(1, 2, () => { at += 7 * 60 * 60_000; });
+    } finally {
+      now.mockRestore();
+    }
+    expect(sends).toBe(2);
+    expect(r.calls.flatMap((c) => c.messages.map((m) => m.content))).not.toContain('off');
   });
 
   it('facts that wait for their write are still written while the gate is closed', async () => {
@@ -582,22 +699,197 @@ describe('outage retry', () => {
     expect(readState(r.stateFile)[file].waiting).toBeUndefined();
   });
 
-  it('refusals hours apart are not two in a row', async () => {
+  it.each([
+    ['refused again, it is dropped', false],
+    ['taken then, it is stored', true],
+  ])('a fact refused alone waits until another write passes: %s', async (_name, taken) => {
     const r = setup();
     writeFile(r.home, 's1', 2);
-    r.extractor = async () => [{ text: 'bad', importance: 0.8 }];
-    r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why: 'rejected' }); };
+    r.extractor = async (messages) => [{ text: messages[0]!.content.includes('s2') ? 'fine' : 'bad', importance: 0.8 }];
+    const stored: string[] = [];
+    let refuse = true;
+    r.persistImpl = (facts) => {
+      if (refuse && facts.some((f) => f.text === 'bad')) throw new FactsNotStoredError(facts, { why: 'rejected' });
+      stored.push(...facts.map((f) => f.text as string));
+    };
+    let at = Date.now();
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+    let round = 0;
+    const dropped: number[] = [];
+    try {
+      await r.poll(1, 4, () => {
+        // Hours apart: nothing is dropped and the reader goes on.
+        at += 3 * 60 * 60_000;
+        dropped.push(r.errors.length);
+        if (++round === 1) {
+          writeFile(r.home, 's2', 2, 's2 ');
+          refuse = !taken;
+        }
+      });
+    } finally {
+      now.mockRestore();
+    }
+    expect(dropped[0]).toBe(0);
+    expect(stored).toEqual(taken ? ['fine', 'bad'] : ['fine']);
+    expect(r.errors).toEqual(taken ? [] : [expect.stringContaining('1 facts dropped')]);
+    expect(r.writes.filter((w) => w.includes('bad' as never))).toHaveLength(2);
+  });
+
+  describe('a fact that waited for another write and is then not stored', () => {
+    /** 'bad' is refused alone, 'fine' passes, then 'bad' gets `again` once. */
+    const run = async (again: (facts: ExtractedFactLike[]) => Error, stored: boolean, hours: number[]) => {
+      const r = setup();
+      writeFile(r.home, 's1', 2);
+      r.extractor = async (messages) => [{ text: messages[0]!.content.includes('s2') ? 'fine' : 'bad', importance: 0.8 }];
+      let sends = 0;
+      r.persistImpl = (facts) => {
+        if (facts[0]!.text !== 'bad') return;
+        if (++sends === 1) throw new FactsNotStoredError(facts, { why: 'rejected' });
+        if (sends === 2) throw again(facts);
+      };
+      r.isStored = async () => stored;
+      let at = Date.now();
+      const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+      let round = 0;
+      const seen: number[] = [];
+      try {
+        await r.poll(1, 3 + hours.length, () => {
+          seen.push(sends);
+          if (++round === 1) {
+            at += 1000;
+            writeFile(r.home, 's2', 2, 's2 ');
+          }
+          if (round > 2) at += hours[round - 3]! * 60 * 60_000;
+        });
+      } finally {
+        now.mockRestore();
+      }
+      return { r, sends: () => sends, seen };
+    };
+
+    it.each([
+      ['not sooner', [1, 1, 1], 2],
+      ['then sent again', [1, 6, 1], 3],
+    ])('waits 6 hours after a spent allowance: %s', async (_name, hours, expected) => {
+      const { sends } = await run((facts) => new FactsNotStoredError(facts, { why: 'quota' }), false, hours);
+      expect(sends()).toBe(expected);
+    });
+
+    it('is looked up, and not sent again, after no clear answer', async () => {
+      const unclear = (facts: ExtractedFactLike[]) =>
+        new FactsNotStoredError(facts, { why: 'other' }, new Map([[facts[0]!, 'id-1']]));
+      const { r, sends } = await run(unclear, true, [0.1, 1, 1]);
+      expect(sends()).toBe(2);
+      expect(r.lookups).toEqual(['id-1']);
+    });
+
+    it('is dropped after 24 hours, with a line', async () => {
+      const { r, sends } = await run((facts) => new FactsNotStoredError(facts, { why: 'quota' }), false, [25, 1]);
+      expect(sends()).toBe(2);
+      expect(r.errors).toEqual([expect.stringContaining('after 24 hours')]);
+    });
+  });
+
+  it('after a write that passed, two in a row are set aside and the rest waits', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.extractor = async () => ['good', 'bad 1', 'bad 2', 'last'].map((text) => ({ text, importance: 0.8 }));
+    r.persistImpl = (facts) => {
+      if (facts.some((f) => (f.text as string).startsWith('bad'))) throw new FactsNotStoredError(facts, { why: 'rejected' });
+    };
+    await r.poll();
+    expect(r.errors).toEqual([expect.stringContaining('2 facts dropped')]);
+    expect(readState(r.stateFile)[file].waiting).toMatchObject({ count: 1, partly: true });
+  });
+
+  it.each([
+    // Two are set aside in the first try; one write that passes costs two more, once.
+    ['with no other write', 0, ['five', 'four', 'one', 'six']],
+    ['with one other write in the middle of the outage', 2, ['one', 'six']],
+  ])('the rest of a partly stored window outlives an outage %s', async (_name, passAt, kept) => {
+    const r = setup();
+    writeFile(r.home, 's1', 2);
+    const window = ['one', 'two', 'three', 'four', 'five', 'six'];
+    r.extractor = async (messages) =>
+      (messages[0]!.content.includes('s2') ? ['other'] : window).map((text) => ({ text, importance: 0.8 }));
+    const stored: string[] = [];
+    let passes = 1;
+    let down = true;
+    r.persistImpl = (facts) => {
+      // The whole write is refused, 'one' passes alone, then nothing does.
+      const other = facts.every((f) => f.text === 'other');
+      if (down && !other && (facts.length > 1 || passes-- <= 0)) throw new FactsNotStoredError(facts, { why: 'rejected' });
+      stored.push(...facts.map((f) => f.text as string));
+    };
+    let at = Date.now();
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+    let round = 0;
+    try {
+      await r.poll(1, 24, () => {
+        at += 40 * 60_000;
+        if (++round === passAt) writeFile(r.home, 's2', 2, 's2 ');
+        if (round === 18) down = false;
+        // A write after the outage: what waits alone is sent with it.
+        if (round === 20) writeFile(r.home, 's3', 2, 's2 ');
+      });
+    } finally {
+      now.mockRestore();
+    }
+    expect(stored.filter((t) => t !== 'other').sort()).toEqual(kept);
+  });
+
+  it('a backlog is read in pieces of the normal number of turns, the last one too', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 7);
+    await r.poll(1, 6);
+    expect(r.calls.map((c) => c.messages.length)).toEqual([4, 4, 4, 2]);
+    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
+  });
+
+  it('a backlog is read at most 20 pieces an hour', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 50);
+    let rounds = 0;
     let now: jest.SpyInstance | undefined;
     try {
-      await r.poll(1, 2, () => {
-        const at = Date.now() + 3 * 60 * 60_000;
+      await r.poll(1, 30, () => {
+        if (++rounds !== 25) return;
+        expect(r.calls).toHaveLength(20);
+        const at = Date.now() + 61 * 60_000;
         now = jest.spyOn(Date, 'now').mockReturnValue(at);
-        writeFile(r.home, 's2', 2);
       });
     } finally {
       now?.mockRestore();
     }
-    expect(r.errors).toEqual([expect.stringContaining('1 facts dropped'), expect.stringContaining('1 facts dropped')]);
+    expect(r.calls).toHaveLength(25);
+    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
+  });
+
+  it('a file cut during a backlog does not stay in catch-up', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 0);
+    // Numbered events, as OpenClaw writes them: the mark follows them after a cut.
+    let seq = 0;
+    const say = (turn: number) => {
+      for (const [type, data] of [
+        ['prompt.submitted', { prompt: `user ${turn}` }],
+        ['model.completed', { assistantTexts: [`assistant ${turn}`] }],
+      ] as const) {
+        fs.appendFileSync(file, `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type, sourceSeq: ++seq, data })}\n`);
+      }
+    };
+    fs.writeFileSync(file, '');
+    for (let turn = 1; turn <= 9; turn++) say(turn);
+    let round = 0;
+    await r.poll(1, 8, () => {
+      round++;
+      // OpenClaw cuts the two oldest turns from the front.
+      if (round === 1) fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').split('\n').slice(4).join('\n'));
+      // One turn more, below the interval of 2, after the backlog is read.
+      if (round === 6) say(10);
+    });
+    expect(r.calls.map((c) => c.messages.length)).toEqual([4, 4, 4, 4, 2]);
+    expect(r.calls.map((c) => c.messages[0]!.content)).toEqual(['user 1', 'user 3', 'user 5', 'user 7', 'user 9']);
   });
 
   it('a busy service is waited out for the time it states', async () => {
