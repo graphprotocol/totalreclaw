@@ -122,6 +122,8 @@ def _queueable(fact: dict) -> Optional[dict]:
 #: user has not been told about.
 _UNWRITTEN: dict[str, list[dict]] = {}
 _UNTOLD: dict[str, int] = {}
+#: Facts that fell out of a full queue and the user was not told about.
+_OVERFLOWED: dict[str, int] = {}
 _UNWRITTEN_LOCK = threading.Lock()
 
 
@@ -227,6 +229,16 @@ class PendingStoreQueue:
             "in memory only and are lost if Hermes stops before they can be written."
         )
 
+    def take_overflow_notice(self) -> Optional[str]:
+        """One sentence about facts that no longer fitted, or ``None``."""
+        n = _OVERFLOWED.pop(str(self.path), 0)
+        if not n:
+            return None
+        return (
+            f"TotalReclaw: the list of memories waiting to be saved is full "
+            f"({self.MAX_ENTRIES}). The {n} oldest were dropped and will not be saved."
+        )
+
     def add(
         self,
         facts: Iterable[dict],
@@ -277,6 +289,9 @@ class PendingStoreQueue:
                         self.MAX_ENTRIES, overflow,
                     )
                     entries = entries[overflow:]
+                    with _UNWRITTEN_LOCK:
+                        key = str(self.path)
+                        _OVERFLOWED[key] = _OVERFLOWED.get(key, 0) + overflow
                 if self._save(entries):
                     self._written(held)
                     return len(new)

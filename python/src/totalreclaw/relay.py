@@ -422,8 +422,8 @@ class RelayPayloadRefused(RuntimeError):
 
     def __init__(self, code: str = "payload_too_large"):
         self.error_code = code
-        why = _PAYLOAD_REFUSALS.get(code, "the service refused it")
-        super().__init__(f"This memory was not saved: {why}. Nothing was sent.")
+        self.why = _PAYLOAD_REFUSALS.get(code, "the service refused it")
+        super().__init__(f"This memory was not saved: {self.why}. Nothing was sent.")
 
 
 #: A UserOp with more calldata than this is refused by the relay.

@@ -178,3 +178,203 @@ def test_the_queue_sends_a_bad_payload_once_and_tells(tmp_path):
     lifecycle._submit_queued(state, client, queue, [entry["fact"]], [entry], [""])
     assert queue.take(5) == [] and client.remember_batch.await_count == 1
     assert "not sent again" in state.push_quota_notice.call_args.args[0]
+
+
+# -- through the real write path (internal#573 audit) -------------------------
+
+WRITE_METHODS = ("pm_sponsorUserOperation", "eth_sendUserOperation")
+
+
+def _client_with(monkeypatch, tmp_path, answer):
+    """A real client; *answer* returns a response for a write, reads are empty."""
+    monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        if request.url.path == "/v1/subgraph":
+            return httpx.Response(200, json={"data": {"facts": []}})
+        method = body.get("method")
+        if method == "pimlico_getUserOperationGasPrice":
+            price = {"maxFeePerGas": "0x1", "maxPriorityFeePerGas": "0x1"}
+            return httpx.Response(200, json={"result": {"fast": price}})
+        if method in WRITE_METHODS:
+            return answer(method)
+        return httpx.Response(200, json={"result": None})
+
+    real = httpx.AsyncClient
+
+    def mocked(*a, **kw):
+        kw["transport"] = httpx.MockTransport(handler)
+        kw.pop("http2", None)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(httpx, "AsyncClient", mocked)
+    for name, value in (("get_nonce", 5), ("_eth_get_code", "0x01"), ("_eth_block_number", 1000)):
+        monkeypatch.setattr(userop, name, AsyncMock(return_value=value))
+    client = TotalReclaw(
+        recovery_phrase=MNEMONIC,
+        server_url=URL,
+        wallet_address="0x2c0cf74b2b76110708ca431796367779e3738250",
+    )
+    client._registered = True
+    client._chain_id_resolved = True
+    return client
+
+
+def _queue(tmp_path, *texts):
+    from totalreclaw.agent.pending_store import PendingStoreQueue
+
+    queue = PendingStoreQueue(tmp_path / "q.sealed", b"k" * 32, "0x" + "ab" * 20)
+    queue.add([{"text": t} for t in texts], reason="not_sent")
+    return queue
+
+
+def _send_queued(client, queue):
+    from unittest.mock import MagicMock
+
+    from totalreclaw.agent import lifecycle
+
+    state = MagicMock()
+    entries = queue.take(10)
+    out = lifecycle._submit_queued(
+        state, client, queue, [dict(e["fact"]) for e in entries], entries, [""] * len(entries)
+    )
+    return out, state
+
+
+def test_refused_writes_count_no_try_and_no_refusal(monkeypatch, tmp_path):
+    client = _client_with(monkeypatch, tmp_path, lambda m: httpx.Response(426, json=TOO_OLD))
+    queue = _queue(tmp_path, "one", "two", "three")
+    now = [1_000_000.0]
+    monkeypatch.setattr(relay.time, "monotonic", lambda: now[0])
+    for _ in range(8):  # a day apart: more than the tries a fact has
+        (stored, stop), state = _send_queued(client, queue)
+        assert stored == 0 and stop is True
+        assert not state.push_quota_notice.called
+        now[0] += 86400
+    entries = queue._load()
+    assert [e["fact"]["text"] for e in entries] == ["one", "two", "three"]
+    assert all(e["attempts"] == 0 and "refusals" not in e for e in entries)
+
+
+def test_the_real_batch_sets_a_bad_payload_aside(monkeypatch, tmp_path):
+    asked = []
+
+    def bad(method):
+        asked.append(method)
+        return httpx.Response(400, json={"error_code": "payload_undecodable"})
+
+    client = _client_with(monkeypatch, tmp_path, bad)
+    queue = _queue(tmp_path, "one")
+    _, state = _send_queued(client, queue)
+    assert "not sent again" in state.push_quota_notice.call_args.args[0]
+    assert queue.take(5) == [] and len(queue._load()) == 1 and len(asked) == 1
+
+
+def test_a_bad_payload_in_a_group_is_then_sent_alone(monkeypatch, tmp_path):
+    client = _client_with(
+        monkeypatch, tmp_path,
+        lambda m: httpx.Response(400, json={"error_code": "payload_undecodable"}),
+    )
+    queue = _queue(tmp_path, "one", "two")
+    _, state = _send_queued(client, queue)
+    assert not state.push_quota_notice.called
+    assert [e["refusals"] for e in queue._load()] == [2, 2]  # sent alone from here
+    assert all(e["attempts"] == 0 for e in queue._load())
+
+
+@pytest.mark.parametrize("code,said", [(426, "too old"), (400, "could not read it")])
+def test_forget_says_why_only_writes_were_refused(monkeypatch, tmp_path, code, said):
+    from totalreclaw import forget_op
+
+    body = TOO_OLD if code == 426 else {"error_code": "payload_undecodable"}
+    client = _client_with(monkeypatch, tmp_path, lambda m: httpx.Response(code, json=body))
+    why: list = []
+    failure = asyncio.run(client._ensure_address()) or asyncio.run(
+        forget_op._send(client, [b"\x0a\x01x"], why)
+    )
+    assert failure in ("write_failed", "write_unknown")
+    assert said in why[0]
+
+
+def test_a_refused_session_summary_is_queued(state, monkeypatch):
+    from totalreclaw.agent import lifecycle
+    from totalreclaw.agent.debrief import Crystal
+
+    crystal = Crystal(narrative="The user planned a trip to Porto.", importance=8)
+    monkeypatch.setattr(lifecycle, "generate_crystal", AsyncMock(return_value=crystal))
+    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", lambda c, *a, **kw: c)
+    for i in range(6):
+        state.add_message("user", f"I plan trip {i} to Porto")
+    outcome: list = []
+    lifecycle.session_debrief(state, gate_already_passed=True, outcome=outcome)
+    assert outcome == ["queued"]
+    queue = state.get_client().pending_store
+    assert [e["reason"] for e in queue._load()] == ["client_too_old"]
+
+
+def test_a_full_queue_says_what_was_dropped(tmp_path, monkeypatch):
+    from totalreclaw.agent.pending_store import PendingStoreQueue
+
+    monkeypatch.setattr(PendingStoreQueue, "MAX_ENTRIES", 2)
+    queue = _queue(tmp_path, "one", "two", "three")
+    assert "1 oldest were dropped" in queue.take_overflow_notice()
+    assert queue.take_overflow_notice() is None
+
+
+def test_a_sub_agent_does_not_use_up_the_notice(state, monkeypatch):
+    from totalreclaw.hermes import chat_gate, hooks
+
+    monkeypatch.setattr(
+        chat_gate, "decide", lambda **kw: chat_gate.Decision(True, "direct", None, False)
+    )
+    monkeypatch.setattr(chat_gate, "_is_sub_agent", lambda: True)
+    relay.note_refused(URL, "bundler")
+    out = hooks.pre_llm_call(state, user_message="hello", platform="cli") or {}
+    assert SENTENCE not in out.get("context", "")
+    monkeypatch.setattr(chat_gate, "_is_sub_agent", lambda: False)
+    out = hooks.pre_llm_call(state, user_message="hello", platform="cli") or {}
+    assert SENTENCE in out.get("context", "")
+
+
+def test_an_import_stops_at_the_first_refusal(monkeypatch, tmp_path):
+    from totalreclaw.imports import engine as eng
+    from totalreclaw.imports.adapters.types import ConversationChunk
+
+    client = _client_with(monkeypatch, tmp_path, lambda m: httpx.Response(426, json=TOO_OLD))
+    calls = []
+
+    async def extract(messages, timestamp, **kw):
+        calls.append(1)
+        return [{"text": f"User plans trip {len(calls)}", "type": "claim", "importance": 8}]
+
+    chunks = [
+        ConversationChunk(
+            title=f"c{i}", messages=[{"role": "user", "text": f"I plan trip {i}"}],
+            timestamp=None,
+        )
+        for i in range(4)
+    ]
+    parsed = eng.AdapterParseResult(facts=[], chunks=chunks, total_messages=4, warnings=[], errors=[])
+    monkeypatch.setattr(eng, "get_adapter", lambda s: type("A", (), {"parse": lambda *a, **k: parsed})())
+    engine = eng.ImportEngine(client, llm_extract=extract)
+    first = asyncio.run(engine.process_batch("chatgpt", content="x", batch_size=2))
+    assert first.client_too_old and first.facts_stored == 0
+    asked = len(calls)
+    second = asyncio.run(engine.process_batch("chatgpt", content="x", offset=2, batch_size=2))
+    assert second.client_too_old and len(calls) == asked
+    assert any(SENTENCE in e for e in second.errors)
+
+
+def test_a_batch_queued_again_keeps_its_session_and_time(state, monkeypatch):
+    from totalreclaw.agent import lifecycle
+
+    kept = {}
+    monkeypatch.setattr(lifecycle, "enqueue_messages", lambda *a, **kw: kept.update(kw) or "disk")
+    state.add_message("user", "I moved to Porto")
+    relay.note_refused(URL, "bundler")
+    lifecycle.auto_extract(
+        state, on_paused=lifecycle.ON_PAUSED_QUEUE,
+        session_id_override="chat-a", source_at="2026-12-20T10:00:00Z",
+    )
+    assert (kept["session_id"], kept["source_at"]) == ("chat-a", "2026-12-20T10:00:00Z")

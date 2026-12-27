@@ -1213,7 +1213,7 @@ async def _run_import_batches(
                 "Import %s: batch %d/%d complete (%d facts stored, %d extracted, ETA ~%s)",
                 import_id, batch_done, num_batches, total_stored, total_extracted, eta_min,
             )
-            if result.quota_exceeded or result.relay_busy:
+            if result.quota_exceeded or result.relay_busy or result.client_too_old:
                 # No write gets through: extracting more would only cost model calls.
                 chunks_open += result.remaining_chunks
                 break
@@ -1632,7 +1632,7 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
             if prior and offset:
                 already_imported += prior.already_imported
                 sensitive = _add_counts(prior.sensitive_categories, sensitive)
-            stops = result.quota_exceeded or result.relay_busy
+            stops = result.quota_exceeded or result.relay_busy or result.client_too_old
             left = _left_by_offset(prior, offset, batch_size, {
                 "size": batch_size,
                 "open": result.chunks_open,

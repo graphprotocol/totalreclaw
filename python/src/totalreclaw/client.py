@@ -43,6 +43,8 @@ from .relay import (
     RelayWriteQuotaExceeded,
     _default_relay_url,
     _client_header_value,
+    RelayClientTooOld,
+    RelayPayloadRefused,
 )
 from .reranker import RerankerResult
 from .forget_guard import ForgetLedger
@@ -353,8 +355,16 @@ class BatchStoreError(RuntimeError):
         maybe_ops: Optional[list[dict]] = None,
         not_stored: Optional[list[int]] = None,
         refused: Optional[list[int]] = None,
+        too_old: Optional[RelayClientTooOld] = None,
+        payload_refused: Optional[list[tuple[list[int], RelayPayloadRefused]]] = None,
     ):
         super().__init__(message)
+        #: The relay refused this client as too old. The group errors are only
+        #: text in the message, so the type is carried here.
+        self.too_old = too_old
+        #: ``(positions, error)`` per send that the relay refused for its
+        #: payload (400, or too large). Nothing of it was sent.
+        self.payload_refused = list(payload_refused or [])
         #: Positions whose group failed with proof that nothing was stored
         #: (the op reverted or was dropped). Unlike ``unsent``, sending again
         #: counts as a try (#1063).
@@ -1413,6 +1423,8 @@ class TotalReclaw:
         maybe_ops: list[dict] = []
         not_stored: list[int] = []
         refused: list[int] = []
+        too_old: list[RelayClientTooOld] = []
+        payload_refused: list[tuple[list[int], RelayPayloadRefused]] = []
         if on_lost is None:
             on_lost = self._release_lost_writes
 
@@ -1451,6 +1463,10 @@ class TotalReclaw:
                 raise
             except Exception as e:
                 mine_now = [position[id(f)] for f in group if id(f) in position]
+                if isinstance(e, RelayClientTooOld):
+                    too_old.append(e)
+                elif isinstance(e, RelayPayloadRefused):
+                    payload_refused.append((mine_now, e))
                 if getattr(e, "nothing_sent", False) is True:
                     unsent.extend(mine_now)  # every build was refused
                     refused.extend(mine_now)
@@ -1483,6 +1499,8 @@ class TotalReclaw:
                 maybe_ops=maybe_ops,
                 not_stored=sorted(set(not_stored)),
                 refused=sorted(set(refused)),
+                too_old=too_old[0] if too_old else None,
+                payload_refused=payload_refused,
             )
         return BatchIds(ids, results)
 

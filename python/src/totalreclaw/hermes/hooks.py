@@ -1353,7 +1353,9 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     if isinstance(queue, PendingStoreQueue) and not hold:
         # One at a time: a notice is gone once taken, so it is queued before
         # the next one can fail.
-        for take in (queue.take_unsaved_notice, queue.take_given_up_notice):
+        for take in (
+            queue.take_unsaved_notice, queue.take_overflow_notice, queue.take_given_up_notice,
+        ):
             try:
                 notice = take()
                 if notice:
@@ -1375,7 +1377,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
 
     # "Too old" is for a person in a direct chat only: nobody else can act on
     # it. Once per session, unless recall below says it first.
-    person = chat.kind == chat_gate.DIRECT and not chat.job
+    person = chat.kind == chat_gate.DIRECT and not chat.job and not chat_gate._is_sub_agent()
     if (
         person
         and client_refused(state.get_client())

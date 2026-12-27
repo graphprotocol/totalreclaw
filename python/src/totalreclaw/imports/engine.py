@@ -101,7 +101,11 @@ def _import_concurrency() -> int:
 # and the est>=real logic are byte-identical to the rc4 (internal#435) originals.
 from totalreclaw import forget_write  # noqa: E402
 from totalreclaw.agent.llm_client import LLMTruncatedError  # noqa: E402
-from totalreclaw.relay import RelayWriteQuotaExceeded  # noqa: E402
+from totalreclaw.relay import (  # noqa: E402
+    CLIENT_TOO_OLD_TEXT,
+    RelayClientTooOld,
+    RelayWriteQuotaExceeded,
+)
 from totalreclaw.userop import UserOpAmbiguousError  # noqa: E402
 from totalreclaw.write_gate import ledger_for, register_writes, store_unblocked  # noqa: E402
 from totalreclaw.operations import (  # noqa: E402,F401  (re-exports used by tests)
@@ -476,6 +480,7 @@ class ImportEngine:
         #: whether the relay refused that call for the monthly allowance.
         self._not_stored: list[dict] = []
         self._quota_refused = False
+        self._client_too_old = False
         #: Set by the background driver: wait when the relay answers 429.
         self.wait_for_relay = False
         #: Called with the seconds of a pause, and with ``None`` after it.
@@ -627,6 +632,28 @@ class ImportEngine:
             )
 
         has_chunks = len(parsed.chunks) > 0
+
+        # Nothing can be saved, so nothing is given to the model.
+        from totalreclaw.agent.lifecycle import client_refused
+
+        if self._client_too_old or client_refused(self._client):
+            total = len(parsed.chunks) if has_chunks else len(parsed.facts)
+            rest = max(total - offset, 0)
+            return BatchImportResult(
+                success=False,
+                client_too_old=True,
+                batch_offset=offset,
+                batch_size=batch_size,
+                chunks_processed=0,
+                total_chunks=total,
+                facts_extracted=0,
+                facts_stored=0,
+                remaining_chunks=rest,
+                is_complete=False,
+                not_finished=not_finished_message(rest, 0, [CLIENT_TOO_OLD_TEXT]),
+                errors=[CLIENT_TOO_OLD_TEXT],
+                duration_ms=_now_ms() - start_ms,
+            )
 
         if has_chunks:
             return await self._process_chunk_batch(
@@ -1122,7 +1149,7 @@ class ImportEngine:
         crystals_to_emit: list[dict] = []
         nothing_to_write: list[str] = []
         for sess_i, sid in complete.items():
-            if quota_refused or self._relay_busy or self._stopped():
+            if quota_refused or self._client_too_old or self._relay_busy or self._stopped():
                 break  # no write gets through, so the model is not asked either
             if sid in self._crystallized_session_ids or sid in self._summaries_asked:
                 continue
@@ -1211,7 +1238,9 @@ class ImportEngine:
                 self._recorded_conversations.update(newly_complete)
 
         reasons = list(failed_parts.values())
-        if quota_refused:
+        if self._client_too_old:
+            reasons.append(CLIENT_TOO_OLD_TEXT)
+        elif quota_refused:
             reasons.append(ALLOWANCE_USED_UP)
         elif self._relay_busy:
             reasons.append(RELAY_BUSY.format(self._relay_busy))
@@ -1251,6 +1280,7 @@ class ImportEngine:
             chunks_open=chunks_open,
             facts_not_stored=facts_not_stored,
             quota_exceeded=quota_refused,
+            client_too_old=self._client_too_old,
             relay_busy=bool(self._relay_busy),
             not_finished=not_finished,
             open_reasons=list(dict.fromkeys(reasons)),
@@ -1344,7 +1374,9 @@ class ImportEngine:
         facts_stored, errors, dups_skipped, _stored_conv_ids = await self._store_facts_chunked(fact_dicts)
         facts_not_stored = len(self._not_stored)
         why = "the store refused or failed a write"
-        if self._quota_refused:
+        if self._client_too_old:
+            why = CLIENT_TOO_OLD_TEXT
+        elif self._quota_refused:
             why = ALLOWANCE_USED_UP
         elif self._relay_busy:
             why = RELAY_BUSY.format(self._relay_busy)
@@ -1356,6 +1388,7 @@ class ImportEngine:
             success=facts_stored > 0 or not errors,
             facts_not_stored=facts_not_stored,
             quota_exceeded=self._quota_refused,
+            client_too_old=self._client_too_old,
             relay_busy=bool(self._relay_busy),
             not_finished=not_finished,
             sensitive_left_out=sum(self._sensitive.values()),
@@ -2347,7 +2380,7 @@ class ImportEngine:
             async def _store_group(group: list) -> list[str]:
                 # A part can be several writes: after a 429 that ends the import,
                 # or a stop, none of the others is sent.
-                if self._relay_busy or self._stopped():
+                if self._relay_busy or self._client_too_old or self._stopped():
                     for p in group:
                         ledger_for(client).record_blob(p["_write_id"], None)
                     return []
@@ -2387,6 +2420,9 @@ class ImportEngine:
                 except RelayWriteQuotaExceeded:
                     self._quota_refused = True
                     raise
+                except RelayClientTooOld:
+                    self._client_too_old = True
+                    raise
                 except Exception as e:
                     if is_duplicate_rejection(str(e)):  # already in the vault
                         settled.update(p[_IMPORT_NO_KEY] for p in group)
@@ -2424,7 +2460,7 @@ class ImportEngine:
                 ids.extend(got)
                 if self._relay_busy:
                     errors.extend(errs)
-                elif not self._quota_refused:
+                elif not (self._quota_refused or self._client_too_old):
                     errors.extend(errs)
                     if len(errors) < 20:
                         continue
@@ -2472,6 +2508,9 @@ class ImportEngine:
                 _record_stored_conv(stored_conv_ids, fact)
             except RelayWriteQuotaExceeded:
                 self._quota_refused = True
+                break
+            except RelayClientTooOld:
+                self._client_too_old = True
                 break
             except Exception as e:
                 msg = str(e)

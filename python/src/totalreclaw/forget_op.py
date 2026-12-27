@@ -55,7 +55,13 @@ from .protobuf import (
     encode_fact_protobuf,
     encode_tombstone_protobuf,
 )
-from .relay import RelayClientTooOld, RelayWriteQuotaExceeded, parse_subgraph_data
+from .relay import (
+    CLIENT_TOO_OLD_TEXT,
+    RelayClientTooOld,
+    RelayPayloadRefused,
+    RelayWriteQuotaExceeded,
+    parse_subgraph_data,
+)
 from .reranker import cosine_similarity
 from .subgraph_time import parse_subgraph_timestamp
 from .userop import (
@@ -421,7 +427,7 @@ async def _replacement(client: Any, old_id: str, blob: str, old: _Row) -> tuple[
     return new_id, plaintext, payload, embedding
 
 
-async def _send(client: Any, payloads: list[bytes]) -> Optional[str]:
+async def _send(client: Any, payloads: list[bytes], why: list) -> Optional[str]:
     """One ``executeBatch``, never split. ``None`` when it was written, else
     ``"quota"`` / ``"write_failed"`` (certainly not written) or
     ``"write_unknown"``."""
@@ -449,6 +455,10 @@ async def _send(client: Any, payloads: list[bytes]) -> Optional[str]:
         return "write_failed"
     except Exception as e:
         logger.warning("forget: batch of %d calls failed (%s)", len(payloads), type(e).__name__)
+        if isinstance(e, RelayClientTooOld):
+            why.append(CLIENT_TOO_OLD_TEXT)
+        elif isinstance(e, RelayPayloadRefused):
+            why.append(f"The service refused the request: {e.why}.")
         # The writer says when it gave up before any send. Anything else
         # leaves it open.
         return "write_failed" if getattr(e, "nothing_sent", False) else "write_unknown"
@@ -819,20 +829,21 @@ async def _forget(
         payloads = payloads[1:]
     removed = list(dict.fromkeys(tombstones + list(replaced) + [fact_id]))
     failure: Optional[str] = None
+    why: list[str] = []  # what the user can be told about a refused write
     sent = 0
     deleted = target is None and not under_way
     target_alone = False
     if payloads:
         writes.start_forgetting(removed)
         try:
-            failure = await _send(client, payloads)
+            failure = await _send(client, payloads, why)
             if failure is None:
                 sent = len(payloads)
                 deleted = not under_way and (target is None or fact_id in tombstones)
             elif failure != "write_unknown" and fact_id in tombstones and len(payloads) > 1:
                 second = await _send(client, [
                     encode_tombstone_protobuf(fact_id, client._wallet_address)
-                ])
+                ], why)
                 if second is None:
                     sent, deleted, target_alone = 1, True, True
                 elif second == "write_unknown":
@@ -975,6 +986,8 @@ async def _forget(
         writes_used=sent,
         **({"not_stored": lost[:MAX_REMAINING_SHOWN]} if lost else {}),
     )
+    if why:  # too old, or a payload the service cannot take
+        out["user_note"] = f"{out['user_note']} {why[0]}"
     if deleted and fact_id in done:
         if pinned:
             out["was_pinned"] = True

@@ -122,6 +122,7 @@ def _write_outcome_kind(exc: BaseException) -> str:
 from .. import curated_ledger, read_backoff
 from ..relay import (
     ReadBlockState,
+    RelayClientTooOld,
     RelayPayloadRefused,
     RelayReadBlocked,
     RelayWriteQuotaExceeded,
@@ -1209,21 +1210,20 @@ def auto_extract(
 
     stored_texts: list[str] = []
 
-    # A refused client saves nothing: the messages are not read and no try is
-    # counted. They wait for the update, or for the next hourly try.
-    if client_refused(client):
-        if on_paused in (None, ON_PAUSED_DEFER) and len(messages) <= DEFER_MAX_MESSAGES:
-            _set_flag(state, "_extraction_deferred", True)
-        else:
-            _queue_window(state, client, messages, attempts=_counted_tries(state),
-                          why="this version is too old")
-        return []
-
     try:
         stamp_token = _FACT_SESSION_STAMP.set(session_id_override or None)
         time_token = _FACT_TIME_STAMP.set(source_at or None)
         groups_token = GROUPS_IN_WORK.set(groups_of(messages))
         try:
+            # A refused client saves nothing: the messages are not read and no try is
+            # counted. They wait for the update, or for the next hourly try.
+            if client_refused(client):
+                if on_paused in (None, ON_PAUSED_DEFER) and len(messages) <= DEFER_MAX_MESSAGES:
+                    _set_flag(state, "_extraction_deferred", True)
+                else:
+                    _queue_window(state, client, messages, attempts=_counted_tries(state),
+                                  why="this version is too old")
+                return []
             # A live extraction (no ``source_at``) never waits long on a worker
             # batch: it defers to the next cycle instead (#835 review). A
             # drained batch waits its turn.
@@ -2971,7 +2971,9 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                 continue
             # A summary that waits for the pin check, or one the monthly limit or
             # the list of groups held back: a pin may have been added meanwhile.
-            if entry.get("reason") in ("pin_unchecked", "write_quota", "groups_unreadable"):
+            if entry.get("reason") in (
+                "pin_unchecked", "write_quota", "groups_unreadable", "client_too_old",
+            ):
                 if (
                     pin_deadline - time.monotonic() < PIN_CHECK_MIN_REMAINING_S
                     or time.time() - float(entry.get("pin_tried_at") or 0) < PIN_RETRY_GAP_S
@@ -3132,22 +3134,25 @@ def _submit_queued(
                 )
         else:
             not_stored.append(entry)
+    # One bad payload refuses its whole send. Such a fact is not sent for ever:
+    # sent alone, it is set aside; in a group, each is sent alone next time.
+    for positions, error in _payload_refusals(failure, len(to_store)):
+        bad = [to_store_entries[p] for p in positions if not results[p]]
+        ids_bad = {id(e) for e in bad}
+        not_stored = [e for e in not_stored if id(e) not in ids_bad]
+        if len(positions) == 1 and bad:
+            queue.set_aside(bad[0])
+            state.push_quota_notice(
+                "TotalReclaw: a waiting memory was not saved and is not sent again. "
+                f"{error} It stays in the queue file on this computer."
+            )
+        elif bad:
+            for entry in bad:
+                entry["refusals"] = max(int(entry.get("refusals") or 0), _SEND_ALONE_AFTER)
+            queue.put_back(bad)
     # #646/#650: a group that never reached the bundler goes back as it was; a
     # group whose op was sent but not confirmed goes back as "maybe stored".
     # Neither counts an attempt (nothing is wrong with the fact).
-    if isinstance(failure, RelayPayloadRefused) and not_stored:
-        # Not sent again for ever: a fact that was sent alone is set aside.
-        if len(to_store) == 1:
-            queue.set_aside(not_stored[0])
-            state.push_quota_notice(
-                "TotalReclaw: a waiting memory was not saved and is not sent again. "
-                f"{failure} It stays in the queue file on this computer."
-            )
-        else:  # one bad payload refuses the whole batch: send each alone
-            for entry in not_stored:
-                entry["refusals"] = max(int(entry.get("refusals") or 0), _SEND_ALONE_AFTER)
-            queue.put_back(not_stored)
-        return stored, False
     if failure is not None and not shutdown and not_stored:
         unsent_pos, maybe_ops = _batch_outcome_flags(failure)
         refused_pos = set(getattr(failure, "refused", None) or ())
@@ -3176,6 +3181,19 @@ def _submit_queued(
                     "sent_block": m.get("sent_block"), "fact_id": fid,
                 }
         unsent_set = set(unsent_pos)
+        if _is_too_old(failure) or client_refused(client):
+            # Not the facts' fault: they wait unchanged, and no try and no
+            # refusal is counted. Nothing else is sent now.
+            for pos, (fact, entry, fact_id) in enumerate(zip(to_store, to_store_entries, results)):
+                if not fact_id and pos in maybe_by_pos:
+                    info = maybe_by_pos[pos]
+                    record_write(client, info["fact_id"], fact["text"], fact.get("embedding"))
+                    entry["maybe_op"] = {**info, "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            queue.put_back(not_stored)
+            logger.info(
+                "pending store: this version is too old; %d fact(s) stay queued", len(not_stored),
+            )
+            return stored, True
         put_back: list[dict] = []
         refused: list[dict] = []
         rest: list[dict] = []
@@ -3221,6 +3239,20 @@ def _submit_queued(
     if stored or failure is None:
         logger.info("pending store: saved %d queued fact(s)", stored)
     return stored, shutdown
+
+
+def _is_too_old(failure: Optional[BaseException]) -> bool:
+    return isinstance(failure, RelayClientTooOld) or isinstance(
+        getattr(failure, "too_old", None), RelayClientTooOld
+    )
+
+
+def _payload_refusals(failure: Optional[BaseException], n: int) -> list:
+    """``(positions, error)`` of the sends refused for their payload."""
+    if isinstance(failure, RelayPayloadRefused):
+        return [(list(range(n)), failure)]
+    found = getattr(failure, "payload_refused", None)
+    return found if isinstance(found, list) else []
 
 
 def _put_back_refused(
@@ -3752,6 +3784,15 @@ def session_debrief(
                     what="the session Crystal",
                 )
                 word = "queued" if kept else "write_failed"
+            except RelayClientTooOld as e:
+                queue = _pending_store(client)
+                if queue is not None and queue.add(
+                    [{"text": crystal.narrative, **fields}], reason="client_too_old",
+                ):
+                    word = "queued"
+                    logger.info("Session Crystal queued: this version is too old")
+                else:
+                    logger.warning("Failed to store Crystal: %s", e)
             except Exception as e:
                 if is_interpreter_shutdown_error(e):
                     raise InterpreterShutdownError(str(e)) from e
