@@ -431,6 +431,44 @@ for (const at of ['first send', 'repeat'] as const) {
   assert.match(res.message, /cannot be read any more.*wait a few minutes, and import it again\./);
 }
 
+// Ended with nothing stored: not a success.
+{
+  const forgotten = { entries: () => [], cannotRead: false };
+  const w = world({ forgotten: forgotten as unknown as OwnImportDeps['forgotten'] });
+  w.deps.send = async (_p, beforeSend) => {
+    forgotten.cannotRead = true;
+    beforeSend();
+    assert.fail('the send went on');
+  };
+  const res = await run(w, manyFile);
+  assert.deepEqual([res.success, res.imported, res.finished], [false, 0, false], res.message);
+}
+
+// A group sent without an answer, then the next one stopped or refused: nothing is sent again.
+for (const then of ['forgotten', 'refused'] as const) {
+  const gone: Array<{ id: string; text: string }> = [];
+  const w = world({}, gone);
+  const plain = w.deps.send;
+  let first = true;
+  w.deps.send = async (payloads, beforeSend) => {
+    if (!first) return plain(payloads, beforeSend);
+    first = false;
+    beforeSend();
+    const unsure = payloads.slice(0, 10);
+    w.stored.push(...unsure.map((p) => p.toString()));
+    if (then === 'forgotten') {
+      gone.push({ id: 'f1', text: 'User keeps bees on roof number 20' });
+      try { beforeSend(); } catch { /* the store stops the second group */ }
+    }
+    throw Object.assign(new Error('Batch store failed'), { stored: [], unsure });
+  };
+  const res = await run(w, write('thirty.json', many.slice(0, 30)));
+  assert.equal(res.unconfirmed, 10, `${then}: ${res.message}`);
+  assert.equal(new Set(w.stored).size, w.stored.length, `${then}: stored twice`);
+  assert.equal(res.complete, false);
+  assert.match(res.message, /wait a few minutes/, then);
+}
+
 // The vault cannot be read: the words are about the import.
 {
   const res = await run(world({ existing: async () => { throw new Error('nothing was exported'); } }), manyFile);

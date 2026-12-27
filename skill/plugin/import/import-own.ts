@@ -696,7 +696,11 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
           sent = true;
         }, { repeat: check }));
       } catch (err) {
-        error = err;
+        const { stored, unsure } = (err ?? {}) as Partial<SendResult>;
+        // The store says which were sent: that counts like an answer.
+        if (stored?.length || unsure?.length) {
+          result = { success: false, stored, unsure, errors: [err instanceof Error ? err.message : String(err)] };
+        } else error = err;
       }
     }
     if (halt) {
@@ -947,7 +951,8 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
   message += written.noModel ? last.replace(` ${KEEP}`, '') : last;
 
   return {
-    success: written.stored > 0 || (failed === 0 && written.cannotStore === 0 && !written.noModel),
+    success: written.stored > 0
+      || (!written.stopped && failed === 0 && written.cannotStore === 0 && !written.noModel),
     complete,
     finished,
     ...(written.noModel ? { error: 'model_not_loaded' } : {}),

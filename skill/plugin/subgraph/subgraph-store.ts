@@ -1016,7 +1016,8 @@ export async function submitFactBatchOnChain(
     // failed) returns success=false with the per-group detail so a future
     // multi-payload caller can see which groups landed on-chain.
     if (errors.length > 0 && results.length === 0) {
-      throw new Error(errors.join('; '));
+      // A group sent without an answer may still land: the caller must know which.
+      throw Object.assign(new Error(errors.join('; ')), { stored, unsure });
     }
     const batchSize = results.reduce((n, r) => n + r.batchSize, 0);
     return {
