@@ -686,17 +686,17 @@ def test_two_summaries_with_one_title_are_two_memories(env):
     assert again["already_in_your_account"] == 2 and again["complete"]
 
 
-def test_the_same_text_with_another_pin_or_scope_is_counted_on_its_own(env):
+def test_the_same_text_with_another_details_is_counted_on_its_own(env):
     _import(env, _file({"text": "Ann keeps bees"}))
     content = _file(
         {"text": "Ann keeps bees", "pinned": True}, {"text": "Ann rows"}, {"text": "Ann rows", "scope": "work"})
     preview = _run(env, content=content)
-    assert preview["other_pin_or_scope"] == 2 and preview["to_import"] == 1
+    assert preview["other_details"] == 2 and preview["to_import"] == 1
     assert preview["already_in_your_account"] == 0 and preview["repeated_in_file"] == 0
     _answer()
     done = _run(env, content=content, confirm_token=preview["confirm_token"])
     assert done["imported"] == 1 and done["finished"] and not done["complete"]
-    assert "2 already in your account with another pin or scope" in done["message"]
+    assert "2 already there, with other details" in done["message"]
 
 
 def test_a_wish_to_forget_is_its_own_reason(env):
@@ -728,3 +728,82 @@ def test_a_refused_large_batch_goes_on_at_the_usual_size(env, monkeypatch, refus
         assert calls[0] > 7 and max(calls[1:]) <= 7
     else:
         assert done["imported"] == 0 and not done["finished"] and len(calls) <= 4
+
+
+# ── When two memories are the same one ───────────────────────────────────
+
+_OBOE = {"text": "Plays the oboe"}
+_VAN = {"text": "Rents a van"}
+_RUN = {"text": "Went for a run by the lake", "type": "episode"}
+_TRIP = {"text": "Trip planning", "type": "summary"}
+
+#: name -> (the two entries, (stored, complete) as written, (stored, complete) turned round)
+PAIRS = {
+    "two summaries, one title": (
+        ({**_TRIP, "metadata": {"key_outcomes": ["booked the train"]}},
+         {**_TRIP, "metadata": {"key_outcomes": ["cancelled the hotel"]}}), (2, True), (2, True)),
+    "type differs": (({"text": "Never call before nine"},
+                      {"text": "Never call before nine", "type": "directive"}), (2, True), (2, True)),
+    "no type in the file": (({**_OBOE, "type": "preference"}, {**_OBOE, "type": None}), (1, True), (1, True)),
+    "pin differs": ((_OBOE, {**_OBOE, "pinned": True}), (1, False), (1, True)),
+    "scope differs": (({**_OBOE, "scope": "work"}, {**_OBOE, "scope": "family"}), (1, False), (1, False)),
+    "episodes of two days": (({**_RUN, "created_at": "2025-03-01T10:00:00Z"},
+                              {**_RUN, "created_at": "2025-04-09T10:00:00Z"}), (2, True), (2, True)),
+    "episode dated ahead": (({**_RUN, "created_at": "2025-03-01T10:00:00Z"},
+                             {**_RUN, "created_at": "2099-04-09T10:00:00Z"}), (1, True), (1, True)),
+    "another date alone": (({**_OBOE, "created_at": "2025-03-01T10:00:00Z"},
+                            {**_OBOE, "created_at": "2025-04-09T10:00:00Z", "source": "derived"}),
+                           (1, True), (1, True)),
+    "reason differs": (({**_OBOE, "reasoning": "it is loud"}, {**_OBOE, "reasoning": "a gift"}),
+                       (1, False), (1, False)),
+    "reason cut alike": (({**_OBOE, "reasoning": "x" * 256 + "a"}, {**_OBOE, "reasoning": "x" * 256 + "b"}),
+                         (1, True), (1, True)),
+    "expiry differs": (({**_VAN, "expires_at": "2099-01-01T00:00:00Z"}, _VAN), (1, True), (1, False)),
+    "expired first": (({**_VAN, "expires_at": "2020-01-01T00:00:00Z"}, _VAN), (1, False), (1, False)),
+    "sensitive first": (({**_VAN, "reasoning": "paid with 4111 1111 1111 1111"}, _VAN), (1, False), (1, False)),
+    "forgotten reason first": (
+        ({**_VAN, "reasoning": "Allergic to peanuts since childhood"}, _VAN), (1, False), (1, False)),
+    "too long first": (({**_VAN, "metadata": {"note": "word " * 30000}}, _VAN), (1, False), (1, True)),
+    "case differs": (({"text": "Works with US"}, {"text": "Works with us"}), (1, True), (1, True)),
+    "exact copy": ((_OBOE, _OBOE), (1, True), (1, True)),
+}
+
+_COUNTED = (
+    "imported", "not_stored", "unconfirmed", "cannot_be_stored", "not_yet_imported", "already_in_your_account",
+    "repeated_in_file", "not_confirmed", "expired", "cannot_be_read", "forgotten_left_out",
+    "sensitive_left_out", "other_details", "forget_wish_left_out",
+)
+
+
+def _finish(env, content):
+    preview = _run(env, content=content)
+    if not preview.get("preview"):
+        return preview
+    _answer()
+    return _run(env, content=content, confirm_token=preview["confirm_token"])
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("name", PAIRS)
+def test_the_same_memory_rule(env, name, turned):
+    entries, forward, back = PAIRS[name]
+    if name.startswith("forgotten"):
+        env[0].forget_ledger.record("zz", "Allergic to peanuts since childhood")
+    content = _file(*(entries[::-1] if turned else entries))
+    first = _finish(env, content)
+    stored, complete = back if turned else forward
+    assert (first["imported"], first["complete"], first["finished"]) == (stored, complete, True)
+    assert sum(first.get(key) or 0 for key in _COUNTED) == 2
+    again = _finish(env, content)
+    assert again["imported"] == 0 and again["finished"]
+    assert sum(again.get(key) or 0 for key in _COUNTED) == 2
+
+
+def test_a_copy_waits_for_the_first_one_to_be_stored(env, monkeypatch):
+    async def fails(**kw):
+        raise NothingSentError("no")
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", fails)
+    _, done = _import(env, _file(_OBOE, _OBOE))
+    assert done["repeated_in_file"] == 0 and done["not_stored"] == 1 and done["not_yet_imported"] == 1
+    assert not done["complete"] and not done["finished"]

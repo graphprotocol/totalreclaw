@@ -1,9 +1,9 @@
 """Import of our own export files. Core reads the file and holds the plan rule.
 
 The first call writes nothing: it says what the file holds and gives a token.
-A call with that token writes, after the user answered in a later turn. Text
-the account already has is skipped, so running the same file again goes on
-where the last run stopped. Forgotten and sensitive memories are left out
+A call with that token writes, after the user answered in a later turn. A
+memory the account already has is skipped, so running the same file again goes
+on where the last run stopped. Forgotten and sensitive memories are left out
 unless the user names them. No model is called. No memory text is logged.
 
 Same words and rules as the MCP server's ``totalreclaw_import``.
@@ -185,28 +185,71 @@ def _restates(item: dict, entries: list[dict], words_only: bool = False) -> bool
     return any(hit(t, None) for t in free if isinstance(t, str) and t)
 
 
-def _key(memory: dict) -> tuple:
-    """What makes two memories the same one: the text, the type and, for a
-    session summary, its content (its text can be only a title)."""
-    kind = memory.get("type") or "claim"
-    content = ""
-    if kind == "summary":
-        meta = memory.get("metadata") or {}
-        content = json.dumps(
+REASON_KEPT = 256  # the client cuts a longer reason
+
+
+def _facts_of(memory: dict, *, held: bool = False) -> dict:
+    """What the same-memory rule compares, of a memory in a file or (*held*) in
+    the account: in both, what an import of it would write."""
+    kind = memory.get("type") or ("claim" if held else None)
+    meta = memory.get("metadata") or {}
+    at = _time_of(memory.get("created_at"))
+    scope = memory.get("scope")
+    return {
+        "text": totalreclaw_core.normalize_text(memory.get("text") or ""),
+        "type": kind,
+        "summary": json.dumps(
             {k: v for k, v in meta.items() if k not in ("session_id", "import_source")},
             sort_keys=True, ensure_ascii=False, default=str,
-        )
-    return (totalreclaw_core.normalize_text(memory.get("text") or ""), kind, content)
+        ),
+        # A date in the future is not taken by the import, so it counts as none.
+        "day": None if at is None or at > time.time()
+        else datetime.fromtimestamp(at, timezone.utc).date().isoformat(),
+        "pinned": bool(memory.get("pinned")),
+        "scope": None if scope in (None, "unspecified") else scope,
+        "reason": (memory.get("reasoning") or "")[:REASON_KEPT] or None,
+        "expires": _time_of(memory.get("expires_at")),
+    }
 
 
-def _variant(memory: dict) -> tuple:
-    return (bool(memory.get("pinned")), memory.get("scope") or "unspecified")
+def _same(a: dict, b: dict) -> bool:
+    """One memory: the text and the type; a session summary also by its content
+    and an episode by its day. A missing type or date matches every one."""
+    if a["text"] != b["text"]:
+        return False
+    if a["type"] and b["type"] and a["type"] != b["type"]:
+        return False
+    if a["type"] == b["type"] == "summary" and a["summary"] != b["summary"]:
+        return False
+    if "episode" in (a["type"], b["type"]) and a["day"] and b["day"] and a["day"] != b["day"]:
+        return False
+    return True
 
 
-def _held(entries: list[dict]) -> dict:
-    """``key -> {(pinned, scope)}`` of memories the account already has, read
-    as a file is read so that both sides are compared in one form."""
-    held: dict = {}
+def _says_more(new: dict, stored: dict) -> bool:
+    """True if *new* has a detail that the stored copy does not have."""
+    return (new["pinned"] and not stored["pinned"]) or any(
+        new[k] is not None and new[k] != stored[k] for k in ("scope", "reason", "expires")
+    )
+
+
+class _Known:
+    """Memories to compare with, found by their text."""
+
+    def __init__(self) -> None:
+        self._by_text: dict = {}
+
+    def add(self, facts: dict, what: Any = True) -> None:
+        self._by_text.setdefault(facts["text"], []).append((facts, what))
+
+    def matches(self, facts: dict) -> list:
+        return [(f, what) for f, what in self._by_text.get(facts["text"], []) if _same(facts, f)]
+
+
+def _held(entries: list[dict]) -> "_Known":
+    """The memories the account already has, read as a file is read so that
+    both sides are compared in one form."""
+    held = _Known()
     # In parts: the reader has limits of a file, and an account has none.
     for start in range(0, len(entries), 2000):
         part = entries[start:start + 2000]
@@ -216,13 +259,17 @@ def _held(entries: list[dict]) -> dict:
         if read.get("error"):  # never "nothing is there": that would store all twice
             raise RuntimeError(f"cannot compare with the account: {read['error']}")
         for memory in read.get("memories") or []:
-            held.setdefault(_key(memory), set()).add(_variant(memory))
+            held.add(_facts_of(memory, held=True))
     return held
 
 
 def _written_entry(blob: str) -> dict:
     claim = json.loads(blob)
-    entry = {k: claim[k] for k in ("text", "type", "scope", "metadata") if claim.get(k)}
+    entry = {
+        k: claim[k]
+        for k in ("text", "type", "scope", "metadata", "reasoning", "created_at", "expires_at")
+        if claim.get(k)
+    }
     entry["pinned"] = claim.get("pin_status") == "pinned"
     return entry
 
@@ -236,53 +283,88 @@ def _forget_wish(memory: dict) -> bool:
     )
 
 
+def _own_status(item: dict, entries: list, yes_sensitive: set, found: set) -> Optional[str]:
+    """Why this memory is left out whatever else the file or account holds:
+    ``expired``, ``forget_wish``, ``forgotten``, ``sensitive``, or None."""
+    memory, n = item["memory"], item["n"]
+    ends = _time_of(memory.get("expires_at"))
+    if ends is not None and ends <= time.time():
+        return "expired"
+    checked = pii.check_memory(memory["text"], memory.get("reasoning"), _other_texts(memory))
+    if checked.decision == "block" or checked.category == pii.FILTER_ERROR_CATEGORY:
+        item["category"] = str(checked.category)  # its text is never quoted
+    if _forget_wish(memory):  # its own reason: nothing was forgotten by it
+        return "forget_wish"
+    # The id of a file only leaves a memory out. It never releases an entry.
+    if entries and (
+        n in found
+        or (bool(memory.get("id")) and any(e.get("id") == memory["id"] for e in entries))
+        or _restates(item, entries, words_only=True)
+    ):
+        return "forgotten"
+    if item.get("category") and n not in yes_sensitive:
+        return "sensitive"
+    return None
+
+
+def _leave_out(out: dict, item: dict, status: str) -> None:
+    if status in ("forgotten", "sensitive"):
+        out[status].append(item)
+    else:
+        out["expired" if status == "expired" else "forget_wish"] += 1
+
+
+def _copies(items: list[dict]) -> tuple[int, int]:
+    """``(same, with other details)`` of the later copies waiting on *items*."""
+    same = more = 0
+    for item in items:
+        for copy in item["copies"]:
+            if _says_more(copy["facts"], item["facts"]):
+                more += 1
+            else:
+                same += 1
+    return same, more
+
+
 def _sort(
-    client, memories: list[dict], have: dict, unsure: set, yes_sensitive: set, found: set,
+    client, memories: list[dict], have: "_Known", unsure: "_Known", yes_sensitive: set, found: set,
 ) -> dict:
-    """*unsure*: texts of writes that are not confirmed. *found*: places an
-    earlier write of this import found to restate a forgotten memory."""
+    """*unsure*: writes that are not confirmed. *found*: places an earlier write
+    of this import found to restate a forgotten memory. A later copy of a
+    memory to store waits in that one's ``copies`` until it is stored."""
     out: dict = {
         "to_store": [], "already_there": 0, "unsure": 0, "repeated": 0, "forgotten": [], "sensitive": [],
         "expired": 0, "other_marks": 0, "forget_wish": 0,
     }
-    seen: dict = {}  # key -> (pinned, scope) of the first one in the file
-    entries = ledger_entries(client)
-    now = time.time()
+    out["status_of"] = lambda item: _own_status(item, ledger_entries(client), yes_sensitive, found)
+    planned = _Known()
+    stored_before = _Known()  # earlier entries of the file that the account holds
     for n, memory in enumerate(memories, start=1):
-        item: dict = {"n": n, "memory": memory}
-        key = _key(memory)
-        if key in have:
-            out["already_there" if _variant(memory) in have[key] else "other_marks"] += 1
-            continue
-        if key in unsure:  # not written again, and not counted as stored
+        item: dict = {"n": n, "memory": memory, "facts": _facts_of(memory), "copies": []}
+        facts = item["facts"]
+        held = have.matches(facts)
+        if any(not _says_more(facts, f) for f, _ in held):
+            out["already_there"] += 1
+            stored_before.add(facts, item)
+        elif unsure.matches(facts):  # not written again, and not counted as stored
             out["unsure"] += 1
-            continue
-        if key in seen:
-            out["repeated" if _variant(memory) == seen[key] else "other_marks"] += 1
-            continue
-        seen[key] = _variant(memory)
-        ends = _time_of(memory.get("expires_at"))
-        if ends is not None and ends <= now:
-            out["expired"] += 1
-            continue
-        checked = pii.check_memory(memory["text"], memory.get("reasoning"), _other_texts(memory))
-        if checked.decision == "block" or checked.category == pii.FILTER_ERROR_CATEGORY:
-            item["category"] = str(checked.category)  # its text is never quoted
-        if _forget_wish(memory):  # its own reason: nothing was forgotten by it
-            out["forget_wish"] += 1
-            continue
-        # The id of a file only leaves a memory out. It never releases an entry.
-        if entries and (
-            n in found
-            or (bool(memory.get("id")) and any(e.get("id") == memory["id"] for e in entries))
-            or _restates(item, entries, words_only=True)
-        ):
-            out["forgotten"].append(item)
-            continue
-        if item.get("category") and n not in yes_sensitive:
-            out["sensitive"].append(item)
-            continue
-        out["to_store"].append(item)
+        elif held:
+            out["other_marks"] += 1
+        elif first := planned.matches(facts):
+            first[0][1]["copies"].append(item)
+        elif first := stored_before.matches(facts):
+            # A copy of an entry that is stored, though the account's memory
+            # differs: an untyped or future-dated entry was stored under
+            # another type or day. Never stored a second time (rule 14).
+            more = all(_says_more(facts, f) for f, _ in first)
+            out["other_marks" if more else "repeated"] += 1
+        else:
+            status = out["status_of"](item)
+            if status:  # left out, so the next copy is looked at on its own
+                _leave_out(out, item, status)
+                continue
+            out["to_store"].append(item)
+            planned.add(facts, item)
     return out
 
 
@@ -306,7 +388,7 @@ def _ending(file: dict, sorted_: dict, cannot: int, pending: int) -> tuple[bool,
         (sorted_["expired"], "expired"),
         (file["rejected"], "that cannot be read from the file"),
         (cannot, "too long or not a valid memory"),
-        (sorted_["other_marks"], "already in your account with another pin or scope"),
+        (sorted_["other_marks"], "already there, with other details"),
         (sorted_["forget_wish"], "that read like a wish to forget something"),
     ]
     total = sum(n for n, _ in left_out)
@@ -319,6 +401,7 @@ def _ending(file: dict, sorted_: dict, cannot: int, pending: int) -> tuple[bool,
 
 
 def _counts(file: dict, sorted_: dict) -> dict:
+    same, more = _copies(sorted_["to_store"])
     memories = file["memories"]
     by_type: dict = {}
     for m in memories:
@@ -333,11 +416,11 @@ def _counts(file: dict, sorted_: dict) -> dict:
             "said_by_you": sum(m.get("source") == "user" for m in memories),
         },
         "already_in_your_account": sorted_["already_there"],
-        "repeated_in_file": sorted_["repeated"],
+        "repeated_in_file": sorted_["repeated"] + same,
         "not_confirmed": sorted_["unsure"],
         "expired": sorted_["expired"],
         "cannot_be_read": file["rejected"],
-        "other_pin_or_scope": sorted_["other_marks"],
+        "other_details": sorted_["other_marks"] + more,
         "forget_wish_left_out": sorted_["forget_wish"],
         "forgotten_left_out": len(sorted_["forgotten"]),
     }
@@ -458,7 +541,7 @@ def _refused_before_sending(error: BatchStoreError, n: int) -> bool:
 
 
 async def _write(
-    client, items: list[dict], run: Optional["_Run"] = None,
+    client, items: list[dict], status_of, run: Optional["_Run"] = None,
 ) -> dict:
     """Writes *items* in order until done, a failure, or the time is up. A
     background *run* has no time limit, waits out a busy relay, can be stopped
@@ -472,8 +555,9 @@ async def _write(
     started = time.monotonic()
     out: dict = {
         "stored": 0, "forgotten": [], "not_stored": 0, "cannot": 0, "unconfirmed": 0, "left": 0,
-        "error": None, "no_vector": 0, "already": 0, "unsure": 0,
+        "error": None, "no_vector": 0, "already": 0, "unsure": 0, "also_left_out": [],
     }
+    items = list(items)
     tags = blind_tags.tag_counter(getattr(client, "_keys", None))
     nxt = 0
     cap = IMPORT_BATCH_BYTES  # back to the usual size once a batch is refused
@@ -488,6 +572,19 @@ async def _write(
             cap = MAX_BATCH_BYTES
             logger.warning("import: a large batch was refused, going on with smaller ones")
             return await client.remember_batch(batch, source="import", max_batch_bytes=cap)
+
+    def take_next_copy(item: dict) -> None:
+        """*item* is not stored for a reason of its own: its next copy is
+        looked at on its own."""
+        copies, item["copies"] = item["copies"], []
+        while copies:
+            copy = copies.pop(0)
+            status = status_of(copy)
+            if status is None:
+                copy["copies"] = copies
+                items.insert(nxt, copy)
+                return
+            out["also_left_out"].append((copy, status))
 
     while nxt < len(items):
         if stopped() or (nxt and time.monotonic() - started >= budget):
@@ -513,9 +610,11 @@ async def _write(
                 entries = ledger_entries(client)
                 if entries and _restates(item, entries):
                     out["forgotten"].append(item)
+                    take_next_copy(item)
                     continue
                 if not _storable(fact):
                     out["cannot"] += 1
+                    take_next_copy(item)
                     continue
                 out["no_vector"] += not embedding
                 size += estimate
@@ -524,6 +623,7 @@ async def _write(
             except Exception as e:  # noqa: BLE001 - one memory must not stop the rest
                 nxt = place + 1
                 out["not_stored"] += 1
+                take_next_copy(item)
                 logger.warning("import: could not prepare a memory (%s)", type(e).__name__)
         if client.forget_ledger.unreadable:
             out["not_stored"] += len(facts)
@@ -542,20 +642,25 @@ async def _write(
                 if client.forget_ledger.unreadable:
                     raise _Stopped()
                 pending = ledger_for(client).pending_ids()
-                written = {}  # key -> True while that write is not confirmed
+                confirmed, waiting = [], []
                 for fact_id, blob, _ in ledger_for(client).blobs():
-                    for key in _held([_written_entry(blob)]):
-                        written[key] = written.get(key, True) and fact_id in pending
+                    (waiting if fact_id in pending else confirmed).append(_written_entry(blob))
+                written, unsure_now = _held(confirmed), _held(waiting)
                 for item, fact in list(zip(sending, facts)):
                     forgotten = bool(entries) and _restates(item, entries)
-                    unsure = written.get(_key(item["memory"]))
-                    if forgotten or unsure is not None:
+                    held = written.matches(item["facts"])
+                    unsure = unsure_now.matches(item["facts"])
+                    if forgotten or held or unsure:
                         sending.remove(item)
                         facts.remove(fact)
                         if forgotten:
                             out["forgotten"].append(item)
-                        else:  # another write of this process has this text
-                            out["unsure" if unsure else "already"] += 1
+                            take_next_copy(item)
+                        elif held:  # another write of this process stored it
+                            item["done"] = True
+                            out["already"] += 1
+                        else:
+                            out["unsure"] += 1
                 if not facts:
                     return BatchIds([], [])
             tried = True
@@ -576,6 +681,7 @@ async def _write(
                 unsure.update(op.get("indices") or [])
         for pos, (item, fact_id) in enumerate(zip(sending, results)):
             if fact_id:
+                item["done"] = True
                 out["stored"] += 1
             elif pos in unsure:
                 out["unconfirmed"] += 1
@@ -587,6 +693,9 @@ async def _write(
             out["error"] = error
             break
     out["left"] = len(items) - nxt
+    # A later copy counts as repeated only now that the first one is stored.
+    out["repeated"], out["more"] = _copies([i for i in items if i.get("done")])
+    out["waiting"] = sum(len(i["copies"]) for i in items if not i.get("done"))
     return out
 
 
@@ -607,9 +716,17 @@ def _places(value: Any) -> set:
 def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, monthly: dict,
             background: bool = False) -> dict:
     """The answer about what a write did."""
+    # The copies of a memory over the month's limit wait with it.
+    cut_off = sorted_["to_store"][len(sorted_["to_store"]) - over:] if over else []
+    waiting = written["waiting"] + sum(len(i["copies"]) for i in cut_off)
+    sorted_["to_store"] = []  # their copies are counted from the write now
+    sorted_["repeated"] += written["repeated"]
+    sorted_["other_marks"] += written["more"]
+    for item, status in written["also_left_out"]:
+        _leave_out(sorted_, item, status)
     sorted_["already_there"] += written["already"]
     sorted_["unsure"] += written["unsure"]
-    left = written["left"] + over
+    left = written["left"] + over + waiting
     failed = written["not_stored"] + written["unconfirmed"]
     found = written["forgotten"]  # by meaning: the preview compares words only
     sorted_["forgotten"] = sorted_["forgotten"] + found
@@ -730,10 +847,10 @@ async def import_own_export(
     for fact_id, blob, _ in ledger_for(client).blobs():
         (waiting if fact_id in pending else confirmed).append(_written_entry(blob))
     have = _held(list(existing) + confirmed)
-    unsure = set(_held(waiting))
+    unsure = _held(waiting)
     # Without a valid token nothing is left in by name: the preview lists it all.
     sorted_ = _sort(
-        client, file["memories"], have, unsure - set(have),
+        client, file["memories"], have, unsure,
         agreed_sensitive if valid else set(),
         grant["found"] if valid else set(),
     )
@@ -823,7 +940,7 @@ async def import_own_export(
     if release is None:
         return _refuse("import_already_running", ALREADY_RUNNING)
     try:
-        written = await _write(client, to_store[:fits])
+        written = await _write(client, to_store[:fits], sorted_["status_of"])
     finally:
         release()
     out = _report(file, sorted_, written, over, notes, monthly(written["stored"], over))
@@ -986,7 +1103,7 @@ def _start(client, file, sorted_, items, over, notes, monthly, digest, conversat
     async def work() -> None:
         leave_call()  # a silent read of the call that started it is not its own
         try:
-            written = await _write(client, items, run)
+            written = await _write(client, items, sorted_["status_of"], run)
             run.answer = _report(file, sorted_, written, over, notes, {**monthly, "this_import_uses": written["stored"]},
                                  background=run.halted())
         finally:
