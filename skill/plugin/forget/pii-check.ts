@@ -119,8 +119,9 @@ const nameTogether = (a: string, b: string): string => (a === b ? `${a} together
  */
 function readTogether(parts: Part[], asked: Map<string, PiiDecision>): BlockedField[] {
   if (parts.length < 2) return [];
-  const short = parts.map((p) =>
-    p.value.length > LONG_PART ? `${p.value.slice(0, PART_EDGE)} ${p.value.slice(-PART_EDGE)}` : p.value);
+  // A line end inside a part hides a split number as one between parts does.
+  const flat = parts.map((p) => p.value.replace(/\s+/g, ' ').trim());
+  const short = flat.map((v) => (v.length > LONG_PART ? `${v.slice(0, PART_EDGE)} ${v.slice(-PART_EDGE)}` : v));
   const hits: BlockedField[] = [];
   const read = (name: string, field: string): void => {
     const result = ask(field, asked);
@@ -140,7 +141,7 @@ function readTogether(parts: Part[], asked: Map<string, PiiDecision>): BlockedFi
     read(name, `${short[i]} ${short[i + 1]}`);
     read(name, `${short[i + 1]} ${short[i]}`);
   }
-  read('all fields together', parts.map((p) => p.value).join(' '));
+  read('all fields together', flat.join(' '));
   return hits;
 }
 
@@ -149,12 +150,31 @@ const asParts = (fields: Array<[string, unknown]>): Part[] =>
 
 const entryParts = (entries: string[]): Part[] => asParts(entries.map((e): [string, unknown] => ['list entries', e]));
 
-export function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: BlockedField[] } {
+/**
+ * The blocked fields a yes is bound to, without the harmless ones beside them: a
+ * part blocked alone, else the pairs that are, else all parts as one text.
+ */
+function boundFields(alone: BlockedField[], together: BlockedField[]): string[] {
+  const blocks = (r: BlockedField): boolean => r.result.decision === 'block';
+  const single = alone.filter(blocks).map((r) => r.field);
+  const values = single.map((v) => v.replace(/\s+/g, ' ').trim());
+  const combined = together.filter((r) => blocks(r) && !values.some((v) => r.field.includes(v)));
+  const pairs = combined.filter((r) => r.name !== 'all fields together');
+  return [...single, ...(pairs.length > 0 ? pairs : combined).map((r) => r.field)];
+}
+
+/**
+ * `blocked` holds one field per category, to name them. `bound` holds every
+ * blocked field: a yes of the user covers these and no others.
+ */
+export function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: BlockedField[]; bound: string[] } {
   const asked = m.asked ?? new Map<string, PiiDecision>();
   const fields: Array<[string, unknown]> = Object.entries({ text: m.text, reasoning: m.reasoning, ...m.others });
   const results = asParts(fields).map(({ name, value }) => ({ name, field: value, result: ask(value, asked) }));
   const parts = [...asParts(fields.filter(([name]) => !CODE_FIELDS.has(name))), ...entryParts(m.entries ?? [])];
-  for (const hit of readTogether(parts, asked)) {
+  const together = readTogether(parts, asked);
+  const bound = boundFields(results, together);
+  for (const hit of together) {
     if (!results.some((r) => r.result.decision === hit.result.decision && r.result.category === hit.result.category)) {
       results.push(hit);
     }
@@ -162,11 +182,12 @@ export function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: 
   const blocked = results.filter((r) => r.result.decision === 'block');
   if (blocked.length === 0) {
     const flagged = results.find((r) => r.result.decision !== 'allow')?.result;
-    return { decision: flagged ?? { decision: 'allow' }, blocked };
+    return { decision: flagged ?? { decision: 'allow' }, blocked, bound };
   }
   const each = new Map(blocked.map((b) => [b.result.category, b.result.message]));
   return {
     blocked,
+    bound,
     decision: {
       decision: 'block',
       category: [...each.keys()].map(String).join(', '),
@@ -204,7 +225,8 @@ export function cutChecked(value: string, max: number): string {
 /**
  * A summary before it is stored. A list entry (outcome, file name, …) that is
  * not `allow` is removed on its own, and so is a blocked `session_id`.
- * `entries` are the kept ones, for {@link checkFields}. `failed`: the filter
+ * `entries` are the kept ones and `others` the single free texts, for
+ * {@link checkFields}. `failed`: the filter
  * itself did not run on an entry or on a text read together, so the caller
  * stores nothing rather than a summary without its lists.
  */
@@ -217,6 +239,7 @@ export function cleanSummary(
   categories: string[];
   failed: boolean;
   entries: string[];
+  others: Record<string, string>;
   asked: Map<string, PiiDecision>;
 } {
   let removed = 0;
@@ -230,14 +253,15 @@ export function cleanSummary(
   };
   const cleaned: Record<string, unknown> = {};
   const entries: string[] = [];
+  const others: Record<string, string> = {};
   for (const [key, value] of Object.entries(metadata)) {
     if (Array.isArray(value)) {
       let kept = value.filter((v) => storable(String(v)));
       // Two harmless entries can hold one value: "PIN code" and "4821".
-      if (kept.length > 1 && !storable(kept.map(String).join(' '))) kept = [];
+      if (!CODE_FIELDS.has(key) && kept.length > 1 && !storable(kept.map(String).join(' '))) kept = [];
       removed += value.length - kept.length;
       cleaned[key] = kept;
-      entries.push(...kept.map(String));
+      if (!CODE_FIELDS.has(key)) entries.push(...kept.map(String));
     } else {
       const id = key === 'session_id' ? piiDecision(String(value)) : undefined;
       if (id?.decision === 'block') {
@@ -245,13 +269,14 @@ export function cleanSummary(
         categories.add(String(id.category));
       } else {
         cleaned[key] = value;
+        if (!CODE_FIELDS.has(key) && (typeof value === 'string' || typeof value === 'number')) others[key] = String(value);
       }
     }
   }
   // Asked once: a second run could fail where the first one found a value.
   const asked = new Map<string, PiiDecision>();
-  const together = readTogether([...asParts([['text', text]]), ...entryParts(entries)], asked);
+  const together = readTogether([...asParts([['text', text], ...Object.entries(others)]), ...entryParts(entries)], asked);
   // A check that cannot run on it is not a pass.
   if (together.some((h) => h.result.category === FILTER_ERROR_CATEGORY)) failed = true;
-  return { metadata: cleaned, removed, categories: [...categories], failed, entries, asked };
+  return { metadata: cleaned, removed, categories: [...categories], failed, entries, others, asked };
 }

@@ -197,9 +197,9 @@ export function screenExplicit(
   keepAnswer = false,
 ): { decision: PiiDecision; notice: SensitiveBlockNotice | null; putBack?: () => void } {
   const m = typeof memory === 'string' ? { text: memory } : memory;
-  const { decision, blocked } = checkFields(m);
+  const { decision, blocked, bound } = checkFields(m);
   if (blocked.length > 0) {
-    const text = blocked.map((b) => b.field).join('\n');
+    const text = bound.join('\n');
     const names = blocked.map((b) => b.name);
     try {
       const kept = allowSensitive && keepAnswer ? store.take(decision.category, text) : undefined;
@@ -254,8 +254,8 @@ export function screenDebrief(
   categories: string[];
   failed: boolean;
 } {
-  const { metadata: cleaned, removed, categories, failed, entries, asked } = cleanSummary(text, metadata);
-  const { notice } = screenExplicit({ text, entries, asked }, allowSensitive, confirmToken, store);
+  const { metadata: cleaned, removed, categories, failed, entries, others, asked } = cleanSummary(text, metadata);
+  const { notice } = screenExplicit({ text, others, entries, asked }, allowSensitive, confirmToken, store);
   if (notice?.next_step) {
     notice.next_step = notice.next_step.replace('totalreclaw_remember', 'totalreclaw_debrief');
   }

@@ -40,19 +40,15 @@ function screenOne(fact: ExtractedFact, categories: Set<string>): ExtractedFact 
   let kept = fact;
   let others: Record<string, unknown> = {};
   let entries: string[] = [];
+  let asked: MemoryFields['asked'];
   if (fact.crystalMetadata) {
     const summary = cleanSummary(fact.text, fact.crystalMetadata as unknown as Record<string, unknown>);
     for (const c of summary.categories) categories.add(c);
     if (summary.failed) return null;
     kept = { ...fact, crystalMetadata: summary.metadata as unknown as ExtractedFact['crystalMetadata'] };
-    others = Object.fromEntries(
-      Object.entries(summary.metadata).filter(([k, v]) => !CODE_KEYS.has(k) && typeof v === 'string'),
-    );
-    entries = Object.entries(summary.metadata)
-      .filter(([k, v]) => !CODE_KEYS.has(k) && Array.isArray(v))
-      .flatMap(([, v]) => (v as unknown[]).map(String));
+    ({ others, entries, asked } = summary);
   }
-  const { decision } = checkFields(fieldsOf(kept, others, entries));
+  const { decision } = checkFields({ ...fieldsOf(kept, others, entries), asked });
   if (decision.decision === 'allow') return kept;
   categories.add(String(decision.category));
   return null;
@@ -95,14 +91,14 @@ export function screenedStore(
 ): TrMemorySaveFn {
   return async (input: TrMemorySaveInput) => {
     const fields = fieldsOf(input);
-    const { decision, blocked } = checkFields(fields);
+    const { decision, blocked, bound } = checkFields(fields);
     if (blocked.length === 0) {
       const result = await store(input);
       const failed = decision.category === FILTER_ERROR_CATEGORY;
       return failed ? { ...result, details: { ...result.details, sensitive_check: CHECK_FAILED } } : result;
     }
 
-    const value = `${decision.category}\n${blocked.map((b) => b.field).join('\n')}`;
+    const value = `${decision.category}\n${bound.join('\n')}`;
     const speaker = confirms.currentSpeaker;
     const kept = `${speaker}\n${value}`;
     const token = input.confirmToken;

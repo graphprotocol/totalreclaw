@@ -551,6 +551,21 @@ describe('the parts of one memory are read together', () => {
     expect(pii.memoryDecision({ text: 'Planned the trip.', entries }).decision).toBe('block');
   });
 
+  test('a single text of the summary details is read with the text', () => {
+    const got = pii.screenDebrief('My bank PIN code', { session_title: '4821' }, false);
+    expect(got.notice).not.toBeNull();
+  });
+
+  test('a yes covers the blocked entries and no others', () => {
+    let now = 0;
+    const store = new pii.ConfirmationStore(() => now);
+    const ask = (entries: string[], token?: unknown) =>
+      pii.screenDebrief('My bank PIN code', { key_outcomes: entries }, token !== undefined, token, store).notice;
+    const token = ask(['4821', '1234'])!.confirm_token;
+    now = 60_000;
+    expect(ask(['4821', '9999'], token)).not.toBeNull();
+  });
+
   test('an id is not read with the text', () => {
     expect(pii.memoryDecision({ text: 'My bank PIN code', others: { session_id: '4821' } }).decision).toBe('allow');
   });

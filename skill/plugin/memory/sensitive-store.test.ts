@@ -391,6 +391,20 @@ await check('the extraction prompts hold core\'s rule about secrets', async () =
   assert.equal(rule(x.CRYSTAL_SYSTEM_PROMPT_CODING), rule(core));
 });
 
+await check('a value split over two fields is stopped on both ways to store', async () => {
+  const { screenAutomatic, screenedStore } = await import('./sensitive.js');
+  _setPiiFilterForTests(null);
+  const memory = { text: 'My bank PIN code', reasoning: '4821' };
+  assert.equal(screenAutomatic([{ ...memory, action: 'ADD' } as never], () => {}).length, 0);
+  let stored = 0;
+  const save = screenedStore(async () => {
+    stored++;
+    return { ok: true, stored: 1 } as never;
+  });
+  assert.equal((await save(memory as never)).action, 'confirmation_required');
+  assert.equal(stored, 0);
+});
+
 await check('the parts of one memory are read together, by the shared table', async () => {
   const { memoryDecision } = await import('../forget/pii-check.js');
   _setPiiFilterForTests(null);
