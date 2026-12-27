@@ -133,7 +133,7 @@ The MCP server exposes these tools (the MCP host prefixes them with `totalreclaw
 | `totalreclaw_unpin` | Remove pin status |
 | `totalreclaw_retype` | Change a memory's type (claim/preference/directive/etc.) |
 | `totalreclaw_set_scope` | Change a memory's scope (work, personal, health, ...) |
-| `totalreclaw_export` | Export all memories (not available yet: use the web vault at app.totalreclaw.xyz) |
+| `totalreclaw_export` | Export all memories as Markdown or JSON. It is saved to a file that is readable text: give the user the path. If the answer says incomplete, say so |
 | `totalreclaw_import` | Restore from a TotalReclaw export (not available yet) |
 | `totalreclaw_import_from` | Import from another memory tool (not available yet: use Hermes or the OpenClaw plugin, Pro) |
 | `totalreclaw_import_batch` | Large imports in parts (not available yet) |
