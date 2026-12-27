@@ -128,7 +128,8 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   if (query.includes('KnownRows')) {
     return json({ data: { facts: removedElsewhere ? ids!.map((id) => ({ id, isActive: false })) : [] } });
   }
-  return json({ data: { facts: ids ? live.filter((r) => ids.includes(r.id)) : live, globalStates: [] } });
+  const after: string = body.variables?.lastId ?? '';
+  return json({ data: { facts: ids ? live.filter((r) => ids.includes(r.id)) : live.filter((r) => r.id > after), globalStates: [] } });
 }) as typeof fetch;
 
 const { deriveKeys } = await import('../crypto/crypto.js');
@@ -144,6 +145,23 @@ const noop = () => {};
 const logs: string[] = [];
 const log = (m: string) => { logs.push(m); };
 const session = { sessionKey: 'agent:main:main' };
+const cli: Array<(ctx: { program: unknown }) => void> = [];
+/** Runs an `openclaw totalreclaw ...` command as the host does, with a stand-in for commander. */
+const command = async (path_: string, ...args: unknown[]): Promise<void> => {
+  const actions = new Map<string, (...a: unknown[]) => Promise<void>>();
+  const node = (names: string[]): unknown => new Proxy({}, {
+    get: (_t, key: string) => {
+      if (key === 'command') return (name: string) => node([...names, name.split(' ')[0]]);
+      if (key === 'commands') return names.length === 0 ? [node(['totalreclaw'])] : [];
+      if (key === 'name') return () => names[names.length - 1];
+      if (key === 'action') return (fn: (...a: unknown[]) => Promise<void>) => { actions.set(names.join(' '), fn); return node(names); };
+      return () => node(names);
+    },
+  });
+  for (const register of cli) await register({ program: node([]) });
+  assert.ok(actions.has(path_), `no such command: ${[...actions.keys()].join(', ')}`);
+  await actions.get(path_)!(...args);
+};
 plugin.register(new Proxy(
   {
     logger: { info: log, warn: log, error: log, debug: noop },
@@ -155,6 +173,7 @@ plugin.register(new Proxy(
     // The command line session: a direct chat of the owner.
     runtime: { agent: { session: { getSessionEntry: () => undefined } } },
     on: (name: string, fn: (event: unknown, ctx: unknown) => unknown) => hooks.set(name, fn),
+    registerCli: (fn: (ctx: { program: unknown }) => void) => { cli.push(fn); },
     registerTool: (t: Tool | ((ctx: unknown) => Tool)) => tools.push(typeof t === 'function' ? t(session) : t),
   } as Record<string, unknown>,
   { get: (target, key: string) => (key in target ? target[key] : key.startsWith('register') ? noop : undefined) },
@@ -682,6 +701,42 @@ await check('a relay that refuses every write: turns stay unread and an import c
   assert.equal(resumed.status, 'completed', JSON.stringify(resumed));
   tier = 'free';
   ahead += 2 * 60 * 60_000;
+});
+
+await check('our own export file is imported: written, readable, and nothing twice', async () => {
+  rows = [];
+  const file = path.join(mkdtempSync(path.join(os.tmpdir(), 'tr-own-')), 'own.json');
+  writeFileSync(file, JSON.stringify({
+    format: 'totalreclaw-export', version: 1, facts: [
+      { id: 'a', text: 'User rows on the Douro on Sundays', type: 'preference', importance: 7, pinned: true },
+      { id: 'b', text: 'User drinks oat milk in the morning', type: 'preference' },
+    ],
+  }));
+  rows = [row(1, 'User drinks oat milk in the morning')];
+  const from = sent.length;
+  let out = '';
+  const write = process.stdout.write.bind(process.stdout);
+  const run = async (opts: object): Promise<Record<string, unknown>> => {
+    out = '';
+    process.stdout.write = ((chunk: string) => { out += chunk; return true; }) as typeof process.stdout.write;
+    const exit = process.exit;
+    process.exit = (() => { throw new Error(`the command ended the process: ${out}`); }) as typeof process.exit;
+    try {
+      await command('totalreclaw import from', 'totalreclaw', { file, json: true, ...opts });
+    } finally {
+      process.stdout.write = write;
+      process.exit = exit;
+    }
+    return JSON.parse(out.trim().split('\n').pop()!) as Record<string, unknown>;
+  };
+  const preview = await run({});
+  assert.deepEqual([preview.preview, preview.to_import, preview.already_in_your_account], [true, 1, 1], out);
+  assert.equal(sent.length, from, 'nothing sent before a yes');
+  const done = await run({ yes: true });
+  assert.deepEqual([done.imported, done.complete], [1, true], out);
+  assert.equal(sent.length, from + 1, 'one operation');
+  assert.ok(live(from).includes('User rows on the Douro on Sundays'), live(from).join(' | '));
+  assert.equal(process.exitCode ?? 0, 0);
 });
 
 // internal#573: nothing this run wrote or searched for is an unkeyed hash.

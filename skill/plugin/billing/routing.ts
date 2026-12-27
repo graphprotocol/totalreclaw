@@ -116,15 +116,21 @@ export async function importRoutingPlan(opts: {
   walletAddress: string;
   authKeyHex?: string;
   warn: (message: string) => void;
-}): Promise<{ tier: string | null; routingProblem?: string }> {
+}): Promise<{ tier: string | null; limit?: number; used?: number; routingProblem?: string }> {
   const status: BillingStatus = opts.walletAddress
     ? await fetchBillingStatus(opts)
     : { problem: 'this account is not paired' };
   const tier = 'body' in status && typeof status.body.tier === 'string' ? status.body.tier : null;
+  // The monthly limit of the same answer, for the import of our own files.
+  const count = (field: string): number | undefined => {
+    const value = 'body' in status ? (status.body as Record<string, unknown>)[field] : undefined;
+    return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
+  };
+  const quota = { limit: count('free_writes_limit'), used: count('free_writes_used') };
   try {
     applyWriteRouting(status, opts.warn);
-    return { tier };
+    return { tier, ...quota };
   } catch (err) {
-    return { tier, routingProblem: err instanceof Error ? err.message : String(err) };
+    return { tier, ...quota, routingProblem: err instanceof Error ? err.message : String(err) };
   }
 }

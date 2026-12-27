@@ -26,6 +26,23 @@ Run `openclaw totalreclaw export` in your own terminal. It saves the file and te
 
 Use plugin 3.5.1 or newer: older versions do not export every memory.
 
+## Importing an export file (OpenClaw)
+
+```
+openclaw totalreclaw import from totalreclaw --file ~/Downloads/totalreclaw-memories-....json
+```
+
+Use the JSON file: the Markdown file is for reading.
+
+- The command first says what it would do: how many memories are in the file, how many your account already has, and how much of your monthly limit the import uses. In a terminal it then asks. In a script or an agent shell (`--json`) it only previews; run it again with `--yes` after you agreed.
+- It is open to every plan, within the plan's monthly limit. What does not fit waits: run the same import after the limit resets. Memories your account already has (the same text) are skipped, so running it again is safe. No model reads the file.
+- Of the TotalReclaw folder, only the exports in its `exports` folder can be imported.
+- The answer says the import is complete only when every memory of the file is stored and confirmed. "Finished" with memories left out says why, and importing again does not change that. Otherwise it says to keep the file and import it again. If a write was not confirmed, wait a few minutes first.
+- Memories you forgot are left out and only counted. To store one of them anyway, tell your agent to remember it.
+- Memories with sensitive data are left out and named by their number, never quoted. `--include-sensitive 3,5` stores those.
+- If the list of forgotten memories cannot be read, nothing is imported.
+- A file made by an older version may not hold every memory, and may have no types or pins. The preview says so.
+
 ## Web vault
 
 [app.totalreclaw.xyz](https://app.totalreclaw.xyz), Settings.
