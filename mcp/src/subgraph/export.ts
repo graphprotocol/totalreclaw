@@ -48,7 +48,8 @@ export interface ExportedMemory {
   /** The stored object, when it is not in the current format: nothing in it is lost. */
   stored?: Record<string, unknown>;
   expires_at?: string;
-  superseded_by?: string;
+  /** Id of the older copy this memory replaced. Stored as `superseded_by`, which reads as the opposite. */
+  replaces?: string;
   /** As stored. A session summary keeps much of its content here. */
   metadata?: Record<string, unknown>;
 }
@@ -130,7 +131,7 @@ function toMemory(id: string, blob: string, row: VaultRow): ExportedMemory {
     agent_name: text(raw.agent_name) ?? text(nested.agent_name),
     confidence: typeof raw.confidence === 'number' ? raw.confidence : undefined,
     expires_at: text(raw.expires_at),
-    superseded_by: text(raw.superseded_by),
+    replaces: text(raw.superseded_by),
     metadata: Object.keys(nested).length > 0 ? nested : undefined,
     stored: !doc.v1 && Object.keys(raw).length > 0 && !Array.isArray(raw) ? raw : undefined,
   };
@@ -225,7 +226,7 @@ function toMarkdown(memories: ExportedMemory[], warnings: string[]): string {
   const note = warnings.map((w) => `**${w}**\n\n`).join('');
   const lines = memories.map((m) => {
     const about = Object.entries(m)
-      .filter(([key]) => !['id', 'text', 'type', 'entities', 'metadata', 'stored'].includes(key))
+      .filter(([key]) => !['id', 'text', 'type', 'replaces', 'entities', 'metadata', 'stored'].includes(key))
       .map(([key, value]) => `${key}: ${oneLine(String(value))}`);
     for (const [key, value] of Object.entries(m.metadata ?? {})) {
       if (['session_id', 'import_source', 'agent_name'].includes(key)) continue; // shown above

@@ -2654,8 +2654,14 @@ def _export_entry(fact_id: str, fact: dict, key: bytes) -> Optional[dict]:
         ]
         if kept:
             entry["entities"] = kept
-    for name in ("confidence", "expires_at", "superseded_by"):
-        val = raw.get(name)
+    # ``superseded_by`` holds the id of the OLDER copy that this memory
+    # replaced. The name reads as the opposite, so the export says ``replaces``.
+    for stored_name, name in (
+        ("confidence", "confidence"),
+        ("expires_at", "expires_at"),
+        ("superseded_by", "replaces"),
+    ):
+        val = raw.get(stored_name)
         if val is not None and val != "":
             entry[name] = val
     # As stored: a session summary keeps content here, and its text can be only

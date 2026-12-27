@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - The export left out memories saved before April without saying so, and kept only the text and date of newer ones. It now holds every memory with type, importance, source, scope, pin and the other fields, leaves forgotten ones out, and says when a memory could not be read. **If you exported with an earlier version, export again.**
+- The export names the older copy that a memory replaced `replaces`. The vault calls it `superseded_by`, which reads as if the memory itself was replaced. Every exported memory is current.
 
 ## [3.5.0] - 2026-12-27
 

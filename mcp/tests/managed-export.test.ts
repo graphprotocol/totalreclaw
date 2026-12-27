@@ -257,6 +257,8 @@ test('the rows every client runs (tests/parity/fixtures/export-rows-v1.json)', a
     expect({ case: r.case, ...byId.get(r.id) }).toMatchObject({ case: r.case, ...r.expect });
     for (const key of r.absent ?? []) expect(byId.get(r.id)).not.toHaveProperty(key);
   }
+  // A reader of the Markdown file needs no line about the older copy.
+  expect((await run({ format: 'markdown' })).markdown).not.toMatch(/replaces|superseded/);
 });
 
 test('a session summary keeps what is in its metadata, in every shape of export', async () => {
