@@ -22,6 +22,7 @@
 
 import {
   initLLMClient,
+  extractionSwitchedOff,
   resolveLLMConfig,
   noModelReason,
   agentMemoryOff,
@@ -452,6 +453,19 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
     cap.infos.some((m) => m.includes('disabled via plugin config')),
     'extraction.enabled=false: info log mentions explicit disable',
   );
+}
+
+// The user changes the setting while the program runs: the answer follows at once,
+// with nothing else asking for the model in between.
+{
+  let enabled = true;
+  const settings = () => ({ pluginConfig: { extraction: { enabled } } });
+  initLLMClient({ ...settings(), current: settings });
+  assert(!extractionSwitchedOff(), 'switched off: not at the start');
+  enabled = false;
+  assert(extractionSwitchedOff(), 'switched off: seen at the next question');
+  enabled = true;
+  assert(!extractionSwitchedOff(), 'switched on again: seen at the next question');
 }
 
 // ---------------------------------------------------------------------------

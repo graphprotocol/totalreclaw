@@ -32,6 +32,7 @@ import {
   type PollerState,
 } from './trajectory-poller.js';
 import { hookSays } from '../forget/capture-state.js';
+import { createOffSwitch } from './off-switch.js';
 import { captureLock, lockPathFor } from '../forget/capture-state.js';
 
 let passed = 0;
@@ -538,6 +539,46 @@ async function runTests(): Promise<void> {
       });
     }
 
+    // The model returns: a chat begun after the last poll without it is read from its start,
+    // also when the polls in between return early.
+    for (const early of ['none', 'lock', 'state'] as const) {
+      let blocked = false;
+      const lines: string[] = [];
+      const r = await run(`back-${early}`, { hasModel: () => !blocked, logger: { ...silentLogger, info: (m: string) => { lines.push(m); } } });
+      const stateFile = path.join(r.home, '.totalreclaw', 'extract-state.json');
+      writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        r.seen.length = 0;
+        blocked = true;
+        await h.pollOnce();
+        await tick();
+        writeTrajectoryFile(r.home, 'back', [['back 1', 'x']]);
+        blocked = false;
+        await tick();
+        if (early === 'lock') {
+          const other = captureLock(lockPathFor(stateFile));
+          assert(other.take(), 'the other program takes the lock');
+          await h.pollOnce();
+          await h.pollOnce();
+          other.release();
+        }
+        if (early === 'state') {
+          const good = fs.readFileSync(stateFile);
+          fs.writeFileSync(stateFile, 'not json');
+          // Once: a second read of a damaged file starts over.
+          await h.pollOnce();
+          fs.writeFileSync(stateFile, good);
+        }
+        assertEq(r.seen, [], `${early}: nothing read yet`);
+        await h.pollOnce();
+        assertEq(r.seen, ['back 1'], `${early}: the chat begun since the model is back is read`);
+      });
+      assertEq(lines.filter((l) => l.startsWith('extractd: not reading: no model')).length, 1, `${early}: the reason is logged once`);
+      assertEq(lines.filter((l) => l.includes('that began before')).length, 1, `${early}: the cut-off is logged once`);
+      assert(!lines.some((l) => l.includes('back 1')), 'no chat text in the log');
+    }
+
     // Not paired, or no model: not reading. The same as being off.
     for (const [name, gate] of [['unpaired', 'isPairingPending'], ['nomodel2', 'hasModel']] as const) {
       let blocked = false;
@@ -560,7 +601,158 @@ async function runTests(): Promise<void> {
       });
     }
 
-    // Memory cannot be reached for a while: what was said meanwhile is read later.
+    // No model, then off for another reason: that time stays out when the model is back.
+    for (const gate of ['isPairingPending', 'isImportActive'] as const) {
+      let noModel = false;
+      let off = false;
+      const r = await run(`then-${gate}`, { hasModel: () => !noModel, [gate]: () => off } as Partial<TrajectoryPollerDeps>);
+      writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        r.seen.length = 0;
+        noModel = true;
+        await h.pollOnce();
+        off = true;
+        await h.pollOnce();
+        await tick();
+        const held = writeTrajectoryFile(r.home, 'held', [['held 1', 'x']]);
+        await tick();
+        off = false;
+        noModel = false;
+        await h.pollOnce();
+        fs.appendFileSync(held, turn('held 2'));
+        await h.pollOnce();
+        assertEq(r.seen, ['held 2'], `${gate}: what was said meanwhile stays out`);
+      });
+    }
+
+    // Switched off and on again: what was said while off is never read, in a chat
+    // that has a position and in a new one; what is said after is read, also when
+    // nothing could be saved at the switch-on.
+    for (const how of ['running', 'restarted', 'down at the switch-on'] as const) {
+      let off = false;
+      let down = false;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-off-'));
+      const make = () => createOffSwitch(dir, () => off);
+      let now = make();
+      const r = await run(`off-${how.replace(/ /g, '-')}`, {
+        offSwitch: { observe: () => now.observe(), pending: () => now.pending(), done: () => now.done(), readable: (at) => now.readable(at) },
+        isUnreachable: () => down,
+      });
+      const known = writeTrajectoryFile(r.home, 'known', [['before', 'x']]);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        r.seen.length = 0;
+        off = true;
+        await h.pollOnce();
+        await tick();
+        // OpenClaw writes the time on every event.
+        const timed = (t: string) => turn(t).replace(/\{"type"/g, `{"ts":"${new Date().toISOString()}","type"`);
+        const during = Date.now();
+        fs.appendFileSync(known, timed('off known'));
+        writeTrajectoryFile(r.home, 'new', [['off new', 'x']]);
+        await tick();
+        if (how === 'restarted') now = make();
+        else await h.pollOnce();
+        off = false;
+        down = how === 'down at the switch-on';
+        await h.pollOnce();
+        await tick();
+        fs.appendFileSync(known, timed('after known'));
+        writeTrajectoryFile(r.home, 'later', [['after new', 'x']]);
+        fs.appendFileSync(path.join(r.sessions, 'new.trajectory.jsonl'), timed('after, in the chat begun off'));
+        down = false;
+        await h.pollOnce();
+        await h.pollOnce();
+        // The chat begun while it was off is read from the switch-on.
+        const begunOff = ['after, in the chat begun off'];
+        assertEq([...r.seen].sort(), [...begunOff, 'after known', 'after new'].sort(), `${how}: only what was said after`);
+        assert(!fs.existsSync(path.join(dir, 'extract-off')), `${how}: the file is gone`);
+        // The hooks ask the same question, after a restart too.
+        assert(!make().readable(during), `${how}: the time it was off stays closed`);
+      });
+      assert(make().readable(Date.now() + 1000), `${how}: later text is readable`);
+    }
+
+    // Off and on again while a model call runs, noted by a hook: nothing said
+    // while off is read by the poll that is under way.
+    {
+      let off = false;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-off3-'));
+      const poller = createOffSwitch(dir, () => off);
+      const hook = createOffSwitch(dir, () => off);
+      const flip = { run: async () => {} };
+      const r = await run('off-during-call', { offSwitch: poller });
+      const inner = r.read.runExtraction!;
+      r.read.runExtraction = async (messages, ...rest) => {
+        const facts = await inner(messages, ...rest);
+        await flip.run();
+        return facts;
+      };
+      const first = writeTrajectoryFile(r.home, 'a', [['before a', 'x']]);
+      const second = writeTrajectoryFile(r.home, 'b', [['before b', 'x']]);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        await tick();
+        r.seen.length = 0;
+        const timed = (t: string) => turn(t).replace(/\{"type"/g, `{"ts":"${new Date().toISOString()}","type"`);
+        fs.appendFileSync(first, timed('on a'));
+        fs.appendFileSync(second, timed('on b'));
+        flip.run = async () => {
+          flip.run = async () => {};
+          await tick();
+          off = true;
+          hook.observe();
+          await tick();
+          fs.appendFileSync(first, timed('OFF a'));
+          fs.appendFileSync(second, timed('OFF b'));
+          await tick();
+          off = false;
+          hook.observe();
+        };
+        await h.pollOnce();
+        await h.pollOnce();
+        assert(r.seen.length > 0 && !r.seen.some((t) => t.startsWith('OFF')), `off during a call: nothing said while off is read (${r.seen.join(', ')})`);
+      });
+    }
+
+    // register() runs more than once: a switch that is not asked while it is off
+    // still leaves that time out.
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-off2-'));
+      let off = false;
+      const a = createOffSwitch(dir, () => off);
+      const b = createOffSwitch(dir, () => off);
+      b.observe();
+      await tick();
+      off = true;
+      a.observe();
+      await tick();
+      const during = Date.now();
+      await tick();
+      off = false;
+      a.observe();
+      a.done();
+      await tick();
+      b.observe();
+      assert(!b.readable(during), 'two switches: the off time is closed for both');
+      assert(b.readable(Date.now()), 'two switches: what is said after is readable');
+      fs.writeFileSync(path.join(dir, 'extract-off-closed.json'), '[null]');
+      b.observe();
+      assert(!b.readable(during) && !fs.existsSync(path.join(dir, 'extract-off')), 'a damaged list closes everything');
+      for (const damaged of ['', '[[1', '[null]']) {
+        fs.writeFileSync(path.join(dir, 'extract-off-closed.json'), damaged);
+        b.observe();
+        await tick();
+        const later = Date.now();
+        await tick();
+        b.observe();
+        assert(b.readable(later), `damaged (${damaged}): what is said later is readable`);
+      }
+      fs.writeFileSync(path.join(dir, 'extract-off'), '2000 1000');
+      assertEq(a.pending(), [0, 1000], 'an end before the start: from the beginning');
+    }
+
     {
       let down = false;
       const r = await run('unreachable', { isUnreachable: () => down });
