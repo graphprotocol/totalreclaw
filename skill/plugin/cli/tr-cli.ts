@@ -119,7 +119,7 @@ const STATE_PATH = CONFIG.onboardingStatePath;
 // Auto-synced by skill/scripts/sync-version.mjs from skill/plugin/package.json::version.
 // Do not edit by hand — running tests will catch drift but the publish workflow
 // rewrites this constant at the start of every npm/ClawHub publish.
-const PLUGIN_VERSION = '3.5.0';
+const PLUGIN_VERSION = '3.5.1';
 
 /** Set by `main()` when the command line has `--json`. */
 let jsonErrors = false;
