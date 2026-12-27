@@ -261,7 +261,7 @@ def test_the_tool_works_on_every_plan_and_only_in_a_direct_chat(env, monkeypatch
 def test_a_forgotten_and_sensitive_memory_is_never_quoted(env):
     env[0].forget_ledger.record("old-9", CARD)
     preview = _run(env, content=_file({"text": CARD}))
-    assert preview["forgotten"] == [{"n": 1, "category": preview["forgotten"][0]["category"]}]
+    assert preview["forgotten"] == [{"n": 1}]
     assert "4111" not in json.dumps(preview)
 
 
@@ -328,7 +328,7 @@ def test_a_write_that_is_not_confirmed_is_never_complete(env, monkeypatch):
     _, done = _import(env, content)
     assert done["unconfirmed"] == 1 and not done["complete"]
     again = _run(env, content=content)
-    assert again["not_confirmed_yet"] == 1 and again["already_in_your_account"] == 0
+    assert again["not_confirmed"] == 1 and again["already_in_your_account"] == 0
     assert not again["complete"]
 
 
@@ -364,7 +364,7 @@ def test_one_odd_entity_costs_no_memory(env):
     content = _file(*facts)
     _, done = _import(env, content)
     assert done["imported"] == 20 and done["complete"]
-    assert any("1 entities could not be stored" in n for n in done["notes"])
+    assert any("1 names of people, places or things cannot be stored" in n for n in done["notes"])
     again = _run(env, content=content)
     assert again["already_in_your_account"] == 20 and again["complete"]
 
@@ -381,3 +381,10 @@ def test_the_word_check_gets_no_vectors(env, monkeypatch):
     monkeypatch.setattr(own_export, "core_check", check)
     _run(env, content=_file({"text": "Ann keeps bees"}))
     assert seen and not any(seen)
+
+
+def test_left_out_memories_are_never_complete(env):
+    content = _file({"text": "Ann keeps bees"}, {"text": CARD})
+    preview, done = _import(env, content)
+    assert done["imported"] == 1 and not done["complete"]
+    assert "Keep the file: 1 of its memories" in done["message"]

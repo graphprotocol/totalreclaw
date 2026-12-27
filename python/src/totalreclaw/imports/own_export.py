@@ -41,7 +41,6 @@ MAX_FILE_BYTES = 50 * 1024 * 1024
 TIME_BUDGET_S = 40.0
 CHUNK = 8
 LISTED = 20
-PREVIEW_CHARS = 80
 _CATEGORY = "own_export_import"
 
 ERRORS = {
@@ -58,10 +57,10 @@ PLAN_REFUSALS = {
 }
 
 LIST_UNREADABLE = (
-    "The list of forgotten memories on this computer cannot all be read, so nothing was imported: an "
-    "import could bring forgotten memories back. Update TotalReclaw and try again. If this stays, the "
-    "damaged list is a forget-ledger file in the TotalReclaw folder; delete it only if you accept that "
-    "what it holds is no longer checked."
+    "The list of forgotten memories cannot be read, so an import could bring back what you forgot. Nothing was "
+    "imported. To repair: update TotalReclaw, and check that your user can read the forget-ledger files in {folder}. "
+    "A file there ending in .unreadable-... is a damaged list: what is only in it cannot be checked, so move it out "
+    "of that folder only if you accept that."
 )
 
 #: token -> what it was issued for, and what the user has already agreed to.
@@ -218,8 +217,16 @@ def _sort(
     return out
 
 
-def _preview(text: str) -> str:
-    return f"{text[:PREVIEW_CHARS]}..." if len(text) > PREVIEW_CHARS else text
+def _missing(file: dict, sorted_: dict) -> int:
+    """Memories of the file that are certainly not, or not certainly, in the account."""
+    return (
+        file["rejected"] + len(sorted_["forgotten"]) + len(sorted_["sensitive"])
+        + sorted_["expired"] + sorted_["unsure"]
+    )
+
+
+def _keep(n: int) -> str:
+    return f"Keep the file: {n} of its memories are not confirmed in your account (see the counts)."
 
 
 def _counts(file: dict, sorted_: dict) -> dict:
@@ -238,17 +245,13 @@ def _counts(file: dict, sorted_: dict) -> dict:
         },
         "already_in_your_account": sorted_["already_there"],
         "repeated_in_file": sorted_["repeated"],
-        "not_confirmed_yet": sorted_["unsure"],
+        "not_confirmed": sorted_["unsure"],
         "expired": sorted_["expired"],
         "cannot_be_read": file["rejected"],
         "forgotten_left_out": len(sorted_["forgotten"]),
     }
-    if sorted_["forgotten"]:
-        out["forgotten"] = [
-            {"n": i["n"], "category": i["category"]} if i.get("category")
-            else {"n": i["n"], "text": _preview(i["memory"]["text"])}
-            for i in sorted_["forgotten"][:LISTED]
-        ]
+    if sorted_["forgotten"]:  # by number only, never their text
+        out["forgotten"] = [{"n": i["n"]} for i in sorted_["forgotten"][:LISTED]]
     out["sensitive_left_out"] = len(sorted_["sensitive"])
     if sorted_["sensitive"]:  # never the text: it holds what the filter keeps out
         out["sensitive"] = [{"n": i["n"], "category": i["category"]} for i in sorted_["sensitive"][:LISTED]]
@@ -294,7 +297,7 @@ def _cut_notes(items: list[dict]) -> list[str]:
     if many:
         notes.append(f"{many} memories have more than 8 entities; the first 8 are kept.")
     if lost:
-        notes.append(f"{lost} entities could not be stored and are left out.")
+        notes.append(f"{lost} names of people, places or things cannot be stored and are left out.")
     return notes
 
 
@@ -448,7 +451,8 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
     await client._ensure_address()
     ledger_entries(client)  # reads the list
     if client.forget_ledger.unreadable:
-        return _refuse("forgotten_list_unreadable", LIST_UNREADABLE)
+        folder = client.forget_ledger.path.parent
+        return _refuse("forgotten_list_unreadable", LIST_UNREADABLE.format(folder=folder))
     account = str(client._wallet_address)
     digest = hmac.new(
         _token_key, f"{account}\0{content}".encode("utf-8", "replace"), hashlib.sha256
@@ -529,17 +533,19 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
 
     notes = _file_notes(file, len(unreadable))
     to_store = sorted_["to_store"]
-    if sorted_["unsure"]:
+    if ledger_entries(client):
         notes.append(
-            f"{sorted_['unsure']} memories from an earlier run are not confirmed yet, so they may be "
-            "missing. Run the import again later and keep the file."
+            "Memories you forgot are checked by their words now. A last check by meaning runs during "
+            "the import, so a few more may be left out then."
         )
     if not to_store:
         left_out = sorted_["forgotten"] or sorted_["sensitive"]
+        gone = _missing(file, sorted_)
         return answer({
-            "success": True, "complete": not sorted_["unsure"], "imported": 0, **_counts(file, sorted_),
+            "success": True, "complete": not gone, "imported": 0, **_counts(file, sorted_),
             **({"confirm_token": issue(False)} if left_out else {}),
-            "notes": notes, "message": "There is nothing new to import from this file.",
+            "notes": notes,
+            "message": "There is nothing new to import from this file." + (f" {_keep(gone)}" if gone else ""),
         })
     if not gate.get("allowed"):
         return answer({
@@ -569,16 +575,12 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
     failed = written["not_stored"] + written["unconfirmed"]
     found = written["forgotten"]  # by meaning: the preview compares words only
     sorted_["forgotten"] = sorted_["forgotten"] + found
-    complete = not (left or failed or found or written["cannot"] or sorted_["unsure"])
+    gone = _missing(file, sorted_) + left + failed + written["cannot"]
+    complete = not gone
     if written["no_vector"]:
         notes.append(
             f"{written['no_vector']} memories were stored without a search vector (the model did not "
             "load), so they are found less well."
-        )
-    if written["cannot"]:
-        notes.append(
-            f"{written['cannot']} memories are too long or not valid and cannot be imported; "
-            "another run does not help."
         )
     error = written["error"]
     stored = written["stored"]
@@ -592,7 +594,7 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
             "after the limit resets; it goes on from here."
         )
     elif isinstance(error, RelayClientTooOld) or isinstance(getattr(error, "too_old", None), RelayClientTooOld):
-        message = f"Not finished: {stored} are stored. {CLIENT_TOO_OLD_TEXT}"
+        message = f"{CLIENT_TOO_OLD_TEXT} {stored} are stored."
     elif failed:
         message = (
             f"Not finished: {stored} are stored, {failed} failed or are unconfirmed. "
@@ -606,6 +608,18 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
         message = f"{stored} are stored. {over} do not fit in this month's limit: run the same import after it resets."
     else:
         message = f"{stored} memories imported."
+    if found:
+        message += (
+            f" {len(found)} more were left out because you forgot them; they are stored only if you name "
+            "them (include_forgotten)."
+        )
+    if written["cannot"]:
+        message += (
+            f" {written['cannot']} cannot be stored (too long, or not a valid memory). Running the import "
+            "again does not help for them."
+        )
+    if not complete:
+        message += f" {_keep(gone)}"
 
     return answer({
         "success": stored > 0 or not (failed or written["cannot"]),
