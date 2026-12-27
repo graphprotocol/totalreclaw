@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { ForgottenList, GuardCore } from '../forget/guard.js';
-import { memoryDecision, piiDecision } from '../pii-check.js';
+import { memoryDecision } from '../pii-check.js';
 import { ClientTooOld, refusalIn } from './refused.js';
 import { shortErrorMessage } from '../tools/write-errors.js';
 import {
@@ -248,7 +248,7 @@ export interface Item {
   /** What makes it the same as another memory. */
   form?: Form;
   /** Why it is not written, whatever its copies do. */
-  own?: 'expired' | 'forgotten' | 'request' | 'sensitive';
+  own?: 'expired' | 'cannot_store' | 'forgotten' | 'request' | 'sensitive';
   category?: string;
   /** Later memories of the file that are the same: written only if this one is left out. */
   copies?: Item[];
@@ -268,7 +268,12 @@ interface Sorted {
   requests: number;
   sensitive: Array<Item & { category: string }>;
   expired: number;
+  /** Too large, or not a valid memory. */
+  cannotStore: number;
 }
+
+/** Sends of another program that are waited for, at most. */
+const WAIT_ROUNDS = 3;
 
 const places = (value: unknown): Set<number> =>
   new Set(Array.isArray(value) ? value.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []);
@@ -288,7 +293,7 @@ async function sort(
 ): Promise<Sorted | null> {
   const out: Sorted = {
     toStore: [], alreadyThere: 0, notConfirmed: 0, repeatedInFile: 0, otherDetails: 0,
-    forgotten: [], requests: 0, sensitive: [], expired: 0,
+    forgotten: [], requests: 0, sensitive: [], expired: 0, cannotStore: 0,
   };
   // Without the vectors: core reads the whole list for every text, and these rules use words only.
   const entries = deps.forgotten.entries().map(({ embedding: _unused, ...entry }) => entry);
@@ -327,14 +332,26 @@ async function sort(
       now,
     );
   };
+  // Too large to be stored: left out before the check for sensitive data, which reads every pair.
+  const tooLarge = (m: FileMemory): boolean => {
+    try {
+      return Buffer.byteLength(claimOf(m, now)) > MAX_CLAIM_BYTES;
+    } catch {
+      return true;
+    }
+  };
   const ownStatus = (item: Item): void => {
     const m = item.memory;
     if (m.expires_at && Date.parse(m.expires_at) <= now) {
       item.own = 'expired';
       return;
     }
+    if (tooLarge(m)) {
+      item.own = 'cannot_store';
+      return;
+    }
     // Before anything of this memory can be shown to anyone.
-    const pii = memoryDecision({ text: m.text, reasoning: m.reasoning, others: otherTexts(m), withEntries: together(m) });
+    const pii = sensitivity(m);
     const refused = forgetCheck(deps.guard, m, null, entries);
     if (refused) item.own = refused;
     else if (pii.decision === 'block' && !yesSensitive.has(item.n)) {
@@ -361,6 +378,11 @@ async function sort(
     ownStatus(item);
     const first = planned.find(form)[0];
     if (first) {
+      // A copy that is left out itself gives no day.
+      if (item.own && first.form.type === 'episode' && !first.form.day && form.day) {
+        countLeftOut(out, item);
+        continue;
+      }
       // A copy without a type or an episode date takes them from a later one, or
       // the next import of the file would store that one too.
       if (!first.memory.type && memory.type) {
@@ -401,6 +423,7 @@ async function sort(
 /** Counts a memory that is not written for a reason of its own. */
 function countLeftOut(sorted: Sorted, item: Item): void {
   if (item.own === 'expired') sorted.expired++;
+  else if (item.own === 'cannot_store') sorted.cannotStore++;
   else if (item.own === 'request') sorted.requests++;
   else if (item.own === 'forgotten') sorted.forgotten.push(item);
   else sorted.sensitive.push({ ...item, category: item.category as string });
@@ -431,6 +454,7 @@ function counts(file: ReadFile, sorted: Sorted): Record<string, unknown> {
     repeated_in_file: sorted.repeatedInFile,
     other_details: sorted.otherDetails,
     expired: sorted.expired,
+    cannot_be_stored: sorted.cannotStore,
     cannot_be_read: file.rejected,
     forgotten_left_out: sorted.forgotten.length,
     forget_wish_left_out: sorted.requests,
@@ -447,22 +471,22 @@ function counts(file: ReadFile, sorted: Sorted): Record<string, unknown> {
   };
 }
 
-/** Metadata keys that hold ids and fixed codes, not memory content. */
-const CODE_KEYS = new Set(['subtype', 'session_id', 'source_message_ids', 'import_source']);
+/** Metadata keys that hold ids and fixed codes: checked on their own, not read with the rest. */
+const CODE_KEYS = ['subtype', 'source_message_ids'];
+/** A larger memory cannot be stored (the plugin's limit). */
+const MAX_CLAIM_BYTES = 110_000;
 
-/** Every free text of one memory read as one: "PIN code" in the text, the number in a list. */
-function together(m: FileMemory): { field: string; result: ReturnType<typeof piiDecision> } | undefined {
-  const texts: string[] = [];
-  const walk = (value: unknown): void => {
-    if (typeof value === 'string' || typeof value === 'number') texts.push(String(value));
-    else if (value && typeof value === 'object') {
-      for (const [key, inner] of Object.entries(value)) if (!CODE_KEYS.has(key)) walk(inner);
-    }
-  };
-  walk([m.text, m.reasoning, (m.entities ?? []).map((e) => [e.name, e.role]), m.metadata]);
-  if (texts.length < 2) return undefined;
-  const field = texts.join('\n');
-  return { field, result: piiDecision(field) };
+/** The check for sensitive data of one memory of the file, shared with every other write. */
+function sensitivity(m: FileMemory): ReturnType<typeof memoryDecision> {
+  const metadata = { ...(m.metadata ?? {}) };
+  const codes: unknown[] = [];
+  for (const key of CODE_KEYS) {
+    if (key in metadata) codes.push(...[metadata[key]].flat());
+    delete metadata[key];
+  }
+  const rest = memoryDecision({ text: m.text, reasoning: m.reasoning, others: otherTexts({ ...m, metadata }) });
+  if (rest.decision === 'block') return rest;
+  return codes.map((code) => memoryDecision({ text: String(code) })).find((d) => d.decision === 'block') ?? rest;
 }
 
 function fileNotes(file: ReadFile, unreadableNow: number, badEntities: number): string[] {
@@ -525,6 +549,7 @@ function progress(job: ImportJob): ImportResult {
 
 const STOPPED: Record<string, string> = {
   user: 'Stopped as you asked.',
+  other_sending: 'Stopped: another program goes on sending an import. Wait for it, then import the same file again later.',
   quota_exceeded: "Stopped: this month's limit is reached.",
   busy: 'Stopped: the service stayed busy.',
   failed: 'Stopped after 3 failed tries.',
@@ -536,7 +561,6 @@ const STOPPED: Record<string, string> = {
 function leftOut(
   file: ReadFile,
   sorted: Sorted,
-  cannotStore = 0,
   forgottenMeanwhile = 0,
 ): { total: number; reasons: string[] } {
   const parts: Array<[number, string]> = [
@@ -546,7 +570,7 @@ function leftOut(
     [sorted.sensitive.length, 'with sensitive data'],
     [sorted.expired, 'expired'],
     [file.rejected, 'that cannot be read from the file'],
-    [cannotStore, 'too long or not a valid memory'],
+    [sorted.cannotStore, 'too long or not a valid memory'],
   ];
   const some = parts.filter(([n]) => n > 0);
   return { total: some.reduce((sum, [n]) => sum + n, 0), reasons: some.map(([n, why]) => `${n} ${why}`) };
@@ -754,7 +778,8 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
       else left += copies;
     }
     const failed = notStored + unconfirmed;
-    const gone = leftOut(file, sorted, written.cannotStore, written.forgottenMeanwhile);
+    sorted.cannotStore += written.cannotStore;
+    const gone = leftOut(file, sorted, written.forgottenMeanwhile);
     // Finished: nothing that another run could still store or confirm.
     const finished = left === 0 && failed === 0 && sorted.notConfirmed === 0;
     const complete = finished && gone.total === 0;
@@ -808,7 +833,6 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
         finished,
         ...(error ? { error } : {}),
         ...(written.stopped ? { stopped: written.stopped } : {}),
-        cannot_be_stored: written.cannotStore,
         imported: written.stored,
         not_stored: notStored,
         unconfirmed,
@@ -829,11 +853,19 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   const settled = async (job: ImportJob): Promise<Item[]> => {
     let items = sorted!.toStore.slice(0, fits);
     let seenAt = readAt;
+    let waited: number | undefined;
+    let rounds = 0;
     while (!job.stop) {
       const at = lastSend(deps.stateDir, deps.eoa, now(), deps.log);
       if (at === undefined || at + VISIBLE_AFTER_MS <= seenAt) break;
       const behind = at + VISIBLE_AFTER_MS - now();
       if (behind > 0) {
+        // Another program that goes on sending is not waited for forever.
+        if (at !== waited && ++rounds > WAIT_ROUNDS) {
+          job.stop ??= 'other_sending';
+          break;
+        }
+        waited = at;
         job.settling = true;
         await pauseJob(deps, job, behind);
         job.settling = false;
@@ -860,7 +892,10 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     finish,
     failed: (error) => {
       deps.log(`[import] failed (${shortErrorMessage(error)})`);
-      return refuse('import_failed', 'The import failed. Import the same file again; what is stored is skipped.');
+      return refuse(
+        'import_failed',
+        `The import failed: ${shortErrorMessage(error)}. Import the same file again; what is stored is skipped.`,
+      );
     },
   });
   if (!started) {

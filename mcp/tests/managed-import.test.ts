@@ -1267,3 +1267,99 @@ describe('a copy that would hand its content to the first one', () => {
     expect(blobOf(sent[0]).metadata?.key_outcomes).toBeUndefined();
   });
 });
+
+describe('the shared check for sensitive data, and what is too large', () => {
+  test('a value split over two fields is found wherever they stand', async () => {
+    const out = await run({
+      path: file([fact(1, { text: 'My bank PIN code', entities: [{ name: 'Zed Bank', type: 'company', role: '4821' }] })]),
+    });
+    expect(out).toMatchObject({ sensitive_left_out: 1 });
+  });
+
+  test('a memory that is too large is left out before the check, and the preview says it', async () => {
+    const huge = fact(1, { metadata: { note: `4111 1111 1111 1111 ${'zzz '.repeat(30_000)}` } });
+    const out = await run({ path: file([huge, fact(2)]) });
+    expect(out).toMatchObject({ preview: true, cannot_be_stored: 1, sensitive_left_out: 0, to_import: 1 });
+  });
+});
+
+describe('a copy that cannot hand over what it holds', () => {
+  const untyped = { ...fact(1, { text: 'Trip planning' }), type: undefined };
+
+  test('a too long summary leaves the first one as it is', async () => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    const long = fact(2, { text: 'Trip planning', type: 'summary', metadata: { note: 'zzz '.repeat(30_000) } });
+    const out = await both(file([untyped, long]));
+    expect(out).toMatchObject({ imported: 1, cannot_be_stored: 1, complete: false, finished: true });
+  });
+
+  test('a sensitive episode does not give its day, and is counted as left out', async () => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    const at = (n: number, extra: Record<string, unknown>) => fact(n, { text: 'Went for a run', type: 'episode', ...extra });
+    const out = await both(
+      file([at(1, { created_at: undefined }), at(2, { created_at: '2025-03-01T10:00:00Z', reasoning: 'card 4111 1111 1111 1111' })]),
+    );
+    expect(out).toMatchObject({ imported: 1, sensitive_left_out: 1, repeated_in_file: 0, complete: false });
+    expect(blobOf(sent[0]).created_at.slice(0, 10)).not.toBe('2025-03-01');
+  });
+});
+
+describe('when the run cannot go on', () => {
+  const lastSend = () => path.join(dir, 'state', `import-last-send-${OWNER.toLowerCase()}`);
+  const confirm = async (given: ImportDeps, at: string) => {
+    const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+    return JSON.parse((await importOwnExport(given, { path: at, confirm_token: preview.confirm_token })).content[0].text);
+  };
+
+  test('a second read that fails gives its reason', async () => {
+    fs.mkdirSync(path.dirname(lastSend()), { recursive: true });
+    fs.writeFileSync(lastSend(), String(clock - 5_000));
+    let reads = 0;
+    const out = await confirm(
+      {
+        ...deps(),
+        sleep: async (ms) => void (clock += ms),
+        existing: async () => {
+          if (++reads > 2) throw new Error('the service is not reachable');
+          return { texts: [], pending: [], unreadable: 0 };
+        },
+      },
+      file([fact(1)]),
+    );
+    expect(out).toMatchObject({ error: 'import_failed' });
+    expect(out.message).toContain('the service is not reachable');
+  });
+
+  test('it waits three times at most', async () => {
+    // A folder where the file should be: it can be neither read nor written.
+    fs.mkdirSync(lastSend(), { recursive: true });
+    const given: ImportDeps = { ...deps(), sleep: async (ms) => void (waits.push(ms), (clock += ms)) };
+    const out = await confirm(given, file([fact(1)]));
+    expect(waits).toHaveLength(3);
+    expect(sends).toBe(0);
+    expect(out).toMatchObject({ stopped: 'other_sending', imported: 0, not_yet_imported: 1 });
+    expect(out.message).toContain('import the same file again later');
+  });
+
+  test('the time is written again while a send goes on', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      let seen: string[] = [];
+      const given: ImportDeps = {
+        ...deps(),
+        send: async (...args) => {
+          for (let i = 0; i < 2; i++) {
+            clock += 20_000;
+            jest.advanceTimersByTime(20_000);
+            seen.push(fs.readFileSync(lastSend(), 'utf8'));
+          }
+          return deps().send(...args);
+        },
+      };
+      await confirm(given, file([fact(1)]));
+      expect(seen).toEqual([String(clock - 20_000), String(clock)]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});

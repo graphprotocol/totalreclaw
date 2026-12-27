@@ -28,6 +28,8 @@ import { busyIn } from './relay-busy.js';
  * on staging; the first batch that is certainly not stored ends it for the run.
  */
 export const IMPORT_BATCH_BYTES = 60_000;
+/** How often the time of a send that goes on is written again. */
+const NOTE_EVERY_MS = 20 * 1000;
 /** After this long the tool answers, and the import goes on: hosts stop waiting. */
 const ANSWER_AFTER_MS = 40 * 1000;
 /** Failed batches in a row before it gives up, and the wait after the first. */
@@ -37,7 +39,7 @@ const FAILURE_WAIT_MS = 10 * 1000;
 const BUSY_WAIT_MS = 60 * 1000;
 const MAX_BUSY_WAITS = 30;
 
-export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'busy' | 'failed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user' | 'refused';
+export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'busy' | 'failed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user' | 'refused' | 'other_sending';
 
 export interface Written {
   stored: number;
@@ -419,9 +421,12 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
         send: async (keep, blocked) => {
           const note = (): void => noteSend(deps.stateDir, deps.eoa, (deps.now ?? Date.now)(), deps.log);
           note();
+          // And while it goes on: a send can take minutes.
+          const again = setInterval(note, NOTE_EVERY_MS);
           try {
             return await deps.send(records.filter((_r, i) => keep(i)), payloads.filter((_p, i) => keep(i)), blocked);
           } finally {
+            clearInterval(again);
             note();
           }
         },
