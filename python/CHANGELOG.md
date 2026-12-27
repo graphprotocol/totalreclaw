@@ -16,6 +16,10 @@ Needs a relay that accepts keyed search tags and a subgraph that has `indexSchem
 - **An old version is refused with a clear message.** When the service no longer accepts this version, the tools and one notice per session say to update.
 - Pin, unpin, retype and scope change are refused for a memory that an older version saved.
 
+### After the update
+
+- Search does not look up memories from older versions. Export them with 2.7.1 before you update, then import the file.
+
 ## [2.7.0] - 2026-12-27
 
 ### After the update
