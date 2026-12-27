@@ -28,6 +28,8 @@ export interface OffSwitch {
 // Per folder, for the whole process: the last look that found it on. 0: none, so
 // it is not known since when it is off.
 const lastOnAt = new Map<string, number>();
+// Per folder: when a damaged list was first seen, if it cannot be written anew.
+const damagedAt = new Map<string, number>();
 
 const isRange = (r: unknown): r is Range =>
   Array.isArray(r) && Number.isFinite(r[0]) && (r[1] === null || Number.isFinite(r[1]));
@@ -39,26 +41,40 @@ export function createOffSwitch(dir: string, isOff: () => boolean, warn: (line: 
 
   const cannotWrite = (file: string, err: unknown): void =>
     warn(`extractd: ${path.basename(file)} cannot be written (${(err as NodeJS.ErrnoException).code}); after a restart, what was said while extraction was off may be read`);
-  /** What cannot be read closes everything up to now. */
+  /** False when it cannot be written. */
+  const write = (next: Range[]): boolean => {
+    const temp = `${keptFile}.${process.pid}.tmp`;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(temp, JSON.stringify(next), { mode: 0o600 });
+      fs.renameSync(temp, keptFile);
+      return true;
+    } catch (err) {
+      cannotWrite(keptFile, err);
+      return false;
+    }
+  };
+  /** A damaged list closes everything up to when it is first seen, and is written anew. */
   const ranges = (): Range[] => {
     if (kept) return kept;
     try {
       const read: unknown = JSON.parse(fs.readFileSync(keptFile, 'utf8'));
-      kept = Array.isArray(read) && read.every(isRange) ? read : [[0, Date.now()]];
+      if (Array.isArray(read) && read.every(isRange)) return (kept = read);
     } catch (err) {
-      kept = (err as NodeJS.ErrnoException).code === 'ENOENT' ? [] : [[0, Date.now()]];
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return (kept = []);
     }
+    const at = damagedAt.get(dir) ?? Date.now();
+    kept = [[0, at]];
+    if (write(kept)) {
+      damagedAt.delete(dir);
+      warn('extractd: the list of switched-off times was damaged; nothing said until now is read');
+    } else damagedAt.set(dir, at);
     return kept;
   };
   const keep = (next: Range[]): void => {
     if (JSON.stringify(next) === JSON.stringify(ranges())) return;
     kept = next;
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(keptFile, JSON.stringify(next), { mode: 0o600 });
-    } catch (err) {
-      cannotWrite(keptFile, err);
-    }
+    write(next);
   };
   const close = (from: number, to: number): void => {
     if (!ranges().some((r) => r[0] === from && r[1] === to)) keep(closeRange(ranges(), from, to));

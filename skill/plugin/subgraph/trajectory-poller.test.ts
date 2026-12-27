@@ -698,6 +698,15 @@ async function runTests(): Promise<void> {
       fs.writeFileSync(path.join(dir, 'extract-off-closed.json'), '[null]');
       b.observe();
       assert(!b.readable(during) && !fs.existsSync(path.join(dir, 'extract-off')), 'a damaged list closes everything');
+      for (const damaged of ['', '[[1', '[null]']) {
+        fs.writeFileSync(path.join(dir, 'extract-off-closed.json'), damaged);
+        b.observe();
+        await tick();
+        const later = Date.now();
+        await tick();
+        b.observe();
+        assert(b.readable(later), `damaged (${damaged}): what is said later is readable`);
+      }
       fs.writeFileSync(path.join(dir, 'extract-off'), '2000 1000');
       assertEq(a.pending(), [0, 1000], 'an end before the start: from the beginning');
     }
