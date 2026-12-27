@@ -3,7 +3,7 @@
  * the best match comes first, whoever said it, and a row with an unreadable
  * date stays in the answer without one.
  */
-import { buildV1ClaimBlob } from '../src/claims-helper';
+import { buildV1ClaimBlob, memoryUnix } from '../src/claims-helper';
 import { encrypt } from '../src/subgraph/crypto';
 import { FakeSubgraph } from './helpers/fake-subgraph';
 import { indexHandlers, type Handler } from './helpers/index-handlers';
@@ -32,11 +32,16 @@ beforeEach(() => {
 });
 afterEach(() => { sg.restore(); jest.restoreAllMocks(); });
 
-const add = (payloadId: string, text: string, source: 'user' | 'assistant', more: { timestamp?: string; vector?: number[] } = {}) =>
+const add = (payloadId: string, text: string, source: 'user' | 'assistant', more: { timestamp?: string; vector?: number[]; inside?: string; pinned?: boolean } = {}) =>
   sg.add({
     payloadId,
     owner: OWNER,
-    encryptedBlob: Buffer.from(encrypt(buildV1ClaimBlob({ text, type: 'claim', source }), KEY), 'base64').toString('hex'),
+    encryptedBlob: Buffer.from(encrypt(buildV1ClaimBlob({
+      text, type: 'claim', source,
+      // Before 2000 is no date of a memory: the record's date is shown.
+      createdAt: more.inside ?? '1999-01-01T00:00:00Z',
+      ...(more.pinned ? { pinStatus: 'pinned' as const } : {}),
+    }), KEY), 'base64').toString('hex'),
     timestamp: more.timestamp ?? String(DAY),
     // A JSON array of numbers is one of the embedding formats every client reads.
     ...(more.vector ? { encryptedEmbedding: encrypt(JSON.stringify(more.vector), KEY) } : {}),
@@ -83,4 +88,51 @@ test.each([
   const { memories, block } = await ask('dark mode');
   expect(memories.map((m) => [m.fact_id, m.date])).toEqual([['bad', ''], ['good', '2026-01-02']]);
   expect(block).toContain('- [claim] User prefers dark mode\n- [claim] (2026-01-02) User lives in Lisbon');
+});
+
+describe('which date a memory shows', () => {
+  const ageOf = (date: string) => Math.floor((Date.now() - Date.parse(`${date}T00:00:00Z`)) / 86_400_000);
+
+  test('the day inside the memory, not the day it was written', async () => {
+    add('old', 'User moved to Porto', 'user', { inside: '2025-03-01T00:00:00Z' });
+    add('kept', 'User prefers dark mode', 'user', { inside: '2025-04-09T00:00:00Z', pinned: true });
+    const { memories, block } = await ask('Porto');
+    expect(Object.fromEntries(memories.map((m) => [m.fact_id, m.date]))).toEqual({ old: '2025-03-01', kept: '2025-04-09' });
+    expect(memories.find((m) => m.fact_id === 'old')!.age_days).toBe(ageOf('2025-03-01'));
+    expect(block).toContain('- [claim] (2025-03-01) User moved to Porto');
+  });
+
+  test.each([
+    ['in the future', '2099-01-01T00:00:00Z'],
+    ['before 2000', '1999-12-31T23:59:59Z'],
+  ])('a day inside that is %s gives the day of the record', async (_name, inside) => {
+    add('a', 'User likes tea', 'user', { inside });
+    const { memories } = await ask('tea');
+    expect(memories[0]).toMatchObject({ date: '2026-01-02', age_days: ageOf('2026-01-02') });
+  });
+});
+
+describe('memoryUnix', () => {
+  const row = { createdAt: String(DAY), timestamp: String(DAY + 86_400 * 3) };
+  const at = (blob: Record<string, unknown>, record: { createdAt?: string; timestamp?: string } = row) =>
+    memoryUnix(JSON.stringify({ text: 't', ...blob }), record);
+  const march = Date.UTC(2025, 2, 1) / 1000;
+
+  test.each([['created_at'], ['ea']])('reads %s', (key) => {
+    expect(at({ [key]: '2025-03-01T00:00:00Z' })).toBe(march);
+  });
+  test('a createdAt of 0 is no date: the timestamp counts', () => {
+    expect(at({}, { createdAt: '0', timestamp: row.timestamp })).toBe(DAY + 86_400 * 3);
+  });
+  test.each([['T'], [' ']])('a time without a zone is UTC (date and time split by "%s")', (between) => {
+    expect(at({ created_at: `2025-03-01${between}23:30:00` })).toBe(march + 23.5 * 3600);
+  });
+  test.each([['nothing', undefined], ['no date', 'yesterday'], ['a number', '1'], ['no such day', '2025-13-45']])(
+    'with %s inside it is the record: createdAt, then timestamp',
+    (_name, inside) => {
+      expect(at({ created_at: inside })).toBe(DAY);
+      expect(at({ created_at: inside }, { timestamp: row.timestamp })).toBe(DAY + 86_400 * 3);
+      expect(at({ created_at: inside }, {})).toBeUndefined();
+    },
+  );
 });
