@@ -1545,7 +1545,7 @@ def _status_long_name(short: str | None) -> str:
 # Pin / retype guard (internal#573, index scheme 1)
 # ---------------------------------------------------------------------------
 
-#: User-facing copy (proposed; needs owner approval). Do not suggest saving
+#: Do not suggest saving
 #: the memory again: re-storing old text would create a twin.
 INDEX_SCHEME_UNCONFIRMED_MSG = "This cannot be done right now. Nothing was changed."
 
@@ -1558,11 +1558,27 @@ INDEX_SCHEME_OLDER_MSG = (
 INDEX_SCHEME_UNCONFIRMED_CODE = "index_scheme_unconfirmed"
 
 
+FACT_REMOVED_MSG = "This memory was already removed. Nothing was changed."
+
+
 class IndexSchemeUnconfirmedError(ValueError):
     """Raised by pin/unpin when the target fact is not confirmed keyed."""
 
     def __init__(self, message: str = INDEX_SCHEME_UNCONFIRMED_MSG):
         super().__init__(message)
+
+
+class FactRemovedError(ValueError):
+    """The row is there and no longer active: somebody removed it meanwhile."""
+
+    def __init__(self, message: str = FACT_REMOVED_MSG):
+        super().__init__(message)
+
+
+def refuse_removed(fact: Any) -> None:
+    if isinstance(fact, dict) and fact.get("isActive") is False:
+        logger.warning("index-scheme guard refused: removed")
+        raise FactRemovedError()
 
 
 def _unconfirmed_reason(fact: Any, owner: str) -> Optional[str]:
@@ -1603,6 +1619,7 @@ async def require_keyed_fact(
     (:class:`RelayReadBlocked`) propagates unchanged. Logs a reason code
     only, never fact content or query bodies.
     """
+    refuse_removed(fact)
     if wrote_here is not None and wrote_here(fact_id):
         logger.debug("index-scheme guard: written_here")
         return
@@ -1620,6 +1637,8 @@ async def require_keyed_fact(
             except Exception:
                 reason = "query_error"
     if reason is None:
+        if str((fact or {}).get("owner") or "").lower() == str(owner or "").lower():
+            refuse_removed(fact)
         reason = _unconfirmed_reason(fact, owner)
     if reason is not None:
         logger.warning("index-scheme guard refused: %s", reason)
@@ -2197,6 +2216,7 @@ async def _change_claim_status(
     fact = await _fetch_fact_by_id(fact_id, smart_account, relay, with_scheme=True)
     if not fact:
         raise ValueError(f"fact {fact_id} not found")
+    refuse_removed(fact)  # before the no-op answer too
 
     # 2. Decrypt + parse. We need the raw decrypted blob (not the
     # normalized-to-short-key output of ``_decrypt_and_parse_claim``) so

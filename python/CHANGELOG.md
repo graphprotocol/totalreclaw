@@ -15,6 +15,8 @@ Needs a relay that accepts keyed search tags and a subgraph that has `indexSchem
 - **Search tags are made with your key.** The words, names and content fingerprints that are used for search are now keyed tags (index scheme 1), for every new and changed memory, and every search uses them.
 - **An old version is refused with a clear message.** When the service no longer accepts this version, the tools and one notice per session say to update.
 - Pin, unpin, retype and scope change are refused for a memory that an older version saved.
+- When the service refuses every write as unreadable or too large, waiting memories are kept and tried again; one is set aside only when other writes pass.
+- Pin, unpin, retype and scope change are refused for a memory that was removed meanwhile.
 
 ### After the update
 

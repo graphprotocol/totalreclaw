@@ -146,6 +146,12 @@ def _set_aside(entry: dict) -> bool:
     return entry.get(_SET_ASIDE_KEY) is True
 
 
+def _held(entry: dict, now: float) -> bool:
+    """Waits out a refused payload (``held_until``, at most an hour ahead)."""
+    until = entry.get("held_until")
+    return isinstance(until, (int, float)) and 0 < until - now <= 3600
+
+
 def _given_up(entry: dict) -> bool:
     return _GIVEN_UP_KEY in entry.get("fact", {})
 
@@ -315,6 +321,7 @@ class PendingStoreQueue:
                 taken = [
                     e for e in entries
                     if not _claimed(e, now) and not _given_up(e) and not _set_aside(e)
+                    and not _held(e, now)
                 ][: max(limit, 0)]
                 for entry in taken:
                     entry["claim"] = {"token": token, "at": now}

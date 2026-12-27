@@ -2538,7 +2538,7 @@ def _handle_write_quota(
 
 
 def _after_successful_write(state: "AgentState", client) -> None:
-    saved = drain_pending_stores(state, client)
+    saved = drain_pending_stores(state, client, write_passed=True)
     if read_backoff.current() is not None:
         # The drain deferred (relay reads failing): facts are still queued, so
         # neither the recovery notice nor the latch reset is due yet.
@@ -2558,6 +2558,7 @@ def _after_successful_write(state: "AgentState", client) -> None:
 
 def drain_pending_stores(
     state: "AgentState", client=None, *, max_facts: int = DRAIN_MAX_FACTS,
+    write_passed: bool = False,
 ) -> int:
     """Store up to *max_facts* queued facts (oldest first). Returns how many
     were stored. Never raises.
@@ -2567,6 +2568,9 @@ def drain_pending_stores(
     newest :data:`DRAIN_RECENT_LIMIT` facts plus this process's recent
     writes, e.g. the same fact re-extracted after saving resumed) is dropped.
     Facts the relay still refuses go back to the front of the queue.
+
+    ``write_passed``: a write of this account was just accepted, so a refused
+    payload is the fact's fault and not the relay's.
     """
     client = client if client is not None else state.get_client()
     queue = _pending_store(client)
@@ -2594,7 +2598,9 @@ def drain_pending_stores(
     try:
         with queue.holding(entries):
             entries = _without_blocked(queue, entries)
-            stored = _drain_entries(state, client, queue, entries) if entries else 0
+            stored = (
+                _drain_entries(state, client, queue, entries, write_passed) if entries else 0
+            )
     except Exception as e:  # incl. InterpreterShutdownError before any write
         logger.warning("pending store: drain failed before writing (%s); facts kept", e)
         queue.put_back(entries)
@@ -2879,7 +2885,10 @@ def _without_blocked(queue: PendingStoreQueue, entries: list[dict]) -> list[dict
     return [e for e, u in zip(entries, use) if u]
 
 
-def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
+def _drain_entries(
+    state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict],
+    write_passed: bool = False,
+) -> int:
     # #646/#650: settle the account's earlier writes first, so a ledger entry
     # for a dead op cannot hide a fact that was never stored, and resolve any
     # "maybe stored" entry by hash before it can be written a second time.
@@ -2889,7 +2898,7 @@ def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entrie
     entries, resolved_stored = _resolve_maybe_entries(client, queue, entries)
     if not entries:
         return resolved_stored
-    return resolved_stored + _drain_ready_entries(state, client, queue, entries)
+    return resolved_stored + _drain_ready_entries(state, client, queue, entries, write_passed)
 
 
 def _screen_queued(fact: dict):
@@ -2907,7 +2916,10 @@ def _screen_queued(fact: dict):
     return res, meta
 
 
-def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
+def _drain_ready_entries(
+    state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict],
+    write_passed: bool = False,
+) -> int:
     recent: list[dict] = []
     fetch = getattr(client, "fetch_recent_facts", None)
     if fetch is not None:
@@ -2972,7 +2984,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             # A summary that waits for the pin check, or one the monthly limit or
             # the list of groups held back: a pin may have been added meanwhile.
             if entry.get("reason") in (
-                "pin_unchecked", "write_quota", "groups_unreadable", "client_too_old",
+                "pin_unchecked", "write_quota", "groups_unreadable", "client_too_old", "refused",
             ):
                 if (
                     pin_deadline - time.monotonic() < PIN_CHECK_MIN_REMAINING_S
@@ -3066,23 +3078,50 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     groups = [[r for r in rows if r not in alone]] + [[r] for r in alone]
     groups = [g for g in groups if g]
     stored = 0
+    # Facts refused for their payload, sent alone. Set aside only when another
+    # write passes: a relay that refuses every write sets nothing aside.
+    suspects: list[tuple[dict, RelayPayloadRefused]] = []
     for n, group in enumerate(groups):
         # Before each send: the owner may have blocked the chat meanwhile.
         usable = {id(e) for e in _without_blocked(queue, [entry for _, entry, _ in group])}
         group = [r for r in group if id(r[1]) in usable]
         if not group:
             continue
-        got, stop = _submit_queued(state, client, queue, *(list(column) for column in zip(*group)))
+        before = len(suspects)
+        got, stop = _submit_queued(
+            state, client, queue, *(list(column) for column in zip(*group)), suspects,
+        )
         stored += got
+        # Two in a row and nothing passed: take the relay as down for now.
+        if len(suspects) >= 2 > before and not (stored or write_passed):
+            stop = True
         if stop:  # no quota or the program ends: the rest goes back as it is
             queue.put_back([entry for g in groups[n + 1:] for _, entry, _ in g])
             break
+    _judge_refused(state, queue, suspects, stored > 0 or write_passed)
     return stored
+
+
+#: A refused fact with no proof that the relay works is left alone this long.
+_PAYLOAD_HOLD_S = 3600
+
+
+def _judge_refused(state: "AgentState", queue: PendingStoreQueue, suspects: list, proven: bool) -> None:
+    for entry, error in suspects:
+        if proven:
+            queue.set_aside(entry)
+            state.push_quota_notice(
+                "TotalReclaw: a waiting memory was not saved and is not sent again. "
+                f"{error} It stays in the queue file on this computer."
+            )
+        else:  # no try counted; the facts behind it get their turn meanwhile
+            entry["held_until"] = time.time() + _PAYLOAD_HOLD_S
+            queue.put_back([entry])
 
 
 def _submit_queued(
     state: "AgentState", client, queue: PendingStoreQueue,
-    to_store: list, to_store_entries: list, to_store_old: list,
+    to_store: list, to_store_entries: list, to_store_old: list, suspects: list,
 ) -> tuple[int, bool]:
     """Store one group of queued facts. Returns ``(stored, stop)``; ``stop``
     when no other group may be tried now."""
@@ -3141,11 +3180,7 @@ def _submit_queued(
         ids_bad = {id(e) for e in bad}
         not_stored = [e for e in not_stored if id(e) not in ids_bad]
         if len(positions) == 1 and bad:
-            queue.set_aside(bad[0])
-            state.push_quota_notice(
-                "TotalReclaw: a waiting memory was not saved and is not sent again. "
-                f"{error} It stays in the queue file on this computer."
-            )
+            suspects.append((bad[0], error))
         elif bad:
             for entry in bad:
                 entry["refusals"] = max(int(entry.get("refusals") or 0), _SEND_ALONE_AFTER)
@@ -3784,13 +3819,15 @@ def session_debrief(
                     what="the session Crystal",
                 )
                 word = "queued" if kept else "write_failed"
-            except RelayClientTooOld as e:
+            except (RelayClientTooOld, RelayPayloadRefused) as e:
+                # Too old, or a relay that reads no payload: the summary waits.
                 queue = _pending_store(client)
                 if queue is not None and queue.add(
-                    [{"text": crystal.narrative, **fields}], reason="client_too_old",
+                    [{"text": crystal.narrative, **fields}],
+                    reason="client_too_old" if isinstance(e, RelayClientTooOld) else "refused",
                 ):
                     word = "queued"
-                    logger.info("Session Crystal queued: this version is too old")
+                    logger.info("Session Crystal queued: the relay refused the write")
                 else:
                     logger.warning("Failed to store Crystal: %s", e)
             except Exception as e:
