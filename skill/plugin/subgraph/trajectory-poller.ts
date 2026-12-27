@@ -309,6 +309,16 @@ export function startTrajectoryPoller(
   let readBefore = false;
   // Not paired, an import or no model since the last read.
   let blocked = false;
+  // The last poll that found no model; unset when something else stopped the reading.
+  let noModelAt: number | undefined;
+  // The new `since`: fixed once, kept until a read gets through.
+  let cutOff: number | undefined;
+  /** Why the last poll read nothing; a line in the log only when that changes. */
+  let waitsFor: string | undefined;
+  const early = (reason: string): void => {
+    if (reason !== waitsFor) deps.logger.info(`extractd: not reading: ${reason}`);
+    waitsFor = reason;
+  };
   // When the holder that this poller replaced last renewed its lock.
   let replacedAt: number | undefined;
   // A running program takes over at most this long after that renewal.
@@ -348,8 +358,11 @@ export function startTrajectoryPoller(
   };
 
   /** A poller that cannot capture lets another program do it, but only once the positions are on disk. */
-  const standAside = (): void => {
+  const standAside = (reason: string): void => {
+    early(reason);
     blocked = true;
+    noModelAt = reason === 'no model' ? Date.now() : undefined;
+    cutOff = undefined;
     if (marks && unsaved && !save(marks)) return;
     marks = null;
     lock.release();
@@ -411,15 +424,20 @@ export function startTrajectoryPoller(
       try {
         await deps.ensureInitialized();
       } catch (err) {
-        standAside();
+        standAside('setup failed');
         throw err;
       }
-      if (deps.isPairingPending() || deps.hasModel?.() === false || deps.isImportActive()) {
-        standAside();
+      const reason = deps.isPairingPending() ? 'not paired' : deps.isImportActive() ? 'an import is running'
+        : deps.hasModel?.() === false ? 'no model' : undefined;
+      if (reason) {
+        standAside(reason);
         return;
       }
       // Not standing aside: the positions stay, so what is said now is read later.
-      if (deps.isUnreachable?.()) return;
+      if (deps.isUnreachable?.()) {
+        early('nothing can be saved now');
+        return;
+      }
       // Said before the lock is taken: another program may hold it, and stands
       // aside while this marker is fresh.
       const holds = deps.hookHolds?.() === true;
@@ -428,6 +446,7 @@ export function startTrajectoryPoller(
       // Lost since the last poll: the positions may be another program's by now.
       if (marks && !lock.isMine()) marks = null;
       if (!lock.take()) {
+        early('another program is reading');
         marks = null;
         return;
       }
@@ -435,9 +454,17 @@ export function startTrajectoryPoller(
       if (!marks || blocked) {
         // After a crash, a session that began just then is read from its start.
         // Else, and after a time of not reading, what was said stays out.
-        if (blocked) since = Date.now();
-        else if (replacedAt !== undefined && Date.now() - replacedAt <= takeoverMs) since = replacedAt - TAKEOVER_MARGIN_MS;
-        else if (readBefore) since = Date.now();
+        const fixed = cutOff;
+        // Without a model: from the last poll that saw that, so a chat begun since then is read.
+        if (blocked) cutOff ??= noModelAt ?? Date.now();
+        else if (replacedAt !== undefined && Date.now() - replacedAt <= takeoverMs) cutOff ??= replacedAt - TAKEOVER_MARGIN_MS;
+        else if (readBefore) cutOff ??= Date.now();
+        if (cutOff !== undefined) {
+          since = cutOff;
+          if (cutOff !== fixed) {
+            deps.logger.info(`extractd: a chat without a position that began before ${new Date(since).toISOString()} is read from its end`);
+          }
+        }
         if (!unsaved) marks = null; // read again
       }
       blocked = false;
@@ -446,12 +473,20 @@ export function startTrajectoryPoller(
       // Read now, so no program that uses the lock holds facts of a partly stored window.
       const fresh = !marks;
       marks ??= loadState(stateFile, deps.logger) ?? null;
-      if (!marks) return;
+      if (!marks) {
+        early('the state file cannot be read');
+        return;
+      }
       readBefore = true;
       const state = marks;
       takeNewer(state);
       const files = findTrajectoryFiles();
-      if (!markFiles(state, files, since)) return;
+      if (!markFiles(state, files, since)) {
+        early('the positions cannot be saved');
+        return;
+      }
+      cutOff = undefined;
+      waitsFor = undefined;
       // Facts another reader holds are given up after 24 hours. A window it
       // stored in part is not extracted again: what is left was only in its memory.
       let dropped = 0;

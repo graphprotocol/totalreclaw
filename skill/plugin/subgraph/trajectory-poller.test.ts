@@ -538,6 +538,46 @@ async function runTests(): Promise<void> {
       });
     }
 
+    // The model returns: a chat begun after the last poll without it is read from its start,
+    // also when the polls in between return early.
+    for (const early of ['none', 'lock', 'state'] as const) {
+      let blocked = false;
+      const lines: string[] = [];
+      const r = await run(`back-${early}`, { hasModel: () => !blocked, logger: { ...silentLogger, info: (m: string) => { lines.push(m); } } });
+      const stateFile = path.join(r.home, '.totalreclaw', 'extract-state.json');
+      writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        r.seen.length = 0;
+        blocked = true;
+        await h.pollOnce();
+        await tick();
+        writeTrajectoryFile(r.home, 'back', [['back 1', 'x']]);
+        blocked = false;
+        await tick();
+        if (early === 'lock') {
+          const other = captureLock(lockPathFor(stateFile));
+          assert(other.take(), 'the other program takes the lock');
+          await h.pollOnce();
+          await h.pollOnce();
+          other.release();
+        }
+        if (early === 'state') {
+          const good = fs.readFileSync(stateFile);
+          fs.writeFileSync(stateFile, 'not json');
+          // Once: a second read of a damaged file starts over.
+          await h.pollOnce();
+          fs.writeFileSync(stateFile, good);
+        }
+        assertEq(r.seen, [], `${early}: nothing read yet`);
+        await h.pollOnce();
+        assertEq(r.seen, ['back 1'], `${early}: the chat begun since the model is back is read`);
+      });
+      assertEq(lines.filter((l) => l.startsWith('extractd: not reading: no model')).length, 1, `${early}: the reason is logged once`);
+      assertEq(lines.filter((l) => l.includes('that began before')).length, 1, `${early}: the cut-off is logged once`);
+      assert(!lines.some((l) => l.includes('back 1')), 'no chat text in the log');
+    }
+
     // Not paired, or no model: not reading. The same as being off.
     for (const [name, gate] of [['unpaired', 'isPairingPending'], ['nomodel2', 'hasModel']] as const) {
       let blocked = false;

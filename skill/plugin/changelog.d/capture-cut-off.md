@@ -1,0 +1,1 @@
+- Automatic capture of OpenClaw chats: a chat begun after the model came back is no longer skipped. The log now says why nothing is read and from which time chats are read.
