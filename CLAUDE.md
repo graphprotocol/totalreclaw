@@ -608,6 +608,7 @@ End-user web UI for the managed-mode vault. Recovery-phrase → derive EOA + Sma
 
 - **Stack**: Vite + React 18 + TS strict, `@tanstack/react-query`, `@noble/curves`/`@noble/hashes`/`@scure/bip32`/`@scure/bip39` for crypto (no viem in bundle).
 - **Relay endpoints used**: `GET /v1/smart-account?eoa=&chain=` (deterministic Smart Account derivation via `SimpleAccountFactory.getAddress`), `POST /v1/register` (idempotent), `GET /v1/billing/status?wallet_address=`, `POST /v1/subgraph` (GraphQL — `facts(where: { owner, isActive: true })` paginated).
+- **Export (Settings)**: every active row is in the file or counted as unreadable, in every format a client wrote (`app/src/lib/blob.ts`; shared cases `tests/parity/fixtures/export-rows-v1.json`). The browser cannot read an agent's forgotten list: a forgotten memory is out because its row was removed on-chain.
 - **Hosting**: Cloudflare Pages project `totalreclaw-app`. `main` → prod alias (`app.totalreclaw.xyz` once attached); branches → `<branch>.totalreclaw-app.pages.dev`. CI in `.github/workflows/deploy-app.yml` (test-gated + path-scoped). Build env: `VITE_SERVER_URL=https://api-staging.totalreclaw.xyz` for previews, `https://api.totalreclaw.xyz` for prod.
 - **Relay CORS**: `CORS_ORIGINS` env var supports leftmost-subdomain wildcards. Current set covers `https://totalreclaw.xyz`, `https://app.totalreclaw.xyz`, `https://totalreclaw-app.pages.dev`, `https://*.totalreclaw-app.pages.dev`; staging also allows `http://localhost:5173` and `http://127.0.0.1:5173` for dev.
 

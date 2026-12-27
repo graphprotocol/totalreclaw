@@ -12,6 +12,7 @@ import {
   SubgraphFact,
 } from "./types";
 import { decryptBlob, encryptBlob } from "./crypto";
+import { readBlob } from "./blob";
 import type { PinStatus } from "./types";
 import type { FactRow } from "./factId";
 import { lookupIds, selectFactRow, toPayloadId, toWriteId } from "./factId";
@@ -117,13 +118,12 @@ const FACT_FIELDS = `
       isActive`;
 
 const PAGE_QUERY = `
-  query VaultExport($owner: Bytes!, $first: Int!, $skip: Int!) {
+  query VaultExport($owner: Bytes!, $first: Int!, $after: String!) {
     facts(
-      where: { owner: $owner, isActive: true }
+      where: { owner: $owner, isActive: true, id_gt: $after }
       first: $first
-      skip: $skip
-      orderBy: createdAt
-      orderDirection: desc
+      orderBy: id
+      orderDirection: asc
     ) {${FACT_FIELDS}
     }
   }
@@ -132,13 +132,12 @@ const PAGE_QUERY = `
 // Full history (active + tombstoned/superseded) — powers Lineage + the Review
 // "changed" feed, which need the superseded versions the active view filters out.
 const PAGE_QUERY_ALL = `
-  query VaultHistory($owner: Bytes!, $first: Int!, $skip: Int!) {
+  query VaultHistory($owner: Bytes!, $first: Int!, $after: String!) {
     facts(
-      where: { owner: $owner }
+      where: { owner: $owner, id_gt: $after }
       first: $first
-      skip: $skip
-      orderBy: createdAt
-      orderDirection: desc
+      orderBy: id
+      orderDirection: asc
     ) {${FACT_FIELDS}
     }
   }
@@ -152,8 +151,9 @@ function subgraphOwner(keys: SessionKeys): string {
 const PAGE_SIZE = 1000; // Graph Studio caps `first` at 1000
 
 /**
- * Fetch all active facts owned by the Smart Account via the relay's
- * subgraph proxy. Pagination via skip (deterministic ordering on createdAt).
+ * Fetch all active facts owned by the Smart Account via the relay's subgraph
+ * proxy, newest first. Pages by id, so a vault of any size is read whole. A page
+ * that cannot be read is an error, never a shorter vault.
  */
 export async function exportAllFacts(
   keys: SessionKeys,
@@ -161,7 +161,7 @@ export async function exportAllFacts(
   opts?: { includeInactive?: boolean },
 ): Promise<RawFact[]> {
   const all: SubgraphFact[] = [];
-  let skip = 0;
+  let after = "";
   const query = opts?.includeInactive ? PAGE_QUERY_ALL : PAGE_QUERY;
 
   for (;;) {
@@ -175,7 +175,7 @@ export async function exportAllFacts(
           variables: {
             owner: subgraphOwner(keys),
             first: PAGE_SIZE,
-            skip,
+            after,
           },
         }),
       },
@@ -185,17 +185,20 @@ export async function exportAllFacts(
       throw new Error(`subgraph: ${subgraphResponse.errors.map((e) => e.message).join("; ")}`);
     }
 
-    const page = subgraphResponse.data?.facts ?? [];
+    const page = subgraphResponse.data?.facts;
+    if (!Array.isArray(page)) throw new Error("subgraph: the answer holds no facts");
     for (const fact of page) {
       all.push(fact);
     }
     onProgress?.(all.length, undefined);
 
     if (page.length < PAGE_SIZE) break;
-    skip += PAGE_SIZE;
+    after = page[page.length - 1].id;
   }
 
-  return subgraphFactsToRawFacts(all, keys.walletAddress);
+  return subgraphFactsToRawFacts(all, keys.walletAddress).sort((a, b) =>
+    b.created_at.localeCompare(a.created_at),
+  );
 }
 
 /**
@@ -255,28 +258,35 @@ function resolveType(claim: MemoryClaimV1, tags: string[]): MemoryTypeV1 | strin
  * types downstream are honest rather than casting blindly.
  */
 function normalizeClaim(raw: MemoryClaimV1): MemoryClaimV1 {
-  const source: MemorySource = MEMORY_SOURCES.includes(raw.source)
-    ? raw.source
-    : "external";
+  // A row of an older format has no source; an unknown one is not trusted.
+  const source: MemorySource | undefined =
+    raw.source === undefined || MEMORY_SOURCES.includes(raw.source) ? raw.source : "external";
   const scope: MemoryScope | undefined =
     raw.scope === undefined
       ? undefined
       : MEMORY_SCOPES.includes(raw.scope)
         ? raw.scope
         : "unspecified";
-  return { ...raw, source, scope };
+  return { ...raw, ...(source ? { source } : {}), scope } as MemoryClaimV1;
 }
 
-/** Decrypt all raw facts into VaultItems. Skips items that fail decryption. */
-export function decryptFacts(
+/**
+ * Decrypt all raw facts into VaultItems. `unreadable` counts the rows that could
+ * not be decrypted or hold no text: they must never vanish without a word.
+ */
+export function decryptVault(
   facts: RawFact[],
   keys: SessionKeys,
-): VaultItem[] {
+): { items: VaultItem[]; unreadable: number } {
   const items: VaultItem[] = [];
+  let unreadable = 0;
   for (const fact of facts) {
+    // The stub a removal leaves (one zero byte) is not a memory.
+    if (/^(00)?$/.test(fact.encrypted_blob)) continue;
     try {
-      const plaintext = decryptBlob(fact.encrypted_blob, keys.encryptionKey);
-      const claim = normalizeClaim(JSON.parse(plaintext) as MemoryClaimV1);
+      const read = readBlob(decryptBlob(fact.encrypted_blob, keys.encryptionKey));
+      if (read === "digest") continue;
+      const claim = normalizeClaim(read);
       const tags: string[] = claim.tags ?? [];
       items.push({
         id: fact.id,
@@ -290,10 +300,14 @@ export function decryptFacts(
         isActive: fact.is_active ?? true,
       });
     } catch {
-      // skip undecryptable facts silently (wrong key, corrupt, etc.)
+      unreadable++;
     }
   }
-  return items;
+  return { items, unreadable };
+}
+
+export function decryptFacts(facts: RawFact[], keys: SessionKeys): VaultItem[] {
+  return decryptVault(facts, keys).items;
 }
 
 // ---------------------------------------------------------------------------

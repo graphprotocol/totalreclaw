@@ -9,6 +9,7 @@ import {
 import {
   exportAllFacts,
   decryptFacts,
+  decryptVault,
   deleteFact,
   batchDeleteFacts,
   setPinStatus,
@@ -39,21 +40,21 @@ function useUserOpSigner(): (userOpHashHex: string) => Promise<string> {
 export const VAULT_QUERY_KEY = ["vault"] as const;
 export const VAULT_HISTORY_QUERY_KEY = ["vault", "history"] as const;
 
-/** Decrypted vault + how many ciphertext rows the subgraph returned. `fetched`
- *  lets the UI tell "0 on chain" apart from "fetched N but couldn't decrypt"
- *  (wrong key / older format / wrong chain) — so "empty" never lies. */
+/** Decrypted vault. `unreadable` lets the UI tell "nothing stored" apart from
+ *  "stored but not readable", so "empty" never lies. */
 export interface VaultData {
   items: VaultItem[];
-  fetched: number;
+  /** Rows that could not be decrypted or hold no text. */
+  unreadable: number;
 }
 
 export function useVault(keys: SessionKeys | null) {
   return useQuery({
     queryKey: VAULT_QUERY_KEY,
     queryFn: async (): Promise<VaultData> => {
-      if (!keys) return { items: [], fetched: 0 };
+      if (!keys) return { items: [], unreadable: 0 };
       const raw = await exportAllFacts(keys);
-      return { items: decryptFacts(raw, keys), fetched: raw.length };
+      return decryptVault(raw, keys);
     },
     enabled: !!keys,
     staleTime: 30_000,
@@ -86,7 +87,7 @@ export function useDeleteFact(keys: SessionKeys | null) {
     onSuccess: (_data, factId) => {
       // The cache holds payload ids; the input may be either form.
       const payloadId = keys ? toPayloadId(keys.walletAddress, factId) : factId;
-      // The vault cache holds VaultData ({items, fetched}), not VaultItem[].
+      // The vault cache holds VaultData ({items, unreadable}), not VaultItem[].
       qc.setQueryData<VaultData>(VAULT_QUERY_KEY, (prev) =>
         prev
           ? { ...prev, items: prev.items.filter((it) => it.id !== payloadId) }

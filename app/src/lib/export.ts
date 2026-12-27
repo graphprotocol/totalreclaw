@@ -39,10 +39,13 @@ function exportedFact(item: VaultItem): Record<string, unknown> {
     id: item.id,
     text: c.text,
     importance: importanceOf(item),
-    created_at: item.createdAt.toISOString(),
+    // The date of the memory itself; the date it was stored when it has none.
+    created_at: c.created_at || item.createdAt.toISOString(),
+    // As the other exports write it: when it was stored.
+    timestamp: item.createdAt.toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC"),
     type: item.type,
-    source: c.source,
   };
+  if (c.source) base.source = c.source;
   if (c.scope) base.scope = c.scope;
   if (c.volatility) base.volatility = c.volatility;
   if (c.reasoning) base.reasoning = c.reasoning;
@@ -52,7 +55,12 @@ function exportedFact(item: VaultItem): Record<string, unknown> {
   if (c.entities?.length) base.entities = c.entities;
   // Additive fields the MCP export doesn't carry (importers ignore them).
   if (c.agent_name) base.agent_name = c.agent_name;
-  if (item.pinned) base.pin_status = c.pin_status ?? "pinned";
+  if (item.pinned) {
+    base.pinned = true;
+    base.pin_status = c.pin_status ?? "pinned";
+  }
+  if (c.metadata?.session_id) base.session_id = c.metadata.session_id;
+  if (c.metadata?.import_source) base.import_source = c.metadata.import_source;
   base.metadata = {
     tags: c.tags ?? [],
     source: c.source,
@@ -61,11 +69,18 @@ function exportedFact(item: VaultItem): Record<string, unknown> {
   return base;
 }
 
-export function toExportJson(items: VaultItem[], now: Date = new Date()): string {
+/** What an export that is missing rows says. */
+export const incompleteNote = (unreadable: number): string =>
+  `INCOMPLETE: ${unreadable} ${unreadable === 1 ? "memory" : "memories"} could not be read and ${
+    unreadable === 1 ? "is" : "are"
+  } NOT in this export.`;
+
+export function toExportJson(items: VaultItem[], now: Date = new Date(), unreadable = 0): string {
   return JSON.stringify(
     {
       version: EXPORT_VERSION,
       exported_at: now.toISOString(),
+      ...(unreadable > 0 ? { incomplete: true, unreadable } : {}),
       facts: items.map(exportedFact),
     },
     null,
@@ -73,13 +88,14 @@ export function toExportJson(items: VaultItem[], now: Date = new Date()): string
   );
 }
 
-export function toExportMarkdown(items: VaultItem[], now: Date = new Date()): string {
+export function toExportMarkdown(items: VaultItem[], now: Date = new Date(), unreadable = 0): string {
   const lines: string[] = [
     `# TotalReclaw Export`,
     ``,
     `**Exported:** ${now.toISOString()}`,
     `**Total Facts:** ${items.length}`,
     ``,
+    ...(unreadable > 0 ? [`**${incompleteNote(unreadable)}**`, ``] : []),
     `---`,
     ``,
   ];
@@ -89,9 +105,9 @@ export function toExportMarkdown(items: VaultItem[], now: Date = new Date()): st
     lines.push(`## ${c.text}`);
     lines.push(``);
     lines.push(`- **Importance:** ${importanceOf(item)}/10`);
-    lines.push(`- **Created:** ${item.createdAt.toISOString()}`);
+    lines.push(`- **Created:** ${c.created_at || item.createdAt.toISOString()}`);
     lines.push(`- **Type:** ${item.type}`);
-    lines.push(`- **Source:** ${c.source}`);
+    if (c.source) lines.push(`- **Source:** ${c.source}`);
     if (c.scope) lines.push(`- **Scope:** ${c.scope}`);
     if (c.reasoning) lines.push(`- **Reasoning:** ${c.reasoning}`);
     if (c.volatility) lines.push(`- **Volatility:** ${c.volatility}`);

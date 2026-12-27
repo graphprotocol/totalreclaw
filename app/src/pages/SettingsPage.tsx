@@ -5,7 +5,7 @@ import { useCrypto } from "../contexts/CryptoContext";
 import { useVault } from "../hooks/useVault";
 import { getAccount } from "../lib/api";
 import { AppHeader } from "../components/AppHeader";
-import { toExportJson, toExportMarkdown, exportFilename } from "../lib/export";
+import { toExportJson, toExportMarkdown, exportFilename, incompleteNote } from "../lib/export";
 import { download } from "../lib/download";
 import type { VaultItem } from "../lib/types";
 import {
@@ -19,18 +19,19 @@ import {
 } from "../lib/recoveryStatusCopy";
 
 /** Sensitive-action gate (#323): the file is unencrypted plaintext. */
-function confirmThenExport(items: VaultItem[], format: "json" | "md") {
+function confirmThenExport(items: VaultItem[], unreadable: number, format: "json" | "md") {
+  const missing = unreadable > 0 ? `${incompleteNote(unreadable)}\n\n` : "";
   if (
     !confirm(
-      `Export ${items.length} memories as ${format === "json" ? ".json" : ".md"}? The file is UNENCRYPTED — anyone who opens it can read your memories. Keep it somewhere safe.`,
+      `${missing}Export ${items.length} memories as ${format === "json" ? ".json" : ".md"}? The file is UNENCRYPTED — anyone who opens it can read your memories. Keep it somewhere safe.`,
     )
   ) {
     return;
   }
   if (format === "json") {
-    download(exportFilename("json"), toExportJson(items), "application/json");
+    download(exportFilename("json"), toExportJson(items, new Date(), unreadable), "application/json");
   } else {
-    download(exportFilename("md"), toExportMarkdown(items), "text/markdown");
+    download(exportFilename("md"), toExportMarkdown(items, new Date(), unreadable), "text/markdown");
   }
 }
 
@@ -46,8 +47,9 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 export function SettingsPage() {
   const { keys, smartAccount, chainId, forgetDevice } = useCrypto();
   const navigate = useNavigate();
-  const { data } = useVault(keys);
+  const { data, isLoading, isError, refetch } = useVault(keys);
   const items = data?.items ?? [];
+  const unreadable = data?.unreadable ?? 0;
   const { data: account } = useQuery({
     queryKey: ["billing", smartAccount],
     queryFn: () => getAccount(keys!),
@@ -114,16 +116,30 @@ export function SettingsPage() {
             <span className="font-semibold text-clay-deep">unencrypted</span> — store it somewhere
             safe.
           </p>
+          {isLoading && <p className="mt-2">Reading your vault...</p>}
+          {isError && (
+            <p role="alert" className="mt-2 font-semibold text-clay-deep">
+              Your vault could not be read{data ? " again; the export holds what was read before" : ", so there is nothing to export yet"}.{" "}
+              <button onClick={() => void refetch()} className="underline">
+                Try again
+              </button>
+            </p>
+          )}
+          {unreadable > 0 && (
+            <p role="alert" className="mt-2 font-semibold text-clay-deep">
+              {incompleteNote(unreadable)}
+            </p>
+          )}
           <div className="mt-3 flex gap-2">
             <button
-              onClick={() => confirmThenExport(items, "json")}
+              onClick={() => confirmThenExport(items, unreadable, "json")}
               disabled={items.length === 0}
               className="rounded-control bg-clay px-4 py-2 text-sm font-semibold text-warm-white hover:bg-clay-deep disabled:opacity-40"
             >
               Export .json
             </button>
             <button
-              onClick={() => confirmThenExport(items, "md")}
+              onClick={() => confirmThenExport(items, unreadable, "md")}
               disabled={items.length === 0}
               className="rounded-control bg-surface px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline hover:ring-clay disabled:opacity-40"
             >
