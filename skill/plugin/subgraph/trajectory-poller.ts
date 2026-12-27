@@ -611,7 +611,7 @@ export function startTrajectoryPoller(
             // A used-up allowance is no failure of this part.
             // Nor is a call that OpenClaw did not make for want of an agent.
             // Nor is a relay that refuses this client, or cannot be reached.
-            if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner') || (!isRefusedWrite(err) && deps.isUnreachable?.())) {
+            if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner') || deps.isUnreachable?.()) {
               deps.logger.warn(`extractd: ${failureLabel(err)}`);
               break;
             }

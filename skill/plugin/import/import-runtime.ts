@@ -13,7 +13,7 @@
 // No environment-variable reads live here (env stays in config.ts / entry.ts per the
 // OpenClaw env-harvesting scanner rule).
 
-import { isRefusedWrite, relayTooOld, TOO_OLD } from '../billing/too-old.js';
+import { isDroppedWrite, nothingCanBeSaved, whyNothingIsSaved } from '../billing/too-old.js';
 import { failureLabel } from '../extraction/store-plan.js';
 import { createRequire } from 'node:module';
 import crypto from 'node:crypto';
@@ -161,6 +161,7 @@ export interface ImportWatch {
 }
 
 const STOPPED = 'Stopped before the end.';
+const NOTHING_STORED = 'nothing could be stored';
 const NOT_SENDABLE = 'Some memories were too large or unreadable and were left out.';
 
 function stopImport(importId: string, claim: ImportClaim): void {
@@ -521,17 +522,18 @@ export async function handlePluginImportFrom(
           `Import progress: ${Math.min(i + batchSize, extractedFacts.length)}/${extractedFacts.length} processed, ${totalStored} stored`,
         );
       } catch (err: unknown) {
-        if (isRefusedWrite(err)) {
+        if (isDroppedWrite(err)) {
           totalStored += (err as { stored?: number }).stored ?? 0;
           notSendable = true;
           continue;
         }
-        storeError = relayTooOld() ? TOO_OLD : err instanceof Error ? err.message : String(err);
+        storeError = nothingCanBeSaved() ? whyNothingIsSaved() : err instanceof Error ? err.message : String(err);
         logger.warn(`Import stopped at batch ${Math.floor(i / batchSize) + 1}: ${storeError}`);
         break; // Stop processing further batches
       }
     }
 
+    if (notSendable && totalStored === 0) storeError ??= NOTHING_STORED;
     const importWarnings = [...parseResult.warnings];
     if (notSendable) importWarnings.push(NOT_SENDABLE);
     if (storeError) {
@@ -948,8 +950,8 @@ async function handleChunkImport(
         } catch (err: unknown) {
           totalStored += (err as { stored?: number }).stored ?? 0;
           // A write the relay cannot take stays out; the import goes on.
-          if (!isRefusedWrite(err)) {
-            storeError = relayTooOld() ? TOO_OLD : err instanceof Error ? err.message : String(err);
+          if (!isDroppedWrite(err)) {
+            storeError = nothingCanBeSaved() ? whyNothingIsSaved() : err instanceof Error ? err.message : String(err);
             logger.warn(`Import stopped at chunk ${i + 1}/${chunks.length}: ${storeError}`);
             break;
           }
@@ -975,6 +977,16 @@ async function handleChunkImport(
       delete offsets[i];
       save();
     }
+  }
+
+  // Refused, and not one memory stored: the whole of it is left for a resume.
+  if (notSendable && totalStored === 0) {
+    storeError ??= NOTHING_STORED;
+    for (const i of todo) {
+      unread.add(i);
+      delete offsets[i];
+    }
+    totalExtracted = stateAtStart?.facts_extracted ?? 0;
   }
 
   const missing = [...unread];

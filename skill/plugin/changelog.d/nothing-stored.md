@@ -1,0 +1,1 @@
+- An import that could not store anything stops and can be resumed.

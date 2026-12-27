@@ -460,6 +460,10 @@ await check('a write the relay cannot take is tried once, and an explicit save s
   gate = { status: 400, error_code: 'payload_too_large' };
   const out = (await call('memory_save', { text: 'User collects ferry tickets from Lisbon' })).text as string;
   assert.match(out, /too large to send/, out);
+  // A write that lands in between: the next refusal is one bad memory again.
+  gate = null;
+  await call('memory_save', { text: 'User collects matchboxes from Faro' });
+  gate = { status: 400, error_code: 'payload_too_large' };
   logs.length = 0;
   await capture('User paints lighthouses in watercolour');
   assert.ok(logs.some((l) => /a write was refused; \d+ messages are not read again/.test(l)), logs.join(' | '));
@@ -620,6 +624,47 @@ await check('pin, unpin, retype and set scope keep every tag and the fingerprint
     assert.equal(sent.length, from + 1, `tr ${argv[0]}`);
     same(`tr ${argv[0]}`);
   }
+});
+
+await check('a relay that refuses every write: turns stay unread and an import can be resumed', async () => {
+  rows = [];
+  ahead += 2 * 60 * 60_000;
+  await call('memory_save', { text: 'User waters orchids on Fridays' }); // a write that lands
+  gate = { status: 400, error_code: 'payload_undecodable' };
+  logs.length = 0;
+  await capture('User collects old keys');
+  await capture('User repairs a canoe'); // the second refusal in a row
+  prompts.length = 0;
+  await capture('User grows chillies');
+  assert.equal(prompts.length, 0, 'down: no model call');
+  gate = null;
+  ahead += 61 * 60_000;
+  prompts.length = 0;
+  await capture('User learns the accordion');
+  assert.ok(prompts.some((p) => p.includes('repairs a canoe')), 'what was said while down is read');
+
+  tier = 'pro';
+  const { handlePluginImportFrom } = await import('../import/import-runtime.js');
+  const file = path.join(home, 'all-refused.json');
+  writeFileSync(file, JSON.stringify([1, 2, 3, 4].map((n) => ({
+    title: `u${n}`, create_time: 1780000100 + n, mapping: {
+      a: { id: 'a', parent: null, children: [], message: { author: { role: 'user' }, create_time: 1780000100 + n, content: { content_type: 'text', parts: [`In year ${n} I started to paint boats in Olhao every weekend`] } } },
+    },
+  }))));
+  const run = () => handlePluginImportFrom({ source: 'chatgpt', file_path: file }, { info: log, warn: log, error: log, debug: noop } as never, async () => 'yes');
+  for (const [n, fact] of [[1, 'User paints boats in Olhao'], [2, 'User keeps a chess diary']] as const) {
+    ahead += 2 * 60 * 60_000;
+    await call('memory_save', { text: `User counts swallows, note ${n}` }); // ends the row of refusals
+    extracted = [{ text: fact, type: 'claim', source: 'user', importance: 8, action: 'ADD' }];
+    gate = { status: 400, error_code: 'payload_undecodable' };
+    const result = await run();
+    assert.equal(result.success, false, JSON.stringify(result));
+    assert.equal(result.status, 'failed');
+    assert.match(String(result.error), /import .*--resume|nothing could be stored|did not take/i);
+    gate = null;
+  }
+  tier = 'free';
+  ahead += 2 * 60 * 60_000;
 });
 
 // internal#573: nothing this run wrote or searched for is an unkeyed hash.

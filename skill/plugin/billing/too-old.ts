@@ -20,7 +20,25 @@ export const isRefusedWrite = (err: unknown): boolean => {
   return message.includes(TOO_LARGE) || message.includes(UNREADABLE_WRITE);
 };
 
+/**
+ * Two refused writes in a row with no successful send between: not one bad
+ * memory but a relay that takes nothing. It is treated as down for an hour.
+ */
+export const WRITES_DOWN =
+  'The memory service did not take what was sent, so nothing more is sent for now. Try again in an hour.';
+
 const RETRY_AFTER_MS = 60 * 60 * 1000;
+let refusedInRow = 0;
+let downAt: number | undefined;
+
+export function noteWriteRefused(): void {
+  if (++refusedInRow >= 2) downAt = Date.now();
+}
+export function noteWriteSent(): void {
+  refusedInRow = 0;
+  downAt = undefined;
+}
+export const writesDown = (): boolean => downAt !== undefined && Date.now() - downAt < RETRY_AFTER_MS;
 /** The relay's two guarded paths. The same helpers also call the public chain RPC. */
 const GUARDED = /\/v1\/(subgraph|bundler)(\?|$)/;
 
@@ -47,3 +65,9 @@ const refused = (path: Path): boolean => Date.now() - (refusedAt[path] ?? -Infin
 export const readsRefused = (): boolean => refused('subgraph');
 /** Reads or writes are refused: nothing new is saved. */
 export const relayTooOld = (): boolean => refused('subgraph') || refused('bundler');
+
+/** Nothing new can be saved now: what was said is left unread. */
+export const nothingCanBeSaved = (): boolean => relayTooOld() || writesDown();
+export const whyNothingIsSaved = (): string => (relayTooOld() ? TOO_OLD : WRITES_DOWN);
+/** A refused write that is given up: one bad memory, not a relay that takes nothing. */
+export const isDroppedWrite = (err: unknown): boolean => isRefusedWrite(err) && !writesDown();
