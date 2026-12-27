@@ -9,7 +9,7 @@
 import { PassThrough } from 'node:stream';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -785,6 +785,10 @@ await check('our own export file is imported: written, readable, and nothing twi
     facts: [{ id: 'c', text: 'User collects old maps of Porto', type: 'preference' },
       { id: 'd', text: 'User swims before breakfast in June', type: 'preference' }],
   }));
+  // The wait after the last send has its own tests; here it would only slow the run.
+  const lastSends = readdirSync(home).filter((name) => name.startsWith('import-last-send-'));
+  assert.equal(lastSends.length, 1);
+  rmSync(path.join(home, lastSends[0]!));
   const before = sent.length;
   let repeats = 0;
   busyOnce = () => {

@@ -42,7 +42,11 @@ interface World {
 let worlds = 0;
 function world(over: Partial<OwnImportDeps> = {}, forgotten: Array<{ id: string; text: string }> = []): World {
   const w = { records: [] as NewRecord[], sends: 0, stored: [] as string[] } as World;
+  // The wait after a last send passes at once: its own test counts it.
+  let waited = 0;
   w.deps = {
+    now: () => Date.now() + waited,
+    sleep: async (ms) => { waited += ms; },
     core: guardCore() as unknown as OwnImportDeps['core'],
     guard: guardCore(),
     stateDir,
