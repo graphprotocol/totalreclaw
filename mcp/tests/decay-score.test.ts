@@ -5,7 +5,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ACTIVE_DECAY_THRESHOLD, LIVE_DECAY_SCORE, liveDecayScore } from '../src/subgraph/decay.js';
-import { encodeFactProtobuf, type FactPayload } from '../src/subgraph/store.js';
+import type { FactPayload } from '../src/subgraph/store.js';
+import { encodeFactProtobufKeyed } from './helpers/keyed-fixture';
 
 const SRC = (f: string) => readFileSync(join(__dirname, '..', 'src', f), 'utf8');
 const INDEX_SRC = SRC('index.ts');
@@ -71,11 +72,11 @@ describe('payload encoding', () => {
     encryptedBlob: '00', blindIndices: [], decayScore: 1.0, source: 's', contentFp: '', agentId: 'a',
   };
   it('live payload encodes 1.0', () => {
-    const a = Buffer.from(encodeFactProtobuf({ ...base, decayScore: liveDecayScore() })).toString('hex');
-    expect(a).toBe(Buffer.from(encodeFactProtobuf(base)).toString('hex'));
+    const a = Buffer.from(encodeFactProtobufKeyed({ ...base, decayScore: liveDecayScore() })).toString('hex');
+    expect(a).toBe(Buffer.from(encodeFactProtobufKeyed(base)).toString('hex'));
   });
   it('a decayScore 0 payload (tombstone) is encoded with 0, not the live value', () => {
-    const hex = Buffer.from(encodeFactProtobuf({ ...base, decayScore: 0 })).toString('hex');
-    expect(hex).not.toBe(Buffer.from(encodeFactProtobuf(base)).toString('hex'));
+    const hex = Buffer.from(encodeFactProtobufKeyed({ ...base, decayScore: 0 })).toString('hex');
+    expect(hex).not.toBe(Buffer.from(encodeFactProtobufKeyed(base)).toString('hex'));
   });
 });

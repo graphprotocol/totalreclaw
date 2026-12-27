@@ -421,8 +421,8 @@ export interface SummaryDeps {
   list: ForgottenList;
   owner: string;
   embed(text: string): Promise<number[]>;
-  lsh(embedding: number[]): string[];
-  words(text: string): string[];
+  /** The search tags of the summary. */
+  tags(text: string, embedding: number[]): string[];
   fingerprint(text: string): string;
   /** Plaintext to hex ciphertext. */
   encryptBlob(plaintext: string): string;
@@ -459,7 +459,7 @@ export async function prepareSummary(deps: SummaryDeps, blob: string): Promise<P
     timestamp: new Date().toISOString(),
     owner: deps.owner,
     encryptedBlob: deps.encryptBlob(cleaned.blob),
-    blindIndices: [...deps.words(text), ...deps.lsh(embedding)],
+    blindIndices: deps.tags(text, embedding),
     decayScore: deps.decayScore,
     source: 'mcp_debrief',
     contentFp: deps.fingerprint(text),

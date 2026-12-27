@@ -16,7 +16,7 @@ import { WasmLshHasher } from '@totalreclaw/core';
  * Random Hyperplane LSH hasher.
  *
  * All state is deterministic from the seed -- no randomness at hash time.
- * Construct once per session; call `hash()` for every store/search operation.
+ * Construct once per session; call `hashKeyed()` for every store/search operation.
  */
 export class LSHHasher {
   private inner: WasmLshHasher;
@@ -40,13 +40,18 @@ export class LSHHasher {
   }
 
   /**
-   * Hash an embedding vector to an array of blind-hashed bucket IDs.
+   * Hash an embedding vector to keyed bucket tags.
    *
    * @param embedding - The embedding vector (must have `dims` elements).
    * @returns Array of `nTables` hex strings (one blind hash per table).
    */
-  hash(embedding: number[]): string[] {
-    return this.inner.hash(new Float64Array(embedding));
+  hashKeyed(embedding: number[]): string[] {
+    return this.inner.hashKeyed(new Float64Array(embedding));
+  }
+
+  /** For the core call that builds query trapdoors. */
+  get wasmHasher(): WasmLshHasher {
+    return this.inner;
   }
 
   /** Number of hash tables. */

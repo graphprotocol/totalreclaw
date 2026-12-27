@@ -12,7 +12,6 @@
  */
 
 import { createPublicClient, getAddress, http, type Hex, type Address, type Chain, type LocalAccount } from 'viem';
-import { getClientId } from '../client-id.js';
 import { markUserOpSent, userOpSends } from '../forget/submit-outcome.js';
 import { sponsoredOnly } from './sponsored-only.js';
 import { isCreated, noteCreated, withDeployRetry } from './deploy-state.js';
@@ -107,12 +106,12 @@ export function resolveOwnerAccount(config: SubgraphStoreConfig): LocalAccount {
 // './subgraph/store.js' keeps working. PRD-04 F8 / DEP-6: that encoder no
 // longer writes outer fields 9 (source) / 11 (agent_id).
 export {
-  encodeFactProtobuf,
-  encodeVarint,
+  encodeRecordKeyed,
   PROTOBUF_VERSION_V4,
   type FactPayload,
 } from './protobuf.js';
 import { factOwner } from './protobuf.js';
+import { buildBundlerHeaders } from './headers.js';
 
 // ---------------------------------------------------------------------------
 // Chain helpers
@@ -231,17 +230,11 @@ async function sendFactOnce(
   const entryPointAddr = (config.entryPointAddress || entryPoint07Address) as Address;
 
   // Build authenticated transport for relay server proxy
-  const headers: Record<string, string> = {
-    'X-TotalReclaw-Client': getClientId(),
-  };
-  if (config.authKeyHex) headers['Authorization'] = `Bearer ${config.authKeyHex}`;
-  if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
+  const headers = buildBundlerHeaders(config);
 
   const sends = userOpSends(config.beforeSend);
   const fetchFn = boundedFetch();
-  const authTransport = Object.keys(headers).length > 0
-    ? http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
-    : http(bundlerRpcUrl, { fetchFn, onFetchRequest: sends.onFetchRequest });
+  const authTransport = http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest });
 
   // 1. Resolve the owner signer — mnemonic-derived EOA (BIP-44
   //    m/44'/60'/0'/0/0) or bundle-mode `ownerPrivateKeyHex` directly.
@@ -369,17 +362,11 @@ async function sendBatchOnce(
   const dataEdgeAddress = config.dataEdgeAddress as Address;
   const entryPointAddr = (config.entryPointAddress || entryPoint07Address) as Address;
 
-  const headers: Record<string, string> = {
-    'X-TotalReclaw-Client': getClientId(),
-  };
-  if (config.authKeyHex) headers['Authorization'] = `Bearer ${config.authKeyHex}`;
-  if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
+  const headers = buildBundlerHeaders(config);
 
   const sends = userOpSends(config.beforeSend);
   const fetchFn = boundedFetch();
-  const authTransport = Object.keys(headers).length > 0
-    ? http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
-    : http(bundlerRpcUrl, { fetchFn, onFetchRequest: sends.onFetchRequest });
+  const authTransport = http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest });
 
   const ownerAccount = resolveOwnerAccount(config);
   const publicClient = createPublicClient({
