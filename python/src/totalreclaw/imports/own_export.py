@@ -286,15 +286,26 @@ def _forget_wish(memory: dict) -> bool:
     )
 
 
-def _fill_missing(items: list[dict]) -> None:
+def _fill_missing(items: list[dict], can_be_stored) -> None:
     """An entry without a type takes the type of a later copy that has one, and
-    an episode without a date its date: else the second run of the same file
-    finds no match for what was stored and stores it again."""
+    an episode without a date the date of a later copy: else the second run of
+    the same file finds no match for what was stored and stores it again. A
+    copy that is left out gives nothing."""
+    # Only these texts have something to fill: the check of a copy is not free.
+    wanted = {
+        i["facts"]["text"] for i in items
+        if not i["facts"]["type"] or (i["facts"]["type"] == "episode" and not i["facts"]["day"])
+    }
     typed: dict = {}  # text -> the nearest later memory with a type
-    dated: dict = {}  # text -> the nearest later episode with a day
+    dated: dict = {}  # text -> the date of the nearest later episode or untyped entry
     for item in reversed(items):
         facts, memory = item["facts"], item["memory"]
         text = facts["text"]
+        if text not in wanted:
+            continue
+        # Before it takes anything: what it gives to an earlier one is its own.
+        gives = facts["type"] or facts["day"]
+        gives = gives and can_be_stored(item)
         if not facts["type"] and text in typed:
             other = typed[text]
             memory = {**memory, "type": other["type"]}
@@ -304,9 +315,11 @@ def _fill_missing(items: list[dict]) -> None:
             memory = {**memory, "created_at": dated[text]}
         if memory is not item["memory"]:
             item["memory"], item["facts"] = memory, _facts_of(memory)
+        if not gives:
+            continue
         if item["facts"]["type"]:
             typed[text] = memory
-        if item["facts"]["type"] == "episode" and item["facts"]["day"]:
+        if item["facts"]["type"] in (None, "episode") and item["facts"]["day"]:
             dated[text] = memory["created_at"]
 
 
@@ -374,7 +387,13 @@ def _sort(
     out["status_of"] = lambda item: _own_status(item, ledger_entries(client), yes_sensitive, found)
     planned = _Known()
     items = [{"n": n, "memory": m, "facts": _facts_of(m), "copies": []} for n, m in enumerate(memories, start=1)]
-    _fill_missing(items)
+    def can_be_stored(item: dict) -> bool:
+        if time.monotonic() - started >= SORT_BUDGET_S:
+            return False  # the loop below gives the check up
+        return (_own_status(item, entries, yes_sensitive, found, listed) is None
+                and _storable(_record(item, None)))
+
+    _fill_missing(items, can_be_stored)
     for item in items:
         if time.monotonic() - started >= SORT_BUDGET_S:
             return None
@@ -591,7 +610,7 @@ async def _write(
     nxt = 0
     cap = IMPORT_BATCH_BYTES  # back to the usual size once a batch is refused
 
-    async def store(batch: list) -> Any:
+    async def store(batch: list, check_again) -> Any:
         nonlocal cap
 
         def send_at(size: int) -> Any:
@@ -607,7 +626,8 @@ async def _write(
                 raise
             cap = MAX_BATCH_BYTES
             logger.warning("import: a large batch was refused, going on with smaller ones")
-            return await send_at(cap)
+            check_again()  # the new send has new ids: an earlier stop is gone
+            return await send_at(cap) if batch else BatchIds([], [])
 
     def take_next_copy(item: dict) -> None:
         """*item* is not stored for a reason of its own: its next copy is
@@ -669,38 +689,43 @@ async def _write(
         error: Optional[BaseException] = None
         tried = False
 
+        def check_again() -> None:
+            """Before the same memories are sent once more: the user may have
+            forgotten one or changed the account."""
+            if stopped() or str(client._wallet_address) != account:
+                raise _Stopped()
+            entries = ledger_entries(client)
+            if client.forget_ledger.unreadable:
+                raise _Stopped()
+            pending = ledger_for(client).pending_ids()
+            confirmed, waiting = [], []
+            for fact_id, blob, _ in ledger_for(client).blobs():
+                (waiting if fact_id in pending else confirmed).append(_written_entry(blob))
+            written, unsure_now = _held(confirmed), _held(waiting)
+            for item, fact in list(zip(sending, facts)):
+                forgotten = bool(entries) and _restates(item, entries)
+                held = written.matches(item["facts"])
+                unsure = unsure_now.matches(item["facts"])
+                if forgotten or held or unsure:
+                    sending.remove(item)
+                    facts.remove(fact)
+                    if forgotten:
+                        out["forgotten"].append(item)
+                        take_next_copy(item)
+                    elif held:  # another write of this process stored it
+                        item["done"] = True
+                        out["already"] += 1
+                    else:
+                        out["unsure"] += 1
+
         async def send() -> Any:
             nonlocal tried
-            if tried:  # after a pause: the user may have forgotten or changed account
-                if stopped() or str(client._wallet_address) != account:
-                    raise _Stopped()
-                entries = ledger_entries(client)
-                if client.forget_ledger.unreadable:
-                    raise _Stopped()
-                pending = ledger_for(client).pending_ids()
-                confirmed, waiting = [], []
-                for fact_id, blob, _ in ledger_for(client).blobs():
-                    (waiting if fact_id in pending else confirmed).append(_written_entry(blob))
-                written, unsure_now = _held(confirmed), _held(waiting)
-                for item, fact in list(zip(sending, facts)):
-                    forgotten = bool(entries) and _restates(item, entries)
-                    held = written.matches(item["facts"])
-                    unsure = unsure_now.matches(item["facts"])
-                    if forgotten or held or unsure:
-                        sending.remove(item)
-                        facts.remove(fact)
-                        if forgotten:
-                            out["forgotten"].append(item)
-                            take_next_copy(item)
-                        elif held:  # another write of this process stored it
-                            item["done"] = True
-                            out["already"] += 1
-                        else:
-                            out["unsure"] += 1
+            if tried:  # after a pause
+                check_again()
                 if not facts:
                     return BatchIds([], [])
             tried = True
-            return await store(facts)
+            return await store(facts, check_again)
 
         try:
             sent = await (send() if run is None else send_when_free(

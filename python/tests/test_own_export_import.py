@@ -25,7 +25,7 @@ from totalreclaw.imports.state import (
     read_most_recent_import, write_import_state,
 )
 from totalreclaw.userop import NothingSentError
-from totalreclaw.relay import BillingStatus, RelayWriteQuotaExceeded
+from totalreclaw.relay import BillingStatus, RelayPayloadRefused, RelayWriteQuotaExceeded
 from totalreclaw.write_gate import ledger_for
 
 MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
@@ -903,3 +903,42 @@ def test_a_long_reason_comes_back_whole(env):
     assert entry["reasoning"] == reason
     again = _finish(env, _entries_file([{k: v for k, v in entry.items() if k != "id"}]))
     assert again["imported"] == 0 and again["already_in_your_account"] == 1 and again["complete"]
+
+
+@pytest.mark.parametrize("note", ["paid with 4111 1111 1111 1111", "zzz " * 50000, "forgotten"])
+def test_a_copy_that_is_left_out_gives_no_type_or_summary_content(env, note):
+    if note == "forgotten":
+        note = "Allergic to peanuts since childhood"
+        env[0].forget_ledger.record("zz", note)
+    content = _entries_file([
+        {"text": "Trip planning"}, {"text": "Trip planning", "type": "summary", "metadata": {"note": note}},
+    ])
+    done = _finish(env, content)
+    assert done["imported"] == 1
+    assert [(s["type"], s.get("metadata", {}).get("note")) for s in _stored(env)] == [("claim", None)]
+
+
+def test_an_undated_episode_takes_the_date_of_an_untyped_copy(env):
+    entries = [{"text": "Went rowing", "type": "episode"}, {"text": "Went rowing", "created_at": "2025-03-01T10:00:00Z"}]
+    _import_twice(env, entries, {"imported": 1, "repeated_in_file": 1, "complete": True})
+    assert _stored(env)[0]["created_at"].startswith("2025-03-01")
+
+
+def test_a_forget_during_a_refused_large_batch_is_not_sent_again(env, monkeypatch):
+    client = env[0]
+    gone = "Box number 3 holds the winter blankets"
+    sends: list = []
+
+    async def send(**kw):
+        sends.append(len(kw["protobuf_payloads"]))
+        if len(sends) == 1:
+            client.forget_ledger.record("gone", gone)
+            ledger_for(client).block([i for i, blob, _ in ledger_for(client).blobs() if gone in blob])
+            raise RelayPayloadRefused("payload_too_large")
+        return "0x"
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", send)
+    texts = [f"Box number {i} holds the winter blankets" for i in range(12)]
+    _, done = _import(env, _file(*[{"text": t} for t in texts]))
+    assert (done["imported"], done["forgotten_left_out"]) == (11, 1) and sum(sends[1:]) == 11
+    assert gone not in [s["text"] for s in _stored(env)]
