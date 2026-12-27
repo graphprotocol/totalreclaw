@@ -64,7 +64,7 @@ Only `id`, `text` and `type` are always there. An absent key means the memory ha
 | `stored` | the whole stored object of a memory that is not in the current format (old formats), so nothing in it is lost |
 | `metadata` | the stored object, unchanged. A session summary keeps content here (`session_summary`, `key_outcomes`, `open_threads`, `lessons`, `files_affected`, `topics_discussed`); its `text` can be only a title. An import must keep it |
 
-The key names start from those of the Hermes export. Today Hermes writes fewer keys and short type names (`pref`, `rule`, `goal`, `epi`, `sum`), so an import must accept both. The OpenClaw export (`tr export`) is a different shape: an array of `{ id, text, metadata, created_at }`.
+The key names start from those of the Hermes export. Today Hermes writes fewer keys and short type names (`pref`, `rule`, `goal`, `epi`, `sum`), so an import must accept both. The OpenClaw export (`openclaw totalreclaw export`) and the web vault write this format too. The OpenClaw file also has `recent_note` (the last minutes can be missing) and, when forgotten memories that are still stored were left out, `forgotten_left_out` (their number). The web vault file has `recent_note`, and `forgotten_check` always, because a browser cannot read the forgotten list.
 
 ## Markdown
 

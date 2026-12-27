@@ -6,26 +6,30 @@
       "id": "00000000-0000-4000-8000-000000000001",
       "case": "old April format (short keys), with an entity",
       "blob": { "t": "Moved to Lisbon for the new job", "c": "epi", "cf": 0.9, "i": 8, "sa": "auto-extraction", "ea": "2026-03-01T09:00:00Z", "e": [{ "n": "Lisbon", "tp": "place" }] },
-      "expect": { "text": "Moved to Lisbon for the new job", "type": "episode", "importance": 8, "created_at": "2026-03-01T09:00:00Z", "entities": [{ "name": "Lisbon", "type": "place" }] },
+      "expect": { "text": "Moved to Lisbon for the new job", "type": "episode", "importance": 8, "created_at": "2026-03-01T09:00:00Z", "entities": [{ "name": "Lisbon", "type": "place" }],
+        "stored": { "t": "Moved to Lisbon for the new job", "c": "epi", "cf": 0.9, "i": 8, "sa": "auto-extraction", "ea": "2026-03-01T09:00:00Z", "e": [{ "n": "Lisbon", "tp": "place" }] } },
       "absent": ["pinned", "scope"]
     },
     {
       "id": "00000000-0000-4000-8000-000000000002",
       "case": "old April format, pinned",
       "blob": { "t": "Prefers window seats on trains", "c": "pref", "cf": 0.9, "i": 6, "sa": "auto-extraction", "ea": "2026-03-02T09:00:00Z", "st": "p" },
-      "expect": { "text": "Prefers window seats on trains", "type": "preference", "importance": 6, "pinned": true }
+      "expect": { "text": "Prefers window seats on trains", "type": "preference", "importance": 6, "pinned": true,
+        "stored": { "t": "Prefers window seats on trains", "c": "pref", "cf": 0.9, "i": 6, "sa": "auto-extraction", "ea": "2026-03-02T09:00:00Z", "st": "p" } }
     },
     {
       "id": "00000000-0000-4000-8000-000000000003",
       "case": "old plugin format ({text, metadata})",
       "blob": { "text": "Plays the oboe on Sundays", "metadata": { "type": "preference", "importance": 0.6 } },
-      "expect": { "text": "Plays the oboe on Sundays", "type": "preference", "importance": 6 }
+      "expect": { "text": "Plays the oboe on Sundays", "type": "preference", "importance": 6,
+        "stored": { "text": "Plays the oboe on Sundays", "metadata": { "type": "preference", "importance": 0.6 } } }
     },
     {
       "id": "00000000-0000-4000-8000-000000000004",
       "case": "plain text",
       "blob": "The spare key is with the neighbour at number twelve",
-      "expect": { "text": "The spare key is with the neighbour at number twelve", "type": "claim" }
+      "expect": { "text": "The spare key is with the neighbour at number twelve", "type": "claim" },
+      "absent": ["stored"]
     },
     {
       "id": "00000000-0000-4000-8000-000000000005",
@@ -39,20 +43,23 @@
         "text": "Allergic to hazelnuts", "type": "directive", "source": "user", "scope": "health", "volatility": "stable", "reasoning": "a reaction in May",
         "importance": 9, "pinned": true, "created_at": "2026-05-01T00:00:00Z", "entities": [{ "name": "hazelnut", "type": "concept" }],
         "session_id": "s-1", "import_source": "chatgpt", "agent_name": "John"
-      }
+      },
+      "absent": ["stored"]
     },
     {
       "id": "00000000-0000-4000-8000-000000000006",
       "case": "current format without schema_version (core leaves 1.0 out)",
       "blob": { "id": "00000000-0000-4000-8000-000000000006", "text": "Likes green tea", "type": "preference", "source": "user-inferred", "importance": 7, "created_at": "2026-06-01T00:00:00Z" },
       "expect": { "text": "Likes green tea", "type": "preference", "source": "user-inferred", "importance": 7, "created_at": "2026-06-01T00:00:00Z" },
-      "absent": ["pinned", "scope", "volatility"]
+      "absent": ["pinned", "scope", "volatility", "stored"]
     },
     {
       "id": "00000000-0000-4000-8000-000000000007",
       "case": "session summary",
-      "blob": { "id": "00000000-0000-4000-8000-000000000007", "text": "Planned the autumn trip to the lakes and booked two nights", "type": "summary", "source": "derived", "importance": 7, "created_at": "2026-07-01T00:00:00Z", "schema_version": "1.0", "metadata": { "session_id": "s-2" } },
-      "expect": { "text": "Planned the autumn trip to the lakes and booked two nights", "type": "summary", "source": "derived", "session_id": "s-2" }
+      "blob": { "id": "00000000-0000-4000-8000-000000000007", "text": "Planned the autumn trip to the lakes and booked two nights", "type": "summary", "source": "derived", "importance": 7, "created_at": "2026-07-01T00:00:00Z", "schema_version": "1.0", "metadata": { "session_id": "s-2", "session_summary": "Compared the train and the car", "key_outcomes": ["booked two nights"] } },
+      "expect": { "text": "Planned the autumn trip to the lakes and booked two nights", "type": "summary", "source": "derived", "session_id": "s-2",
+        "metadata": { "session_id": "s-2", "session_summary": "Compared the train and the car", "key_outcomes": ["booked two nights"] } },
+      "absent": ["stored"]
     },
     {
       "id": "00000000-0000-4000-8000-000000000008",
@@ -72,6 +79,55 @@
       "case": "digest (not a memory)",
       "blob": { "t": "{\"facts\":[]}", "c": "dig", "cf": 1, "i": 10, "sa": "openclaw-plugin", "ea": "2026-08-02T00:00:00Z" },
       "expect": "left out"
+    },
+    {
+      "id": "00000000-0000-4000-8000-00000000000b",
+      "case": "current version, unknown type: kept whole",
+      "blob": { "text": "Runs on Tuesdays", "type": "habit", "source": "user", "schema_version": "1.0", "cadence": "weekly" },
+      "expect": { "text": "Runs on Tuesdays", "stored": { "text": "Runs on Tuesdays", "type": "habit", "source": "user", "schema_version": "1.0", "cadence": "weekly" } }
+    },
+    {
+      "id": "00000000-0000-4000-8000-00000000000c",
+      "case": "a newer version: kept whole",
+      "blob": { "text": "Speaks Portuguese at home", "type": "preference", "source": "user", "schema_version": "2.0", "language": "pt" },
+      "expect": { "text": "Speaks Portuguese at home", "stored": { "text": "Speaks Portuguese at home", "type": "preference", "source": "user", "schema_version": "2.0", "language": "pt" } }
+    },
+    {
+      "id": "00000000-0000-4000-8000-00000000000d",
+      "case": "empty text",
+      "blob": { "t": "", "c": "fact" },
+      "expect": "unreadable"
+    },
+    {
+      "id": "00000000-0000-4000-8000-00000000000e",
+      "case": "the words of a forgotten fact, saved again and pinned: it is another memory",
+      "blob": {"type": "claim", "source": "user", "importance": 7, "created_at": "2026-08-03T00:00:00Z", "schema_version": "1.0", "text": "Wants to get a scuba diving certification.", "pin_status": "pinned"},
+      "expect": {"text": "Wants to get a scuba diving certification.", "pinned": true}
+    },
+    {
+      "id": "00000000-0000-4000-8000-00000000000f",
+      "case": "a session summary that holds a forgotten sentence among other points",
+      "blob": {"type": "summary", "source": "derived", "importance": 7, "created_at": "2026-08-03T00:00:00Z", "schema_version": "1.0", "text": "Talked about the holidays", "metadata": {"session_id": "s-3", "key_outcomes": ["booked two nights", "Wants to get a scuba diving certification"], "open_threads": ["rent bikes"]}},
+      "expect": {"text": "Talked about the holidays", "metadata": {"session_id": "s-3", "key_outcomes": ["booked two nights", "Wants to get a scuba diving certification"], "open_threads": ["rent bikes"]}}
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000010",
+      "case": "a longer memory that says a forgotten sentence and more",
+      "blob": {"type": "claim", "source": "user", "importance": 7, "created_at": "2026-08-03T00:00:00Z", "schema_version": "1.0", "text": "Maria wants to get a scuba diving certification and will move to Malta in May"},
+      "expect": {"text": "Maria wants to get a scuba diving certification and will move to Malta in May"}
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000011",
+      "case": "a forgotten sentence in the reasoning of another memory",
+      "blob": {"type": "claim", "source": "user", "importance": 7, "created_at": "2026-08-03T00:00:00Z", "schema_version": "1.0", "text": "Decided to buy an underwater camera", "reasoning": "Wants to get a scuba diving certification"},
+      "expect": {"text": "Decided to buy an underwater camera", "reasoning": "Wants to get a scuba diving certification"}
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000012",
+      "case": "a session summary keeps all of its metadata",
+      "blob": {"text": "Weekly planning", "type": "summary", "source": "derived", "importance": 7, "created_at": "2026-08-04T00:00:00Z", "schema_version": "1.0", "metadata": {"subtype": "session_crystal", "session_id": "s-4", "session_summary": "Planned the week", "key_outcomes": ["fixed the dates"], "open_threads": ["call the landlord"], "lessons": ["start earlier"], "files_affected": ["plan.md"], "topics_discussed": ["housing"], "context": "Sunday evening"}},
+      "expect": {"text": "Weekly planning", "type": "summary", "source": "derived", "session_id": "s-4", "metadata": {"subtype": "session_crystal", "session_id": "s-4", "session_summary": "Planned the week", "key_outcomes": ["fixed the dates"], "open_threads": ["call the landlord"], "lessons": ["start earlier"], "files_affected": ["plan.md"], "topics_discussed": ["housing"], "context": "Sunday evening"}},
+      "absent": ["stored"]
     }
   ]
 }
