@@ -808,6 +808,39 @@ async function runTests(): Promise<void> {
       assertEq(reads, 0, 'lines without a session are not read');
     });
 
+    // A refused write is tried once; a relay that refuses this client counts no try.
+    const bad = path.join(TMP, 'home-refused');
+    writeTrajectoryFile(bad, 'sess-bad', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let badAsked = 0;
+    await withPoller(bad, {
+      runExtraction: async () => { badAsked++; return [{ text: 'x', importance: 8 }]; },
+      mayRead: async () => true,
+      persistFacts: async () => { throw new Error('This memory was not stored: the service could not read what was sent.'); },
+    }, async (h) => {
+      for (let i = 0; i < 50; i++) await h.pollOnce();
+      assertEq(badAsked, 1, 'a refused write: one model call');
+    });
+
+    const old = path.join(TMP, 'home-old');
+    writeTrajectoryFile(old, 'sess-old', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let tooOld = false;
+    let oldAsked = 0;
+    await withPoller(old, {
+      isUnreachable: () => tooOld,
+      runExtraction: async () => { oldAsked++; return [{ text: 'x', importance: 8 }]; },
+      mayRead: async () => true,
+      persistFacts: async (facts) => {
+        if (oldAsked <= 8) { tooOld = true; throw new Error('Relay returned HTTP 426'); }
+        return facts.length;
+      },
+    }, async (h) => {
+      for (let n = 0; n < 8; n++) {
+        tooOld = false;
+        for (let i = 0; i < 20; i++) await h.pollOnce();
+      }
+      assertEq(oldAsked, 8, 'no try is counted: still read after eight refusals');
+    });
+
     const quota = path.join(TMP, 'home-quota');
     writeTrajectoryFile(quota, 'sess-quota', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
     let used = false;

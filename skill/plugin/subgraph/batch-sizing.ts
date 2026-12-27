@@ -224,12 +224,14 @@ export async function groupAndStoreAdaptive<T, R>(
   maxCount: number,
   maxBytes: number,
   sizeOf: (p: T) => number,
+  /** Other failures that are narrowed down to the one payload, like a size revert. */
+  alsoSplit?: (err: unknown) => boolean,
 ): Promise<AdaptiveStoreResult<R>> {
   const groups = groupPayloadsBySize(payloads, maxCount, maxBytes, sizeOf);
   const results: R[] = [];
   const errors: string[] = [];
   for (const group of groups) {
-    const r = await storeGroupAdaptive(storeFn, group);
+    const r = await storeGroupAdaptive(storeFn, group, alsoSplit);
     results.push(...r.results);
     errors.push(...r.errors);
   }
@@ -240,6 +242,7 @@ export async function groupAndStoreAdaptive<T, R>(
 async function storeGroupAdaptive<T, R>(
   storeFn: (group: T[]) => Promise<R>,
   group: T[],
+  alsoSplit?: (err: unknown) => boolean,
 ): Promise<AdaptiveStoreResult<R>> {
   try {
     const r = await storeFn(group);
@@ -257,10 +260,10 @@ async function storeGroupAdaptive<T, R>(
     if (/\b409\b/.test(msg) && /duplicate|fingerprint/i.test(msg)) {
       return { results: [], errors: [] };
     }
-    if (isSimRevertError(err) && group.length > 1) {
+    if ((isSimRevertError(err) || alsoSplit?.(err)) && group.length > 1) {
       const mid = group.length >> 1;
-      const a = await storeGroupAdaptive(storeFn, group.slice(0, mid));
-      const b = await storeGroupAdaptive(storeFn, group.slice(mid));
+      const a = await storeGroupAdaptive(storeFn, group.slice(0, mid), alsoSplit);
+      const b = await storeGroupAdaptive(storeFn, group.slice(mid), alsoSplit);
       return { results: [...a.results, ...b.results], errors: [...a.errors, ...b.errors] };
     }
     // Single-fact floor (can't split further) or a non-size error — surface it

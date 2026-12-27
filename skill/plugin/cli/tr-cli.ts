@@ -757,17 +757,15 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
       if (!text) return { blindIndices: [] };
       let lshIndices: string[] = [];
       let encryptedEmbedding: string | undefined;
-      try {
-        const embedding = await generateEmbedding(text);
+      // Without the model, word and entity tags still find the memory.
+      const embedding = await generateEmbedding(text).catch(() => null);
+      if (embedding) {
         if (!lshHasher) {
           lshHasher = new LSHHasher(ctx.lshSeed, getEmbeddingDims());
         }
         lshIndices = lshHasher.hash(embedding);
         const encB64 = encrypt(encodeEmbeddingPayload(embedding), ctx.encryptionKey);
         encryptedEmbedding = Buffer.from(encB64, 'base64').toString('hex');
-      } catch {
-        // Best-effort: word + entity trapdoors alone still surface the claim
-        // after the original is tombstoned (BM25-style recall covers it).
       }
       return {
         blindIndices: searchTags(text, lshIndices, entityNames, ctx.encryptionKey),

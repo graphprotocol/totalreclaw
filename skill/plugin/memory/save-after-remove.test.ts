@@ -70,7 +70,10 @@ let lost = false;
 /** The calldata of every send that went through. */
 const sent: string[] = [];
 /** The relay refuses every write with this. */
-let gate: { status: number; error_code: string } | null = null;
+let gate: { status: number; error_code: string; method?: string } | null = null;
+let tier = 'free';
+/** How many prompts the model had when the first write was refused. */
+let promptsAtRefusal: number | undefined;
 /** What the model was asked. */
 const prompts: string[] = [];
 /** The search tags of every search. */
@@ -90,9 +93,12 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   }
   if (url.host !== 'relay.test') throw new Error('no network in this test');
   if (url.pathname === '/v1/register') return json({ success: true, user_id: 'u1' });
-  if (url.pathname.startsWith('/v1/billing')) return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100 });
+  if (url.pathname.startsWith('/v1/billing')) return json({ tier, free_writes_used: 0, free_writes_limit: 250, chain_id: 100, data_edge_address: `0x${'c'.repeat(40)}` });
   if (url.pathname === '/v1/bundler') {
-    if (gate) return new Response(JSON.stringify({ error_code: gate.error_code }), { status: gate.status });
+    if (gate && (!gate.method || gate.method === body.method)) {
+      promptsAtRefusal ??= prompts.length;
+      return new Response(JSON.stringify({ error_code: gate.error_code }), { status: gate.status });
+    }
     if (body.method === 'pimlico_getUserOperationGasPrice') return rpc({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
     if (body.method === 'eth_call') return rpc('0x0');
     if (body.method === 'pm_sponsorUserOperation') {
@@ -480,6 +486,81 @@ await check('writes refused as too old: no turn is given up', async () => {
   await capture('User fixes an old radio');
   assert.ok(prompts.some((p) => p.includes('every tram in Porto')), 'the first waiting turn is still read');
   assert.ok(!logs.some((l) => /giving up on/.test(l)), logs.filter((l) => /giving up/.test(l)).join(' | '));
+});
+
+await check('only writes refused: reads work, and no model is asked again for an hour', async () => {
+  rows = [row(77, 'User drinks oat milk in the morning')];
+  ahead += 2 * 60 * 60_000;
+  gate = { status: 426, error_code: 'client_unsupported' };
+  await capture('User collects stamps from Malta');
+  const found = (await call('memory_search', { query: 'User drinks oat milk in the morning' })).text as string;
+  assert.ok(found.includes('oat milk') && !found.includes('too old'), found);
+  prompts.length = 0;
+  await capture('User plants basil on the balcony');
+  assert.equal(prompts.length, 0, 'the passing read did not end the refusal of writes');
+  gate = null;
+});
+
+await check('a session summary that cannot be saved is said in the log', async () => {
+  ahead += 2 * 60 * 60_000;
+  gate = { status: 426, error_code: 'client_unsupported', method: 'pm_sponsorUserOperation' };
+  logs.length = 0;
+  prompts.length = 0;
+  promptsAtRefusal = undefined;
+  extracted = [{ text: 'User is learning to sail a dinghy', type: 'claim', source: 'user', importance: 8, action: 'ADD' }];
+  await hooks.get('before_reset')!({ messages: [
+    { role: 'user', content: 'I am learning to sail a dinghy this summer' },
+    { role: 'assistant', content: 'Nice.' },
+  ] }, session);
+  assert.ok(logs.some((l) => /no session summary is saved/.test(l)), logs.join(' | '));
+  assert.equal(prompts.length, promptsAtRefusal, 'no model call after the refusal');
+  gate = null;
+});
+
+await check('an import asks the write path first and stops at the first refusal', async () => {
+  ahead += 2 * 60 * 60_000;
+  tier = 'pro';
+  const { handlePluginImportFrom } = await import('../import/import-runtime.js');
+  const file = path.join(home, 'conversations.json');
+  writeFileSync(file, JSON.stringify([1, 2, 3].map((n) => ({
+    title: `t${n}`, create_time: 1780000000 + n, mapping: {
+      a: { id: 'a', parent: null, children: [], message: { author: { role: 'user' }, create_time: 1780000000 + n, content: { content_type: 'text', parts: [`I moved to Braga in year ${n} and I like it there`] } } },
+    },
+  }))));
+  const run = () => handlePluginImportFrom({ source: 'chatgpt', file_path: file }, { info: log, warn: log, error: log, debug: noop } as never, async () => 'yes');
+  gate = { status: 426, error_code: 'client_unsupported' };
+  prompts.length = 0;
+  const blocked = await run();
+  assert.match(String(blocked.error), /too old/, JSON.stringify(blocked));
+  assert.equal(prompts.length, 0, 'nothing went to the model');
+
+  ahead += 2 * 60 * 60_000;
+  gate = { status: 426, error_code: 'client_unsupported', method: 'pm_sponsorUserOperation' };
+  promptsAtRefusal = undefined;
+  const stopped = await run();
+  assert.match(String(stopped.error), /too old/, JSON.stringify(stopped));
+  assert.equal(prompts.length, promptsAtRefusal, 'no model call after the refusal');
+  gate = null;
+  tier = 'free';
+  ahead += 2 * 60 * 60_000;
+});
+
+await check('a similarity tag function that fails stops the write, nothing is sent', async () => {
+  rows = [row(78, 'User rides a blue bicycle to work')];
+  ahead += 2 * 60 * 60_000;
+  const { LSHHasher } = await import('../embedding/lsh.js');
+  const real = LSHHasher.prototype.hash;
+  LSHHasher.prototype.hash = () => { throw new TypeError('hashKeyed is not a function'); };
+  const from = sent.length;
+  try {
+    const saved = (await call('memory_save', { text: 'User keeps bees on the roof of the shed' })).text as string;
+    assert.doesNotMatch(saved, /^Saved|stored the memory/i, saved);
+    const pinned = (await call('memory_pin', { fact_id: rows[0]!.id })).text as string;
+    assert.match(pinned, /nothing was changed/i, pinned);
+  } finally {
+    LSHHasher.prototype.hash = real;
+  }
+  assert.equal(sent.length, from);
 });
 
 // internal#573: nothing this run wrote or searched for is an unkeyed hash.

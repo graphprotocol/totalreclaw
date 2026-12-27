@@ -151,7 +151,7 @@ import {
   type DecryptedCandidate,
 } from './extraction/consolidation.js';
 import { BILLING_TIMEOUT_MS, importRoutingPlan } from './billing/routing.js';
-import { isSubgraphMode, getSubgraphConfig, encodeFactProtobufKeyed, submitFactOnChain, submitFactBatchOnChain, deriveSmartAccountAddress, PROTOBUF_VERSION_V4, type FactPayload } from './subgraph/subgraph-store.js';
+import { isSubgraphMode, getSubgraphConfig, encodeFactProtobufKeyed, submitFactOnChain, submitFactBatchOnChain, probeWrites, deriveSmartAccountAddress, PROTOBUF_VERSION_V4, type FactPayload } from './subgraph/subgraph-store.js';
 import { liveDecayScore } from './subgraph/decay-score.js';
 import { confirmIndexed } from './subgraph/confirm-indexed.js';
 import {
@@ -201,7 +201,7 @@ import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-con
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
-import { isRefusedWrite, noteRelayResponse, relayTooOld, TOO_OLD } from './billing/too-old.js';
+import { isRefusedWrite, noteRelayResponse, readsRefused, relayTooOld, TOO_OLD } from './billing/too-old.js';
 import {
   setBillingCacheAccount,
   readBillingCache,
@@ -468,7 +468,6 @@ function resumeWaitingImport(logger: OpenClawPluginApi['logger']): void {
 
 // LSH hasher — lazily initialized on first use (needs credentials + embedding dims)
 let lshHasher: LSHHasher | null = null;
-let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn't support embeddings)
 
 // Hot cache for managed service (subgraph mode) — lazily initialized
 
@@ -644,6 +643,7 @@ async function extractUnread(
           // Tried once: this part counts as read, and the next one follows.
           logger.warn(`${hook}: a write was refused; ${batch.length} messages are not read again`);
           storing = 0;
+          sessionMarks.lostRead(session, unread.slice(at, Math.min(at + read, older)));
           at += read;
           if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
           continue;
@@ -1446,25 +1446,17 @@ let saltCache: Buffer | null = null;
  */
 function getLSHHasher(logger: OpenClawPluginApi['logger']): LSHHasher | null {
   if (lshHasher) return lshHasher;
-  if (lshInitFailed) return null;
 
-  try {
-    if (!masterPasswordCache || !saltCache) {
-      logger.warn('LSH hasher: credentials not available yet');
-      return null;
-    }
-
-    const dims = getEmbeddingDims();
-    const lshSeed = deriveLshSeed(masterPasswordCache, saltCache);
-    lshHasher = new LSHHasher(lshSeed, dims);
-    logger.info(`LSH hasher initialized (dims=${dims}, tables=${lshHasher.tables}, bits=${lshHasher.bits})`);
-    return lshHasher;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn(`LSH hasher initialization failed (will use word-only indices): ${msg}`);
-    lshInitFailed = true;
+  if (!masterPasswordCache || !saltCache) {
+    logger.warn('LSH hasher: credentials not available yet');
     return null;
   }
+
+  const dims = getEmbeddingDims();
+  const lshSeed = deriveLshSeed(masterPasswordCache, saltCache);
+  lshHasher = new LSHHasher(lshSeed, dims);
+  logger.info(`LSH hasher initialized (dims=${dims}, tables=${lshHasher.tables}, bits=${lshHasher.bits})`);
+  return lshHasher;
 }
 
 /**
@@ -1499,23 +1491,25 @@ async function generateEmbeddingAndLSH(
   text: string,
   logger: OpenClawPluginApi['logger'],
 ): Promise<{ embedding: number[]; lshBuckets: string[]; encryptedEmbedding: string } | null> {
+  let embedding: number[];
   try {
-    const embedding = await generateEmbeddingCached(text);
-
-    const hasher = getLSHHasher(logger);
-    const lshBuckets = hasher ? hasher.hash(embedding) : [];
-
-    // Encrypt the embedding for server-blind storage. The pre-encryption
-    // payload is canonical f16 when @totalreclaw/core exposes the codec, else
-    // the legacy JSON array (see embedding/embedding-codec.ts, #479 Part B).
-    const encryptedEmbedding = encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!);
-
-    return { embedding, lshBuckets, encryptedEmbedding };
+    embedding = await generateEmbeddingCached(text);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn(`Embedding/LSH generation failed (falling back to word-only indices): ${msg}`);
     return null;
   }
+
+  // Not caught: a failing core function must not leave a row without its tags.
+  const hasher = getLSHHasher(logger);
+  const lshBuckets = hasher ? hasher.hash(embedding) : [];
+
+  // Encrypt the embedding for server-blind storage. The pre-encryption
+  // payload is canonical f16 when @totalreclaw/core exposes the codec, else
+  // the legacy JSON array (see embedding/embedding-codec.ts, #479 Part B).
+  const encryptedEmbedding = encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!);
+
+  return { embedding, lshBuckets, encryptedEmbedding };
 }
 
 // ---------------------------------------------------------------------------
@@ -2127,14 +2121,11 @@ async function storeExtractedFacts(
   >();
 
   for (const fact of facts) {
-    try {
-      const embeddingResult = await generateEmbeddingAndLSH(fact.text, logger);
-      if (embeddingResult) {
-        embeddingMap.set(fact.text, embeddingResult.embedding);
-        embeddingResultMap.set(fact.text, embeddingResult);
-      }
-    } catch {
-      // Embedding generation failed for this fact -- proceed without it.
+    // Throws only when core fails: then nothing may be stored.
+    const embeddingResult = await generateEmbeddingAndLSH(fact.text, logger);
+    if (embeddingResult) {
+      embeddingMap.set(fact.text, embeddingResult.embedding);
+      embeddingResultMap.set(fact.text, embeddingResult);
     }
   }
 
@@ -2534,7 +2525,8 @@ async function storeExtractedFacts(
         kinds: payloadKinds,
         written,
         removals: queuedRemovals,
-        submit: (beforeSend) => submitFactBatchOnChain(pendingPayloads, batchConfig, { beforeSend }),
+        // Without a removal in it, a write the relay cannot take is set aside alone.
+        submit: (beforeSend) => submitFactBatchOnChain(pendingPayloads, batchConfig, { beforeSend, setAside: queuedRemovals.length === 0 }),
       }) ?? { success: true, batchSize: 0, groupResults: [], errors: [] };
       // `batchSize` counts tombstones too; report the number of FACTS stored.
       stored += countStoredFacts({
@@ -2556,7 +2548,12 @@ async function storeExtractedFacts(
           stored = facts.length;
         }
         if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) quotaRefusedAt = Date.now();
-        batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${submitResult.errors.join('; ')}`;
+        if (submitResult.errors.some(isRefusedWrite)) {
+          failedFacts += pendingPayloads.filter((p, i) => payloadKinds[i] === 'fact' && !landed.has(p)).length;
+        }
+        // A refused write beside another failure is tried again with it: only then is it given up.
+        const passing = submitResult.errors.filter((e) => !isRefusedWrite(e));
+        batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${(passing.length ? passing : submitResult.errors).join('; ')}`;
         logger.warn(batchError);
         // A mid-batch 403/quota (earlier groups landed, a later one hit the
         // cap) surfaces via `errors`, not a throw — invalidate the billing
@@ -2569,6 +2566,7 @@ async function storeExtractedFacts(
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      if (isRefusedWrite(err)) failedFacts += payloadKinds.filter((k) => k === 'fact').length;
       if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
         if (errMsg.includes('quota_exceeded')) markAllowanceUsedUp();
@@ -2645,6 +2643,7 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
     warn: (message) => process.stderr.write(`${message}\n`),
   });
   // Nothing goes to the model that could not be saved (also: a new user not registered yet).
+  if (authKeyHex && owner) await probeWrites({ ...getSubgraphConfig(), authKeyHex, walletAddress: owner });
   return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: relayTooOld() ? TOO_OLD : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
 }
 
@@ -3164,17 +3163,12 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           if (!text) return { blindIndices: [] };
           let lshIndices: string[] = [];
           let encryptedEmbedding: string | undefined;
-          try {
-            const embedding = await generateEmbedding(text);
-            const hasher = getLSHHasher(logger);
-            if (hasher && embedding) {
-              lshIndices = hasher.hash(embedding);
-              encryptedEmbedding = encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!);
-            }
-          } catch {
-            // Best-effort: word + entity trapdoors alone still surface the
-            // claim after the original is tombstoned (BM25-style recall). Same
-            // tolerance as cli/tr-cli.ts:701-704 and the auto-extraction path.
+          // Without the model, word and entity tags still find the memory.
+          const embedding = await generateEmbedding(text).catch(() => null);
+          const hasher = getLSHHasher(logger);
+          if (hasher && embedding) {
+            lshIndices = hasher.hash(embedding);
+            encryptedEmbedding = encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!);
           }
           return {
             blindIndices: searchTags(text, lshIndices, entityNames, encryptionKey!),
@@ -5202,7 +5196,8 @@ const plugin = {
           !isJobTurn({ ...asker, provider: asker?.messageProvider }) &&
           !/:subagent:/.test(asker?.sessionKey ?? '') &&
           parseSessionKey(asker?.sessionKey ?? '').form !== 'job';
-        if (relayTooOld()) return canUpdate ? tooOldNotice(ctx) : undefined;
+        // With only writes refused, recall still runs.
+        if (readsRefused()) return canUpdate ? tooOldNotice(ctx) : undefined;
         const built = await oncePerRun(event, ctx, async (dontKeep) => {
           let digest = '';
           const found = await keepNoticesUnlessDelivered((keep) =>
@@ -5492,7 +5487,7 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           if (relayTooOld() || memoryUnreachable()) {
-            api.logger.info(`before_compaction: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read`);
+            api.logger.info(`before_compaction: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
           markLogger = api.logger;
@@ -5534,9 +5529,10 @@ const plugin = {
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
+          if (relayTooOld()) api.logger.warn(`before_compaction: no session summary is saved: ${TOO_OLD}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || relayTooOld() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5550,7 +5546,7 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_compaction Crystal failed: ${llmErrorLabel(debriefErr)}`);
+            api.logger.warn(relayTooOld() ? `before_compaction: the session summary was not saved: ${TOO_OLD}` : `before_compaction Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
           api.logger.warn(`before_compaction extraction failed: ${llmErrorLabel(err)}`);
@@ -5582,7 +5578,7 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           if (relayTooOld() || memoryUnreachable()) {
-            api.logger.info(`before_reset: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read`);
+            api.logger.info(`before_reset: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
           markLogger = api.logger;
@@ -5634,9 +5630,10 @@ const plugin = {
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
+          if (relayTooOld()) api.logger.warn(`before_reset: no session summary is saved: ${TOO_OLD}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || relayTooOld() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5650,7 +5647,7 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
+            api.logger.warn(relayTooOld() ? `before_reset: the session summary was not saved: ${TOO_OLD}` : `before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
           api.logger.warn(`before_reset extraction failed: ${llmErrorLabel(err)}`);
@@ -5769,7 +5766,6 @@ export function __resetForTesting(): void {
   initPromise = null;
   initFailure = null;
   lshHasher = null;
-  lshInitFailed = false;
   masterPasswordCache = null;
   saltCache = null;
   cachedFactCount = null;

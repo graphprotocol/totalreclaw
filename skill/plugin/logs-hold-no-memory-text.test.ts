@@ -232,7 +232,6 @@ const ALLOWED = new Set([
   "index.ts: Import *: *",
   "index.ts: Import *: auto-resume failed: *",
   "index.ts: Hot-reload from credentials.json failed: *",
-  "index.ts: LSH hasher initialization failed (will use word-only indices): *",
   "index.ts: Embedding/LSH generation failed (falling back to word-only indices): *",
   "index.ts: Digest: tuning loop threw: *",
   "index.ts: Digest: background recompile threw: *",

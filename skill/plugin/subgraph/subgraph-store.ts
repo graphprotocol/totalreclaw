@@ -888,12 +888,29 @@ export interface BatchSubmitResult {
   groupResults: Array<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }>;
 }
 
+/**
+ * Asks the write path whether it takes this client; sends nothing. The answer
+ * is kept by `noteRelayResponse`, a failure is not the caller's business.
+ */
+export async function probeWrites(config: SubgraphStoreConfig): Promise<void> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (config.authKeyHex) headers['Authorization'] = `Bearer ${config.authKeyHex}`;
+  if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
+  await rpcWithRetry({
+    url: `${config.relayUrl}/v1/bundler`,
+    headers: buildRelayHeaders(headers),
+    method: 'pimlico_getUserOperationGasPrice',
+    params: [],
+  }).catch(() => {});
+}
+
 export async function submitFactBatchOnChain(
   protobufPayloads: Buffer[],
   config: SubgraphStoreConfig,
   /** `atomic`: one UserOp, never split. A forget must not land by halves (#934). */
   /** `beforeSend` runs right before each UserOp is sent and throws to stop it. */
-  opts: { atomic?: boolean; beforeSend?: () => void } = {},
+  /** `setAside`: split off a write the relay cannot take and store the rest. */
+  opts: { atomic?: boolean; setAside?: boolean; beforeSend?: () => void } = {},
 ): Promise<BatchSubmitResult> {
   if (!protobufPayloads.length) {
     return { txHash: '', userOpHash: '', success: true, batchSize: 0, errors: [], groupResults: [] };
@@ -905,7 +922,8 @@ export async function submitFactBatchOnChain(
     return { ...result, batchSize: 1, errors: [], groupResults: [{ ...result, batchSize: 1 }] };
   }
 
-  assertSendable(protobufPayloads);
+  const setAside = !!opts.setAside && !opts.atomic;
+  if (!setAside) assertSendable(protobufPayloads);
   assertDataEdgeOverride();
   if (!config.relayUrl) {
     throw new Error('Relay URL (TOTALRECLAW_SERVER_URL) is required for on-chain submission');
@@ -957,6 +975,7 @@ export async function submitFactBatchOnChain(
       let sent = false; // a group that never left is not unsure
       const beforeSend = opts.beforeSend
         && Object.assign(() => { opts.beforeSend!(); sent = true; }, opts.beforeSend);
+      assertSendable(group);
       const r = await runWithDataEdgeRetry(
         holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender, beforeSend),
       ).catch((err: unknown) => {
@@ -977,6 +996,7 @@ export async function submitFactBatchOnChain(
     };
     const { results, errors } = await groupAndStoreAdaptive(
       protobufPayloads, storeFn, maxCount, MAX_BATCH_BYTES, b => b.length,
+      setAside ? isRefusedWrite : undefined,
     );
     // Preserve the pre-#449 throw-on-failure contract: if NOTHING was stored,
     // surface the failure as a thrown error (e.g. an AA25-exhausted batch

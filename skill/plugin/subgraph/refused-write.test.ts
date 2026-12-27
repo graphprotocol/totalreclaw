@@ -10,7 +10,7 @@ import { isRefusedWrite, TOO_LARGE } from '../billing/too-old.js';
 import { searchTags } from '../crypto/vault-crypto.js';
 import { encryptToHex } from '../runtime/format-helpers.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
-import { encodeFactProtobufKeyed, submitFactOnChain } from './subgraph-store.js';
+import { deriveSmartAccountAddress, encodeFactProtobufKeyed, submitFactBatchOnChain, submitFactOnChain } from './subgraph-store.js';
 
 globalThis.fetch = (async () => { throw new Error('asked the network'); }) as typeof fetch;
 const err = await submitFactOnChain(Buffer.alloc(120_000), { relayUrl: 'https://relay.test' } as never).catch((e: unknown) => e);
@@ -24,6 +24,48 @@ const named = searchTags('billing service', buckets, ['Initech'], key);
 assert.ok(named.includes(buckets[0]) && named.length === searchTags('billing service', buckets, [], key).length + 1);
 assert.equal(searchTags('billing service', [], ['Initech'], key).length, named.length - 1);
 for (const name of ['', '   ']) searchTags('billing service', buckets, [name, 'Initech'], key);
+
+// Through the real batch path: the write that cannot be taken stays out, the others land.
+const phrase = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+const account = await deriveSmartAccountAddress(phrase);
+const landed: string[] = [];
+globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+  const body = JSON.parse(String(init?.body));
+  const rpc = (result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result }));
+  if (!String(url).startsWith('https://relay.test')) {
+    return rpc(body.method === 'eth_getCode' ? '0x60' : `0x${'0'.repeat(24)}${'a'.repeat(40)}`);
+  }
+  if (body.method === 'pimlico_getUserOperationGasPrice') return rpc({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
+  if (body.method === 'eth_call') return rpc('0x0');
+  if (body.method === 'pm_sponsorUserOperation') {
+    // The relay cannot take any operation that holds this record.
+    if (body.params[0].callData.includes(Buffer.from('badrecord').toString('hex'))) {
+      return new Response(JSON.stringify({ error_code: 'payload_too_large' }), { status: 400 });
+    }
+    return rpc({
+      callGasLimit: '0x1', verificationGasLimit: '0x1', preVerificationGas: '0x1',
+      paymaster: `0x${'b'.repeat(40)}`, paymasterData: '0x', paymasterVerificationGasLimit: '0x1', paymasterPostOpGasLimit: '0x1',
+    });
+  }
+  if (body.method === 'eth_sendUserOperation') { landed.push(body.params[0].callData); return rpc(`0x${'1'.repeat(64)}`); }
+  return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
+}) as typeof fetch;
+const config = { relayUrl: 'https://relay.test', rpcUrl: 'https://rpc.test', mnemonic: phrase, chainId: 100, dataEdgeAddress: `0x${'c'.repeat(40)}` } as never;
+const record = (id: string) => encodeFactProtobufKeyed({
+  id, timestamp: '2026-01-01T00:00:00.000Z', owner: account, encryptedBlob: encryptToHex(id, key),
+  blindIndices: buckets, decayScore: 1, source: 'x', contentFp: '0'.repeat(64), agentId: 'x',
+});
+for (const bad of [record('badrecord'), Buffer.concat([record('huge'), Buffer.alloc(120_000)])]) {
+  landed.length = 0;
+  const batch = [record('first'), bad, record('third')];
+  const result = await submitFactBatchOnChain(batch, config, { setAside: true });
+  assert.deepEqual(result.stored, [batch[0], batch[2]]);
+  assert.ok(result.errors.length === 1 && isRefusedWrite(result.errors[0]), result.errors.join(' | '));
+  // With a removal among them nothing is split off: all or nothing.
+  landed.length = 0;
+  await assert.rejects(submitFactBatchOnChain(batch, config), isRefusedWrite);
+  assert.equal(landed.length, 0);
+}
 
 // How many different words one memory can hold (keyed tags, one 640d vector).
 const size = (words: number) => {

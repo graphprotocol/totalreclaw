@@ -334,11 +334,17 @@ async function rewriteWithMutation(
         .map((e) => e.name)
         .filter((n): n is string => typeof n === 'string' && n.length > 0)
     : [];
+  // A missing embedding model is handled inside. What fails here fails the
+  // change: a row without search tags could never be found again.
   let regenerated: { blindIndices: string[]; encryptedEmbedding?: string };
   try {
     regenerated = await deps.generateIndices(next.text, entityNames);
-  } catch {
-    regenerated = { blindIndices: [] };
+  } catch (err) {
+    return {
+      success: false,
+      fact_id: factId,
+      error: `Failed to build search tags, nothing was changed: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 
   const tombstonePayload: FactPayload = {

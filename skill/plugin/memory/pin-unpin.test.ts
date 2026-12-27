@@ -734,7 +734,7 @@ async function runTests(): Promise<void> {
     assert(indicesCaptured !== null && indicesCaptured!.length === 3, 'trap-guard: three word trapdoors generated');
   }
 
-  // Defensive: if generateIndices throws, the op still succeeds with empty indices
+  // If generateIndices throws, nothing changes: a row without tags could not be found
   {
     const state: MockState = { facts: new Map(), submittedBatches: [] };
     const canonical = JSON.stringify({
@@ -748,8 +748,8 @@ async function runTests(): Promise<void> {
       },
     });
     const result = await pin('trap-throws', 'pinned', deps);
-    assertEq(result.success, true, 'trap-throws: pin still succeeded');
-    assertEq(state.submittedBatches.length, 1, 'trap-throws: batch still submitted');
+    assertEq(result.success, false, 'trap-throws: pin fails');
+    assertEq(state.submittedBatches.length, 0, 'trap-throws: nothing submitted');
   }
 
   // Supersession link: the new canonical claim has `sup` equal to the old id

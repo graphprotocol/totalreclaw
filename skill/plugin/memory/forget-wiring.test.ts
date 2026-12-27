@@ -37,7 +37,7 @@ const wiring: Array<[string, string, RegExp]> = [
   ['search hides them', index, /justRemoved\([^\n]*recentWrites\)\) continue;[\s\S]*?\(id\) => blobs\.get\(id\) \?\? ''/],
   ['get hides it', index, /hiddenRows\(subgraphOwner, \[row\], forgottenList\(\), recentWrites\)/],
   ['pin and retype see the saved list', index, /\}, recentWrites, forgottenList\(\)\);/],
-  ['the batch write can be stopped', index, /submitFactBatchOnChain\(pendingPayloads, batchConfig, \{ beforeSend \}\)/],
+  ['the batch write can be stopped', index, /submitFactBatchOnChain\(pendingPayloads, batchConfig, \{ beforeSend, setAside: queuedRemovals\.length === 0 \}\)/],
   ['tr remember refuses', cli, /ctx\.forgotten\.size > 0 && checkWrite\(guardCore\(\), text, null, ctx\.forgotten\.entries\(\)\)\) \{\s*die\(/],
   ['tr forget uses the saved list', cli, /list: ctx\.forgotten,/],
   ['the user is told once when the sensitive-data check cannot run', index, /return withDigest\(withDigest\(found, digest\), notice\);/],
