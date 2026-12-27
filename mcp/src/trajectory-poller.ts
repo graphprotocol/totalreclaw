@@ -719,8 +719,9 @@ export function startTrajectoryPoller(
       }
       const due = () => suspects.filter((s) => throughAt > s.at && Date.now() >= s.next);
       for (const suspect of closed ? [] : due().slice(0, DOWN_AFTER_REJECTED)) {
-        // The one before it can have found that the service takes no write now.
-        if (Date.now() < suspect.next) continue;
+        // The one before it can have found that the service takes no write now,
+        // or was dropped.
+        if (Date.now() < suspect.next || throughAt <= suspect.at) continue;
         const where = await verdicts(suspect.file, suspect.turns);
         if (where.includes('unknown')) continue;
         if (!stillMine()) return;
@@ -757,6 +758,8 @@ export function startTrajectoryPoller(
           if (failure.why === 'rejected' || suspect.refusals >= PERSIST_MAX_REFUSALS) {
             dropSuspects(suspect.file, 1, 'the service cannot take this write');
             settle();
+            // One write that passed drops one fact: the others wait for a new one.
+            for (const other of suspects) other.at = Date.now();
             continue;
           }
           suspect.id = notStored?.unconfirmed.get(suspect.fact);
@@ -775,68 +778,45 @@ export function startTrajectoryPoller(
       let extractionsThisPoll = 0;
       const MAX_EXTRACTIONS_PER_POLL = 1;
 
-      // What is left of a window, in one rule. Stored is done. Refused alone
-      // waits for another write to pass and is set aside only when refused again
-      // after one (see `suspects`). Anything else is thrown: it waits with the
-      // pause of its reason. Refusals in a row with nothing through mean that the
-      // service takes nothing: then all that is not stored waits.
+      // One write the service cannot take must not drop the other facts of its
+      // window: each is then sent alone, and only what is refused alone is set
+      // aside. Anything else that fails is thrown for the usual retry.
       const persist = async (file: string, facts: ExtractedFactLike[], turns: ReaderTurn[]): Promise<number> => {
         const rejected = (e: unknown): e is FactsNotStoredError =>
           e instanceof FactsNotStoredError && e.failure.why === 'rejected';
-        // Since these were first refused, or in this attempt.
-        let through = throughAt > (held.get(file)?.refusedAt ?? Infinity);
-        let stored = 0;
-        const send = async (some: ExtractedFactLike[]): Promise<void> => {
-          stored += await deps.persistFacts(some);
+        const send = async (some: ExtractedFactLike[]): Promise<number> => {
+          const stored = await deps.persistFacts(some);
           rejectedInRow = 0;
           through = true;
           throughAt = Date.now();
-        };
-        let open: ExtractedFactLike[];
-        // True once any fact of the window is stored or settled: it is then not
-        // extracted again.
-        let someStored: boolean;
-        let refusal: FactsNotStoredError;
-        try {
-          await send(facts);
           return stored;
-        } catch (err) {
-          if (!rejected(err)) throw err;
-          refusal = err;
-          open = err.remaining;
-          someStored = !!err.someStored;
-        }
+        };
+        // Once a write got through, since these facts were first refused or in
+        // this attempt, a refusal is about its fact.
+        let through = throughAt > (held.get(file)?.refusedAt ?? Infinity);
+        /** True when this refusal, after the one before, says the service takes nothing. */
+        const serviceDown = () => {
+          if (through) return false;
+          if (Date.now() - rejectedAt > REJECTED_IN_ROW_MS) rejectedInRow = 0;
+          rejectedAt = Date.now();
+          return ++rejectedInRow >= DOWN_AFTER_REJECTED;
+        };
+        // Refused alone and not yet judged.
         const bad: ExtractedFactLike[] = [];
-        for (let i = 0; i < open.length; i++) {
-          try {
-            // One fact was already sent alone.
-            if (open.length === 1) throw refusal;
-            await send([open[i]!]);
-            someStored = true;
-          } catch (one) {
-            if (!rejected(one)) {
-              const known = one instanceof FactsNotStoredError ? one : undefined;
-              throw new FactsNotStoredError(
-                [...(known?.remaining ?? [open[i]!]), ...open.slice(i + 1), ...bad],
-                known?.failure ?? { why: 'other' },
-                known?.unconfirmed ?? new Map(),
-                someStored || !!known?.someStored,
-              );
-            }
-            bad.push(open[i]!);
-            if (through) continue;
-            if (Date.now() - rejectedAt > REJECTED_IN_ROW_MS) rejectedInRow = 0;
-            rejectedAt = Date.now();
-            if (++rejectedInRow < DOWN_AFTER_REJECTED) continue;
-            downUntil = Date.now() + DOWN_WAIT_MS;
-            deps.logger.warn(
-              `extractd: the service refused ${rejectedInRow} writes in a row; nothing is read for ${DOWN_WAIT_MS / 60_000} minutes`,
-            );
-            // The refused facts go last: the next try sends the others before them.
-            throw new FactsNotStoredError([...open.slice(i + 1), ...bad], { why: 'rejected' }, new Map(), someStored);
-          }
-        }
-        if (bad.length > 0) {
+        const setAside = () => {
+          if (bad.length === 0) return;
+          // One write that passed drops once: what is left needs a new one.
+          const kept = held.get(file);
+          if (kept?.refusedAt !== undefined) kept.refusedAt = Date.now();
+          deps.logger.error(
+            `extractd: ${path.basename(file)}: the service cannot take this write; ${bad.length} facts dropped`,
+          );
+          bad.length = 0;
+        };
+        // Dropped only when a write got through; else they wait for one that does.
+        const judge = () => {
+          if (through) return setAside();
+          if (bad.length === 0) return;
           deps.logger.warn(
             `extractd: ${path.basename(file)}: the service cannot take this write; ${bad.length} facts wait until another write passes`,
           );
@@ -848,8 +828,61 @@ export function startTrajectoryPoller(
           for (const oldest of suspects.splice(0, Math.max(0, suspects.length - MAX_SUSPECTS))) {
             dropSuspects(oldest.file, 1, 'too many facts wait');
           }
+          bad.length = 0;
+        };
+        try {
+          return await send(facts);
+        } catch (err) {
+          if (!rejected(err)) throw err;
+          const open = err.remaining;
+          let stored = 0;
+          // True once any fact of the window is stored or settled: it is then
+          // not extracted again.
+          let someStored = !!err.someStored;
+          const down = (rest: ExtractedFactLike[]) => {
+            downUntil = Date.now() + DOWN_WAIT_MS;
+            deps.logger.warn(
+              `extractd: the service refused ${rejectedInRow} writes in a row; nothing is read for ${DOWN_WAIT_MS / 60_000} minutes`,
+            );
+            // The refused facts go last: the next try sends the others before them.
+            return new FactsNotStoredError([...rest, ...bad], { why: 'rejected' }, new Map(), someStored);
+          };
+          if (open.length === 1) {
+            bad.push(open[0]);
+            if (serviceDown()) throw down([]);
+          } else {
+            let inRow = 0;
+            for (let i = 0; i < open.length; i++) {
+              try {
+                stored += await send([open[i]]);
+                someStored = true;
+                inRow = 0;
+                setAside();
+              } catch (one) {
+                if (rejected(one)) {
+                  bad.push(open[i]);
+                  if (serviceDown()) throw down(open.slice(i + 1));
+                  // Two in a row, also after a write that passed: at most
+                  // these two are set aside now, and the rest waits.
+                  if (++inRow >= DOWN_AFTER_REJECTED && i + 1 < open.length) {
+                    setAside();
+                    throw new FactsNotStoredError(open.slice(i + 1), { why: 'other' }, new Map(), someStored);
+                  }
+                  continue;
+                }
+                const known = one instanceof FactsNotStoredError ? one : undefined;
+                throw new FactsNotStoredError(
+                  [...(known?.remaining ?? [open[i]]), ...open.slice(i + 1), ...bad],
+                  known?.failure ?? { why: 'other' },
+                  known?.unconfirmed ?? new Map(),
+                  someStored || !!known?.someStored,
+                );
+              }
+            }
+          }
+          judge();
+          return stored;
         }
-        return stored;
       };
 
       // Store the facts of a window and move the mark past it. What is not
