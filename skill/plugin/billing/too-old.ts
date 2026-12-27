@@ -32,9 +32,11 @@ let refusedInRow = 0;
 let downAt: number | undefined;
 
 // The count stays after the hour: only a write that lands shows that the relay
-// takes writes again, and until then the next refusal leaves its turns unread.
+// takes writes again, and until then a refusal leaves its turns unread. Every
+// second one starts a new hour, so that one memory the relay refuses, read
+// first each time, cannot hold back the sessions behind it for good.
 export function noteWriteRefused(): void {
-  if (++refusedInRow >= 2) downAt = Date.now();
+  if (++refusedInRow % 2 === 0) downAt = Date.now();
 }
 export function noteWriteSent(): void {
   refusedInRow = 0;
@@ -72,4 +74,4 @@ export const relayTooOld = (): boolean => refused('subgraph') || refused('bundle
 export const nothingCanBeSaved = (): boolean => relayTooOld() || writesDown();
 export const whyNothingIsSaved = (): string => (relayTooOld() ? TOO_OLD : WRITES_DOWN);
 /** A refused write that is given up: one bad memory, not a relay that takes nothing. */
-export const isDroppedWrite = (err: unknown): boolean => isRefusedWrite(err) && !writesDown();
+export const isDroppedWrite = (err: unknown): boolean => isRefusedWrite(err) && refusedInRow < 2;

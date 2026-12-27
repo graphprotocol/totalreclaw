@@ -67,7 +67,7 @@
  *   text free of trigger markers.
  */
 
-import { isRefusedWrite } from '../billing/too-old.js';
+import { isDroppedWrite, isRefusedWrite } from '../billing/too-old.js';
 import { failureLabel } from '../extraction/store-plan.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -618,6 +618,10 @@ export function startTrajectoryPoller(
               break;
             }
             // A write the relay cannot take is tried once: these messages are done.
+            if (isRefusedWrite(err) && !isDroppedWrite(err)) {
+              deps.logger.warn(`extractd: ${failureLabel(err)}`);
+              break;
+            }
             if (isRefusedWrite(err)) {
               deps.logger.warn(`extractd: a write was refused; ${batch.length} messages are not read again`);
               failures.clear(file);

@@ -204,7 +204,7 @@ import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-con
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
-import { isDroppedWrite, isRefusedWrite, noteRelayResponse, nothingCanBeSaved, readsRefused, relayTooOld, TOO_OLD, whyNothingIsSaved } from './billing/too-old.js';
+import { isDroppedWrite, isRefusedWrite, noteRelayResponse, nothingCanBeSaved, readsRefused, relayTooOld, TOO_OLD, whyNothingIsSaved, WRITES_DOWN, writesDown } from './billing/too-old.js';
 import {
   setBillingCacheAccount,
   readBillingCache,
@@ -651,7 +651,7 @@ async function extractUnread(
           if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
           continue;
         }
-        const given = storing || nothingCanBeSaved() ? 0 : resetMark?.failed();
+        const given = storing || nothingCanBeSaved() || isRefusedWrite(err) ? 0 : resetMark?.failed();
         if (given) logger.warn(`${hook}: the model failed twice at the same place; ${given} messages given up`);
         storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
@@ -3221,7 +3221,12 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     getById,
     store: (input) =>
       unlessTooOld(
-        async () => ((await unreachable()) ? { ok: false, stored: 0, error: UNREACHABLE_WRITE } : store(input)),
+        async () => {
+          if (await unreachable()) return { ok: false, stored: 0, error: UNREACHABLE_WRITE };
+          const result = await store(input);
+          // Not "save it shorter": a relay that takes nothing is not this memory's fault.
+          return !result.ok && writesDown() ? { ...result, error: WRITES_DOWN } : result;
+        },
         () => ({ ok: false, stored: 0, error: TOO_OLD }),
       ),
     curate: (input) =>
@@ -5492,7 +5497,7 @@ const plugin = {
                   return;
                 }
                 // A used-up allowance or a too old version is no failure of this part: it is read later.
-                if (quotaUsedUp() || nothingCanBeSaved() || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
+                if (quotaUsedUp() || nothingCanBeSaved() || isRefusedWrite(err) || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
                 const tries = extractionFailures.failed(session);
                 const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
                 if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {

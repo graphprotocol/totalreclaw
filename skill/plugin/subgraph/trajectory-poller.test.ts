@@ -832,10 +832,13 @@ async function runTests(): Promise<void> {
       isUnreachable: () => down,
       runExtraction: async () => { twoAsked++; return [{ text: 'x', importance: 8 }]; },
       mayRead: async () => true,
-      persistFacts: async () => { down = true; throw new Error('Relay returned HTTP 400'); },
+      persistFacts: async () => { down = true; throw new Error('This memory was not stored: the service could not read what was sent.'); },
     }, async (h) => {
       await h.pollOnce();
       assertEq(twoAsked, 1, 'down: no model call for the next session');
+      down = false;
+      await h.pollOnce();
+      assert(twoAsked >= 2, 'and what was refused while down is read again');
     });
 
     const old = path.join(TMP, 'home-old');

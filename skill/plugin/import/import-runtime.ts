@@ -980,7 +980,7 @@ async function handleChunkImport(
   }
 
   // Refused, and not one memory stored: the whole of it is left for a resume.
-  if (notSendable && totalStored === 0) {
+  if (notSendable && totalStored === 0 && !aborted()) {
     storeError ??= NOTHING_STORED;
     for (const i of todo) {
       unread.add(i);
