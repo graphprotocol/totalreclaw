@@ -1158,3 +1158,46 @@ def test_the_time_is_written_after_each_operation(env, monkeypatch):
     _run(env, content=_many(20), confirm_token=preview["confirm_token"])
     assert events.count("operation") == 2
     assert all(events[i + 1] == "time" for i, e in enumerate(events) if e == "operation") and events[0] == "time"
+
+
+def test_a_token_of_a_run_that_waited_needs_a_later_message(background, monkeypatch):
+    env, gate = background
+    gate.set()
+
+    def broken(text):
+        raise OSError("no model")
+
+    content = _many()
+    preview = _run(env, content=content)
+    _answer()
+    monkeypatch.setattr(own_export, "LAST_SEND_WAIT_S", 0.2)
+    _last_send(env).write_text(str(int(time.time() * 1000)))
+    monkeypatch.setattr(own_export, "get_embedding", broken)
+    started = _run(env, content=content, confirm_token=preview["confirm_token"])
+    assert "It stops if Hermes stops" in started["message"]
+    run = next(iter(own_export._runs.values()))
+    _wait(run)
+    _answer()  # a message before the list was read
+    read = own_export.status_of(run.import_id, CONV)
+    assert read["error"] == "model_not_loaded"
+    monkeypatch.setattr(own_export, "get_embedding", lambda text: None)
+    assert _run(env, content=content) == read  # the finished run is answered once more
+    soon = _run(env, content=content, confirm_token=read["confirm_token"], include_sensitive=[1])
+    assert soon["error"] == "confirmation_too_soon" and env[1] == []
+
+
+def test_an_error_of_a_run_that_waited_is_said(background, monkeypatch, caplog):
+    env, gate = background
+    gate.set()
+    content = _many()
+    preview = _run(env, content=content)
+    _answer()
+    monkeypatch.setattr(own_export, "LAST_SEND_WAIT_S", 0.2)
+    _last_send(env).write_text(str(int(time.time() * 1000)))
+    env[0].export_all = AsyncMock(side_effect=OSError("no answer"))
+    _run(env, content=content, confirm_token=preview["confirm_token"])
+    run = next(iter(own_export._runs.values()))
+    _wait(run)
+    answer = own_export.status_of(run.import_id, CONV)
+    assert answer["error"] == "no answer" and not answer["finished"] and env[1] == []
+    assert "totalreclaw_import_from failed: OSError" in caplog.text

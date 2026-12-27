@@ -32,8 +32,9 @@ from ..client import BatchIds, BatchStoreError, batch_outcome_flags
 from ..embedding import get_embedding
 from ..forget_write import core_check, ledger_entries, write_hit
 from ..operations import MAX_BATCH_BYTES, MAX_BATCH_GROUP_COUNT, estimate_payload_bytes
-from ..relay import CLIENT_TOO_OLD_TEXT, RelayClientTooOld, RelayWriteQuotaExceeded
-from ..unreachable import leave_call
+from ..agent.read_block import read_block_tool_payload
+from ..relay import CLIENT_TOO_OLD_TEXT, RelayClientTooOld, RelayReadBlocked, RelayWriteQuotaExceeded
+from ..unreachable import failure, leave_call
 from ..write_gate import ledger_for
 from .relay_wait import refused_wait, send_when_free
 from .paths import own_export_refusal
@@ -448,6 +449,10 @@ def _sort(
 
 
 KEEP_FILE = "Keep the file and import it again."
+
+STOPS_WITH_HERMES = (
+    "It stops if Hermes stops, and a one-shot command ends before it is done: use a chat that stays open."
+)
 
 REMEMBER_ONE = "To store a forgotten one anyway, the user can tell the agent to remember it."
 
@@ -1103,6 +1108,14 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
                 _grants.pop(next(iter(_grants)))
             return token
 
+        def token(confirmed: bool) -> dict:
+            if background is None:
+                return {"confirm_token": issue(confirmed)}
+            # Made when the answer is read: a yes counts only after a message
+            # the user writes once the list is there.
+            background.token = lambda: issue(confirmed)
+            return {}
+
         def monthly(fits: int, over: int) -> dict:
             return {"limit": limit, "used": used, "this_import_uses": fits, "do_not_fit": over}
 
@@ -1125,7 +1138,7 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
             return {
                 "success": True, "complete": complete, "finished": finished, "imported": 0,
                 **_counts(file, sorted_),
-                **({"confirm_token": issue(False)} if left_out else {}),
+                **(token(False) if left_out else {}),
                 "notes": notes,
                 "message": f"There is nothing new to import from this file. {ending}".rstrip(),
             }
@@ -1161,7 +1174,7 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
             logger.warning("import: the search model did not load (%s)", type(e).__name__)
             return {
                 "success": False, "complete": False, "finished": False, "imported": 0,
-                "error": "model_not_loaded", "confirm_token": issue(True), "message": MODEL_NOT_LOADED,
+                "error": "model_not_loaded", **token(True), "message": MODEL_NOT_LOADED,
             }
         if background is not None:  # the run that waited goes on with the writes
             items = to_store[:fits]
@@ -1204,7 +1217,9 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
             run = _Run(import_id, account, conversation_id, asker, len(file["memories"]), digest=digest,
                        chat=chat or ("session", conversation_id), paired=still_paired)
             _launch(run, wait_and_go, held.pop()[0])  # the run releases the lock
-            return {**_progress_answer(run), "notes": [WAITED_NOTE]}
+            progress = _progress_answer(run)
+            progress["message"] = f"{progress['message']} {STOPS_WITH_HERMES}"
+            return {**progress, "notes": [WAITED_NOTE]}
         waited = await _wait_for_last_send(client)
         if waited is None:
             return _refuse("import_already_running", ALREADY_RUNNING)
@@ -1242,6 +1257,8 @@ class _Run:
     stop: bool = False
     answer: Optional[dict] = None
     task: Any = None
+    #: Makes the confirm_token of the answer, once somebody reads it.
+    token: Any = None
 
     def mine(self, conversation_id: Optional[str], chat: Optional[tuple] = None) -> bool:
         """The chat, and the person, that said yes."""
@@ -1300,7 +1317,11 @@ def _progress_answer(run: _Run) -> dict:
 
 
 def _answer_of(run: _Run) -> dict:
-    return _progress_answer(run) if run.running() else {"import_id": run.import_id, **(run.answer or {})}
+    if run.running():
+        return _progress_answer(run)
+    if run.token and not run.stop:
+        run.answer["confirm_token"], run.token = run.token(), None
+    return {"import_id": run.import_id, **(run.answer or {})}
 
 
 def status_of(
@@ -1365,6 +1386,12 @@ def _launch(run: "_Run", answer, release) -> None:
         leave_call()  # a silent read of the call that started it is not its own
         try:
             run.answer = await answer(run)
+        except Exception as e:  # noqa: BLE001 - as a call of this import answers it
+            logger.error("totalreclaw_import_from failed: %s", type(e).__name__)
+            said = read_block_tool_payload(e, None) if isinstance(e, RelayReadBlocked) else failure(e)
+            run.answer = {
+                "success": False, "imported": run.stored, "complete": False, "finished": False, **said,
+            }
         finally:
             end()
 
@@ -1418,6 +1445,5 @@ def _start(client, file, sorted_, items, over, notes, monthly, digest, conversat
     _launch(run, write, release)
     return {**_progress_answer(run), "monthly": monthly, "notes": notes, "message": (
         f"The import started and runs in the background: 0 of {run.total:,}, NOT finished. Call this "
-        f"again later to see the progress. It stops if Hermes stops, and a one-shot command ends before "
-        f"it is done: use a chat that stays open. {KEEP_FILE}"
+        f"again later to see the progress. {STOPS_WITH_HERMES} {KEEP_FILE}"
     )}
