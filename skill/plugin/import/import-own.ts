@@ -19,7 +19,7 @@ import { buildV1ClaimBlob } from '../extraction/claims-helper.js';
 import { isRefusedWrite } from '../billing/too-old.js';
 import { checkWrite, mustDrop, type ForgottenList, type GuardCore } from '../forget/guard.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
-import { memoryDecision } from '../forget/pii-check.js';
+import { memoryDecision, piiDecision } from '../forget/pii-check.js';
 import { fieldsOf } from '../memory/sensitive.js';
 import { lastSendFile, noteSend, sentJustNow, waitForLastSend } from './last-send.js';
 
@@ -273,9 +273,9 @@ function otherTexts(m: FileMemory): Record<string, string> {
 /** Keys whose values are ids and fixed codes, not memory content. */
 const CODE_KEYS = new Set(['subtype', 'session_id', 'source_message_ids', 'import_source']);
 
-/** The values that are read together: no key names, ids or codes between "PIN code" and "4821". */
+/** What is read together: names, details and their key names; no ids or codes. */
 const content = (all: Record<string, string>): Record<string, string> =>
-  Object.fromEntries(Object.entries(all).filter(([name]) => name.startsWith('entity ') || /^metadata \d/.test(name)));
+  Object.fromEntries(Object.entries(all).filter(([name]) => name.startsWith('entity ') || name.startsWith('metadata ')));
 
 interface Item {
   /** 1-based place among the readable memories. */
@@ -378,10 +378,16 @@ const covers = (kept: Shape, copy: Shape): boolean =>
 /** The category that keeps a memory out, or undefined. */
 function sensitiveIn(memory: FileMemory): string | undefined {
   const free = otherTexts(memory);
-  // All free text of the memory together, as for our own writes: "PIN code" and "4821".
-  const together = fieldsOf({ text: memory.text, reasoning: memory.reasoning }, content(free));
-  const pii = memoryDecision({ ...together, others: free });
-  return pii.decision === 'block' ? String(pii.category) : undefined;
+  // The content is read together, as for our own writes: "PIN code" and "4821".
+  const joined = content(free);
+  const together = memoryDecision(fieldsOf({ text: memory.text, reasoning: memory.reasoning }, joined));
+  if (together.decision === 'block') return String(together.category);
+  // Ids and codes: each on its own.
+  for (const [name, value] of Object.entries(free)) {
+    const alone = name in joined ? undefined : piiDecision(value);
+    if (alone?.decision === 'block') return String(alone.category);
+  }
+  return undefined;
 }
 
 function tooLarge(deps: OwnImportDeps, memory: FileMemory): boolean {

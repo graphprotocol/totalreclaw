@@ -77,6 +77,14 @@ const run = (w: World, file: string, args: Partial<Parameters<typeof importOwnEx
 const many = Array.from({ length: 70 }, (_, i) => fact(i + 1));
 const manyFile = write('many.json', many);
 
+// A key name is read with its value; an id is not read with the text.
+{
+  const found = await run(world(), write('key.json', [fact(1, { metadata: { 'my bank PIN code': '4821' } })]), {});
+  assert.equal(found.sensitive_left_out, 1);
+  const id = await run(world(), write('id.json', [fact(1, { text: 'My bank PIN code', metadata: { session_id: '4821' } })]), {});
+  assert.equal(id.sensitive_left_out, 0);
+}
+
 // Rule 15: a run soon after a send waits; the preview says so and does not.
 {
   let now = Date.parse('2026-10-01T00:00:00Z');
