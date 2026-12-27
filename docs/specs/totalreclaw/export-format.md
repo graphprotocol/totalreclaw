@@ -4,7 +4,7 @@ What `totalreclaw_export` of the MCP server writes. A later import reads it. Cod
 
 ## What is in it
 
-Every ACTIVE memory of the account, decrypted on the user's computer, oldest first. Not in it: removed (tombstoned) rows, memories this process has forgotten that the index still lists, and the plugin's digest rows. Session summaries are ordinary memories of type `summary`.
+Every ACTIVE memory of the account, decrypted on the user's computer, oldest first. Not in it: removed (tombstoned) rows, memories on the forgotten list, and the plugin's digest rows. Session summaries are ordinary memories of type `summary`.
 
 A read that fails is an error and nothing is written. Rows that cannot be decrypted are counted in `unreadable`, and the export then has `incomplete: true`.
 
@@ -41,7 +41,7 @@ Only `id`, `text` and `type` are always there. An absent key means the memory ha
 | `pinned` | `true` when pinned |
 | `import_source`, `session_id`, `agent_name` | provenance |
 
-The key names are those of the Hermes export. Hermes writes fewer keys and short type names (`pref`, `rule`, `goal`, `epi`, `sum`), so an import must accept both.
+The key names are those of the Hermes export. Hermes writes fewer keys and short type names (`pref`, `rule`, `goal`, `epi`, `sum`), so an import must accept both. The OpenClaw export (`tr export`) is a different shape: an array of `{ id, text, metadata, created_at }`.
 
 ## Markdown
 
