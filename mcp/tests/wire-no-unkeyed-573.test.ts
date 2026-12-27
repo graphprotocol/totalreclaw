@@ -12,15 +12,15 @@
  * The DataEdge calldata is the protobuf verbatim, so each write buffer is
  * scanned as raw bytes and as hex.
  *
- * Banned set: every legacy unkeyed value (the fixture's `legacy_sha256`, plus
- * legacy core output recomputed for the corpus). Positive controls push a
+ * Banned set: the fixture's `legacy_sha256`, plus the unkeyed word, entity and
+ * fingerprint values recomputed here for the corpus. Positive controls push a
  * banned value through the same pipeline and the same scan, in both forms.
  *
  * Self-hosted (HTTP) mode is not driven here: it runs through
  * `@totalreclaw/client` and is a documented carve-out.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { KeyedTagger } from '../src/subgraph/keyed-tags';
 import { LSHHasher } from '../src/subgraph/lsh';
 import { deriveKeys, deriveLshSeed, encrypt, decrypt } from '../src/subgraph/crypto';
@@ -82,14 +82,14 @@ const addBanned = (h: string) => banned.add(h.toLowerCase());
 for (const k of ['tokens', 'stems', 'entities', 'lsh']) for (const h of fx.legacy_sha256[k]) addBanned(h);
 addBanned(fx.legacy_sha256.marker);
 addBanned(sha256('type:digest'));
+/** The unkeyed values an older client made. Core no longer has the functions. */
 {
-  const legacyLsh = core.WasmLshHasher.withParams(Buffer.from(lshSeed).toString('hex'), DIMS, 20, 32);
+  const normalized = (t: string) => t.normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
   for (const t of TEXTS) {
-    for (const h of core.generateBlindIndices(t)) addBanned(h);
-    addBanned(core.generateContentFingerprint(t, keyed.dedupKey.toString('hex')));
+    for (const word of t.toLowerCase().split(/[^\p{L}\p{N}]+/u)) if (word.length >= 2) addBanned(sha256(word));
+    addBanned(createHmac('sha256', keyed.dedupKey).update(normalized(t)).digest('hex'));
   }
   for (const n of NAMES) addBanned(sha256('entity:' + core.normalizeEntityName(n)));
-  for (const e of EMBEDDINGS) for (const h of legacyLsh.hash(new Float64Array(e))) addBanned(h);
 }
 
 type Form = 'raw' | 'hex';
@@ -382,12 +382,10 @@ describe('positive controls (separate captures, same pipeline, same scan helper)
     expect(hits).toContainEqual([legacyTag, 'raw']);
   });
 
-  test('hex form: a payload built by the legacy core encoder through the capturing submit seam is reported as hex, not raw', async () => {
-    const legacyPayload = core.encodeFactProtobuf(JSON.stringify({
-      id: 'control', timestamp: '2026-11-25T12:00:00.000Z', owner: SA, encrypted_blob_hex: '00ff',
-      blind_indices: [legacyTag], decay_score: 1, source: 's', content_fp: '', agent_id: 'a', encrypted_embedding: null, version: 4,
-    }));
-    await submit(() => controlWrites)([Buffer.from(legacyPayload)]);
+  test('hex form: a record that holds a legacy value is reported when it reaches the submit step', async () => {
+    // Field 5 (a search tag), as an older client wrote it.
+    const legacyPayload = Buffer.concat([Buffer.from([0x2a, legacyTag.length]), Buffer.from(legacyTag, 'ascii')]);
+    await submit(() => controlWrites)([legacyPayload]);
     const hits = controlWrites.flatMap((w) => scan(w));
     expect(hits).toContainEqual([legacyTag, 'hex']);
     expect(hits).toContainEqual([legacyTag, 'raw']); // a protobuf carries the tag as plain ASCII bytes too

@@ -5,11 +5,9 @@
  * the Rust core; see `fixtures/generate-outer-protobuf-fixture.py`) and
  * asserts, for the same inputs:
  *
- *   1. the MCP server keyed encoder (`mcp/src/subgraph/protobuf.ts`,
- *      internal#573) is byte-identical to the WASM core keyed encoder
- *      (`encodeFactProtobufKeyed`), and the WASM legacy encoder
- *      (`encodeFactProtobuf`, kept for the parked OpenClaw plugin) is still
- *      byte-identical to the fixture;
+ *   1. the MCP server encoder (`mcp/src/subgraph/protobuf.ts`, keyed,
+ *      internal#573) is byte-identical to the keyed WASM core encoder, with the
+ *      fixture's field layout plus field 14;
  *   2. SimpleAccount calldata built the way the MCP runtime builds it
  *      (viem `encodeFunctionData` with the SimpleAccount v0.7 ABI) and the
  *      way core builds it (WASM `encodeSingleCallTo` / `encodeBatchCallTo`)
@@ -46,7 +44,6 @@ const require = createRequire(import.meta.url);
 const wasm = require(
   join(__dirname, '..', '..', 'rust', 'totalreclaw-core', 'pkg', 'totalreclaw_core.js'),
 ) as {
-  encodeFactProtobuf: (json: string) => Uint8Array;
   encodeFactProtobufKeyed: (json: string) => Uint8Array;
   encodeTombstoneProtobufKeyed: (id: string, owner: string) => Uint8Array;
   encodeSingleCallTo: (payload: Uint8Array, dataEdgeAddress: string) => Uint8Array;
@@ -241,8 +238,6 @@ function runTests(): void {
     );
     const comparable = (b: Buffer) => (isDeletion ? withoutTimestamp(b) : b).toString('hex');
     assertEqHex(comparable(mcpBytes), comparable(wasmKeyed), `${v.name}: MCP keyed encoder byte-identical to WASM keyed encoder`);
-    const wasmBytes = Buffer.from(wasm.encodeFactProtobuf(JSON.stringify(v.input)));
-    assertEqHex(wasmBytes.toString('hex'), v.expected_protobuf_hex, `${v.name}: WASM legacy encoder byte-identical to fixture (parked plugin)`);
     const fields = fieldNumbers(mcpBytes);
     assert(!hasForbidden(fields), `${v.name}: MCP outer protobuf has no field 9/11 (got [${fields.join(',')}])`);
     const expectedKeyedFields = [...v.expected_field_numbers, 14];
