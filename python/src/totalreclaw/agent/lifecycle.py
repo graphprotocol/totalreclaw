@@ -98,6 +98,14 @@ def _batch_outcome_flags(outcome) -> tuple[list[int], list[dict]]:
     return _impl(outcome)
 
 
+def client_refused(client) -> bool:
+    """The relay refused this client as too old less than an hour ago."""
+    url = getattr(getattr(client, "_relay", None), "_relay_url", None)
+    return isinstance(url, str) and any(
+        route_refused(url, route) for route in ("subgraph", "bundler")
+    )
+
+
 def _write_outcome_kind(exc: BaseException) -> str:
     """``"unsent"`` (nothing reached the bundler), ``"maybe"`` (an op was sent
     and its fate is open) or ``""`` for any other error. Imports ``userop``
@@ -114,9 +122,11 @@ def _write_outcome_kind(exc: BaseException) -> str:
 from .. import curated_ledger, read_backoff
 from ..relay import (
     ReadBlockState,
+    RelayPayloadRefused,
     RelayReadBlocked,
     RelayWriteQuotaExceeded,
     ephemeral_read_block_state,
+    route_refused,
 )
 from ..write_gate import (
     decide_write,
@@ -1198,6 +1208,16 @@ def auto_extract(
     relay = getattr(client, "_relay", None)
 
     stored_texts: list[str] = []
+
+    # A refused client saves nothing: the messages are not read and no try is
+    # counted. They wait for the update, or for the next hourly try.
+    if client_refused(client):
+        if on_paused in (None, ON_PAUSED_DEFER) and len(messages) <= DEFER_MAX_MESSAGES:
+            _set_flag(state, "_extraction_deferred", True)
+        else:
+            _queue_window(state, client, messages, attempts=_counted_tries(state),
+                          why="this version is too old")
+        return []
 
     try:
         stamp_token = _FACT_SESSION_STAMP.set(session_id_override or None)
@@ -2550,7 +2570,7 @@ def drain_pending_stores(
     """
     client = client if client is not None else state.get_client()
     queue = _pending_store(client)
-    if queue is None:
+    if queue is None or client_refused(client):  # entries wait; no try counted
         return 0
     outage = read_backoff.current()
     if outage is not None:
@@ -3115,6 +3135,19 @@ def _submit_queued(
     # #646/#650: a group that never reached the bundler goes back as it was; a
     # group whose op was sent but not confirmed goes back as "maybe stored".
     # Neither counts an attempt (nothing is wrong with the fact).
+    if isinstance(failure, RelayPayloadRefused) and not_stored:
+        # Not sent again for ever: a fact that was sent alone is set aside.
+        if len(to_store) == 1:
+            queue.set_aside(not_stored[0])
+            state.push_quota_notice(
+                "TotalReclaw: a waiting memory was not saved and is not sent again. "
+                f"{failure} It stays in the queue file on this computer."
+            )
+        else:  # one bad payload refuses the whole batch: send each alone
+            for entry in not_stored:
+                entry["refusals"] = max(int(entry.get("refusals") or 0), _SEND_ALONE_AFTER)
+            queue.put_back(not_stored)
+        return stored, False
     if failure is not None and not shutdown and not_stored:
         unsent_pos, maybe_ops = _batch_outcome_flags(failure)
         refused_pos = set(getattr(failure, "refused", None) or ())

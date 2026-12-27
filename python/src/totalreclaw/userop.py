@@ -53,7 +53,9 @@ from .relay import (
     RelayClientTooOld,
     RelayWriteQuotaExceeded,
     _client_header_value,
-    raise_for_bundler_status,
+    MAX_CALLDATA_BYTES,
+    RelayPayloadRefused,
+    bundler_route,
 )
 
 if TYPE_CHECKING:
@@ -906,15 +908,17 @@ async def _relay_rpc(
             **kw,
         )
 
-    # Only the requests before a send are bounded: a send that gets no answer
-    # has an unknown outcome, and its receipt must still be waited for.
-    if method.startswith("pm_") or method == "pimlico_getUserOperationGasPrice":
-        resp = await ask(post, sending=True)
-    else:
-        resp = await post()
-    # A write-quota refusal (403 quota_exceeded) raises the typed
-    # ``RelayWriteQuotaExceeded`` (#747); anything else is unchanged.
-    raise_for_bundler_status(resp)
+    with bundler_route(relay_url, method) as note:
+        # Only the requests before a send are bounded: a send that gets no
+        # answer has an unknown outcome, and its receipt must still be waited for.
+        if method.startswith("pm_") or method == "pimlico_getUserOperationGasPrice":
+            resp = await ask(post, sending=True)
+        else:
+            resp = await post()
+        # A write-quota refusal (403 quota_exceeded) raises the typed
+        # ``RelayWriteQuotaExceeded`` (#747); a too-old client or a bad
+        # payload has its own error; anything else is unchanged.
+        note(resp)
     return resp.json()
 
 
@@ -1559,6 +1563,9 @@ async def _build_sign_send(
         user_op["factoryData"] = encode_factory_data(eoa_address)
         logger.debug("Account not deployed; including factory data")
 
+    if (len(call_data) - 2) // 2 > MAX_CALLDATA_BYTES:  # nothing is sent
+        raise RelayPayloadRefused("payload_too_large")
+
     # Gas prices from Pimlico
     gas_data = await _relay_rpc(
         http, ctx.relay_url, ctx.headers, "pimlico_getUserOperationGasPrice", [], rpc_id=1,
@@ -1611,7 +1618,7 @@ async def _build_sign_send(
             http, ctx.relay_url, ctx.headers, "eth_sendUserOperation",
             [user_op, ENTRYPOINT_V07], rpc_id=3,
         )
-    except (RelayWriteQuotaExceeded, RelayClientTooOld):
+    except (RelayWriteQuotaExceeded, RelayClientTooOld, RelayPayloadRefused):
         att["sending"] = False
         raise
     except asyncio.CancelledError:

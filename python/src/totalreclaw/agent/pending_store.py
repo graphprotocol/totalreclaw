@@ -136,6 +136,14 @@ def _note_key(entry: dict) -> tuple:
     return entry.get("queued_at"), entry["fact"][_GIVEN_UP_KEY]
 
 
+_SET_ASIDE_KEY = "set_aside"
+
+
+def _set_aside(entry: dict) -> bool:
+    """Kept in the file, never sent again."""
+    return entry.get(_SET_ASIDE_KEY) is True
+
+
 def _given_up(entry: dict) -> bool:
     return _GIVEN_UP_KEY in entry.get("fact", {})
 
@@ -189,7 +197,9 @@ class PendingStoreQueue:
 
     def count(self) -> int:
         """Entries waiting, claimed ones and unwritten ones included."""
-        return sum(not _given_up(e) for e in self._load() + self._unwritten())
+        return sum(
+            not _given_up(e) and not _set_aside(e) for e in self._load() + self._unwritten()
+        )
 
     def _unwritten(self) -> list[dict]:
         return list(_UNWRITTEN.get(str(self.path)) or [])
@@ -288,7 +298,8 @@ class PendingStoreQueue:
                 now = time.time()
                 token = uuid.uuid4().hex
                 taken = [
-                    e for e in entries if not _claimed(e, now) and not _given_up(e)
+                    e for e in entries
+                    if not _claimed(e, now) and not _given_up(e) and not _set_aside(e)
                 ][: max(limit, 0)]
                 for entry in taken:
                     entry["claim"] = {"token": token, "at": now}
@@ -350,6 +361,11 @@ class PendingStoreQueue:
         except LockBusy as e:
             logger.warning("pending store: %s; %s is tried again later", e, fact_id)
             return False
+
+    def set_aside(self, entry: dict) -> None:
+        """Keep the claimed *entry* and never take it again."""
+        entry[_SET_ASIDE_KEY] = True
+        self.put_back([entry])
 
     def take_given_up_notice(self) -> Optional[str]:
         """One sentence about forgotten memories that are still stored, or
