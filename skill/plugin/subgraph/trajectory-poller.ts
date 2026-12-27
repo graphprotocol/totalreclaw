@@ -559,6 +559,8 @@ export function startTrajectoryPoller(
           // waiting. `turnsAccum` is what an earlier release left behind.
           const turns = (lastEntry.turnsAccum ?? 0) + countTurns(messages);
           if (turns < extractInterval || messages.length < 2) break;
+          // A write of this poll can have shown that nothing is taken now.
+          if (deps.isUnreachable?.()) break;
           if (deps.isQuotaUsedUp?.()) {
             if (!quotaLogged) deps.logger.info('extractd: monthly allowance used up; not extracting');
             quotaLogged = true;

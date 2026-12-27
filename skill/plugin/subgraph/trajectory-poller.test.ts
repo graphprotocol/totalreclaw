@@ -823,6 +823,21 @@ async function runTests(): Promise<void> {
       assertEq(badAsked, 1, 'a refused write: one model call');
     });
 
+    // One refusal can show that nothing is taken: the other sessions wait.
+    const two = path.join(TMP, 'home-two');
+    for (const name of ['sess-a', 'sess-b']) writeTrajectoryFile(two, name, [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let down = false;
+    let twoAsked = 0;
+    await withPoller(two, {
+      isUnreachable: () => down,
+      runExtraction: async () => { twoAsked++; return [{ text: 'x', importance: 8 }]; },
+      mayRead: async () => true,
+      persistFacts: async () => { down = true; throw new Error('Relay returned HTTP 400'); },
+    }, async (h) => {
+      await h.pollOnce();
+      assertEq(twoAsked, 1, 'down: no model call for the next session');
+    });
+
     const old = path.join(TMP, 'home-old');
     writeTrajectoryFile(old, 'sess-old', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
     let tooOld = false;

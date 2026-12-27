@@ -2648,7 +2648,7 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
   });
   // Nothing goes to the model that could not be saved (also: a new user not registered yet).
   if (authKeyHex && owner) await probeWrites({ ...getSubgraphConfig(), authKeyHex, walletAddress: owner });
-  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: relayTooOld() ? TOO_OLD : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
+  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: nothingCanBeSaved() ? whyNothingIsSaved() : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });

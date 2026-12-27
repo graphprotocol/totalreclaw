@@ -31,6 +31,8 @@ const RETRY_AFTER_MS = 60 * 60 * 1000;
 let refusedInRow = 0;
 let downAt: number | undefined;
 
+// The count stays after the hour: only a write that lands shows that the relay
+// takes writes again, and until then the next refusal leaves its turns unread.
 export function noteWriteRefused(): void {
   if (++refusedInRow >= 2) downAt = Date.now();
 }

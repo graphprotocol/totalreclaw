@@ -646,23 +646,29 @@ await check('a relay that refuses every write: turns stay unread and an import c
   tier = 'pro';
   const { handlePluginImportFrom } = await import('../import/import-runtime.js');
   const file = path.join(home, 'all-refused.json');
-  writeFileSync(file, JSON.stringify([1, 2, 3, 4].map((n) => ({
-    title: `u${n}`, create_time: 1780000100 + n, mapping: {
-      a: { id: 'a', parent: null, children: [], message: { author: { role: 'user' }, create_time: 1780000100 + n, content: { content_type: 'text', parts: [`In year ${n} I started to paint boats in Olhao every weekend`] } } },
+  writeFileSync(file, JSON.stringify([{
+    title: 'u1', create_time: 1780000101, mapping: {
+      a: { id: 'a', parent: null, children: [], message: { author: { role: 'user' }, create_time: 1780000101, content: { content_type: 'text', parts: ['Last year I started to paint boats in Olhao every weekend'] } } },
     },
-  }))));
-  const run = () => handlePluginImportFrom({ source: 'chatgpt', file_path: file }, { info: log, warn: log, error: log, debug: noop } as never, async () => 'yes');
-  for (const [n, fact] of [[1, 'User paints boats in Olhao'], [2, 'User keeps a chess diary']] as const) {
-    ahead += 2 * 60 * 60_000;
-    await call('memory_save', { text: `User counts swallows, note ${n}` }); // ends the row of refusals
-    extracted = [{ text: fact, type: 'claim', source: 'user', importance: 8, action: 'ADD' }];
-    gate = { status: 400, error_code: 'payload_undecodable' };
-    const result = await run();
-    assert.equal(result.success, false, JSON.stringify(result));
-    assert.equal(result.status, 'failed');
-    assert.match(String(result.error), /import .*--resume|nothing could be stored|did not take/i);
-    gate = null;
-  }
+  }]));
+  const run = (more: object = {}) => handlePluginImportFrom({ source: 'chatgpt', file_path: file, ...more }, { info: log, warn: log, error: log, debug: noop } as never, async () => 'yes');
+  ahead += 2 * 60 * 60_000;
+  await call('memory_save', { text: 'User counts swallows at dusk' }); // ends the row of refusals
+  extracted = [{ text: 'User paints boats in Olhao', type: 'claim', source: 'user', importance: 8, action: 'ADD' }];
+  gate = { status: 400, error_code: 'payload_undecodable', method: 'pm_sponsorUserOperation' };
+  const refused = await run();
+  assert.equal(refused.status, 'failed', JSON.stringify(refused));
+  assert.match(String(refused.error), /nothing could be stored/);
+  // Down after one more refusal: no model is asked about an import.
+  await call('memory_save', { text: 'User sketches lighthouses at night' });
+  prompts.length = 0;
+  const blocked = await run({ resume_id: refused.import_id });
+  assert.match(String(blocked.error), /did not take/, JSON.stringify(blocked));
+  assert.equal(prompts.length, 0, 'nothing went to the model');
+  gate = null;
+  ahead += 2 * 60 * 60_000;
+  const resumed = await run({ resume_id: refused.import_id });
+  assert.equal(resumed.status, 'completed', JSON.stringify(resumed));
   tier = 'free';
   ahead += 2 * 60 * 60_000;
 });
