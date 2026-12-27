@@ -91,9 +91,10 @@ describe('Tool Registration & Routing', () => {
   });
 
   describe('annotation semantics', () => {
-    it('recall and export are read-only', () => {
+    it('recall is read-only; export can write a file and removes nothing', () => {
       expect(recallToolDefinition.annotations.readOnlyHint).toBe(true);
-      expect(exportToolDefinition.annotations.readOnlyHint).toBe(true);
+      expect(exportToolDefinition.annotations.readOnlyHint).toBe(false);
+      expect(exportToolDefinition.annotations.destructiveHint).toBe(false);
     });
 
     it('remember, forget, and import are NOT read-only', () => {
