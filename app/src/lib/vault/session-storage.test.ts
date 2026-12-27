@@ -67,6 +67,17 @@ describe("session-storage (Stage A, #440)", () => {
     );
   });
 
+  it("with the search-tag keys it holds exactly two more fields, still no phrase", () => {
+    saveSessionKeys(keys({ tagKeys: { lshSeed: new Uint8Array(32), dedupKey: new Uint8Array(32) } }));
+    const parsed = JSON.parse(sessionStorage.getItem("totalreclaw-spa:session:v1")!);
+    expect(Object.keys(parsed).sort()).toEqual(
+      [
+        "authKey", "authKeyHex", "chainId", "dedupKey", "eoaAddress", "encryptionKey", "lshSeed",
+        "unlocked_at", "v", "walletAddress",
+      ].sort(),
+    );
+  });
+
   it("round-trips the search-tag keys, and refuses one of the wrong size", () => {
     const tagKeys = { lshSeed: new Uint8Array(32).fill(0x33), dedupKey: new Uint8Array(32).fill(0x44) };
     saveSessionKeys(keys({ tagKeys }));

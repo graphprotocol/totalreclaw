@@ -38,7 +38,7 @@ vi.mock("./wasm", () => ({
   }),
 }));
 
-import { batchDeleteFacts, deleteFact, exportAllFacts, fetchFactWireFields, retypeFact, setPinStatus } from "./api";
+import { batchDeleteFacts, deleteFact, exportAllFacts, fetchFactWireFields, retypeFact, setFactScope, setPinStatus } from "./api";
 import { deriveSessionKeys, encryptBlob } from "./crypto";
 import { keyedIndex } from "./tags";
 import { NotConfirmed, relayRefusal, TOO_OLD, writeFailure } from "./relay";
@@ -50,6 +50,12 @@ const vectors = JSON.parse(
   readFileSync(new URL("../../../tests/parity/fixtures/keyed-blind-indices-v1.json", import.meta.url), "utf8"),
 ) as {
   meta: { mnemonic: string; encryption_key_hex: string; dedup_key_hex: string; lsh_seed_hex: string };
+  lsh_640: {
+    embedding_f32_b64: string;
+    stored_f16_b64: string;
+    keyed_tags_f32_sorted: string[];
+    keyed_tags_stored_sorted: string[];
+  };
   stem_vectors: Array<{ name: string; text: string; tags: string[] }>;
   entity_vectors: Array<{ name: string; tag: string }>;
   fp_v2: Array<{ text: string; fp: string }>;
@@ -137,6 +143,19 @@ describe("keyedIndex", () => {
     expect(keyedIndex(core, claim(""), stored(payload), KEYS).blindIndices).toHaveLength(20);
   });
 
+  // The other clients hash the f32 vector before they store it as f16. The app
+  // only has the stored copy. Both lists come from the independent generator.
+  it("the shared 640-value vector: the app's tags beside the writers' tags", () => {
+    const v = vectors.lsh_640;
+    const f32s = new Float32Array(new Uint8Array(Buffer.from(v.embedding_f32_b64, "base64")).buffer);
+    expect(core.encodeEmbeddingCanonical(f32s)).toBe(v.stored_f16_b64);
+    const hasher = new core.WasmLshHasher(vectors.meta.lsh_seed_hex, 640);
+    expect((hasher.hashKeyed(Float64Array.from(f32s)) as string[]).sort()).toEqual(v.keyed_tags_f32_sorted);
+    const app = keyedIndex(core, claim(""), stored(v.stored_f16_b64), KEYS).blindIndices;
+    expect(app).toEqual(v.keyed_tags_stored_sorted);
+    expect(app.filter((t) => v.keyed_tags_f32_sorted.includes(t)).length).toBeGreaterThanOrEqual(19);
+  });
+
   it("reads the form the other clients store: core's base64 ciphertext", () => {
     const key = Buffer.from(KEYS.encryptionKey).toString("hex");
     const encrypted = core.encrypt(core.encodeEmbeddingCanonical(Float32Array.from(EMBEDDING)), key);
@@ -148,7 +167,9 @@ describe("keyedIndex", () => {
     ["another size", stored(JSON.stringify([1, 2, 3]))],
     ["not decryptable", "00".repeat(64)],
   ])("a stored vector that is %s refuses the write", (_name, encrypted) => {
-    expect(() => keyedIndex(core, claim("dark mode"), encrypted, KEYS)).toThrow(/Nothing was changed/);
+    expect(() => keyedIndex(core, claim("dark mode"), encrypted, KEYS)).toThrow(
+      "This memory cannot be changed here. Ask your agent to change it. Nothing was changed.",
+    );
   });
 });
 
@@ -266,6 +287,63 @@ describe("a rewrite", () => {
     const factHex = Buffer.from(encoded.factBytes[0]).toString("hex");
     expect(factHex.endsWith("7001") || factHex.includes("7001")).toBe(true);
     expect(callData).toContain(factHex);
+  });
+
+  // 2025-03-04T09:30:00Z, in the seconds the index answers with.
+  const FIRST = "1741080600";
+
+  it.each([
+    ["pin", () => setPinStatus(item(), "pinned", KEYS, sign)],
+    ["unpin", () => setPinStatus({ ...item(), claim: { ...CLAIM, pin_status: "pinned" } }, "unpinned", KEYS, sign)],
+    ["retype", () => retypeFact(item(), "claim", KEYS, sign)],
+    ["set-scope", () => setFactScope(item(), "work", KEYS, sign)],
+  ])("%s sends one keyed row with the old record's date", async (_name, write) => {
+    const relay = fakeRelay(row({ createdAt: FIRST }));
+    await write();
+    expect(encoded.tombstones).toEqual(["old-1"]);
+    expect(encoded.facts).toHaveLength(1);
+    expect(relay.userOps()).toHaveLength(1);
+    const fact = JSON.parse(encoded.facts[0]);
+    expect(fact.timestamp).toBe("2025-03-04T09:30:00.000Z");
+    expect(fact.blind_indices.length).toBeGreaterThan(20);
+    expect(fact.content_fp).toMatch(/^[0-9a-f]{64}$/);
+    assertHeaders(relay.sent);
+  });
+
+  it("a batch delete writes one keyed tombstone each in one operation", async () => {
+    const relay = fakeRelay(null);
+    await batchDeleteFacts(["old-1", "old-2"], KEYS, sign);
+    expect(encoded.tombstones).toEqual(["old-1", "old-2"]);
+    expect(relay.userOps()).toHaveLength(1);
+    assertHeaders(relay.sent);
+  });
+
+  it("a row without a usable date is written with the time now", async () => {
+    fakeRelay(row({ createdAt: "junk" }));
+    const before = Date.now();
+    await setPinStatus(item(), "pinned", KEYS, sign);
+    expect(Date.parse(JSON.parse(encoded.facts[0]).timestamp)).toBeGreaterThanOrEqual(before);
+  });
+
+  it.each([
+    ["its own date", CLAIM.created_at, CLAIM.created_at],
+    ["no date inside", "", "2025-03-04T09:30:00.000Z"],
+  ])("a rewritten memory with %s keeps the first date", async (_name, inside, want) => {
+    fakeRelay(row({ createdAt: FIRST }));
+    const old = { ...item(), rawBlob: encryptBlob(JSON.stringify({ ...CLAIM, created_at: inside }), KEYS.encryptionKey) };
+    const res = await setPinStatus(old, "pinned", KEYS, sign);
+    expect(res.newClaim!.created_at).toBe(want);
+  });
+
+  it.each([
+    ["a malformed row", { data: { facts: [{ id: "old-1" }] } }],
+    ["two rows that disagree", { data: { facts: [row(), row({ isActive: false })] } }],
+    ["no data", {}],
+  ])("%s reads as not confirmed", async (_name, answer) => {
+    vi.stubGlobal("fetch", async () => Response.json(answer));
+    await expect(fetchFactWireFields(KEYS, "old-1")).rejects.toThrow(
+      "This cannot be done right now. Nothing was changed.",
+    );
   });
 
   it("retype goes the same way", async () => {

@@ -22,7 +22,7 @@ function NeedsYouCard({ item }: { item: VaultItem }) {
         {item.claim.text}
       </p>
       <p className="mt-1 text-xs text-ink-muted">
-        Last touched {relativeDate(item.createdAt)} · marked {item.claim.volatility ?? "updatable"}
+        From {relativeDate(item.createdAt)} · marked {item.claim.volatility ?? "updatable"}
       </p>
       <div className="mt-3 flex gap-2">
         <button
@@ -54,7 +54,7 @@ function ChangedCard({ chain }: { chain: VaultItem[] }) {
         {latest.claim.text}
       </p>
       <p className="mt-1 text-xs text-ink-muted">
-        Replaced {earlier} earlier version{earlier > 1 ? "s" : ""} · {relativeDate(latest.createdAt)}
+        Replaced {earlier} earlier version{earlier > 1 ? "s" : ""} · {relativeDate(latest.writtenAt ?? latest.createdAt)}
       </p>
       <Link
         to={`/lineage/${latest.claim.id}`}

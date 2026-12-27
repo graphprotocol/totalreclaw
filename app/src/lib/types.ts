@@ -104,7 +104,10 @@ export interface VaultItem {
    *  decision, episodic, goal, rule) that predate the v1 closed enum. */
   type: MemoryTypeV1 | string;
   pinned: boolean;
+  /** The memory's own date (see `memoryDate.ts`): shown, sorted and exported. */
   createdAt: Date;
+  /** When the stored row was written. Orders the "changed for you" list. */
+  writtenAt?: Date;
   /** Original hex-encoded encrypted blob from the server (for re-store) */
   rawBlob: string;
   /** Not fetched by the read path. A rewrite builds its tags again. */

@@ -234,6 +234,8 @@ export async function submitTombstones(
 export interface SupersedingFact {
   /** Fresh claim UUID (protobuf field 1 / subgraph Fact.id). */
   id: string;
+  /** Public date of the row: the old row's, so a rewrite keeps it. Default now. */
+  timestamp?: string;
   /** Hex wire-format blob (nonce||tag||ct) from `encryptBlob`. */
   encryptedBlobHex: string;
   /** Keyed search tags, built again from the memory (see `tags.ts`). */
@@ -269,7 +271,7 @@ export async function submitSupersession(
   const claim = core.encodeFactProtobufKeyed(
     JSON.stringify({
       id: newFact.id,
-      timestamp: new Date().toISOString(),
+      timestamp: newFact.timestamp ?? new Date().toISOString(),
       owner,
       encrypted_blob_hex: newFact.encryptedBlobHex,
       blind_indices: newFact.blindIndices,

@@ -19,6 +19,7 @@ import { SessionKeys } from "./types";
 // Type-only: erased at compile time, so it does NOT pull the userop/wasm write
 // chunk into the read bundle. The runtime import is dynamic (see deleteFact).
 import type { SignUserOpHash } from "./userop";
+import { memoryDate } from "./memoryDate";
 import { INDEX_SCHEME_HEADER, NotConfirmed, relayRefusal, TOO_LARGE } from "./relay";
 export type { SignUserOpHash } from "./userop";
 
@@ -240,7 +241,9 @@ function subgraphFactToRawFact(sf: SubgraphFact, owner: string): RawFact {
     // so this stub is only used to keep the RawFact shape stable.
     source: "",
     created_at: iso,
-    updated_at: iso,
+    // When this row was written (block time). `createdAt` can be far older: a
+    // rewrite and an import keep the memory's first date.
+    updated_at: Number(sf.timestamp) > 0 ? new Date(Number(sf.timestamp) * 1000).toISOString() : iso,
     // encrypted_embedding intentionally omitted — not fetched on the browse path.
     is_active: sf.isActive,
   };
@@ -289,7 +292,8 @@ export function decryptFacts(
         claim,
         type: resolveType(claim, tags),
         pinned: claim.pin_status === "pinned",
-        createdAt: new Date(fact.created_at),
+        createdAt: memoryDate(claim, new Date(fact.created_at)),
+        writtenAt: new Date(fact.updated_at),
         rawBlob: fact.encrypted_blob,
         blindIndices: fact.blind_indices,
         decayScore: fact.decay_score,
@@ -401,7 +405,7 @@ const NEEDS_PHRASE =
 export async function fetchFactWireFields(
   keys: SessionKeys,
   factId: string,
-): Promise<{ encryptedEmbedding?: string }> {
+): Promise<{ encryptedEmbedding?: string; createdAt?: string }> {
   const ids = lookupIds(keys.walletAddress, factId);
   const query = `
     query FactWireFields($ids: [ID!]!, $owner: Bytes!) {
@@ -411,12 +415,14 @@ export async function fetchFactWireFields(
         isActive
         indexScheme
         encryptedEmbedding
+        createdAt
       }
     }
   `;
   type WireRow = FactRow & {
     indexScheme?: number | null;
     encryptedEmbedding?: string | null;
+    createdAt?: string;
   };
   const resp = await apiFetch<SubgraphResponse<{ facts: WireRow[] }>>("/v1/subgraph", keys, {
     method: "POST",
@@ -426,7 +432,13 @@ export async function fetchFactWireFields(
     }),
   });
   if (resp.errors?.length) throw new Error(UNCONFIRMED);
-  const fact = selectFactRow<WireRow>(keys.walletAddress, factId, resp.data?.facts);
+  let fact: WireRow | null;
+  try {
+    fact = selectFactRow<WireRow>(keys.walletAddress, factId, resp.data?.facts);
+  } catch {
+    // A row that cannot be trusted, or no answer at all.
+    throw new Error(UNCONFIRMED);
+  }
   if (!fact) {
     throw new Error(
       "This memory was not found in the index yet, so it was not changed. Try again in a moment.",
@@ -438,7 +450,14 @@ export async function fetchFactWireFields(
   if (fact.indexScheme !== 1) {
     throw new Error(!fact.indexScheme ? OLDER_FORMAT : UNCONFIRMED);
   }
-  return { encryptedEmbedding: fact.encryptedEmbedding ?? undefined };
+  return { encryptedEmbedding: fact.encryptedEmbedding ?? undefined, createdAt: fact.createdAt };
+}
+
+/** A record's public date (Unix seconds) as ISO text, or now if it has none. */
+function publicDate(createdAt: string | undefined): string {
+  const seconds = Number(createdAt);
+  // 8.64e12 seconds is the last instant a Date can hold.
+  return (seconds > 0 && seconds <= 8.64e12 ? new Date(seconds * 1000) : new Date()).toISOString();
 }
 
 /** Result of a curation write (pin/unpin/retype/set_scope). `idempotent:
@@ -495,7 +514,10 @@ async function supersedeClaim(
   // wire). Full field carry-forward + metadata preservation live in claim.ts.
   const plaintext = decryptBlob(item.rawBlob, keys.encryptionKey);
   const newFactId = crypto.randomUUID();
+  // The new row keeps the old row's public date, as the other clients write it (#954).
+  const timestamp = publicDate(wire.createdAt);
   const canonicalJson = rebuildClaimJson(core, plaintext, {
+    createdAt: timestamp,
     newId: newFactId,
     supersededBy: oldFactId,
     ...mutation,
@@ -509,6 +531,7 @@ async function supersedeClaim(
     oldFactId,
     {
       id: newFactId,
+      timestamp,
       encryptedBlobHex: newBlobHex,
       ...index,
       encryptedEmbedding: wire.encryptedEmbedding,

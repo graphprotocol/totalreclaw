@@ -13,7 +13,8 @@ import type { Core } from "./wasm";
 /** Dimensions of the one embedding model that clients write. */
 export const EMBEDDING_DIMS = 640;
 
-const UNREADABLE_EMBEDDING = "This memory cannot be changed here. Nothing was changed.";
+const UNREADABLE_EMBEDDING =
+  "This memory cannot be changed here. Ask your agent to change it. Nothing was changed.";
 
 /** The stored vector of the old row. Absent is allowed; unreadable is not. */
 function storedEmbedding(core: Core, encrypted: string | undefined, key: Uint8Array): Float64Array | null {
