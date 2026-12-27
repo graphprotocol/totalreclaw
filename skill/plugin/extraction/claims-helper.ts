@@ -420,6 +420,34 @@ export function readCarriedFields(
   return { createdAt: str(blob?.ea) ?? str(metadata?.created_at) };
 }
 
+// A date inside a memory before this is not believed.
+const EARLIEST_MEMORY_DATE = Date.UTC(2000, 0, 1);
+
+/**
+ * The date of a memory as recall shows and ranks it, in Unix seconds: the one
+ * stored inside it (an imported memory keeps its first date there), else the
+ * record's `createdAt`, then `timestamp`. A date inside that cannot be read,
+ * is before 2000 or is in the future is not used.
+ *
+ * For showing and ranking only. Query order, index-lag checks and the
+ * recent-write ledger stay on the record's date.
+ */
+export function memoryDate(
+  decrypted: string,
+  record: { createdAt?: string | number; timestamp?: string | number },
+): number | undefined {
+  let inside = readCarriedFields(decrypted).createdAt;
+  // A time without a zone is UTC, not the computer's time.
+  if (inside && /T[\d:.]+$/.test(inside)) inside += 'Z';
+  const at = inside ? Date.parse(inside) : NaN;
+  if (at >= EARLIEST_MEMORY_DATE && at <= Date.now()) return Math.floor(at / 1000);
+  for (const value of [record.createdAt, record.timestamp]) {
+    const seconds = Number(value);
+    if (seconds > 0) return Math.floor(seconds);
+  }
+  return undefined;
+}
+
 /**
  * Build a v1.1 canonical claim JSON string, validated through the core
  * `validateMemoryClaimV1` WASM export.
