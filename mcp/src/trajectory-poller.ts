@@ -364,6 +364,8 @@ export function startTrajectoryPoller(
     turns: ReaderTurn[];
     /** When the service first refused to take one of these facts. */
     refusedAt?: number;
+    /** A write of this window got through before the facts that are held. */
+    passedBefore?: boolean;
   }
   const held = new Map<string, Held>();
   // Single writes refused since the last one that was sent, and the hour in
@@ -793,9 +795,13 @@ export function startTrajectoryPoller(
         // Once a write got through, since these facts were first refused or in
         // this attempt, a refusal is about its fact.
         let through = throughAt > (held.get(file)?.refusedAt ?? Infinity);
+        // The rest of a window cut after a write passed. That pass says nothing
+        // about now: a refused fact is neither dropped nor counted against the
+        // service; it waits for another write.
+        const rest = !!held.get(file)?.passedBefore;
         /** True when this refusal, after the one before, says the service takes nothing. */
         const serviceDown = () => {
-          if (through) return false;
+          if (through || rest) return false;
           if (Date.now() - rejectedAt > REJECTED_IN_ROW_MS) rejectedInRow = 0;
           rejectedAt = Date.now();
           return ++rejectedInRow >= DOWN_AFTER_REJECTED;
@@ -811,7 +817,7 @@ export function startTrajectoryPoller(
         };
         // Dropped only when a write got through; else they wait for one that does.
         const judge = () => {
-          if (through) return setAside();
+          if (through && !rest) return setAside();
           if (bad.length === 0) return;
           deps.logger.warn(
             `extractd: ${path.basename(file)}: the service cannot take this write; ${bad.length} facts wait until another write passes`,
@@ -853,14 +859,14 @@ export function startTrajectoryPoller(
                 stored += await send([open[i]]);
                 someStored = true;
                 inRow = 0;
-                setAside();
+                if (!rest) setAside();
               } catch (one) {
                 if (rejected(one)) {
                   bad.push(open[i]);
                   if (serviceDown()) throw down(open.slice(i + 1));
                   // Two in a row, also after a write that passed: at most
                   // these two are set aside now, and the rest waits.
-                  if (++inRow >= DOWN_AFTER_REJECTED && i + 1 < open.length) {
+                  if (!rest && ++inRow >= DOWN_AFTER_REJECTED && i + 1 < open.length) {
                     setAside();
                     throw new FactsNotStoredError(open.slice(i + 1), { why: 'other' }, new Map(), someStored, true);
                   }
@@ -922,11 +928,9 @@ export function startTrajectoryPoller(
           }
           let waitMs = writeWaitMs(failure, retries);
           if (unconfirmed.size > 0) waitMs = Math.max(waitMs, UNCONFIRMED_WAIT_MS);
-          // 0 after a write that passed: the rest is judged as part of the same window.
-          const refusedAt = notStored?.passedBefore
-            ? 0
-            : held.get(file)?.refusedAt ?? (failure.why === 'rejected' ? Date.now() : undefined);
-          held.set(file, { offset, batchEnd, seq: state[file]?.seq, facts: remaining, unconfirmed, turns, refusedAt });
+          const refusedAt = held.get(file)?.refusedAt ?? (failure.why === 'rejected' ? Date.now() : undefined);
+          const passedBefore = !!notStored?.passedBefore || !!held.get(file)?.passedBefore;
+          held.set(file, { offset, batchEnd, seq: state[file]?.seq, facts: remaining, unconfirmed, turns, refusedAt, passedBefore });
           const why = {
             quota: 'monthly write limit',
             busy: 'service busy',

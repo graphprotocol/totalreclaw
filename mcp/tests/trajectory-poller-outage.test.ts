@@ -769,25 +769,36 @@ describe('outage retry', () => {
     expect(readState(r.stateFile)[file].waiting).toMatchObject({ count: 1, partly: true });
   });
 
-  it('the rest of a window in which a write passed does not stop the reader', async () => {
+  it('after a pass, facts refused later wait for another write and are not lost', async () => {
     const r = setup();
-    const file = writeFile(r.home, 's1', 2);
-    r.extractor = async () => ['good', 'bad 1', 'bad 2', 'bad 3', 'bad 4'].map((text) => ({ text, importance: 0.8 }));
+    writeFile(r.home, 's1', 2);
+    const window = ['one', 'two', 'three', 'four', 'five', 'six'];
+    r.extractor = async (messages) =>
+      (messages[0]!.content.includes('s2') ? ['back'] : window).map((text) => ({ text, importance: 0.8 }));
+    const stored: string[] = [];
+    let passes = 1;
+    let down = true;
     r.persistImpl = (facts) => {
-      if (facts.some((f) => (f.text as string).startsWith('bad'))) throw new FactsNotStoredError(facts, { why: 'rejected' });
+      // The whole write is refused, 'one' passes alone, then nothing does.
+      if (down && (facts.length > 1 || passes-- <= 0)) throw new FactsNotStoredError(facts, { why: 'rejected' });
+      stored.push(...facts.map((f) => f.text as string));
     };
     let at = Date.now();
     const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+    let round = 0;
     try {
-      await r.poll(1, 4, () => { at += 20 * 60_000; });
+      await r.poll(1, 8, () => {
+        at += 40 * 60_000;
+        if (++round === 4) {
+          down = false;
+          writeFile(r.home, 's2', 2, 's2 ');
+        }
+      });
     } finally {
       now.mockRestore();
     }
     expect(r.warns.filter((w) => w.includes('nothing is read'))).toEqual([]);
-    expect(r.errors.join()).toContain('2 facts dropped');
-    expect(r.errors).toHaveLength(2);
-    expect(readState(r.stateFile)[file].waiting).toBeUndefined();
-    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
+    expect(stored.sort()).toEqual(['back', 'five', 'four', 'one', 'six']);
   });
 
   it('a backlog is read in pieces of the normal number of turns, the last one too', async () => {
