@@ -196,6 +196,9 @@ import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
 import { conversationSince } from './forget/guard.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, mayBeRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { exportAllFacts } from './cli/tr-cli-export-helper.js';
+import { toFileContent } from './cli/export-format.js';
+import { exportReport, writeExportFile } from './cli/export-file.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
 import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-confirm.js';
@@ -4039,6 +4042,47 @@ const plugin = {
                 return;
               }
               process.stdout.write(chatGroups.groupsCommand(groupDir, (words ?? []).join(' ')) + '\n');
+            });
+
+          // `openclaw totalreclaw export` — every memory, as a file only its
+          // owner can read.
+          tr.command('export')
+            .description('Save all your memories to a file only you can read. The file is readable text, not encrypted.')
+            .option('--format <format>', 'json or markdown', 'json')
+            .option('--json', 'Emit machine-parseable JSON')
+            .action(async (opts: { format?: string; json?: boolean }) => {
+              // As `tr export`: memory is not reachable from an agent's shell.
+              if (chatGroups.inAgentShell()) {
+                process.stderr.write('Run this command yourself in a terminal. It is not for the agent.\n');
+                process.exitCode = 1;
+                return;
+              }
+              try {
+                if (opts.format !== 'json' && opts.format !== 'markdown') throw new Error('--format is json or markdown');
+                setBillingCacheReadOnly();
+                await requireFullSetup(api.logger);
+                if (!authKeyHex || !encryptionKey) {
+                  throw new Error('Auth credentials are not available. Pair first (`openclaw totalreclaw pair`).');
+                }
+                const { facts, unreadable } = await exportAllFacts(
+                  accountOwner(), authKeyHex, encryptionKey, forgottenRows(forgottenList()),
+                );
+                const now = new Date();
+                const path = facts.length === 0 ? null : writeExportFile(
+                  nodePath.dirname(CREDENTIALS_PATH),
+                  opts.format === 'json' ? 'json' : 'md',
+                  toFileContent(facts, unreadable, opts.format, now),
+                  now,
+                );
+                process.stdout.write(opts.json
+                  ? JSON.stringify({ ok: true, count: facts.length, unreadable, ...(unreadable > 0 ? { incomplete: true } : {}), path }) + '\n'
+                  : exportReport(facts.length, unreadable, path));
+              } catch (err: unknown) {
+                const message = err instanceof Error ? err.message : String(err);
+                if (opts.json) process.stdout.write(JSON.stringify({ ok: false, error: message }) + '\n');
+                else process.stderr.write(`export failed: ${humanizeError(message)}\n`);
+                process.exitCode = 1;
+              }
             });
 
           // `openclaw totalreclaw upgrade` — Stripe checkout URL for Pro.

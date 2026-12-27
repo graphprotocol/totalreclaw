@@ -1,8 +1,9 @@
 /**
  * tr-cli-export-helper.ts
  *
- * Helper module for `tr export` — paginates through the subgraph and
- * decrypts every active fact owned by the caller's Smart Account address.
+ * Helper module for `tr export` and `openclaw totalreclaw export` — paginates
+ * through the subgraph and decrypts every active fact owned by the caller's
+ * Smart Account address, in every format that was ever written.
  *
  * Lives in its own file because tr-cli.ts already contains a synchronous
  * disk read (status command reads credentials.json + onboarding state), and
@@ -17,6 +18,9 @@ import { CONFIG } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { decrypt } from '../crypto/crypto.js';
 import { byPayloadId, toPayloadId } from '../subgraph/fact-ids.js';
+import { toExportedFact, type ExportedFact } from './export-format.js';
+
+export type { ExportedFact } from './export-format.js';
 
 /** Decode a hex blob written by submitFactBatchOnChain back to plaintext. */
 function fromHexBlob(hexBlob: string, encryptionKey: Buffer): string {
@@ -31,18 +35,12 @@ interface FactRow {
   timestamp: string;
 }
 
-export interface ExportedFact {
-  id: string;
-  text: string;
-  metadata: Record<string, unknown>;
-  created_at: string;
-}
-
 /**
  * Pull every active fact for `walletAddress` from the subgraph, decrypt
- * each blob, and return a flat array sorted in subgraph-cursor order, with the
- * number of memories that could not be decrypted or read. When there are such
- * memories and not one can be read, that is an error, not an empty export.
+ * each blob, and return them oldest first, with the number of memories that
+ * could not be decrypted or read. When there are such memories and not one can
+ * be read, that is an error, not an empty export. `hidden` names the rows to
+ * leave out: those that state a forgotten fact.
  *
  * Uses /v1/subgraph relay endpoint with cursor-based pagination (id_gt).
  */
@@ -50,6 +48,7 @@ export async function exportAllFacts(
   walletAddress: string,
   authKeyHex: string,
   encryptionKey: Buffer,
+  hidden?: (plaintexts: string[]) => Set<number>,
 ): Promise<{ facts: ExportedFact[]; unreadable: number }> {
   const relayUrl = CONFIG.serverUrl || 'https://api.totalreclaw.xyz';
   const subgraphUrl = `${relayUrl}/v1/subgraph`;
@@ -87,7 +86,7 @@ export async function exportAllFacts(
     throw new Error(`export could not read the vault (${why}); nothing was exported. Try again.`);
   }
 
-  const allFacts: ExportedFact[] = [];
+  const read: Array<{ id: string; plain: string; timestamp: string }> = [];
   let unreadable = 0;
   let lastId = '';
 
@@ -109,21 +108,13 @@ export async function exportAllFacts(
     const keep = byPayloadId(walletAddress, facts);
     for (const f of facts) {
       if (keep.get(toPayloadId(walletAddress, f.id)) !== f) continue;
+      // The stub a removal leaves (one zero byte) is not a memory.
+      if (/^(0x)?(00)?$/i.test(f.encryptedBlob)) continue;
       try {
-        const docJson = fromHexBlob(f.encryptedBlob, encryptionKey);
-        const parsed = JSON.parse(docJson) as {
-          text?: string;
-          metadata?: Record<string, unknown>;
-        };
-        if (!parsed.text) continue; // skip digests / tombstones
-        const created = parseInt(f.timestamp, 10);
-        allFacts.push({
+        read.push({
           id: toPayloadId(walletAddress, f.id),
-          text: parsed.text,
-          metadata: parsed.metadata ?? {},
-          created_at: Number.isFinite(created)
-            ? new Date(created * 1000).toISOString()
-            : new Date(0).toISOString(),
+          plain: fromHexBlob(f.encryptedBlob, encryptionKey),
+          timestamp: f.timestamp,
         });
       } catch {
         unreadable++;
@@ -133,6 +124,17 @@ export async function exportAllFacts(
     if (facts.length < PAGE_SIZE) break;
     lastId = facts[facts.length - 1].id;
   }
+
+  const skip = hidden?.(read.map((r) => r.plain));
+  const allFacts: ExportedFact[] = [];
+  read.forEach((r, i) => {
+    if (skip?.has(i)) return;
+    const fact = toExportedFact(r.id, r.plain, r.timestamp);
+    if (fact === 'digest') return;
+    if (fact === 'unreadable') unreadable++;
+    else allFacts.push(fact);
+  });
+  allFacts.sort((x, y) => x.created_at.localeCompare(y.created_at) || x.id.localeCompare(y.id));
 
   if (unreadable > 0 && allFacts.length === 0) {
     throw new Error(`export could not decrypt any of the ${unreadable} memories in the vault; nothing was exported.`);

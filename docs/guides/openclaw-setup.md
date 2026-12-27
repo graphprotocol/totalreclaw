@@ -380,11 +380,20 @@ The settings are in `~/.totalreclaw/groups.json`, the list in `~/.totalreclaw/gr
 
 ## Export
 
-Export does not run in the agent's shell. In your own terminal:
+In a terminal on the computer that runs OpenClaw:
 
 ```bash
-node "$(ls -d ~/.openclaw/npm/projects/*totalreclaw*/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js | head -1)" export --format markdown
+openclaw totalreclaw export                      # JSON
+openclaw totalreclaw export --format markdown    # to read
 ```
+
+It saves every memory to `~/.totalreclaw/exports/openclaw-export-<time>.json` (or `.md`) and prints the path. Only your user can read the file.
+
+- **The file is readable text, not encrypted.** Anyone who can read it can read your memories. The plugin does not delete it.
+- If the memory service cannot be read, nothing is written. If some memories cannot be read, the file and the output say the export is incomplete.
+- A memory saved in the last minute may not be in it yet.
+- Export does not run in the agent's shell. If you ask the agent, it tells you this command.
+- Without a terminal: open [app.totalreclaw.xyz](https://app.totalreclaw.xyz), unlock with your recovery phrase, then Settings, Export.
 
 ## Importing from other tools
 

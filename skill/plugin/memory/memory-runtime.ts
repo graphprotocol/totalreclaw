@@ -565,6 +565,17 @@ export function buildPromptSection(
     out.push('To remember a fact about the user, call memory_save. Do not write it to MEMORY.md.');
   }
 
+  // Without this the agent has no export to offer, and may present a search
+  // result, which is a part of the vault, as one.
+  if (hasSearch) {
+    out.push(
+      'If the user asks to export or download their memories: you cannot make the export, and search results are not one. ' +
+        'Tell them to run `openclaw totalreclaw export` in a terminal on the computer that runs OpenClaw; it saves a file ' +
+        'that only their user can read. Without a terminal: app.totalreclaw.xyz, unlock with the recovery phrase, ' +
+        'Settings, Export. Never ask for the phrase in the chat.',
+    );
+  }
+
   // (3) Pinned facts — always surface, even with no memory tools, because
   // pinned facts are always-relevant context the agent should know
   // regardless of whether it can also search/get.

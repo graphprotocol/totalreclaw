@@ -232,6 +232,14 @@ assert.ok(
 );
 assert.ok(!both.some((l) => toMemorySave.test(l)), 'no such line without the tool');
 
+// An export request has an answer in every turn with search, and none without.
+const toExport = /openclaw totalreclaw export.*app\.totalreclaw\.xyz/;
+assert.ok(both.some((l) => toExport.test(l)), 'says how to export');
+assert.ok(
+  !buildPromptSection({ availableTools: new Set(['unrelated_tool']) }, {}).some((l) => toExport.test(l)),
+  'no export line without the memory tools',
+);
+
 // (b) memory_get only -> mentions memory_get, NOT memory_search.
 const onlyGet = buildPromptSection(
   { availableTools: new Set(['memory_get']) },
