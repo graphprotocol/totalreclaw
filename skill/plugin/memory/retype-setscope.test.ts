@@ -240,7 +240,7 @@ function buildMockDeps(opts: {
       return { txHash: '0xfeedfeed', success: true };
     },
     generateIndices: async (_text: string, _entities: string[]) => ({
-      blindIndices: ['test-trapdoor-1', 'test-trapdoor-2'],
+      blindIndices: ['ab'.repeat(32), 'cd'.repeat(32)],
       encryptedEmbedding: 'testembedding',
     }),
     _captured: captured,

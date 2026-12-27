@@ -106,6 +106,8 @@ const DUMMY_SIGNATURE =
  * should round-trip through pre-v3 readers).
  */
 export function encodeFactProtobuf(fact: FactPayload): Buffer {
+  // A row without life is a tombstone: it carries no content and no tags.
+  if (fact.decayScore === 0) return Buffer.from(getWasm().encodeTombstoneProtobufKeyed(fact.id, fact.owner));
   const json = JSON.stringify({
     id: fact.id,
     timestamp: fact.timestamp,
@@ -119,7 +121,8 @@ export function encodeFactProtobuf(fact: FactPayload): Buffer {
     encrypted_embedding: fact.encryptedEmbedding || null,
     version: fact.version ?? PROTOBUF_VERSION_LEGACY,
   });
-  return Buffer.from(getWasm().encodeFactProtobuf(json));
+  // Keyed encoding (index scheme 1): core sets field 14 and version 4.
+  return Buffer.from(getWasm().encodeFactProtobufKeyed(json));
 }
 
 // ---------------------------------------------------------------------------

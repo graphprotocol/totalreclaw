@@ -27,7 +27,8 @@ import {
 } from '../contradiction/contradiction-sync.js';
 import { isValidMemoryType, V0_TO_V1_TYPE } from '../extraction/extractor.js';
 import type { MemoryType, MemorySource, MemoryScope, MemoryVolatility } from '../extraction/extractor.js';
-import { PROTOBUF_VERSION_V4 } from '../subgraph/subgraph-store.js';
+import {
+  encodeFactProtobuf, PROTOBUF_VERSION_V4 } from '../subgraph/subgraph-store.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
 import type { SubgraphSearchFact } from '../subgraph/subgraph-search.js';
 import { confirmIndexed, type ConfirmIndexedOptions } from '../subgraph/confirm-indexed.js';
@@ -65,20 +66,7 @@ export interface FactPayload {
  * (`PROTOBUF_VERSION_V4`) — pin/unpin is a v1 write path.
  */
 function encodeFactProtobufLocal(fact: FactPayload, version: number = PROTOBUF_VERSION_V4): Buffer {
-  const json = JSON.stringify({
-    id: fact.id,
-    timestamp: fact.timestamp,
-    owner: fact.owner,
-    encrypted_blob_hex: fact.encryptedBlob,
-    blind_indices: fact.blindIndices,
-    decay_score: fact.decayScore,
-    source: fact.source,
-    content_fp: fact.contentFp,
-    agent_id: fact.agentId,
-    encrypted_embedding: fact.encryptedEmbedding || null,
-    version,
-  });
-  return Buffer.from(getWasm().encodeFactProtobuf(json));
+  return encodeFactProtobuf({ ...fact, version });
 }
 
 // ─── Status types ─────────────────────────────────────────────────────────────

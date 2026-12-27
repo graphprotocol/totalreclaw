@@ -6,6 +6,7 @@
  *
  * Run with: npx tsx memory/save-after-remove.test.ts
  */
+import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -69,6 +70,8 @@ let searchDown = false;
 let lost = false;
 /** The calldata of every send that went through. */
 const sent: string[] = [];
+/** The search tags of every search. */
+const asked: string[] = [];
 
 globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -99,8 +102,9 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
     if (body.method === 'eth_sendUserOperation') { sends++; sent.push(body.params[0].callData); return rpc(`0x${'1'.repeat(64)}`); }
     return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
   }
+  asked.push(...(body.variables?.trapdoors ?? []));
   const query = String(body.query ?? '');
-  const live = rows.map((r) => ({ ...r, owner: body.variables?.owner, encryptedEmbedding: null, decayScore: '1', timestamp: '1780000000', createdAt: '1780000000', isActive: true }));
+  const live = rows.map((r) => ({ ...r, owner: body.variables?.owner, encryptedEmbedding: null, decayScore: '1', timestamp: '1780000000', createdAt: '1780000000', isActive: true, indexScheme: 1 }));
   if (searchDown && query.includes('blindIndexes')) return new Response('bad gateway', { status: 502 });
   if (query.includes('blindIndexes')) {
     return json({ data: { blindIndexes: live.map((r) => ({ id: r.id, fact: { id: r.id } })) } });
@@ -373,8 +377,8 @@ await check('a copy of a forgotten memory in the index is no stored memory', asy
 /** The conversation so far: extraction reads only what is new in it. */
 const history: Array<{ role: string; content: string }> = [];
 /** The user says the fact, and automatic extraction runs. */
-const capture = async (text: string) => {
-  extracted = [{ text, type: 'preference', source: 'user', importance: 8, action: 'ADD', confidence: 0.9 }];
+const capture = async (text: string, entities?: unknown[]) => {
+  extracted = [{ text, type: 'preference', source: 'user', importance: 8, action: 'ADD', confidence: 0.9, entities }];
   await hooks.get('message_received')!({ content: text }, session);
   history.push({ role: 'user', content: text }, { role: 'assistant', content: 'Noted.' });
   await hooks.get('agent_end')!({ success: true, messages: history }, session);
@@ -418,6 +422,27 @@ await check('stored while the search fails: the replacement and the log say it w
   await capture('User owns a canvas tent');
   searchDown = false;
   assert.ok(logs.some((l) => /Auto-extraction results: .*not checked for duplicates=1/.test(l)), logs.join(' | '));
+});
+
+// internal#573: nothing this run wrote or searched for is an unkeyed hash.
+await check('the wire holds keyed tags only', async () => {
+  const core = createRequire(import.meta.url)('@totalreclaw/core') as { generateBlindIndices(text: string): string[] };
+  const { stemTags, entityTag } = await import('../crypto/vault-crypto.js');
+  rows = [];
+  await capture('User deploys the billing service at Initech', [{ name: 'Initech', type: 'company' }]);
+  const wrote = sent.map((c) => Buffer.from(c.slice(2), 'hex').toString('latin1')).join('');
+  const texts = [wrote, asked.join(' ')];
+  const legacy = [
+    ...['User deploys the billing service at Initech', 'User drinks oat milk in the morning', 'User prefers aisle seats on planes']
+      .flatMap((t) => core.generateBlindIndices(t)),
+    sha('entity:initech'), sha('type:digest'),
+  ];
+  assert.ok(legacy.length > 10);
+  for (const hash of legacy) assert.ok(!texts.some((t) => t.includes(hash)), `an unkeyed hash went out: ${hash}`);
+  for (const tag of [...stemTags('billing', encryptionKey), entityTag('Initech', encryptionKey)]) {
+    assert.ok(wrote.includes(tag), 'the keyed tags of the new fact are written');
+  }
+  assert.ok(stemTags('oat milk', encryptionKey).every((t) => asked.includes(t)), 'searches ask for the keyed tags');
 });
 
 process.exit(failed ? 1 : 0);

@@ -352,6 +352,8 @@ export async function searchSubgraph(
   authKeyHex?: string,
   onPartial?: () => void,
 ): Promise<SubgraphSearchFact[]> {
+  // A query of stop words only has no tags: nothing to ask.
+  if (trapdoors.length === 0) return [];
   const config = getSubgraphConfig();
   const subgraphUrl = `${config.relayUrl}/v1/subgraph`;
   const hitIds = new Set<string>();
@@ -552,6 +554,36 @@ export async function fetchFactByIdAnyState(
     return null;
   }
   return { ...fact, id: toPayloadId(owner, fact.id) };
+}
+
+/** Shown when a memory's storage format is not confirmed (internal#573). */
+export const INDEX_SCHEME_UNCONFIRMED_MSG =
+  "This memory can't be changed right now because its storage format could not be confirmed. Nothing was changed. Try again later.";
+
+/**
+ * Pin, unpin, retype and set-scope write a fact again. That is refused unless
+ * the stored one is confirmed to carry keyed tags (`indexScheme` 1): a keyed
+ * twin beside an unkeyed original would keep the old tags on record. The only
+ * query that selects `indexScheme`, so that no other read depends on it.
+ */
+export async function assertKeyedFact(owner: string, factId: string, authKeyHex?: string): Promise<void> {
+  let scheme: unknown;
+  try {
+    const ids = lookupIds(owner, factId);
+    const response = await gqlQuery<{ facts?: Array<{ id: string; owner: string; isActive: boolean; indexScheme?: unknown }> }>(
+      `${getSubgraphConfig().relayUrl}/v1/subgraph`,
+      `query FactIndexScheme($ids: [ID!]!, $owner: Bytes!) {
+        facts(where: { id_in: $ids, owner: $owner }, first: 5) { id owner isActive indexScheme }
+      }`,
+      { ids, owner: owner.toLowerCase() },
+      authKeyHex,
+    );
+    const row = selectFactRow<{ id: string; owner: string; isActive: boolean; indexScheme?: unknown }>(owner, factId, response);
+    if (row && row.owner.toLowerCase() === owner.toLowerCase()) scheme = row.indexScheme;
+  } catch {
+    // An old subgraph has no such field, and an unread fact is not confirmed.
+  }
+  if (scheme !== 1) throw new Error(INDEX_SCHEME_UNCONFIRMED_MSG);
 }
 
 /**

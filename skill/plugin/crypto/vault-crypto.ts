@@ -164,24 +164,44 @@ export function decrypt(encryptedBase64: string, encryptionKey: Buffer): string 
 // ---------------------------------------------------------------------------
 
 /**
- * Generate blind indices (SHA-256 hashes of tokens) for a text string.
- *
- * Delegates to the WASM module which performs tokenization, stemming,
- * and SHA-256 hashing.
+ * Every search tag is keyed with a key derived from `encryptionKey` and built
+ * by `@totalreclaw/core` (internal#573, index scheme 1). Writes and queries use
+ * the same words: a stop word has no tag. No fallback to an unkeyed tag.
  */
-export function generateBlindIndices(text: string): string[] {
-  return getWasm().generateBlindIndices(text);
+let cachedIndexer: { key: string; indexer: InstanceType<typeof import('@totalreclaw/core')['WasmBlindIndexer']> } | null = null;
+function indexer(encryptionKey: Buffer) {
+  const key = encryptionKey.toString('hex');
+  if (cachedIndexer?.key !== key) cachedIndexer = { key, indexer: new (getWasm().WasmBlindIndexer)(key) };
+  return cachedIndexer.indexer;
 }
 
-/**
- * Generate word trapdoors for a SEARCH QUERY: like `generateBlindIndices`, but
- * English stop words are dropped (a query made only of stop words keeps the
- * unfiltered list). Query paths only; a fact being WRITTEN keeps
- * `generateBlindIndices`. No fallback to the unfiltered function: the exact
- * `@totalreclaw/core` pin guarantees this export exists.
- */
-export function generateQueryBlindIndices(query: string): string[] {
-  return getWasm().generateQueryBlindIndices(query);
+/** The word (stem) tags of a text, for a write or a query. */
+export function stemTags(text: string, encryptionKey: Buffer): string[] {
+  return indexer(encryptionKey).stemTags(text);
+}
+
+/** The tag of an entity name; core normalises the name. */
+export function entityTag(name: string, encryptionKey: Buffer): string {
+  return indexer(encryptionKey).entityTag(name);
+}
+
+/** The marker tag of the vault digest. */
+export function digestTag(encryptionKey: Buffer): string {
+  return indexer(encryptionKey).digestMarkerTag();
+}
+
+/** The tag list of a fact or a query: words, similarity buckets and entities. */
+export function searchTags(
+  text: string,
+  lshBuckets: readonly string[],
+  entityNames: readonly string[],
+  encryptionKey: Buffer,
+): string[] {
+  return getWasm().sortDedupTags([
+    ...stemTags(text, encryptionKey),
+    ...lshBuckets,
+    ...entityNames.map((name) => entityTag(name, encryptionKey)),
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -194,7 +214,7 @@ export function generateQueryBlindIndices(query: string): string[] {
  * @returns 64-character hex string.
  */
 export function generateContentFingerprint(plaintext: string, dedupKey: Buffer): string {
-  return getWasm().generateContentFingerprint(plaintext, dedupKey.toString('hex'));
+  return getWasm().generateContentFingerprintV2(plaintext, dedupKey.toString('hex'));
 }
 
 // ---------------------------------------------------------------------------

@@ -258,7 +258,7 @@ function depsFor(sg: FakeSubgraph, writes: Buffer[][]) {
       sg.applyBatch(OWNER, payloads, true);
       return { txHash: '0x' + 'a'.repeat(64), success: true };
     },
-    generateIndices: async () => ({ blindIndices: ['aa'] }),
+    generateIndices: async () => ({ blindIndices: ['aa'.repeat(32)] }),
   };
 }
 const FAST = { pollIntervalMs: 5, timeoutMs: 1500 };

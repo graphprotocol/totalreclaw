@@ -73,8 +73,9 @@ import {
   computeAuthKeyHash,
   encrypt,
   decrypt,
-  generateBlindIndices,
-  generateQueryBlindIndices,
+  stemTags,
+  searchTags,
+  digestTag,
   generateContentFingerprint,
 } from './crypto/crypto.js';
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
@@ -153,10 +154,7 @@ import { isSubgraphMode, getSubgraphConfig, encodeFactProtobuf, submitFactOnChai
 import { liveDecayScore } from './subgraph/decay-score.js';
 import { confirmIndexed } from './subgraph/confirm-indexed.js';
 import {
-  DIGEST_TRAPDOOR,
   buildCanonicalClaim,
-  computeEntityTrapdoor,
-  computeEntityTrapdoors,
   isDigestBlob,
   normalizeToV1Type,
   readClaimFromBlob,
@@ -179,7 +177,7 @@ import {
 } from './contradiction/contradiction-sync.js';
 import { isOwnerAddress, ownPayloadId, toPayloadId } from './subgraph/fact-ids.js';
 import { readKnownIds } from './subgraph/forget-read.js';
-import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, READ_FAILED_MESSAGE, PARTIAL_READ_MESSAGE, VaultReadError, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
+import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, READ_FAILED_MESSAGE, PARTIAL_READ_MESSAGE, VaultReadError, fetchFactById, fetchFactByIdAnyState, assertKeyedFact, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
   validatePinArgs,
@@ -1736,7 +1734,7 @@ function scheduleDigestRecompile(
         id: crypto.randomUUID(),
         timestamp: compiledAt,
         encrypted_blob: encryptedBlob,
-        blind_indices: [DIGEST_TRAPDOOR],
+        blind_indices: [digestTag(encKey)],
         decay_score: 10, // self-hosted REST: server column is 0-10, unchanged (#789 covers on-chain writes only)
         source: 'openclaw-plugin-digest',
         content_fp: contentFp,
@@ -1754,7 +1752,7 @@ function scheduleDigestRecompile(
       timestamp: compiledAt,
       owner,
       encryptedBlob,
-      blindIndices: [DIGEST_TRAPDOOR],
+      blindIndices: [digestTag(encKey)],
       decayScore: liveDecayScore(), // live fact = 1.0 (#789; was a raw 10)
       source: 'openclaw-plugin-digest',
       contentFp,
@@ -1984,7 +1982,7 @@ async function fetchExistingMemoriesForExtraction(
     const queryText = textChunks.join(' ').slice(0, 500); // cap to avoid giant trapdoor sets
     if (!queryText.trim()) return [];
 
-    const trapdoors = generateQueryBlindIndices(queryText);
+    const trapdoors = stemTags(queryText, encryptionKey);
     if (trapdoors.length === 0) return [];
 
     const results: Array<{ id: string; text: string }> = [];
@@ -2219,21 +2217,15 @@ async function storeExtractedFacts(
 
   for (const fact of dedupedFacts) {
     try {
-      const blindIndices = generateBlindIndices(fact.text);
-      const entityTrapdoors = computeEntityTrapdoors(fact.entities);
-
       // Use pre-computed embedding result if available.
       const embeddingResult = embeddingResultMap.get(fact.text) ?? null;
-      const allIndices = embeddingResult
-        ? [...blindIndices, ...embeddingResult.lshBuckets, ...entityTrapdoors]
-        : [...blindIndices, ...entityTrapdoors];
-      // Write-gate candidate query: a QUERY, so stop-word trapdoors are
-      // dropped. `allIndices` above is stored with the fact and stays as is.
-      const gateQueryIndices = [
-        ...generateQueryBlindIndices(fact.text),
-        ...(embeddingResult?.lshBuckets ?? []),
-        ...entityTrapdoors,
-      ];
+      // Stored with the fact, and the write gate's candidate query.
+      const allIndices = searchTags(
+        fact.text,
+        embeddingResult?.lshBuckets ?? [],
+        (fact.entities ?? []).map((e) => e.name),
+        encryptionKey!,
+      );
 
       // Decide what to do with this fact (extraction/store-plan.ts): NOOP / DELETE /
       // UPDATE-with-id / the store-time write gate (core decideWrite, auto mode).
@@ -2243,7 +2235,7 @@ async function storeExtractedFacts(
       let notChecked = false;
       const planDeps: PlanDeps = {
         // One read for the plan and for the resolver's guard below.
-        loadCandidates: () => (loaded ??= loadWriteCandidates(gateQueryIndices, logger, tombstonedIds, {
+        loadCandidates: () => (loaded ??= loadWriteCandidates(allIndices, logger, tombstonedIds, {
           text: fact.text,
           embedding: embeddingResult?.embedding ?? null,
         }, () => { notChecked = true; })),
@@ -2736,7 +2728,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     const markIncomplete = () => { incomplete = true; };
 
     // 1. Generate word trapdoors (blind indices for the query).
-    const wordTrapdoors = generateQueryBlindIndices(query);
+    const wordTrapdoors = stemTags(query, encryptionKey!);
 
     // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
     let queryEmbedding: number[] | null = null;
@@ -2754,7 +2746,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
 
     // 3. Merge word + LSH trapdoors.
     const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
-    if (allTrapdoors.length === 0) return [];
+    // A query of stop words has no tags: the newest memories still answer it.
+    if (allTrapdoors.length === 0 && !isSubgraphMode()) return [];
 
     // 4. Build reranker candidates from the decrypted subgraph results.
     const rerankerCandidates: RerankerCandidate[] = [];
@@ -3053,11 +3046,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           },
           loadCandidates: (text, entities, lshBuckets, onPartial) =>
             loadWriteCandidates(
-              [
-                ...generateQueryBlindIndices(text),
-                ...lshBuckets,
-                ...computeEntityTrapdoors(entities as ExtractedFact['entities']),
-              ],
+              searchTags(text, lshBuckets, ((entities ?? []) as Array<{ name: string }>).map((e) => e.name), encryptionKey!),
               logger,
               undefined,
               undefined,
@@ -3141,8 +3130,11 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         sourceAgent: 'openclaw-plugin-curated',
         fetchFactById: async (factId: string): Promise<SubgraphSearchFact | null> => {
           const row = await fetchFactByIdAnyState(owner, factId, authKeyHex!);
-          if (row) return row.isActive === false ? null : row;
-          return recentWrites.get(owner, toPayloadId(owner, factId)); // not in the index yet
+          // What this process wrote is keyed, and may not be in the index yet.
+          const written = recentWrites.get(owner, toPayloadId(owner, factId));
+          if (row?.isActive === false) return null;
+          if (row && !written) await assertKeyedFact(owner, factId, authKeyHex!);
+          return row ?? written;
         },
         // Plugin-native crypto helpers (cleaner than the CLI's manual
         // hex↔base64 dance — see cli/tr-cli.ts:668-678 vs. these one-liners).
@@ -3157,7 +3149,6 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         },
         generateIndices: async (text: string, entityNames: string[]) => {
           if (!text) return { blindIndices: [] };
-          const wordIndices = generateBlindIndices(text);
           let lshIndices: string[] = [];
           let encryptedEmbedding: string | undefined;
           try {
@@ -3172,9 +3163,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             // claim after the original is tombstoned (BM25-style recall). Same
             // tolerance as cli/tr-cli.ts:701-704 and the auto-extraction path.
           }
-          const entityTrapdoors = entityNames.map((n) => computeEntityTrapdoor(n));
           return {
-            blindIndices: [...wordIndices, ...lshIndices, ...entityTrapdoors],
+            blindIndices: searchTags(text, lshIndices, entityNames, encryptionKey!),
             encryptedEmbedding,
           };
         },
@@ -4890,7 +4880,7 @@ const plugin = {
 
             // Recall results always come from a new search (#1016): nothing is cached.
             // 1. Generate word trapdoors from the user prompt.
-            const wordTrapdoors = generateQueryBlindIndices(evt.prompt);
+            const wordTrapdoors = stemTags(evt.prompt, encryptionKey!);
 
             // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
             let queryEmbedding: number[] | null = null;
@@ -4913,8 +4903,6 @@ const plugin = {
             // 3. Merge trapdoors — always include word trapdoors for small-dataset coverage.
             // LSH alone has low collision probability on <100 facts, causing 0 matches.
             const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
-
-            if (allTrapdoors.length === 0) return undefined;
 
             // 4. Query subgraph. A failed search is logged, and its block is not kept.
             let partial = false;
@@ -5060,7 +5048,7 @@ const plugin = {
           // --- Server mode (existing behavior) ---
 
           // 1. Generate word trapdoors from the user prompt.
-          const wordTrapdoors = generateQueryBlindIndices(evt.prompt);
+          const wordTrapdoors = stemTags(evt.prompt, encryptionKey!);
 
           // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
           let queryEmbedding: number[] | null = null;

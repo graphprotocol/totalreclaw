@@ -34,7 +34,7 @@ import {
 
 // Real core protobuf encoder + crypto — the ground truth the estimator must bound.
 import { encodeFactProtobuf, PROTOBUF_VERSION_V4 } from './subgraph-store.js';
-import { deriveKeys, encrypt, generateBlindIndices, generateContentFingerprint } from '../crypto/vault-crypto.js';
+import { deriveKeys, encrypt, stemTags, generateContentFingerprint } from '../crypto/vault-crypto.js';
 
 let passed = 0;
 let failed = 0;
@@ -78,7 +78,7 @@ function claimJson(text: string, meta?: Record<string, unknown>): string {
  * reflects a realistic embedding-carrying fact.
  */
 function buildFact(text: string, opts?: { embedding?: number[]; meta?: Record<string, unknown> }) {
-  const wordIndices = generateBlindIndices(text);
+  const wordIndices = stemTags(text, KEYS.encryptionKey);
   const encryptedBlob = encryptToHex(claimJson(text, opts?.meta));
   let encryptedEmbedding: string | undefined;
   let blindIndices = wordIndices;

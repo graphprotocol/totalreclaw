@@ -3,11 +3,10 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import type { ForgetOpDeps } from './forget-op.js';
-import { decrypt, generateBlindIndices, generateContentFingerprint } from '../crypto/vault-crypto.js';
+import { decrypt, searchTags, generateContentFingerprint } from '../crypto/vault-crypto.js';
 import { decodeEmbeddingUniversal, encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
 import { generateEmbedding } from '../embedding/embedding.js';
 import { cosineSimilarity } from '../embedding/reranker.js';
-import { computeEntityTrapdoors } from '../extraction/claims-helper.js';
 import { decryptFromHex, encryptToHex } from '../runtime/format-helpers.js';
 import { lookupForgetTarget, readForgetPage } from '../subgraph/forget-read.js';
 import { encodeFactProtobuf, getSubgraphConfig, submitFactBatchOnChain } from '../subgraph/subgraph-store.js';
@@ -56,12 +55,8 @@ export function buildForgetDeps(a: ForgetAccount): ForgetOpDeps {
       encryptBlob: (plaintext) => encryptToHex(plaintext, a.encryptionKey),
       encryptEmbedding: (embedding) => encryptToHex(encodeEmbeddingPayload(embedding), a.encryptionKey),
       embed: (text) => generateEmbedding(text),
-      // This plugin's tags; its own port to keyed tags replaces them.
-      tags: (text, embedding, entityNames) => [
-        ...generateBlindIndices(text),
-        ...(embedding ? a.lshHash(embedding) : []),
-        ...computeEntityTrapdoors(entityNames.map((name) => ({ name, type: 'concept' as const }))),
-      ],
+      tags: (text, embedding, entityNames) =>
+        searchTags(text, embedding ? a.lshHash(embedding) : [], entityNames, a.encryptionKey),
       fingerprint: (text) => generateContentFingerprint(text, a.dedupKey),
       cosine: cosineSimilarity,
       newId: randomUUID,

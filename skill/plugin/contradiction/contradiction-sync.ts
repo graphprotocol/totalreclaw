@@ -15,6 +15,7 @@
  * while stubbing subgraph + filesystem.
  */
 
+import { entityTag } from '../crypto/vault-crypto.js';
 import { createRequire } from 'node:module';
 import { decodeEmbeddingUniversal } from '../embedding/embedding-codec.js';
 import { isOwnerAddress, lookupIds, toPayloadId } from '../subgraph/fact-ids.js';
@@ -29,7 +30,6 @@ import {
   envStringLower,
 } from '../entry.js';
 import {
-  computeEntityTrapdoor,
   isDigestBlob,
   readClaimFromBlob,
   type AutoResolveMode,
@@ -545,7 +545,7 @@ export async function collectCandidatesForEntities(
   for (const entity of entities) {
     const name = typeof entity?.n === 'string' ? entity.n : null;
     if (!name) continue;
-    const trapdoor = computeEntityTrapdoor(name);
+    const trapdoor = entityTag(name, encryptionKey);
     let rows: Awaited<ReturnType<SubgraphSearchFn>> = [];
     try {
       rows = await deps.searchSubgraph(

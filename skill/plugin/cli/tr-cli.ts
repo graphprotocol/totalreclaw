@@ -58,7 +58,7 @@ import {
   encrypt,
   decrypt,
   deriveLshSeed,
-  generateBlindIndices,
+  searchTags,
   generateContentFingerprint,
 } from '../crypto/crypto.js';
 import { createApiClient } from '../billing/api-client.js';
@@ -99,13 +99,12 @@ import {
   type CurationOp,
   type CurationParsedArgs,
 } from '../memory/curation-op.js';
-import { fetchFactById } from '../subgraph/subgraph-search.js';
+import { fetchFactById, assertKeyedFact } from '../subgraph/subgraph-search.js';
 import { confirmIndexed } from '../subgraph/confirm-indexed.js';
 import { ownPayloadId } from '../subgraph/fact-ids.js';
 import { generateEmbedding, getEmbeddingDims } from '../embedding/embedding.js';
 import { LSHHasher } from '../embedding/lsh.js';
 import { encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
-import { computeEntityTrapdoor } from '../extraction/claims-helper.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
 import { inAgentShell } from '../chat-groups/agent-shell.js';
 
@@ -444,7 +443,7 @@ export async function cmdRemember(rawArgs: string[]): Promise<void> {
   });
 
   const encryptedBlob = toHexBlob(blob, ctx.encryptionKey);
-  const blindIndices = generateBlindIndices(text);
+  const blindIndices = searchTags(text, [], [], ctx.encryptionKey);
   const contentFp = generateContentFingerprint(text, ctx.dedupKey);
 
   // On-chain submission: encode protobuf, build SubgraphStoreConfig (auth +
@@ -729,8 +728,11 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
     // Provenance: curation done via the standalone CLI (mirrors cmdRemember's
     // 'tr-cli' agentId, distinct from the in-process agent tool path).
     sourceAgent: 'tr-cli',
-    fetchFactById: (factId: string) =>
-      fetchFactById(ctx.walletAddress, factId, ctx.authKeyHex),
+    fetchFactById: async (factId: string) => {
+      const row = await fetchFactById(ctx.walletAddress, factId, ctx.authKeyHex);
+      if (row) await assertKeyedFact(ctx.walletAddress, factId, ctx.authKeyHex);
+      return row;
+    },
     decryptBlob: (hexEncryptedBlob: string) => {
       const hex = hexEncryptedBlob.startsWith('0x')
         ? hexEncryptedBlob.slice(2)
@@ -753,7 +755,6 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
     },
     generateIndices: async (text: string, entityNames: string[]) => {
       if (!text) return { blindIndices: [] };
-      const wordIndices = generateBlindIndices(text);
       let lshIndices: string[] = [];
       let encryptedEmbedding: string | undefined;
       try {
@@ -768,9 +769,8 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
         // Best-effort: word + entity trapdoors alone still surface the claim
         // after the original is tombstoned (BM25-style recall covers it).
       }
-      const entityTrapdoors = entityNames.map((n) => computeEntityTrapdoor(n));
       return {
-        blindIndices: [...wordIndices, ...lshIndices, ...entityTrapdoors],
+        blindIndices: searchTags(text, lshIndices, entityNames, ctx.encryptionKey),
         encryptedEmbedding,
       };
     },

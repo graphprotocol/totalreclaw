@@ -7,6 +7,7 @@
  * Run with: npx tsx pin-unpin.test.ts
  */
 
+import { entityTag } from '../crypto/vault-crypto.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,7 +25,7 @@ import {
   runCurationOp,
   type CurationParsedArgs,
 } from './curation-op.js';
-import { buildCanonicalClaim, computeEntityTrapdoor, publicDate, readCarriedFields } from '../extraction/claims-helper.js';
+import { buildCanonicalClaim, publicDate, readCarriedFields } from '../extraction/claims-helper.js';
 import {
   appendDecisionLog,
   decisionsLogPath,
@@ -151,7 +152,7 @@ function makeDeps(state: MockState, overrides: Partial<PinOpDeps> = {}): PinOpDe
         .split(/\s+/)
         .filter((w) => w.length > 0)
         .map((w) => crypto.createHash('sha256').update(w.toLowerCase()).digest('hex'));
-      const entityTrapdoors = entityNames.map((n) => computeEntityTrapdoor(n));
+      const entityTrapdoors = entityNames.map((n) => entityTag(n, Buffer.alloc(32)));
       return {
         blindIndices: [...wordTrapdoors, ...entityTrapdoors],
         encryptedEmbedding: 'deadbeef',
@@ -701,7 +702,7 @@ async function runTests(): Promise<void> {
     const result = await pin('trap-entity-1', 'pinned', deps);
     assertEq(result.success, true, 'entity trapdoor: pin succeeded');
 
-    const postgresEntityTrapdoor = computeEntityTrapdoor('PostgreSQL');
+    const postgresEntityTrapdoor = entityTag('PostgreSQL', Buffer.alloc(32));
     const payloadStr = capturedSecondPayload!.toString('binary');
     assert(payloadStr.includes(postgresEntityTrapdoor), 'entity trapdoor: PostgreSQL entity trapdoor embedded');
   }
