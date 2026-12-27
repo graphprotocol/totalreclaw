@@ -272,7 +272,7 @@ interface ForgetOutput {
 
 ```typescript
 interface ExportInput {
-  format?: "markdown" | "json";   // default markdown
+  format?: "markdown" | "json";   // default json
   include_metadata?: boolean;     // default true
 }
 ```

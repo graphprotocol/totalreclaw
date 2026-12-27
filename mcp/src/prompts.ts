@@ -158,7 +158,7 @@ INVOKE WHEN USER SAYS:
 WHEN NOT TO USE:
 - one thing → totalreclaw_recall
 - cleanup → totalreclaw_consolidate/forget
-DOES: Markdown or JSON, all fields. If the answer says incomplete, say so.
+DOES: JSON (keep for backup) or Markdown (to read). If the answer says incomplete, say so.
 PARAMS: format, include_metadata.`;
 
 export const STATUS_TOOL_DESCRIPTION = `Check tier + usage + quota.

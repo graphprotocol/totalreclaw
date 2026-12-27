@@ -140,11 +140,11 @@ test('every field of a memory, marked as data', async () => {
     id: id(1), text: 'uses Postgres\nbecause', type: 'preference', importance: 7,
     timestamp: '2023-11-14 22:13:21 UTC', created_at: '2026-01-02T03:04:05Z', source: 'user', scope: 'work',
     volatility: 'stable', reasoning: 'ACID', entities: [{ name: 'Postgres', type: 'tool' }], pinned: true,
-    import_source: 'gemini', session_id: 's1', agent_name: 'John',
+    import_source: 'gemini', session_id: 's1', agent_name: 'John', metadata: { session_id: 's1', import_source: 'gemini' },
   });
   expect(old).toMatchObject({ text: 'an old memory', type: 'directive', importance: 4 });
 
-  const md = await run();
+  const md = await run({ format: 'markdown' });
   expect(md.markdown).toContain('**[preference]** uses Postgres because');
   expect(md.markdown).toContain('reasoning: ACID');
   expect(md.markdown).toContain('entities: Postgres (tool)');
@@ -158,7 +158,7 @@ test('rows that cannot be decrypted are counted, never left out silently', async
   const out = await run({ format: 'json' });
   expect(out).toMatchObject({ count: 1, incomplete: true, unreadable: 1 });
   expect(out.incomplete_note).toContain('Try the export again');
-  expect((await run()).markdown).toContain('Incomplete: 1 memories');
+  expect((await run({ format: 'markdown' })).markdown).toContain('Incomplete: 1 memories');
   rows = [rows[1]];
   const none = await run();
   expect(none.isError).toBe(true);
@@ -244,4 +244,30 @@ test('the rows every client runs (tests/parity/fixtures/export-rows-v1.json)', a
     expect({ case: r.case, ...byId.get(r.id) }).toMatchObject({ case: r.case, ...r.expect });
     for (const key of r.absent ?? []) expect(byId.get(r.id)).not.toHaveProperty(key);
   }
+});
+
+test('a session summary keeps what is in its metadata, in every shape of export', async () => {
+  const metadata = { subtype: 'session_crystal', session_summary: 'Booked two nights', key_outcomes: ['dates agreed'], open_threads: ['train'] };
+  rows = [row(1, claim('Trip planning', { type: 'summary', metadata, confidence: 0.8, expires_at: '2027-01-01T00:00:00Z' }))];
+  const full = await run();
+  expect(full.format).toBe('json');
+  expect(full.facts[0]).toMatchObject({ metadata, confidence: 0.8, expires_at: '2027-01-01T00:00:00Z' });
+  expect((await run({ include_metadata: false })).facts[0].metadata).toEqual(metadata);
+  const md = (await run({ format: 'markdown' })).markdown;
+  for (const part of ['Booked two nights', 'dates agreed', 'train', 'timestamp: 2023-11-14']) expect(md).toContain(part);
+});
+
+test('a forgotten list that cannot be read is said', async () => {
+  rows = [row(1, claim('kept'))];
+  fs.writeFileSync(path.join(dir, `forget-ledger-${OWNER}.sealed`), 'not a sealed file');
+  const out = await run();
+  expect(out.forgotten_check).toContain('may hold memories that were forgotten');
+});
+
+test('a read pause says that nothing was exported', async () => {
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error_code: 'rate_limited', retry_after: 60 }), { status: 429 })) as typeof fetch;
+  const out = await run();
+  expect(out.export_note).toContain('Nothing was exported');
+  expect(fs.existsSync(path.join(dir, 'exports'))).toBe(false);
 });

@@ -4,7 +4,7 @@
 
 ### Added
 
-- **`totalreclaw_export` works on the managed service.** JSON or Markdown, with every field of a memory. A large export is saved to `~/.totalreclaw/exports/` (readable only by your user, not encrypted; nothing deletes it, so move it to a safe place). If the memory service cannot be read, nothing is exported; memories that cannot be decrypted are counted and the export says it is incomplete. The tool is no longer marked read-only, because it can write that file.
+- **`totalreclaw_export` works on the managed service.** JSON (the default, to keep) or Markdown (to read), with every field of a memory and its stored metadata. A large export is saved to `~/.totalreclaw/exports/` (readable only by your user, not encrypted; nothing deletes it, so move it to a safe place). If the memory service cannot be read, nothing is exported; memories that cannot be decrypted are counted and the export says it is incomplete. The tool is no longer marked read-only, because it can write that file.
 
 ## [3.9.0] - 2026-12-27
 

@@ -6,7 +6,7 @@ You can take all your memories with you at any time, as JSON or Markdown.
 
 ## In an MCP app (Claude Desktop, Claude Code, Cursor, Codex and others)
 
-Ask: "Export my memories" or "Export my memories as JSON".
+Ask: "Export my memories". You get JSON, which is the copy to keep. Ask for Markdown if you want something to read.
 
 - A small export appears in the chat.
 - A large one is saved on your computer, in `~/.totalreclaw/exports/`, readable only by your user. The assistant tells you the path. Nothing deletes the file: move it to a safe place, and delete it when you no longer need it.

@@ -9,7 +9,7 @@ export const exportToolDefinition = {
       format: {
         type: 'string',
         enum: ['markdown', 'json'],
-        default: 'markdown',
+        default: 'json',
         description: 'Output format',
       },
       include_metadata: {

@@ -2211,6 +2211,7 @@ async function handleExportSubgraph(state: SubgraphState, args: unknown): Promis
           if (unread) throw unread;
           return settled;
         },
+        forgottenUnread: () => forgottenOf(state).list.unreadable,
         decryptBlob: (hex) =>
           decrypt(Buffer.from(hex.startsWith('0x') ? hex.slice(2) : hex, 'hex').toString('base64'), state.encryptionKey),
         log: (line) => console.error(line),
@@ -2218,7 +2219,9 @@ async function handleExportSubgraph(state: SubgraphState, args: unknown): Promis
       (args ?? {}) as Record<string, unknown>,
     );
   } catch (error) {
-    if (error instanceof RelayReadBlocked) return readBlockToolResult(error, owner, { mode: 'subgraph' });
+    if (error instanceof RelayReadBlocked) {
+      return readBlockToolResult(error, owner, { mode: 'subgraph', export_note: 'Nothing was exported: there is no export file. Tell the user to ask again later.' });
+    }
     console.error(`[export] failed (${shortErrorMessage(error)})`);
     return {
       content: [{

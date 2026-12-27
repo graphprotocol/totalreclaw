@@ -43,6 +43,11 @@ export interface ExportedMemory {
   import_source?: string;
   session_id?: string;
   agent_name?: string;
+  confidence?: number;
+  expires_at?: string;
+  superseded_by?: string;
+  /** As stored. A session summary keeps much of its content here. */
+  metadata?: Record<string, unknown>;
 }
 
 export interface ExportDeps {
@@ -53,6 +58,8 @@ export interface ExportDeps {
    * process wrote that the index may not list yet. Throws when that cannot be told.
    */
   settle(rows: VaultRow[]): Promise<VaultRow[]>;
+  /** True when some of the forgotten list cannot be read. Asked after `settle`. */
+  forgottenUnread(): boolean;
   /** Decrypt a hex blob. Throws. */
   decryptBlob(hex: string): string;
   stateDir: string;
@@ -105,6 +112,10 @@ function toMemory(id: string, blob: string, row: VaultRow): ExportedMemory {
     import_source: text(nested.import_source),
     session_id: text(nested.session_id),
     agent_name: text(raw.agent_name) ?? text(nested.agent_name),
+    confidence: typeof raw.confidence === 'number' ? raw.confidence : undefined,
+    expires_at: text(raw.expires_at),
+    superseded_by: text(raw.superseded_by),
+    metadata: Object.keys(nested).length > 0 ? nested : undefined,
   };
   return JSON.parse(JSON.stringify(memory)) as ExportedMemory;
 }
@@ -140,19 +151,29 @@ const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 const unreadableNote = (n: number): string =>
   `${n} memories could not be decrypted and are NOT in this export. Try the export again.`;
 
-function toMarkdown(memories: ExportedMemory[], unreadable: number): string {
-  const note = unreadable > 0 ? `**Incomplete: ${unreadableNote(unreadable)}**\n\n` : '';
+function toMarkdown(memories: ExportedMemory[], warnings: string[]): string {
+  const note = warnings.map((w) => `**${w}**\n\n`).join('');
   const lines = memories.map((m) => {
     const about = Object.entries(m)
-      .filter(([key]) => !['id', 'text', 'type', 'timestamp', 'entities'].includes(key))
+      .filter(([key]) => !['id', 'text', 'type', 'entities', 'metadata'].includes(key))
       .map(([key, value]) => `${key}: ${oneLine(String(value))}`);
+    for (const [key, value] of Object.entries(m.metadata ?? {})) {
+      if (['session_id', 'import_source', 'agent_name'].includes(key)) continue; // shown above
+      about.push(`${key}: ${oneLine(typeof value === 'string' ? value : JSON.stringify(value))}`);
+    }
     if (m.entities) about.push(`entities: ${m.entities.map((e) => oneLine(`${e.name} (${e.type})`)).join(', ')}`);
     return `- **[${m.type}]** ${oneLine(m.text)}\n  ${[`id: ${m.id}`, ...about].join(' | ')}`;
   });
   return `# TotalReclaw memories (${memories.length})\n\n${note}${lines.join('\n')}\n`;
 }
 
-const bare = (m: ExportedMemory): ExportedMemory => ({ id: m.id, text: m.text, type: m.type });
+// A session summary's `text` can be its title only, so it keeps its `metadata`.
+const bare = (m: ExportedMemory): ExportedMemory => ({
+  id: m.id,
+  text: m.text,
+  type: m.type,
+  ...(m.type === 'summary' && m.metadata ? { metadata: m.metadata } : {}),
+});
 
 function summarize(memories: ExportedMemory[]): Record<string, Record<string, number>> {
   const count = (key: 'type' | 'source'): Record<string, number> => {
@@ -230,7 +251,7 @@ export async function exportMemories(
   deps: ExportDeps,
   args: { format?: unknown; include_metadata?: unknown },
 ): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
-  const format: ExportFormat = args.format === 'json' ? 'json' : 'markdown';
+  const format: ExportFormat = args.format === 'markdown' ? 'markdown' : 'json';
   const answer = (body: Record<string, unknown>, isError = false) => ({
     content: [{ type: 'text' as const, text: JSON.stringify(body) }],
     ...(isError ? { isError: true } : {}),
@@ -239,6 +260,13 @@ export async function exportMemories(
   const found = await collectMemories(deps);
   const { unreadable } = found;
   const memories = args.include_metadata === false ? found.memories.map(bare) : found.memories;
+  const forgottenNote = deps.forgottenUnread()
+    ? 'The list of forgotten memories cannot all be read, so this export may hold memories that were forgotten.'
+    : undefined;
+  const warnings = [
+    ...(unreadable > 0 ? [`Incomplete: ${unreadableNote(unreadable)}`] : []),
+    ...(forgottenNote ? [forgottenNote] : []),
+  ];
   const missing = unreadable > 0
     ? {
         incomplete: true,
@@ -253,8 +281,9 @@ export async function exportMemories(
     return answer({ count: 0, message: 'There are no memories to export.' });
   }
 
-  const head = { source: RECALL_DATA_SOURCE, note: RECALL_DATA_NOTE, ...missing, count: memories.length, format };
-  const body = format === 'json' ? { facts: memories } : { markdown: toMarkdown(memories, unreadable) };
+  const checked = forgottenNote ? { forgotten_check: forgottenNote } : {};
+  const head = { source: RECALL_DATA_SOURCE, note: RECALL_DATA_NOTE, ...missing, ...checked, count: memories.length, format };
+  const body = format === 'json' ? { facts: memories } : { markdown: toMarkdown(memories, warnings) };
   if (Buffer.byteLength(JSON.stringify(body), 'utf8') <= EXPORT_INLINE_MAX_BYTES) {
     return answer({ ...head, ...body });
   }
@@ -266,10 +295,11 @@ export async function exportMemories(
         exported_at: new Date().toISOString(),
         count: memories.length,
         ...(unreadable > 0 ? { incomplete: true, unreadable, incomplete_note: unreadableNote(unreadable) } : {}),
+        ...checked,
         summary: summarize(found.memories),
         facts: memories,
       })
-    : toMarkdown(memories, unreadable);
+    : toMarkdown(memories, warnings);
   let file: string;
   try {
     file = writeExportFile(deps.stateDir, format === 'json' ? 'json' : 'md', content);
@@ -282,6 +312,7 @@ export async function exportMemories(
   }
   return answer({
     ...missing,
+    ...checked,
     count: memories.length,
     format,
     summary: summarize(found.memories),

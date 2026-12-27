@@ -6,7 +6,7 @@ This is THE export format of TotalReclaw. A later import reads it. The MCP serve
 
 Every ACTIVE memory of the account, decrypted on the user's computer, oldest first. Not in it: removed (tombstoned) rows, memories on the forgotten list, and the plugin's digest rows. Session summaries are ordinary memories of type `summary`.
 
-A read that fails is an error and nothing is written. Rows that cannot be decrypted are counted in `unreadable`, and the answer and the file then have `incomplete: true` and `incomplete_note`, which says to try again.
+A read that fails is an error and nothing is written. Rows that cannot be decrypted are counted in `unreadable`, and the answer and the file then have `incomplete: true` and `incomplete_note`, which says to try again. When the forgotten list cannot all be read, they have `forgotten_check`.
 
 ## The file
 
@@ -29,7 +29,7 @@ A small export is not written to a file: the tool answer carries `facts` (or `ma
 
 ## A memory
 
-Only `id`, `text` and `type` are always there. An absent key means the memory has no value for it. With `include_metadata: false` only those three are written.
+Only `id`, `text` and `type` are always there. An absent key means the memory has no value for it. With `include_metadata: false` only those three are written, and `metadata` of a `summary`.
 
 | Key | Value |
 |---|---|
@@ -44,9 +44,11 @@ Only `id`, `text` and `type` are always there. An absent key means the memory ha
 | `entities` | `[{ "name", "type", "role"? }]` |
 | `pinned` | `true` when pinned |
 | `import_source`, `session_id`, `agent_name` | provenance |
+| `confidence`, `expires_at`, `superseded_by` | as in the memory taxonomy v1 |
+| `metadata` | the stored object, unchanged. A session summary keeps content here (`session_summary`, `key_outcomes`, `open_threads`, `lessons`, `files_affected`, `topics_discussed`); its `text` can be only a title. An import must keep it |
 
 The key names start from those of the Hermes export. Today Hermes writes fewer keys and short type names (`pref`, `rule`, `goal`, `epi`, `sum`), so an import must accept both. The OpenClaw export (`tr export`) is a different shape: an array of `{ id, text, metadata, created_at }`.
 
 ## Markdown
 
-For reading only; it is not an import format. One list item per memory with the same fields.
+For reading only; it is not an import format. JSON is the default. One list item per memory with the same fields.

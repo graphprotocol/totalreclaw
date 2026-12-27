@@ -250,7 +250,7 @@
   },
   {
     "name": "totalreclaw_export",
-    "description": "Export all memories. A large export goes to a readable (not encrypted) file; give the user its path.\nINVOKE WHEN USER SAYS:\n- \"show everything you know about me\"\n- \"export / back up / download my memories\"\n- \"take my memory elsewhere\"\nWHEN NOT TO USE:\n- one thing → totalreclaw_recall\n- cleanup → totalreclaw_consolidate/forget\nDOES: Markdown or JSON, all fields. If the answer says incomplete, say so.\nPARAMS: format, include_metadata.",
+    "description": "Export all memories. A large export goes to a readable (not encrypted) file; give the user its path.\nINVOKE WHEN USER SAYS:\n- \"show everything you know about me\"\n- \"export / back up / download my memories\"\n- \"take my memory elsewhere\"\nWHEN NOT TO USE:\n- one thing → totalreclaw_recall\n- cleanup → totalreclaw_consolidate/forget\nDOES: JSON (keep for backup) or Markdown (to read). If the answer says incomplete, say so.\nPARAMS: format, include_metadata.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -260,7 +260,7 @@
             "markdown",
             "json"
           ],
-          "default": "markdown",
+          "default": "json",
           "description": "Output format"
         },
         "include_metadata": {
