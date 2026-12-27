@@ -32,12 +32,15 @@ Use plugin 3.5.1 or newer: older versions do not export every memory.
 
 ## Importing an export file (MCP server)
 
-Ask your assistant to import the file, for example "Import my TotalReclaw export from ~/Downloads/totalreclaw-memories-....json". Use the JSON file: the Markdown file is for reading.
+Ask your assistant to import the file, for example "Import my TotalReclaw export from /home/you/Downloads/totalreclaw-memories-....json". Use the JSON file: the Markdown file is for reading.
 
 - The first answer is a preview and nothing is stored: how many memories are in the file, how many your account already has, how many are pinned or directives, and how much of your monthly limit the import uses. You say yes, then it imports.
 - It is open to every plan, within the plan's monthly limit. What does not fit waits: run the same import after the limit resets. Memories your account already has (the same text) are skipped, so running it again is safe.
 - Of the TotalReclaw folder, only the exports in its `exports` folder can be imported.
 - A large file is imported in several calls; the assistant goes on until it is done.
-- Memories you forgot, and memories with sensitive data, are left out. They are stored only if you name them.
+- The answer says the import is complete only when every memory of the file is confirmed in your account. Keep the file until then.
+- Memories you forgot, and memories with sensitive data, are left out and named by their place in the file, never quoted. They are stored only if you name them. The preview checks forgotten memories by their words; the import also checks by meaning, so it can leave out a few more.
+- If the list of forgotten memories cannot be read, nothing is imported, and the answer says how to repair it.
+- Very old memories that the export keeps whole (`stored`) come back with their text, type, date, importance, names and pin; other old fields do not.
 - A file made by an older version may not hold every memory, and may have no types or pins. The preview says so.
 

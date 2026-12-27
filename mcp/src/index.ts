@@ -2257,11 +2257,23 @@ async function handleImportSubgraph(state: SubgraphState, args: unknown): Promis
           stateDir: stateDirPath(),
           plan: () => readPlanNow(state),
           existing: async () => {
-            const all = await collectMemories(exportDepsFor(state));
-            return { texts: all.memories.map((m) => m.text), unreadable: all.unreadable };
+            const deps = exportDepsFor(state);
+            const all = await collectMemories(deps);
+            // Writes with no answer: not written again, and not reported as stored.
+            const pending = deps.pendingRows().flatMap((row) => {
+              try {
+                const text = (JSON.parse(deps.decryptBlob(row.encryptedBlob)) as { text?: unknown }).text;
+                return typeof text === 'string' ? [text] : [];
+              } catch {
+                return [];
+              }
+            });
+            return { texts: all.memories.map((m) => m.text), pending, unreadable: all.unreadable };
           },
           embed: (text) => generateEmbedding(text),
           forgotten: forgottenOf(state).list,
+          // `unreadable` also covers a damaged list that was set aside earlier.
+          forgottenCannotRead: () => forgottenOf(state).list.cannotRead || forgottenOf(state).list.unreadable,
           isBlocked: (id) => recentWrites.isBlocked(owner, id),
           tagger: state.tagger,
           encryptionKey: state.encryptionKey,
