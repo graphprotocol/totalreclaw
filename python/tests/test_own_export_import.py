@@ -961,3 +961,27 @@ def test_no_other_import_while_our_own_one_runs(env, source):
     lock, reply = _lock_or_refusal(env[0], source, "y")
     release()
     assert lock is None and "already running" in reply
+
+
+def test_a_write_during_the_pause_with_fewer_details_is_said(background, monkeypatch):
+    env, gate = background
+    gate.set()
+    send = operations.build_and_send_userop_batch
+    calls = []
+
+    async def busy_once(**kw):
+        calls.append(1)
+        if len(calls) == 2:
+            ledger_for(env[0]).record_blob("other", json.dumps({"text": "Ann fact number 22 about topic 154"}))
+            raise _busy_refusal()
+        return await send(**kw)
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", busy_once)
+    facts = json.loads(_many())["facts"]
+    facts[22]["scope"] = "work"
+    content = json.dumps({"format": "totalreclaw-export", "version": 1, "count": len(facts), "facts": facts})
+    _import(env, content)
+    run = next(iter(own_export._runs.values()))
+    _wait(run)
+    assert run.answer["other_details"] == 1 and run.answer["already_in_your_account"] == 0
+    assert run.answer["imported"] == 29 and not run.answer["complete"] and run.answer["finished"]

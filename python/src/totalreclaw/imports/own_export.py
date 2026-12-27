@@ -402,7 +402,18 @@ def _sort(
         "to_store": [], "already_there": 0, "unsure": 0, "repeated": 0, "forgotten": [], "sensitive": [],
         "expired": 0, "other_marks": 0, "forget_wish": 0,
     }
-    out["status_of"] = lambda item: _own_status(item, ledger_entries(client), yes_sensitive, found)
+    cached: list = [entries, listed]
+
+    def status_now(item: dict) -> Optional[str]:
+        """``_own_status`` against the forgotten list of this moment, which is
+        written out again only when it has changed: a file can hold very many copies."""
+        now = ledger_entries(client)
+        if now != cached[0]:
+            said = _words(now)
+            cached[:] = [now, (said, json.dumps(said))]
+        return _own_status(item, now, yes_sensitive, found, cached[1])
+
+    out["status_of"] = status_now
     planned = _Known()
     items = [{"n": n, "memory": m, "facts": _facts_of(m), "copies": []} for n, m in enumerate(memories, start=1)]
     def can_be_stored(item: dict) -> bool:
@@ -621,7 +632,7 @@ async def _write(
     started = time.monotonic()
     out: dict = {
         "stored": 0, "forgotten": [], "not_stored": 0, "cannot": 0, "unconfirmed": 0, "left": 0,
-        "error": None, "no_vector": 0, "already": 0, "unsure": 0, "also_left_out": [],
+        "error": None, "no_vector": 0, "already": 0, "unsure": 0, "also_left_out": [], "marked": 0,
     }
     items = list(items)
     tags = blind_tags.tag_counter(getattr(client, "_keys", None))
@@ -732,7 +743,8 @@ async def _write(
                         take_next_copy(item)
                     elif held:  # another write of this process stored it
                         item["done"] = True
-                        out["already"] += 1
+                        all_said = any(not _says_more(item["facts"], f) for f, _ in held)
+                        out["already" if all_said else "marked"] += 1
                     else:
                         out["unsure"] += 1
 
@@ -800,7 +812,7 @@ def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, mo
     waiting = written["waiting"] + sum(len(i["copies"]) for i in cut_off)
     sorted_["to_store"] = []  # their copies are counted from the write now
     sorted_["repeated"] += written["repeated"]
-    sorted_["other_marks"] += written["more"]
+    sorted_["other_marks"] += written["more"] + written["marked"]
     for item, status in written["also_left_out"]:
         _leave_out(sorted_, item, status)
     sorted_["already_there"] += written["already"]
