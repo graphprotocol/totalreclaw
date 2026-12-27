@@ -5,4 +5,4 @@
 
 ### Added
 
-- Shared payload parse cases for index scheme 1 in `tests/parity/fixtures/payload-grammar-v1.json`, for every program that reads these payloads.
+- Shared payload parse cases for index scheme 1 in `tests/parity/fixtures/payload-grammar-v1.json`, for the programs that apply the scheme rule to a payload.

@@ -1,8 +1,10 @@
 """Generate payload-grammar-v1.json: which outer payloads count under index scheme 1.
 
-Every program that reads a DataEdge payload under scheme 1 loads this file, so
-that two parsers cannot disagree on the same bytes. Standard library only; no
-keys and no real data.
+The programs that apply the scheme rule to a DataEdge payload (the relay's write
+check and the indexer) are to load this file, so that two parsers do not disagree
+on the same bytes. It does not describe the narrower owner reader in core
+(`fact_owner`), which only reads records the client built itself. Standard library
+only; no keys and no real data.
 
 The rules:
 - A payload is a sequence of protobuf fields. It must end exactly at the last byte.
@@ -135,6 +137,7 @@ CASES = [
     ("wire_type_4", BODY + MARK + key(20, 4), False, False),
     ("wire_type_6", BODY + MARK + key(20, 6), False, False),
     ("wire_type_7", BODY + MARK + key(20, 7), False, False),
+    ("closed_group", BODY + MARK + key(20, 3) + key(20, 4), False, False),
     # Field numbers and varint length.
     ("field_number_0", BODY + MARK + vf(0, 0), False, False),
     ("key_of_11_bytes", BODY + MARK + b"\x80" * 10 + b"\x01\x00", False, False),
@@ -154,6 +157,8 @@ CASES = [
     ("marker_value_1_plus_2_pow_32", BODY + vf(14, 2**32 + 1), True, False),
     ("marker_value_1_plus_2_pow_64", BODY + key(14, 0) + b"\x81" + b"\x80" * 8 + b"\x02", True, False),
     ("field_number_14_plus_2_pow_32", BODY + vf(2**32 + 14, 1), True, False),
+    ("field_number_14_plus_2_pow_61", BODY + vf(2**61 + 14, 1), True, False),
+    ("marker_and_field_number_14_plus_2_pow_61", BODY + MARK + vf(2**61 + 14, 1), True, True),
     # The marker only counts in a payload that parses to its end.
     ("marker_inside_bytes", BODY + ld(20, MARK), True, False),
     ("marker_then_garbage", BODY + MARK + b"\xff\xff\xff", False, False),
