@@ -1,0 +1,14 @@
+{
+  "description": "The check for sensitive data reads the parts of one memory together (text, reasoning, entity names and roles, free texts of the summary metadata). `details` are single fields after the reasoning, `entries` are list entries. `decision` is allow or block.",
+  "cases": [
+    {"name": "text and reasoning", "text": "My bank PIN code", "reasoning": "4821", "decision": "block"},
+    {"name": "reasoning and text, the other order", "text": "4821", "reasoning": "my PIN code", "decision": "block"},
+    {"name": "a detail between the two", "text": "My bank PIN code", "details": ["Bank", "4821"], "decision": "block"},
+    {"name": "two details", "text": "Planned the trip.", "details": ["PIN code", "4821"], "decision": "block"},
+    {"name": "text and a list entry", "text": "My bank PIN code", "entries": ["Bank", "4821"], "decision": "block"},
+    {"name": "two list entries, the other order", "text": "Planned the trip.", "entries": ["4821", "tickets", "the PIN code"], "decision": "block"},
+    {"name": "a detail and a list entry", "text": "Planned the trip.", "details": ["the PIN code"], "entries": ["4821"], "decision": "block"},
+    {"name": "a card number over three parts", "text": "4111 1111", "details": ["1111"], "entries": ["1111"], "decision": "block"},
+    {"name": "harmless parts", "text": "My bank is near the station", "reasoning": "it is close", "details": ["Bank", "4821"], "entries": ["opened an account"], "decision": "allow"}
+  ]
+}

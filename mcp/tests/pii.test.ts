@@ -189,10 +189,11 @@ describe('every stored field is checked, not only the text', () => {
     // Only the two together give the value away.
     expect(pii.memoryDecision({ text: 'Set a new PIN code for the phone', reasoning: 'it is 4821' }).category).toBe('password');
     // Core's own window, as in one text: the keyword first, the value near it.
-    for (const [text, reasoning] of [['Set a new PIN code for the phone', '4821'], ['4821', 'my PIN code']]) {
-      expect(pii.piiDecision(`${text} ${reasoning}`).decision).toBe('allow');
-      expect(pii.memoryDecision({ text, reasoning }).decision).toBe('allow');
-    }
+    const far = 'Set a new PIN code for the phone';
+    expect(pii.piiDecision(`${far} 4821`).decision).toBe('allow');
+    expect(pii.memoryDecision({ text: far, reasoning: '4821' }).decision).toBe('allow');
+    // Both orders are read: the keyword of the reason and then the number of the text.
+    expect(pii.memoryDecision({ text: '4821', reasoning: 'my PIN code' }).category).toBe('password');
     // The value whole in the text, whatever the reason says.
     expect(pii.memoryDecision({ text: "User's PIN code is 4821", reasoning: 'it changed' }).category).toBe('password');
     expect(pii.memoryDecision({ text: "User's PIN code", reasoning: '4821' }).category).toBe('password');
@@ -392,16 +393,17 @@ describe('follow-up of the debrief check', () => {
     pii._setPiiFilterForTests(null);
   });
 
-  test('the text read together with the entries is checked once', () => {
-    let joined = 0;
+  test('no text read together with the entries is asked twice', () => {
+    const asked: string[] = [];
     pii._setPiiFilterForTests((text) => {
       if (!(text.includes('alpha') && text.includes('beta'))) return JSON.stringify({ decision: 'allow' });
-      // A second run would fail, and a failed run does not block.
-      if (joined++ > 0) throw new Error('no filter');
+      // A second run of one text would fail, and a failed run does not block.
+      if (asked.includes(text)) throw new Error('no filter');
+      asked.push(text);
       return JSON.stringify({ decision: 'block', category: 'password' });
     });
     expect(pii.screenDebrief('alpha', { lessons: ['beta'] }, false).notice).toMatchObject({ blocked: 'sensitive' });
-    expect(joined).toBe(1);
+    expect(asked).toEqual(['alpha beta', 'beta alpha']);
     pii._setPiiFilterForTests(null);
   });
 
@@ -504,16 +506,17 @@ describe('follow-up of the debrief check', () => {
     pii._setPiiFilterForTests(null);
   });
 
-  test('the text read together with the entries is checked once', () => {
-    let joined = 0;
+  test('no text read together with the entries is asked twice', () => {
+    const asked: string[] = [];
     pii._setPiiFilterForTests((text) => {
       if (!(text.includes('alpha') && text.includes('beta'))) return JSON.stringify({ decision: 'allow' });
-      // A second run would fail, and a failed run does not block.
-      if (joined++ > 0) throw new Error('no filter');
+      // A second run of one text would fail, and a failed run does not block.
+      if (asked.includes(text)) throw new Error('no filter');
+      asked.push(text);
       return JSON.stringify({ decision: 'block', category: 'password' });
     });
     expect(pii.screenDebrief('alpha', { lessons: ['beta'] }, false).notice).toMatchObject({ blocked: 'sensitive' });
-    expect(joined).toBe(1);
+    expect(asked).toEqual(['alpha beta', 'beta alpha']);
     pii._setPiiFilterForTests(null);
   });
 
@@ -531,15 +534,18 @@ describe('follow-up of the debrief check', () => {
   });
 });
 
-describe('the text is read together with each detail', () => {
-  const others = { 'entity 1 name': 'Bank', 'entity 1 role': '4821' };
+describe('the parts of one memory are read together', () => {
+  const table = require('../../tests/parity/fixtures/sensitive-join-v1.json') as {
+    cases: Array<{ name: string; text: string; reasoning?: string; details?: string[]; entries?: string[]; decision: string }>;
+  };
 
-  test('one detail beside another does not hide the pair', () => {
-    expect(pii.memoryDecision({ text: 'My bank PIN code', others }).decision).toBe('block');
-    expect(pii.screenDebrief('My bank PIN code', { lessons: ['Bank', '4821'] }, false).notice).not.toBeNull();
+  test.each(table.cases)('$name', (c) => {
+    const others = Object.fromEntries((c.details ?? []).map((d, i) => [`detail ${i + 1}`, d]));
+    const got = pii.memoryDecision({ text: c.text, reasoning: c.reasoning, others, entries: c.entries });
+    expect(got.decision).toBe(c.decision);
   });
 
-  test('an id is not read next to the text', () => {
+  test('an id is not read with the text', () => {
     expect(pii.memoryDecision({ text: 'My bank PIN code', others: { session_id: '4821' } }).decision).toBe('allow');
   });
 });

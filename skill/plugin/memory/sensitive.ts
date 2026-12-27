@@ -25,23 +25,14 @@ type Content = Pick<ExtractedFact, 'text' | 'reasoning' | 'entities'>;
 // The plugin logs one line per batch, with the category, not one per call.
 setPiiWarn(() => {});
 
-/** Every free text of a memory, each on its own and all read together. */
+/** Every free text of a memory, each on its own and read together. */
 function fieldsOf(memory: Content, others: Record<string, unknown> = {}, entries: string[] = []): MemoryFields {
-  // The reason is one of the joined texts, so it is read with the text once.
-  const all: Record<string, unknown> = { reasoning: memory.reasoning, ...others };
+  const all: Record<string, unknown> = { ...others };
   (memory.entities ?? []).forEach((e, i) => {
     all[`entity ${i + 1} name`] = e.name;
     all[`entity ${i + 1} role`] = e.role;
   });
-  const texts = [memory.text, memory.reasoning, ...Object.values(all), ...entries]
-    .filter((v): v is string => typeof v === 'string' && v !== '');
-  // They go into one memory: "PIN code" and "4821".
-  const field = texts.join('\n');
-  return {
-    text: memory.text,
-    others: all,
-    ...(texts.length > 1 ? { withEntries: { field, result: piiDecision(field) } } : {}),
-  };
+  return { text: memory.text, reasoning: memory.reasoning, others: all, entries };
 }
 
 /** `null`: store nothing. Else what to store, and why when that is nothing. */
@@ -61,11 +52,9 @@ function screenOne(fact: ExtractedFact, categories: Set<string>): ExtractedFact 
       .filter(([k, v]) => !CODE_KEYS.has(k) && Array.isArray(v))
       .flatMap(([, v]) => (v as unknown[]).map(String));
   }
-  const fields = fieldsOf(kept, others, entries);
-  const { decision } = checkFields(fields);
-  const together = fields.withEntries?.result;
-  if (decision.decision === 'allow' && (!together || together.decision === 'allow')) return kept;
-  categories.add(String(decision.decision !== 'allow' ? decision.category : together?.category));
+  const { decision } = checkFields(fieldsOf(kept, others, entries));
+  if (decision.decision === 'allow') return kept;
+  categories.add(String(decision.category));
   return null;
 }
 
@@ -109,8 +98,7 @@ export function screenedStore(
     const { decision, blocked } = checkFields(fields);
     if (blocked.length === 0) {
       const result = await store(input);
-      const failed = decision.category === FILTER_ERROR_CATEGORY
-        || fields.withEntries?.result.category === FILTER_ERROR_CATEGORY;
+      const failed = decision.category === FILTER_ERROR_CATEGORY;
       return failed ? { ...result, details: { ...result.details, sensitive_check: CHECK_FAILED } } : result;
     }
 
