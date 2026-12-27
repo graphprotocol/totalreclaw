@@ -2555,8 +2555,13 @@ async def export_facts(
     results: list[dict] = []
     skip = set(skip_ids)
     for fact_id, fact in _fact_ids.by_payload_id(owner, rows).items():
-        if fact_id in skip or is_stub_blob_hex(fact.get("encryptedBlob", "") or ""):
-            continue
+        blob_hex = fact.get("encryptedBlob", "") or ""
+        if (
+            fact_id in skip
+            or is_stub_blob_hex(blob_hex)
+            or blob_hex.lower().removeprefix("0x") == _REMOVAL_TEXT_HEX
+        ):
+            continue  # removed: not a memory, and not unreadable
         try:
             entry = _export_entry(fact_id, fact, keys.encryption_key)
         except Exception:
@@ -2572,6 +2577,10 @@ async def export_facts(
 
     results.sort(key=lambda e: (e.get("created_at", ""), e["id"]))
     return results
+
+
+#: What some removals left as the row's content.
+_REMOVAL_TEXT_HEX = b"tombstone".hex()
 
 
 def _export_entry(fact_id: str, fact: dict, key: bytes) -> Optional[dict]:

@@ -586,3 +586,13 @@ class TestExportAudit:
         relay.query_subgraph = AsyncMock(return_value={"data": {"facts": None}})
         with pytest.raises(SubgraphQueryError):
             await export_facts(keys, OWNER, relay)
+
+    @pytest.mark.asyncio
+    async def test_a_removed_row_is_not_counted_as_unreadable(self, keys):
+        rows = [
+            {"id": f"m{i}", "encryptedBlob": blob, "timestamp": "1700000000", "createdAt": "1700000000"}
+            for i, blob in enumerate(["0x", "0x00", "0x" + b"tombstone".hex()])
+        ]
+        unreadable: list = []
+        out = await export_facts(keys, OWNER, _paged_relay(rows, 10), unreadable=unreadable)
+        assert out == [] and unreadable == []
