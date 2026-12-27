@@ -172,8 +172,8 @@ graph TD
 | Key | Purpose | Used by |
 |---|---|---|
 | `authKey` (32B) | Bearer token over HTTPS. Only the SHA-256 hash is ever transmitted — the raw key never leaves the client. | Every relay request (`Authorization: Bearer <hash>`) |
-| `encryptionKey` (32B) | XChaCha20-Poly1305 symmetric key for the encrypted blob AND for the encrypted embedding vector. | `prepare_fact` (write), `decrypt_and_rerank` (read) |
-| `dedupKey` (32B) | HMAC-SHA256 key for the content fingerprint. Collisions over this key reveal identical plaintexts, so it is kept client-side only. | `fingerprint::generate_content_fingerprint` |
+| `encryptionKey` (32B) | XChaCha20-Poly1305 symmetric key for the encrypted blob AND for the encrypted embedding vector. | `prepare_fact_v1_keyed` (write), `decrypt_and_rerank` (read) |
+| `dedupKey` (32B) | HMAC-SHA256 key for the content fingerprint. Collisions over this key reveal identical plaintexts, so it is kept client-side only. | `fingerprint::generate_content_fingerprint_v2` |
 | `lshSeed` (32B) | PRNG seed expanded via HKDF into 20 tables × 32 hyperplanes × 640 floats. Different seeds = different buckets = no cross-user linkability. | `LshHasher::new` |
 
 The four info strings (`totalreclaw-auth-key-v1`, `totalreclaw-encryption-key-v1`, `openmemory-dedup-v1`, `openmemory-lsh-seed-v1`) are domain-separation labels. Changing an info string for a given seed yields an unrelated key with overwhelming probability — which is why the same mnemonic can safely feed all four derivations.

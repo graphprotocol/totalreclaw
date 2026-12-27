@@ -12,15 +12,15 @@ Everything that happens from the moment a user says something worth remembering 
 
 Source of truth:
 
-- `rust/totalreclaw-core/src/store.rs` — the pure-compute store pipeline (`prepare_fact`)
-- `rust/totalreclaw-core/src/blind.rs` — word + stem trapdoors
+- `rust/totalreclaw-core/src/store.rs` — the pure-compute store pipeline (`prepare_fact_v1_keyed`)
+- `rust/totalreclaw-core/src/blind.rs` — keyed search tags (`BlindIndexer`)
 - `rust/totalreclaw-core/src/lsh.rs` — LSH hasher (20 tables × 32 bits)
 - `rust/totalreclaw-core/src/claims.rs` — `MemoryClaimV1` struct (canonical v1 Claim) + legacy v0 `Claim` read-path parser
 - `rust/totalreclaw-core/src/userop.rs` — ERC-4337 v0.7 UserOp construction + signing
 - `rust/totalreclaw-core/src/protobuf.rs` — fact protobuf encoding
 - `skill/plugin/index.ts` — `storeExtractedFacts` (TypeScript host for the whole pipeline)
 - `skill/plugin/extractor.ts` — LLM-driven extraction
-- `skill/plugin/claims-helper.ts` — `buildCanonicalClaim` (emits v1 JSON), `computeEntityTrapdoor`, v0 short-key mapping for legacy-blob reads
+- `skill/plugin/claims-helper.ts` — `buildCanonicalClaim` (emits v1 JSON), v0 short-key mapping for legacy-blob reads
 
 ---
 
@@ -67,9 +67,9 @@ sequenceDiagram
         Core-->>Plugin: canonical v1 Claim JSON<br/>{schema_version: "1.0",<br/>id, text, type, source,<br/>created_at, scope, volatility,<br/>entities, importance, confidence}
         Plugin->>Core: generateEmbedding(text)
         Core-->>Plugin: 640-dim f32 vector
-        Plugin->>Core: prepare_fact(claim, emb, keys)
-        Note right of Core: 1. encrypt blob<br/>2. word + stem trapdoors<br/>3. LSH bucket trapdoors<br/>4. entity trapdoors<br/>5. content fingerprint<br/>6. encrypt embedding<br/>7. protobuf encode
-        Core-->>Plugin: PreparedFact
+        Plugin->>Core: encrypt, keyed tags, fingerprint v2,<br/>encodeFactProtobufKeyed
+        Note right of Core: 1. encrypt blob<br/>2. stem tags<br/>3. LSH bucket tags<br/>4. entity tags<br/>5. content fingerprint<br/>6. encrypt embedding<br/>7. protobuf encode
+        Core-->>Plugin: protobuf record
     end
 
     Plugin->>Plugin: batch all PreparedFacts
@@ -150,25 +150,19 @@ XChaCha20 was picked over AES-GCM because the 24-byte nonce eliminates the nonce
 
 ---
 
-## Phase 3 — blind indices (word, stem, entity, LSH)
+## Phase 3 — blind indices (stem, entity, LSH)
 
 A blind index is a hash that lets the server filter without decrypting. Every fact submits a set of blind indices alongside its encrypted blob; the subgraph indexes those hashes. At query time the client re-derives the same hashes from the query and sends them as filters. No plaintext ever leaves the client, but the server can still return "facts whose blind indices include any of these hashes."
 
-TotalReclaw generates four kinds of blind index per fact:
+TotalReclaw generates three kinds of blind index per fact (index scheme 1). Each is a tag `hex(HMAC-SHA256(key, ...))` under a key derived from the vault's keys; the protobuf record carries `index_scheme = 1` (field 14). A digest fact also gets a marker tag.
 
-### Word trapdoors
+### Stem tags
 
-Tokenize the text (Unicode `\p{L}\p{N}\s`, lowercase, strip tokens < 2 chars), then `SHA-256(token)` for each surviving token. These handle exact word matches: if the query contains "dark" and the stored fact contains "dark mode", the shared `SHA-256("dark")` hit guarantees discovery.
+Lowercase, NFC, replace every character that is neither alphanumeric nor whitespace with a space, split on whitespace, drop tokens under 2 bytes and English stop words, then Porter-stem. The tag is `HMAC(indexKey, "stem:" + stem)`. "prefer" and "preferences" share the stem `prefer` and therefore the tag. Whole words are not tagged. A text of only stop words has no stem tags. The code is `blind::BlindIndexer::stem_tags`.
 
-### Stem trapdoors
+### Entity tags
 
-Porter-stem each surviving token, then `SHA-256("stem:" + stem)`. Stems always emit even when `stem == token`, so "prefer" (stem=prefer) and "preferences" (stem=prefer) both produce `SHA-256("stem:prefer")` and match each other. This fixes the classic blind-index vocabulary-mismatch problem without exposing any morphology.
-
-The word and stem path lives in `blind::generate_blind_indices`.
-
-### Entity trapdoors
-
-For every entity on a Claim, compute `SHA-256("entity:" + normalize(name))`. Normalization is NFC-lowercase-trim-collapse-whitespace (`claims::normalize_entity_name`). The `entity:` prefix namespaces the hash so a user called "postgresql" never collides with the word trapdoor for the token "postgresql". Entity trapdoors are what enable targeted entity-scoped queries on the read path — "everything I know about PostgreSQL" becomes one subgraph filter, not a full scan.
+For every entity on a Claim, `HMAC(indexKey, "entity:" + normalize(name))`. Normalization is NFC-lowercase-trim-collapse-whitespace (`claims::normalize_entity_name`). The `entity:` prefix keeps a name apart from a stem with the same text. Entity tags are what enable targeted entity-scoped queries on the read path (`blind::BlindIndexer::entity_tag`).
 
 ### LSH bucket trapdoors
 
@@ -176,7 +170,7 @@ The encrypted embedding alone is not searchable — you cannot cosine-compare ci
 
 1. The `lshSeed` (32B, derived from the mnemonic) is expanded via HKDF into 20 tables × 32 bits × 640 dims worth of Gaussian floats (Box-Muller from HKDF output).
 2. For each table, project the embedding onto 32 hyperplanes → 32-bit signature.
-3. `SHA-256("lsh_t{table}_{signature}")` → blind bucket hash.
+3. `HMAC(lshBucketKey, "lsh_t{table}_{signature}")` → blind bucket tag (`lsh::LshHasher::hash_keyed`).
 
 At query time the query embedding gets the same 20 buckets. Because the seed is deterministic from the mnemonic, the same hyperplanes are used — and because nearby embeddings tend to land on the same side of each hyperplane, semantically similar facts share bucket hashes with overwhelming probability. The server sees only "give me facts whose blind indices include hash X" and has no way to reconstruct the hyperplane or the embedding.
 
@@ -184,13 +178,13 @@ The 20×32 parameter choice was tuned on real data in `lsh-tuning.md` for 98.1% 
 
 All four kinds of blind index land in the same `blind_indices: Vec<String>` field on `PreparedFact`. The subgraph indexes them in a single flat `BlindIndex` table, so the query path does not need to know which kind it is filtering on.
 
-**What blind indices reveal.** Word, stem and entity trapdoors are unkeyed SHA-256, so they only hide text from someone who doesn't guess it. Hashing a wordlist and comparing recovers which words a fact contains, and because indices are emitted in token order (`blind::generate_blind_indices`), often the gist of the sentence. They are public on-chain, and query trapdoors reach subgraph indexers. LSH bucket hashes depend on the per-user `lshSeed`, so they can't be tested this way. Keyed (HMAC) word indices are planned.
+**What blind indices reveal.** The tags are keyed, so someone without the vault's keys cannot compute the tag of a word or a name and compare. They are still deterministic within one vault: tags are public on-chain and query tags reach subgraph indexers, so an observer sees which facts and queries share a tag, and how often.
 
 ---
 
 ## Phase 4 — content fingerprint (exact-dup detection)
 
-`fingerprint::generate_content_fingerprint` is an HMAC-SHA256 of the plaintext under the `dedupKey`. Two facts with identical text produce the same fingerprint; the relay indexes fingerprints and can reject an exact-duplicate write before it ever hits the chain. Because the key is per-user, fingerprints are not comparable across users — the relay cannot aggregate "how many people stored this exact string."
+`fingerprint::generate_content_fingerprint_v2` is an HMAC-SHA256 of the normalized plaintext (NFC, lowercase, whitespace collapsed) under a key derived from the `dedupKey`. Two facts with the same normalized text produce the same fingerprint; the relay indexes fingerprints and can reject an exact-duplicate write before it ever hits the chain. Because the key is per-user, fingerprints are not comparable across users — the relay cannot aggregate "how many people stored this exact string."
 
 Content fingerprint is the coarsest dedup layer. The finer layers are cosine-based (store-time near-duplicate detection, below) and LLM-guided (the extractor's own `action: ADD|UPDATE|DELETE|NOOP` labels).
 
@@ -198,7 +192,7 @@ Content fingerprint is the coarsest dedup layer. The finer layers are cosine-bas
 
 ## Phase 5 — protobuf encoding + ERC-4337 wrapping
 
-`prepare_fact` returns a `PreparedFact` struct with one critical field: `protobuf_bytes`. This is a length-delimited protobuf payload (schema in `protobuf.rs`) containing everything the subgraph needs to index the fact:
+`prepare_fact_v1_keyed` returns a `PreparedFact` struct with one critical field: `protobuf_bytes`. The TypeScript and Python clients build the same record from the keyed tags and `encode_fact_protobuf_keyed`. It is a length-delimited protobuf payload (schema in `protobuf.rs`) containing everything the subgraph needs to index the fact:
 
 ```text
 FactPayload {
