@@ -272,18 +272,12 @@ interface ForgetOutput {
 
 ```typescript
 interface ExportInput {
-  format?: "markdown" | "json";
-  namespace?: string;     // Optional namespace scope
-  include_metadata?: boolean;
-}
-
-interface ExportOutput {
-  content: string;        // Exported content
-  format: string;
-  fact_count: number;
-  exported_at: string;
+  format?: "markdown" | "json";   // default json
+  include_metadata?: boolean;     // default true
 }
 ```
+
+Every export is written to a file (`export_path`). Up to 20 KB the answer also holds the memories; over that, `count` and `summary`. Format and failure rules: [export-format.md](./export-format.md).
 
 ### totalreclaw_import
 
