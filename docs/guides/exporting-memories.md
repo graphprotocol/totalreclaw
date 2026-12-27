@@ -16,7 +16,9 @@ This needs an MCP server version that lists export as available. Older versions 
 
 ## Hermes
 
-Ask the agent to export your memories. Large exports are saved in the same folder. Current Hermes versions delete their own export files after 24 hours, so move such a file elsewhere at once.
+Ask the agent to export your memories. The export is saved in the same folder, and nothing deletes it.
+
+Hermes 2.7.0 and older delete export files after 24 hours. Update to 2.7.1 before you export.
 
 ## OpenClaw
 
