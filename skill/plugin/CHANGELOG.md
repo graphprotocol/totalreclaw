@@ -4,7 +4,7 @@ All notable changes to `@totalreclaw/totalreclaw` (the OpenClaw plugin) are docu
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.5.0] - unreleased
+## [3.5.0] - 2026-12-27
 
 If you use the plugin and the MCP server on one computer, update both.
 
@@ -35,7 +35,8 @@ If you use the plugin and the MCP server on one computer, update both.
 - After you ask to forget something, the session summary of that conversation no longer mentions it.
 - After a forget, the agent is told that only TotalReclaw was changed, and to remove the content from its own notes or memory files too and tell you what it did (#934).
 - **A vault that cannot be read is no longer shown as empty.** When the memory service cannot be reached, does not answer or refuses the read, `memory_search`, `memory_get` and automatic recall say so, and none of them waits without a limit. A list or a duplicate check that is only partly read says so too. The same text saved again is still found, as long as the plugin can ask whether the first one was removed.
-- An explicit save no longer calls a new fact a possible duplicate only because it is about the same person as a stored one (core 2.9.0-rc.9).
+- A memory service that takes requests and never answers at the start of the gateway no longer holds the first turns and the memory tools for minutes. The agent is told that memory cannot be reached: a new user in the first turn, a returning user from the second turn. A registration that got no answer is sent again with a later use.
+- An explicit save no longer calls a new fact a possible duplicate only because it is about the same person as a stored one (core 2.9.0).
 - Automatic memory does not replace something you said with a note that the assistant worked out.
 - Before automatic memory replaces a memory with a newer one, it asks the model a second time whether they are two separate facts. If so, both are kept.
 - Memories hold calendar dates: the model is told when the conversation took place. When that is not sure, it gets no date.
@@ -73,7 +74,7 @@ If you use the plugin and the MCP server on one computer, update both.
 
 ### Dependencies
 
-- `@totalreclaw/core` 2.9.0-rc.9: among other things, a repeated word no longer lowers a memory in recall (#1069). `@totalreclaw/client` is no longer a dependency (#1046).
+- `@totalreclaw/core` 2.9.0: among other things, a repeated word no longer lowers a memory in recall (#1069). `@totalreclaw/client` is no longer a dependency (#1046).
 
 ### Going back to an older version
 
