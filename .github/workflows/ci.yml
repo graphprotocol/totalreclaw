@@ -153,6 +153,16 @@ jobs:
       - name: Plugin bundle pin guard
         run: node skill/scripts/check-bundle-pin.test.mjs
 
+  # Keyed search tags (internal#573): core 3.0.0 has no unkeyed tag or write
+  # function, and no client may name one. Its own job, so it always runs.
+  unkeyed-names:
+    name: No unkeyed search tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 scripts/check-unkeyed-names.py
+
   client-tests:
     name: Client Tests (TypeScript)
     needs: changes
