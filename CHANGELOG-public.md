@@ -2,6 +2,58 @@
 
 > **Note:** This file lists releases promoted to the public registries' stable tags. Active release-candidate work (`@rc` dist-tag on npm, `rcN` on PyPI, etc.) is tracked in the internal release-pipeline tracker, not here.
 
+## @totalreclaw/totalreclaw (OpenClaw plugin) 3.5.0 (2026-12-27)
+
+**After the update**
+- Memory works in direct chats. A group needs to be allowed by the owner, with `/totalreclaw-groups`.
+- Automatic memory uses only the model provider that you chose. It can be off until that provider has a key; `/totalreclaw status` says what to set.
+- If you use the plugin and the MCP server on one computer, update both.
+- To install it: `openclaw plugins install npm:@totalreclaw/totalreclaw`.
+
+**What's new since 3.4.5**
+- Your agent can forget. It removes the memory and its copies, cleans session summaries, and says what is left.
+- Passwords, card numbers and other secrets are left out of automatic memory. An explicit save asks you first.
+- Saving a memory no longer replaces an older one without notice, and separate facts about one person are no longer called duplicates.
+- When the memory service cannot be reached, your agent says so. An unreachable vault no longer looks like an empty one.
+- The first download is much smaller: about 115 MB instead of 730 MB, plus the embedding model.
+- Memory ids work with the new storage contract.
+
+Full list: [`skill/plugin/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/skill/plugin/CHANGELOG.md).
+
+## TotalReclaw MCP server 3.9.0 (2026-12-27)
+
+**What's new since 3.8.0**
+- Forget removes a memory and its copies, cleans session summaries, and says what is left.
+- When the memory service cannot be reached, the tools say so. An unreachable vault no longer looks like an empty one.
+- A recovery phrase with a typing error is refused at the start, with a clear message.
+- Two separate facts about one person are no longer called duplicates.
+- Self-hosted mode is not available yet, and the server says so ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
+- Automatic capture of OpenClaw chats works in direct chats. A group needs to be allowed by the owner.
+
+Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/mcp/CHANGELOG.md).
+
+## totalreclaw (Python / Hermes) 2.7.0 (2026-12-27)
+
+**After the update**
+- Memory works in direct chats. A group needs to be allowed by the owner, with `/totalreclaw-groups`.
+- Automatic memory uses only the model provider that you chose. It can be off until that provider has a key; `totalreclaw_status` says what to set.
+
+**What's new since 2.6.0**
+- Forget removes a memory and its copies, cleans session summaries, and says what is left.
+- Memories hold calendar dates: "tomorrow" is saved as the date.
+- Fewer repeats. Before a new fact replaces an older one, the model checks a second time that both are about the same thing.
+- Your agent asks before it changes a pinned memory.
+- When the memory service cannot be reached, your agent says so.
+- Memory ids work with the new storage contract.
+
+Full list: [`python/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/python/CHANGELOG.md).
+
+## @totalreclaw/core 2.9.0 — library release (npm, PyPI and crates.io, 2026-12-27)
+
+No setup change for you. Core is the shared engine inside the TotalReclaw clients. This release adds the building blocks for forget, for recovery phrase checks and for sealed local files. Random values now come straight from the operating system.
+
+Full list: [`rust/totalreclaw-core/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/rust/totalreclaw-core/CHANGELOG.md).
+
 ## Documentation: what the server can learn (2026-12-24)
 
 We corrected our privacy wording. Your memory text is end-to-end encrypted, and the server cannot decrypt it. The search tags are not keyed yet, so many of the words in your memories and searches can be recovered from them, on both the managed and the self-hosted service. Keyed tags are planned for the managed service first. Details: [`docs/SECURITY.md`](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal).
