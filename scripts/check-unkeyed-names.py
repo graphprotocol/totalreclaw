@@ -9,6 +9,7 @@ from core; no client may keep one, or bring its own copy under the same name.
 
 import pathlib
 import re
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -26,9 +27,11 @@ SOURCE_ROOTS = [
     "enclave",
 ]
 SUFFIXES = {".rs", ".py", ".pyi", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
-SKIP_DIRS = {"node_modules", "dist", "pkg", "target", "build", "__pycache__", ".venv", "tests", "test", "__tests__", "e2e"}
-# `e2e` only as a word of its own: a file named after `e2ee` is shipped code.
-TEST_FILE = re.compile(r"(\.test\.|\.spec\.|^test_|(^|[-_.])e2e[-_.])")
+
+# Not scanned, and nothing else: tests that no package contains, named one by one
+# or by the suffix that the package excludes. No folder is skipped by its name.
+TEST_SUFFIXES = {"skill/plugin": (".test.ts",), "app/src": (".test.ts", ".test.tsx")}
+SKIP_FILES = {"skill/plugin/pocv2-e2e-test.ts"}  # excluded in skill/plugin/package.json
 
 # The one exception, by exact path and name. The vault app is not ported yet and
 # builds against its own pinned core. The app port removes this entry: the check
@@ -56,14 +59,18 @@ NAMES = [
 PATTERN = re.compile(r"\b(" + "|".join(NAMES) + r")\b")
 
 
-def sources():
-    for root in SOURCE_ROOTS:
-        for path in sorted((ROOT / root).rglob("*")):
-            parts = path.relative_to(ROOT).parts
-            if path.suffix not in SUFFIXES or SKIP_DIRS.intersection(parts[:-1]):
-                continue
-            if TEST_FILE.search(path.name) or not path.is_file():
-                continue
+def sources(root):
+    """The committed and the new files of one root. Build output is ignored by git."""
+    listed = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", root],
+        check=True,
+        capture_output=True,
+    ).stdout.decode()
+    for name in sorted(filter(None, listed.split("\0"))):
+        path = ROOT / name
+        if path.suffix not in SUFFIXES or name in SKIP_FILES or name.endswith(TEST_SUFFIXES.get(root, ())):
+            continue
+        if path.is_file():
             yield path
 
 
@@ -71,7 +78,11 @@ def main() -> int:
     hits = []
     exempted = set()
     checked = 0
-    for path in sources():
+    empty = []
+    for root, path in ((root, path) for root in SOURCE_ROOTS for path in list(sources(root)) or [None]):
+        if path is None:
+            empty.append(root)
+            continue
         checked += 1
         for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             for match in PATTERN.finditer(line):
@@ -80,16 +91,15 @@ def main() -> int:
                     exempted.add((file, name))
                 else:
                     hits.append(f"{file}:{number}: {name}")
-    if not checked:
-        print("no source files found: the check looks in the wrong place")
-        return 1
+    for root in empty:
+        print(f"{root}: no source files: moved or renamed? Fix SOURCE_ROOTS in this script")
     for hit in hits:
         print(hit)
     stale = sorted({(file, name) for file, names in EXEMPT.items() for name in names} - exempted)
     for file, name in stale:
         print(f"{file}: no longer names {name}: remove it from EXEMPT in this script")
     print(f"{checked} source files, {len(hits)} use(s) of an unkeyed name, {len(exempted)} exempted")
-    return 1 if hits or stale else 0
+    return 1 if hits or stale or empty else 0
 
 
 if __name__ == "__main__":
