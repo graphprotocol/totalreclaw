@@ -814,6 +814,7 @@ export async function lookupFactIndexScheme(
       method: 'POST',
       headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
       body: JSON.stringify({ query: FACT_INDEX_SCHEME_QUERY, variables: { ids, owner: owner.toLowerCase() } }),
+      signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
     });
     if (!response.ok) {
       const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
@@ -845,10 +846,12 @@ export async function lookupFactIndexScheme(
   if (typeof fact.owner !== 'string' || fact.owner.toLowerCase() !== owner.toLowerCase()) {
     return refuse('owner_mismatch');
   }
-  // Anything but scheme 1 (missing, non-numeric, 0, a future 2) is refused here,
-  // so every refusal logs its reason code. The result is 1 or null.
-  if (fact.indexScheme !== 1) return refuse('not_keyed');
-  return 1;
+  // Anything but scheme 1 is refused here, so every refusal logs its reason
+  // code. 0 (or none) is a memory of an older version; any other value is
+  // unknown and reads as not confirmed.
+  if (fact.indexScheme === 1) return 1;
+  refuse('not_keyed');
+  return fact.indexScheme === 0 || fact.indexScheme === undefined || fact.indexScheme === null ? 0 : null;
 }
 
 /** Fetch a single fact by its payload id. Returns null if not found or inactive. */

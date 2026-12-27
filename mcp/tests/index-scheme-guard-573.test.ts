@@ -24,7 +24,7 @@ import { FactIdError } from '../src/subgraph/fact-ids';
 import { createRewriteLookup } from '../src/subgraph/fact-lookup';
 import { RelayReadBlocked, clearReadBlock } from '../src/subgraph/read-block';
 import { RecentWrites, recordSubmittedPayloads } from '../src/subgraph/recent-writes';
-import { createIndexSchemeLookup, INDEX_SCHEME_UNCONFIRMED_MSG } from '../src/subgraph/index-scheme-guard';
+import { createIndexSchemeLookup, INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_OLDER_MSG } from '../src/subgraph/index-scheme-guard';
 import { confirmed } from './helpers/confirmed';
 import { FakeSubgraph, type DataEdgeVersion } from './helpers/fake-subgraph';
 import { MOCK_KEYED_TAGS } from './helpers/keyed-fixture';
@@ -158,7 +158,7 @@ for (const op of OPS) {
         const h = harness({ blob: blobFor(op.name) });
         const r = await op.run(h.deps);
         expect(r.success).toBe(false);
-        expect(r.error).toBe(INDEX_SCHEME_UNCONFIRMED_MSG);
+        expect(r.error).toBe(/^indexScheme (0|missing)$/.test(label) ? INDEX_SCHEME_OLDER_MSG : INDEX_SCHEME_UNCONFIRMED_MSG);
         expect(r.error_code).toBe('index_scheme_unconfirmed');
         expect(r[op.idKey]).toBe(ID);
         expect(h.submitted).toHaveLength(0);
@@ -339,9 +339,9 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('guard on DataEdge %s', (version) =
     expect(await lookupFactIndexScheme(OWNER, ID, RELAY, AUTH)).not.toBe(1);
   });
 
-  test('a fact the subgraph gives no scheme is refused', async () => {
+  test('a fact the subgraph gives no scheme is from an older version', async () => {
     sg.add({ payloadId: ID, owner: OWNER });
-    expect(await lookupFactIndexScheme(OWNER, ID, RELAY, AUTH)).toBeNull();
+    expect(await lookupFactIndexScheme(OWNER, ID, RELAY, AUTH)).toBe(0);
   });
 
   test('a fact the subgraph does not return is refused', async () => {

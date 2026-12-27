@@ -35,7 +35,7 @@ import {
   type Rewrite,
 } from '../subgraph/recent-writes.js';
 import { encodeRecordKeyed } from '../subgraph/store.js';
-import { INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_UNCONFIRMED_CODE } from '../subgraph/index-scheme-guard.js';
+import { INDEX_SCHEME_OLDER_MSG, INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_UNCONFIRMED_CODE } from '../subgraph/index-scheme-guard.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import { carriedFields, extractV1Fields } from './retype.js';
 import { rethrowIfQuota, shortErrorMessage, logWriteError } from './write-errors.js';
@@ -752,12 +752,13 @@ export async function executePinOperation(
 
   // internal#573: refuse unless the fact is confirmed keyed (scheme 1). Before
   // the confirmation ask, any tag derivation and any feedback write or UserOp.
-  if ((await deps.fetchIndexScheme(factId)) !== 1) {
+  const scheme = await deps.fetchIndexScheme(factId);
+  if (scheme !== 1) {
     return {
       success: false,
       fact_id: factId,
       previous_status: parsed.currentStatus,
-      error: INDEX_SCHEME_UNCONFIRMED_MSG,
+      error: scheme === 0 ? INDEX_SCHEME_OLDER_MSG : INDEX_SCHEME_UNCONFIRMED_MSG,
       error_code: INDEX_SCHEME_UNCONFIRMED_CODE,
     };
   }
