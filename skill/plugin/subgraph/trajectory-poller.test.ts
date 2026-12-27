@@ -660,15 +660,46 @@ async function runTests(): Promise<void> {
         await tick();
         fs.appendFileSync(known, timed('after known'));
         writeTrajectoryFile(r.home, 'later', [['after new', 'x']]);
+        fs.appendFileSync(path.join(r.sessions, 'new.trajectory.jsonl'), timed('after, in the chat begun off'));
         down = false;
         await h.pollOnce();
         await h.pollOnce();
-        assertEq([...r.seen].sort(), ['after known', 'after new'], `${how}: only what was said after`);
+        // The chat begun while it was off is read from the switch-on.
+        const begunOff = ['after, in the chat begun off'];
+        assertEq([...r.seen].sort(), [...begunOff, 'after known', 'after new'].sort(), `${how}: only what was said after`);
         assert(!fs.existsSync(path.join(dir, 'extract-off')), `${how}: the file is gone`);
         // The hooks ask the same question, after a restart too.
         assert(!make().readable(during), `${how}: the time it was off stays closed`);
       });
       assert(make().readable(Date.now() + 1000), `${how}: later text is readable`);
+    }
+
+    // register() runs more than once: a switch that is not asked while it is off
+    // still leaves that time out.
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-off2-'));
+      let off = false;
+      const a = createOffSwitch(dir, () => off);
+      const b = createOffSwitch(dir, () => off);
+      b.observe();
+      await tick();
+      off = true;
+      a.observe();
+      await tick();
+      const during = Date.now();
+      await tick();
+      off = false;
+      a.observe();
+      a.done();
+      await tick();
+      b.observe();
+      assert(!b.readable(during), 'two switches: the off time is closed for both');
+      assert(b.readable(Date.now()), 'two switches: what is said after is readable');
+      fs.writeFileSync(path.join(dir, 'extract-off-closed.json'), '[null]');
+      b.observe();
+      assert(!b.readable(during) && !fs.existsSync(path.join(dir, 'extract-off')), 'a damaged list closes everything');
+      fs.writeFileSync(path.join(dir, 'extract-off'), '2000 1000');
+      assertEq(a.pending(), [0, 1000], 'an end before the start: from the beginning');
     }
 
     {

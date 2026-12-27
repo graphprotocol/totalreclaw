@@ -491,6 +491,10 @@ export function startTrajectoryPoller(
       const state = marks;
       takeNewer(state);
       const files = findTrajectoryFiles();
+      const wasOff = deps.offSwitch?.pending();
+      // A chat begun while it was off gets its position at its start: the closed
+      // time keeps that part out, and what was said in it since is read.
+      if (wasOff && wasOff[0] > 0 && since <= wasOff[1]) updateMarks(state, files, wasOff[0]);
       if (!markFiles(state, files, since)) {
         early('the positions cannot be saved');
         return;
@@ -498,7 +502,6 @@ export function startTrajectoryPoller(
       cutOff = undefined;
       waitsFor = undefined;
       // The time it was off is closed in every chat that has a position.
-      const wasOff = deps.offSwitch?.pending();
       if (wasOff) {
         for (const [file, mark] of Object.entries(state)) off.set(file, closeRange(off.get(file) ?? mark.off ?? [], ...wasOff));
         if (!save(state)) return;
