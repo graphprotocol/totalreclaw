@@ -651,7 +651,11 @@ export function initLLMClient(options: LLMClientOptions): void {
 
 // The user's own `extraction.enabled=false`, as the last choice saw it.
 let _switchedOff = false;
-export const extractionSwitchedOff = (): boolean => _switchedOff;
+/** Reads the settings again first: the capture poller asks nothing else while this is true. */
+export function extractionSwitchedOff(): boolean {
+  _refresh?.();
+  return _switchedOff;
+}
 
 function chooseModel(options: LLMClientOptions): void {
   _logger = options.logger ?? null;
