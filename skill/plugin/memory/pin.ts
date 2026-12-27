@@ -27,7 +27,8 @@ import {
 } from '../contradiction/contradiction-sync.js';
 import { isValidMemoryType, V0_TO_V1_TYPE } from '../extraction/extractor.js';
 import type { MemoryType, MemorySource, MemoryScope, MemoryVolatility } from '../extraction/extractor.js';
-import { PROTOBUF_VERSION_V4 } from '../subgraph/subgraph-store.js';
+import {
+  encodeFactProtobufKeyed, PROTOBUF_VERSION_V4 } from '../subgraph/subgraph-store.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
 import type { SubgraphSearchFact } from '../subgraph/subgraph-search.js';
 import { confirmIndexed, type ConfirmIndexedOptions } from '../subgraph/confirm-indexed.js';
@@ -65,20 +66,7 @@ export interface FactPayload {
  * (`PROTOBUF_VERSION_V4`) — pin/unpin is a v1 write path.
  */
 function encodeFactProtobufLocal(fact: FactPayload, version: number = PROTOBUF_VERSION_V4): Buffer {
-  const json = JSON.stringify({
-    id: fact.id,
-    timestamp: fact.timestamp,
-    owner: fact.owner,
-    encrypted_blob_hex: fact.encryptedBlob,
-    blind_indices: fact.blindIndices,
-    decay_score: fact.decayScore,
-    source: fact.source,
-    content_fp: fact.contentFp,
-    agent_id: fact.agentId,
-    encrypted_embedding: fact.encryptedEmbedding || null,
-    version,
-  });
-  return Buffer.from(getWasm().encodeFactProtobuf(json));
+  return encodeFactProtobufKeyed({ ...fact, version });
 }
 
 // ─── Status types ─────────────────────────────────────────────────────────────
@@ -437,6 +425,8 @@ export interface PinOpDeps {
    * trapdoor-based recall keeps finding it after the old fact is tombstoned.
    * Returns empty indices / undefined embedding on failure — caller tolerates.
    */
+  /** The exact-duplicate fingerprint of the claim text, as a store sends it. */
+  fingerprint: (text: string) => string;
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
@@ -642,11 +632,20 @@ export async function executePinOperation(
   const entityNames: string[] = v1View.entities
     ? v1View.entities.map((e) => e.name).filter((n): n is string => typeof n === 'string' && n.length > 0)
     : [];
+  // A missing embedding model is handled inside. What fails here fails the
+  // change: a row without search tags could never be found again.
   let regenerated: { blindIndices: string[]; encryptedEmbedding?: string };
+  let contentFp: string;
   try {
     regenerated = await deps.generateIndices(v1View.text, entityNames);
-  } catch {
-    regenerated = { blindIndices: [] };
+    // Without it the same sentence would be stored again by a later save or import.
+    contentFp = deps.fingerprint(v1View.text);
+  } catch (err) {
+    return {
+      success: false,
+      fact_id: factId,
+      error: `Failed to build search tags, nothing was changed: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 
   // 6. Build tombstone + new protobuf payloads.
@@ -676,7 +675,7 @@ export async function executePinOperation(
     blindIndices: regenerated.blindIndices,
     decayScore: liveDecayScore(), // live fact = 1.0 (#789)
     source: targetStatus === 'pinned' ? 'openclaw-plugin-pin' : 'openclaw-plugin-unpin',
-    contentFp: '',
+    contentFp,
     agentId: deps.sourceAgent,
     encryptedEmbedding: regenerated.encryptedEmbedding,
   };

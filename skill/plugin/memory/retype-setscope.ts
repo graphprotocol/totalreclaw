@@ -50,7 +50,8 @@ import type {
   MemoryScope,
   MemoryVolatility,
 } from '../extraction/extractor.js';
-import { PROTOBUF_VERSION_V4 } from '../subgraph/subgraph-store.js';
+import {
+  encodeFactProtobufKeyed, PROTOBUF_VERSION_V4 } from '../subgraph/subgraph-store.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
 import type { SubgraphSearchFact } from '../subgraph/subgraph-search.js';
 import { confirmIndexed, type ConfirmIndexedOptions } from '../subgraph/confirm-indexed.js';
@@ -79,20 +80,7 @@ export interface FactPayload {
 }
 
 function encodeFactProtobufLocal(fact: FactPayload, version: number): Buffer {
-  const json = JSON.stringify({
-    id: fact.id,
-    timestamp: fact.timestamp,
-    owner: fact.owner,
-    encrypted_blob_hex: fact.encryptedBlob,
-    blind_indices: fact.blindIndices,
-    decay_score: fact.decayScore,
-    source: fact.source,
-    content_fp: fact.contentFp,
-    agent_id: fact.agentId,
-    encrypted_embedding: fact.encryptedEmbedding || null,
-    version,
-  });
-  return Buffer.from(getWasm().encodeFactProtobuf(json));
+  return encodeFactProtobufKeyed({ ...fact, version });
 }
 
 // ---------------------------------------------------------------------------
@@ -109,6 +97,8 @@ export interface RetypeSetScopeDeps {
   submitBatch: (protobufPayloads: Buffer[]) => Promise<{ txHash: string; success: boolean }>;
   /** The rows of the batch about to be submitted (the forget's recent writes). */
   sending?: (rows: FactPayload[]) => void;
+  /** The exact-duplicate fingerprint of the claim text, as a store sends it. */
+  fingerprint: (text: string) => string;
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
@@ -346,11 +336,20 @@ async function rewriteWithMutation(
         .map((e) => e.name)
         .filter((n): n is string => typeof n === 'string' && n.length > 0)
     : [];
+  // A missing embedding model is handled inside. What fails here fails the
+  // change: a row without search tags could never be found again.
   let regenerated: { blindIndices: string[]; encryptedEmbedding?: string };
+  let contentFp: string;
   try {
     regenerated = await deps.generateIndices(next.text, entityNames);
-  } catch {
-    regenerated = { blindIndices: [] };
+    // Without it the same sentence would be stored again by a later save or import.
+    contentFp = deps.fingerprint(next.text);
+  } catch (err) {
+    return {
+      success: false,
+      fact_id: factId,
+      error: `Failed to build search tags, nothing was changed: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 
   const tombstonePayload: FactPayload = {
@@ -373,7 +372,7 @@ async function rewriteWithMutation(
     blindIndices: regenerated.blindIndices,
     decayScore: liveDecayScore(), // live fact = 1.0 (#789)
     source: 'openclaw-plugin-retype',
-    contentFp: '',
+    contentFp,
     agentId: deps.sourceAgent,
     encryptedEmbedding: regenerated.encryptedEmbedding,
   };

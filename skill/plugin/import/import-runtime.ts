@@ -13,6 +13,7 @@
 // No environment-variable reads live here (env stays in config.ts / entry.ts per the
 // OpenClaw env-harvesting scanner rule).
 
+import { isRefusedWrite, relayTooOld, TOO_OLD } from '../billing/too-old.js';
 import { failureLabel } from '../extraction/store-plan.js';
 import { createRequire } from 'node:module';
 import crypto from 'node:crypto';
@@ -160,6 +161,7 @@ export interface ImportWatch {
 }
 
 const STOPPED = 'Stopped before the end.';
+const NOT_SENDABLE = 'Some memories were too large or unreadable and were left out.';
 
 function stopImport(importId: string, claim: ImportClaim): void {
   const state = readImportState(importId);
@@ -502,6 +504,7 @@ export async function handlePluginImportFrom(
     let totalStored = 0;
     let storeError: string | undefined;
     let leftOut = 0;
+    let notSendable = false;
     const batchSize = 50;
 
     for (let i = 0; i < extractedFacts.length; i += batchSize) {
@@ -518,13 +521,19 @@ export async function handlePluginImportFrom(
           `Import progress: ${Math.min(i + batchSize, extractedFacts.length)}/${extractedFacts.length} processed, ${totalStored} stored`,
         );
       } catch (err: unknown) {
-        storeError = err instanceof Error ? err.message : String(err);
+        if (isRefusedWrite(err)) {
+          totalStored += (err as { stored?: number }).stored ?? 0;
+          notSendable = true;
+          continue;
+        }
+        storeError = relayTooOld() ? TOO_OLD : err instanceof Error ? err.message : String(err);
         logger.warn(`Import stopped at batch ${Math.floor(i / batchSize) + 1}: ${storeError}`);
         break; // Stop processing further batches
       }
     }
 
     const importWarnings = [...parseResult.warnings];
+    if (notSendable) importWarnings.push(NOT_SENDABLE);
     if (storeError) {
       importWarnings.push(`Import stopped early: ${storeError}`);
     }
@@ -807,6 +816,7 @@ async function handleChunkImport(
   const resolvedImportId = importId ?? crypto.randomUUID();
 
   let storeError: string | undefined;
+  let notSendable = false;
   // The yes was for one provider: no more text once it is another.
   const agreed = stateAtStart?.provider_host;
   const providerChanged = (): boolean => agreed !== undefined && modelTarget()?.host !== agreed;
@@ -937,9 +947,14 @@ async function handleChunkImport(
           totalExtracted += facts.length;
         } catch (err: unknown) {
           totalStored += (err as { stored?: number }).stored ?? 0;
-          storeError = err instanceof Error ? err.message : String(err);
-          logger.warn(`Import stopped at chunk ${i + 1}/${chunks.length}: ${storeError}`);
-          break;
+          // A write the relay cannot take stays out; the import goes on.
+          if (!isRefusedWrite(err)) {
+            storeError = relayTooOld() ? TOO_OLD : err instanceof Error ? err.message : String(err);
+            logger.warn(`Import stopped at chunk ${i + 1}/${chunks.length}: ${storeError}`);
+            break;
+          }
+          notSendable = true;
+          totalExtracted += facts.length;
         }
       }
       at += read;
@@ -989,6 +1004,7 @@ async function handleChunkImport(
     );
   }
 
+  if (notSendable) warnings.push(NOT_SENDABLE);
   if (storeError) {
     warnings.push(`Import stopped early: ${storeError}.`);
   }

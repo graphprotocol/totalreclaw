@@ -57,7 +57,7 @@ writeFileSync(path.join(bundle, 'manifest.json'), JSON.stringify({
 }));
 
 /** The index. It never changes by itself: the plugin's writes are not in it. */
-let rows: Array<{ id: string; encryptedBlob: string }> = [];
+let rows: Array<{ id: string; encryptedBlob: string; encryptedEmbedding?: string }> = [];
 let extracted: unknown[] = [];
 let sends = 0;
 /** Another computer removed what is asked about. */
@@ -69,6 +69,15 @@ let searchDown = false;
 let lost = false;
 /** The calldata of every send that went through. */
 const sent: string[] = [];
+/** The relay refuses every write with this. */
+let gate: { status: number; error_code: string; method?: string } | null = null;
+let tier = 'free';
+/** How many prompts the model had when the first write was refused. */
+let promptsAtRefusal: number | undefined;
+/** What the model was asked. */
+const prompts: string[] = [];
+/** The search tags of every search. */
+const asked: string[] = [];
 
 globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -76,6 +85,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const rpc = (result: unknown) => json({ jsonrpc: '2.0', id: 1, result });
   const body = init?.body ? JSON.parse(String(init.body)) : {};
   if (url.host === 'llm.test') {
+    prompts.push(String(init?.body));
     return json({ choices: [{ message: { content: JSON.stringify({ topics: [], facts: extracted }) } }] });
   }
   if (url.host === 'rpc.test') {
@@ -83,8 +93,12 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   }
   if (url.host !== 'relay.test') throw new Error('no network in this test');
   if (url.pathname === '/v1/register') return json({ success: true, user_id: 'u1' });
-  if (url.pathname.startsWith('/v1/billing')) return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100 });
+  if (url.pathname.startsWith('/v1/billing')) return json({ tier, free_writes_used: 0, free_writes_limit: 250, chain_id: 100, data_edge_address: `0x${'c'.repeat(40)}` });
   if (url.pathname === '/v1/bundler') {
+    if (gate && (!gate.method || gate.method === body.method)) {
+      promptsAtRefusal ??= prompts.length;
+      return new Response(JSON.stringify({ error_code: gate.error_code }), { status: gate.status });
+    }
     if (body.method === 'pimlico_getUserOperationGasPrice') return rpc({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
     if (body.method === 'eth_call') return rpc('0x0');
     if (body.method === 'pm_sponsorUserOperation') {
@@ -99,8 +113,9 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
     if (body.method === 'eth_sendUserOperation') { sends++; sent.push(body.params[0].callData); return rpc(`0x${'1'.repeat(64)}`); }
     return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
   }
+  asked.push(...(body.variables?.trapdoors ?? []));
   const query = String(body.query ?? '');
-  const live = rows.map((r) => ({ ...r, owner: body.variables?.owner, encryptedEmbedding: null, decayScore: '1', timestamp: '1780000000', createdAt: '1780000000', isActive: true }));
+  const live = rows.map((r) => ({ ...r, owner: body.variables?.owner, encryptedEmbedding: r.encryptedEmbedding ?? null, decayScore: '1', timestamp: '1780000000', createdAt: '1780000000', isActive: true, indexScheme: 1 }));
   if (searchDown && query.includes('blindIndexes')) return new Response('bad gateway', { status: 502 });
   if (query.includes('blindIndexes')) {
     return json({ data: { blindIndexes: live.map((r) => ({ id: r.id, fact: { id: r.id } })) } });
@@ -373,8 +388,8 @@ await check('a copy of a forgotten memory in the index is no stored memory', asy
 /** The conversation so far: extraction reads only what is new in it. */
 const history: Array<{ role: string; content: string }> = [];
 /** The user says the fact, and automatic extraction runs. */
-const capture = async (text: string) => {
-  extracted = [{ text, type: 'preference', source: 'user', importance: 8, action: 'ADD', confidence: 0.9 }];
+const capture = async (text: string, entities?: unknown[]) => {
+  extracted = [{ text, type: 'preference', source: 'user', importance: 8, action: 'ADD', confidence: 0.9, entities }];
   await hooks.get('message_received')!({ content: text }, session);
   history.push({ role: 'user', content: text }, { role: 'assistant', content: 'Noted.' });
   await hooks.get('agent_end')!({ success: true, messages: history }, session);
@@ -418,6 +433,212 @@ await check('stored while the search fails: the replacement and the log say it w
   await capture('User owns a canvas tent');
   searchDown = false;
   assert.ok(logs.some((l) => /Auto-extraction results: .*not checked for duplicates=1/.test(l)), logs.join(' | '));
+});
+
+// internal#573: the only memory data this plugin keeps on disk between versions is
+// the sealed list of forgotten facts (texts, no tags or fingerprints). This one
+// was written by 3.5 with core 2.9.0, for the public test phrase.
+const LIST_OF_3_5 =
+  'iVRSTAEG+kotzMAZXdiNUz77G3dTPDb1EnFQwXMlvUkNNWLABpzlmWNuZ56ao8zjjoHOXmjKH6X35sSWISD8BhZEf9BAu4+U4eqWzAI/z6w4ZZlLirZK4V5LwGcew5+2hTWHOf5UF8vMF/OakYZ2rHo5Qy3vhNehYkhpwOuA/Qw+ZRu6n7NslrvhdGN4Eauif0EuzTz4N/LTWDcv/TfEXeOXyRr66Fx46g==';
+const BEES = 'User keeps bees behind the garage';
+
+await check('a forgotten list saved by 3.5 is read, and what is sent after a yes is built anew', async () => {
+  const account = accountAddress(phrase).toLowerCase();
+  writeFileSync(path.join(home, `forget-ledger-${account}.sealed`), Buffer.from(LIST_OF_3_5, 'base64'));
+  assert.deepEqual(list().entries().map((e) => e.text), [BEES]);
+  rows = [];
+  const from = sent.length;
+  const out = await saveWithYes(BEES);
+  assert.equal(sent.length, from + 1, out);
+  const { stemTags } = await import('../crypto/vault-crypto.js');
+  const wire = Buffer.from(sent.at(-1)!.slice(2), 'hex').toString('latin1');
+  assert.ok(stemTags(BEES, encryptionKey).every((tag) => wire.includes(tag)), 'keyed tags');
+});
+
+await check('a write the relay cannot take is tried once, and an explicit save says so', async () => {
+  rows = [];
+  gate = { status: 400, error_code: 'payload_too_large' };
+  const out = (await call('memory_save', { text: 'User collects ferry tickets from Lisbon' })).text as string;
+  assert.match(out, /too large to send/, out);
+  logs.length = 0;
+  await capture('User paints lighthouses in watercolour');
+  assert.ok(logs.some((l) => /a write was refused; \d+ messages are not read again/.test(l)), logs.join(' | '));
+  assert.ok(!logs.some((l) => /refused.*lighthouses/.test(l)));
+  gate = null;
+  prompts.length = 0;
+  await capture('User bakes rye bread on Sundays');
+  assert.ok(prompts.length > 0 && !prompts.some((p) => p.includes('lighthouses in watercolour')), 'not read again');
+});
+
+await check('writes refused as too old: no turn is given up', async () => {
+  rows = [];
+  gate = { status: 426, error_code: 'client_unsupported' };
+  logs.length = 0;
+  await capture('User keeps a map of every tram in Porto');
+  // A day later each time: past the hour and past every wait after a failure.
+  for (let n = 0; n < 16; n++) {
+    ahead += 24 * 60 * 60_000;
+    await capture(`User waters the lemon tree, week ${n}`);
+  }
+  gate = null;
+  ahead += 61 * 60_000;
+  prompts.length = 0;
+  await capture('User fixes an old radio');
+  assert.ok(prompts.some((p) => p.includes('every tram in Porto')), 'the first waiting turn is still read');
+  assert.ok(!logs.some((l) => /giving up on/.test(l)), logs.filter((l) => /giving up/.test(l)).join(' | '));
+});
+
+await check('only writes refused: reads work, and no model is asked again for an hour', async () => {
+  rows = [row(77, 'User drinks oat milk in the morning')];
+  ahead += 2 * 60 * 60_000;
+  gate = { status: 426, error_code: 'client_unsupported' };
+  await capture('User collects stamps from Malta');
+  const found = (await call('memory_search', { query: 'User drinks oat milk in the morning' })).text as string;
+  assert.ok(found.includes('oat milk') && !found.includes('too old'), found);
+  prompts.length = 0;
+  await capture('User plants basil on the balcony');
+  assert.equal(prompts.length, 0, 'the passing read did not end the refusal of writes');
+  const told = JSON.stringify(await hooks.get('before_prompt_build')!({ prompt: 'User drinks oat milk in the morning', messages: [] }, { sessionKey: 'agent:main:main', sessionId: 'w1', runId: 'w1' }));
+  assert.ok(told.includes('cannot save new memories') && !told.includes('not available') && told.includes('oat milk'), told);
+  gate = null;
+});
+
+await check('a session summary that cannot be saved is said in the log', async () => {
+  ahead += 2 * 60 * 60_000;
+  gate = { status: 426, error_code: 'client_unsupported', method: 'pm_sponsorUserOperation' };
+  logs.length = 0;
+  prompts.length = 0;
+  promptsAtRefusal = undefined;
+  extracted = [{ text: 'User is learning to sail a dinghy', type: 'claim', source: 'user', importance: 8, action: 'ADD' }];
+  await hooks.get('before_reset')!({ messages: [
+    { role: 'user', content: 'I am learning to sail a dinghy this summer' },
+    { role: 'assistant', content: 'Nice.' },
+  ] }, session);
+  assert.ok(logs.some((l) => /no session summary is saved/.test(l)), logs.join(' | '));
+  assert.equal(prompts.length, promptsAtRefusal, 'no model call after the refusal');
+  gate = null;
+});
+
+await check('an import asks the write path first and stops at the first refusal', async () => {
+  ahead += 2 * 60 * 60_000;
+  tier = 'pro';
+  const { handlePluginImportFrom } = await import('../import/import-runtime.js');
+  const file = path.join(home, 'conversations.json');
+  writeFileSync(file, JSON.stringify([1, 2, 3].map((n) => ({
+    title: `t${n}`, create_time: 1780000000 + n, mapping: {
+      a: { id: 'a', parent: null, children: [], message: { author: { role: 'user' }, create_time: 1780000000 + n, content: { content_type: 'text', parts: [`I moved to Braga in year ${n} and I like it there`] } } },
+    },
+  }))));
+  const run = () => handlePluginImportFrom({ source: 'chatgpt', file_path: file }, { info: log, warn: log, error: log, debug: noop } as never, async () => 'yes');
+  gate = { status: 426, error_code: 'client_unsupported' };
+  prompts.length = 0;
+  const blocked = await run();
+  assert.match(String(blocked.error), /too old/, JSON.stringify(blocked));
+  assert.equal(prompts.length, 0, 'nothing went to the model');
+
+  ahead += 2 * 60 * 60_000;
+  gate = { status: 426, error_code: 'client_unsupported', method: 'pm_sponsorUserOperation' };
+  promptsAtRefusal = undefined;
+  const stopped = await run();
+  assert.match(String(stopped.error), /too old/, JSON.stringify(stopped));
+  assert.equal(prompts.length, promptsAtRefusal, 'no model call after the refusal');
+  gate = null;
+  tier = 'free';
+  ahead += 2 * 60 * 60_000;
+});
+
+await check('a similarity tag function that fails stops the write, nothing is sent', async () => {
+  rows = [row(78, 'User rides a blue bicycle to work')];
+  ahead += 2 * 60 * 60_000;
+  const { LSHHasher } = await import('../embedding/lsh.js');
+  const real = LSHHasher.prototype.hash;
+  LSHHasher.prototype.hash = () => { throw new TypeError('hashKeyed is not a function'); };
+  const from = sent.length;
+  try {
+    const saved = (await call('memory_save', { text: 'User keeps bees on the roof of the shed' })).text as string;
+    assert.doesNotMatch(saved, /^Saved|stored the memory/i, saved);
+    const pinned = (await call('memory_pin', { fact_id: rows[0]!.id })).text as string;
+    assert.match(pinned, /nothing was changed/i, pinned);
+  } finally {
+    LSHHasher.prototype.hash = real;
+  }
+  assert.equal(sent.length, from);
+});
+
+// A rewritten row must be found, and counted as the same sentence, like a new one.
+const { generateContentFingerprintV2, stemTags: words } = await import('../crypto/vault-crypto.js');
+const { dedupKey } = deriveKeys(phrase);
+const lastWrite = () => {
+  const wire = Buffer.from(sent.at(-1)!.slice(2), 'hex').toString('latin1');
+  return {
+    tags: new Set([...wire.matchAll(/\*@([0-9a-f]{64})/g)].map((m) => m[1]!)),
+    fingerprints: [...wire.matchAll(/R@([0-9a-f]{64})/g)].map((m) => m[1]!),
+  };
+};
+/** The index now lists what the last send wrote. */
+const listLastWrite = () => {
+  rows = records(sent.at(-1)!).filter((r) => r.blob.length > 1).map((r) => ({ id: r.id, encryptedBlob: r.blob.toString('hex') }));
+  return rows[0]!.id;
+};
+
+await check('pin, unpin, retype and set scope keep every tag and the fingerprint, from the tools and tr', async () => {
+  rows = [];
+  ahead += 2 * 60 * 60_000;
+  const text = 'User keeps a sailing boat in Aveiro';
+  await call('memory_save', { text });
+  const fresh = lastWrite();
+  const similarity = fresh.tags.size - words(text, encryptionKey).length;
+  assert.ok(similarity >= 20, `similarity tags on a new row: ${similarity}`);
+  assert.deepEqual(fresh.fingerprints, [generateContentFingerprintV2(text, dedupKey)]);
+  const same = (what: string) => {
+    const now = lastWrite();
+    assert.deepEqual([...fresh.tags].filter((t) => !now.tags.has(t)), [], `${what}: tags lost`);
+    assert.deepEqual(now.fingerprints, fresh.fingerprints, `${what}: fingerprint`);
+  };
+  const tools_: Array<[string, Record<string, unknown>]> = [
+    ['memory_pin', {}], ['memory_unpin', {}], ['memory_retype', { new_type: 'preference' }], ['memory_set_scope', { scope: 'work' }],
+  ];
+  for (const [name, params] of tools_) {
+    const id = listLastWrite();
+    const from = sent.length;
+    const out = (await call(name, { fact_id: id, ...params })).text as string;
+    assert.equal(sent.length, from + 1, `${name}: ${out}`);
+    same(name);
+  }
+  writeFileSync(path.join(home, 'credentials.json'), JSON.stringify({ mnemonic: phrase, userId: 'u1' }));
+  const { main } = await import('../cli/tr-cli.js');
+  for (const argv of [['pin'], ['unpin'], ['retype', 'claim'], ['set_scope', 'personal']]) {
+    const id = listLastWrite();
+    const from = sent.length;
+    const saved = { argv: process.argv, out: process.stdout.write };
+    process.argv = ['node', 'tr-cli.js', argv[0]!, id, ...argv.slice(1)];
+    try {
+      await main();
+    } finally {
+      process.argv = saved.argv;
+    }
+    assert.equal(sent.length, from + 1, `tr ${argv[0]}`);
+    same(`tr ${argv[0]}`);
+  }
+});
+
+// internal#573: nothing this run wrote or searched for is an unkeyed hash.
+await check('the wire holds keyed tags only', async () => {
+  const { stemTags, entityTag } = await import('../crypto/vault-crypto.js');
+  rows = [];
+  await capture('User deploys the billing service at Initech', [{ name: 'Initech', type: 'company' }]);
+  const wrote = sent.map((c) => Buffer.from(c.slice(2), 'hex').toString('latin1')).join('');
+  const texts = [wrote, asked.join(' ')];
+  // What the unkeyed tags were: SHA-256 of a word, of "stem:" + word, of a name, of the marker.
+  const words = ['User deploys the billing service at Initech', 'User drinks oat milk in the morning',
+    'User prefers aisle seats on planes', BEES].join(' ').toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 1);
+  const legacy = [...words.flatMap((w) => [sha(w), sha(`stem:${w}`)]), sha('entity:initech'), sha('type:digest')];
+  assert.ok(legacy.length > 10);
+  for (const hash of legacy) assert.ok(!texts.some((t) => t.includes(hash)), `an unkeyed hash went out: ${hash}`);
+  for (const tag of [...stemTags('billing', encryptionKey), entityTag('Initech', encryptionKey)]) {
+    assert.ok(wrote.includes(tag), 'the keyed tags of the new fact are written');
+  }
+  assert.ok(stemTags('oat milk', encryptionKey).every((t) => asked.includes(t)), 'searches ask for the keyed tags');
 });
 
 process.exit(failed ? 1 : 0);

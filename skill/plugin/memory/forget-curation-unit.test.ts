@@ -71,7 +71,7 @@ async function one(v2: boolean, o: { text?: string; pinOther?: boolean; id?: (i:
   }) as any;
   const deps: any = guardCuration({ owner: OWNER, sourceAgent: 'x', fetchFactById: (i: string) => fetchFactById(OWNER, i, 'aa'), decryptBlob: (h: string) => decryptFromHex(h, keys.encryptionKey), encryptBlob: (p: string) => encryptToHex(p, keys.encryptionKey),
     submitBatch: (p: Buffer[], beforeSend?: () => void) => submitAsOne(p, { ...getSubgraphConfig(), authKeyHex: 'aa', walletAddress: OWNER } as any, beforeSend),
-    generateIndices: async () => ({ blindIndices: [] }) } as any, pinCache, pinList);
+    fingerprint: () => '', generateIndices: async () => ({ blindIndices: [] }) } as any, pinCache, pinList);
   const s = deps.sending; deps.sending = (r: any[]) => { r.filter((x) => x.decayScore !== 0).forEach((x) => fresh.set(x.id, x.encryptedBlob)); s(r); };
   const victim = o.pinOther ? other : target;
   const pin = await executePinOperation((o.id ?? ((i: string) => i))(victim), 'pinned', deps, undefined, { timeoutMs: 20, intervalMs: 1 }); pinning = false;
