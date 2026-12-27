@@ -273,9 +273,9 @@ function otherTexts(m: FileMemory): Record<string, string> {
 /** Keys whose values are ids and fixed codes, not memory content. */
 const CODE_KEYS = new Set(['subtype', 'session_id', 'source_message_ids', 'import_source']);
 
-/** What is read together: names, details and their key names; no ids or codes. */
+/** What is read together: names (the agent's too), details and their key names; no ids or codes. */
 const content = (all: Record<string, string>): Record<string, string> =>
-  Object.fromEntries(Object.entries(all).filter(([name]) => name.startsWith('entity ') || name.startsWith('metadata ')));
+  Object.fromEntries(Object.entries(all).filter(([name]) => name === 'agent_name' || name.startsWith('entity ') || name.startsWith('metadata ')));
 
 interface Item {
   /** 1-based place among the readable memories. */

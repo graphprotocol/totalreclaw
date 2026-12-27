@@ -83,6 +83,8 @@ const manyFile = write('many.json', many);
   assert.equal(found.sensitive_left_out, 1);
   const id = await run(world(), write('id.json', [fact(1, { text: 'My bank PIN code', metadata: { session_id: '4821' } })]), {});
   assert.equal(id.sensitive_left_out, 0);
+  const named = await run(world(), write('agent.json', [fact(1, { text: 'My bank PIN code', agent_name: '4821' })]), {});
+  assert.equal(named.sensitive_left_out, 1);
 }
 
 // Rule 15: a run soon after a send waits; the preview says so and does not.
