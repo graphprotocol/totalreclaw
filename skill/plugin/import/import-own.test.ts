@@ -333,7 +333,7 @@ for (const send of [
     fs.readFileSync(new URL('../../../tests/parity/fixtures/own-import-same-v1.json', import.meta.url), 'utf8'),
   ) as { cases: Case[] };
   const long: Record<string, unknown> = {
-    LONG: 'zzzz '.repeat(30_000),
+    LONG: 'zzz '.repeat(30_000),
     REASON: 'because of the sound '.repeat(40),
     TWELVE: Array.from({ length: 12 }, (_, i) => ({ name: `Name ${i}`, type: 'person' })),
   };
