@@ -94,11 +94,11 @@ def _blocked_fields(
     text: str, reasoning: Optional[str], others: Iterable[str],
 ) -> tuple[list[tuple[str, PiiResult]], Optional[PiiResult]]:
     """``(field, result)`` for each blocked field, and the first flag."""
-    fields = [text] + [f for f in (reasoning, *others) if f]
-    results = [(field, check(field)) for field in fields]
-    if reasoning:
-        # The reason is also read next to the text: "PIN code" and "4821".
-        joined = f"{text}\n{reasoning}"
+    details = [f for f in (reasoning, *others) if f]
+    results = [(field, check(field)) for field in [text, *details]]
+    # Each detail is also read next to the text: "PIN code" and "4821".
+    for detail in details:
+        joined = f"{text}\n{detail}"
         result = check(joined)
         if result.category not in {r.category for _, r in results if r.decision == "block"}:
             results.append((joined, result))
@@ -165,10 +165,12 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
     if (single or entries) and result.decision != "block":
         # All of it goes into one memory: "PIN code" and "4821". An imported
         # Crystal holds its narrative in a single field, not in the text.
-        together = check("\n".join([text, *single, *entries]))
-        # A check that cannot run is not a pass.
-        if together.decision == "block" or together.category == FILTER_ERROR_CATEGORY:
-            result = together
+        for joined in ["\n".join([text, *single, *entries]), *(f"{text}\n{v}" for v in entries)]:
+            together = check(joined)
+            # A check that cannot run is not a pass.
+            if together.decision == "block" or together.category == FILTER_ERROR_CATEGORY:
+                result = together
+                break
     return result, cleaned
 
 

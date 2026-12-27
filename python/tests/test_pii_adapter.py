@@ -1086,3 +1086,14 @@ def test_evicted_conversation_counter_asks_again(monkeypatch) -> None:
     assert s.redeem(t, "payment_card", CARD_TEXT, "A") == "same_turn"
     s.note_turn_started("A", 4.0)
     assert s.redeem(t, "payment_card", CARD_TEXT, "A") is None
+
+
+def test_the_text_is_read_with_each_detail():
+    others = ["Bank", "company", "4821"]
+    assert pii.check_memory("My bank PIN code", others=others).decision == "block"
+    assert not pii.drop_sensitive_facts([ExtractedFact(
+        text="My bank PIN code", type="claim", importance=8, action="ADD",
+        entities=[ExtractedEntity(name="Bank", type="company", role="4821")],
+    )])
+    result, _ = pii.screen_summary("My bank PIN code", {"key_outcomes": ["Trip planned", "4821"]})
+    assert result.decision == "block"
