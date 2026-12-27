@@ -257,7 +257,7 @@ const realNow = Date.now;
 let ahead = 0;
 Date.now = () => realNow() + ahead;
 const PART = process.env.SAVE_AFTER_REMOVE_PART ?? '1';
-const SECOND_PART_FROM = 'a write the relay cannot take is tried once, and an explicit save says so';
+const SECOND_PART_FROM = 'pin, unpin, retype and set scope keep every tag and the fingerprint, from the tools and tr';
 let part = '1';
 const check = async (name: string, fn: () => Promise<void>) => {
   if (name === SECOND_PART_FROM) part = '2';
@@ -856,6 +856,8 @@ await check('the wire holds keyed tags only', async () => {
   const { stemTags, entityTag } = await import('../crypto/vault-crypto.js');
   rows = [];
   await capture('User deploys the billing service at Initech', [{ name: 'Initech', type: 'company' }]);
+  // A search of this case's own: each part checks what it asked for itself.
+  await call('memory_search', { query: 'oat milk' });
   const wrote = sent.map((c) => Buffer.from(c.slice(2), 'hex').toString('latin1')).join('');
   const texts = [wrote, asked.join(' ')];
   // What the unkeyed tags were: SHA-256 of a word, of "stem:" + word, of a name, of the marker.
