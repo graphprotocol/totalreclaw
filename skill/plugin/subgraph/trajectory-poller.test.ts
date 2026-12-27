@@ -32,6 +32,7 @@ import {
   type PollerState,
 } from './trajectory-poller.js';
 import { hookSays } from '../forget/capture-state.js';
+import { createOffSwitch } from './off-switch.js';
 import { captureLock, lockPathFor } from '../forget/capture-state.js';
 
 let passed = 0;
@@ -601,7 +602,7 @@ async function runTests(): Promise<void> {
     }
 
     // No model, then off for another reason: that time stays out when the model is back.
-    for (const gate of ['isPairingPending', 'isImportActive', 'switchedOff'] as const) {
+    for (const gate of ['isPairingPending', 'isImportActive'] as const) {
       let noModel = false;
       let off = false;
       const r = await run(`then-${gate}`, { hasModel: () => !noModel, [gate]: () => off } as Partial<TrajectoryPollerDeps>);
@@ -623,6 +624,51 @@ async function runTests(): Promise<void> {
         await h.pollOnce();
         assertEq(r.seen, ['held 2'], `${gate}: what was said meanwhile stays out`);
       });
+    }
+
+    // Switched off and on again: what was said while off is never read, in a chat
+    // that has a position and in a new one; what is said after is read, also when
+    // nothing could be saved at the switch-on.
+    for (const how of ['running', 'restarted', 'down at the switch-on'] as const) {
+      let off = false;
+      let down = false;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-off-'));
+      const make = () => createOffSwitch(dir, () => off);
+      let now = make();
+      const r = await run(`off-${how.replace(/ /g, '-')}`, {
+        offSwitch: { observe: () => now.observe(), pending: () => now.pending(), done: () => now.done(), readable: (at) => now.readable(at) },
+        isUnreachable: () => down,
+      });
+      const known = writeTrajectoryFile(r.home, 'known', [['before', 'x']]);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        r.seen.length = 0;
+        off = true;
+        await h.pollOnce();
+        await tick();
+        // OpenClaw writes the time on every event.
+        const timed = (t: string) => turn(t).replace(/\{"type"/g, `{"ts":"${new Date().toISOString()}","type"`);
+        const during = Date.now();
+        fs.appendFileSync(known, timed('off known'));
+        writeTrajectoryFile(r.home, 'new', [['off new', 'x']]);
+        await tick();
+        if (how === 'restarted') now = make();
+        else await h.pollOnce();
+        off = false;
+        down = how === 'down at the switch-on';
+        await h.pollOnce();
+        await tick();
+        fs.appendFileSync(known, timed('after known'));
+        writeTrajectoryFile(r.home, 'later', [['after new', 'x']]);
+        down = false;
+        await h.pollOnce();
+        await h.pollOnce();
+        assertEq([...r.seen].sort(), ['after known', 'after new'], `${how}: only what was said after`);
+        assert(!fs.existsSync(path.join(dir, 'extract-off')), `${how}: the file is gone`);
+        // The hooks ask the same question, after a restart too.
+        assert(!make().readable(during), `${how}: the time it was off stays closed`);
+      });
+      assert(make().readable(Date.now() + 1000), `${how}: later text is readable`);
     }
 
     {

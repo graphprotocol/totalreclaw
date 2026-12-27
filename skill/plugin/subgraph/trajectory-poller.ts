@@ -86,7 +86,8 @@ import {
   writeCaptureState,
   type CaptureMark,
 } from '../forget/capture-state.js';
-import { isReadable, type Range } from '../chat-groups/closed.js';
+import { closeRange, isReadable, type Range } from '../chat-groups/closed.js';
+import type { OffSwitch } from './off-switch.js';
 
 // ---------------------------------------------------------------------------
 // Public surface
@@ -113,8 +114,8 @@ export interface TrajectoryPollerDeps {
   isImportActive: () => boolean;
   /** False: nothing is read and the saved positions are not touched. */
   hasModel?: () => boolean;
-  /** The user switched extraction off. What is said then is not read later. */
-  switchedOff?: () => boolean;
+  /** The user's off switch for extraction. What is said while off is not read later. */
+  offSwitch?: OffSwitch;
   /** True once the agent_end hook captures in this process: the poller then reads nothing (#929). */
   hookCaptures?: () => boolean;
   /** The hook cannot store now: nobody reads or moves the positions. */
@@ -311,6 +312,8 @@ export function startTrajectoryPoller(
   let readBefore = false;
   // Not paired, an import or no model since the last read.
   let blocked = false;
+  // The off switch was what stopped the reading last.
+  let stoppedOff = false;
   // The last poll that found no model; unset when something else stopped the reading.
   let noModelAt: number | undefined;
   // The new `since`: fixed once, kept until a read gets through.
@@ -364,6 +367,7 @@ export function startTrajectoryPoller(
     early(reason);
     blocked = true;
     noModelAt = reason === 'no model' ? Date.now() : undefined;
+    stoppedOff = reason === 'extraction is switched off';
     cutOff = undefined;
     if (marks && unsaved && !save(marks)) return;
     marks = null;
@@ -423,6 +427,8 @@ export function startTrajectoryPoller(
         stop();
         return;
       }
+      // Looked at first: a switch-on counts from now, also while nothing can be saved.
+      const switchedOff = deps.offSwitch?.observe() === true;
       try {
         await deps.ensureInitialized();
       } catch (err) {
@@ -430,7 +436,7 @@ export function startTrajectoryPoller(
         throw err;
       }
       const reason = deps.isPairingPending() ? 'not paired' : deps.isImportActive() ? 'an import is running'
-        : deps.switchedOff?.() ? 'extraction is switched off'
+        : switchedOff ? 'extraction is switched off'
         : deps.hasModel?.() === false ? 'no model' : undefined;
       if (reason) {
         standAside(reason);
@@ -459,7 +465,8 @@ export function startTrajectoryPoller(
         // Else, and after a time of not reading, what was said stays out.
         const fixed = cutOff;
         // Without a model: from the last poll that saw that, so a chat begun since then is read.
-        if (blocked) cutOff ??= noModelAt ?? Date.now();
+        // After the off switch: from the switch-on, so what was said since is read.
+        if (blocked) cutOff ??= noModelAt ?? (stoppedOff ? deps.offSwitch?.pending()?.[1] : undefined) ?? Date.now();
         else if (replacedAt !== undefined && Date.now() - replacedAt <= takeoverMs) cutOff ??= replacedAt - TAKEOVER_MARGIN_MS;
         else if (readBefore) cutOff ??= Date.now();
         if (cutOff !== undefined) {
@@ -490,6 +497,13 @@ export function startTrajectoryPoller(
       }
       cutOff = undefined;
       waitsFor = undefined;
+      // The time it was off is closed in every chat that has a position.
+      const wasOff = deps.offSwitch?.pending();
+      if (wasOff) {
+        for (const [file, mark] of Object.entries(state)) off.set(file, closeRange(off.get(file) ?? mark.off ?? [], ...wasOff));
+        if (!save(state)) return;
+        deps.offSwitch!.done();
+      }
       // Facts another reader holds are given up after 24 hours. A window it
       // stored in part is not extracted again: what is left was only in its memory.
       let dropped = 0;

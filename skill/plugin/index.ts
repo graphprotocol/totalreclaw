@@ -141,6 +141,7 @@ import { guardCuration, recentWrites } from './memory/forget-op.js';
 import { submitAsOne } from './memory/forget-deps.js';
 import { hookSays } from './forget/capture-state.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
+import { createOffSwitch } from './subgraph/off-switch.js';
 import { createChatGate, offLine, sessionEntryReader } from './chat-groups/gate.js';
 import * as chatGroups from './chat-groups/command.js';
 import { setNoticeGiven } from './chat-groups/files.js';
@@ -3632,6 +3633,8 @@ const plugin = {
     // accumulation + zombie-old-version submitters seen on pop-os.
     // ---------------------------------------------------------------
 
+    // The user's off switch: hooks and poller leave out what was said while it was off.
+    const offSwitch = createOffSwitch(nodePath.join(homedir() || CONFIG.home, '.totalreclaw'), extractionSwitchedOff, (line) => api.logger.warn(line));
     let poller: ReturnType<typeof startTrajectoryPoller> | undefined;
     api.registerService({
       id: 'totalreclaw',
@@ -3677,7 +3680,7 @@ const plugin = {
           isUnreachable: () => nothingCanBeSaved() || memoryUnreachable(),
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
-          switchedOff: extractionSwitchedOff,
+          offSwitch,
           agentOff: (sessionKey) => agentOff({ sessionKey }) !== null,
           getExtractInterval,
           getMaxFactsPerExtraction,
@@ -4587,8 +4590,12 @@ const plugin = {
       chatGate.spawned(event, ctx);
     }, { priority: 10 });
     /** The messages that may be read for memory (group rule). */
-    const readableFor = (ctx: unknown) => (messages: unknown[]) =>
-      chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages);
+    const readableFor = (ctx: unknown) => {
+      offSwitch.observe(); // every hook that reads text notes a change of the setting
+      return (messages: unknown[]) =>
+        chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages)
+          .map((m) => (offSwitch.readable((m as { timestamp?: unknown } | undefined)?.timestamp) ? m : {}));
+    };
     /** Why the chat's agent gets no automatic memory, or null. */
     const agentOff = (ctx: { sessionKey?: string; agentId?: string } | undefined): string | null => {
       resolveLLMConfig(); // the settings as they are now
