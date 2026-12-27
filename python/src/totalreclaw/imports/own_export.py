@@ -142,6 +142,21 @@ def _other_texts(memory: dict) -> list[str]:
     return [v for v in out if v]
 
 
+def _read_together(memory: dict) -> list:
+    """The texts in which a value split over the fields of one memory shows
+    ("PIN code" in the text, the number in a list entry or an entity role):
+    the text with each other field, and all of them as one."""
+    out: list = [memory.get("reasoning")]
+    for entity in memory.get("entities") or []:
+        _strings([entity.get("name"), entity.get("role")], out)
+    for key, value in (memory.get("metadata") or {}).items():
+        if key not in pii._CODE_KEYS:  # ids and fixed codes are not content
+            _strings(value, out)
+    rest = [str(v) for v in out if v]
+    text = memory["text"]
+    return [f"{text}\n{v}" for v in rest] + ["\n".join([text, *rest])]
+
+
 def _time_of(value: Any) -> Optional[float]:
     if not isinstance(value, str):
         return None
@@ -333,6 +348,9 @@ def _own_status(
     if ends is not None and ends <= time.time():
         return "expired"
     checked = pii.check_memory(memory["text"], memory.get("reasoning"), _other_texts(memory))
+    if checked.decision != "block":
+        found_together = (pii.check(t) for t in _read_together(memory))
+        checked = next((r for r in found_together if r.decision == "block"), checked)
     if checked.decision == "block" or checked.category == pii.FILTER_ERROR_CATEGORY:
         item["category"] = str(checked.category)  # its text is never quoted
     if _forget_wish(memory):  # its own reason: nothing was forgotten by it

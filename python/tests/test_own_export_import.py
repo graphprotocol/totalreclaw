@@ -942,3 +942,22 @@ def test_a_forget_during_a_refused_large_batch_is_not_sent_again(env, monkeypatc
     _, done = _import(env, _file(*[{"text": t} for t in texts]))
     assert (done["imported"], done["forgotten_left_out"]) == (11, 1) and sum(sends[1:]) == 11
     assert gone not in [s["text"] for s in _stored(env)]
+
+
+@pytest.mark.parametrize("rest", [
+    {"entities": [{"name": "Bank", "type": "company", "role": "4821"}]},
+    {"type": "summary", "metadata": {"key_outcomes": ["4821"]}},
+])
+def test_a_value_split_over_fields_needs_to_be_named(env, rest):
+    preview = _run(env, content=_file({"text": "My bank PIN code", **rest}))
+    assert preview["sensitive_left_out"] == 1 and preview.get("to_import", 0) == 0
+
+
+@pytest.mark.parametrize("source", ["mem0", "mcp-memory"])
+def test_no_other_import_while_our_own_one_runs(env, source):
+    from totalreclaw.hermes.import_tools import _lock_or_refusal
+
+    release, _ = lock_running_import("totalreclaw", env[0].eoa_address, "x")
+    lock, reply = _lock_or_refusal(env[0], source, "y")
+    release()
+    assert lock is None and "already running" in reply
