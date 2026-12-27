@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from .state import PluginState
 
 from totalreclaw.agent.lifecycle import (
+    client_refused,
     on_paused_policy as _on_paused_policy,
     auto_extract as _auto_extract,
     crystal_gate_passes,
@@ -71,7 +72,7 @@ from totalreclaw.pii import note_turn_completed as _pii_note_turn_completed
 from totalreclaw.pii import note_turn_started as _pii_note_turn_started
 from totalreclaw.agent.extraction import extract_facts_llm, extract_facts_heuristic
 from totalreclaw.agent.state import _session_idle_seconds
-from totalreclaw.relay import _default_relay_url, BillingStatus
+from totalreclaw.relay import CLIENT_TOO_OLD_TEXT, _default_relay_url, BillingStatus
 
 logger = logging.getLogger(__name__)
 
@@ -537,6 +538,7 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
         ``client.status()`` once so the relay creates the account
         record before the user explicitly queries it.
     """
+    state._too_old_told = False
     session_id = kwargs.get("session_id", "")
     logger.debug("TotalReclaw on_session_start: %s", session_id)
     if not chat_gate.decide(platform=kwargs.get("platform")).allowed:
@@ -639,7 +641,7 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
         vault = _local_vault(state)
         if owners and (stray := take_other_homes_notice(owners, vault=vault)):
             state.push_quota_notice(stray)
-        if owners and has_pending(owners, vault=vault):
+        if owners and has_pending(owners, vault=vault) and not client_refused(state.get_client()):
             if outage is not None:
                 # Relay reads are failing (5xx / network): the worker leaves the
                 # batches queued until the backoff ends.
@@ -1351,7 +1353,9 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     if isinstance(queue, PendingStoreQueue) and not hold:
         # One at a time: a notice is gone once taken, so it is queued before
         # the next one can fail.
-        for take in (queue.take_unsaved_notice, queue.take_given_up_notice):
+        for take in (
+            queue.take_unsaved_notice, queue.take_overflow_notice, queue.take_given_up_notice,
+        ):
             try:
                 notice = take()
                 if notice:
@@ -1370,6 +1374,20 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     if quota_warning and not hold:
         context_parts.append(quota_warning)
         state.clear_quota_warning()
+
+    # "Too old" is for a person in a direct chat only: nobody else can act on
+    # it. Once per session, unless recall below says it first.
+    person = chat.kind == chat_gate.DIRECT and not chat.job and not chat_gate._is_sub_agent()
+    if (
+        person
+        and client_refused(state.get_client())
+        and getattr(state, "_too_old_told", False) is not True
+    ):
+        state._too_old_told = True
+        context_parts.append(
+            f"[totalreclaw] {CLIENT_TOO_OLD_TEXT} Tell the user this. Saved "
+            "memories are safe. Do NOT say the user has no memories."
+        )
 
     # Proactive import-completion notice (PRD-IMP OQ-5, #401 persistence).
     # The background import task only writes status=completed; this surfaces
@@ -1492,6 +1510,15 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             context_parts.append(_read_block_notice)
     except Exception as e:  # never let this break the turn
         logger.debug("read-block notice check failed: %s", e)
+
+    # Recall and the pause notice can carry the "too old" text too: once, and
+    # never to a group or a scheduled job.
+    too_old = [p for p in context_parts if CLIENT_TOO_OLD_TEXT in p]
+    if too_old:
+        keep = too_old[0] if person else None
+        context_parts = [p for p in context_parts if CLIENT_TOO_OLD_TEXT not in p or p is keep]
+        if person:
+            state._too_old_told = True
 
     if not context_parts:
         return None

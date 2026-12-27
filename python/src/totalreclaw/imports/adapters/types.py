@@ -144,6 +144,8 @@ class BatchImportResult:
     quota_exceeded: bool = False
     #: A 429 stopped the writes: nothing more is sent for now.
     relay_busy: bool = False
+    #: The relay refuses this version as too old: nothing more is read or sent.
+    client_too_old: bool = False
     not_finished: Optional[str] = None
     open_reasons: list = field(default_factory=list)
     chunks_already_imported: int = 0
