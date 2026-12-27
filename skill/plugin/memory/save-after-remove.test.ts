@@ -5,6 +5,8 @@
  * relay whose index is late. Uses the public BIP-39 test phrase.
  *
  * Run with: npx tsx memory/save-after-remove.test.ts
+ * The cases run in two parts, so that neither nears the runner's time limit;
+ * save-after-remove-2.test.ts runs the second one.
  */
 import { PassThrough } from 'node:stream';
 import assert from 'node:assert/strict';
@@ -254,7 +256,13 @@ let failed = 0;
 const realNow = Date.now;
 let ahead = 0;
 Date.now = () => realNow() + ahead;
+const PART = process.env.SAVE_AFTER_REMOVE_PART ?? '1';
+const SECOND_PART_FROM = 'a write the relay cannot take is tried once, and an explicit save says so';
+let part = '1';
 const check = async (name: string, fn: () => Promise<void>) => {
+  if (name === SECOND_PART_FROM) part = '2';
+  // The last case reads what its own part wrote: it runs in both.
+  if (part !== PART && name !== 'the wire holds keyed tags only') return;
   try {
     await fn();
     console.log(`ok - ${name}`);
@@ -823,4 +831,6 @@ await check('the wire holds keyed tags only', async () => {
   assert.ok(stemTags('oat milk', encryptionKey).every((t) => asked.includes(t)), 'searches ask for the keyed tags');
 });
 
+// A first case of the second part that was renamed would leave that part empty.
+assert.equal(part, '2');
 process.exit(failed ? 1 : 0);
