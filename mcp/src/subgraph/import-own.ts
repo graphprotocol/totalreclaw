@@ -30,6 +30,7 @@ import {
   type ImportJob,
   type Written,
 } from './import-run.js';
+import { waitForLastSend } from './import-last-send.js';
 import { addsTo, formOf, Known, type Form, type StoredMemory } from './import-same.js';
 import type { FactPayload } from './protobuf.js';
 import type { MemoryEntityV1 } from '../v1-types.js';
@@ -83,6 +84,8 @@ export interface ImportDeps {
   };
   guard: GuardCore;
   owner: string;
+  /** The account's signing address: it names the files of this computer. */
+  eoa: string;
   /** A billing answer read now, or null when there is none. */
   plan(): Promise<Plan | null>;
   /** Every memory of the account. Throws when they cannot all be asked for. */
@@ -130,6 +133,8 @@ const YES_MIN_AGE_MS = 5 * 1000;
 /** A preview that takes longer gives up: hosts stop waiting. */
 export const TIME_BUDGET_MS = 40 * 1000;
 const LISTED = 20;
+/** The longest one call waits for the last import to show. */
+const WAIT_PER_CALL_MS = 10 * 1000;
 
 const ENTITY_TYPES = new Set(['person', 'project', 'tool', 'company', 'concept', 'place']);
 
@@ -218,10 +223,7 @@ function mayRead(file: string, stateDir: string): boolean {
 
 function readContent(args: Record<string, unknown>, stateDir: string): string | ImportResult {
   const given = typeof args.path === 'string' ? args.path : '';
-  if (!given) {
-    if (typeof args.content === 'string' && args.content) return args.content;
-    return refuse('invalid_input', 'Give the path of the export file.');
-  }
+  if (!given) return refuse('invalid_input', 'Give the path of the export file.');
   try {
     const file = fs.realpathSync.native(given);
     if (!mayRead(file, stateDir)) {
@@ -423,7 +425,12 @@ function counts(file: ReadFile, sorted: Sorted): Record<string, unknown> {
     sensitive_left_out: sorted.sensitive.length,
     // Never the text: it holds what the filter keeps out.
     ...(sorted.sensitive.length > 0
-      ? { sensitive: sorted.sensitive.slice(0, LISTED).map((i) => ({ n: i.n, category: i.category })) }
+      ? {
+          sensitive: sorted.sensitive.slice(0, LISTED).map((i) => ({ n: i.n, category: i.category })),
+          ...(sorted.sensitive.length > LISTED
+            ? { sensitive_shown: `${LISTED} of ${sorted.sensitive.length} shown` }
+            : {}),
+        }
       : {}),
   };
 }
@@ -496,8 +503,8 @@ function progress(job: ImportJob): ImportResult {
     left,
     message:
       `NOT finished: ${left} of ${job.total} memories are still to be imported (${job.stored} imported so far). ` +
-      'Keep the app open until it is done (closing the app stops it); if it stops, import the same file again, ' +
-      'nothing is stored twice. ' +
+      'Keep the app open until it is done (closing the app stops it); if it stops, import the same file again: ' +
+      'what is already there is not stored again. ' +
       (job.waiting ? 'The service is busy or a send failed: it is waiting and will go on. ' : '') +
       'Do not tell the user it is done. Call totalreclaw_import with no arguments for progress, or with stop: true to stop it.',
   });
@@ -582,7 +589,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
 
   const job = currentImport();
   if (job) {
-    const noFile = !args.path && !args.content;
+    const noFile = !args.path;
     if (!job.result) {
       if (!noFile) {
         const other = readContent(args, deps.stateDir);
@@ -613,6 +620,25 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     return refuse('confirmation_too_soon', 'Show the user the memories that are left out and ask first, then call again.');
   }
 
+  // What the last run sent may not show yet: reading now would miss it.
+  const behind = waitForLastSend(deps.stateDir, deps.eoa, now(), deps.log);
+  if (behind > 0) {
+    await (deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms))))(
+      Math.min(behind, WAIT_PER_CALL_MS),
+    );
+    if (behind > WAIT_PER_CALL_MS) {
+      return answer({
+        success: true,
+        waiting: true,
+        complete: false,
+        finished: false,
+        imported: 0,
+        message:
+          'Waiting a moment until the last import is visible. Nothing was imported by this call: ' +
+          `call again with the same arguments in ${Math.ceil((behind - WAIT_PER_CALL_MS) / 1000)} seconds.`,
+      });
+    }
+  }
   const existing = await deps.existing();
   // Without a valid token nothing is left in by name: the preview lists it all.
   const sorted = await sort(deps, file.memories, existing, valid ? yesSensitive : new Set());
@@ -732,7 +758,9 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     const noModel = written.stopped === 'model_not_loaded';
     const noList = written.stopped === 'list_unreadable';
     // After several refusals the sentence of the stop says more than that of one memory.
-    const refusal = written.stopped !== 'refused' && (written.stopped || failed > 0) ? refusalIn(written.error) : undefined;
+    // A run that stopped for another reason says that one, not the refusal of an earlier memory.
+    const named = written.stopped ? written.stopped === 'client_unsupported' : failed > 0;
+    const refusal = named ? refusalIn(written.error) : undefined;
     const error = noModel
       ? 'model_not_loaded'
       : noList

@@ -47,6 +47,7 @@ const deps = (): ImportDeps => ({
   core,
   guard: core,
   owner: OWNER,
+  eoa: OWNER,
   plan: async () => plan,
   existing: async () => ({ texts: [...vault], pending: [...unconfirmed], unreadable: 0 }),
   // "attic" memories get a vector at a right angle to every other text's.
@@ -102,8 +103,17 @@ function file(facts: unknown[], extra: Record<string, unknown> = {}): string {
 }
 
 async function run(args: Record<string, unknown>) {
+  // A new preview comes later than the wait after an earlier send.
+  if (!args.confirm_token) clock += 61_000;
   const result = await importOwnExport(deps(), args);
   return { ...JSON.parse(result.content[0].text), isError: result.isError === true };
+}
+
+/** A run of its own, over a file that holds `content`. */
+function runContent(content: unknown) {
+  const at = path.join(dir, 'given.json');
+  fs.writeFileSync(at, content as string);
+  return run({ path: at });
 }
 
 /** Preview, then the call with its token. */
@@ -284,7 +294,7 @@ describe('a long import goes on in the background', () => {
     expect(first).toMatchObject({ running: true, complete: false, imported: 0, total: 70, left: 70 });
     expect(first.message).toMatch(/^NOT finished: 70 of 70 memories are still to be imported/);
     expect(first.message).toContain('Keep the app open');
-    expect(first.message).toContain('import the same file again, nothing is stored twice');
+    expect(first.message).toContain('import the same file again: what is already there is not stored again');
     expect(importProgress()).toEqual({ imported: 0, total: 70 });
     expect(await run({})).toMatchObject({ running: true, left: 70 });
     await finish();
@@ -388,12 +398,12 @@ test.each([
   ['# Memories', 'not_json'],
   ['{"facts":[{"text":"x"}]}', 'not_a_totalreclaw_export'],
 ])('refuses %j with %s', async (content, error) => {
-  expect(await run({ content })).toMatchObject({ error, imported: 0, isError: true });
+  expect(await runContent(content)).toMatchObject({ error, imported: 0, isError: true });
 });
 
 test('a file with more entries than core reads gets its own sentence', async () => {
   const content = `{"format":"totalreclaw-export","version":1,"facts":[${'0,'.repeat(200_000)}0]}`;
-  const out = await run({ content });
+  const out = await runContent(content);
   expect(out).toMatchObject({ error: 'too_many_entries', imported: 0, isError: true });
   expect(JSON.stringify(out)).toContain('200,000 entries');
 });
@@ -724,6 +734,7 @@ describe('what may start and go on', () => {
     sendFails = null;
     // The token that started it gives the same last answer and starts nothing.
     expect(await run({ path: at, confirm_token: first.confirm_token })).toEqual(out);
+    clock += 61_000;
     expect(await run({ path: at, confirm_token: second.confirm_token })).toMatchObject({ preview: true, imported: 0 });
     expect(sent).toEqual([]);
   });
@@ -821,6 +832,7 @@ describe('what counts as the same memory, and what is not a forgotten one', () =
     };
     const at = file([summary(1, 'Booked the train'), summary(2, 'Chose the hotel')]);
     const go = async () => {
+      clock += 61_000;
       const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
       return preview.confirm_token
         ? JSON.parse((await importOwnExport(given, { path: at, confirm_token: preview.confirm_token })).content[0].text)
@@ -967,6 +979,7 @@ describe('stopping a running import', () => {
     expect(out.message).toContain('Keep the file and import it again');
     const again = JSON.parse((await importOwnExport(given, { path: at, confirm_token: token })).content[0].text);
     expect(again).toEqual(out);
+    clock += 61_000;
     const fresh = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
     expect(fresh).toMatchObject({ preview: true, already_in_your_account: out.imported });
     expect(sends).toBe(1);
@@ -1082,5 +1095,88 @@ describe('the answer and the checks when a send goes wrong', () => {
   test('an account that changed while it was read is said', async () => {
     const { preview } = await run({ ...deps(), existing: async () => ({ texts: [], pending: [], unreadable: 0, changed: true }) }, [fact(1)]);
     expect(preview.notes.join(' ')).toContain('changed while they were read');
+  });
+});
+
+describe('a new run soon after a send', () => {
+  const lastSend = () => path.join(dir, 'state', `import-last-send-${OWNER.toLowerCase()}`);
+  const note = (text: string) => {
+    fs.mkdirSync(path.dirname(lastSend()), { recursive: true });
+    fs.writeFileSync(lastSend(), text);
+  };
+  /** A wait passes the time it asks for. */
+  const timed = (): ImportDeps => ({ ...deps(), sleep: async (ms) => void (waits.push(ms), (clock += ms)) });
+  const ask = async (given: ImportDeps) =>
+    JSON.parse((await importOwnExport(given, { path: file([fact(1)]) })).content[0].text);
+
+  test('the time of each send is written, and nothing else', async () => {
+    await both(file([fact(1)]));
+    expect(fs.readFileSync(lastSend(), 'utf8')).toBe(String(clock));
+    expect(fs.statSync(lastSend()).mode & 0o777).toBe(0o600);
+  });
+
+  test('a run waits until 60 seconds after it, before it reads what is stored', async () => {
+    note(String(clock - 55_000));
+    expect(await ask(timed())).toMatchObject({ preview: true, to_import: 1 });
+    expect(waits).toEqual([5_000]);
+  });
+
+  test('a longer wait is answered, so the app does not give up', async () => {
+    note(String(clock - 1_000));
+    let read = 0;
+    const given: ImportDeps = { ...timed(), existing: async () => (read++, { texts: [], pending: [], unreadable: 0 }) };
+    const first = await ask(given);
+    expect(first).toMatchObject({ waiting: true, complete: false, finished: false });
+    expect(first.message).toContain('Waiting a moment until the last import is visible.');
+    expect(read).toBe(0);
+    for (let i = 0; i < 4; i++) expect((await ask(given)).waiting).toBe(true);
+    expect((await ask(given)).preview).toBe(true);
+    expect(waits.reduce((a, b) => a + b, 0)).toBe(59_000);
+  });
+
+  test.each([['a time in the future', () => String(clock + 3_600_000)], ['no time', () => 'soon']])(
+    'with %s in the file it waits 60 seconds once',
+    async (_what, text) => {
+      note(text());
+      const given = timed();
+      let out = await ask(given);
+      for (let i = 0; i < 8 && out.waiting; i++) out = await ask(given);
+      expect(out.preview).toBe(true);
+      expect(waits.reduce((a, b) => a + b, 0)).toBe(60_000);
+    },
+  );
+});
+
+describe('what the answer says', () => {
+  test('an old refusal is not the reason of a later stop', async () => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    let calls = 0;
+    const base = deps();
+    const given: ImportDeps = {
+      ...base,
+      send: async (...args) => {
+        calls++;
+        if (calls <= 2) throw new WriteRejected('payload_undecodable');
+        if (calls === 3) return base.send(...args);
+        throw new Error('quota_exceeded');
+      },
+    };
+    const at = file(Array.from({ length: 40 }, (_v, i) => fact(i, { text: `Fact number ${i}. ${'zzz '.repeat(400)}` })));
+    const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+    const out = JSON.parse((await importOwnExport(given, { path: at, confirm_token: preview.confirm_token })).content[0].text);
+    expect(out.stopped).toBe('quota_exceeded');
+    expect(out.message).toContain("this month's limit is reached");
+    expect(out.error).toBeUndefined();
+  });
+
+  test('more sensitive memories than are listed are counted', async () => {
+    const out = await run({ path: file(Array.from({ length: 25 }, (_v, i) => fact(i, { text: `Card 4111 1111 1111 1111 number ${i}` }))) });
+    expect(out.sensitive).toHaveLength(20);
+    expect(out.sensitive_shown).toBe('20 of 25 shown');
+  });
+
+  test('text of a file that is not given by its path is not read', async () => {
+    const out = await run({ content: '{"format":"totalreclaw-export","version":1,"facts":[{"id":"a","text":"one"}]}' });
+    expect(out).toMatchObject({ error: 'invalid_input', imported: 0 });
   });
 });

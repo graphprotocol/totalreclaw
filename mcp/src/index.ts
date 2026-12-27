@@ -2278,6 +2278,7 @@ async function handleImportSubgraph(state: SubgraphState, args: unknown): Promis
           core,
           guard: forgetCore(),
           owner,
+          eoa: state.ownerAddress,
           stateDir: stateDirPath(),
           plan: () => readPlanNow(state),
           existing: async () => {

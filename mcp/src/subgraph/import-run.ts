@@ -18,6 +18,7 @@ import { liveDecayScore } from './decay.js';
 import type { FileMemory, ImportDeps, ImportResult, Item } from './import-own.js';
 import { encodeRecordKeyed, type FactPayload } from './protobuf.js';
 import { ClientTooOld, WriteRejected, refusalIn } from './refused.js';
+import { noteSend } from './import-last-send.js';
 import { addsTo, formOf, Known, type Form, type StoredMemory } from './import-same.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { busyIn } from './relay-busy.js';
@@ -401,8 +402,16 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
           job.stored++;
           out.stored++;
         },
-        send: (keep, blocked) =>
-          deps.send(records.filter((_r, i) => keep(i)), payloads.filter((_p, i) => keep(i)), blocked),
+        // Noted before and after: the process can be killed while it waits.
+        send: async (keep, blocked) => {
+          const note = (): void => noteSend(deps.stateDir, deps.eoa, (deps.now ?? Date.now)(), deps.log);
+          note();
+          try {
+            return await deps.send(records.filter((_r, i) => keep(i)), payloads.filter((_p, i) => keep(i)), blocked);
+          } finally {
+            note();
+          }
+        },
       });
       if (sent) {
         const report = reportBatches({

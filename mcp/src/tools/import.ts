@@ -10,10 +10,6 @@ export const importToolDefinition = {
         type: 'string',
         description: 'Path of the JSON export file on this computer',
       },
-      content: {
-        type: 'string',
-        description: 'The file content, only when there is no path',
-      },
       confirm_token: {
         type: 'string',
         description: 'From the preview. Without it nothing is written',
