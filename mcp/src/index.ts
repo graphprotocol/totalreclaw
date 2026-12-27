@@ -145,6 +145,7 @@ const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter fa
 const WRITE_NOT_ACCEPTED = 'The write was not accepted, so nothing was stored.';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
 import { markNotSent, submitOutcome } from './forget/submit-outcome.js';
+import { importProgress } from './subgraph/import-run.js';
 import { clearImportTokens, importOwnExport, type ImportDeps, type Plan } from './subgraph/import-own.js';
 import { pinConfirmations } from './pin-confirm.js';
 import { removeDecisionRows, sealDecisionLog } from './decision-log.js';
@@ -2280,6 +2281,8 @@ async function handleImportSubgraph(state: SubgraphState, args: unknown): Promis
           encryptEmbedding: (embedding) => encryptEmbedding(embedding, state.encryptionKey),
           send: (records, payloads, blocked) => sendTracked(state, records, payloads, { blocked }),
           log: (line) => console.error(line),
+          // The import goes on after the answer, but not after the app is gone.
+          closed: () => process.stdin.readableEnded,
         },
         (args ?? {}) as Record<string, unknown>,
       ),
@@ -2917,8 +2920,18 @@ async function accountHandler(args: unknown): Promise<ToolResponse> {
   );
 }
 
+/** The status also says that an import is still running. */
+function withImportNote(answer: ToolResponse): ToolResponse {
+  const running = importProgress();
+  if (!running) return answer;
+  const [first, ...rest] = answer.content;
+  const body = JSON.parse(first.text) as Record<string, unknown>;
+  const import_running = { ...running, note: 'NOT finished. Keep the app open until it is done.' };
+  return { ...answer, content: [{ ...first, text: JSON.stringify({ ...body, import_running }) }, ...rest] };
+}
+
 const commonHandlers: HandlerBundle = {
-  totalreclaw_status: async (args) => withSetupNote(await statusHandler(args), getClientInfo(server)?.name),
+  totalreclaw_status: async (args) => withSetupNote(withImportNote(await statusHandler(args)), getClientInfo(server)?.name),
   totalreclaw_upgrade: upgradeHandler,
   totalreclaw_account: async (args) => withSetupNote(await accountHandler(args), getClientInfo(server)?.name),
 };

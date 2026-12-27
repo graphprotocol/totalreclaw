@@ -278,7 +278,7 @@
   },
   {
     "name": "totalreclaw_import",
-    "description": "Import a TotalReclaw export file (JSON) into this account.\nINVOKE WHEN USER SAYS:\n- \"restore memories from this backup\" / \"import this export\"\n- \"put the export back\"\n- \"import my old account\"\nWHEN NOT TO USE:\n- Mem0/ChatGPT/Claude → totalreclaw_import_from\n- single fact → totalreclaw_remember\nDOES: first call previews and writes nothing. Show the numbers; after the user says yes, call with confirm_token; repeat while asked.\ninclude_forgotten / include_sensitive: only what the user named.",
+    "description": "Import a TotalReclaw export file (JSON).\nINVOKE WHEN USER SAYS:\n- \"restore memories from this backup\" / \"import this export\"\n- \"import my old account\"\n- \"load my backup\"\nWHEN NOT TO USE:\n- Mem0/ChatGPT/Claude → totalreclaw_import_from\n- single fact → totalreclaw_remember\nDOES: first call previews and writes nothing. Show the numbers; on a yes, call with confirm_token. \"running\": not done, call with no args.\ninclude_forgotten / include_sensitive: only what the user named.",
     "inputSchema": {
       "type": "object",
       "properties": {

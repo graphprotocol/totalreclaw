@@ -192,15 +192,15 @@ WHEN NOT TO USE: TotalReclaw backup → totalreclaw_import. Single fact → tota
 DOES: adapter parses+stores (unless dry_run).
 ALWAYS dry_run=true first.`;
 
-export const IMPORT_TOOL_DESCRIPTION = `Import a TotalReclaw export file (JSON) into this account.
+export const IMPORT_TOOL_DESCRIPTION = `Import a TotalReclaw export file (JSON).
 INVOKE WHEN USER SAYS:
 - "restore memories from this backup" / "import this export"
-- "put the export back"
 - "import my old account"
+- "load my backup"
 WHEN NOT TO USE:
 - Mem0/ChatGPT/Claude → totalreclaw_import_from
 - single fact → totalreclaw_remember
-DOES: first call previews and writes nothing. Show the numbers; after the user says yes, call with confirm_token; repeat while asked.
+DOES: first call previews and writes nothing. Show the numbers; on a yes, call with confirm_token. "running": not done, call with no args.
 include_forgotten / include_sensitive: only what the user named.`;
 
 export const SUPPORT_TOOL_DESCRIPTION = `Support contact, docs, troubleshooting.

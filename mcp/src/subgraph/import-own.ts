@@ -8,21 +8,25 @@
  * Forgotten and sensitive memories are left out unless the user names them.
  * No memory text is logged.
  */
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { buildV1ClaimBlob } from '../claims-helper.js';
 import { checkWrite, type ForgottenList, type GuardCore } from '../forget/guard.js';
-import { sendFactGroups, reportBatches, type FactGroup } from '../forget/write-path.js';
 import { memoryDecision } from '../pii-check.js';
 import { ClientTooOld, refusalIn } from './refused.js';
-import { isQuotaExceededError, shortErrorMessage } from '../tools/write-errors.js';
-import { encrypt } from './crypto.js';
-import { liveDecayScore } from './decay.js';
-import { encodeRecordKeyed, type FactPayload } from './protobuf.js';
-import type { MemoryScope, MemorySource, MemoryTypeV1, MemoryVolatility, MemoryEntityV1 } from '../v1-types.js';
+import { shortErrorMessage } from '../tools/write-errors.js';
+import {
+  currentImport,
+  dropImport,
+  startImport,
+  waitForImport,
+  type ImportJob,
+  type Written,
+} from './import-run.js';
+import type { FactPayload } from './protobuf.js';
+import type { MemoryEntityV1 } from '../v1-types.js';
 
 /** One memory as core's `readExportFile` gives it. */
 export interface FileMemory {
@@ -98,16 +102,19 @@ export interface ImportDeps {
   now?: () => number;
   /** The folder of the server's own files: nothing in it is read but its exports. */
   stateDir: string;
+  /** For tests: the waits of the import, and when a call answers without it. */
+  sleep?(ms: number): Promise<void>;
+  answerAfter?(): Promise<void>;
+  /** True when the app has closed the connection. */
+  closed?(): boolean;
 }
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const TOKEN_TTL_MS = 30 * 60 * 1000;
 /** A yes for left-out memories cannot come faster than this, as for `remember`. */
 const YES_MIN_AGE_MS = 5 * 1000;
-/** After this long, a call reports and asks to be called again: hosts stop waiting. */
+/** A preview that takes longer gives up: hosts stop waiting. */
 export const TIME_BUDGET_MS = 40 * 1000;
-/** Facts prepared before each send. */
-const CHUNK = 8;
 const LISTED = 20;
 
 const ENTITY_TYPES = new Set(['person', 'project', 'tool', 'company', 'concept', 'place']);
@@ -151,6 +158,7 @@ const tokenKey = randomBytes(32);
 /** For tests, and when the account changes. */
 export function clearImportTokens(): void {
   tokens.clear();
+  dropImport();
 }
 
 export interface ImportResult {
@@ -232,7 +240,7 @@ function otherTexts(m: FileMemory): Record<string, unknown> {
   return out;
 }
 
-interface Item {
+export interface Item {
   /** 1-based place in the file: how the user names it. */
   n: number;
   memory: FileMemory;
@@ -388,6 +396,30 @@ function fileNotes(file: ReadFile, unreadableNow: number, badEntities: number): 
   return notes;
 }
 
+/** The answer while the import goes on. Its first words say that it has not ended. */
+function progress(job: ImportJob): ImportResult {
+  const left = job.total - job.stored;
+  return answer({
+    success: true,
+    running: true,
+    complete: false,
+    finished: false,
+    imported: job.stored,
+    total: job.total,
+    left,
+    message:
+      `NOT finished: ${left} of ${job.total} memories are still to be imported (${job.stored} imported so far). ` +
+      'Keep the app open until it is done; if it stops, import the same file again, nothing is stored twice. ' +
+      'Do not tell the user it is done. Call totalreclaw_import with no arguments for progress.',
+  });
+}
+
+const STOPPED: Record<string, string> = {
+  quota_exceeded: "Stopped: this month's limit is reached.",
+  busy: 'Stopped: the service stayed busy.',
+  failed: 'Stopped after 3 failed tries.',
+};
+
 /** "entry 4", "entries 4 and 9": the place in the file, or among the readable memories when some are not. */
 function entryNumbers(file: ReadFile, items: Item[]): string {
   const [one, many] = file.rejected > 0 ? ['readable memory', 'readable memories'] : ['entry', 'entries'];
@@ -429,161 +461,33 @@ function closing(finished: boolean, out: { total: number; reasons: string[] }, f
   return parts.map((p) => ` ${p}`).join('');
 }
 
-type ImportGroup = FactGroup & { item: Item };
-
-/** The record of one memory, with the same content as the file has. */
-function record(deps: ImportDeps, item: Item, embedding: number[]): FactPayload {
-  const m = item.memory;
-  // A date in the future is not taken: the memory is dated now.
-  const createdAt = m.created_at && Date.parse(m.created_at) <= (deps.now ?? Date.now)() ? m.created_at : undefined;
-  const metadata = {
-    ...(m.metadata ?? {}),
-    ...(m.import_source ? { import_source: m.import_source } : {}),
-    ...(m.session_id ? { session_id: m.session_id } : {}),
-  };
-  const blob = buildV1ClaimBlob({
-    text: m.text,
-    type: (m.type ?? 'claim') as MemoryTypeV1,
-    source: (m.source ?? 'external') as MemorySource,
-    createdAt,
-    scope: m.scope as MemoryScope | undefined,
-    volatility: m.volatility as MemoryVolatility | undefined,
-    reasoning: m.reasoning,
-    entities: m.entities,
-    expiresAt: m.expires_at,
-    importance: m.importance,
-    confidence: m.confidence,
-    pinStatus: m.pinned ? 'pinned' : undefined,
-    metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
-    agentName: m.agent_name,
-  });
-  return {
-    id: randomUUID(),
-    timestamp: new Date().toISOString(),
-    owner: deps.owner,
-    encryptedBlob: Buffer.from(encrypt(blob, deps.encryptionKey), 'base64').toString('hex'),
-    blindIndices: deps.tagger.factTags(m.text, embedding, (m.entities ?? []).map((e) => e.name)),
-    decayScore: liveDecayScore(),
-    source: 'mcp_import',
-    contentFp: deps.tagger.contentFp(m.text),
-    agentId: 'mcp-server',
-    encryptedEmbedding: deps.encryptEmbedding(embedding),
-  };
-}
-
-interface Written {
-  stored: number;
-  forgottenMeanwhile: number;
-  notStored: number;
-  /** Could not be made into a record: another run does not help. */
-  cannotStore: number;
-  unconfirmed: number;
-  /** Not tried in this call. */
-  left: number;
-  /** Left out by the check by meaning: forgotten. */
-  forgotten: Item[];
-  /** The search model did not load: nothing more was tried. */
-  noModel?: boolean;
-  error?: unknown;
-}
-
-/** Writes `items` in order until done, a failure, or the time is up. */
-async function write(deps: ImportDeps, items: Item[], yesForgotten: Set<number>): Promise<Written> {
-  const now = deps.now ?? Date.now;
-  const started = now();
-  const out: Written = { stored: 0, forgottenMeanwhile: 0, notStored: 0, cannotStore: 0, unconfirmed: 0, left: 0, forgotten: [] };
-  let next = 0;
-  while (next < items.length) {
-    if (next > 0 && now() - started >= TIME_BUDGET_MS) break;
-    const chunk = items.slice(next, next + CHUNK);
-    next += chunk.length;
-    const records: FactPayload[] = [];
-    const payloads: Buffer[] = [];
-    const groups: ImportGroup[] = [];
-    for (const [place, item] of chunk.entries()) {
-      // Not inside the try below: a model that does not load says nothing about the memory.
-      let embedding: number[];
-      try {
-        embedding = await deps.embed(item.memory.text);
-      } catch (err) {
-        deps.log(`[import] the search model did not load (${shortErrorMessage(err)})`);
-        out.noModel = true;
-        out.notStored += items.length - (next - chunk.length + place);
-        next = items.length;
-        break;
-      }
-      try {
-        const entries = deps.forgotten.entries();
-        const restates = (list: typeof entries): boolean =>
-          checkWrite(deps.guard, item.memory.text, embedding, list) !== null;
-        if (!item.exemptIds && entries.length > 0 && restates(entries)) {
-          if (!yesForgotten.has(item.n)) {
-            out.forgotten.push(item);
-            continue;
-          }
-          item.exemptIds = new Set(entries.map((e) => e.id));
-          item.releaseIds = entries.filter((e) => restates([e])).map((e) => e.id);
-        }
-        const fact = record(deps, item, embedding);
-        const start = payloads.length;
-        payloads.push(encodeRecordKeyed(fact));
-        records.push(fact);
-        groups.push({
-          item,
-          factId: fact.id,
-          text: item.memory.text,
-          embedding,
-          reasoning: item.memory.reasoning,
-          exemptIds: item.exemptIds,
-          releaseIds: item.releaseIds,
-          start,
-          end: start + 1,
-        });
-      } catch (err) {
-        out.cannotStore++;
-        deps.log(`[import] could not prepare a memory (${shortErrorMessage(err)})`);
-      }
-    }
-    try {
-      const sent = await sendFactGroups({
-        core: deps.guard,
-        list: deps.forgotten,
-        groups,
-        payloadCount: payloads.length,
-        size: (i) => payloads[i].length,
-        tooLarge: () => void out.cannotStore++,
-        isBlocked: deps.isBlocked,
-        dropped: () => void out.forgottenMeanwhile++,
-        stored: () => {},
-        send: (keep, blocked) =>
-          deps.send(records.filter((_r, i) => keep(i)), payloads.filter((_p, i) => keep(i)), blocked),
-      });
-      if (!sent) continue;
-      const report = reportBatches({
-        out: sent,
-        meta: () => ({ action: 'created' }),
-        index: (g) => g.item.n,
-        notWritten: () => {},
-      });
-      for (const r of report.results) if (r.success) out.stored++;
-      out.notStored += report.failed?.notStored ?? 0;
-      out.unconfirmed += report.failed?.unconfirmed ?? 0;
-      if (report.failed) {
-        out.error = sent.error ?? new Error('The write failed on-chain.');
-        break;
-      }
-    } catch (err) {
-      // Nothing of this chunk left the machine.
-      out.notStored += groups.length;
-      out.error = err;
-      break;
-    }
-  }
-  out.left = items.length - next;
-  return out;
-}
-
 export async function importOwnExport(deps: ImportDeps, args: Record<string, unknown>): Promise<ImportResult> {
+  const given = typeof args.confirm_token === 'string' ? args.confirm_token : '';
+  const yesForgotten = places(args.include_forgotten);
+  const yesSensitive = places(args.include_sensitive);
+  const asksYes = yesForgotten.size + yesSensitive.size > 0;
+  const digestOf = (text: string): string =>
+    createHmac('sha256', tokenKey).update(deps.owner).update('\0').update(text).digest('hex');
+
+  const job = currentImport();
+  if (job) {
+    const noFile = !args.path && !args.content;
+    if (!job.result) {
+      if (!noFile) {
+        const other = readContent(args, deps.stateDir);
+        if (typeof other !== 'string') return other;
+        if (digestOf(other) !== job.digest) {
+          return refuse(
+            'import_running',
+            `Another import is running (${job.stored} of ${job.total}). Only one at a time: wait for it, then import this file.`,
+          );
+        }
+      }
+      return progress(job);
+    }
+    if (noFile || (given === job.token && !asksYes)) return job.result;
+  }
+
   const content = readContent(args, deps.stateDir);
   if (typeof content !== 'string') return content;
   const file = JSON.parse(deps.core.readExportFile(content)) as ReadFile;
@@ -600,13 +504,9 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   const badEntities = withGoodEntities(file.memories);
 
   const now = deps.now ?? Date.now;
-  const digest = createHmac('sha256', tokenKey).update(deps.owner).update('\0').update(content).digest('hex');
-  const given = typeof args.confirm_token === 'string' ? args.confirm_token : '';
+  const digest = digestOf(content);
   const token = tokens.get(given);
   const valid = !!token && token.digest === digest && now() - token.issuedAt < TOKEN_TTL_MS;
-  const yesForgotten = places(args.include_forgotten);
-  const yesSensitive = places(args.include_sensitive);
-  const asksYes = yesForgotten.size + yesSensitive.size > 0;
   if (valid && asksYes && now() - token.issuedAt < YES_MIN_AGE_MS) {
     return refuse('confirmation_too_soon', 'Show the user the memories that are left out and ask first, then call again.');
   }
@@ -699,65 +599,79 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     });
   }
 
-  const written = await write(deps, sorted.toStore.slice(0, fits), yesForgotten);
-  sorted.forgotten.push(...written.forgotten);
-  const left = written.left + over;
-  const failed = written.notStored + written.unconfirmed;
-  const gone = leftOut(file, sorted, written.cannotStore, written.forgottenMeanwhile);
-  // Finished: nothing that another run could still store or confirm.
-  const finished = left === 0 && failed === 0 && sorted.notConfirmed === 0;
-  const complete = finished && gone.total === 0;
-  const quota = written.error !== undefined && isQuotaExceededError(written.error);
-  const refusal = written.error === undefined ? undefined : refusalIn(written.error);
-  const error = written.noModel
-    ? 'model_not_loaded'
-    : refusal instanceof ClientTooOld
-      ? 'client_unsupported'
-      : refusal?.code;
-  if (written.error !== undefined) deps.log(`[import] stopped (${shortErrorMessage(written.error)})`);
-  deps.log(`[import] stored ${written.stored}, left ${left}, failed ${failed}`);
+  // The token starts one import: the same yes cannot write the file twice.
+  tokens.delete(given);
+  const finish = (written: Written): ImportResult => {
+    sorted.forgotten.push(...written.forgotten);
+    const left = written.left + over;
+    const failed = written.notStored + written.unconfirmed;
+    const gone = leftOut(file, sorted, written.cannotStore, written.forgottenMeanwhile);
+    // Finished: nothing that another run could still store or confirm.
+    const finished = left === 0 && failed === 0 && sorted.notConfirmed === 0;
+    const complete = finished && gone.total === 0;
+    const noModel = written.stopped === 'model_not_loaded';
+    const refusal = written.stopped || failed > 0 ? refusalIn(written.error) : undefined;
+    const error = noModel
+      ? 'model_not_loaded'
+      : refusal instanceof ClientTooOld
+        ? 'client_unsupported'
+        : refusal?.code;
+    deps.log(`[import] stored ${written.stored}, left ${left}, failed ${failed}`);
 
-  let message: string;
-  if (refusal) {
-    // Say what the service said and no more.
-    message = `${shortErrorMessage(refusal)} ${written.stored} are stored.`;
-  } else if (written.noModel) {
-    message =
-      `The search model did not load, so ${written.notStored} memories were not stored. ` +
-      'Nothing is lost: keep the file and try again when the model has loaded.';
-  } else if (quota) {
-    message = `Stopped: this month's limit is reached. ${written.stored} are stored. Run the same import after the limit resets; it goes on from here.`;
-  } else if (failed > 0) {
-    message = `Not finished: ${written.stored} are stored, ${failed} failed or are unconfirmed. Run the same import again later; it skips what is stored.`;
-  } else if (written.left > 0) {
-    message = `${written.stored} stored so far. Call again now with the same path and the new confirm_token to go on.`;
-  } else if (over > 0) {
-    message = `${written.stored} are stored. ${over} do not fit in this month's limit: run the same import after it resets.`;
-  } else {
-    message = `${written.stored} memories imported.`;
-  }
-  // The model sentence already says to keep the file.
-  const last = closing(finished, gone, sorted.forgotten.length > 0);
-  message += written.noModel ? last.replace(` ${KEEP}`, '') : last;
+    let message: string;
+    if (noModel) {
+      message =
+        `The search model did not load, so ${left + failed} memories were not stored. ` +
+        'Nothing is lost: keep the file and try again when the model has loaded.';
+    } else if (refusal) {
+      // Say what the service said and no more.
+      message = `${shortErrorMessage(refusal)} ${written.stored} are imported.`;
+    } else if (written.stopped) {
+      message = `${STOPPED[written.stopped] ?? 'Stopped.'} ${written.stored} are imported, ${left + failed} are not.`;
+    } else if (failed > 0) {
+      message = `Not finished: ${written.stored} are stored, ${failed} failed or are unconfirmed.`;
+    } else if (over > 0) {
+      message = `${written.stored} are stored. ${over} do not fit in this month's limit: run the same import after it resets.`;
+    } else {
+      message = `${written.stored} memories imported.`;
+    }
+    // The model sentence already says to keep the file.
+    const last = closing(finished, gone, sorted.forgotten.length > 0);
+    message += noModel ? last.replace(` ${KEEP}`, '') : last;
 
-  return answer(
-    {
-      success: written.stored > 0,
-      complete,
-      finished,
-      ...(error ? { error } : {}),
-      cannot_be_stored: written.cannotStore,
-      imported: written.stored,
-      not_stored: written.notStored,
-      unconfirmed: written.unconfirmed,
-      forgotten_meanwhile: written.forgottenMeanwhile,
-      not_yet_imported: left,
-      ...counts(file, sorted),
-      monthly: monthly(written.stored, over),
-      notes,
-      ...(left > 0 || failed > 0 || sorted.forgotten.length > 0 ? { confirm_token: issue() } : {}),
-      message,
+    return answer(
+      {
+        success: written.stored > 0,
+        complete,
+        finished,
+        ...(error ? { error } : {}),
+        ...(written.stopped ? { stopped: written.stopped } : {}),
+        cannot_be_stored: written.cannotStore,
+        imported: written.stored,
+        not_stored: written.notStored,
+        unconfirmed: written.unconfirmed,
+        forgotten_meanwhile: written.forgottenMeanwhile,
+        not_yet_imported: left,
+        ...counts(file, sorted),
+        monthly: monthly(written.stored, over),
+        notes,
+        ...(left > 0 || failed > 0 || sorted.forgotten.length > 0 ? { confirm_token: issue() } : {}),
+        message,
+      },
+      written.stored === 0 && (failed > 0 || written.cannotStore > 0),
+    );
+  };
+  const started = startImport(deps, {
+    digest,
+    token: given,
+    items: sorted.toStore.slice(0, fits),
+    yesForgotten,
+    finish,
+    failed: (error) => {
+      deps.log(`[import] failed (${shortErrorMessage(error)})`);
+      return refuse('import_failed', 'The import failed. Import the same file again; what is stored is skipped.');
     },
-    written.stored === 0 && (failed > 0 || written.cannotStore > 0),
-  );
+  });
+  await waitForImport(deps, started);
+  return started.result ?? progress(started);
 }

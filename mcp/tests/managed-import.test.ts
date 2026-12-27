@@ -10,6 +10,8 @@ import path from 'node:path';
 import { ForgottenList } from '../src/forget/guard';
 import { decrypt } from '../src/subgraph/crypto';
 import { clearImportTokens, importOwnExport, type ImportDeps, type Plan } from '../src/subgraph/import-own';
+import { importProgress } from '../src/subgraph/import-run';
+import { RelayBusyError } from '../src/subgraph/relay-busy';
 import type { FactPayload } from '../src/subgraph/protobuf';
 import { indexHandlers } from './helpers/index-handlers';
 import { ClientTooOld, WriteRejected } from '../src/subgraph/refused';
@@ -29,6 +31,11 @@ let sends: number;
 let dir: string;
 let listUnreadable: boolean;
 let unconfirmed: string[];
+let waits: number[];
+let closed: boolean;
+/** When set, a call answers at once while the import goes on. */
+let answerAtOnce: boolean;
+let hold: Promise<void> | null;
 let embeds: number;
 /** The model loads for this many calls, then fails. */
 let modelFailsAfter: number;
@@ -61,8 +68,13 @@ const deps = (): ImportDeps => ({
   },
   encryptionKey: KEY,
   encryptEmbedding: () => 'emb',
+  sleep: async (ms) => void waits.push(ms),
+  closed: () => closed,
+  answerAfter: () => (answerAtOnce ? Promise.resolve() : new Promise<void>(() => {})),
   send: async (records) => {
-    const failure = sendFails?.(++sends);
+    await hold;
+    sends++;
+    const failure = sendFails?.(sends);
     if (failure) throw failure;
     sent.push(...records);
     vault.push(...records.map((r) => blobOf(r).text));
@@ -114,6 +126,10 @@ beforeEach(() => {
   clearImportTokens();
   listUnreadable = false;
   unconfirmed = [];
+  waits = [];
+  closed = false;
+  answerAtOnce = false;
+  hold = null;
   embeds = 0;
   modelFailsAfter = Infinity;
   tagged = [];
@@ -236,29 +252,109 @@ test('a sensitive memory is left out, never quoted, and stored only when named',
 });
 
 test('a failed send is not called done, and the next run goes on', async () => {
-  const facts = Array.from({ length: 12 }, (_v, i) => fact(i + 1));
+  const facts = Array.from({ length: 40 }, (_v, i) => fact(i + 1));
   const at = file(facts);
   sendFails = (call) => (call === 2 ? new Error('quota_exceeded') : null);
   const answer = await both(at);
   expect(answer.complete).toBe(false);
-  expect(answer.imported + answer.not_stored + answer.unconfirmed + answer.not_yet_imported).toBe(12);
+  expect(answer.imported + answer.not_stored + answer.unconfirmed + answer.not_yet_imported).toBe(40);
   sendFails = null;
   const again = await both(at);
-  expect(again).toMatchObject({ complete: true, imported: 12 - answer.imported });
+  expect(again).toMatchObject({ complete: true, imported: 40 - answer.imported });
 });
 
-test('after the time budget it reports and asks to be called again', async () => {
-  const at = file(Array.from({ length: 20 }, (_v, i) => fact(i + 1)));
-  sendFails = () => {
-    clock += 60_000;
-    return null;
+describe('a long import goes on in the background', () => {
+  const many = (n: number) => file(Array.from({ length: n }, (_v, i) => fact(i + 1)));
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
+  const release = () => {
+    let go!: () => void;
+    hold = new Promise<void>((resolve) => { go = resolve; });
+    return async () => { go(); hold = null; await settle(); };
   };
-  const answer = await both(at);
-  expect(answer.complete).toBe(false);
-  expect(answer.not_yet_imported).toBeGreaterThan(0);
-  expect(answer.message).toContain('Call again');
-  const next = await run({ path: at, confirm_token: answer.confirm_token });
-  expect(next.imported).toBeGreaterThan(0);
+
+  /** A started import that is still sending. */
+  async function started(at: string) {
+    const preview = await run({ path: at });
+    const finish = release();
+    answerAtOnce = true;
+    const first = await run({ path: at, confirm_token: preview.confirm_token });
+    return { first, finish, token: preview.confirm_token };
+  }
+
+  test('says first that it is not finished, gives progress, then the end', async () => {
+    const { first, finish } = await started(many(70));
+    expect(first).toMatchObject({ running: true, complete: false, imported: 0, total: 70, left: 70 });
+    expect(first.message).toMatch(/^NOT finished: 70 of 70 memories are still to be imported/);
+    expect(first.message).toContain('Keep the app open');
+    expect(first.message).toContain('import the same file again, nothing is stored twice');
+    expect(importProgress()).toEqual({ imported: 0, total: 70 });
+    expect(await run({})).toMatchObject({ running: true, left: 70 });
+    await finish();
+    const end = await run({});
+    expect(end).toMatchObject({ complete: true, imported: 70 });
+    expect(end.running).toBeUndefined();
+    expect(importProgress()).toBeNull();
+    expect(sends).toBe(3);
+  });
+
+  test('one import at a time', async () => {
+    const at = many(3);
+    const { finish } = await started(at);
+    expect(await run({ path: at })).toMatchObject({ running: true });
+    const other = path.join(dir, 'other.json');
+    fs.writeFileSync(other, JSON.stringify({ format: 'totalreclaw-export', version: 1, facts: [fact(9)] }));
+    expect(await run({ path: other })).toMatchObject({ error: 'import_running', imported: 0, isError: true });
+    await finish();
+    expect(sends).toBe(1);
+  });
+
+  test('the token starts one import only', async () => {
+    const at = many(3);
+    const { finish, token } = await started(at);
+    await finish();
+    expect(await run({ path: at, confirm_token: token })).toMatchObject({ imported: 3, complete: true });
+    expect(sends).toBe(1);
+  });
+
+  test('tries a failed batch again, with a wait', async () => {
+    sendFails = (call) => (call === 1 ? Object.assign(new Error('refused'), { userOpNotSent: true }) : null);
+    expect(await both(many(3))).toMatchObject({ complete: true, imported: 3 });
+    expect(waits).toEqual([10_000]);
+  });
+
+  test('stops after three failed batches in a row', async () => {
+    sendFails = () => Object.assign(new Error('the service is down'), { userOpNotSent: true });
+    const out = await both(many(40));
+    expect(sends).toBe(3);
+    expect(out).toMatchObject({ complete: false, imported: 0, stopped: 'failed', not_yet_imported: 40 });
+    expect(out.message).toContain('Keep the file and import it again');
+  });
+
+  test('a busy service only makes it wait', async () => {
+    sendFails = (call) => (call <= 5 ? new RelayBusyError(30, 'https://relay.invalid') : null);
+    expect(await both(many(3))).toMatchObject({ complete: true, imported: 3 });
+    expect(waits).toEqual([60_000, 60_000, 60_000, 60_000, 60_000]);
+  });
+
+  test.each([
+    ['the allowance is used up', () => new Error('quota_exceeded'), 'quota_exceeded'],
+    ['this version is too old', () => new ClientTooOld(), 'client_unsupported'],
+  ])('stops at once when %s', async (_what, failure, stopped) => {
+    sendFails = failure;
+    expect(await both(many(40))).toMatchObject({ complete: false, stopped });
+    expect(sends).toBe(1);
+  });
+
+  test.each([
+    ['the account changes', () => clearImportTokens()],
+    ['the app is closed', () => { closed = true; }],
+  ])('sends nothing more when %s', async (_what, happen) => {
+    const { finish } = await started(many(70));
+    happen();
+    await finish();
+    expect(sends).toBe(1);
+    expect(importProgress()).toBeNull();
+  });
 });
 
 test('an old plugin file says what it cannot tell, and its memories become claims', async () => {
@@ -586,4 +682,11 @@ describe('the answer says whether there is more to do', () => {
     sendFails = () => new WriteRejected('payload_undecodable');
     expect((await both(file([fact(1)]))).error).toBe('payload_undecodable');
   });
+});
+
+test('a model that fails in a later chunk stores what was ready and stops', async () => {
+  modelFailsAfter = 40;
+  const out = await both(file(Array.from({ length: 70 }, (_v, i) => fact(i + 1))));
+  expect(out).toMatchObject({ imported: 40, not_stored: 30, finished: false, error: 'model_not_loaded' });
+  expect(out.message).toContain('Nothing is lost: keep the file');
 });
