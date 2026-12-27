@@ -52,8 +52,9 @@ function isRemovalStub(hex: string): boolean {
  * Pull every active fact for `walletAddress` from the subgraph, decrypt
  * each blob, and return them oldest first, with the number of memories that
  * could not be decrypted or read. When there are such memories and not one can
- * be read, that is an error, not an empty export. `hidden` names the rows to
- * leave out: those that state a forgotten fact.
+ * be read, that is an error, not an empty export. A memory on the `forgotten`
+ * list is left out, by its id and nothing else: a row that only says the same is
+ * another memory, and the export can be the only copy of it.
  *
  * Uses /v1/subgraph relay endpoint with cursor-based pagination (id_gt).
  */
@@ -61,8 +62,8 @@ export async function exportAllFacts(
   walletAddress: string,
   authKeyHex: string,
   encryptionKey: Buffer,
-  hidden?: (plaintexts: string[]) => Set<number>,
-): Promise<{ facts: ExportedFact[]; unreadable: number; changed: boolean }> {
+  forgotten?: { entries(): ReadonlyArray<{ id: string }> } | null,
+): Promise<{ facts: ExportedFact[]; unreadable: number; changed: boolean; forgottenLeftOut: number }> {
   const relayUrl = CONFIG.serverUrl || 'https://api.totalreclaw.xyz';
   const subgraphUrl = `${relayUrl}/v1/subgraph`;
   const PAGE_SIZE = 1000;
@@ -73,6 +74,7 @@ export async function exportAllFacts(
     variables: Record<string, unknown>,
   ): Promise<T> {
     let why: string;
+    let denied = false;
     try {
       const resp = await fetch(subgraphUrl, {
         method: 'POST',
@@ -89,6 +91,7 @@ export async function exportAllFacts(
         why = 'the query was refused';
       } else {
         why = `HTTP ${resp.status}`;
+        denied = resp.status === 403 || resp.status === 429;
       }
     } catch (err) {
       // The name of the network fault only (ENOTFOUND, TimeoutError): no server text.
@@ -97,7 +100,7 @@ export async function exportAllFacts(
       why = /^[A-Za-z0-9_]{1,40}$/.test(code) ? `the request failed: ${code}` : 'the request failed';
     }
     // A page that was not read is not the last page.
-    throw new Error(`export could not read the vault (${why}); nothing was exported. Try again.`);
+    throw Object.assign(new Error(`export could not read the vault (${why}); nothing was exported. Try again.`), { denied });
   }
 
   const rows: FactRow[] = [];
@@ -136,7 +139,8 @@ export async function exportAllFacts(
     try {
       page = await readPage();
     } catch (err) {
-      if (size === RETRY_PAGE_SIZE) throw err;
+      // A read that the relay denies is not asked again.
+      if (size === RETRY_PAGE_SIZE || (err as { denied?: boolean }).denied) throw err;
       size = RETRY_PAGE_SIZE; // a page that was too large to answer
       page = await readPage();
     }
@@ -156,7 +160,7 @@ export async function exportAllFacts(
     try {
       newest = await readNewest(first);
     } catch (err) {
-      if (first === RETRY_PAGE_SIZE) throw err;
+      if (first === RETRY_PAGE_SIZE || (err as { denied?: boolean }).denied) throw err;
       first = RETRY_PAGE_SIZE;
       newest = await readNewest(first);
     }
@@ -181,19 +185,24 @@ export async function exportAllFacts(
     }
   }
 
-  const skip = hidden?.(read.map((r) => r.plain));
+  // Asked after the read, so a forget made during it counts.
+  const listed = new Set((forgotten?.entries() ?? []).map((e) => toPayloadId(walletAddress, e.id)));
+  let forgottenLeftOut = 0;
   const allFacts: ExportedFact[] = [];
-  read.forEach((r, i) => {
-    if (skip?.has(i)) return;
+  for (const r of read) {
+    if (listed.has(r.id)) {
+      forgottenLeftOut++;
+      continue;
+    }
     const fact = toExportedFact(r.id, r.plain, r.timestamp);
-    if (fact === 'digest') return;
+    if (fact === 'digest') continue;
     if (fact === 'unreadable') unreadable++;
     else allFacts.push(fact);
-  });
+  }
   allFacts.sort((x, y) => x.created_at.localeCompare(y.created_at) || x.id.localeCompare(y.id));
 
   if (unreadable > 0 && allFacts.length === 0) {
     throw new Error(`export could not decrypt any of the ${unreadable} memories in the vault; nothing was exported.`);
   }
-  return { facts: allFacts, unreadable, changed };
+  return { facts: allFacts, unreadable, changed, forgottenLeftOut };
 }

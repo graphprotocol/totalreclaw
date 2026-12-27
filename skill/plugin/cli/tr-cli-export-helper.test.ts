@@ -63,6 +63,6 @@ await assert.rejects(exportAllFacts(owner, 'k', key), /could not decrypt any of 
 
 // An empty vault stays an empty list.
 page([]);
-assert.deepEqual(await exportAllFacts(owner, 'k', key), { facts: [], unreadable: 0, changed: false });
+assert.deepEqual(await exportAllFacts(owner, 'k', key), { facts: [], unreadable: 0, changed: false, forgottenLeftOut: 0 });
 
 console.log('tr-cli-export-helper.test: ok');

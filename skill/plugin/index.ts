@@ -197,7 +197,7 @@ import { buildNativeForget } from './memory/forget-runtime.js';
 import { conversationSince } from './forget/guard.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, mayBeRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { exportAllFacts } from './cli/tr-cli-export-helper.js';
-import { exportWarnings, toFileContent } from './cli/export-format.js';
+import { exportWarnings, RECENT_NOTE, toFileContent } from './cli/export-format.js';
 import { exportReport, writeExportFile } from './cli/export-file.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
@@ -4065,10 +4065,10 @@ const plugin = {
                   throw new Error('Auth credentials are not available. Pair first (`openclaw totalreclaw pair`).');
                 }
                 const forgotten = forgottenList();
-                const { facts, unreadable, changed } = await exportAllFacts(
-                  accountOwner(), authKeyHex, encryptionKey, forgottenRows(forgotten),
+                const { facts, unreadable, changed, forgottenLeftOut } = await exportAllFacts(
+                  accountOwner(), authKeyHex, encryptionKey, forgotten,
                 );
-                const gaps = { unreadable, changed, forgottenUnread: !!forgotten?.unreadable };
+                const gaps = { unreadable, changed, forgottenLeftOut, forgottenUnread: !!forgotten?.unreadable };
                 const now = new Date();
                 const path = facts.length === 0 ? null : writeExportFile(
                   nodePath.dirname(CREDENTIALS_PATH),
@@ -4079,7 +4079,8 @@ const plugin = {
                 process.stdout.write(opts.json
                   ? JSON.stringify({
                       ok: true, count: facts.length, unreadable, ...exportWarnings(gaps), path,
-                      ...(path ? { note: 'The file is readable text, not encrypted. Keep it safe and delete it when no longer needed. Memories saved in the last few minutes may not be in it yet.' } : {}),
+                      ...(forgottenLeftOut ? { forgotten_left_out: forgottenLeftOut } : {}),
+                      ...(path ? { note: 'The file is readable text, not encrypted. Keep it safe and delete it when no longer needed.', recent_note: RECENT_NOTE } : {}),
                     }) + '\n'
                   : exportReport(facts.length, gaps, path));
               } catch (err: unknown) {

@@ -393,7 +393,8 @@ It saves every memory to `~/.totalreclaw/exports/totalreclaw-memories-<time>.jso
 - If the memory service cannot be read, nothing is written. If some memories cannot be read, the file and the output say the export is incomplete. They also say so when the list of forgotten memories cannot be read, because the export can then hold forgotten memories.
 - Memories saved in the last few minutes may not be in it yet.
 - If the vault changes so much while it is read that the export may miss memories, it says so. Export again.
-- Export does not run in the agent's shell. If you ask the agent, it tells you this command.
+- Forgotten memories are not in it. Only the memory you forgot is left out, not another one that says the same.
+- Ask the agent for an export and it tells you this command. The command is for your own terminal.
 - Without a terminal: open [app.totalreclaw.xyz](https://app.totalreclaw.xyz), unlock with your recovery phrase, then Settings, Export.
 
 ## Importing from other tools

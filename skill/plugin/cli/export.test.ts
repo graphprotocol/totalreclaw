@@ -10,7 +10,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { SharedForgottenList } from '../forget/ledger.js';
-import { forgottenRows } from '../memory/forget-write-guard.js';
 import { exportAllFacts } from './tr-cli-export-helper.js';
 import { toFileContent, toMarkdown } from './export-format.js';
 import { exportReport, writeExportFile } from './export-file.js';
@@ -75,10 +74,24 @@ assert.deepEqual(byId.get('c'), {
 assert.deepEqual([byId.get('d')!.type, byId.get('d')!.importance], ['preference', 6]);
 assert.deepEqual([byId.get('e')!.text, byId.get('e')!.type, byId.get('e')!.created_at], ['a memory stored as plain text', 'claim', '2023-11-14T22:13:20.000Z']);
 
-// A forgotten memory is not exported.
-const without = await exportAllFacts(owner, 'k', key, (plain) => new Set(plain.flatMap((p, i) => (p.includes('oboe') ? [i] : []))));
-assert.ok(!without.facts.some((f) => f.text === 'plays the oboe'));
-assert.equal(without.facts.length, 4);
+// The forgotten memory itself is left out, by its id, and counted. No other row is: not one with the same words.
+serve([row('d', JSON.stringify(oldPlugin)), row('j', JSON.stringify(oldPlugin)), row('k', JSON.stringify({ t: 'keeps bees', c: 'fact' }))]);
+const without = await exportAllFacts(owner, 'k', key, { entries: () => [{ id: 'd' }] });
+assert.deepEqual([without.facts.map((f) => f.id).sort(), without.forgottenLeftOut], [['j', 'k'], 1]);
+const noted = JSON.parse(toFileContent(without.facts, { unreadable: 0, forgottenLeftOut: 1 }, 'json', new Date()));
+assert.equal(noted.forgotten_left_out, 1);
+assert.ok(!('incomplete' in noted));
+assert.match(noted.recent_note, /last few minutes/);
+assert.ok(toMarkdown(without.facts, { unreadable: 0 }).includes(noted.recent_note));
+assert.match(exportReport(2, { unreadable: 0, forgottenLeftOut: 1 }, '/x'), /1 forgotten memory is left out/);
+// An absent key means no value: no empty metadata in the file.
+assert.ok(noted.facts.every((f: Record<string, unknown>) => !('metadata' in f) || Object.keys(f.metadata as object).length > 0));
+
+// A read that the relay denies is not asked again.
+let asked = 0;
+globalThis.fetch = (async () => (asked++, new Response('', { status: 429 }))) as typeof fetch;
+await assert.rejects(exportAllFacts(owner, 'k', key), /HTTP 429/);
+assert.equal(asked, 1);
 
 // The rows every client runs (tests/parity/fixtures/export-rows-v1.json).
 const fixture = createRequire(import.meta.url)('../../../tests/parity/fixtures/export-rows-v1.json') as {
@@ -94,7 +107,7 @@ const forgotten = new SharedForgottenList(
   () => createRequire(import.meta.url)('@totalreclaw/core'),
 );
 for (const r of fixture.rows) if (r.forgotten) forgotten.add({ id: r.id, text: (r.blob as { text: string }).text });
-const shared = await exportAllFacts(owner, 'k', key, forgottenRows(forgotten));
+const shared = await exportAllFacts(owner, 'k', key, forgotten);
 const exported = new Map(shared.facts.map((f) => [f.id, f as unknown as Record<string, unknown>]));
 for (const r of fixture.rows) {
   const got = exported.get(r.id);
@@ -148,7 +161,7 @@ try {
 // The stubs that a removal leaves are no memories: empty, zeros, and the marker.
 const marker = '0x' + Buffer.from('tombstone').toString('hex');
 serve(['0x', '0x0000', marker].map((encryptedBlob, i) => ({ id: `s${i}`, encryptedBlob, timestamp: STORED })));
-assert.deepEqual(await exportAllFacts(owner, 'k', key), { facts: [], unreadable: 0, changed: false });
+assert.deepEqual(await exportAllFacts(owner, 'k', key), { facts: [], unreadable: 0, changed: false, forgottenLeftOut: 0 });
 
 // A relay that answers with fewer rows than asked does not end the export early.
 const many = Array.from({ length: 250 }, (_, i) => row(`m${String(i).padStart(3, '0')}`, `memory ${i}`));

@@ -48,7 +48,14 @@ export interface ExportGaps {
   /** More memories changed during the read than could be read again. */
   changed?: boolean;
   forgottenUnread?: boolean;
+  /** Forgotten memories that are still stored and were left out. */
+  forgottenLeftOut?: number;
 }
+
+export const RECENT_NOTE = 'Memories saved in the last few minutes may not be in this export.';
+
+export const forgottenLeftOutNote = (n: number): string =>
+  `${n} forgotten ${n === 1 ? 'memory is' : 'memories are'} left out.`;
 
 const TYPES = ['claim', 'preference', 'directive', 'commitment', 'episode', 'summary'];
 const SOURCES = ['user', 'user-inferred', 'assistant', 'external', 'derived', 'unknown'];
@@ -147,7 +154,8 @@ export const allNotes = (gaps: ExportGaps): string[] => [
 ];
 
 export function toMarkdown(facts: ExportedFact[], gaps: ExportGaps): string {
-  const warnings = allNotes(gaps).map((w) => `**${w}**\n\n`).join('');
+  const notes = [...allNotes(gaps), ...(gaps.forgottenLeftOut ? [forgottenLeftOutNote(gaps.forgottenLeftOut)] : [])];
+  const warnings = notes.map((w) => `**${w}**\n\n`).join('') + `${RECENT_NOTE}\n\n`;
   if (facts.length === 0) return `${warnings}*No memories stored.*`;
   const lines = facts.map((f) => {
     const about = Object.entries(f)
@@ -198,7 +206,10 @@ export function toFileContent(facts: ExportedFact[], gaps: ExportGaps, format: E
     count: facts.length,
     ...(gaps.unreadable > 0 ? { unreadable: gaps.unreadable } : {}),
     ...exportWarnings(gaps),
+    ...(gaps.forgottenLeftOut ? { forgotten_left_out: gaps.forgottenLeftOut } : {}),
+    recent_note: RECENT_NOTE,
     summary: summarize(facts),
-    facts,
+    // In the file, an absent key means no value.
+    facts: facts.map((f) => (Object.keys(f.metadata).length > 0 ? f : { ...f, metadata: undefined })),
   }, null, 2)}\n`;
 }

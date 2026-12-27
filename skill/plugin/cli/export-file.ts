@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { allNotes, type ExportGaps } from './export-format.js';
+import { allNotes, forgottenLeftOutNote, RECENT_NOTE, type ExportGaps } from './export-format.js';
 
 // The name of every client. Not `totalreclaw-export-`: older Hermes versions remove those.
 const PREFIX = 'totalreclaw-memories-';
@@ -34,8 +34,8 @@ function publish(tmp: string, file: string): boolean {
     fs.linkSync(tmp, file);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    // A file system without hard links.
-    if (fs.existsSync(file)) return false;
+    // A file system without hard links. A link that points nowhere is also a taken name.
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) return false;
     fs.renameSync(tmp, file);
   }
   return true;
@@ -75,12 +75,15 @@ export function writeExportFile(stateDir: string, extension: 'json' | 'md', cont
 
 /** What `openclaw totalreclaw export` prints. */
 export function exportReport(count: number, gaps: ExportGaps, file: string | null): string {
-  const warning = allNotes(gaps).map((n) => `${n}\n`).join('');
+  const warning = [
+    ...allNotes(gaps),
+    ...(gaps.forgottenLeftOut ? [forgottenLeftOutNote(gaps.forgottenLeftOut)] : []),
+  ].map((n) => `${n}\n`).join('');
   if (file === null) return `${warning}There are no memories to export.\n`;
   return (
     `${warning}Exported ${count} memories to ${file}\n` +
     'The file is readable text, not encrypted: anyone who can read it can read your memories. ' +
     'Move it to a safe place and delete it when you no longer need it. TotalReclaw does not delete it.\n' +
-    'Memories saved in the last few minutes may not be in it yet.\n'
+    `${RECENT_NOTE}\n`
   );
 }
