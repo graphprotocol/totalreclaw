@@ -421,8 +421,8 @@ def test_export_returns_decrypted_facts_after_sync_hook_ran() -> None:
             payload = _json.loads(request.content.decode("utf-8"))
             query = payload.get("query", "")
             if "ExportFacts" in query:
-                skip = payload.get("variables", {}).get("skip", 0)
-                if skip == 0:
+                last_id = payload.get("variables", {}).get("lastId", "")
+                if last_id == "":
                     return httpx.Response(
                         200,
                         json={

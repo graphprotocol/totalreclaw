@@ -103,10 +103,10 @@ async def test_export_marks_pinned_facts() -> None:
         return {"id": fid, "encryptedBlob": blob, "decayScore": "0.9", "createdAt": "1700000000"}
 
     relay = MagicMock()
-    relay.query_subgraph = AsyncMock(return_value={"data": {"facts": [
+    relay.query_subgraph = AsyncMock(side_effect=[{"data": {"facts": [
         fact("p1", "Tidewater moves analytics to ClickHouse", True),
         fact("u1", "User likes jazz", False),
-    ]}})
+    ]}}, {"data": {"facts": []}}])
     out = {e["id"]: e for e in await export_facts(keys, "0x" + "ab" * 20, relay)}
     assert out["p1"]["pinned"] is True
     assert "pinned" not in out["u1"]

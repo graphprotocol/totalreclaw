@@ -232,6 +232,19 @@ assert.deepEqual([after.facts.length, after.changed], [151, false], 'the new row
 // Every one of the newest rows is new since the start: there can be more.
 serveChanging(Array.from({ length: 1000 }, (_, i) => ({ ...replaced, id: `z${String(i).padStart(4, '0')}` })));
 assert.equal((await exportAllFacts(owner, 'k', key)).changed, true);
+// Block times are compared with each other, so a computer clock that is ahead changes nothing.
+const clock = Date.now;
+Date.now = () => clock() + 3_600_000;
+try {
+  assert.equal((await exportAllFacts(owner, 'k', key)).changed, true);
+} finally {
+  Date.now = clock;
+}
+
+// A date of the row that no calendar has, or zero: the block time counts.
+serve([{ ...row('h', 'one'), createdAt: '99999999999999999' }, { ...row('i', 'two'), createdAt: '0' }]);
+const dated = await exportAllFacts(owner, 'k', key);
+assert.deepEqual(dated.facts.map((f) => f.timestamp), ['2023-11-14 22:13:20 UTC', '2023-11-14 22:13:20 UTC']);
 
 // A file gets its name only when it is whole; an unfinished one of ours is removed later.
 const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-export-tmp-'));

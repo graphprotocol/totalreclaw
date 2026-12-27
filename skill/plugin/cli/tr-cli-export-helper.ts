@@ -39,8 +39,9 @@ interface FactRow {
   createdAt?: string;
 }
 
-/** How far a block time can be behind this computer's clock and still count as "during the export". */
-const CLOCK_MARGIN_S = 600;
+const seconds = (s: string | undefined): number => parseInt(s ?? '', 10) || 0;
+/** A date a row can have: after 1970 and one a calendar holds. */
+const isDate = (s: string | undefined): boolean => seconds(s) > 0 && seconds(s) < 8.64e12;
 
 /** What a removal leaves (nothing, zeros, or the marker) is not a memory. */
 function isRemovalStub(hex: string): boolean {
@@ -129,9 +130,9 @@ export async function exportAllFacts(
     return facts;
   };
 
-  const startedAt = Math.floor(Date.now() / 1000);
   let pages = 0;
   let changed = false;
+  let firstPageNewest = 0;
 
   // Only an empty page ends the read: a relay may answer with fewer rows than asked.
   for (;;) {
@@ -148,13 +149,15 @@ export async function exportAllFacts(
     const next = page[page.length - 1].id;
     if (next <= lastId) throw new Error('export could not read the vault (the pages did not advance); nothing was exported. Try again.');
     rows.push(...page);
+    // Block times are compared with each other, never with this computer's clock.
+    if (pages === 0) firstPageNewest = Math.max(...page.map((r) => seconds(r.timestamp)));
     pages++;
     lastId = next;
   }
 
   // Pages are read one after another. A memory replaced in between gets a new
   // id that can sort before the pages already read: read the newest rows again.
-  if (pages > 1) {
+  if (pages > 1 || rows.length >= size) {
     let first = size;
     let newest: FactRow[];
     try {
@@ -167,7 +170,7 @@ export async function exportAllFacts(
     const have = new Set(rows.map((r) => r.id));
     rows.push(...newest.filter((r) => !have.has(r.id)));
     changed = newest.length >= first
-      && Math.min(...newest.map((r) => parseInt(r.timestamp, 10) || 0)) > startedAt - CLOCK_MARGIN_S;
+      && Math.min(...newest.map((r) => seconds(r.timestamp))) > firstPageNewest;
   }
 
   const read: Array<{ id: string; plain: string; timestamp: string }> = [];
@@ -179,7 +182,7 @@ export async function exportAllFacts(
     const id = toPayloadId(walletAddress, f.id);
     if (keep.get(id) !== f || isRemovalStub(f.encryptedBlob)) continue;
     try {
-      read.push({ id, plain: fromHexBlob(f.encryptedBlob, encryptionKey), timestamp: f.createdAt ?? f.timestamp });
+      read.push({ id, plain: fromHexBlob(f.encryptedBlob, encryptionKey), timestamp: isDate(f.createdAt) ? f.createdAt! : f.timestamp });
     } catch {
       unreadable++;
     }

@@ -52,7 +52,8 @@ export interface ExportGaps {
   forgottenLeftOut?: number;
 }
 
-export const RECENT_NOTE = 'Memories saved in the last few minutes may not be in this export.';
+export const RECENT_NOTE =
+  'Memories saved in the last few minutes may not be in this export, and a copy removed a moment ago may still be in it.';
 
 export const forgottenLeftOutNote = (n: number): string =>
   `${n} forgotten ${n === 1 ? 'memory is' : 'memories are'} left out.`;

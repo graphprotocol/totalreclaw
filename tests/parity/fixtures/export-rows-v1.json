@@ -121,6 +121,13 @@
       "case": "a forgotten sentence in the reasoning of another memory",
       "blob": {"type": "claim", "source": "user", "importance": 7, "created_at": "2026-08-03T00:00:00Z", "schema_version": "1.0", "text": "Decided to buy an underwater camera", "reasoning": "Wants to get a scuba diving certification"},
       "expect": {"text": "Decided to buy an underwater camera", "reasoning": "Wants to get a scuba diving certification"}
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000012",
+      "case": "a session summary keeps all of its metadata",
+      "blob": {"text": "Weekly planning", "type": "summary", "source": "derived", "importance": 7, "created_at": "2026-08-04T00:00:00Z", "schema_version": "1.0", "metadata": {"subtype": "session_crystal", "session_id": "s-4", "session_summary": "Planned the week", "key_outcomes": ["fixed the dates"], "open_threads": ["call the landlord"], "lessons": ["start earlier"], "files_affected": ["plan.md"], "topics_discussed": ["housing"], "context": "Sunday evening"}},
+      "expect": {"text": "Weekly planning", "type": "summary", "source": "derived", "session_id": "s-4", "metadata": {"subtype": "session_crystal", "session_id": "s-4", "session_summary": "Planned the week", "key_outcomes": ["fixed the dates"], "open_threads": ["call the landlord"], "lessons": ["start earlier"], "files_affected": ["plan.md"], "topics_discussed": ["housing"], "context": "Sunday evening"}},
+      "absent": ["stored"]
     }
   ]
 }
