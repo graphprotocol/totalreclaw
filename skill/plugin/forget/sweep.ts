@@ -347,7 +347,7 @@ async function rewritePayload(
     blindIndices: crypto.tags(
       text,
       embedding,
-      entities.map((e) => e?.name).filter((n): n is string => typeof n === 'string' && n.length > 0),
+      entities.map((e) => e?.name).filter((n): n is string => typeof n === 'string'),
     ),
     decayScore: liveDecayScore(),
     source: 'mcp_forget',
