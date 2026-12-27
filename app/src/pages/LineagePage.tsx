@@ -4,6 +4,7 @@ import ReactFlow, { Background, Controls, type Node, type Edge } from "reactflow
 import "reactflow/dist/style.css";
 import { useCrypto } from "../contexts/CryptoContext";
 import { useVaultHistory } from "../hooks/useVault";
+import { LoadError } from "../components/LoadError";
 import { buildClaimLineage } from "../lib/vault/lineage";
 import { AppHeader } from "../components/AppHeader";
 import { relativeDate } from "../lib/format";
@@ -30,7 +31,7 @@ function nodeLabel(item: VaultItem) {
 export function LineagePage() {
   const { id } = useParams();
   const { keys } = useCrypto();
-  const { data: history = [], isLoading } = useVaultHistory(keys);
+  const { data: history = [], isLoading, error } = useVaultHistory(keys);
 
   const chain = useMemo(() => buildClaimLineage(history, id ?? ""), [history, id]);
 
@@ -78,7 +79,9 @@ export function LineagePage() {
 
         {isLoading && <p className="mt-8 text-sm text-ink-muted">Tracing…</p>}
 
-        {!isLoading && chain.length === 0 && (
+        <LoadError error={error} />
+
+        {!isLoading && !error && chain.length === 0 && (
           <p className="mt-8 text-sm text-ink-muted">No history found for this belief.</p>
         )}
 

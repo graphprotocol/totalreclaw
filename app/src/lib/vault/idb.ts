@@ -16,6 +16,9 @@ export interface VaultRecord {
   wrapped_vault_key: WrappedKey;
   wrapped_auth_key: WrappedKey;
   wrapped_master_key: WrappedKey;
+  /** Search-tag keys (see `TagKeys`). Absent on records of earlier builds. */
+  wrapped_lsh_seed?: WrappedKey;
+  wrapped_dedup_key?: WrappedKey;
   created_at: number; // unix seconds
 }
 

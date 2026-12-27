@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { entries, clear } from "idb-keyval";
+import { entries, clear, set } from "idb-keyval";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -86,7 +86,8 @@ it("no mnemonic in localStorage, sessionStorage or the IndexedDB record", async 
   expect(flatten(await entries())).not.toContain(MNEMONIC);
   // An added field is a place a phrase (even a wrapped one) could hide.
   expect(Object.keys((await entries())[0][1] as object).sort()).toEqual([
-    "chain_id", "created_at", "credential_id", "smart_account", "v", "wrapped_auth_key", "wrapped_master_key", "wrapped_vault_key",
+    "chain_id", "created_at", "credential_id", "smart_account", "v",
+    "wrapped_auth_key", "wrapped_dedup_key", "wrapped_lsh_seed", "wrapped_master_key", "wrapped_vault_key",
   ]);
   expect(localStorage.length).toBe(0);
 });
@@ -95,6 +96,26 @@ it("no /v1/escrow request and no phrase in any request", () => {
   expect(requests.length).toBeGreaterThan(0);
   expect(requests.filter((r) => r.includes("/v1/escrow"))).toEqual([]);
   expect(bodies.join("\n")).not.toContain(MNEMONIC);
+});
+
+it("a passkey unlock brings the search-tag keys back", async () => {
+  const before = ctx.keys!.tagKeys!;
+  const copy = { lshSeed: [...before.lshSeed], dedupKey: [...before.dedupKey] };
+  await act(async () => ctx.lock());
+  expect([...before.lshSeed, ...before.dedupKey].every((b) => b === 0)).toBe(true);
+  await act(async () => ctx.unlock());
+  expect([...ctx.keys!.tagKeys!.lshSeed]).toEqual(copy.lshSeed);
+  expect([...ctx.keys!.tagKeys!.dedupKey]).toEqual(copy.dedupKey);
+});
+
+it("a record of an earlier build unlocks without them", async () => {
+  const [key, record] = (await entries())[0] as [string, Record<string, unknown>];
+  const { wrapped_lsh_seed: _lsh, wrapped_dedup_key: _dedup, ...earlier } = record;
+  await set(key, earlier);
+  await act(async () => ctx.lock());
+  await act(async () => ctx.unlock());
+  expect(ctx.status).toBe("unlocked");
+  expect(ctx.keys!.tagKeys).toBeUndefined();
 });
 
 it("later use (lock, passkey unlock, forget) makes no /v1/escrow request", async () => {

@@ -19,6 +19,7 @@ import { SessionKeys } from "./types";
 // Type-only: erased at compile time, so it does NOT pull the userop/wasm write
 // chunk into the read bundle. The runtime import is dynamic (see deleteFact).
 import type { SignUserOpHash } from "./userop";
+import { INDEX_SCHEME_HEADER, relayRefusal } from "./relay";
 export type { SignUserOpHash } from "./userop";
 
 const SERVER_URL =
@@ -44,16 +45,21 @@ async function apiFetch<T>(
   keys: SessionKeys,
   init?: RequestInit,
 ): Promise<T> {
+  const subgraph = path === "/v1/subgraph";
   const response = await fetch(`${SERVER_URL}${path}`, {
     ...init,
     headers: {
       ...authHeaders(keys),
+      ...(subgraph ? INDEX_SCHEME_HEADER : {}),
       ...(init?.headers ?? {}),
     },
   });
   if (!response.ok) {
     const body = await response.text().catch(() => "");
-    throw new Error(`API ${path} → ${response.status}: ${body}`);
+    throw (
+      (subgraph ? relayRefusal("subgraph", response.status, body) : null) ??
+      new Error(`API ${path} → ${response.status}: ${body}`)
+    );
   }
   return response.json() as Promise<T>;
 }
@@ -362,22 +368,29 @@ export async function batchDeleteFacts(
   }
 }
 
+/** internal#573: a memory is rewritten only when its stored format is
+ *  confirmed keyed. Rewriting an unkeyed one would leave a readable twin. */
+const UNCONFIRMED = "This cannot be done right now. Nothing was changed.";
+const OLDER_FORMAT =
+  "An older version of TotalReclaw saved this memory, so it cannot be changed here. Nothing was changed.";
+const NEEDS_PHRASE =
+  "To change a memory on this device, lock your vault and choose “Use recovery phrase instead” once. Nothing was changed.";
+
 /**
- * Fetch the on-chain wire fields of a single fact that the browse query
- * deliberately skips (`encryptedEmbedding` is ~5.2KB/fact) plus its blind
- * indices (derived `blindIndexEntries`). A supersession write copies both
- * forward — the text never changes on pin/unpin, so the old search vectors
- * stay exact.
+ * The one lookup before a rewrite: that the fact is there, is active and is
+ * stored in the keyed format (`indexScheme` 1), and its encrypted embedding,
+ * which the browse query skips (~5.2KB/fact). `indexScheme` is selected here
+ * only: a read or export query must not depend on that field.
  *
  * One owner-scoped `id_in` query finds the fact on V1 (bare id) and V2
  * (`<owner>:<id>`). A fact the subgraph does not return, or one that is no
- * longer active, throws: the write would otherwise lose the search vectors or
+ * longer active, throws: the write would otherwise lose the search vector or
  * bring a deleted fact back. Never read as "no fields".
  */
 export async function fetchFactWireFields(
   keys: SessionKeys,
   factId: string,
-): Promise<{ encryptedEmbedding?: string; blindIndices: string[] }> {
+): Promise<{ encryptedEmbedding?: string }> {
   const ids = lookupIds(keys.walletAddress, factId);
   const query = `
     query FactWireFields($ids: [ID!]!, $owner: Bytes!) {
@@ -385,14 +398,14 @@ export async function fetchFactWireFields(
         id
         owner
         isActive
+        indexScheme
         encryptedEmbedding
-        blindIndexEntries { hash }
       }
     }
   `;
   type WireRow = FactRow & {
+    indexScheme?: number | null;
     encryptedEmbedding?: string | null;
-    blindIndexEntries?: Array<{ hash: string }>;
   };
   const resp = await apiFetch<SubgraphResponse<{ facts: WireRow[] }>>("/v1/subgraph", keys, {
     method: "POST",
@@ -401,9 +414,7 @@ export async function fetchFactWireFields(
       variables: { ids, owner: subgraphOwner(keys) },
     }),
   });
-  if (resp.errors?.length) {
-    throw new Error(`subgraph: ${resp.errors.map((e) => e.message).join("; ")}`);
-  }
+  if (resp.errors?.length) throw new Error(UNCONFIRMED);
   const fact = selectFactRow<WireRow>(keys.walletAddress, factId, resp.data?.facts);
   if (!fact) {
     throw new Error(
@@ -413,10 +424,10 @@ export async function fetchFactWireFields(
   if (!fact.isActive) {
     throw new Error("This memory is no longer active, so it was not changed.");
   }
-  return {
-    encryptedEmbedding: fact.encryptedEmbedding ?? undefined,
-    blindIndices: (fact.blindIndexEntries ?? []).map((e) => e.hash),
-  };
+  if (fact.indexScheme !== 1) {
+    throw new Error(!fact.indexScheme ? OLDER_FORMAT : UNCONFIRMED);
+  }
+  return { encryptedEmbedding: fact.encryptedEmbedding ?? undefined };
 }
 
 /** Result of a curation write (pin/unpin/retype/set_scope). `idempotent:
@@ -459,9 +470,13 @@ async function supersedeClaim(
 ): Promise<CurationWriteResult> {
   // Payload id of the old fact; another account's id throws before any network call.
   const oldFactId = toWriteId(keys.walletAddress, item.id);
+  const { tagKeys } = keys;
+  if (!tagKeys) throw new Error(NEEDS_PHRASE);
+  // Before anything is derived, signed or sent.
+  const wire = await fetchFactWireFields(keys, oldFactId);
   const targetChain = await resolveWriteTarget(keys);
-  const [{ loadCore }, { rebuildClaimJson }, { submitSupersession }] =
-    await Promise.all([import("./wasm"), import("./claim"), import("./userop")]);
+  const [{ loadCore }, { rebuildClaimJson }, { keyedIndex }, { submitSupersession }] =
+    await Promise.all([import("./wasm"), import("./claim"), import("./tags"), import("./userop")]);
   const core = await loadCore();
 
   // Rebuild from the RAW decrypted blob (not the normalized VaultItem.claim —
@@ -476,17 +491,15 @@ async function supersedeClaim(
   });
   const newBlobHex = encryptBlob(canonicalJson, keys.encryptionKey);
 
-  // Copy embedding + blind indices forward from the old on-chain fact.
-  const wire = await fetchFactWireFields(keys, oldFactId);
-  const blindIndices =
-    item.blindIndices.length > 0 ? item.blindIndices : wire.blindIndices;
+  // Tags are built again from the memory; only the encrypted embedding is copied.
+  const index = keyedIndex(core, canonicalJson, wire.encryptedEmbedding, { ...keys, tagKeys });
 
   const res = await submitSupersession(
     oldFactId,
     {
       id: newFactId,
       encryptedBlobHex: newBlobHex,
-      blindIndices,
+      ...index,
       encryptedEmbedding: wire.encryptedEmbedding,
       source: sourceTag,
     },

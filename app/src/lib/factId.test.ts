@@ -135,7 +135,7 @@ function stubSubgraph(facts: unknown[]) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("fetchFactWireFields on V1 and V2 answers", () => {
-  const wire = { encryptedEmbedding: "ee", blindIndexEntries: [{ hash: "h1" }] };
+  const wire = { encryptedEmbedding: "ee", indexScheme: 1 };
   it("asks one owner-scoped id_in query with both ids", async () => {
     const m = stubSubgraph([{ id: PID, owner: LOWER, isActive: true, ...wire }]);
     await fetchFactWireFields(KEYS, `${OWNER}:${PID}`);
@@ -145,17 +145,11 @@ describe("fetchFactWireFields on V1 and V2 answers", () => {
   });
   it("reads a V1-shaped row", async () => {
     stubSubgraph([{ id: PID, owner: LOWER, isActive: true, ...wire }]);
-    expect(await fetchFactWireFields(KEYS, PID)).toEqual({
-      encryptedEmbedding: "ee",
-      blindIndices: ["h1"],
-    });
+    expect(await fetchFactWireFields(KEYS, PID)).toEqual({ encryptedEmbedding: "ee" });
   });
   it("reads a V2-shaped row", async () => {
     stubSubgraph([{ id: `${LOWER}:${PID}`, owner: LOWER, isActive: true, ...wire }]);
-    expect(await fetchFactWireFields(KEYS, PID)).toEqual({
-      encryptedEmbedding: "ee",
-      blindIndices: ["h1"],
-    });
+    expect(await fetchFactWireFields(KEYS, PID)).toEqual({ encryptedEmbedding: "ee" });
   });
   it("a missing row throws (never read as empty fields)", async () => {
     stubSubgraph([]);

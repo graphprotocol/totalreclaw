@@ -67,6 +67,19 @@ describe("session-storage (Stage A, #440)", () => {
     );
   });
 
+  it("round-trips the search-tag keys, and refuses one of the wrong size", () => {
+    const tagKeys = { lshSeed: new Uint8Array(32).fill(0x33), dedupKey: new Uint8Array(32).fill(0x44) };
+    saveSessionKeys(keys({ tagKeys }));
+    expect(loadSessionKeys()!.tagKeys).toEqual(tagKeys);
+    saveSessionKeys(keys({ tagKeys: { ...tagKeys, dedupKey: new Uint8Array(16) } }));
+    expect(loadSessionKeys()).toBeNull();
+  });
+
+  it("a session saved by an earlier build restores without search-tag keys", () => {
+    saveSessionKeys(keys());
+    expect(loadSessionKeys()!.tagKeys).toBeUndefined();
+  });
+
   it("clearSessionKeys removes the persisted session", () => {
     saveSessionKeys(keys());
     expect(loadSessionKeys()).not.toBeNull();
