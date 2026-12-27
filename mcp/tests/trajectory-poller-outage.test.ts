@@ -453,6 +453,38 @@ describe('outage retry', () => {
     expect(readState(r.stateFile)[file].offset).toBe(0);
   });
 
+  it('facts waiting for the update are still sent in a chat quiet for eight days', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why: 'too_old' }); };
+    await r.poll();
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(file, old, old);
+    const marks = readState(r.stateFile);
+    marks[file].retryAt = 1;
+    fs.writeFileSync(r.stateFile, JSON.stringify(marks));
+    const sent = r.writes.length;
+    r.persistImpl = () => {};
+    await r.poll();
+    expect(r.writes.length).toBeGreaterThan(sent);
+    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
+  });
+
+  it('one write the service cannot take does not drop the other facts', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.extractor = async () => ['one', 'two', 'three'].map((text) => ({ text, importance: 0.8 }));
+    const stored: string[] = [];
+    r.persistImpl = (facts) => {
+      if (facts.some((f) => f.text === 'two')) throw new FactsNotStoredError(facts, { why: 'rejected' });
+      stored.push(...facts.map((f) => f.text as string));
+    };
+    await r.poll();
+    expect(stored).toEqual(['one', 'three']);
+    expect(r.errors).toEqual([expect.stringContaining('1 facts dropped')]);
+    expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
+  });
+
   it('a busy service is waited out for the time it states', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);

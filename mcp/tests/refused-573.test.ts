@@ -102,6 +102,15 @@ describe('426 client_unsupported', () => {
     expect(calls).toHaveLength(sent + 1);
   });
 
+  test('after the hour, searches sent together all pass once the relay accepts', async () => {
+    jest.useFakeTimers({ now: 0 });
+    await expect(search()).rejects.toThrow(TOO_OLD);
+    jest.setSystemTime(60 * 60 * 1000 + 1);
+    answer = found;
+    const all = await Promise.allSettled([search(), search(), search(), search()]);
+    expect(all.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled', 'fulfilled']);
+  });
+
   test('a search that passes does not end a refusal of writes', async () => {
     answer = bundler(tooOld);
     await expect(submitFactOnChain(record('f-1'), config())).rejects.toThrow(TOO_OLD);

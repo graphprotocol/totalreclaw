@@ -10,6 +10,7 @@
  */
 
 import { readFailureCause } from '../subgraph/read-block.js';
+import { TOO_OLD, refusalIn } from '../subgraph/refused.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -653,7 +654,9 @@ export async function executePinOperation(
     return {
       success: false,
       fact_id: factId,
-      error: `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
+      error: refusalIn(err)
+        ? `Nothing was changed. ${TOO_OLD}`
+        : `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
     };
   }
   if (!existing) {

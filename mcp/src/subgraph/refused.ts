@@ -45,7 +45,7 @@ export class WriteRejected extends Error {
 type Route = 'subgraph' | 'bundler';
 /** Per route: a search can pass while every write is refused. */
 const refusedAt = new Map<Route, number>();
-const probing = new Set<Route>();
+const probing = new Map<Route, Promise<void>>();
 let told = false;
 
 const routeOf = (url: string): Route | undefined => GUARDED.exec(url)?.[1] as Route | undefined;
@@ -61,15 +61,24 @@ export function resetTooOld(): void {
 }
 
 /**
- * Throws while the route is refused. Once the hour is over, one caller at a
- * time asks again. Call the returned function when its request is over.
+ * Throws while the route is refused. Once the hour is over, one caller asks
+ * again and the others wait for its answer: they go on if it ended the state,
+ * and are refused without sending if it did not. Call the returned function
+ * when the request is over.
  */
-export function admit(route: Route): () => void {
+export async function admit(route: Route): Promise<() => void> {
   const at = refusedAt.get(route);
   if (at === undefined) return () => {};
-  if (Date.now() - at < RETRY_AFTER_MS || probing.has(route)) throw new ClientTooOld();
-  probing.add(route);
-  return () => { probing.delete(route); };
+  if (Date.now() - at < RETRY_AFTER_MS) throw new ClientTooOld();
+  const asking = probing.get(route);
+  if (asking) {
+    await asking;
+    if (refusedAt.has(route)) throw new ClientTooOld();
+    return () => {};
+  }
+  let answered!: () => void;
+  probing.set(route, new Promise<void>((resolve) => { answered = resolve; }));
+  return () => { probing.delete(route); answered(); };
 }
 
 /** The refusal behind `error`, if it is one of the two above. */
@@ -113,7 +122,7 @@ async function note(response: Response, url: string, sent: unknown): Promise<Cli
 /** `fetch` for a search: throws while, and when, the client is refused. */
 export async function relayFetch(url: string, init: RequestInit): Promise<Response> {
   const route = routeOf(url);
-  const done = route ? admit(route) : undefined;
+  const done = route ? await admit(route) : undefined;
   try {
     const response = await fetch(url, init);
     const refusal = await note(response, url, init.body);

@@ -112,7 +112,7 @@ export function busyMessage(busy: { retryAfterS: number; sent: boolean }, earlie
 /** What a forget that met a busy service adds to its answer. */
 export function forgetBusyFields(reason: string | undefined, retryAfterS: number | undefined) {
   const sent = reason === 'write_unknown';
-  if (reason === 'write_failed' && relayTooOld()) return { error: 'client_unsupported', message: TOO_OLD };
+  if ((reason === 'write_failed' || reason === 'reads_unavailable') && relayTooOld()) return { error: 'client_unsupported', message: TOO_OLD };
   return (sent || reason === 'write_failed') && retryAfterS !== undefined
     ? { error: 'service_busy', message: busyMessage({ retryAfterS, sent }) }
     : {};

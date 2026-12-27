@@ -215,7 +215,7 @@ function assertRecordsNameSender(payloads: Buffer[], sender: string): void {
 
 /** Nothing is sent while writes are refused; after the hour one write asks again. */
 async function admitted<T>(write: () => Promise<T>): Promise<T> {
-  const done = admit('bundler');
+  const done = await admit('bundler');
   try {
     return await write();
   } finally {

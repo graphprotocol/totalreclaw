@@ -385,6 +385,8 @@ export class RelayReadFailed extends RelayReadError {
 
 /** Why a read failed, in words for the user. No URL or setting names. */
 export function readFailureCause(err: unknown): string {
+  // Refused as too old: the refusal's own words say what to do.
+  if (err instanceof RelayReadBlocked && err.kind === 'too_old') return err.message;
   if (err instanceof RelayReadError) {
     return err.statusCode
       ? `the TotalReclaw service answered with an error (HTTP ${err.statusCode})`

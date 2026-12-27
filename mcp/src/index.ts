@@ -88,7 +88,7 @@ import {
   recallFailurePayload,
   withReadPauseNotice,
 } from './subgraph/read-block.js';
-import { relayTooOld, withTooOldNotice } from './subgraph/refused.js';
+import { TOO_OLD, refusalIn, relayTooOld, withTooOldNotice } from './subgraph/refused.js';
 import { liveDecayScore } from './subgraph/decay.js';
 import {
   MemoryBeingForgottenError,
@@ -2302,6 +2302,7 @@ async function handleForgetSubgraph(
           reason: 'reads_unavailable',
           complete: false,
           user_note: forgetCore().forgetUserNote(false, 'reads_unavailable'),
+          ...(refusalIn(lookupErr) ? { error: 'client_unsupported', message: TOO_OLD, user_note: `Nothing was deleted. ${TOO_OLD}` } : {}),
           ...(lookupErr instanceof RelayReadBlocked && lookupErr.retryAfterS !== null
             ? { retry_after: lookupErr.retryAfterS }
             : {}),
