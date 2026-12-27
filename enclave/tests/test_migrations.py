@@ -13,6 +13,7 @@ from totalreclaw_enclave.db.migrations import (
     MigrationError,
     apply_migrations,
 )
+from totalreclaw_enclave.settings import STAGING_DATA_EDGE
 
 # Spec §3.1, column for column: (name, declared type, NOT NULL, PK position).
 EXPECTED_SCHEMA: dict[str, list[tuple[str, str, int, int]]] = {
@@ -120,8 +121,8 @@ def _schema_sql(conn: sqlite3.Connection) -> list[tuple[str, str]]:
 def _insert_vault(conn: sqlite3.Connection, vault_id: str) -> None:
     conn.execute(
         "INSERT INTO vaults (vault_id, sealed_bundle, signing_kind, chain_id, data_edge, created_at, last_seen_at)"
-        " VALUES (?, ?, 'session-key', 100, '0xe7a4d2677b686e13775ba9092631089e35f0bb91', ?, ?)",
-        (vault_id, b"\x00opaque", T0, T0),
+        " VALUES (?, ?, 'session-key', 100, ?, ?, ?)",
+        (vault_id, b"\x00opaque", STAGING_DATA_EDGE, T0, T0),
     )
 
 
