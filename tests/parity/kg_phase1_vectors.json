@@ -57,87 +57,70 @@
   ],
   "entity_normalization": [
     {
-      "entity_id": "ee5cd7d5d96c8874",
       "input": "Pedro",
       "normalized": "pedro"
     },
     {
-      "entity_id": "ee5cd7d5d96c8874",
       "input": "  PEDRO  ",
       "normalized": "pedro"
     },
     {
-      "entity_id": "ee5cd7d5d96c8874",
       "input": "pedro",
       "normalized": "pedro"
     },
     {
-      "entity_id": "324373d862ead39f",
       "input": "Node.js",
       "normalized": "node.js"
     },
     {
-      "entity_id": "a0105e7bfbc61920",
       "input": "Node JS",
       "normalized": "node js"
     },
     {
-      "entity_id": "a478b4566be5cb00",
       "input": "PostgreSQL",
       "normalized": "postgresql"
     },
     {
-      "entity_id": "a478b4566be5cb00",
       "input": "postgreSQL",
       "normalized": "postgresql"
     },
     {
-      "entity_id": "d994e1d001886fe5",
       "input": "José",
       "normalized": "josé"
     },
     {
-      "entity_id": "d994e1d001886fe5",
       "input": "José",
       "normalized": "josé"
     },
     {
-      "entity_id": "f80a52b06d67b576",
       "input": "skynet-lite",
       "normalized": "skynet-lite"
     },
     {
-      "entity_id": "bd732730bd39834d",
       "input": "New York",
       "normalized": "new york"
     },
     {
-      "entity_id": "e3b0c44298fc1c14",
       "input": "",
       "normalized": ""
     },
     {
-      "entity_id": "e3b0c44298fc1c14",
       "input": "   \t\n   ",
       "normalized": ""
     },
     {
-      "entity_id": "afcb46f4d2f80ee0",
       "input": "PostgréSQL",
       "normalized": "postgrésql"
     },
     {
-      "entity_id": "afcb46f4d2f80ee0",
       "input": "PostgréSQL",
       "normalized": "postgrésql"
     },
     {
-      "entity_id": "4821a4b9377aac24",
       "input": "Emoji 🚀 project",
       "normalized": "emoji 🚀 project"
     },
     {
-      "entity_id": "fbc1a9f858ea9e17",
       "input": "Foo\t\nBar",
       "normalized": "foo bar"
     }

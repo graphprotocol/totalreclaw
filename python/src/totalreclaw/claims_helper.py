@@ -330,6 +330,7 @@ def build_canonical_claim_v1(
     extra_metadata: Optional[Dict[str, Any]] = None,
     agent_name: Optional[str] = None,
     env_agent_name: bool = True,
+    whole_reason: bool = False,
     embedding_model_id: Optional[str] = None,
 ) -> str:
     """Build a v1 ``MemoryClaimV1`` JSON blob.
@@ -408,7 +409,7 @@ def build_canonical_claim_v1(
     if scope and scope in VALID_MEMORY_SCOPES:
         core_payload["scope"] = scope
     if isinstance(reasoning, str) and reasoning:
-        core_payload["reasoning"] = reasoning[:256]
+        core_payload["reasoning"] = reasoning if whole_reason else reasoning[:256]
     if entities:
         ent_list: List[Dict[str, Any]] = []
         for e in list(entities)[:8]:

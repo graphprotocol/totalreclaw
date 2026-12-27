@@ -376,8 +376,6 @@ Every client must implement this pipeline identically:
 6. Wait ~35s for subgraph indexing
 7. New client recalls and decrypts the TypeScript-stored fact — must match
 
-See `python/tests/cross_client_e2e.py` for the reference implementation.
-
 **Bundle interop (required once a client supports `derived-bundle-v1`):** repeat the
 7-step sequence with one side configured from a bundle and the other from the phrase,
 in both directions. This proves the bundle path and the phrase path address the same

@@ -4,7 +4,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-use totalreclaw_core::export_file::read_export_file_json;
+use totalreclaw_core::export_file::{read_export_file_json, MAX_ENTRIES};
 
 struct Counting;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -38,7 +38,8 @@ fn small_objects(bytes: usize) -> String {
 fn memory_stays_near_the_size_of_the_file() {
     let entry_of = |bytes| format!(r#"{{"id":"a","text":"t","metadata":{{"l":[{}]}},"stored":{{"l":[{}]}}}}"#, small_objects(bytes), small_objects(bytes));
     let files = [
-        ("many tiny entries", format!(r#"{HEAD}"facts":[{}]}}"#, small_objects(SIZE))),
+        // The most entries that are still read: the list of rejected ones is at its longest.
+        ("many tiny entries", format!(r#"{HEAD}"facts":[{}]}}"#, vec![r#"{"a":0}"#; MAX_ENTRIES].join(","))),
         ("one huge entry", format!(r#"{HEAD}"facts":[{}]}}"#, entry_of(SIZE / 2))),
         ("many entries with many values", format!(r#"{HEAD}"facts":[{}]}}"#, vec![entry_of(50_000); SIZE / 100_000].join(","))),
         ("many entities", format!(r#"{HEAD}"facts":[{}]}}"#, vec![format!(r#"{{"id":"a","text":"t","entities":[{}0]}}"#, r#"{"name":"","type":""},"#.repeat(9000)); SIZE / 200_000].join(","))),

@@ -284,7 +284,6 @@ jobs:
           # browser walk with Chromium installed (ci.yml:387-390).
           python -m pytest tests/ -v \
             --ignore=tests/test_staging_integration.py \
-            --ignore=tests/cross_client_e2e.py \
             --ignore=tests/test_cross_client.py \
             --ignore=tests/test_embedding.py \
             --ignore=tests/test_userop.py \

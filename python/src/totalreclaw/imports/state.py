@@ -253,7 +253,8 @@ def read_most_recent_active_import() -> Optional[ImportState]:
     try:
         candidates = [
             s for s in iter_import_state_records()
-            if s.status in ("running", "pending")
+            # An own-export import is shown only to the chat that started it.
+            if s.status in ("running", "pending") and s.source != "totalreclaw"
         ]
         if not candidates:
             return None
@@ -283,6 +284,8 @@ def read_most_recent_import(max_age_hours: int = 48) -> Optional[ImportState]:
         candidates: List[ImportState] = []
         cutoff = datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
         for state in iter_import_state_records():
+            if state.source == "totalreclaw":
+                continue
             try:
                 updated = datetime.fromisoformat(state.last_updated.replace("Z", "+00:00"))
             except Exception:
@@ -528,6 +531,31 @@ def lock_running_import(source: str, account: str, import_id: str):
                 os.close(held.pop())  # closing frees the lock
 
     return release, None
+
+
+def other_import_runs(source: str, account: str) -> bool:
+    """True while a process holds the run lock of another source for *account*."""
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover — Windows
+        return False
+    own = f".running-{source}{_account_tag(account)}.lock"
+    for name in IMPORT_STATE_DIR.glob(f".running-*{_account_tag(account)}.lock"):
+        if name.name == own:
+            continue
+        try:
+            descriptor = os.open(name, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:  # this file system has no locks
+            pass
+        finally:
+            os.close(descriptor)
+    return False
 
 
 #: A part whose answer could not be used this often is given up.

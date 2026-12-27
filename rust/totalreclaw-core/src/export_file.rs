@@ -77,6 +77,9 @@ impl Serialize for Json {
 /// One memory of the file, in the current names. Absent values are left out.
 #[derive(Clone, Default, PartialEq, Serialize)]
 pub struct ExportedMemory {
+    /// The 1-based place of the entry in the file's list, counting every entry,
+    /// so that a user can be told which one is meant.
+    pub entry: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub text: String,
@@ -120,6 +123,7 @@ pub struct ExportedMemory {
 impl std::fmt::Debug for ExportedMemory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExportedMemory")
+            .field("entry", &self.entry)
             .field("type", &self.memory_type)
             .field("pinned", &self.pinned)
             .field("text_bytes", &self.text.len())
@@ -135,6 +139,8 @@ pub struct ExportFile {
     pub memories: Vec<ExportedMemory>,
     /// Entries of the file with no text. Never dropped without this count.
     pub rejected: usize,
+    /// Their places in the file, as [`ExportedMemory::entry`] counts them.
+    pub rejected_entries: Vec<usize>,
     /// Memories the export itself could not read.
     pub unreadable_at_export: u64,
     /// `yes`: the file says, or shows, that it does not hold every memory.
@@ -253,6 +259,7 @@ fn memory(
         take(left_out, name, field(name), |v| one_of(v, values))
     };
     Some(ExportedMemory {
+        entry: 0, // set by the caller, which knows the place
         id: string(entry.get("id")),
         text,
         memory_type: take(left_out, "type", field("type"), |v| {
@@ -480,13 +487,23 @@ pub fn read_export_file(content: &str) -> Result<ExportFile, ExportReadError> {
 
     let mut left_out = BTreeMap::new();
     let mut memories = Vec::new();
-    for entry in entries.iter().filter(|e| e.len() <= MAX_ENTRY_BYTES) {
-        let entry: Value = serde_json::from_str(entry).map_err(|_| ExportReadError::NotJson)?;
-        memories.extend(entry.as_object().and_then(|e| memory(e, marked, file == "openclaw", &mut left_out)));
+    let mut rejected_entries = Vec::new();
+    for (place, raw) in (1..).zip(&entries) {
+        let read = if raw.len() <= MAX_ENTRY_BYTES {
+            let entry: Value = serde_json::from_str(raw).map_err(|_| ExportReadError::NotJson)?;
+            entry.as_object().and_then(|e| memory(e, marked, file == "openclaw", &mut left_out))
+        } else {
+            None
+        };
+        match read {
+            Some(read) => memories.push(ExportedMemory { entry: place, ..read }),
+            None => rejected_entries.push(place),
+        }
     }
     Ok(ExportFile {
         file,
-        rejected: entries.len() - memories.len(),
+        rejected: rejected_entries.len(),
+        rejected_entries,
         memories,
         unreadable_at_export: top_number(top.get("unreadable")).unwrap_or(0),
         incomplete: if says_incomplete(&top, entries.len()) {
@@ -561,7 +578,7 @@ mod tests {
             let got: Value = serde_json::from_str(&read_export_file_json(&content)).unwrap();
             let want = &case["expect"];
             if let Some(memories) = want.get("memories") {
-                for key in ["file", "rejected", "unreadable_at_export", "incomplete", "left_out"] {
+                for key in ["file", "rejected", "rejected_entries", "unreadable_at_export", "incomplete", "left_out"] {
                     assert_eq!(got[key], want[key], "{} {key}", case["case"]);
                 }
                 let got = got["memories"].as_array().unwrap();
@@ -604,6 +621,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!((got.memories.len(), got.rejected), (1, 1));
+        assert_eq!((got.memories[0].entry, got.rejected_entries), (1, vec![2]));
     }
 
     #[test]

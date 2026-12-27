@@ -330,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn test_prepare_tombstone() {
+    fn a_tombstone_holds_the_fact_id() {
         let tombstone = prepare_tombstone_v1_keyed("test-fact-id", "0xABCD");
         assert!(tombstone.windows("test-fact-id".len()).any(|w| w == b"test-fact-id"));
     }
