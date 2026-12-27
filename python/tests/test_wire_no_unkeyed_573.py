@@ -34,10 +34,13 @@ FX = json.loads(
     (Path(__file__).resolve().parents[2] / "tests" / "parity" / "fixtures"
      / "keyed-blind-indices-v1.json").read_text()
 )
+# The unkeyed values of older core, frozen: core 3.0.0 cannot make them.
+OLD = json.loads(
+    (Path(__file__).resolve().parents[2] / "tests" / "parity" / "fixtures"
+     / "legacy" / "wire-unkeyed-573.json").read_text(encoding="utf-8")
+)
 MN = FX["meta"]["mnemonic"]
 KEYS = derive_keys_from_mnemonic(MN)
-DEDUP = bytes.fromhex(FX["meta"]["dedup_key_hex"])
-LSH_SEED = bytes.fromhex(FX["meta"]["lsh_seed_hex"])
 SA = "0x2c0cf74b2b76110708ca431796367779e3738250"
 RELAY = "https://relay.example"
 DIMS = 640
@@ -60,12 +63,12 @@ def _banned() -> set[str]:
         b.update(lg[k])
     b.add(lg["marker"])
     for t in TEXTS:
-        b.update(core.generate_blind_indices(t))
-        b.add(core.generate_content_fingerprint(t, DEDUP))
+        b.update(OLD["texts"][t]["tags"])
+        b.add(OLD["texts"][t]["content_fp"])
     for n in ENTITY_NAMES:
         b.add(hashlib.sha256(b"entity:" + core.normalize_entity_name(n).encode()).hexdigest())
     b.add(hashlib.sha256(b"type:digest").hexdigest())
-    b.update(core.LshHasher(LSH_SEED, DIMS, 20, 32).hash(STUB_EMB))
+    b.update(OLD["stub_embedding_lsh"])
     return {h.lower() for h in b}
 
 
@@ -463,10 +466,10 @@ async def test_positive_control_raw_through_subgraph_transport(env):
 async def test_positive_control_hex_through_userop_transport(env):
     world = env
     legacy = FX["legacy_sha256"]["tokens"][:2]
-    payload = bytes(core.encode_fact_protobuf(json.dumps({
+    payload = bytes(core.encode_fact_protobuf_keyed(json.dumps({
         "id": "ctl", "timestamp": "2026-11-25T12:00:00.000Z", "owner": SA,
         "encrypted_blob_hex": "00ff", "blind_indices": legacy, "decay_score": 1.0,
-        "source": "", "content_fp": "", "agent_id": "", "version": 4,
+        "source": "", "content_fp": "", "agent_id": "",
     })))
     await userop.build_and_send_userop(
         sender=SA, eoa_address="0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
