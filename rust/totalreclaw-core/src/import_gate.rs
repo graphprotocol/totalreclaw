@@ -180,12 +180,16 @@ mod wasm_bindings {
     pub fn wasm_own_export_gate(
         managed: bool,
         tier: Option<String>,
-        limit: Option<u32>,
-        used: Option<u32>,
+        limit: JsValue,
+        used: JsValue,
         wanted: u32,
     ) -> String {
-        super::own_export_gate(managed, tier.as_deref(), limit.map(u64::from), used.map(u64::from), wanted.into())
-            .to_json()
+        // Only a whole number from 0 counts: JavaScript would otherwise make
+        // `NaN` or text into 0, and -1 into the largest limit.
+        let count = |v: JsValue| {
+            v.as_f64().filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n)).map(|n| n as u64)
+        };
+        super::own_export_gate(managed, tier.as_deref(), count(limit), count(used), wanted.into()).to_json()
     }
 }
 

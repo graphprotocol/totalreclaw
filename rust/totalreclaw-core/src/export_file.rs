@@ -8,8 +8,14 @@
 //!
 //! Shared cases: `tests/parity/fixtures/own-export-v1.json`.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use serde_json::{Map, Value};
+
+/// The largest file read. A memory in a file is about 500 bytes, so this holds
+/// about 100,000 of them: several years at the highest monthly limit we sell.
+pub const MAX_EXPORT_BYTES: usize = 50 * 1024 * 1024;
 
 /// Why a file cannot be imported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +24,8 @@ pub enum ExportReadError {
     NotATotalreclawExport,
     /// Written by a newer version than this reader knows.
     NewerVersion,
+    /// Over [`MAX_EXPORT_BYTES`].
+    TooLarge,
 }
 
 impl ExportReadError {
@@ -26,6 +34,7 @@ impl ExportReadError {
             ExportReadError::NotJson => "not_json",
             ExportReadError::NotATotalreclawExport => "not_a_totalreclaw_export",
             ExportReadError::NewerVersion => "newer_version",
+            ExportReadError::TooLarge => "too_large",
         }
     }
 }
@@ -36,8 +45,9 @@ pub struct ExportedMemory {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub text: String,
-    #[serde(rename = "type")]
-    pub memory_type: String,
+    /// Absent when the file does not say it: the client chooses, and says so.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub memory_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub importance: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -65,8 +75,6 @@ pub struct ExportedMemory {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub superseded_by: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored: Option<Value>,
@@ -93,8 +101,14 @@ pub struct ExportFile {
     pub rejected: usize,
     /// Memories the export itself could not read.
     pub unreadable_at_export: u64,
-    /// True when the export said it was not whole.
-    pub incomplete: bool,
+    /// `yes`: the file says, or shows, that it does not hold every memory.
+    /// `no`: a current file that does not. `unknown`: an older file, which
+    /// could not say it.
+    pub incomplete: &'static str,
+    /// Per field, how many values were there and could not be read. The memory
+    /// is kept without them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub left_out: BTreeMap<&'static str, u64>,
 }
 
 fn string(value: Option<&Value>) -> Option<String> {
@@ -105,16 +119,16 @@ fn one_of(value: Option<&Value>, allowed: &[&str]) -> Option<String> {
     string(value).filter(|s| allowed.contains(&s.as_str()))
 }
 
-fn memory_type(name: Option<&str>) -> String {
-    match name.unwrap_or("") {
+fn memory_type(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "claim" | "fact" | "context" | "decision" => "claim",
         "preference" | "pref" => "preference",
         "directive" | "rule" => "directive",
         "commitment" | "goal" => "commitment",
         "episode" | "episodic" | "epi" => "episode",
         "summary" | "sum" => "summary",
-        _ => "claim",
-    }
-    .to_string()
+        _ => return None,
+    })
 }
 
 /// 1 to 10. A fraction is the old 0 to 1 scale. So is a 1 in the `metadata` of
@@ -125,48 +139,94 @@ fn importance(value: Option<&Value>, old_scale: bool) -> Option<u8> {
     Some(n.round().clamp(1.0, 10.0) as u8)
 }
 
-/// An RFC 3339 time is kept as written. A date or time with no zone, and
-/// Hermes' `YYYY-MM-DD HH:MM:SS UTC`, are read as UTC.
+/// An RFC 3339 time is kept as written. Other forms of ISO 8601 and Hermes'
+/// `YYYY-MM-DD HH:MM:SS UTC` are rewritten; without a zone they are UTC.
 fn date(value: Option<&Value>) -> Option<String> {
     let s = string(value)?;
     if chrono::DateTime::parse_from_rfc3339(&s).is_ok() {
         return Some(s);
     }
-    let bare = s.strip_suffix(" UTC").unwrap_or(&s);
-    ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S%.f"]
+    let zoned = ["%Y-%m-%dT%H:%M:%S%.f%z", "%Y-%m-%dT%H:%M%z"]
+        .iter()
+        .find_map(|form| chrono::DateTime::parse_from_str(&s, form).ok());
+    if let Some(t) = zoned {
+        return Some(t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    }
+    let bare = s.strip_suffix(" UTC").or_else(|| s.strip_suffix('Z')).unwrap_or(&s);
+    ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"]
         .iter()
         .find_map(|form| chrono::NaiveDateTime::parse_from_str(bare, form).ok())
         .or_else(|| chrono::NaiveDate::parse_from_str(bare, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0))
         .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
-fn memory(entry: &Map<String, Value>, tr_export: bool) -> Option<ExportedMemory> {
+/// A value that is there: not `null` and not an empty string.
+fn present(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(_) => true,
+    }
+}
+
+/// `read(value)`, counted under `name` when the value is there and is not read.
+fn take<T>(
+    left_out: &mut BTreeMap<&'static str, u64>,
+    name: &'static str,
+    value: Option<&Value>,
+    read: impl FnOnce(Option<&Value>) -> Option<T>,
+) -> Option<T> {
+    let got = read(value);
+    if got.is_none() && present(value) {
+        *left_out.entry(name).or_default() += 1;
+    }
+    got
+}
+
+/// `marked`: a file in the current format, where every field is on the entry.
+/// Older files also have fields in the entry's `metadata`.
+fn memory(
+    entry: &Map<String, Value>,
+    marked: bool,
+    tr_export: bool,
+    left_out: &mut BTreeMap<&'static str, u64>,
+) -> Option<ExportedMemory> {
     let text = string(entry.get("text"))?;
     let metadata = entry.get("metadata").and_then(Value::as_object).filter(|m| !m.is_empty());
-    // A field of the entry, else of its `metadata`.
-    let field = |key: &str| entry.get(key).or_else(|| metadata.and_then(|m| m.get(key)));
-    let entities = entry
-        .get("entities")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter(|e| e.get("name").is_some_and(Value::is_string) && e.get("type").is_some_and(Value::is_string))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    let older = metadata.filter(|_| !marked);
+    let field = |key: &str| entry.get(key).or_else(|| older.and_then(|m| m.get(key)));
+    let listed = entry.get("entities").and_then(Value::as_array);
+    let entities: Vec<Value> = listed
+        .into_iter()
+        .flatten()
+        .filter(|e| e.get("name").is_some_and(Value::is_string) && e.get("type").is_some_and(Value::is_string))
+        .cloned()
+        .collect();
+    let lost = listed.map_or(0, |l| l.len() - entities.len()) as u64;
+    if lost > 0 {
+        *left_out.entry("entities").or_default() += lost;
+    }
+    let date_of = |name: &'static str, left_out: &mut _| take(left_out, name, field(name), date);
+    let allowed = |name: &'static str, values: &[&str], left_out: &mut _| {
+        take(left_out, name, field(name), |v| one_of(v, values))
+    };
     Some(ExportedMemory {
         id: string(entry.get("id")),
         text,
-        memory_type: memory_type(field("type").and_then(Value::as_str)),
-        importance: importance(field("importance"), tr_export && entry.get("importance").is_none()),
-        created_at: date(field("created_at")).or_else(|| date(entry.get("timestamp"))),
-        source: one_of(field("source"), &["user", "user-inferred", "assistant", "external", "derived"]),
-        scope: one_of(
-            field("scope"),
+        memory_type: take(left_out, "type", field("type"), |v| {
+            v.and_then(Value::as_str).and_then(memory_type).map(str::to_string)
+        }),
+        importance: take(left_out, "importance", field("importance"), |v| {
+            importance(v, tr_export && entry.get("importance").is_none())
+        }),
+        created_at: date_of("created_at", left_out).or_else(|| date(entry.get("timestamp"))),
+        source: allowed("source", &["user", "user-inferred", "assistant", "external", "derived"], left_out),
+        scope: allowed(
+            "scope",
             &["work", "personal", "health", "family", "creative", "finance", "misc", "unspecified"],
+            left_out,
         ),
-        volatility: one_of(field("volatility"), &["stable", "updatable", "ephemeral"]),
+        volatility: allowed("volatility", &["stable", "updatable", "ephemeral"], left_out),
         reasoning: string(field("reasoning")),
         entities,
         pinned: entry.get("pinned").and_then(Value::as_bool) == Some(true)
@@ -174,9 +234,8 @@ fn memory(entry: &Map<String, Value>, tr_export: bool) -> Option<ExportedMemory>
         import_source: string(field("import_source")),
         session_id: string(field("session_id")),
         agent_name: string(field("agent_name")),
-        confidence: field("confidence").and_then(Value::as_f64),
-        expires_at: date(field("expires_at")),
-        superseded_by: string(field("superseded_by")),
+        confidence: take(left_out, "confidence", field("confidence"), |v| v.and_then(Value::as_f64)),
+        expires_at: date_of("expires_at", left_out),
         metadata: metadata.cloned(),
         stored: entry.get("stored").filter(|v| v.is_object()).cloned(),
     })
@@ -221,8 +280,24 @@ fn without_lone_surrogates(json: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
+/// What a file says, or shows, about memories that are not in it.
+fn says_incomplete(top: Option<&Map<String, Value>>, entries: usize) -> bool {
+    let Some(top) = top else { return false };
+    let flag = |key: &str| match top.get(key) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_u64() != Some(0),
+        Some(Value::Array(a)) => !a.is_empty(),
+        _ => false,
+    };
+    ["incomplete", "unreadable", "unconfirmed", "changed_during_export"].into_iter().any(flag)
+        || top.get("count").and_then(Value::as_u64).is_some_and(|n| n != entries as u64)
+}
+
 /// Read an export file of ours.
 pub fn read_export_file(content: &str) -> Result<ExportFile, ExportReadError> {
+    if content.len() > MAX_EXPORT_BYTES {
+        return Err(ExportReadError::TooLarge);
+    }
     let content = without_lone_surrogates(content.trim_start_matches('\u{feff}'));
     let doc: Value = serde_json::from_str(&content).map_err(|_| ExportReadError::NotJson)?;
     let top = doc.as_object();
@@ -256,9 +331,10 @@ pub fn read_export_file(content: &str) -> Result<ExportFile, ExportReadError> {
         "openclaw"
     };
 
+    let mut left_out = BTreeMap::new();
     let memories: Vec<ExportedMemory> = entries
         .iter()
-        .filter_map(|e| e.as_object().and_then(|e| memory(e, file == "openclaw")))
+        .filter_map(|e| e.as_object().and_then(|e| memory(e, marked, file == "openclaw", &mut left_out)))
         .collect();
     let unreadable = top.and_then(|t| t.get("unreadable")).and_then(Value::as_u64).unwrap_or(0);
     Ok(ExportFile {
@@ -266,15 +342,25 @@ pub fn read_export_file(content: &str) -> Result<ExportFile, ExportReadError> {
         rejected: entries.len() - memories.len(),
         memories,
         unreadable_at_export: unreadable,
-        incomplete: unreadable > 0
-            || top.and_then(|t| t.get("incomplete")).and_then(Value::as_bool) == Some(true),
+        incomplete: if says_incomplete(top, entries.len()) {
+            "yes"
+        } else if marked {
+            "no"
+        } else {
+            "unknown"
+        },
+        left_out,
     })
 }
 
-/// [`read_export_file`] as JSON: the file, or `{"error":"<code>"}`.
+/// [`read_export_file`] as JSON: the file, or `{"error":"<code>"}` (with
+/// `max_bytes` for `too_large`).
 pub fn read_export_file_json(content: &str) -> String {
     match read_export_file(content) {
         Ok(file) => serde_json::to_string(&file).expect("export file always serializes"),
+        Err(ExportReadError::TooLarge) => {
+            serde_json::json!({ "error": "too_large", "max_bytes": MAX_EXPORT_BYTES }).to_string()
+        }
         Err(e) => serde_json::json!({ "error": e.as_str() }).to_string(),
     }
 }
@@ -325,7 +411,7 @@ mod tests {
             let got: Value = serde_json::from_str(&read_export_file_json(&content)).unwrap();
             let want = &case["expect"];
             if let Some(memories) = want.get("memories") {
-                for key in ["file", "rejected", "unreadable_at_export", "incomplete"] {
+                for key in ["file", "rejected", "unreadable_at_export", "incomplete", "left_out"] {
                     assert_eq!(got[key], want[key], "{} {key}", case["case"]);
                 }
                 let got = got["memories"].as_array().unwrap();
@@ -342,6 +428,16 @@ mod tests {
                 assert_eq!(&got, want, "{}", case["case"]);
             }
         }
+    }
+
+    #[test]
+    fn refuses_a_file_over_the_limit() {
+        let at_limit = " ".repeat(MAX_EXPORT_BYTES);
+        assert_eq!(read_export_file(&at_limit), Err(ExportReadError::NotJson));
+        assert_eq!(
+            read_export_file_json(&(at_limit + " ")),
+            format!(r#"{{"error":"too_large","max_bytes":{MAX_EXPORT_BYTES}}}"#),
+        );
     }
 
     #[test]
