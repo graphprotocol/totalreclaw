@@ -278,9 +278,8 @@ describe('without a model', () => {
   it('the lock is left free, and chats from that time stay out', async () => {
     let model = true;
     const read: string[] = [];
-    const said: string[] = [];
     const deps: TrajectoryPollerDeps = {
-      logger: { info: (m) => said.push(m), warn: (m) => said.push(m), error: (m) => said.push(m) },
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
       ensureInitialized: async () => {},
       isPairingPending: () => false,
       hasModel: () => model,
@@ -307,10 +306,10 @@ describe('without a model', () => {
       await sleep(5);
       model = true;
       await handle.pollOnce();
+      // A chat of the same millisecond as the cut-off does not count as newer (#1282).
+      await sleep(2);
       const later = chat('later', 1, 2);
       await handle.pollOnce();
-      // Fails now and then on CI only (#1282): say what the poller saw.
-      if (read.length !== later.length) process.stdout.write(`diagnostics ${JSON.stringify({ read, said, marks: fs.readFileSync(stateFile, 'utf8'), now: Date.now() })}\n`);
       expect(read).toEqual(later);
     } finally {
       handle.stop();
