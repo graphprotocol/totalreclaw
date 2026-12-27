@@ -18,6 +18,8 @@ import os
 import secrets
 import stat
 import time
+import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -30,7 +32,9 @@ from ..embedding import get_embedding
 from ..forget_write import core_check, ledger_entries, write_hit
 from ..operations import MAX_BATCH_BYTES, MAX_BATCH_GROUP_COUNT, estimate_payload_bytes
 from ..relay import CLIENT_TOO_OLD_TEXT, RelayClientTooOld, RelayWriteQuotaExceeded
+from ..unreachable import leave_call
 from ..write_gate import ledger_for
+from .relay_wait import send_when_free
 from .paths import own_export_refusal
 
 logger = logging.getLogger(__name__)
@@ -40,6 +44,8 @@ MAX_FILE_BYTES = 50 * 1024 * 1024
 #: After this long, a call reports and asks to be called again.
 TIME_BUDGET_S = 40.0
 LISTED = 20
+#: More than this many memories to store: the import runs in the background.
+INLINE_MAX = 24
 _CATEGORY = "own_export_import"
 
 ERRORS = {
@@ -382,8 +388,17 @@ def _record(item: dict, embedding: Optional[list]) -> dict:
     return fact
 
 
-async def _write(client, items: list[dict]) -> dict:
-    """Writes *items* in order until done, a failure, or the time is up."""
+async def _write(
+    client, items: list[dict], run: Optional["_Run"] = None,
+) -> dict:
+    """Writes *items* in order until done, a failure, or the time is up. A
+    background *run* has no time limit, waits out a busy relay, can be stopped
+    and is told how far it is."""
+    budget = float("inf") if run else TIME_BUDGET_S
+
+    def stopped() -> bool:
+        return bool(run and run.stop)
+
     started = time.monotonic()
     out: dict = {
         "stored": 0, "forgotten": [], "not_stored": 0, "cannot": 0, "unconfirmed": 0, "left": 0,
@@ -392,7 +407,7 @@ async def _write(client, items: list[dict]) -> dict:
     tags = blind_tags.tag_counter(getattr(client, "_keys", None))
     nxt = 0
     while nxt < len(items):
-        if nxt and time.monotonic() - started >= TIME_BUDGET_S:
+        if stopped() or (nxt and time.monotonic() - started >= budget):
             break
         # One full batch, cut by size as remember_batch cuts it.
         sending: list[dict] = []
@@ -400,7 +415,7 @@ async def _write(client, items: list[dict]) -> dict:
         size = 0
         while nxt < len(items) and len(facts) < MAX_BATCH_GROUP_COUNT:
             # Read before each memory: the check against a long list takes time.
-            if nxt and time.monotonic() - started >= TIME_BUDGET_S:
+            if stopped() or (nxt and time.monotonic() - started >= budget):
                 break
             item, place = items[nxt], nxt
             try:
@@ -433,8 +448,14 @@ async def _write(client, items: list[dict]) -> dict:
         if not facts:
             continue
         error: Optional[BaseException] = None
+        async def send(batch: list = facts) -> Any:
+            return await client.remember_batch(batch, source="import")
+
         try:
-            results = list((await client.remember_batch(facts, source="import")).batch_results)
+            sent = await (send() if run is None else send_when_free(
+                send, wait=True, stopped=stopped, on_pause=lambda _: None, on_busy=lambda _: None,
+            ))
+            results = list(sent.batch_results)
         except Exception as e:  # noqa: BLE001 - reported to the user below
             error = e
             results = list(getattr(e, "batch_results", None) or [])
@@ -450,6 +471,8 @@ async def _write(client, items: list[dict]) -> dict:
                 out["unconfirmed"] += 1
             else:
                 out["not_stored"] += 1
+        if run is not None:
+            run.progress(nxt, out["stored"])
         if error is not None:
             out["error"] = error
             break
@@ -471,6 +494,68 @@ def _places(value: Any) -> set:
     return out
 
 
+def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, monthly: dict,
+            background: bool = False) -> dict:
+    """The answer about what a write did."""
+    left = written["left"] + over
+    failed = written["not_stored"] + written["unconfirmed"]
+    found = written["forgotten"]  # by meaning: the preview compares words only
+    sorted_["forgotten"] = sorted_["forgotten"] + found
+    pending = sorted_["unsure"] + left + failed
+    complete, finished, ending = _ending(file, sorted_, written["cannot"], pending)
+    if written["no_vector"]:
+        notes.append(
+            f"{written['no_vector']} memories were stored without a search vector (the model gave none "
+            "for them), so they are found less well."
+        )
+    error = written["error"]
+    stored = written["stored"]
+    if error is not None:
+        logger.warning("import: stopped (%s)", type(error).__name__)
+    logger.info("import: stored %d, left %d, failed %d", stored, left, failed)
+
+    if isinstance(error, RelayWriteQuotaExceeded):
+        message = (
+            f"Stopped: this month's limit is reached. {stored} are stored. Run the same import "
+            "after the limit resets; it goes on from here."
+        )
+    elif isinstance(error, RelayClientTooOld) or isinstance(getattr(error, "too_old", None), RelayClientTooOld):
+        message = f"{CLIENT_TOO_OLD_TEXT} {stored} are stored."
+    elif failed:
+        message = (
+            f"Not finished: {stored} are stored, {failed} failed or are unconfirmed. "
+            "Run the same import again later; it skips what is stored."
+        )
+    elif written["left"] and background:
+        message = f"{stored} are stored; the import stopped before the end."
+    elif written["left"]:
+        message = (
+            f"{stored} stored so far. Call again now with the same file_path and the new confirm_token to go on."
+        )
+    elif over:
+        message = f"{stored} are stored. {over} do not fit in this month's limit: run the same import after it resets."
+    else:
+        message = f"{stored} memories imported."
+    message = f"{message} {ending}".rstrip()
+    if sorted_["forgotten"]:
+        message += f" {REMEMBER_ONE}"
+
+    return {
+        "success": stored > 0 or not (failed or written["cannot"]),
+        "complete": complete,
+        "finished": finished,
+        "imported": stored,
+        "not_stored": written["not_stored"],
+        "unconfirmed": written["unconfirmed"],
+        "cannot_be_stored": written["cannot"],
+        "not_yet_imported": left,
+        **_counts(file, sorted_),
+        "monthly": monthly,
+        "notes": notes,
+        "message": message,
+    }
+
+
 async def import_own_export(client, args: dict, conversation_id: Optional[str], exports_dir: str) -> dict:
     """``totalreclaw_import_from`` with source ``totalreclaw``."""
     content = _read_content(args, exports_dir)
@@ -486,9 +571,17 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
         folder = client.forget_ledger.path.parent
         return _refuse("forgotten_list_unreadable", LIST_UNREADABLE.format(folder=folder))
     account = str(client._wallet_address)
+    run = _runs.get(account)
+    if run is not None and run.running():
+        if not run.mine(conversation_id):
+            return _refuse("import_already_running", ALREADY_RUNNING)
+        return _progress_answer(run)
     digest = hmac.new(
         _token_key, f"{account}\0{content}".encode("utf-8", "replace"), hashlib.sha256
     ).hexdigest()
+    if run is not None and run.digest == digest and run.mine(conversation_id):
+        del _runs[account]
+        return _answer_of(run)
     given = args.get("confirm_token")
     grant = _grants.get(given) if isinstance(given, str) else None
     valid = bool(
@@ -608,60 +701,158 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
             "success": False, "complete": False, "finished": False, "imported": 0,
             "error": "model_not_loaded", "confirm_token": issue(True), "message": MODEL_NOT_LOADED,
         }
+    if len(to_store[:fits]) > INLINE_MAX:
+        return _start(client, file, sorted_, to_store[:fits], over, notes, monthly(fits, over),
+                      digest, conversation_id, account)
     written = await _write(client, to_store[:fits])
-    left = written["left"] + over
-    failed = written["not_stored"] + written["unconfirmed"]
-    found = written["forgotten"]  # by meaning: the preview compares words only
-    sorted_["forgotten"] = sorted_["forgotten"] + found
-    pending = sorted_["unsure"] + left + failed
-    complete, finished, ending = _ending(file, sorted_, written["cannot"], pending)
-    if written["no_vector"]:
-        notes.append(
-            f"{written['no_vector']} memories were stored without a search vector (the model gave none "
-            "for them), so they are found less well."
-        )
-    error = written["error"]
-    stored = written["stored"]
-    if error is not None:
-        logger.warning("import: stopped (%s)", type(error).__name__)
-    logger.info("import: stored %d, left %d, failed %d", stored, left, failed)
+    out = _report(file, sorted_, written, over, notes, monthly(written["stored"], over))
+    if out["not_yet_imported"] or written["not_stored"] or written["unconfirmed"] or written["forgotten"]:
+        out["confirm_token"] = issue(True, {i["n"] for i in written["forgotten"]})
+    return out
 
-    if isinstance(error, RelayWriteQuotaExceeded):
-        message = (
-            f"Stopped: this month's limit is reached. {stored} are stored. Run the same import "
-            "after the limit resets; it goes on from here."
-        )
-    elif isinstance(error, RelayClientTooOld) or isinstance(getattr(error, "too_old", None), RelayClientTooOld):
-        message = f"{CLIENT_TOO_OLD_TEXT} {stored} are stored."
-    elif failed:
-        message = (
-            f"Not finished: {stored} are stored, {failed} failed or are unconfirmed. "
-            "Run the same import again later; it skips what is stored."
-        )
-    elif written["left"]:
-        message = (
-            f"{stored} stored so far. Call again now with the same file_path and the new confirm_token to go on."
-        )
-    elif over:
-        message = f"{stored} are stored. {over} do not fit in this month's limit: run the same import after it resets."
-    else:
-        message = f"{stored} memories imported."
-    message = f"{message} {ending}".rstrip()
-    if sorted_["forgotten"]:
-        message += f" {REMEMBER_ONE}"
 
+# ── A large import runs in the background ─────────────────────────────────
+
+
+@dataclass
+class _Run:
+    """One background import. Held in memory only: after a restart nothing goes
+    on by itself, and a new yes is needed."""
+
+    import_id: str
+    account: str
+    conversation: Optional[str]
+    asker: tuple
+    total: int
+    digest: str = ""
+    done: int = 0
+    stored: int = 0
+    stop: bool = False
+    answer: Optional[dict] = None
+    task: Any = None
+
+    def mine(self, conversation_id: Optional[str]) -> bool:
+        """The chat, and the person, that said yes."""
+        return self.conversation == conversation_id and pii._same_person(self.asker)
+
+    def running(self) -> bool:
+        return self.task is not None and not self.task.done()
+
+    def progress(self, done: int, stored: int) -> None:
+        self.done, self.stored = done, stored
+        _save(self.import_id, batch_done=done, facts_stored=stored)
+
+
+#: account -> its latest background import of this process
+_runs: dict[str, _Run] = {}
+
+ALREADY_RUNNING = "An import is already running. Wait until it ends."
+
+
+def running_here() -> bool:
+    return any(run.running() for run in _runs.values())
+
+
+def _save(import_id: str, **changes) -> None:
+    """The record holds counts and ids, never memory text."""
+    from .state import STATE_LOCK, read_import_state, write_import_state
+
+    try:
+        with STATE_LOCK:
+            record = read_import_state(import_id)
+            if record is not None:
+                for key, value in changes.items():
+                    setattr(record, key, value)
+                write_import_state(record)
+    except OSError as e:
+        logger.warning("import: could not save the progress (%s)", type(e).__name__)
+
+
+def _progress_answer(run: _Run) -> dict:
     return {
-        "success": stored > 0 or not (failed or written["cannot"]),
-        "complete": complete,
-        "finished": finished,
-        "imported": stored,
-        "not_stored": written["not_stored"],
-        "unconfirmed": written["unconfirmed"],
-        "cannot_be_stored": written["cannot"],
-        "not_yet_imported": left,
-        **_counts(file, sorted_),
-        "monthly": monthly(stored, over),
-        "notes": notes,
-        **({"confirm_token": issue(True, {i["n"] for i in found})} if left or failed or found else {}),
-        "message": message,
+        "success": True, "status": "running", "import_id": run.import_id, "done": run.done,
+        "total": run.total, "imported": run.stored, "complete": False, "finished": False,
+        "message": (
+            f"Running, {run.done:,} of {run.total:,}, NOT finished. Call this again later to see the "
+            f"progress. {KEEP_FILE}"
+        ),
     }
+
+
+def _answer_of(run: _Run) -> dict:
+    return _progress_answer(run) if run.running() else {"import_id": run.import_id, **(run.answer or {})}
+
+
+def status_of(import_id: Optional[str], conversation_id: Optional[str]) -> Optional[dict]:
+    """The progress or the result, only for the chat that said yes."""
+    for run in _runs.values():
+        if (import_id is None or run.import_id == import_id) and run.mine(conversation_id):
+            return _answer_of(run)
+    return None
+
+
+def abort(import_id: str, conversation_id: Optional[str]) -> Optional[dict]:
+    for run in _runs.values():
+        if run.import_id == import_id and run.mine(conversation_id):
+            if not run.running():
+                return _answer_of(run)
+            run.stop = True
+            return {
+                "aborted": True, "import_id": import_id, "facts_already_stored": run.stored,
+                "message": f"The import stops after the batch it is sending. {KEEP_FILE}",
+            }
+    return None
+
+
+def _start(client, file, sorted_, items, over, notes, monthly, digest, conversation_id, account) -> dict:
+    from totalreclaw.agent.loop_runner import submit_background
+    from totalreclaw.hermes import import_tools
+
+    from .state import ImportState, lock_running_import, write_import_state
+
+    if any(not task.done() for task in list(import_tools._BG_TASKS.values())) or running_here():
+        return _refuse("import_already_running", ALREADY_RUNNING)
+    import_id = str(uuid.uuid4())
+    release, _ = lock_running_import(SOURCE, account, import_id)
+    if release is None:
+        return _refuse("import_already_running", ALREADY_RUNNING)
+    run = _Run(import_id, account, conversation_id, pii._asker.get(), len(items), digest)
+    now = datetime.now(timezone.utc).isoformat()
+
+    async def work() -> None:
+        leave_call()  # a silent read of the call that started it is not its own
+        try:
+            written = await _write(client, items, run)
+            run.answer = _report(file, sorted_, written, over, notes, {**monthly, "this_import_uses": written["stored"]},
+                                 background=True)
+        finally:
+            if run.answer is None:
+                run.answer = {
+                    "success": False, "status": "stopped", "imported": run.stored, "complete": False,
+                    "finished": False, "message": f"The import stopped: {run.stored} are stored. {KEEP_FILE}",
+                }
+            run.answer.setdefault("status", "stopped" if run.stop else "done")
+            _save(import_id, status="aborted" if run.stop else
+                  "completed" if run.answer["finished"] else "failed", facts_stored=run.stored)
+
+    try:
+        # announced: no other chat is told about this import.
+        write_import_state(ImportState(
+            import_id=import_id, source=SOURCE, status="running", started_at=now, last_updated=now,
+            total_chunks=len(items), batch_total=len(items), announced=True,
+        ))
+        coro = work()
+        try:
+            run.task = submit_background(coro)
+        except Exception:
+            coro.close()
+            raise
+    except BaseException:
+        release()
+        raise
+    run.task.add_done_callback(lambda _: release())
+    _runs[account] = run
+    return {**_progress_answer(run), "monthly": monthly, "notes": notes, "message": (
+        f"The import started and runs in the background: 0 of {run.total:,}, NOT finished. Call this "
+        f"again later to see the progress. It stops if Hermes stops. {KEEP_FILE}"
+    )}

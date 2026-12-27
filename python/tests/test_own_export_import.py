@@ -4,6 +4,9 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import threading
+import time
+from dataclasses import asdict
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -13,6 +16,7 @@ from totalreclaw import operations, pii
 from totalreclaw.client import TotalReclaw
 from totalreclaw.imports import own_export
 from totalreclaw.imports.paths import own_export_refusal
+from totalreclaw.imports.state import read_import_state
 from totalreclaw.relay import BillingStatus, RelayWriteQuotaExceeded
 from totalreclaw.write_gate import ledger_for
 
@@ -432,3 +436,112 @@ def test_the_batches_are_cut_by_size(env, monkeypatch):
     sizes = [len(call) for call in env[1]]
     assert done["imported"] == 20 and sum(sizes) == 20
     assert len(sizes) <= 4 and min(sizes[:-1]) >= 5
+
+
+def _many(n=30):
+    return _file(*[{"text": f"Ann fact number {i} about topic {i * 7}"} for i in range(n)])
+
+
+@pytest.fixture
+def background(env, monkeypatch):
+    """A large import whose sends wait until the test lets them go."""
+    gate = threading.Event()
+    real = operations.build_and_send_userop_batch
+
+    async def send(**kw):
+        while not gate.is_set():
+            await asyncio.sleep(0.01)
+        return await real(**kw)
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", send)
+    own_export._runs.clear()
+    yield env, gate
+    gate.set()
+    for run in list(own_export._runs.values()):
+        if not run.task.cancelled():
+            run.task.result(timeout=30)
+    own_export._runs.clear()
+
+
+def _wait(run):
+    run.task.result(timeout=30)
+
+
+def test_a_large_import_runs_in_the_background(background):
+    env, gate = background
+    content = _many()
+    _, started = _import(env, content)
+    assert started["status"] == "running" and not started["finished"]
+    assert "0 of 30, NOT finished" in started["message"]
+    run = next(iter(own_export._runs.values()))
+    again = _run(env, content=content)
+    assert again["message"].startswith("Running, 0 of 30, NOT finished.")
+    # Another chat learns no numbers, and no second import starts.
+    other = asyncio.run(own_export.import_own_export(env[0], {"content": content}, "other", str(env[2])))
+    assert other["error"] == "import_already_running" and "30" not in other["message"]
+    assert own_export.status_of(run.import_id, "other") is None
+    assert own_export.abort(run.import_id, "other") is None and not run.stop
+    gate.set()
+    _wait(run)
+    done = _run(env, content=content)
+    assert done["imported"] == 30 and done["complete"] and done["finished"] and done["status"] == "done"
+    record = read_import_state(run.import_id)
+    assert record.status == "completed" and record.facts_stored == 30 and record.announced
+    assert "fact number" not in json.dumps(asdict(record))
+
+
+def test_an_abort_stops_it_and_a_rerun_needs_a_new_yes(background):
+    env, gate = background
+    content = _many()
+    _import(env, content)
+    run = next(iter(own_export._runs.values()))
+    assert own_export.abort(run.import_id, CONV)["aborted"]
+    gate.set()
+    _wait(run)
+    stopped = _run(env, content=content)
+    assert stopped["status"] == "stopped" and not stopped["finished"] and stopped["imported"] < 30
+    assert own_export.KEEP_FILE in stopped["message"] and "confirm_token" not in stopped["message"]
+    assert read_import_state(run.import_id).status == "aborted"
+    assert _run(env, content=content)["preview"]
+
+
+def test_when_hermes_stops_the_record_says_so(background):
+    env, gate = background
+    _import(env, _many())
+    run = next(iter(own_export._runs.values()))
+    time.sleep(0.2)
+    run.task.cancel()
+    deadline = time.monotonic() + 10
+    while read_import_state(run.import_id).status == "running" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert read_import_state(run.import_id).status == "failed"
+    assert "stopped" in run.answer["message"]
+
+
+def test_status_and_abort_answer_only_the_chat_that_said_yes(background):
+    from totalreclaw.hermes import import_tools
+
+    env, gate = background
+    client = env[0]
+
+    class State:
+        def get_client(self):
+            return client
+
+    def status(conversation, **args):
+        return json.loads(asyncio.run(import_tools.import_status(args, State(), session_id=conversation)))
+
+    _import(env, _many())
+    run = next(iter(own_export._runs.values()))
+    assert status(CONV)["status"] == "running"
+    assert status(CONV, import_id=run.import_id)["total"] == 30
+    assert status("other")["status"] == "no_import_found"
+    assert status("other", import_id=run.import_id)["status"] == "no_import_found"
+    other = json.loads(asyncio.run(import_tools.import_abort(
+        {"import_id": run.import_id}, State(), session_id="other")))
+    assert "No import found" in other["error"] and not run.stop
+    release, refusal = import_tools._lock_or_refusal(client, "chatgpt", "abc")
+    assert release is None and "already running" in refusal
+    gate.set()
+    _wait(run)
+    assert status(CONV)["status"] == "done"

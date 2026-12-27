@@ -298,7 +298,11 @@ def _make_llm_completion(state: "PluginState"):
 def _lock_or_refusal(client, source: str, import_id: str):
     """``(release, None)`` when this import may run, else ``(None, reply)``:
     two imports of one source and account at once would store all twice."""
+    from totalreclaw.imports import own_export
     from totalreclaw.imports.state import lock_running_import, read_import_state
+
+    if own_export.running_here():
+        return None, json.dumps({"error": own_export.ALREADY_RUNNING})
 
     account = getattr(client, "eoa_address", None)
     release, running = lock_running_import(
@@ -1782,6 +1786,22 @@ def _open_note(s) -> str:
     )
 
 
+def _own_import(import_id: Optional[str], kwargs: dict, stop: bool = False) -> Optional[str]:
+    """Status or abort of an import of our own export, for the direct chat that
+    said yes; ``None`` when there is none to show here."""
+    from totalreclaw.imports import own_export
+
+    from . import chat_gate
+
+    chat = chat_gate.decide(explicit=True)
+    if chat.kind != chat_gate.DIRECT or chat.groups or chat.job or chat_gate._is_sub_agent():
+        return None
+    conversation = kwargs.get("session_id")
+    conversation = conversation if isinstance(conversation, str) else None
+    found = (own_export.abort if stop else own_export.status_of)(import_id, conversation)
+    return None if found is None else json.dumps(found)
+
+
 async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
     """Check the progress of a background import."""
     from totalreclaw.import_state import STATE_LOCK
@@ -1798,6 +1818,10 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
     if refused_id:
         return refused_id
 
+    own = _own_import(import_id, kwargs)
+    if own is not None:
+        return own
+
     if import_id:
         s = read_import_state(import_id)
         if not s:
@@ -1813,6 +1837,9 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
             s = read_most_recent_import(max_age_hours=48)
             if not s:
                 return json.dumps({"status": "no_import_found", "message": "No active or recent import found. Start one with totalreclaw_import_from."})
+
+    if s.source == "totalreclaw":  # only the chat that said yes is told about it
+        return json.dumps({"status": "no_import_found", "message": "No import of an export file to show in this chat."})
 
     if s.status == "running" and not _runs_here(s.import_id) and _stopped_in_a_wait(s):
         with STATE_LOCK:
@@ -1929,11 +1956,17 @@ async def import_abort(args: dict, state: "PluginState", **kwargs) -> str:
     if not import_id:
         return json.dumps({"error": "import_id is required"})
 
+    own = _own_import(import_id, kwargs, stop=True)
+    if own is not None:
+        return own
+
     with STATE_LOCK:
         s = read_import_state(import_id)
         if not s:
             return json.dumps({"error": f"No import found with id: {import_id}"})
 
+        if s.source == "totalreclaw":
+            return json.dumps({"error": f"No import found with id: {import_id}"})
         if s.status == "aborted":
             return json.dumps({"aborted": True, "idempotent": True, "import_id": import_id, "facts_already_stored": s.facts_stored})
         if s.status == "completed":
