@@ -347,12 +347,11 @@ export async function exportMemories(
   }
 
   const checked = forgottenNote ? { forgotten_check: forgottenNote } : {};
-  const head = { source: RECALL_DATA_SOURCE, note: RECALL_DATA_NOTE, ...missing, ...checked, count: memories.length, format };
   const body = format === 'json' ? { facts: memories } : { markdown: toMarkdown(memories, warnings) };
-  if (Buffer.byteLength(JSON.stringify(body), 'utf8') <= EXPORT_INLINE_MAX_BYTES) {
-    return answer({ ...head, ...body });
-  }
+  const inline = Buffer.byteLength(JSON.stringify(body), 'utf8') <= EXPORT_INLINE_MAX_BYTES;
+  const head = { source: RECALL_DATA_SOURCE, note: RECALL_DATA_NOTE, ...missing, ...checked, count: memories.length, format };
 
+  // Always a file, also for a small vault: the user needs something to keep.
   const content = format === 'json'
     ? JSON.stringify({
         format: 'totalreclaw-export',
@@ -370,23 +369,26 @@ export async function exportMemories(
     file = writeExportFile(deps.stateDir, format === 'json' ? 'json' : 'md', content);
   } catch (err) {
     const why = (err as NodeJS.ErrnoException).code ?? (err as Error).message;
+    if (inline) {
+      return answer({ ...head, file_error: `No file was saved (${why}). Tell the user: the memories are only in this answer.`, ...body });
+    }
     return answer({
       error: `The export is too large to show here and could not be saved to a file (${why}). Nothing was exported.`,
       count: memories.length,
     }, true);
   }
-  return answer({
-    source: RECALL_DATA_SOURCE,
-    note: RECALL_DATA_NOTE,
-    ...missing,
-    ...checked,
-    count: memories.length,
-    format,
-    summary: summarize(found.memories),
+  const saved = {
     export_path: file,
     message:
       'Saved to export_path. The file is readable text, not encrypted: anyone who can read it can read the memories. ' +
       'Tell the user the path, to move the file to a safe place, and to delete it when it is no longer needed. ' +
-      'Nothing deletes it automatically. Do not paste the file into the chat.',
+      'Nothing deletes it automatically.',
+  };
+  if (inline) return answer({ ...head, ...saved, ...body });
+  return answer({
+    ...head,
+    ...saved,
+    message: `${saved.message} Do not paste the file into the chat.`,
+    summary: summarize(found.memories),
   });
 }

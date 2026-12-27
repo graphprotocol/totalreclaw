@@ -277,7 +277,7 @@ interface ExportInput {
 }
 ```
 
-Small exports are inline; over 20 KB the answer gives `export_path`, `count` and `summary`. Format and failure rules: [export-format.md](./export-format.md).
+Every export is written to a file (`export_path`). Up to 20 KB the answer also holds the memories; over that, `count` and `summary`. Format and failure rules: [export-format.md](./export-format.md).
 
 ### totalreclaw_import
 

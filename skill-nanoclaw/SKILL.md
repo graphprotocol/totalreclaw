@@ -89,7 +89,7 @@ Delete a specific fact from memory.
 
 Export all stored memories in plaintext format.
 
-**Note:** Returns every memory as JSON (to keep) or Markdown (to read). A large export is saved to a file that is readable text: give the user the path. If the answer says incomplete, say so.
+**Note:** Returns every memory as JSON (to keep) or Markdown (to read). The export is saved to a file that is readable text: give the user the path. If the answer says incomplete, say so.
 
 **Parameters:**
 

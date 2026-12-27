@@ -368,3 +368,20 @@ test('odd rows: nothing stops the export, nothing is dropped without a word', as
   expect(file.facts.find((f: { id: string }) => f.id === id(3)).stored).toMatchObject(full);
   expect((await run({ format: 'markdown' })).export_path).toBeDefined();
 });
+
+test('a small vault gets a file too, and is shown in the chat', async () => {
+  rows = [row(1, claim('one'))];
+  const out = await run();
+  expect(out.facts).toHaveLength(1);
+  expect(out.message).toContain('not encrypted');
+  expect(JSON.parse(fs.readFileSync(out.export_path, 'utf8'))).toMatchObject({ version: 1, count: 1, facts: out.facts });
+});
+
+test('when a small export cannot be saved, it is still shown and that is said', async () => {
+  rows = [row(1, claim('one'))];
+  fs.writeFileSync(path.join(dir, 'exports'), 'a file in the way');
+  const out = await run();
+  expect(out.facts).toHaveLength(1);
+  expect(out.file_error).toContain('No file was saved');
+  expect(out).not.toHaveProperty('export_path');
+});
