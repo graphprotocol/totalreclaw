@@ -11,7 +11,162 @@
       "lsh_bucket_key": "totalreclaw-lsh-bucket-key-v1",
       "fp_key_v2": "totalreclaw-content-fp-v2"
     },
-    "second_encryption_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    "second_encryption_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "stop_words": [
+      "i",
+      "me",
+      "my",
+      "myself",
+      "we",
+      "our",
+      "ours",
+      "ourselves",
+      "you",
+      "your",
+      "yours",
+      "yourself",
+      "yourselves",
+      "he",
+      "him",
+      "his",
+      "himself",
+      "she",
+      "her",
+      "hers",
+      "herself",
+      "it",
+      "its",
+      "itself",
+      "they",
+      "them",
+      "their",
+      "theirs",
+      "themselves",
+      "what",
+      "which",
+      "who",
+      "whom",
+      "this",
+      "that",
+      "these",
+      "those",
+      "am",
+      "is",
+      "are",
+      "was",
+      "were",
+      "be",
+      "been",
+      "being",
+      "have",
+      "has",
+      "had",
+      "having",
+      "do",
+      "does",
+      "did",
+      "doing",
+      "a",
+      "an",
+      "the",
+      "and",
+      "but",
+      "if",
+      "or",
+      "because",
+      "as",
+      "until",
+      "while",
+      "of",
+      "at",
+      "by",
+      "for",
+      "with",
+      "about",
+      "against",
+      "between",
+      "into",
+      "through",
+      "during",
+      "before",
+      "after",
+      "above",
+      "below",
+      "to",
+      "from",
+      "up",
+      "down",
+      "in",
+      "out",
+      "on",
+      "off",
+      "over",
+      "under",
+      "again",
+      "further",
+      "then",
+      "once",
+      "here",
+      "there",
+      "when",
+      "where",
+      "why",
+      "how",
+      "all",
+      "any",
+      "both",
+      "each",
+      "few",
+      "more",
+      "most",
+      "other",
+      "some",
+      "such",
+      "no",
+      "nor",
+      "not",
+      "only",
+      "own",
+      "same",
+      "so",
+      "than",
+      "too",
+      "very",
+      "s",
+      "t",
+      "can",
+      "will",
+      "just",
+      "don",
+      "should",
+      "now",
+      "d",
+      "ll",
+      "m",
+      "o",
+      "re",
+      "ve",
+      "y",
+      "ain",
+      "aren",
+      "couldn",
+      "didn",
+      "doesn",
+      "hadn",
+      "hasn",
+      "haven",
+      "isn",
+      "ma",
+      "mightn",
+      "mustn",
+      "needn",
+      "shan",
+      "shouldn",
+      "wasn",
+      "weren",
+      "won",
+      "wouldn"
+    ]
   },
   "keys": {
     "index_key_hex": "6e889a898e8e84acc19e38d5d58952d2c60d24771ac25224a0aada378b29edf8",
@@ -96,16 +251,125 @@
     },
     {
       "name": "two_char_token",
+      "text": "ok",
+      "tokens": [
+        "ok"
+      ],
+      "stem_inputs": [
+        "ok"
+      ],
+      "tags": [
+        "9b4a36e5041821c8558b68dec95b9b20210a2ca7bbe7549a4d0e99fd8ccdf388"
+      ]
+    },
+    {
+      "name": "stop_word_has_no_tag",
       "text": "is",
       "tokens": [
         "is"
       ],
+      "stem_inputs": [],
+      "tags": []
+    },
+    {
+      "name": "stop_words_dropped",
+      "text": "what is my favourite colour",
+      "tokens": [
+        "what",
+        "is",
+        "my",
+        "favourite",
+        "colour"
+      ],
       "stem_inputs": [
-        "is"
+        "colour",
+        "favourit"
       ],
       "tags": [
-        "65478f5ce2d15addbbda1458ce9ccb8d7a41bc7c58acd072e098da46f28075cb"
+        "61ad453a4cda95c10b7e1731b856167562bb2c039e97da8b9561b6dda6074e87",
+        "a1ae19118cefce369670625ec226e89398e28a00ee822f48a64bbe42371f3e36"
       ]
+    },
+    {
+      "name": "stop_words_only",
+      "text": "who am I",
+      "tokens": [
+        "who",
+        "am"
+      ],
+      "stem_inputs": [],
+      "tags": []
+    },
+    {
+      "name": "capital_stop_word",
+      "text": "The Lisbon office",
+      "tokens": [
+        "the",
+        "lisbon",
+        "office"
+      ],
+      "stem_inputs": [
+        "lisbon",
+        "offic"
+      ],
+      "tags": [
+        "6d89d75651b92747411eff0daec4f65cb82ef3717ec82db39b083b1968c090bb",
+        "d28c8d74ca51dd0fb6d188a779c36f580c69832ec52d8207fc45de8c0c1343b4"
+      ]
+    },
+    {
+      "name": "stop_word_next_to_punctuation",
+      "text": "it's the end",
+      "tokens": [
+        "it",
+        "the",
+        "end"
+      ],
+      "stem_inputs": [
+        "end"
+      ],
+      "tags": [
+        "0e2683d9339e5071ef97e8839f0e154f19542087d4e27eef309fb1bbb1cf7c2c"
+      ]
+    },
+    {
+      "name": "repeated_word",
+      "text": "did you plan the plan",
+      "tokens": [
+        "did",
+        "you",
+        "plan",
+        "the",
+        "plan"
+      ],
+      "stem_inputs": [
+        "plan"
+      ],
+      "tags": [
+        "4200bc1d9438a7ce2a24075da88a299e125565687eb964edd8881896fcce60ee"
+      ]
+    },
+    {
+      "name": "token_is_tested_not_stem_kept",
+      "text": "dos",
+      "tokens": [
+        "dos"
+      ],
+      "stem_inputs": [
+        "do"
+      ],
+      "tags": [
+        "32cd6a95b64b39a71c5a3cac66d0c96b9e18fdfaefaf528940ec4a115407d317"
+      ]
+    },
+    {
+      "name": "token_is_tested_not_stem_dropped",
+      "text": "does",
+      "tokens": [
+        "does"
+      ],
+      "stem_inputs": [],
+      "tags": []
     },
     {
       "name": "number",
@@ -345,87 +609,6 @@
       ]
     }
   ],
-  "query_stem_vectors": [
-    {
-      "name": "stop_words_dropped",
-      "query": "what is my favourite colour",
-      "kept_tokens": [
-        "favourite",
-        "colour"
-      ],
-      "stem_inputs": [
-        "colour",
-        "favourit"
-      ],
-      "tags": [
-        "61ad453a4cda95c10b7e1731b856167562bb2c039e97da8b9561b6dda6074e87",
-        "a1ae19118cefce369670625ec226e89398e28a00ee822f48a64bbe42371f3e36"
-      ]
-    },
-    {
-      "name": "all_stop_words_falls_back",
-      "query": "who am I",
-      "kept_tokens": [],
-      "stem_inputs": [
-        "am",
-        "who"
-      ],
-      "tags": [
-        "6896c63db79c81fddbd9e53247b9bd788ac5757bed93f70037b79f91fa39315d",
-        "b09017b74b61374c9d2aa21aa5cb264b8d567e0b7f20875e19682784d15e6b69"
-      ]
-    },
-    {
-      "name": "capital_stop_word",
-      "query": "The Lisbon office",
-      "kept_tokens": [
-        "lisbon",
-        "office"
-      ],
-      "stem_inputs": [
-        "lisbon",
-        "offic"
-      ],
-      "tags": [
-        "6d89d75651b92747411eff0daec4f65cb82ef3717ec82db39b083b1968c090bb",
-        "d28c8d74ca51dd0fb6d188a779c36f580c69832ec52d8207fc45de8c0c1343b4"
-      ]
-    },
-    {
-      "name": "stop_word_next_to_punctuation",
-      "query": "it's the end",
-      "kept_tokens": [
-        "end"
-      ],
-      "stem_inputs": [
-        "end"
-      ],
-      "tags": [
-        "0e2683d9339e5071ef97e8839f0e154f19542087d4e27eef309fb1bbb1cf7c2c"
-      ]
-    },
-    {
-      "name": "repeated_word",
-      "query": "did you plan the plan",
-      "kept_tokens": [
-        "plan",
-        "plan"
-      ],
-      "stem_inputs": [
-        "plan"
-      ],
-      "tags": [
-        "4200bc1d9438a7ce2a24075da88a299e125565687eb964edd8881896fcce60ee"
-      ]
-    },
-    {
-      "name": "empty",
-      "query": "",
-      "kept_tokens": [],
-      "stem_inputs": [],
-      "tags": []
-    }
-  ],
   "entity_vectors": [
     {
       "name": "PostgreSQL",
@@ -639,7 +822,12 @@
   "legacy_sha256": {
     "tokens": [
       "03189c78cc90a3fa96dbc08a42792d8db38c22b0a5c18b7e8bc83353cf1ffa50",
+      "038468518ad8122e13112743f890c7ba96ac5665b71de548eceb23e9ef237805",
+      "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df",
       "27129dabb71a60a7d1182e031c2c997fc5e7c049391624500f929b8462ff6acd",
+      "2ad8a7049d7c5511ac254f5f51fe70a046ebd884729056f0fe57f5160d467153",
+      "2c146785580233f3c4e19fd78e568959883e0cc4b1a5d284682045522f89d8f8",
+      "361e48d0308f20e32dba5fb56328baf18d72ef0ccb43b84f5c262d2a6a1fc6c8",
       "38218e565fe6557738385cb98b882b8a78e61988d1724411269de7de621f1951",
       "388f91ea04d6eaeb65084976447777b5f11177ab1995c89b19cccbf93e97265d",
       "3c70e8e70fb6820b6ae6de04be9249923ba46e8aaa0f6ecfae7a1ee8880f574d",
@@ -648,21 +836,33 @@
       "472dc7749c49f123491f23fbaaaba25d45ff7b5b783648d40c741f66f1ccaa47",
       "4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c",
       "5b55479660ae936cd7eb35f031aaa100cd70d8a1eea092e19b2e1361c0a9067b",
+      "5cc3f82838ba7260203e4590ce03d00e1663d41f6a5167144f5c95d6be2166a0",
+      "64879f7d6b960a01909762d911a32d4582c20010c5641ee90278b644a9e3b525",
       "64ec8d74fc49f8f57ad106f80930816233fa9ba89373fde68cdfd41b00caba67",
       "6557739a67283a8de383fc5c0997fbec7c5721a46f28f3235fc9607598d9016b",
+      "6ed0337140bd32b4adc5000f76333bd8ca6b2b2c9e0bc354335cf341456290e8",
+      "749ab2c0d06c42ae3b841b79e79875f02b3a042e43c92378cd28bd444c04d284",
+      "75ca3ca2ece243555f0ecd839c6a7bf275363c0f1b2c87ca3708d31e9f6af6c6",
+      "775cf3abc9be6786654245ad5389334705a826507743882cd3f472acd308dbba",
       "7ef4234357ba710298a9809ed79cbb0a0a3c450c07765fe3ebe0d72a4c8993ed",
       "83895be7a983fb6e64c5872854b4a2feb316620d61bb451a483e971aafb3e74f",
       "850f7dc43910ff890f8879c0ed26fe697c93a067ad93a7d50f466a7028a9bf4e",
       "91a73fd806ab2c005c13b4dc19130a884e909dea3f72d46e30266fe1a1f588d8",
+      "961eb43699731759fd0d04f177bb24f09971bddd41426702276e761269d0a5b9",
       "a093d3f5ecffec653f683e9abf3879067ff9ddd28a14f24949c975864ca83322",
       "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3",
       "a9f74d1ec36ebdeb2da3f6e5868090cd2a2d20b3dcca7b62f60304b1d3d9ef42",
       "ab54d31028582d8e67bea13e58bbdde856d8fdf13b1acbd6c7bccb012745a26b",
+      "ab6db599234d2636659cba1aa191bd014c3867d5cfade98ff694785c20c28fc6",
       "abeda62fefc1b342f793615a0217913d3b61eb67a0015c08d9f0dbcc5fa8b3fd",
       "aeb8abfdc4048619a1d433bbbdb53752bc5a4e944aed9a9a22d0c130c791f6d8",
+      "b9776d7ddf459c9ad5b0e1d6ac61e27befb5e99fd62446677600d7cacef544d0",
+      "bb0347a468d97e98a9c00e37cebec1ab930f6f1221cae0f1fbb92b07e1900ba2",
       "bca6842420dbe5146db60f6e644dd6c0559345246d3bd4d28a3894700fcc9c44",
       "c071cf5f5ed6f884cc70155b6f05f755fd46a302d05e4261b7e92ce878bbfed8",
+      "c1299854f2b209632ab22aeb848c24c2b02da4b37ecf93a830ee9c7f6f809924",
       "c68b4def889ec01b8da9dc0ff8b2d45795dcbaf0603ed16d20fa552b6be8af0d",
+      "d6838c357444c5ad16992daa4e21303cb3bca71e3b17a3dbdc4c91613d2fe0c6",
       "db2e7f1bd5ab9968ae76199b7cc74795ca7404d5a08d78567715ce532f9d2669",
       "e642b12901a6ee51456f654c48cd0aa6e90afd64e035afbc97cfc542209c70f9",
       "e6bb5689beec52c4672bd4df92c3613d128d30cdc2b704f76953fe43d89c4ae8",
@@ -677,9 +877,11 @@
       "226516ec0658295a845bd30a13302655690adff0fb20224e3f790041d8a2d49c",
       "29727e9f4489b58b66694a67b5dc43eab1a1f7b293d080d2445285c4494367e2",
       "32b3a81e462976a25f4588070add99c0e64e36aedb6ceb07e0a5bb4e2b5b17b7",
+      "37e839fefbc7f7132fa06d43cc461c50baa8c98331ee2f3f616bac36cc5c3527",
       "3c429c2273e651eb1f7a9dcd289449b18bf4abd58caa9de8834ec3a763b35c15",
       "3ea32a5b84a6fb3e04822c05964cc031716b5454879435718ee556e57b6e58dc",
       "4797c7aef1457415713009084e978703f4d47152adf2a4c9dbf261d3fb8fa72e",
+      "4bd5d385989229f039894f5b8bdf8f392fac7f4cd9ed150f6a1959059d4d6f04",
       "59cb5a589eeae465caadbf4f7eba2d2f691cd771ca63468ea3dd712a073ea59a",
       "5b944b16cc4e18e06114b1e418070c7f03048fb3a16145946cfd7b1e0e3cb2e8",
       "5d51a339ccff8d502e24893afb492f7d1e6d5559ba07a85e5a7a62a228dea272",
@@ -687,16 +889,21 @@
       "5f59a934b775aabfce7fb68b955c3bedd577848e7c7ac4eb4776605456f6941d",
       "64b9a9fb2663b88cf8a5821d11624df1a651802355cd7a300feebbd0841f7acd",
       "6dc0ab8da28d967cb6e9e7105b103ef3df54f7107f75d79357c5ad79f9f66e63",
+      "6f1e1bbc6addbe1abc2ef7fd0c407c8f73926592ebf39ecdcf2d9754b209e881",
+      "71bb145458382ca10ff96c9db0ea228fc49af20de4906012008f83dd8028b691",
       "7ccb8c1f197c8025f9c99e59eb42c472b31108440b53d32066702a1c175589b3",
       "82ec2d965e1ffd5531afa6ba107428f4ab30be0eefc2f491f98d7bab764144ed",
       "85cb081bf8e5cc7364f35f2c6246f34db22bb9b772f4d3e50fa2ed216d4b3082",
       "86faca5eafc43a2304e0f24efff15148bd2d61a0aea546bef2a139c21d1b318e",
       "9acfbb526660ce84a10099f3fc5783a097f91571b126dd0ef6a7defc0a6a050a",
       "ac2f660a9379239ba4def1f6bb8ff4956eaa7d3afdaf20973399285e7f2b4c08",
-      "c1e42285ecd2d7721068ac4c969a3633418991b42f65957c3be8fa697935d664",
       "cebd4c29c70c223dc6cd40c797f57da447d3d046321566301678553c53ed1a18",
+      "cec13325440c0cbf48bf8bfa665732fe7c0094039502e121865020c152db8016",
+      "d3fec85572665a6a21cbf818d7be63662db0055e418beefecf2065b5252be077",
+      "ddba26041c07f9266d382757c07ebb8fec27dc6c3f21ffea432904b955bb0864",
       "de0a15585afc3266e79be2d95b0c292c56f8e70eb47ee414c97f862bd6f181cd",
       "e375d54dfd012c689f041cd077b5998224380fee62be015afab5801908438946",
+      "e5bbae57075eca43cad00b5d8d4de8d2672439f16ffdfdc109623945a64503b2",
       "fc0f0c5f9d03cc5862a2b8e8393a199b3995df182dabd8b39362b8843a17dca0"
     ],
     "entities": [

@@ -12,9 +12,8 @@ wire layout. What is NOT: the Porter stems. They are hand-written below (the
 expected stem of each token), and every leg asserts its stemmer reproduces
 them.
 
-`query_stem_vectors` covers the query stop-word filter on stem tags
-(`BlindIndexer::query_stem_tags`). Its stop list is not copied into this file:
-it is read from query-blind-indices-v1.json, whose generator owns the list.
+A stop word gets no stem tag, on writes and on queries (scheme 1 has one stem
+function). The stop list below is part of the scheme and is frozen with it.
 
 Inputs: the public test mnemonic's keys, read from
 rust/totalreclaw-core/tests/fixtures/crypto_vectors.json. No real secret.
@@ -35,11 +34,23 @@ ROOT = Path(__file__).resolve().parents[3]
 CRYPTO = json.loads((ROOT / "rust/totalreclaw-core/tests/fixtures/crypto_vectors.json").read_text())
 OUT = Path(__file__).with_name("keyed-blind-indices-v1.json")
 
-# The query stop list, read from the unkeyed query fixture (one list, no copy).
-QUERY_STOP_WORDS = frozenset(
-    json.loads(Path(__file__).with_name("query-blind-indices-v1.json").read_text())["meta"]["stop_words"]
-)
-assert len(QUERY_STOP_WORDS) == 153, "query stop list changed size"
+# The stop list of scheme 1, frozen.
+STOP_WORDS = [
+    "i", "me", "my", "myself", "we", "our", "ours", "ourselves", "you", "your", "yours", "yourself",
+    "yourselves", "he", "him", "his", "himself", "she", "her", "hers", "herself", "it", "its",
+    "itself", "they", "them", "their", "theirs", "themselves", "what", "which", "who", "whom",
+    "this", "that", "these", "those", "am", "is", "are", "was", "were", "be", "been", "being",
+    "have", "has", "had", "having", "do", "does", "did", "doing", "a", "an", "the", "and", "but",
+    "if", "or", "because", "as", "until", "while", "of", "at", "by", "for", "with", "about",
+    "against", "between", "into", "through", "during", "before", "after", "above", "below", "to",
+    "from", "up", "down", "in", "out", "on", "off", "over", "under", "again", "further", "then",
+    "once", "here", "there", "when", "where", "why", "how", "all", "any", "both", "each", "few",
+    "more", "most", "other", "some", "such", "no", "nor", "not", "only", "own", "same", "so",
+    "than", "too", "very", "s", "t", "can", "will", "just", "don", "should", "now", "d", "ll", "m",
+    "o", "re", "ve", "y", "ain", "aren", "couldn", "didn", "doesn", "hadn", "hasn", "haven", "isn",
+    "ma", "mightn", "mustn", "needn", "shan", "shouldn", "wasn", "weren", "won", "wouldn",
+]
+assert len(set(STOP_WORDS)) == len(STOP_WORDS) == 153
 
 MNEMONIC = CRYPTO["key_derivation"]["mnemonic"]
 ENCRYPTION_KEY = bytes.fromhex(CRYPTO["key_derivation"]["encryption_key_hex"])
@@ -107,7 +118,8 @@ def normalize_entity(name: str) -> str:
     return unicodedata.normalize("NFC", "".join(c.lower() for c in collapsed))
 
 
-# (name, text, expected tokens, expected tag inputs = stem, or the token when the stem is < 2 bytes)
+# (name, text, expected tokens, expected tag inputs = stem of each token that is not a stop word,
+# or the token when the stem is < 2 bytes)
 # The stems are written by hand (Porter 1) and asserted by every leg.
 STEM_CASES = [
     ("plain", "prefers dark mode", ["prefers", "dark", "mode"], ["prefer", "dark", "mode"]),
@@ -115,7 +127,15 @@ STEM_CASES = [
     ("base_form", "prefer", ["prefer"], ["prefer"]),
     ("ties", "ties", ["ties"], ["ti"]),
     ("ies_short_stem_fallback", "ies", ["ies"], ["ies"]),
-    ("two_char_token", "is", ["is"], ["is"]),
+    ("two_char_token", "ok", ["ok"], ["ok"]),
+    ("stop_word_has_no_tag", "is", ["is"], []),
+    ("stop_words_dropped", "what is my favourite colour", ["what", "is", "my", "favourite", "colour"], ["favourit", "colour"]),
+    ("stop_words_only", "who am I", ["who", "am"], []),
+    ("capital_stop_word", "The Lisbon office", ["the", "lisbon", "office"], ["lisbon", "offic"]),
+    ("stop_word_next_to_punctuation", "it's the end", ["it", "the", "end"], ["end"]),
+    ("repeated_word", "did you plan the plan", ["did", "you", "plan", "the", "plan"], ["plan"]),
+    ("token_is_tested_not_stem_kept", "dos", ["dos"], ["do"]),
+    ("token_is_tested_not_stem_dropped", "does", ["does"], []),
     ("number", "2024", ["2024"], ["2024"]),
     ("phone", "555 123 4567", ["555", "123", "4567"], ["555", "123", "4567"]),
     ("nfc_cafe", "café", ["café"], ["café"]),
@@ -142,47 +162,9 @@ def stem_vectors():
     out = []
     for name, text, tokens, stems in STEM_CASES:
         assert tokenize(text) == tokens, (name, tokenize(text))
+        assert bool([t for t in tokens if t not in STOP_WORDS]) == bool(stems), name
         tags = sorted({tag("stem:", s) for s in stems})
         out.append({"name": name, "text": text, "tokens": tokens, "stem_inputs": sorted(set(stems)), "tags": tags})
-    return out
-
-
-# (name, query, hand-written (token, stem input) pairs, only_stop_words)
-# A token in QUERY_STOP_WORDS gets no stem tag; the filter tests the token, not
-# its stem. `pairs` covers every token that survives the filter, in token order.
-# When `only_stop_words` is set, no token survives and the query falls back to
-# the unfiltered stem tags, so `pairs` covers every token instead. The stems are
-# written by hand (Porter 1) and asserted by every leg.
-QUERY_STEM_CASES = [
-    ("stop_words_dropped", "what is my favourite colour", [("favourite", "favourit"), ("colour", "colour")], False),
-    ("all_stop_words_falls_back", "who am I", [("who", "who"), ("am", "am")], True),
-    ("capital_stop_word", "The Lisbon office", [("lisbon", "lisbon"), ("office", "offic")], False),
-    ("stop_word_next_to_punctuation", "it's the end", [("end", "end")], False),
-    ("repeated_word", "did you plan the plan", [("plan", "plan"), ("plan", "plan")], False),
-    ("empty", "", [], False),
-]
-
-
-def query_stem_vectors():
-    out = []
-    for name, query, pairs, only_stop in QUERY_STEM_CASES:
-        tokens = tokenize(query)
-        kept = [t for t in tokens if t not in QUERY_STOP_WORDS]
-        if only_stop:
-            # Every token is a stop word: the result is the unfiltered stem tags.
-            assert tokens and not kept, (name, tokens, kept)
-            kept = []
-            assert [p[0] for p in pairs] == tokens, (name, tokens)
-        else:
-            assert [p[0] for p in pairs] == kept, (name, kept)
-        inputs = sorted({stem for _, stem in pairs})
-        out.append({
-            "name": name,
-            "query": query,
-            "kept_tokens": kept,
-            "stem_inputs": inputs,
-            "tags": sorted({tag("stem:", s) for s in inputs}),
-        })
     return out
 
 
@@ -317,7 +299,6 @@ def wire_vectors():
 def main():
     stems = stem_vectors()
     ents = entity_vectors()
-    query_stems = query_stem_vectors()
     lsh = lsh_vector()
     doc = {
         "meta": {
@@ -329,11 +310,11 @@ def main():
             "lsh_seed_hex": LSH_SEED.hex(),
             "labels": LABELS,
             "second_encryption_key_hex": bytes(range(32)).hex(),
+            "stop_words": STOP_WORDS,
         },
         "keys": {"index_key_hex": INDEX_KEY.hex(), "lsh_bucket_key_hex": LSH_BUCKET_KEY.hex(), "fp_key_v2_hex": FP_KEY_V2.hex()},
         "hkdf_rfc5869_case3": {"ikm_hex": RFC3_IKM.hex(), "okm_first32_hex": RFC3_OKM[:64]},
         "stem_vectors": stems,
-        "query_stem_vectors": query_stems,
         "entity_vectors": ents,
         "marker": {"type": "digest", "tag": tag("type:", "digest")},
         "separation": {"value": "digest", "stem": tag("stem:", "digest"), "entity": tag("entity:", "digest"), "type": tag("type:", "digest")},
