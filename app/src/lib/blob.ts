@@ -88,3 +88,21 @@ export function readBlob(plaintext: string): MemoryClaimV1 | "digest" {
   if (!plaintext.trim()) throw new Error("no text");
   return { text: plaintext, type: MEMORY_TYPES_V1[0] } as MemoryClaimV1;
 }
+
+/**
+ * The whole stored object of a row that is not in the current format, so that an
+ * export loses nothing of an older or an unknown one. Plain text has no object.
+ */
+export function storedObject(plaintext: string): Record<string, unknown> | undefined {
+  let raw: Record<string, unknown>;
+  try {
+    raw = record(JSON.parse(plaintext));
+  } catch {
+    return undefined;
+  }
+  const current =
+    typeof raw.text === "string" &&
+    MEMORY_TYPES_V1.includes(raw.type as MemoryTypeV1) &&
+    (raw.schema_version === undefined || raw.schema_version === null || raw.schema_version === "1.0");
+  return !current && Object.keys(raw).length > 0 ? raw : undefined;
+}

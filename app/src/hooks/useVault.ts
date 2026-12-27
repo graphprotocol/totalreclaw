@@ -46,6 +46,8 @@ export interface VaultData {
   items: VaultItem[];
   /** Rows that could not be decrypted or hold no text. */
   unreadable: number;
+  /** More memories changed during the read than could be read again. */
+  changed?: boolean;
 }
 
 export function useVault(keys: SessionKeys | null) {
@@ -53,8 +55,9 @@ export function useVault(keys: SessionKeys | null) {
     queryKey: VAULT_QUERY_KEY,
     queryFn: async (): Promise<VaultData> => {
       if (!keys) return { items: [], unreadable: 0 };
-      const raw = await exportAllFacts(keys);
-      return decryptVault(raw, keys);
+      let changed = false;
+      const raw = await exportAllFacts(keys, undefined, { onChanged: () => (changed = true) });
+      return { ...decryptVault(raw, keys), changed };
     },
     enabled: !!keys,
     staleTime: 30_000,

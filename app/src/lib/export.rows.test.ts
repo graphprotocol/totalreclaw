@@ -42,7 +42,7 @@ const facts: RawFact[] = rows.map((r) => ({
 
 describe("export of the shared rows", () => {
   const vault = decryptVault(facts, KEYS);
-  const file = JSON.parse(toExportJson(vault.items, new Date(), vault.unreadable)) as {
+  const file = JSON.parse(toExportJson(vault.items, new Date(), { unreadable: vault.unreadable })) as {
     incomplete?: boolean;
     unreadable?: number;
     facts: Array<Record<string, unknown>>;
@@ -65,6 +65,6 @@ describe("export of the shared rows", () => {
   it("says that it is incomplete, and how many rows are missing", () => {
     const missing = rows.filter((r) => r.expect === "unreadable").length;
     expect(file).toMatchObject({ incomplete: true, unreadable: missing });
-    expect(toExportMarkdown(vault.items, new Date(), vault.unreadable)).toContain("INCOMPLETE: 1 memory");
+    expect(toExportMarkdown(vault.items, new Date(), { unreadable: vault.unreadable })).toContain(`INCOMPLETE: ${missing} memories`);
   });
 });

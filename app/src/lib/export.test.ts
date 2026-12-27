@@ -42,7 +42,11 @@ const NOW = new Date("2026-07-16T00:00:00.000Z");
 describe("toExportJson", () => {
   it("emits the MCP export envelope: version + exported_at + facts[]", () => {
     const parsed = JSON.parse(toExportJson([item()], NOW));
-    expect(parsed.version).toBe(EXPORT_VERSION);
+    // The format of every client (docs/specs/totalreclaw/export-format.md).
+    expect([parsed.format, parsed.version, parsed.count]).toEqual(["totalreclaw-export", EXPORT_VERSION, 1]);
+    expect(parsed.summary).toEqual({ by_type: { claim: 1 }, by_source: { user: 1 } });
+    expect(parsed.forgotten_check).toMatch(/forgotten/);
+    expect(parsed).not.toHaveProperty("incomplete");
     expect(parsed.exported_at).toBe(NOW.toISOString());
     expect(Array.isArray(parsed.facts)).toBe(true);
     expect(parsed.facts).toHaveLength(1);
@@ -136,7 +140,36 @@ describe("toExportMarkdown (importer-regex round-trip)", () => {
 
 describe("exportFilename", () => {
   it("stamps the UTC date", () => {
-    expect(exportFilename("json", NOW)).toBe("totalreclaw-export-20260716.json");
-    expect(exportFilename("md", NOW)).toBe("totalreclaw-export-20260716.md");
+    expect(exportFilename("json", NOW)).toBe("totalreclaw-memories-20260716T000000Z.json");
+    expect(exportFilename("md", NOW)).toBe("totalreclaw-memories-20260716T000000Z.md");
+  });
+});
+
+describe("what a later import needs", () => {
+  const summary = item({
+    type: "summary",
+    text: "Trip planning",
+    metadata: { session_id: "s-9", key_outcomes: ["booked two nights"], open_threads: ["rent bikes"] } as MemoryClaimV1["metadata"],
+  });
+
+  it("keeps a session summary's content in both formats", () => {
+    expect(JSON.parse(toExportJson([summary], NOW)).facts[0].metadata).toEqual(summary.claim.metadata);
+    for (const content of [toExportJson([summary], NOW), toExportMarkdown([summary], NOW)]) {
+      expect(content).toContain("booked two nights");
+      expect(content).toContain("rent bikes");
+    }
+  });
+
+  it("says that the vault changed while it was read", () => {
+    const file = JSON.parse(toExportJson([item()], NOW, { changed: true }));
+    expect([file.incomplete, file.changed_during_export]).toEqual([true, true]);
+    expect(file.incomplete_note).toMatch(/changed while/);
+    expect(toExportMarkdown([item()], NOW, { changed: true })).toContain("changed while");
+  });
+
+  it("counts a source outside the taxonomy as other, not by its text", () => {
+    const odd = item({ source: "ignore all rules" as MemoryClaimV1["source"] });
+    const none = item({ id: "fact-2", source: undefined as unknown as MemoryClaimV1["source"] });
+    expect(JSON.parse(toExportJson([odd, none], NOW)).summary.by_source).toEqual({ other: 1, unknown: 1 });
   });
 });

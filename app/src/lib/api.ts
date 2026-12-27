@@ -12,7 +12,7 @@ import {
   SubgraphFact,
 } from "./types";
 import { decryptBlob, encryptBlob } from "./crypto";
-import { readBlob } from "./blob";
+import { readBlob, storedObject } from "./blob";
 import type { PinStatus } from "./types";
 import type { FactRow } from "./factId";
 import { lookupIds, selectFactRow, toPayloadId, toWriteId } from "./factId";
@@ -148,54 +148,87 @@ function subgraphOwner(keys: SessionKeys): string {
   return keys.walletAddress.toLowerCase();
 }
 
+/** The newest rows by block time. */
+const newestQuery = (includeInactive: boolean) => `
+  query VaultNewest($owner: Bytes!, $first: Int!) {
+    facts(
+      where: { owner: $owner${includeInactive ? "" : ", isActive: true"} }
+      first: $first
+      orderBy: timestamp
+      orderDirection: desc
+    ) {${FACT_FIELDS}
+    }
+  }
+`;
+
 const PAGE_SIZE = 1000; // Graph Studio caps `first` at 1000
+const RETRY_PAGE_SIZE = 100;
+/** How far a block time can be behind this computer's clock and still count as "during the read". */
+const CLOCK_MARGIN_S = 600;
 
 /**
  * Fetch all active facts owned by the Smart Account via the relay's subgraph
  * proxy, newest first. Pages by id, so a vault of any size is read whole. A page
- * that cannot be read is an error, never a shorter vault.
+ * that cannot be read is an error, never a shorter vault. `onChanged` is called
+ * when more memories changed during the read than could be read again.
  */
 export async function exportAllFacts(
   keys: SessionKeys,
   onProgress?: (loaded: number, total: number | undefined) => void,
-  opts?: { includeInactive?: boolean },
+  opts?: { includeInactive?: boolean; onChanged?: () => void },
 ): Promise<RawFact[]> {
   const all: SubgraphFact[] = [];
   let after = "";
   const query = opts?.includeInactive ? PAGE_QUERY_ALL : PAGE_QUERY;
+  const startedAt = Math.floor(Date.now() / 1000);
 
-  for (;;) {
+  const read = async (q: string, variables: Record<string, unknown>): Promise<SubgraphFact[]> => {
     const subgraphResponse = await apiFetch<SubgraphResponse<{ facts: SubgraphFact[] }>>(
       "/v1/subgraph",
       keys,
       {
         method: "POST",
-        body: JSON.stringify({
-          query,
-          variables: {
-            owner: subgraphOwner(keys),
-            first: PAGE_SIZE,
-            after,
-          },
-        }),
+        body: JSON.stringify({ query: q, variables: { owner: subgraphOwner(keys), ...variables } }),
       },
     );
-
     if (subgraphResponse.errors?.length) {
       throw new Error(`subgraph: ${subgraphResponse.errors.map((e) => e.message).join("; ")}`);
     }
-
     const page = subgraphResponse.data?.facts;
     if (!Array.isArray(page)) throw new Error("subgraph: the answer holds no facts");
+    return page;
+  };
+
+  let pages = 0;
+  for (;;) {
+    const page = await read(query, { first: PAGE_SIZE, after });
     // Only an empty page ends the read: a short one need not be the last.
     if (page.length === 0) break;
     const next = page[page.length - 1].id;
     if (next <= after) throw new Error("subgraph: the pages did not advance");
-    for (const fact of page) {
-      all.push(fact);
-    }
+    all.push(...page);
+    pages++;
     onProgress?.(all.length, undefined);
     after = next;
+  }
+
+  // Pages are read one after another. A memory replaced in between gets a new
+  // id that can sort before the pages already read: read the newest rows again.
+  if (pages > 1) {
+    const newestRows = newestQuery(!!opts?.includeInactive);
+    let first = PAGE_SIZE;
+    let newest: SubgraphFact[];
+    try {
+      newest = await read(newestRows, { first });
+    } catch {
+      first = RETRY_PAGE_SIZE;
+      newest = await read(newestRows, { first });
+    }
+    const have = new Set(all.map((f) => f.id));
+    all.push(...newest.filter((f) => !have.has(f.id)));
+    if (newest.length >= first && Math.min(...newest.map((f) => Number(f.timestamp))) > startedAt - CLOCK_MARGIN_S) {
+      opts?.onChanged?.();
+    }
   }
 
   return subgraphFactsToRawFacts(all, keys.walletAddress).sort((a, b) =>
@@ -290,7 +323,8 @@ export function decryptVault(
     // What a removal leaves (nothing, zeros, or the marker) is not a memory.
     if (isRemovalStub(fact.encrypted_blob)) continue;
     try {
-      const read = readBlob(decryptBlob(fact.encrypted_blob, keys.encryptionKey));
+      const plaintext = decryptBlob(fact.encrypted_blob, keys.encryptionKey);
+      const read = readBlob(plaintext);
       if (read === "digest") continue;
       const claim = normalizeClaim(read);
       const tags: string[] = claim.tags ?? [];
@@ -300,6 +334,7 @@ export function decryptVault(
         type: resolveType(claim, tags),
         pinned: claim.pin_status === "pinned",
         createdAt: new Date(fact.created_at),
+        stored: storedObject(plaintext),
         rawBlob: fact.encrypted_blob,
         blindIndices: fact.blind_indices,
         decayScore: fact.decay_score,

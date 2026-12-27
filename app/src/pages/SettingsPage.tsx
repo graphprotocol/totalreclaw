@@ -5,7 +5,7 @@ import { useCrypto } from "../contexts/CryptoContext";
 import { useVault } from "../hooks/useVault";
 import { getAccount } from "../lib/api";
 import { AppHeader } from "../components/AppHeader";
-import { toExportJson, toExportMarkdown, exportFilename, incompleteNote } from "../lib/export";
+import { toExportJson, toExportMarkdown, exportFilename, missingNotes, FORGOTTEN_NOTE, type ExportGaps } from "../lib/export";
 import { download } from "../lib/download";
 import type { VaultItem } from "../lib/types";
 import {
@@ -19,19 +19,19 @@ import {
 } from "../lib/recoveryStatusCopy";
 
 /** Sensitive-action gate (#323): the file is unencrypted plaintext. */
-function confirmThenExport(items: VaultItem[], unreadable: number, format: "json" | "md") {
-  const missing = unreadable > 0 ? `${incompleteNote(unreadable)}\n\n` : "";
+function confirmThenExport(items: VaultItem[], gaps: ExportGaps, format: "json" | "md") {
+  const missing = missingNotes(gaps).map((n) => `${n}\n\n`).join("");
   if (
     !confirm(
-      `${missing}Export ${items.length} memories as ${format === "json" ? ".json" : ".md"}? The file is UNENCRYPTED — anyone who opens it can read your memories. Keep it somewhere safe.`,
+      `${missing}Export ${items.length} memories as ${format === "json" ? ".json" : ".md"}? The file is UNENCRYPTED — anyone who opens it can read your memories. Move it to a safe place and delete it when you no longer need it.`,
     )
   ) {
     return;
   }
   if (format === "json") {
-    download(exportFilename("json"), toExportJson(items, new Date(), unreadable), "application/json");
+    download(exportFilename("json"), toExportJson(items, new Date(), gaps), "application/json");
   } else {
-    download(exportFilename("md"), toExportMarkdown(items, new Date(), unreadable), "text/markdown");
+    download(exportFilename("md"), toExportMarkdown(items, new Date(), gaps), "text/markdown");
   }
 }
 
@@ -49,7 +49,7 @@ export function SettingsPage() {
   const navigate = useNavigate();
   const { data, isFetching, isError, refetch } = useVault(keys);
   const items = data?.items ?? [];
-  const unreadable = data?.unreadable ?? 0;
+  const gaps: ExportGaps = { unreadable: data?.unreadable ?? 0, changed: data?.changed };
   // An older read must not become the export: it can lack the newest memories.
   const canExport = items.length > 0 && !isFetching && !isError;
   const { data: account } = useQuery({
@@ -127,21 +127,27 @@ export function SettingsPage() {
               </button>
             </p>
           )}
-          {unreadable > 0 && (
-            <p role="alert" className="mt-2 font-semibold text-clay-deep">
-              {incompleteNote(unreadable)}
+          {missingNotes(gaps).map((note) => (
+            <p key={note} role="alert" className="mt-2 font-semibold text-clay-deep">
+              {note}
             </p>
+          ))}
+          {!isFetching && !isError && items.length === 0 && !gaps.unreadable && (
+            <p className="mt-2">There are no memories to export.</p>
           )}
+          <p className="mt-2 text-sm text-ink-muted">
+            Memories saved in the last few minutes may not be in it yet. {FORGOTTEN_NOTE}
+          </p>
           <div className="mt-3 flex gap-2">
             <button
-              onClick={() => confirmThenExport(items, unreadable, "json")}
+              onClick={() => confirmThenExport(items, gaps, "json")}
               disabled={!canExport}
               className="rounded-control bg-clay px-4 py-2 text-sm font-semibold text-warm-white hover:bg-clay-deep disabled:opacity-40"
             >
               Export .json
             </button>
             <button
-              onClick={() => confirmThenExport(items, unreadable, "md")}
+              onClick={() => confirmThenExport(items, gaps, "md")}
               disabled={!canExport}
               className="rounded-control bg-surface px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline hover:ring-clay disabled:opacity-40"
             >

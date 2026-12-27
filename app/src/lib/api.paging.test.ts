@@ -18,7 +18,10 @@ const row = (i: number) => ({
 function serve(total: number, fail?: () => Response, cap = 1000) {
   const all = Array.from({ length: total }, (_, i) => row(i));
   const fn = vi.fn(async (_url: unknown, init?: RequestInit) => {
-    const { variables } = JSON.parse(String(init?.body)) as { variables: { first: number; after?: string; skip?: number } };
+    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: { first: number; after?: string; skip?: number } };
+    if (/orderBy: timestamp/.test(query)) {
+      return new Response(JSON.stringify({ data: { facts: [...all].reverse().slice(0, Math.min(variables.first, cap)) } }));
+    }
     if ((variables.skip ?? 0) > 5000) return new Response(JSON.stringify({ errors: [{ message: "skip too large" }] }));
     if (fail && variables.after) return fail();
     const from = all.filter((r) => r.id > (variables.after ?? ""));
@@ -47,6 +50,30 @@ describe("exportAllFacts", () => {
   it("is an error when the pages do not advance", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: { facts: [row(1)] } }))));
     await expect(exportAllFacts(KEYS)).rejects.toThrow(/did not advance/);
+  });
+
+  /** A walk of two pages, then the newest rows as given. */
+  function serveChanging(newest: unknown[]) {
+    serve(1500);
+    const walk = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) =>
+      /orderBy: timestamp/.test(String(init.body)) ? new Response(JSON.stringify({ data: { facts: newest } })) : walk(url, init)));
+  }
+  const justNow = (i: number) => ({ ...row(i), id: `a-new-${String(i).padStart(5, "0")}`, timestamp: String(Math.floor(Date.now() / 1000)) });
+
+  it("adds a row replaced between two pages", async () => {
+    serveChanging([justNow(1), row(1499)]);
+    const onChanged = vi.fn();
+    const facts = await exportAllFacts(KEYS, undefined, { onChanged });
+    expect(facts).toHaveLength(1501);
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it("says that the vault changed when the newest rows are all new", async () => {
+    serveChanging(Array.from({ length: 1000 }, (_, i) => justNow(i)));
+    const onChanged = vi.fn();
+    await exportAllFacts(KEYS, undefined, { onChanged });
+    expect(onChanged).toHaveBeenCalled();
   });
 
   it.each([

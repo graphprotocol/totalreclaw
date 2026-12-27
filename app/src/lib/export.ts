@@ -14,14 +14,16 @@
  * Everything here is pure serialization of already-decrypted items; the
  * plaintext never leaves the browser.
  */
+import { MEMORY_SOURCES } from "./types";
 import type { VaultItem } from "./types";
 
-export const EXPORT_VERSION = "1.0.0";
+/** `totalreclaw-export` version 1: docs/specs/totalreclaw/export-format.md. */
+export const EXPORT_VERSION = 1;
 
-/** `totalreclaw-export-YYYYMMDD.<ext>` (UTC date). */
+/** `totalreclaw-memories-<YYYYMMDDTHHMMSSZ>.<ext>` (UTC), the name of every client. */
 export function exportFilename(ext: "json" | "md", now: Date = new Date()): string {
-  const ymd = now.toISOString().slice(0, 10).replace(/-/g, "");
-  return `totalreclaw-export-${ymd}.${ext}`;
+  const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  return `totalreclaw-memories-${stamp}.${ext}`;
 }
 
 /** v1 importance is a 1–10 integer; default to the rubric midpoint. */
@@ -61,11 +63,9 @@ function exportedFact(item: VaultItem): Record<string, unknown> {
   }
   if (c.metadata?.session_id) base.session_id = c.metadata.session_id;
   if (c.metadata?.import_source) base.import_source = c.metadata.import_source;
-  base.metadata = {
-    tags: c.tags ?? [],
-    source: c.source,
-    ...(c.metadata?.session_id ? { session_id: c.metadata.session_id } : {}),
-  };
+  // As stored: a session summary keeps much of its content here.
+  base.metadata = c.metadata ?? { tags: c.tags ?? [], source: c.source };
+  if (item.stored) base.stored = item.stored;
   return base;
 }
 
@@ -75,12 +75,53 @@ export const incompleteNote = (unreadable: number): string =>
     unreadable === 1 ? "is" : "are"
   } NOT in this export.`;
 
-export function toExportJson(items: VaultItem[], now: Date = new Date(), unreadable = 0): string {
+export const CHANGED_NOTE =
+  "INCOMPLETE: the memories changed while they were read, so this export may miss some. Export again.";
+
+/** A browser has no access to the list an agent keeps of forgotten memories. */
+export const FORGOTTEN_NOTE =
+  "This app cannot read your agent's list of forgotten memories: a forgotten memory is left out only when it was removed from the vault.";
+
+/** Why an export may miss something. */
+export interface ExportGaps {
+  unreadable?: number;
+  /** More memories changed during the read than could be read again. */
+  changed?: boolean;
+}
+
+export const missingNotes = (gaps: ExportGaps): string[] => [
+  ...(gaps.unreadable ? [incompleteNote(gaps.unreadable)] : []),
+  ...(gaps.changed ? [CHANGED_NOTE] : []),
+];
+
+const SOURCES: string[] = [...MEMORY_SOURCES, "unknown"];
+
+function summarize(items: VaultItem[]): Record<string, Record<string, number>> {
+  const byType: Record<string, number> = {};
+  const bySource: Record<string, number> = {};
+  for (const item of items) {
+    byType[item.type] = (byType[item.type] ?? 0) + 1;
+    // A stored source is free text; only the names of the taxonomy are repeated here.
+    const stored = item.stored?.source ?? item.claim.source;
+    const source = item.claim.source === undefined ? "unknown" : SOURCES.includes(String(stored)) ? String(stored) : "other";
+    bySource[source] = (bySource[source] ?? 0) + 1;
+  }
+  return { by_type: byType, by_source: bySource };
+}
+
+export function toExportJson(items: VaultItem[], now: Date = new Date(), gaps: ExportGaps = {}): string {
+  const missing = missingNotes(gaps);
   return JSON.stringify(
     {
+      format: "totalreclaw-export",
       version: EXPORT_VERSION,
       exported_at: now.toISOString(),
-      ...(unreadable > 0 ? { incomplete: true, unreadable } : {}),
+      count: items.length,
+      ...(gaps.unreadable ? { unreadable: gaps.unreadable } : {}),
+      ...(gaps.changed ? { changed_during_export: true } : {}),
+      ...(missing.length ? { incomplete: true, incomplete_note: missing.join(" ") } : {}),
+      forgotten_check: FORGOTTEN_NOTE,
+      summary: summarize(items),
       facts: items.map(exportedFact),
     },
     null,
@@ -88,14 +129,14 @@ export function toExportJson(items: VaultItem[], now: Date = new Date(), unreada
   );
 }
 
-export function toExportMarkdown(items: VaultItem[], now: Date = new Date(), unreadable = 0): string {
+export function toExportMarkdown(items: VaultItem[], now: Date = new Date(), gaps: ExportGaps = {}): string {
   const lines: string[] = [
     `# TotalReclaw Export`,
     ``,
     `**Exported:** ${now.toISOString()}`,
     `**Total Facts:** ${items.length}`,
     ``,
-    ...(unreadable > 0 ? [`**${incompleteNote(unreadable)}**`, ``] : []),
+    ...[...missingNotes(gaps).map((n) => `**${n}**`), FORGOTTEN_NOTE].flatMap((n) => [n, ``]),
     `---`,
     ``,
   ];
@@ -112,6 +153,10 @@ export function toExportMarkdown(items: VaultItem[], now: Date = new Date(), unr
     if (c.reasoning) lines.push(`- **Reasoning:** ${c.reasoning}`);
     if (c.volatility) lines.push(`- **Volatility:** ${c.volatility}`);
     if (c.tags?.length) lines.push(`- **Tags:** ${c.tags.join(", ")}`);
+    for (const [key, value] of Object.entries(c.metadata ?? {})) {
+      const shown = typeof value === "string" ? value : JSON.stringify(value);
+      lines.push(`- **${key}:** ${shown.replace(/\s+/g, " ")}`);
+    }
     lines.push(``);
     lines.push(`ID: \`${item.id}\``);
     lines.push(``);

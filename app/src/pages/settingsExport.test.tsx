@@ -45,4 +45,12 @@ describe("Settings export", () => {
     await show({ data: { items: [{}], unreadable: 2 } });
     expect(host.textContent).toContain("INCOMPLETE: 2 memories");
   });
+  it("says that an empty vault has nothing to export", async () => {
+    await show({ data: { items: [], unreadable: 0 } });
+    expect(host.textContent).toContain("There are no memories to export");
+  });
+  it("says that the vault changed while it was read", async () => {
+    await show({ data: { items: [{}], unreadable: 0, changed: true } });
+    expect(host.textContent).toContain("changed while they were read");
+  });
 });
