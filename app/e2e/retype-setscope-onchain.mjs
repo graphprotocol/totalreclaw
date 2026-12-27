@@ -7,7 +7,8 @@
  * rebuild the claim (full carry-forward + metadata verbatim, core-validated,
  * pin_status carried forward per #117) → re-encrypt → [tombstone(old,v4),
  * newClaim(v4)] in ONE UserOp via encodeBatchCallTo → relay /v1/bundler →
- * subgraph. Embedding + blind indices copied forward and asserted byte-equal.
+ * subgraph. The embedding is copied forward and asserted byte-equal; the keyed
+ * tags are built again. Needs a subgraph with `indexScheme`.
  *
  * Flow: write Crystal-shaped fact → retype claim→preference → set_scope
  * →health → set_scope →"unspecified" (field OMITTED) → pin → retype while
@@ -34,6 +35,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { applySponsorship, checkedNonce } from "./sponsor.mjs";
+import { INDEX_SCHEME_HEADER, keyedIndex, encryptedTestEmbedding } from "./keyed.mjs";
 
 const require = createRequire(import.meta.url);
 const core = require("@totalreclaw/core");
@@ -79,6 +81,7 @@ async function relayFetch(path, opts = {}, authKeyHex, wallet) {
     "Content-Type": "application/json",
     "X-TotalReclaw-Client": "ts-spa-vault",
     "X-TotalReclaw-Test": "true",
+    ...(path === "/v1/subgraph" ? INDEX_SCHEME_HEADER : {}),
     ...(authKeyHex ? { Authorization: `Bearer ${authKeyHex}` } : {}),
     ...(wallet ? { "X-Wallet-Address": wallet } : {}),
     ...(opts.headers || {}),
@@ -96,6 +99,7 @@ async function bundlerRpc(authKeyHex, wallet, method, params) {
       "Content-Type": "application/json",
       "X-TotalReclaw-Client": "ts-spa-vault",
       "X-TotalReclaw-Test": "true",
+      ...INDEX_SCHEME_HEADER,
       Authorization: `Bearer ${authKeyHex}`,
       "X-Wallet-Address": wallet,
     },
@@ -127,7 +131,7 @@ async function factById(authKeyHex, wallet, id) {
   const data = await subgraphQuery(
     authKeyHex,
     wallet,
-    `query F($ids: [ID!]!, $owner: Bytes!) { facts(where: { id_in: $ids, owner: $owner }, first: 5) { id owner isActive encryptedBlob encryptedEmbedding blindIndexEntries { hash } } }`,
+    `query F($ids: [ID!]!, $owner: Bytes!) { facts(where: { id_in: $ids, owner: $owner }, first: 5) { id owner isActive encryptedBlob encryptedEmbedding indexScheme } }`,
     { ids, owner },
   );
   const rows = data.facts ?? [];
@@ -271,6 +275,7 @@ async function supersede(oldFactId, mutation, sourceTag, ctx) {
   const { authKeyHex, wallet, keys, dataEdge } = ctx;
   const oldFact = await factById(authKeyHex, wallet, oldFactId);
   if (!oldFact) throw new Error(`fact ${oldFactId} not found`);
+  if (oldFact.indexScheme !== 1) throw new Error(`fact ${oldFactId} is not stored keyed`);
   const plaintext = decryptHexBlob(oldFact.encryptedBlob, keys.encryption_key);
   const current = JSON.parse(plaintext);
 
@@ -292,17 +297,16 @@ async function supersede(oldFactId, mutation, sourceTag, ctx) {
   });
   const blobHex = Buffer.from(core.encrypt(canonicalJson, keys.encryption_key), "base64").toString("hex");
 
-  const tombstone = core.encodeTombstoneProtobuf(oldFactId, wallet, 4);
-  const newFactPayload = core.encodeFactProtobuf(
+  const tombstone = core.encodeTombstoneProtobufKeyed(oldFactId, wallet);
+  const newFactPayload = core.encodeFactProtobufKeyed(
     JSON.stringify({
       id: newId,
       timestamp: new Date().toISOString(),
       owner: wallet,
       encrypted_blob_hex: blobHex,
-      blind_indices: (oldFact.blindIndexEntries ?? []).map((e) => e.hash), // copied forward
+      ...keyedIndex(core, keys, JSON.parse(canonicalJson).text, oldFact.encryptedEmbedding), // built again
       decay_score: 1.0,
       source: sourceTag,
-      content_fp: "",
       agent_id: "ts-spa-vault",
       encrypted_embedding: oldFact.encryptedEmbedding ?? null, // copied forward
       version: 4,
@@ -352,6 +356,7 @@ const evidence = {};
 try {
   const { mnemonic, fresh } = loadOrCreateMnemonic();
   const keys = core.deriveKeysFromMnemonic(mnemonic);
+  keys.lsh_seed = core.deriveLshSeed(mnemonic, keys.salt);
   const eoa = core.deriveEoa(mnemonic); // private_key NEVER logged
   const authKeyHex = keys.auth_key;
   const authKeyHash = createHash("sha256").update(Buffer.from(authKeyHex, "hex")).digest("hex");
@@ -388,7 +393,7 @@ try {
   const ctx = { authKeyHex, wallet, eoa, keys, dataEdge };
 
   // 1. WRITE a Crystal-shaped `claim` fact (metadata is the preservation
-  //    proof) with a marker embedding so copy-forward is byte-assertable.
+  //    proof) with a made-up embedding so copy-forward is byte-assertable.
   const factId = randomUUID();
   const sessionId = randomUUID();
   const metadata = {
@@ -408,19 +413,18 @@ try {
     importance: 7,
     metadata,
   };
-  const markerEmbedding = `a2p3E2Eembedding${factId.replaceAll("-", "")}`;
+  const markerEmbedding = encryptedTestEmbedding(core, keys);
   const encB64 = core.encrypt(JSON.stringify(claim), keys.encryption_key);
   const writeCalldata = core.encodeSingleCallTo(
-    core.encodeFactProtobuf(
+    core.encodeFactProtobufKeyed(
       JSON.stringify({
         id: factId,
         timestamp: claim.created_at,
         owner: wallet,
         encrypted_blob_hex: Buffer.from(encB64, "base64").toString("hex"),
-        blind_indices: core.generateBlindIndices(claim.text),
+        ...keyedIndex(core, keys, claim.text, markerEmbedding),
         decay_score: 1.0,
         source: "user",
-        content_fp: core.generateContentFingerprint(claim.text, keys.dedup_key),
         agent_id: "a2-p3-e2e",
         encrypted_embedding: markerEmbedding,
         version: 4,
@@ -439,7 +443,7 @@ try {
   });
   check("fact indexed as isActive:true before retype", !!indexedOld);
   const oldEmbedding = indexedOld?.encryptedEmbedding ?? null;
-  check("old fact carries the marker encryptedEmbedding", oldEmbedding === markerEmbedding);
+  check("old fact carries the written encryptedEmbedding", oldEmbedding === markerEmbedding);
   const shape = { metadata, oldEmbedding };
 
   // 2. RETYPE claim → preference.
@@ -496,7 +500,7 @@ try {
   const survivors = [retypePinned.newId].filter(Boolean);
   if (survivors.length > 0) {
     const payloads = survivors.map((id) =>
-      Buffer.from(core.encodeTombstoneProtobuf(id, wallet, 4)).toString("hex"),
+      Buffer.from(core.encodeTombstoneProtobufKeyed(id, wallet)).toString("hex"),
     );
     const cleanupCalldata =
       payloads.length === 1

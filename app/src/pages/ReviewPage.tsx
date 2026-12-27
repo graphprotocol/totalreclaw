@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { useCrypto } from "../contexts/CryptoContext";
 import { useVaultHistory } from "../hooks/useVault";
+import { LoadError } from "../components/LoadError";
 import { listChangedChains } from "../lib/vault/lineage";
 import { AppHeader } from "../components/AppHeader";
 import { relativeDate } from "../lib/format";
@@ -21,7 +22,7 @@ function NeedsYouCard({ item }: { item: VaultItem }) {
         {item.claim.text}
       </p>
       <p className="mt-1 text-xs text-ink-muted">
-        Last touched {relativeDate(item.createdAt)} · marked {item.claim.volatility ?? "updatable"}
+        From {relativeDate(item.createdAt)} · marked {item.claim.volatility ?? "updatable"}
       </p>
       <div className="mt-3 flex gap-2">
         <button
@@ -53,7 +54,7 @@ function ChangedCard({ chain }: { chain: VaultItem[] }) {
         {latest.claim.text}
       </p>
       <p className="mt-1 text-xs text-ink-muted">
-        Replaced {earlier} earlier version{earlier > 1 ? "s" : ""} · {relativeDate(latest.createdAt)}
+        Replaced {earlier} earlier version{earlier > 1 ? "s" : ""} · {relativeDate(latest.writtenAt ?? latest.createdAt)}
       </p>
       <Link
         to={`/lineage/${latest.claim.id}`}
@@ -67,7 +68,7 @@ function ChangedCard({ chain }: { chain: VaultItem[] }) {
 
 export function ReviewPage() {
   const { keys } = useCrypto();
-  const { data: history = [], isLoading } = useVaultHistory(keys);
+  const { data: history = [], isLoading, error } = useVaultHistory(keys);
 
   const stale = useMemo(
     () =>
@@ -81,7 +82,7 @@ export function ReviewPage() {
   );
   const changed = useMemo(() => listChangedChains(history).slice(0, 6), [history]);
 
-  const nothing = !isLoading && stale.length === 0 && changed.length === 0;
+  const nothing = !isLoading && !error && stale.length === 0 && changed.length === 0;
 
   return (
     <div className="min-h-screen bg-warm-white">
@@ -91,6 +92,7 @@ export function ReviewPage() {
         <p className="mt-1 text-ink-muted">What your memory needs from you — and what was handled for you.</p>
 
         {isLoading && <p className="mt-8 text-sm text-ink-muted">Checking your memory…</p>}
+        <LoadError error={error} />
 
         {nothing && (
           <div className="mt-10 rounded-card bg-surface p-8 text-center shadow-soft">

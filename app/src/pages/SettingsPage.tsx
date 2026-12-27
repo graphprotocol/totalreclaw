@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useCrypto } from "../contexts/CryptoContext";
 import { useVault } from "../hooks/useVault";
+import { LoadError } from "../components/LoadError";
 import { getAccount } from "../lib/api";
 import { AppHeader } from "../components/AppHeader";
 import { toExportJson, toExportMarkdown, exportFilename } from "../lib/export";
@@ -46,7 +47,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 export function SettingsPage() {
   const { keys, smartAccount, chainId, forgetDevice } = useCrypto();
   const navigate = useNavigate();
-  const { data } = useVault(keys);
+  const { data, error } = useVault(keys);
   const items = data?.items ?? [];
   const { data: account } = useQuery({
     queryKey: ["billing", smartAccount],
@@ -130,6 +131,7 @@ export function SettingsPage() {
               Export .md
             </button>
           </div>
+          <LoadError error={error} />
         </Section>
 
         <Section title="Paired agents">

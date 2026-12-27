@@ -163,6 +163,7 @@ function reconcileSupersession(
                   type: result.newClaim?.type ?? it.type,
                   pinned: result.newClaim?.pin_status === "pinned",
                   rawBlob: result.newBlobHex ?? it.rawBlob,
+                  writtenAt: new Date(),
                 }
               : it,
           ),
