@@ -379,6 +379,8 @@ let importWaits = false;
 let pendingRegistration: (() => Promise<void>) | null = null;
 let registrationTriedAt = 0;
 let registrationRun: Promise<void> | null = null;
+/** The last registration got no answer: a write does not wait on such a relay. */
+let registrationUnanswered = false;
 
 /** True while set up, but there is no address yet, or a new user is not registered. */
 function memoryUnreachable(): boolean {
@@ -391,15 +393,20 @@ function noAnswer(err: unknown): boolean {
   return err instanceof TypeError || (err as { name?: string } | null)?.name === 'TimeoutError';
 }
 
-/** A new user waits for it: without it nothing works. Others go on. */
-async function registerAgain(logger: OpenClawPluginApi['logger']): Promise<void> {
+/**
+ * A new user waits for it: without it nothing works. Others go on, unless
+ * `now` (a write): then it is sent at once and waited for.
+ */
+async function registerAgain(logger: OpenClawPluginApi['logger'], now = false): Promise<void> {
   if (!pendingRegistration) return;
-  if (!registrationRun && Date.now() - registrationTriedAt >= INIT_RETRY_MS) {
+  if (!registrationRun && (now || Date.now() - registrationTriedAt >= INIT_RETRY_MS)) {
     registrationRun = pendingRegistration()
       .then(() => {
         pendingRegistration = null;
+        registrationUnanswered = false;
       })
       .catch((err: unknown) => {
+        registrationUnanswered = noAnswer(err);
         logger.warn(`Relay registration failed again: ${failureLabel(err)}`);
       })
       .finally(() => {
@@ -407,7 +414,7 @@ async function registerAgain(logger: OpenClawPluginApi['logger']): Promise<void>
         registrationRun = null;
       });
   }
-  if (!userId) await registrationRun;
+  if (now || !userId) await registrationRun;
 }
 
 setBillingCacheAccount(() => (isSubgraphMode() ? subgraphOwner : userId));
@@ -1052,6 +1059,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   apiClient = createApiClient(serverUrl);
   const client = apiClient;
   pendingRegistration = null;
+  registrationUnanswered = false;
   /** The relay did not answer the registration: ask it nothing more now. */
   let relaySilent = false;
 
@@ -1123,7 +1131,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       await register();
     } catch (err) {
       // Best-effort: bearer token auth still works if a prior registration succeeded.
-      relaySilent = noAnswer(err);
+      relaySilent = registrationUnanswered = noAnswer(err);
       pendingRegistration = register;
       registrationTriedAt = Date.now();
       logger.warn('Idempotent relay registration failed (best-effort, will be sent again)');
@@ -1180,6 +1188,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       // Any other failure fails the start, which a later call makes again.
       if (!noAnswer(err)) throw err;
       pendingRegistration = register;
+      registrationUnanswered = true;
       registrationTriedAt = Date.now();
       logger.warn('Relay registration got no answer; it is sent again with a later use.');
     }
@@ -3177,7 +3186,9 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
   /** True when a write cannot go out; asks for the address first. */
   const unreachable = async (): Promise<boolean> => {
     await ensureInitialized(logger).catch(() => {}); // the tool reports its own setup errors
-    return memoryUnreachable();
+    // A write to a relay that does not answer takes minutes: ask once more first.
+    if (registrationUnanswered) await registerAgain(logger, true);
+    return registrationUnanswered || memoryUnreachable();
   };
   return {
     recall,

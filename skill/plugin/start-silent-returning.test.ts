@@ -117,14 +117,18 @@ assert(registrations.length === 1, `two turns start the plugin once (${registrat
 const stuck = await within(60_000, call('memory_search', { query: 'tea' }));
 assert(stuck.out.includes('cannot reach the memory service') && stuck.took < 45_000, `memory_search ends and says so (${stuck.took} ms: ${stuck.out.slice(0, 120)})`);
 
+const save = await within(60_000, call('memory_save', { text: 'The user prefers green tea', type: 'preference', importance: 8 }));
+assert(save.out.includes(`${UNREACHABLE}, so nothing was saved or changed`) && save.took < 12_000, `memory_save says so at once (${save.took} ms: ${save.out.slice(0, 120)})`);
+
 silent = false;
 ahead += 11_000;
 const found = await within(20_000, call('memory_search', { query: 'tea' }));
 assert(!found.out.includes(UNREACHABLE) && found.out !== '"no answer"', `the memory is read again (${found.out.slice(0, 120)})`);
-assert(registrations.length === 2 && registrations[1] === registrations[0], `the registration is sent again (${registrations.length})`);
+const sent = registrations.length;
+assert(sent >= 2 && new Set(registrations).size === 1, `the registration is sent again (${sent})`);
 ahead += 11_000;
 await call('memory_search', { query: 'tea' });
-assert(registrations.length === 2, `and then no more (${registrations.length})`);
+assert(registrations.length === sent, `and then no more (${registrations.length})`);
 
 console.log(`# pass: ${passed}\n# fail: ${failed}`);
 process.exit(failed ? 1 : 0);
