@@ -388,6 +388,17 @@ function memoryUnreachable(): boolean {
   return (isSubgraphMode() && !subgraphOwner) || (pendingRegistration !== null && !userId);
 }
 
+// A slow relay gets more time with each try; all stay inside a tool's minute.
+const REGISTER_LIMITS_MS = [5_000, 15_000, 30_000];
+let registrationTries = 0;
+const nextRegisterLimit = () => REGISTER_LIMITS_MS[Math.min(registrationTries++, REGISTER_LIMITS_MS.length - 1)];
+
+/** An answer that a repeat will not change. */
+function refusedForGood(err: unknown): boolean {
+  const status = (err as { status?: number } | null)?.status ?? 0;
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
 /** The relay gave no answer: the time limit, or no connection. */
 function noAnswer(err: unknown): boolean {
   return err instanceof TypeError || (err as { name?: string } | null)?.name === 'TimeoutError';
@@ -404,9 +415,12 @@ async function registerAgain(logger: OpenClawPluginApi['logger'], now = false): 
       .then(() => {
         pendingRegistration = null;
         registrationUnanswered = false;
+        resumeWaitingImport(logger);
       })
       .catch((err: unknown) => {
         registrationUnanswered = noAnswer(err);
+        // A returning user works without it.
+        if (userId && refusedForGood(err)) pendingRegistration = null;
         logger.warn(`Relay registration failed again: ${failureLabel(err)}`);
       })
       .finally(() => {
@@ -447,12 +461,16 @@ async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> 
   }
   if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), subgraphOwner);
   logger.info(`Subgraph owner (Smart Account): ${subgraphOwner}`);
-  if (importWaits) {
-    importWaits = false;
-    void resumeInterruptedImport(logger).catch((err: unknown) => {
-      logger.warn(`Import auto-resume failed: ${failureLabel(err)}`);
-    });
-  }
+  resumeWaitingImport(logger);
+}
+
+/** An interrupted import that was found while memory could not be reached. */
+function resumeWaitingImport(logger: OpenClawPluginApi['logger']): void {
+  if (!importWaits) return;
+  importWaits = false;
+  void resumeInterruptedImport(logger).catch((err: unknown) => {
+    logger.warn(`Import auto-resume failed: ${failureLabel(err)}`);
+  });
 }
 
 // LSH hasher — lazily initialized on first use (needs credentials + embedding dims)
@@ -1060,6 +1078,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   const client = apiClient;
   pendingRegistration = null;
   registrationUnanswered = false;
+  registrationTries = 0;
   /** The relay did not answer the registration: ask it nothing more now. */
   let relaySilent = false;
 
@@ -1125,14 +1144,14 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     const authHash = computeAuthKeyHash(keys.authKey);
     const saltHex = keys.salt.toString('hex');
     const register = async (): Promise<void> => {
-      await client.register(authHash, saltHex);
+      await client.register(authHash, saltHex, nextRegisterLimit());
     };
     try {
       await register();
     } catch (err) {
       // Best-effort: bearer token auth still works if a prior registration succeeded.
       relaySilent = registrationUnanswered = noAnswer(err);
-      pendingRegistration = register;
+      if (!refusedForGood(err)) pendingRegistration = register;
       registrationTriedAt = Date.now();
       logger.warn('Idempotent relay registration failed (best-effort, will be sent again)');
     }
@@ -1145,7 +1164,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     const register = async (): Promise<void> => {
       let registeredUserId: string | undefined;
       try {
-        const result = await client.register(authHash, saltHex);
+        const result = await client.register(authHash, saltHex, nextRegisterLimit());
         registeredUserId = result.user_id;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -2084,9 +2103,10 @@ async function storeExtractedFacts(
     onLeftOut?: (count: number) => void;
   },
 ): Promise<number> {
-  if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
-  // A throw, not 0: the caller must not take these turns as read.
+  // A throw, not 0: the caller must not take these turns as read. First: a new
+  // user who is not registered yet has no user id.
   if (memoryUnreachable()) throw new Error(UNREACHABLE_WRITE);
+  if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
 
   // Nothing forgotten comes back (#934); an explicit save was asked about.
   const guard = writeGuard(forgottenList(), opts?.askedIds, undefined, opts?.since);
@@ -3628,7 +3648,8 @@ const plugin = {
           hookCaughtUp: () => { if (agentEndCaptures) hookWord.caughtUp(); },
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
-          isPairingPending: () => needsSetup || memoryUnreachable(),
+          isPairingPending: () => needsSetup,
+          isUnreachable: () => memoryUnreachable(),
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
           agentOff: (sessionKey) => agentOff({ sessionKey }) !== null,
@@ -4628,8 +4649,11 @@ const plugin = {
 
           if (startLate || memoryUnreachable()) {
             api.logger.warn(`Automatic recall: ${UNREACHABLE}`);
-            dontKeep();
-            return { prependContext: READ_FAILED_MESSAGE + takeWelcome() };
+            // Not kept, so that a later build reads again; with the welcome it
+            // is kept for the run, or a rebuilt prompt would lose it.
+            const welcome = takeWelcome();
+            if (!welcome) dontKeep();
+            return { prependContext: READ_FAILED_MESSAGE + welcome };
           }
 
           // Skip trivial or missing prompts.

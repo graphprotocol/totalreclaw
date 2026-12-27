@@ -151,9 +151,10 @@ export function createApiClient(serverUrl: string) {
     async register(
       authKeyHash: string,
       saltHex: string,
+      limitMs: number = REGISTER_LIMIT_MS,
     ): Promise<{ user_id: string }> {
       const res = await relayFetch({
-        signal: AbortSignal.timeout(REGISTER_LIMIT_MS),
+        signal: AbortSignal.timeout(limitMs),
         url: `${baseUrl}/v1/register`,
         method: 'POST',
         headers: buildRelayHeaders({ 'Content-Type': 'application/json' }),

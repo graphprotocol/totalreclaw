@@ -53,7 +53,14 @@ async function pluginChild(mode: string): Promise<void> {
       return json({ tier: process.env.TEST_PLAN ?? 'pro', chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
     }
     if (url.includes('/v1/billing/checkout')) return json({ checkout_url: 'http://checkout.test' });
-    if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
+    if (url.includes('/v1/register')) {
+      if (process.env.TEST_NO_REGISTER) throw new TypeError('fetch failed');
+      return json({ user_id: 'u-test', success: true });
+    }
+    if (url.includes('/chat/completions') && process.env.TEST_NO_REGISTER) {
+      const content = JSON.stringify({ topics: ['tea'], facts: [{ text: 'The user likes green tea.', type: 'preference', importance: 8, action: 'ADD' }] });
+      return json({ choices: [{ message: { content } }] });
+    }
     if (url.includes('/chat/completions')) {
       process.stderr.write('\nmodel call\n');
       await sleep(900); // under 1000 ms: longer timers are shortened above
@@ -234,6 +241,19 @@ async function parent(): Promise<void> {
     );
     const want = mode === 'gateway' ? /resumed=1 poller=1 restarts=1/ : /resumed=0 poller=0 restarts=0/;
     assert(want.test(err), `${mode}: ${mode === 'gateway' ? 'resumes the import and polls' : 'starts no background work'}`, err);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  // A new user whose registration got no answer: the import is not completed.
+  {
+    const { home, dir, file } = makeHome();
+    const credentials = path.join(dir, 'credentials.json');
+    const { userId: _, ...unregistered } = JSON.parse(fs.readFileSync(credentials, 'utf-8'));
+    fs.writeFileSync(credentials, JSON.stringify(unregistered));
+    const err = await run(home, ['plugin', `file:${file}`], { TEST_NO_REGISTER: '1' });
+    const states = fs.readdirSync(path.join(dir, 'import-state')).filter((f) => f.endsWith('.json'))
+      .map((f) => JSON.parse(fs.readFileSync(path.join(dir, 'import-state', f), 'utf-8')));
+    assert(states.length === 1 && states[0].status === 'failed' && /nothing was saved/.test(states[0].errors.join()), 'an import without a registration is not completed', `${JSON.stringify(states)} ${err}`);
     fs.rmSync(home, { recursive: true, force: true });
   }
 

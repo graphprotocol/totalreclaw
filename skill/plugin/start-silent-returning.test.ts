@@ -118,7 +118,7 @@ const stuck = await within(60_000, call('memory_search', { query: 'tea' }));
 assert(stuck.out.includes('cannot reach the memory service') && stuck.took < 45_000, `memory_search ends and says so (${stuck.took} ms: ${stuck.out.slice(0, 120)})`);
 
 const save = await within(60_000, call('memory_save', { text: 'The user prefers green tea', type: 'preference', importance: 8 }));
-assert(save.out.includes(`${UNREACHABLE}, so nothing was saved or changed`) && save.took < 12_000, `memory_save says so at once (${save.took} ms: ${save.out.slice(0, 120)})`);
+assert(save.out.includes(`${UNREACHABLE}, so nothing was saved or changed`) && save.took < 25_000, `memory_save says so after one more try (${save.took} ms: ${save.out.slice(0, 120)})`);
 
 silent = false;
 ahead += 11_000;

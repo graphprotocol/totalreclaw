@@ -102,13 +102,21 @@ const UNREACHABLE = 'The memory service cannot be reached now';
 const NOT_READ = 'do not say that there are no memories';
 const WELCOME = 'TotalReclaw is active';
 const session = { sessionKey: 'agent:main:main' };
-const turn = () => hooks.get('before_prompt_build')!({ prompt: 'what tea do I like to drink', messages: [] }, session);
+const turn = (ctx: object = session) => hooks.get('before_prompt_build')!({ prompt: 'what tea do I like to drink', messages: [] }, ctx);
 
 const userId = () => (JSON.parse(fs.readFileSync(credentialsPath, 'utf8')) as { userId?: string; mnemonic?: string });
 
-const first = await within(15_000, turn());
+// A chat without memory gets nothing, and uses up no welcome.
+const group = await within(15_000, turn({ sessionKey: 'agent:main:telegram:group:-100123' }));
+assert(!group.out.includes(NOT_READ) && !group.out.includes(WELCOME), `a group gets nothing (${group.out.slice(0, 80)})`);
+const run1 = { ...session, runId: 'run-1' };
+const first = await within(15_000, turn(run1));
 assert(first.out.includes(NOT_READ) && first.took < 14_500, `the first turn is told in time (${first.took} ms: ${first.out.slice(0, 80)})`);
 assert(first.out.includes(WELCOME), 'with the welcome text');
+const rebuilt = await within(15_000, turn(run1));
+assert(rebuilt.out.includes(WELCOME), 'a rebuilt prompt of that run keeps it');
+const next = await within(15_000, turn({ ...session, runId: 'run-2' }));
+assert(next.out.includes(NOT_READ) && !next.out.includes(WELCOME), `the second turn is told, without it (${next.out.slice(0, 80)})`);
 ahead += 11_000;
 const save = await within(60_000, call('memory_save', { text: 'The user prefers green tea', type: 'preference', importance: 8 }));
 assert(save.out.includes(`${UNREACHABLE}, so nothing was saved or changed`), `memory_save says so (${save.took} ms: ${save.out.slice(0, 120)})`);
