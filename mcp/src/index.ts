@@ -1443,12 +1443,12 @@ async function rememberSubgraph(
             if (decision.reason === 'existing_pinned') {
               console.error(
                 `Auto-resolve: skipped new write — existing claim ${decision.existingFactId.slice(0, 10)}… is pinned ` +
-                  `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
+                  `(sim=${decision.similarity.toFixed(3)})`,
               );
             } else {
               console.error(
                 `Auto-resolve: skipped new write — existing ${decision.existingFactId.slice(0, 10)}… wins ` +
-                  `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
+                  `(sim=${decision.similarity.toFixed(3)})`,
               );
             }
             contradictionSkipNew = true;
@@ -1507,7 +1507,7 @@ async function rememberSubgraph(
         queueTombstone(decision.existingFactId, 'mcp_contradiction');
         console.error(
           `Auto-resolve: queued supersede for ${decision.existingFactId.slice(0, 10)}… ` +
-            `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
+            `(sim=${decision.similarity.toFixed(3)})`,
         );
       }
       // `replaces`: tombstone the old fact in the same UserOp, after the new

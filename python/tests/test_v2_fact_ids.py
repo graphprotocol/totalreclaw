@@ -943,7 +943,8 @@ def test_the_core_floor_carries_the_functions():
     computed account address, rc5 the strict forget entries, rc6 the forget
     text that asks first, rc7 the prompt rule about memory talk and rc8 the rule
     that a shared name makes no duplicate. 3.0.0 has keyed search tags only, so
-    the floor is its first release candidate."""
+    rc2 reads
+    our own export files, so it is the floor."""
     from packaging.requirements import Requirement
 
     text = (Path(__file__).parents[1] / "pyproject.toml").read_text()
@@ -959,7 +960,8 @@ def test_the_core_floor_carries_the_functions():
     assert not req.specifier.contains("2.9.0rc8", prereleases=True)
     assert not req.specifier.contains("2.9.0rc9", prereleases=True)
     assert not req.specifier.contains("2.9.0")
-    assert req.specifier.contains("3.0.0rc1", prereleases=True)
+    assert not req.specifier.contains("3.0.0rc1", prereleases=True)
+    assert req.specifier.contains("3.0.0rc2", prereleases=True)
     assert req.specifier.contains("3.0.0")
 
 

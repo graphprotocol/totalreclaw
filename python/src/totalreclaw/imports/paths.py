@@ -121,3 +121,31 @@ def import_path_refusal(
     if system or not stat.S_ISREG(found.st_mode):
         return NOT_A_FILE_MESSAGE
     return None
+
+
+_NOT_ALLOWED = (
+    "file_not_allowed",
+    "This file is in the TotalReclaw folder. Only the exports saved there can be imported.",
+)
+
+
+def own_export_refusal(file_path: str, exports_dir: str) -> Optional[Tuple[str, str]]:
+    """``(code, message)`` when the import of our own export files must not open
+    *file_path*. Of the TotalReclaw folder only a ``totalreclaw-*.json`` file
+    directly in *exports_dir* is read, after links are resolved."""
+    refusal = import_path_refusal(file_path)
+    if refusal is None:
+        return None
+    if refusal != REFUSED_MESSAGE:
+        return "file_not_read", "That path is not a file."
+    real = os.path.realpath(os.path.expanduser(file_path))
+    name = os.path.basename(real)
+    secrets_ = {_identity(f) for f in _credentials_files()} - {None}
+    if (
+        os.path.dirname(real) == os.path.realpath(exports_dir)
+        and name.startswith("totalreclaw-") and name.endswith(".json")
+        and os.path.isfile(real)
+        and _identity(real) not in secrets_
+    ):
+        return None
+    return _NOT_ALLOWED

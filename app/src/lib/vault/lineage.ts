@@ -40,6 +40,12 @@ export function buildClaimLineage(items: VaultItem[], claimId: string): VaultIte
   return chain;
 }
 
+/** When the newest version was written: its own date is kept across changes. */
+function changedAt(chain: VaultItem[]): number {
+  const latest = chain[chain.length - 1];
+  return (latest.writtenAt ?? latest.createdAt).getTime();
+}
+
 /** All multi-version chains (length > 1), newest-activity first. Powers the
  *  Review "changed / handled for you" feed. */
 export function listChangedChains(items: VaultItem[]): VaultItem[][] {
@@ -51,10 +57,6 @@ export function listChangedChains(items: VaultItem[]): VaultItem[][] {
     chain.forEach((c) => visited.add(c.claim.id));
     if (chain.length > 1) chains.push(chain);
   }
-  chains.sort((a, b) => {
-    const ad = a[a.length - 1].createdAt.getTime();
-    const bd = b[b.length - 1].createdAt.getTime();
-    return bd - ad;
-  });
+  chains.sort((a, b) => changedAt(b) - changedAt(a));
   return chains;
 }

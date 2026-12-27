@@ -89,7 +89,8 @@ dependencies = [
     # >=2.9.0rc8: the extraction prompt keeps nothing about the memory itself.
     # >=2.9.0: two facts about one person are no duplicates because of the name.
     # >=3.0.0rc1: keyed search tags only (index scheme 1).
-    "totalreclaw-core>=3.0.0rc1,<4.0.0",
+    # >=3.0.0rc2: reads our own export files (rc1 has no reader).
+    "totalreclaw-core>=3.0.0rc2,<4.0.0",
     # <1: httpx 1.0 (pre-releases on PyPI since 2026-08-31, e.g. 1.0.dev6) is a
     # rewrite with no `httpx.HTTPStatusError`, which `relay.py` subclasses at
     # import time (`RelayReadError`, #662). Any `pip install --pre totalreclaw`

@@ -117,7 +117,6 @@ TEXT = [
     ("parse_judge_answer", ["x"], [0]),
     ("parse_debrief_response", ["x"], [0]),
     ("normalize_entity_name", ["x"], [0]),
-    ("deterministic_entity_id", ["x"], [0]),
     ("parse_claim_or_legacy", ["x"], [0]),
     ("decide_write", ["x", EMB, "[]", "auto"], [0]),
     ("neutralize_recall_tags", ["x"], [0]),

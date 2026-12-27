@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
@@ -235,6 +236,29 @@ def original_created_at(decrypted: str) -> Optional[str]:
     return None
 
 
+#: A date inside a memory before this is not believed.
+_EARLIEST_SAID = datetime(2000, 1, 1, tzinfo=timezone.utc).timestamp()
+
+
+def said_at(decrypted: str) -> Optional[float]:
+    """The date to show for a memory, in Unix seconds: the one stored inside it,
+    or ``None`` when that is missing, unreadable, before 2000 or in the future.
+    The caller then shows the record's public date.
+
+    For showing only. Query order, index-lag checks and the recent-write ledger
+    stay on the record's date.
+    """
+    value = original_created_at(decrypted)
+    if not value:
+        return None
+    try:
+        at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        seconds = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+    return seconds if _EARLIEST_SAID <= seconds <= time.time() else None
+
+
 def public_date(created_at: Any, now: str) -> str:
     """The public outer timestamp of a rewrite (#954).
 
@@ -306,6 +330,7 @@ def build_canonical_claim_v1(
     extra_metadata: Optional[Dict[str, Any]] = None,
     agent_name: Optional[str] = None,
     env_agent_name: bool = True,
+    whole_reason: bool = False,
     embedding_model_id: Optional[str] = None,
 ) -> str:
     """Build a v1 ``MemoryClaimV1`` JSON blob.
@@ -384,7 +409,7 @@ def build_canonical_claim_v1(
     if scope and scope in VALID_MEMORY_SCOPES:
         core_payload["scope"] = scope
     if isinstance(reasoning, str) and reasoning:
-        core_payload["reasoning"] = reasoning[:256]
+        core_payload["reasoning"] = reasoning if whole_reason else reasoning[:256]
     if entities:
         ent_list: List[Dict[str, Any]] = []
         for e in list(entities)[:8]:

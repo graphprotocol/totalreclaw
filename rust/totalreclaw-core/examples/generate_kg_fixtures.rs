@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 use totalreclaw_core::claims::{
-    deterministic_entity_id, normalize_entity_name, parse_claim_or_legacy, Claim, ClaimCategory,
+    normalize_entity_name, parse_claim_or_legacy, Claim, ClaimCategory,
     ClaimStatus, EntityRef, EntityType,
 };
 use totalreclaw_core::digest::{
@@ -107,14 +107,12 @@ fn main() {
     ];
     for input in entity_inputs.iter() {
         let normalized = normalize_entity_name(input);
-        let id = deterministic_entity_id(input);
         out["entity_normalization"]
             .as_array_mut()
             .unwrap()
             .push(json!({
                 "input": input,
                 "normalized": normalized,
-                "entity_id": id,
             }));
     }
 

@@ -22,6 +22,7 @@ Run from the repo root:  python3 tests/parity/fixtures/generate-keyed-blind-indi
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -218,6 +219,34 @@ def lsh_vector():
     }
 
 
+def lsh_vector_640():
+    """A vector of the model's size, as computed (f32) and as clients store it (f16).
+
+    Writers hash the f32 vector before it is stored. The web vault has only the
+    stored f16 copy, so it hashes that one. Both tag lists are pinned here.
+    """
+    dims, n_tables, n_bits = 640, 20, 32
+    # Every value is exact in f32 and most are not in f16.
+    emb = [((d * 7919) % 65521 - 32760) / 1048576 for d in range(dims)]
+    f32 = struct.pack(f"<{dims}f", *emb)
+    assert list(struct.unpack(f"<{dims}f", f32)) == emb
+    f16 = struct.pack(f"<{dims}e", *emb)
+    stored = list(struct.unpack(f"<{dims}e", f16))
+    assert stored != emb
+
+    def keyed(values):
+        return sorted(hmac_sha256(LSH_BUCKET_KEY, i.encode()).hex()
+                      for i in bucket_ids(LSH_SEED, dims, n_tables, n_bits, values))
+
+    return {
+        "dims": dims,
+        "embedding_f32_b64": base64.b64encode(f32).decode(),
+        "stored_f16_b64": base64.b64encode(f16).decode(),
+        "keyed_tags_f32_sorted": keyed(emb),
+        "keyed_tags_stored_sorted": keyed(stored),
+    }
+
+
 def normalize_fp(text: str) -> str:
     return " ".join(lower_nfc(text).split())
 
@@ -319,6 +348,7 @@ def main():
         "marker": {"type": "digest", "tag": tag("type:", "digest")},
         "separation": {"value": "digest", "stem": tag("stem:", "digest"), "entity": tag("entity:", "digest"), "type": tag("type:", "digest")},
         "lsh": lsh,
+        "lsh_640": lsh_vector_640(),
         "fp_v2": fp_vectors(),
         "wire": wire_vectors(),
         "legacy_sha256": {
