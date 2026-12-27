@@ -73,8 +73,8 @@ def test_the_shared_join_cases(case):
 
     details = [*case.get("details", []), *case.get("entries", [])]
     memory = pii.check_memory(case["text"], case.get("reasoning"), details)
-    assert (memory.decision == "block") is (case["decision"] == "block")
+    assert memory.decision == case["decision"]
     if case.get("entries") and not case.get("reasoning") and not case.get("details"):
         result, kept = pii.screen_summary(case["text"], {"key_outcomes": case["entries"]})
         removed = len(kept["key_outcomes"]) < len(case["entries"])
-        assert (result.decision == "block" or removed) is (case["decision"] == "block")
+        assert ("block" if removed else result.decision) == case["decision"]

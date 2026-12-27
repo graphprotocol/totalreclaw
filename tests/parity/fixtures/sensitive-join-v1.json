@@ -1,5 +1,5 @@
 {
-  "description": "The check for sensitive data reads the parts of one memory together (text, reasoning, entity names and roles, free texts of the summary metadata). `details` are single fields after the reasoning, `entries` are list entries. `decision` is allow or block.",
+  "description": "The check for sensitive data reads the parts of one memory together (text, reasoning, entity names and roles, free texts of the summary metadata). `details` are single fields after the reasoning, `entries` are list entries. `decision` is allow, flag or block.",
   "cases": [
     {"name": "text and reasoning", "text": "My bank PIN code", "reasoning": "4821", "decision": "block"},
     {"name": "reasoning and text, the other order", "text": "4821", "reasoning": "my PIN code", "decision": "block"},
@@ -9,6 +9,11 @@
     {"name": "two list entries, the other order", "text": "Planned the trip.", "entries": ["4821", "tickets", "the PIN code"], "decision": "block"},
     {"name": "a detail and a list entry", "text": "Planned the trip.", "details": ["the PIN code"], "entries": ["4821"], "decision": "block"},
     {"name": "a card number over three parts", "text": "4111 1111", "details": ["1111"], "entries": ["1111"], "decision": "block"},
-    {"name": "harmless parts", "text": "My bank is near the station", "reasoning": "it is close", "details": ["Bank", "4821"], "entries": ["opened an account"], "decision": "allow"}
+    {"name": "harmless parts", "text": "My bank is near the station", "reasoning": "it is close", "details": ["Bank", "4821"], "entries": ["opened an account"], "decision": "allow"},
+    {"name": "flagged only when read together", "text": "Planned the trip.", "details": ["abandon abandon abandon abandon abandon abandon", "abandon abandon abandon abandon abandon abandon"], "decision": "flag"},
+    {"name": "a long part is paired by its ends", "text": "My bank PIN code", "details": ["4821 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"], "decision": "block"},
+    {"name": "a part with a line break", "text": "Paid with card 4111 1111 1111\n", "reasoning": "1111", "decision": "block"},
+    {"name": "four years in a list", "text": "Planned the holidays.", "entries": ["2021", "2022", "2023", "2024"], "decision": "allow"},
+    {"name": "dates and amounts", "text": "Booked the flat.", "reasoning": "the price was good", "details": ["12 May", "3 nights", "450 euros"], "decision": "allow"}
   ]
 }
