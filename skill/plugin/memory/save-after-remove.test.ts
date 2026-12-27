@@ -639,6 +639,8 @@ await check('a relay that refuses every write: turns stay unread and an import c
   assert.equal(prompts.length, 0, 'down: no model call');
   const answer = (await call('memory_save', { text: 'User feeds pigeons at noon' })).text as string;
   assert.match(answer, /did not take/, answer);
+  const other = (await call('memory_save', { text: 'User keeps two geese', replaces: 'no-such-id' })).text as string;
+  assert.doesNotMatch(other, /did not take/, other);
   // Hour after hour of the same: nothing is given up.
   logs.length = 0;
   for (let n = 0; n < 12; n++) {

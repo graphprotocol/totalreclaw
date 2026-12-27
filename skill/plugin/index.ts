@@ -3225,7 +3225,9 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           if (await unreachable()) return { ok: false, stored: 0, error: UNREACHABLE_WRITE };
           const result = await store(input);
           // Not "save it shorter": a relay that takes nothing is not this memory's fault.
-          return !result.ok && writesDown() ? { ...result, error: WRITES_DOWN } : result;
+          // Only for a refused write; any other failure (and a half-done replacement) keeps its reason.
+          const refused = !result.ok && isRefusedWrite(result.error) && !result.error?.includes('already stored');
+          return refused && writesDown() ? { ...result, error: WRITES_DOWN } : result;
         },
         () => ({ ok: false, stored: 0, error: TOO_OLD }),
       ),
