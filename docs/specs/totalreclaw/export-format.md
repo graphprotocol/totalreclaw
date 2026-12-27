@@ -6,7 +6,7 @@ This is THE export format of TotalReclaw. A later import reads it. The MCP serve
 
 Every ACTIVE memory of the account, decrypted on the user's computer, oldest first. Not in it: removed (tombstoned) rows, memories on the forgotten list, and the plugin's digest rows. Session summaries are ordinary memories of type `summary`.
 
-A read that fails is an error and nothing is written. Rows that cannot be decrypted are counted in `unreadable`, and the answer and the file then have `incomplete: true` and `incomplete_note`, which says to try again. When the forgotten list cannot all be read, they have `forgotten_check`.
+A read that fails is an error and nothing is written. Rows that cannot be decrypted are counted in `unreadable`, and the answer and the file then have `incomplete: true` and `incomplete_note`, which says to try again. When the forgotten list cannot all be read, they have `forgotten_check`. Also `incomplete`: `unconfirmed` (a change made here has no known outcome yet, so its new text is missing) and `changed_during_export` (more rows changed during a read of several pages than could be read again). A row that stores an empty text counts as unreadable.
 
 ## The file
 
@@ -45,6 +45,7 @@ Only `id`, `text` and `type` are always there. An absent key means the memory ha
 | `pinned` | `true` when pinned |
 | `import_source`, `session_id`, `agent_name` | provenance |
 | `confidence`, `expires_at`, `superseded_by` | as in the memory taxonomy v1 |
+| `stored` | the whole stored object of a memory that is not in the current format (old formats), so nothing in it is lost |
 | `metadata` | the stored object, unchanged. A session summary keeps content here (`session_summary`, `key_outcomes`, `open_threads`, `lessons`, `files_affected`, `topics_discussed`); its `text` can be only a title. An import must keep it |
 
 The key names start from those of the Hermes export. Today Hermes writes fewer keys and short type names (`pref`, `rule`, `goal`, `epi`, `sum`), so an import must accept both. The OpenClaw export (`tr export`) is a different shape: an array of `{ id, text, metadata, created_at }`.

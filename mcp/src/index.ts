@@ -2200,16 +2200,14 @@ async function handleExportSubgraph(state: SubgraphState, args: unknown): Promis
         owner,
         stateDir: stateDirPath(),
         readPage: (after, size) => readActiveRowsPage(owner, after, size, state.serverUrl, authKeyHex),
-        settle: async (rows) => {
-          let unread: unknown;
-          const settled = await recentWrites.candidates(owner, rows, {
-            payloadId: (id) => toPayloadId(owner, id),
-            forgotten: forgottenOf(state).list.entries().map((e) => e.id),
-            known: (ids) => readKnownIds(owner, ids, state.serverUrl, authKeyHex),
-            failed: (error) => { unread = error; },
-          });
-          if (unread) throw unread;
-          return settled;
+        readNewest: () => searchSubgraphBroadened(owner, 1000, state.serverUrl, authKeyHex),
+        ownRows: () => recentWrites.entriesFor(owner),
+        pendingRows: () => recentWrites.pendingFor(owner),
+        knownIds: (ids) => readKnownIds(owner, ids, state.serverUrl, authKeyHex),
+        // Not `removals`: a change with no known outcome leaves the old row active.
+        removed: () => {
+          const listed = new Set(forgottenOf(state).list.entries().map((e) => toPayloadId(owner, e.id)));
+          return (id) => listed.has(id) || recentWrites.hides(owner, id);
         },
         forgottenUnread: () => forgottenOf(state).list.unreadable,
         decryptBlob: (hex) =>

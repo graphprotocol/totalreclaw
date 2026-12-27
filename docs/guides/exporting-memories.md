@@ -8,7 +8,7 @@ You can take all your memories with you at any time, as JSON or Markdown.
 
 Ask: "Export my memories". You get JSON, which is the copy to keep. Ask for Markdown if you want something to read.
 
-- A small export appears in the chat.
+- A small export appears in the chat only, and no file is written. To keep it, ask the assistant to save it, or copy it into a file.
 - A large one is saved on your computer, in `~/.totalreclaw/exports/`, readable only by your user. The assistant tells you the path. Nothing deletes the file: move it to a safe place, and delete it when you no longer need it.
 - If the memory service cannot be read, nothing is exported and you are told. If some memories cannot be decrypted, the export says how many are missing; try the export again.
 

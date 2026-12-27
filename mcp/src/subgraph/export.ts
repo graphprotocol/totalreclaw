@@ -17,7 +17,6 @@ import { toPayloadId } from './fact-ids.js';
 
 /** As Hermes: larger exports go to a file, so the host does not cut them. */
 export const EXPORT_INLINE_MAX_BYTES = 20_000;
-/** An export is the whole vault in readable text: old files are removed. */
 // Not `totalreclaw-export-`: Hermes removes files of that name, in the same folder, after a day.
 const FILE_PREFIX = 'totalreclaw-memories-';
 const UNFINISHED = /^totalreclaw-memories-.*\.tmp$/;
@@ -44,6 +43,8 @@ export interface ExportedMemory {
   session_id?: string;
   agent_name?: string;
   confidence?: number;
+  /** The stored object, when it is not in the current format: nothing in it is lost. */
+  stored?: Record<string, unknown>;
   expires_at?: string;
   superseded_by?: string;
   /** As stored. A session summary keeps much of its content here. */
@@ -53,11 +54,16 @@ export interface ExportedMemory {
 export interface ExportDeps {
   owner: string;
   readPage(afterId: string | null, size: number): Promise<VaultRow[]>;
-  /**
-   * The rows read, without removed and forgotten ones, and with the rows this
-   * process wrote that the index may not list yet. Throws when that cannot be told.
-   */
-  settle(rows: VaultRow[]): Promise<VaultRow[]>;
+  /** The newest active rows by block time, at most NEWEST_ROWS. Throws. */
+  readNewest(): Promise<VaultRow[]>;
+  /** Rows this process wrote; the index may not list them yet. */
+  ownRows(): VaultRow[];
+  /** Rows sent with no known outcome yet, or being sent. */
+  pendingRows(): VaultRow[];
+  /** Which of these ids the index knows, and whether each is active. Throws. */
+  knownIds(ids: string[]): Promise<Map<string, boolean>>;
+  /** Taken after the reads: true for a row that is forgotten or confirmed removed. */
+  removed(): (id: string) => boolean;
   /** True when some of the forgotten list cannot be read. Asked after `settle`. */
   forgottenUnread(): boolean;
   /** Decrypt a hex blob. Throws. */
@@ -65,6 +71,8 @@ export interface ExportDeps {
   stateDir: string;
   log?(line: string): void;
 }
+
+const NEWEST_ROWS = 1000;
 
 const isStub = (hex: string): boolean => /^(0x)?0*$/i.test(hex);
 
@@ -87,10 +95,11 @@ function toMemory(id: string, blob: string, row: VaultRow): ExportedMemory {
   const nested = (raw.metadata && typeof raw.metadata === 'object' ? raw.metadata : {}) as Record<string, unknown>;
   const seconds = unixSeconds(row);
   const iso = seconds === null ? undefined : new Date(seconds * 1000).toISOString();
+  const objects = (list: unknown[]) => list.filter((e): e is Record<string, unknown> => !!e && typeof e === 'object');
   const entities = Array.isArray(raw.entities)
-    ? (raw.entities as ExportedMemory['entities'])
+    ? (objects(raw.entities).filter((e) => typeof e.name === 'string') as ExportedMemory['entities'])
     : Array.isArray(raw.e)
-      ? (raw.e as Array<{ n: string; tp: string; r?: string }>).map((e) => ({
+      ? (objects(raw.e) as Array<{ n: string; tp: string; r?: string }>).filter((e) => typeof e.n === 'string').map((e) => ({
           name: e.n,
           type: e.tp,
           ...(e.r ? { role: e.r } : {}),
@@ -116,18 +125,55 @@ function toMemory(id: string, blob: string, row: VaultRow): ExportedMemory {
     expires_at: text(raw.expires_at),
     superseded_by: text(raw.superseded_by),
     metadata: Object.keys(nested).length > 0 ? nested : undefined,
+    stored: !doc.v1 && Object.keys(raw).length > 0 && !Array.isArray(raw) ? raw : undefined,
   };
   return JSON.parse(JSON.stringify(memory)) as ExportedMemory;
 }
 
-/** Every memory of the account, oldest first, and how many could not be read. */
-export async function collectMemories(deps: ExportDeps): Promise<{ memories: ExportedMemory[]; unreadable: number }> {
-  const pages = await readAllPages((after, size) => deps.readPage(after, size), deps.log);
+interface Collected {
+  memories: ExportedMemory[];
+  unreadable: number;
+  /** Changes made here whose new text is not in the export. */
+  unconfirmed: number;
+  /** Rows changed during the read, more than could be read again. */
+  changed: boolean;
+}
+
+const blockTime = (row: VaultRow): number => parseInt(row.timestamp ?? row.createdAt ?? '', 10) || 0;
+
+/** Every memory of the account, oldest first, and what could not be had. */
+export async function collectMemories(deps: ExportDeps): Promise<Collected> {
+  const idOf = (row: VaultRow): string => toPayloadId(deps.owner, row.id);
+  let calls = 0;
+  let newestOfFirstPage = 0;
+  const walked = await readAllPages(async (after, size) => {
+    const page = await deps.readPage(after, size);
+    if (calls++ === 0) newestOfFirstPage = Math.max(0, ...page.map(blockTime));
+    return page;
+  }, deps.log);
+  const read = new Set(walked.map(idOf));
+  let changed = false;
+  // Pages are read one after another. A memory replaced in between gets a new
+  // id that can sort before the page already read, so the newest rows are read again.
+  if (calls > 1) {
+    const newest = await deps.readNewest();
+    walked.push(...newest.filter((row) => !read.has(idOf(row))));
+    changed = newest.length >= NEWEST_ROWS && Math.min(...newest.map(blockTime)) > newestOfFirstPage;
+    for (const row of newest) read.add(idOf(row));
+  }
+  // Own writes the index did not return. One it knows as removed was removed by someone else.
+  const own = deps.ownRows().filter((row) => !read.has(idOf(row)));
+  if (own.length > 0) {
+    const known = await deps.knownIds(own.map(idOf));
+    walked.push(...own.filter((row) => known.get(idOf(row)) !== false));
+  }
+
+  const removed = deps.removed();
   // One memory per payload id. On DataEdge V1 both id forms can come back: the bare row is the memory.
   const rows = new Map<string, VaultRow>();
-  for (const row of await deps.settle(pages)) {
-    const id = toPayloadId(deps.owner, row.id);
-    if (isStub(row.encryptedBlob)) continue;
+  for (const row of walked) {
+    const id = idOf(row);
+    if (isStub(row.encryptedBlob) || removed(id)) continue;
     const have = rows.get(id);
     if (!have || (row.id === id && have.id !== id)) rows.set(id, row);
   }
@@ -137,25 +183,29 @@ export async function collectMemories(deps: ExportDeps): Promise<{ memories: Exp
     try {
       const blob = deps.decryptBlob(row.encryptedBlob);
       if (isDigestBlob(blob)) continue;
-      memories.push(toMemory(id, blob, row));
+      const memory = toMemory(id, blob, row);
+      if (memory.text) memories.push(memory);
+      else unreadable++;
     } catch {
       unreadable++;
     }
   }
   memories.sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.id.localeCompare(b.id));
-  return { memories, unreadable };
+  const unconfirmed = deps.pendingRows()
+    .filter((row) => !isStub(row.encryptedBlob) && !rows.has(idOf(row)) && !removed(idOf(row))).length;
+  return { memories, unreadable, unconfirmed, changed };
 }
 
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
 const unreadableNote = (n: number): string =>
-  `${n} memories could not be decrypted and are NOT in this export. Try the export again.`;
+  `${n} memories could not be read and are NOT in this export. Try the export again.`;
 
 function toMarkdown(memories: ExportedMemory[], warnings: string[]): string {
   const note = warnings.map((w) => `**${w}**\n\n`).join('');
   const lines = memories.map((m) => {
     const about = Object.entries(m)
-      .filter(([key]) => !['id', 'text', 'type', 'entities', 'metadata'].includes(key))
+      .filter(([key]) => !['id', 'text', 'type', 'entities', 'metadata', 'stored'].includes(key))
       .map(([key, value]) => `${key}: ${oneLine(String(value))}`);
     for (const [key, value] of Object.entries(m.metadata ?? {})) {
       if (['session_id', 'import_source', 'agent_name'].includes(key)) continue; // shown above
@@ -175,10 +225,17 @@ const bare = (m: ExportedMemory): ExportedMemory => ({
   ...(m.type === 'summary' && m.metadata ? { metadata: m.metadata } : {}),
 });
 
+const SOURCES = new Set(['user', 'user-inferred', 'assistant', 'external', 'derived', 'unknown']);
+
 function summarize(memories: ExportedMemory[]): Record<string, Record<string, number>> {
   const count = (key: 'type' | 'source'): Record<string, number> => {
     const out: Record<string, number> = {};
-    for (const m of memories) out[m[key] ?? 'unknown'] = (out[m[key] ?? 'unknown'] ?? 0) + 1;
+    for (const m of memories) {
+      // The stored value is free text; this summary is not marked as data everywhere.
+      const value = m[key] ?? 'unknown';
+      const name = key === 'type' || SOURCES.has(value) ? value : 'other';
+      out[name] = (out[name] ?? 0) + 1;
+    }
     return out;
   };
   return { by_type: count('type'), by_source: count('source') };
@@ -258,25 +315,33 @@ export async function exportMemories(
   });
 
   const found = await collectMemories(deps);
-  const { unreadable } = found;
+  const { unreadable, unconfirmed, changed } = found;
   const memories = args.include_metadata === false ? found.memories.map(bare) : found.memories;
   const forgottenNote = deps.forgottenUnread()
     ? 'The list of forgotten memories cannot all be read, so this export may hold memories that were forgotten.'
     : undefined;
-  const warnings = [
-    ...(unreadable > 0 ? [`Incomplete: ${unreadableNote(unreadable)}`] : []),
-    ...(forgottenNote ? [forgottenNote] : []),
+  const gaps = [
+    ...(unreadable > 0 ? [unreadableNote(unreadable)] : []),
+    ...(unconfirmed > 0
+      ? [`${unconfirmed} changes made here are not confirmed yet, so their new text is NOT in this export. Export again later.`]
+      : []),
+    ...(changed ? ['The memories changed while they were read, so this export may miss some. Export again.'] : []),
   ];
-  const missing = unreadable > 0
-    ? {
-        incomplete: true,
-        unreadable,
-        incomplete_note: `${unreadableNote(unreadable)} Tell the user.`,
-      }
+  const warnings = [...gaps.map((g) => `Incomplete: ${g}`), ...(forgottenNote ? [forgottenNote] : [])];
+  const counts = {
+    ...(unreadable > 0 ? { unreadable } : {}),
+    ...(unconfirmed > 0 ? { unconfirmed } : {}),
+    ...(changed ? { changed_during_export: true } : {}),
+  };
+  const missing: Record<string, unknown> = gaps.length > 0
+    ? { incomplete: true, ...counts, incomplete_note: `${gaps.join(' ')} Tell the user.` }
     : {};
   if (memories.length === 0) {
-    if (unreadable > 0) {
-      return answer({ error: `None of the ${unreadable} memories could be decrypted, so nothing was exported.`, ...missing }, true);
+    if (gaps.length > 0) {
+      const error = unreadable > 0
+        ? `None of the ${unreadable} memories could be read, so nothing was exported.`
+        : 'Nothing was exported.';
+      return answer({ error, ...missing }, true);
     }
     return answer({ count: 0, message: 'There are no memories to export.' });
   }
@@ -294,7 +359,7 @@ export async function exportMemories(
         version: 1,
         exported_at: new Date().toISOString(),
         count: memories.length,
-        ...(unreadable > 0 ? { incomplete: true, unreadable, incomplete_note: unreadableNote(unreadable) } : {}),
+        ...(gaps.length > 0 ? { incomplete: true, ...counts, incomplete_note: gaps.join(' ') } : {}),
         ...checked,
         summary: summarize(found.memories),
         facts: memories,
@@ -311,6 +376,8 @@ export async function exportMemories(
     }, true);
   }
   return answer({
+    source: RECALL_DATA_SOURCE,
+    note: RECALL_DATA_NOTE,
     ...missing,
     ...checked,
     count: memories.length,
