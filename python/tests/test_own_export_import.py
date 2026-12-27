@@ -7,6 +7,7 @@ import json
 import threading
 import time
 from dataclasses import asdict
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -732,41 +733,9 @@ def test_a_refused_large_batch_goes_on_at_the_usual_size(env, monkeypatch, refus
 
 # ── When two memories are the same one ───────────────────────────────────
 
+_TABLE = Path(__file__).parents[2] / "tests" / "parity" / "fixtures" / "own-import-same-v1.json"
+_CASES = json.loads(_TABLE.read_text(encoding="utf-8"))["cases"]
 _OBOE = {"text": "Plays the oboe"}
-_VAN = {"text": "Rents a van"}
-_RUN = {"text": "Went for a run by the lake", "type": "episode"}
-_TRIP = {"text": "Trip planning", "type": "summary"}
-
-#: name -> (the two entries, (stored, complete) as written, (stored, complete) turned round)
-PAIRS = {
-    "two summaries, one title": (
-        ({**_TRIP, "metadata": {"key_outcomes": ["booked the train"]}},
-         {**_TRIP, "metadata": {"key_outcomes": ["cancelled the hotel"]}}), (2, True), (2, True)),
-    "type differs": (({"text": "Never call before nine"},
-                      {"text": "Never call before nine", "type": "directive"}), (2, True), (2, True)),
-    "no type in the file": (({**_OBOE, "type": "preference"}, {**_OBOE, "type": None}), (1, True), (1, True)),
-    "pin differs": ((_OBOE, {**_OBOE, "pinned": True}), (1, False), (1, True)),
-    "scope differs": (({**_OBOE, "scope": "work"}, {**_OBOE, "scope": "family"}), (1, False), (1, False)),
-    "episodes of two days": (({**_RUN, "created_at": "2025-03-01T10:00:00Z"},
-                              {**_RUN, "created_at": "2025-04-09T10:00:00Z"}), (2, True), (2, True)),
-    "episode dated ahead": (({**_RUN, "created_at": "2025-03-01T10:00:00Z"},
-                             {**_RUN, "created_at": "2099-04-09T10:00:00Z"}), (1, True), (1, True)),
-    "another date alone": (({**_OBOE, "created_at": "2025-03-01T10:00:00Z"},
-                            {**_OBOE, "created_at": "2025-04-09T10:00:00Z", "source": "derived"}),
-                           (1, True), (1, True)),
-    "reason differs": (({**_OBOE, "reasoning": "it is loud"}, {**_OBOE, "reasoning": "a gift"}),
-                       (1, False), (1, False)),
-    "reason cut alike": (({**_OBOE, "reasoning": "x" * 256 + "a"}, {**_OBOE, "reasoning": "x" * 256 + "b"}),
-                         (1, True), (1, True)),
-    "expiry differs": (({**_VAN, "expires_at": "2099-01-01T00:00:00Z"}, _VAN), (1, True), (1, False)),
-    "expired first": (({**_VAN, "expires_at": "2020-01-01T00:00:00Z"}, _VAN), (1, False), (1, False)),
-    "sensitive first": (({**_VAN, "reasoning": "paid with 4111 1111 1111 1111"}, _VAN), (1, False), (1, False)),
-    "forgotten reason first": (
-        ({**_VAN, "reasoning": "Allergic to peanuts since childhood"}, _VAN), (1, False), (1, False)),
-    "too long first": (({**_VAN, "metadata": {"note": "word " * 30000}}, _VAN), (1, False), (1, True)),
-    "case differs": (({"text": "Works with US"}, {"text": "Works with us"}), (1, True), (1, True)),
-    "exact copy": ((_OBOE, _OBOE), (1, True), (1, True)),
-}
 
 _COUNTED = (
     "imported", "not_stored", "unconfirmed", "cannot_be_stored", "not_yet_imported", "already_in_your_account",
@@ -783,20 +752,82 @@ def _finish(env, content):
     return _run(env, content=content, confirm_token=preview["confirm_token"])
 
 
-@pytest.mark.parametrize("turned", [False, True])
-@pytest.mark.parametrize("name", PAIRS)
-def test_the_same_memory_rule(env, name, turned):
-    entries, forward, back = PAIRS[name]
-    if name.startswith("forgotten"):
-        env[0].forget_ledger.record("zz", "Allergic to peanuts since childhood")
-    content = _file(*(entries[::-1] if turned else entries))
+def _filled(entry: dict) -> dict:
+    entry = json.loads(json.dumps(entry))
+    if (entry.get("metadata") or {}).get("note") == "LONG":
+        entry["metadata"] = {"note": "word " * 30000}
+    if entry.get("reasoning") == "REASON":
+        entry["reasoning"] = "because of the sound " * 40
+    if entry.get("entities") == "TWELVE":
+        entry["entities"] = [{"name": f"Name {k}", "type": "person"} for k in range(12)]
+    return entry
+
+
+def _entries_file(entries: list[dict]) -> str:
+    """The table's entries as they are, each with an id."""
+    facts = [{"id": f"old-{i}", **_filled(e)} for i, e in enumerate(entries)]
+    return json.dumps({"format": "totalreclaw-export", "version": 1, "count": len(facts), "facts": facts})
+
+
+def _import_twice(env, entries, expect):
+    content = _entries_file(entries)
     first = _finish(env, content)
-    stored, complete = back if turned else forward
-    assert (first["imported"], first["complete"], first["finished"]) == (stored, complete, True)
-    assert sum(first.get(key) or 0 for key in _COUNTED) == 2
+    assert {key: first.get(key) or 0 for key in expect} == expect
+    assert sum(first.get(key) or 0 for key in _COUNTED) == len(entries)
     again = _finish(env, content)
     assert again["imported"] == 0 and again["finished"]
-    assert sum(again.get(key) or 0 for key in _COUNTED) == 2
+    assert sum(again.get(key) or 0 for key in _COUNTED) == len(entries)
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("case", _CASES, ids=[c["name"] for c in _CASES])
+def test_the_shared_same_memory_table(env, case, turned):
+    client = env[0]
+    for n, text in enumerate(case.get("forgotten", [])):
+        client.forget_ledger.record(f"zz-{n}", text)
+    if account := case.get("account"):
+        held = [{"id": f"have-{i}", "created_at": "2025-03-01T10:00:00.000Z", **e} for i, e in enumerate(account)]
+        real = client.export_all
+
+        async def export_all(**kw):
+            return held + list(await real(**kw))
+
+        client.export_all = export_all
+    entries = case["entries"]
+    expect = case["expect"]
+    if turned:
+        entries, expect = entries[::-1], case.get("expect_turned", expect)
+    _import_twice(env, entries, expect)
+
+
+@pytest.mark.parametrize("entries", [
+    [{**_OBOE, "reasoning": "x" * 256 + "a"}, {**_OBOE, "reasoning": "x" * 256 + "b"}],
+    [{**_OBOE, "created_at": "2025-03-01T10:00:00Z", "source": "user"},
+     {**_OBOE, "created_at": "2025-04-09T10:00:00Z", "source": "derived"}],
+])
+def test_a_long_reason_or_another_date_is_no_difference(env, entries):
+    _import_twice(env, entries, {"imported": 1, "repeated_in_file": 1, "complete": True})
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_copy_without_a_type_takes_the_type_of_the_other(env, turned):
+    entries = [_OBOE, {**_OBOE, "type": "preference"}]
+    _import_twice(env, entries[::-1] if turned else entries, {"imported": 1, "complete": True})
+    assert [s["type"] for s in _stored(env)] == ["preference"]
+
+
+def test_refusing_every_memory_stops_after_two_single_sends(env, monkeypatch):
+    sends = []
+
+    async def refuses(**kw):
+        sends.append(len(kw["protobuf_payloads"]))
+        raise RuntimeError("-32500 reverted during simulation")
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", refuses)
+    _, done = _import(env, _file(*[{"text": f"Fact number {k} about boats"} for k in range(20)]))
+    assert sends.count(1) == 2 and len(sends) <= 8
+    assert done["imported"] == 0 and not done["finished"]
+    assert done["message"].startswith("The memory service refused") and "try again later" in done["message"]
 
 
 def test_a_copy_waits_for_the_first_one_to_be_stored(env, monkeypatch):

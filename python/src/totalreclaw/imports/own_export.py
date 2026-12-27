@@ -46,6 +46,8 @@ TIME_BUDGET_S = 40.0
 LISTED = 20
 #: Batch size for an import of an own export: fewer round trips for a large file.
 IMPORT_BATCH_BYTES = 60_000
+#: After this many refused one-memory sends with nothing stored between, stop.
+SINGLE_REFUSALS = 2
 #: More than this many memories to store: the import runs in the background.
 INLINE_MAX = 24
 _CATEGORY = "own_export_import"
@@ -283,6 +285,30 @@ def _forget_wish(memory: dict) -> bool:
     )
 
 
+def _fill_missing(items: list[dict]) -> None:
+    """An entry without a type takes the type of a later copy that has one, and
+    an episode without a date its date: else the second run of the same file
+    finds no match for what was stored and stores it again."""
+    later = _Known()
+    for item in reversed(items):
+        facts, memory = item["facts"], item["memory"]
+        if not facts["type"]:
+            for found, other in reversed(later.matches(facts)):
+                if found["type"]:
+                    memory = {**memory, "type": other["memory"]["type"]}
+                    if found["type"] == "summary" and not memory.get("metadata"):
+                        memory["metadata"] = other["memory"].get("metadata")
+                    break
+        if (memory.get("type") == "episode") and not facts["day"]:
+            for found, other in reversed(later.matches(_facts_of(memory))):
+                if found["day"]:
+                    memory = {**memory, "created_at": other["memory"]["created_at"]}
+                    break
+        if memory is not item["memory"]:
+            item["memory"], item["facts"] = memory, _facts_of(memory)
+        later.add(item["facts"], item)
+
+
 def _own_status(item: dict, entries: list, yes_sensitive: set, found: set) -> Optional[str]:
     """Why this memory is left out whatever else the file or account holds:
     ``expired``, ``forget_wish``, ``forgotten``, ``sensitive``, or None."""
@@ -302,7 +328,8 @@ def _own_status(item: dict, entries: list, yes_sensitive: set, found: set) -> Op
         or _restates(item, entries, words_only=True)
     ):
         return "forgotten"
-    if item.get("category") and n not in yes_sensitive:
+    # One that no run can store is reported as that (the write refuses it).
+    if item.get("category") and n not in yes_sensitive and _storable(_record(item, None)):
         return "sensitive"
     return None
 
@@ -338,26 +365,19 @@ def _sort(
     }
     out["status_of"] = lambda item: _own_status(item, ledger_entries(client), yes_sensitive, found)
     planned = _Known()
-    stored_before = _Known()  # earlier entries of the file that the account holds
-    for n, memory in enumerate(memories, start=1):
-        item: dict = {"n": n, "memory": memory, "facts": _facts_of(memory), "copies": []}
+    items = [{"n": n, "memory": m, "facts": _facts_of(m), "copies": []} for n, m in enumerate(memories, start=1)]
+    _fill_missing(items)
+    for item in items:
         facts = item["facts"]
         held = have.matches(facts)
         if any(not _says_more(facts, f) for f, _ in held):
             out["already_there"] += 1
-            stored_before.add(facts, item)
         elif unsure.matches(facts):  # not written again, and not counted as stored
             out["unsure"] += 1
         elif held:
             out["other_marks"] += 1
         elif first := planned.matches(facts):
             first[0][1]["copies"].append(item)
-        elif first := stored_before.matches(facts):
-            # A copy of an entry that is stored, though the account's memory
-            # differs: an untyped or future-dated entry was stored under
-            # another type or day. Never stored a second time (rule 14).
-            more = all(_says_more(facts, f) for f, _ in first)
-            out["other_marks" if more else "repeated"] += 1
         else:
             status = out["status_of"](item)
             if status:  # left out, so the next copy is looked at on its own
@@ -564,14 +584,21 @@ async def _write(
 
     async def store(batch: list) -> Any:
         nonlocal cap
+
+        def send_at(size: int) -> Any:
+            return client.remember_batch(
+                batch, source="import", max_batch_bytes=size, max_single_refusals=SINGLE_REFUSALS,
+            )
+
         try:
-            return await client.remember_batch(batch, source="import", max_batch_bytes=cap)
+            return await send_at(cap)
         except BatchStoreError as e:
-            if cap == MAX_BATCH_BYTES or not _refused_before_sending(e, len(batch)):
+            if (cap == MAX_BATCH_BYTES or getattr(e, "refusing_all", False)
+                    or not _refused_before_sending(e, len(batch))):
                 raise
             cap = MAX_BATCH_BYTES
             logger.warning("import: a large batch was refused, going on with smaller ones")
-            return await client.remember_batch(batch, source="import", max_batch_bytes=cap)
+            return await send_at(cap)
 
     def take_next_copy(item: dict) -> None:
         """*item* is not stored for a reason of its own: its next copy is
@@ -750,6 +777,11 @@ def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, mo
         )
     elif isinstance(error, RelayClientTooOld) or isinstance(getattr(error, "too_old", None), RelayClientTooOld):
         message = f"{CLIENT_TOO_OLD_TEXT} {stored} are stored."
+    elif getattr(error, "refusing_all", False):
+        message = (
+            f"The memory service refused the memories that were sent. {stored} are stored. "
+            "Keep the file and try again later."
+        )
     elif background:
         message = f"{stored} are stored; the import stopped before the end."
     elif failed:

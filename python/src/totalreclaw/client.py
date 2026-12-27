@@ -1307,6 +1307,7 @@ class TotalReclaw:
         deadline_s: Optional[float] = None,
         on_lost: Optional[Callable[[list[str]], Any]] = None,
         max_batch_bytes: int = MAX_BATCH_BYTES,
+        max_single_refusals: Optional[int] = None,
     ) -> "BatchIds":
         """Store N facts via byte-capped, adaptive batched UserOperations.
 
@@ -1445,14 +1446,19 @@ class TotalReclaw:
 
         if on_lost is None:
             on_lost = self._release_lost_writes
+        single_refusals = 0  # one-fact sends refused with nothing stored since
 
         async def _store_group(group: list[dict]) -> list[str]:
+            nonlocal single_refusals
             # A group is sent again in halves: only the last attempt says what
             # is known about a fact, so an older proof does not count.
             mine = {position[id(f)] for f in group if id(f) in position}
             unsent[:] = [i for i in unsent if i not in mine]
             not_stored[:] = [i for i in not_stored if i not in mine]
             refused[:] = [i for i in refused if i not in mine]
+            if max_single_refusals and single_refusals >= max_single_refusals:
+                unsent.extend(mine)
+                raise NothingSentError("not sent: the service refuses every memory")
             try:
                 stored, group_ids = await store_unblocked(ledger_for(self), group, lambda g: store_fact_batch(
                     facts=g,
@@ -1483,6 +1489,8 @@ class TotalReclaw:
                 })
                 raise
             except Exception as e:
+                if len(group) == 1 and not refused_wait(e)[0]:
+                    single_refusals += 1
                 mine_now = [position[id(f)] for f in group if id(f) in position]
                 if refused_wait(e)[0]:
                     busy.append(e)
@@ -1496,6 +1504,7 @@ class TotalReclaw:
                 elif isinstance(e, (UserOpDroppedError, UserOpRevertedError)):
                     not_stored.extend(position[id(f)] for f in group if id(f) in position)
                 raise
+            single_refusals = 0
             keyed_writes_for(self).add_many(group_ids)
             for fact, fact_id in zip(stored, group_ids):
                 if id(fact) in position:
@@ -1535,6 +1544,7 @@ class TotalReclaw:
                 too_old=too_old[0] if too_old else None,
                 payload_refused=payload_refused,
             )
+            failed.refusing_all = bool(max_single_refusals and single_refusals >= max_single_refusals)
             if busy and not maybe_ops and not any(results) and set(unsent) == set(range(len(facts))):
                 # The relay refused all of it: a caller may wait and send it again.
                 failed.nothing_sent = True
