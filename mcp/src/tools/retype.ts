@@ -9,6 +9,7 @@
  */
 
 import { readFailureCause } from '../subgraph/read-block.js';
+import { TOO_OLD, refusalIn } from '../subgraph/refused.js';
 import crypto from 'node:crypto';
 import { resolveMemoryId } from './helpers.js';
 import type { SubgraphSearchFact } from '../subgraph/search.js';
@@ -18,7 +19,7 @@ import {
   type RecentWriteInput,
   type Rewrite,
 } from '../subgraph/recent-writes.js';
-import { encodeFactProtobuf } from '../subgraph/store.js';
+import { encodeRecordKeyed } from '../subgraph/store.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import {
   VALID_MEMORY_TYPES_V1,
@@ -141,6 +142,8 @@ export interface MetadataOpDeps {
    * forget running beside it stops the write (#934).
    */
   submitBatch: (protobufPayloads: Buffer[], rewrite: Rewrite) => Promise<{ txHash: string; success: boolean }>;
+  /** The v2 fingerprint of a claim's text, for its rewritten row. */
+  contentFingerprint: (text: string) => string;
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
@@ -388,7 +391,9 @@ export async function executeMetadataOp<T>(
     return {
       success: false,
       memory_id: memoryId,
-      error: `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
+      error: refusalIn(err)
+        ? `Nothing was changed. ${TOO_OLD}`
+        : `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
     };
   }
   if (!existing) {
@@ -470,8 +475,13 @@ export async function executeMetadataOp<T>(
   let trapdoors: { blindIndices: string[]; encryptedEmbedding?: string };
   try {
     trapdoors = await deps.generateIndices(extracted.text, (extracted.entities ?? []).map((e) => e.name).filter(Boolean));
-  } catch {
-    trapdoors = { blindIndices: [] };
+  } catch (err) {
+    // A row written without tags would not be found again.
+    return {
+      success: false,
+      memory_id: memoryId,
+      error: `Nothing was changed: the search tags could not be made (${err instanceof Error ? err.message : String(err)})`,
+    };
   }
 
   // 7. Build tombstone + new payloads
@@ -497,12 +507,12 @@ export async function executeMetadataOp<T>(
     blindIndices: trapdoors.blindIndices,
     decayScore: liveDecayScore(), // live fact = 1.0 (#789; was 0.85)
     source: `mcp_${opName}`,
-    contentFp: '',
+    contentFp: deps.contentFingerprint(extracted.text),
     agentId: deps.sourceAgent,
     encryptedEmbedding: trapdoors.encryptedEmbedding,
   };
 
-  const payloads = [encodeFactProtobuf(tombstonePayload), encodeFactProtobuf(newPayload)];
+  const payloads = [encodeRecordKeyed(tombstonePayload), encodeRecordKeyed(newPayload)];
 
   // 8. Submit
   try {

@@ -29,6 +29,7 @@
  *   candidate list as before.
  */
 
+import { relayFetch } from './refused.js';
 import { getSubgraphConfig } from './store.js';
 import { buildSubgraphHeaders } from './headers.js';
 import {
@@ -90,7 +91,7 @@ async function gqlQuery<T>(
   if (paused) throw paused.error;
   try {
     const headers = buildSubgraphHeaders({ walletAddress, authKeyHex });
-    const response = await fetch(endpoint, {
+    const response = await relayFetch(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify({ query, variables }),
@@ -160,7 +161,7 @@ export async function readKnownIds(
   const known = new Map<string, boolean>();
   for (let at = 0; at < payloadIds.length; at += 100) {
     const ids = payloadIds.slice(at, at + 100).flatMap((id) => lookupIds(owner, id));
-    const response = await fetch(endpoint, {
+    const response = await relayFetch(endpoint, {
       method: 'POST',
       headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
       body: JSON.stringify({
@@ -212,7 +213,7 @@ export async function readActiveRowsPage(
       id encryptedBlob encryptedEmbedding createdAt timestamp
     }
   }`;
-  const response = await fetch(endpoint, {
+  const response = await relayFetch(endpoint, {
     method: 'POST',
     headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
     body: JSON.stringify({
@@ -783,7 +784,7 @@ export async function fetchFactForForget(
   const paused = getReadBlock(owner);
   if (paused) throw paused.error;
   const headers = buildSubgraphHeaders({ walletAddress: owner, authKeyHex });
-  const response = await fetch(subgraphUrl, {
+  const response = await relayFetch(subgraphUrl, {
     method: 'POST',
     headers,
     body: JSON.stringify({ query, variables: { ids, owner: owner.toLowerCase() } }),

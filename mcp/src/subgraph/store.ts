@@ -12,7 +12,6 @@
  */
 
 import { createPublicClient, getAddress, http, type Hex, type Address, type Chain, type LocalAccount } from 'viem';
-import { getClientId } from '../client-id.js';
 import { markUserOpSent, userOpSends } from '../forget/submit-outcome.js';
 import { sponsoredOnly } from './sponsored-only.js';
 import { isCreated, noteCreated, withDeployRetry } from './deploy-state.js';
@@ -107,12 +106,13 @@ export function resolveOwnerAccount(config: SubgraphStoreConfig): LocalAccount {
 // './subgraph/store.js' keeps working. PRD-04 F8 / DEP-6: that encoder no
 // longer writes outer fields 9 (source) / 11 (agent_id).
 export {
-  encodeFactProtobuf,
-  encodeVarint,
+  encodeRecordKeyed,
   PROTOBUF_VERSION_V4,
   type FactPayload,
 } from './protobuf.js';
 import { factOwner } from './protobuf.js';
+import { admit, relayAnswers } from './refused.js';
+import { buildBundlerHeaders } from './headers.js';
 
 // ---------------------------------------------------------------------------
 // Chain helpers
@@ -158,7 +158,7 @@ export async function submitFactOnChain(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
-  return retryOnDeployState(config, (cfg) => sendFactOnce(protobufPayload, cfg));
+  return admitted(() => retryOnDeployState(config, (cfg) => sendFactOnce(protobufPayload, cfg)));
 }
 
 /** Names the account on its chain; one owner has one Smart Account. */
@@ -213,6 +213,16 @@ function assertRecordsNameSender(payloads: Buffer[], sender: string): void {
   }
 }
 
+/** Nothing is sent while writes are refused; after the hour one write asks again. */
+async function admitted<T>(write: () => Promise<T>): Promise<T> {
+  const done = await admit('bundler');
+  try {
+    return await write();
+  } finally {
+    done();
+  }
+}
+
 async function sendFactOnce(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
@@ -231,17 +241,12 @@ async function sendFactOnce(
   const entryPointAddr = (config.entryPointAddress || entryPoint07Address) as Address;
 
   // Build authenticated transport for relay server proxy
-  const headers: Record<string, string> = {
-    'X-TotalReclaw-Client': getClientId(),
-  };
-  if (config.authKeyHex) headers['Authorization'] = `Bearer ${config.authKeyHex}`;
-  if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
+  const headers = buildBundlerHeaders(config);
 
   const sends = userOpSends(config.beforeSend);
-  const fetchFn = boundedFetch();
-  const authTransport = Object.keys(headers).length > 0
-    ? http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
-    : http(bundlerRpcUrl, { fetchFn, onFetchRequest: sends.onFetchRequest });
+  const relay = relayAnswers(boundedFetch());
+  const fetchFn = relay.fetch;
+  const authTransport = http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest });
 
   // 1. Resolve the owner signer — mnemonic-derived EOA (BIP-44
   //    m/44'/60'/0'/0/0) or bundle-mode `ownerPrivateKeyHex` directly.
@@ -309,7 +314,7 @@ async function sendFactOnce(
       ],
     })
     .catch((err: unknown) => {
-      throw sends.mark(err);
+      throw relay.errorFor(sends.mark(err));
     });
 
   // 7. Wait for the UserOp to be included in a transaction
@@ -340,7 +345,7 @@ export async function submitFactBatchOnChain(
   protobufPayloads: Buffer[],
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }> {
-  return retryOnDeployState(config, (cfg) => sendBatchOnce(protobufPayloads, cfg));
+  return admitted(() => retryOnDeployState(config, (cfg) => sendBatchOnce(protobufPayloads, cfg)));
 }
 
 async function sendBatchOnce(
@@ -369,17 +374,12 @@ async function sendBatchOnce(
   const dataEdgeAddress = config.dataEdgeAddress as Address;
   const entryPointAddr = (config.entryPointAddress || entryPoint07Address) as Address;
 
-  const headers: Record<string, string> = {
-    'X-TotalReclaw-Client': getClientId(),
-  };
-  if (config.authKeyHex) headers['Authorization'] = `Bearer ${config.authKeyHex}`;
-  if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
+  const headers = buildBundlerHeaders(config);
 
   const sends = userOpSends(config.beforeSend);
-  const fetchFn = boundedFetch();
-  const authTransport = Object.keys(headers).length > 0
-    ? http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
-    : http(bundlerRpcUrl, { fetchFn, onFetchRequest: sends.onFetchRequest });
+  const relay = relayAnswers(boundedFetch());
+  const fetchFn = relay.fetch;
+  const authTransport = http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest });
 
   const ownerAccount = resolveOwnerAccount(config);
   const publicClient = createPublicClient({
@@ -431,7 +431,7 @@ async function sendBatchOnce(
   const userOpHash = await (smartAccountClient as any)
     .sendUserOperation({ calls })
     .catch((err: unknown) => {
-      throw sends.mark(err);
+      throw relay.errorFor(sends.mark(err));
     });
   const receipt = await pimlicoClient
     .waitForUserOperationReceipt({ hash: userOpHash })

@@ -10,6 +10,7 @@
  */
 
 import { readFailureCause } from '../subgraph/read-block.js';
+import { TOO_OLD, refusalIn } from '../subgraph/refused.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -33,7 +34,7 @@ import {
   type RecentWriteInput,
   type Rewrite,
 } from '../subgraph/recent-writes.js';
-import { encodeFactProtobuf } from '../subgraph/store.js';
+import { encodeRecordKeyed } from '../subgraph/store.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import { carriedFields, extractV1Fields } from './retype.js';
 import { rethrowIfQuota, shortErrorMessage, logWriteError } from './write-errors.js';
@@ -573,11 +574,14 @@ export interface PinOpDeps {
    * forget running beside it stops the write (#934).
    */
   submitBatch: (protobufPayloads: Buffer[], rewrite: Rewrite) => Promise<{ txHash: string; success: boolean }>;
+  /** The v2 fingerprint of a claim's text, for its rewritten row. */
+  contentFingerprint: (text: string) => string;
   /**
    * Regenerate blind indices + encrypted embedding for the pinned claim.
    * The new fact needs trapdoors pointing to its content so trapdoor-based
    * recall still finds pinned claims after the old fact is tombstoned.
-   * Returns empty indices + undefined embedding on failure — caller tolerates.
+   * The embedding is absent when the model fails. When the tags cannot be made it
+   * throws, and the caller changes nothing.
    */
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
@@ -650,7 +654,9 @@ export async function executePinOperation(
     return {
       success: false,
       fact_id: factId,
-      error: `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
+      error: refusalIn(err)
+        ? `Nothing was changed. ${TOO_OLD}`
+        : `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
     };
   }
   if (!existing) {
@@ -806,18 +812,17 @@ export async function executePinOperation(
   let regenerated: { blindIndices: string[]; encryptedEmbedding?: string };
   try {
     regenerated = await deps.generateIndices(v1View.text, entityNames);
-  } catch {
-    regenerated = { blindIndices: [] };
+  } catch (err) {
+    // A row written without tags would not be found again.
+    return {
+      success: false,
+      fact_id: factId,
+      error: `Nothing was changed: the search tags could not be made (${err instanceof Error ? err.message : String(err)})`,
+    };
   }
 
   // 6. Build tombstone + new protobuf payloads.
-  //
-  // Note: encodeFactProtobuf in `subgraph/store.ts` hardcodes the outer
-  // protobuf `version` field to PROTOBUF_VERSION_V4 (4) for all MCP writes,
-  // so the new v1 blob is already wrapped at v=4. The tombstone row also
-  // goes out at v=4 in MCP (unlike the plugin which writes tombstones at
-  // legacy v3). This is fine — readers ignore the version field on tombstone
-  // rows since they carry no decryptable inner blob.
+  // Core's keyed encoder writes both rows: outer version 4 and field 14.
   const tombstonePayload: FactPayloadMinimal = {
     id: factId,
     timestamp: new Date().toISOString(),
@@ -839,12 +844,12 @@ export async function executePinOperation(
     blindIndices: regenerated.blindIndices,
     decayScore: liveDecayScore(), // live fact = 1.0 (pins and unpins alike)
     source: targetStatus === 'pinned' ? 'mcp_pin' : 'mcp_unpin',
-    contentFp: '',
+    contentFp: deps.contentFingerprint(v1View.text),
     agentId: deps.sourceAgent,
     encryptedEmbedding: regenerated.encryptedEmbedding,
   };
 
-  const payloads = [encodeFactProtobuf(tombstonePayload), encodeFactProtobuf(newPayload)];
+  const payloads = [encodeRecordKeyed(tombstonePayload), encodeRecordKeyed(newPayload)];
 
   // 6b. Slice 2f: if this pin/unpin overrides a prior auto-resolution, append
   // a counterexample to feedback.jsonl. MCP does NOT run the weight-tuning

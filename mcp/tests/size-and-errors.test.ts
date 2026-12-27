@@ -36,12 +36,17 @@ jest.mock('../src/forget/write-path', () => ({
 // The service answers that the operation did not go through, unless a test says more.
 const REFUSED = async () => ({ success: false, txHash: '0x1234567890ab', batchSize: 1 });
 let mockSend: () => Promise<unknown> = REFUSED;
+let encodeFails = false;
 jest.mock('../src/subgraph/dataedge-refresh', () => ({
   ...jest.requireActual('../src/subgraph/dataedge-refresh'),
   submitWithDataEdgeRefresh: async (o: { submit: (c: object) => Promise<unknown> }) => o.submit({}),
 }));
 jest.mock('../src/subgraph/store', () => ({
   ...jest.requireActual('../src/subgraph/store'),
+  encodeRecordKeyed: (record: never) => {
+    if (encodeFails) throw new Error('no encoder');
+    return jest.requireActual('../src/subgraph/store').encodeRecordKeyed(record);
+  },
   submitFactBatchOnChain: (_payloads: unknown, config: { beforeSend?: () => void }) => {
     // As the real one does: after this the operation may be on its way.
     config.beforeSend?.();
@@ -82,6 +87,7 @@ beforeEach(() => {
   prepared.length = 0;
   prepare = 'fails';
   mockSend = REFUSED;
+  encodeFails = false;
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 afterEach(() => { jest.restoreAllMocks(); });
@@ -129,6 +135,14 @@ test.each([
   const entry = (out.results as Array<Record<string, unknown>> | undefined)?.[0] ?? out;
   expect(entry).toMatchObject({ status: 'unconfirmed' });
   expect(out.error).toContain('May be stored; check with totalreclaw_recall');
+});
+
+test('debrief: a summary that cannot be encoded was not sent, so it is not "may be stored"', async () => {
+  prepare = 'ready';
+  encodeFails = true;
+  const out = await call(h.handleDebriefSubgraph, { crystal: { narrative: 'Planned the trip to Porto' } });
+  expect(out).toMatchObject({ success: false, error: 'no encoder' });
+  expect(out.status).toBeUndefined();
 });
 
 test('remember: `fact` with `facts`, and a `replaces` that is not text, are refused', async () => {

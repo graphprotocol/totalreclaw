@@ -35,6 +35,7 @@ function harness(withRecord = true) {
   const deps: PinOpDeps & MetadataOpDeps = {
     owner: OWNER, sourceAgent: 'mcp-server', fetchFactById,
     decryptBlob: UNHEX, encryptBlob: hex,
+    contentFingerprint: () => 'ab'.repeat(32),
     submitBatch: async (p, rewrite) => { submitted.push(p); copies.push(rewrite.blob); return { txHash: '0xabc', success: true }; },
     generateIndices: async () => ({ blindIndices: [] }),
     recordWrites: withRecord ? (r) => recordSubmittedPayloads(cache, OWNER, r, { success: true }) : undefined,

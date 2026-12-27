@@ -116,7 +116,7 @@ class Vault:
         return {
             "id": fact_id, "owner": SA, "encryptedBlob": r["blob"], "encryptedEmbedding": r["emb"],
             "createdAt": str(r["createdAt"]), "timestamp": str(r["createdAt"] + 50),
-            "isActive": r["active"],
+            "isActive": r["active"], "indexScheme": 1,
         }
 
     async def query_subgraph(self, query, variables, chain=None):

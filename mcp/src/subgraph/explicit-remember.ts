@@ -11,6 +11,7 @@
  * of a pinned fact is compared with pinned facts alone, and is stored pinned.
  */
 
+import { TOO_OLD, refusalIn } from './refused.js';
 import { classifyForgetTarget } from '../tools/forget.js';
 import {
   blobHexIsPinned,
@@ -57,7 +58,9 @@ export async function checkReplaceTarget(
         fact_id: '',
         action: 'skipped',
         replaces: replacesId,
-        error: "Couldn't check whether the memory named by replaces exists right now; nothing was written. Try again.",
+        error: refusalIn(err)
+          ? `Nothing was written. ${TOO_OLD}`
+          : "Couldn't check whether the memory named by replaces exists right now; nothing was written. Try again.",
       },
     };
   }

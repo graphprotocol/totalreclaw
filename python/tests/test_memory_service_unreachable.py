@@ -293,7 +293,7 @@ def test_a_hit_is_still_fetched_and_the_loss_is_noted(monkeypatch, silent):
     async def search():
         with unreachable.one_call(), unreachable.watch_search() as lost:
             found = await operations.search_facts(
-                "where did we keep the older memory about the garden shed", keys, "0x" + "ab" * 20, relay,
+                "where did we keep the older memory about the garden shed, the green ladder, spare keys and winter tyres", keys, "0x" + "ab" * 20, relay,
             )
         return found, bool(lost)
 

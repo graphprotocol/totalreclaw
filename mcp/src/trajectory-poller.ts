@@ -96,6 +96,9 @@ export interface TrajectoryPollerDeps {
   /** True when the user has not paired yet — skip extraction. */
   isPairingPending: () => boolean;
 
+  /** True while the relay refuses this version: nothing is read and no mark is made. */
+  isRefused?: () => boolean;
+
   /** False when no extraction model is configured, or the provider refused it. Asked at every poll. */
   hasModel?: () => boolean;
   /** True: this file's agent gets no automatic memory; its chats wait. */
@@ -177,7 +180,7 @@ export type PollerState = Record<
      * they are, and how many. `partly`: some of the window may be in the vault,
      * so it is not extracted again after a restart.
      */
-    waiting?: { since: number; end: number; endSeq?: number; count: number; partly?: boolean };
+    waiting?: { since: number; end: number; endSeq?: number; count: number; partly?: boolean; tooOld?: boolean };
   }
 >;
 
@@ -207,6 +210,8 @@ export const HELD_MAX_MS = 24 * 60 * 60 * 1000;
 
 /** Wait before the next write after the monthly limit refused one. */
 export const QUOTA_WAIT_MS = 6 * 60 * 60 * 1000;
+/** The relay is asked again after this when it says the version is too old. */
+export const TOO_OLD_WAIT_MS = 60 * 60 * 1000;
 
 /** Failed extraction calls on one window before it is given up on. An outage is not counted here: it gets 24 hours. */
 export const OUTAGE_MAX_RETRIES = 5;
@@ -444,6 +449,7 @@ export function startTrajectoryPoller(
   const pollBody = async (): Promise<void> => {
     inFlight = null;
     try {
+      if (deps.isRefused?.()) return;
       try {
         await deps.ensureInitialized();
       } catch (err) {
@@ -514,7 +520,8 @@ export function startTrajectoryPoller(
       for (const [file, entry] of Object.entries(state)) {
         const waiting = entry.waiting;
         if (!waiting || (closed && !held.has(file))) continue;
-        const expired = Date.now() - waiting.since >= HELD_MAX_MS;
+        // Refused as too old: the facts wait for the update, however long it takes.
+        const expired = (!waiting.tooOld || !files.includes(file)) && Date.now() - waiting.since >= HELD_MAX_MS;
         if (!expired && !(waiting.partly && !held.has(file))) continue;
         deps.logger.warn(
           `extractd: ${path.basename(file)}: gave up on ${waiting.count} waiting facts (${expired ? 'after 24 hours' : 'after a restart'})`,
@@ -545,6 +552,48 @@ export function startTrajectoryPoller(
       let extractionsThisPoll = 0;
       const MAX_EXTRACTIONS_PER_POLL = 1;
 
+      // One write the service cannot take must not drop the other facts of its
+      // window: each is then sent alone, and only what is refused alone is set
+      // aside. Anything else that fails is thrown for the usual retry.
+      const persist = async (file: string, facts: ExtractedFactLike[]): Promise<number> => {
+        const rejected = (e: unknown): e is FactsNotStoredError =>
+          e instanceof FactsNotStoredError && e.failure.why === 'rejected';
+        const setAside = (count: number) => deps.logger.error(
+          `extractd: ${path.basename(file)}: the service cannot take this write; ${count} facts dropped`,
+        );
+        try {
+          return await deps.persistFacts(facts);
+        } catch (err) {
+          if (!rejected(err)) throw err;
+          const open = err.remaining;
+          let stored = 0;
+          let dropped = 0;
+          // True once any fact of the window is stored or settled: it is then
+          // not extracted again.
+          let someStored = !!err.someStored;
+          for (let i = 0; i < open.length; i++) {
+            if (open.length === 1) { dropped = 1; break; }
+            try {
+              stored += await deps.persistFacts([open[i]]);
+              someStored = true;
+            } catch (one) {
+              if (rejected(one)) { dropped++; continue; }
+              if (dropped > 0) setAside(dropped);
+              const rest = open.slice(i + 1);
+              const known = one instanceof FactsNotStoredError ? one : undefined;
+              throw new FactsNotStoredError(
+                [...(known?.remaining ?? [open[i]]), ...rest],
+                known?.failure ?? { why: 'other' },
+                known?.unconfirmed ?? new Map(),
+                someStored || !!known?.someStored,
+              );
+            }
+          }
+          if (dropped > 0) setAside(dropped);
+          return stored;
+        }
+      };
+
       // Store the facts of a window and move the mark past it. What is not
       // stored is held and tried again: the messages would be lost. The mark
       // stays until all of it is stored. The trying ends after
@@ -564,14 +613,16 @@ export function startTrajectoryPoller(
         const left = state[file]?.waiting;
         const endSeq = left?.end === batchEnd ? left.endSeq : undefined;
         try {
-          const stored = await deps.persistFacts(facts);
+          const stored = await persist(file, facts);
           deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
         } catch (err) {
           const notStored = err instanceof FactsNotStoredError ? err : undefined;
           const failure = notStored?.failure ?? { why: 'other' as const };
           const remaining = notStored?.remaining ?? facts;
           const unconfirmed = notStored?.unconfirmed ?? new Map<ExtractedFactLike, string>();
-          const retries = (state[file]?.persistRetries ?? 0) + 1;
+          // A refused version is not a failed try.
+          const tooOld = failure.why === 'too_old';
+          const retries = (state[file]?.persistRetries ?? 0) + (tooOld ? 0 : 1);
           const refusals = (state[file]?.persistRefusals ?? 0) + (failure.why === 'refused' ? 1 : 0);
           if (refusals >= PERSIST_MAX_REFUSALS) {
             deps.logger.error(
@@ -582,7 +633,9 @@ export function startTrajectoryPoller(
             return;
           }
           let waitMs =
-            failure.why === 'quota'
+            failure.why === 'too_old'
+              ? TOO_OLD_WAIT_MS
+              : failure.why === 'quota'
               ? QUOTA_WAIT_MS
               : failure.why === 'busy'
                 ? // At least the stated time: a short one is not retried every poll for a day.
@@ -593,6 +646,8 @@ export function startTrajectoryPoller(
           const why = {
             quota: 'monthly write limit',
             busy: 'service busy',
+            too_old: 'this version is too old',
+            rejected: 'write rejected',
             refused: 'write refused',
             other: err instanceof Error ? err.name : 'Error',
           }[failure.why];
@@ -609,11 +664,12 @@ export function startTrajectoryPoller(
             ...(refusals > 0 ? { persistRefusals: refusals } : {}),
             retryAt: Date.now() + waitMs,
             waiting: {
-              since: before?.since ?? Date.now(),
+              since: tooOld ? Date.now() : before?.since ?? Date.now(),
               end: batchEnd,
               endSeq,
               count: remaining.length,
               ...(partly ? { partly } : {}),
+              ...(tooOld ? { tooOld } : {}),
             },
           };
           // Now, not after the window: a stop in between must not lose `partly`.
@@ -667,7 +723,7 @@ export function startTrajectoryPoller(
             continue;
           }
           // A window with facts still to write is not stale.
-          if (Date.now() - mtimeMs > STALE_TRAJECTORY_AGE_MS && !state[file]?.persistRetries) continue;
+          if (Date.now() - mtimeMs > STALE_TRAJECTORY_AGE_MS && !state[file]?.persistRetries && !state[file]?.waiting) continue;
 
           const entry = state[file];
           if (!entry) continue; // no mark yet: not read

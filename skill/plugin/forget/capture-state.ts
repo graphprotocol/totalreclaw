@@ -259,7 +259,7 @@ export interface CaptureMark {
   seq?: number;
   /** A hash of the last line before `offset`, where it has no number of its own. */
   line?: string;
-  waiting?: { since: number; end: number; endSeq?: number; endLine?: string; count: number; partly?: boolean };
+  waiting?: { since: number; end: number; endSeq?: number; endLine?: string; count: number; partly?: boolean; tooOld?: boolean };
 }
 
 export interface CaptureLog {
