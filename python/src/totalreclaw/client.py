@@ -1924,11 +1924,44 @@ class TotalReclaw:
         _ledger_rename(self, fact_id, result, pinned=None)
         return result
 
-    async def export_all(self) -> list[dict]:
-        """Export all active facts, decrypted."""
+    async def export_all(
+        self,
+        unreadable: Optional[list[str]] = None,
+        changed: Optional[list[bool]] = None,
+    ) -> list[dict]:
+        """Export all active facts, decrypted, without forgotten ones.
+
+        The ids of rows that cannot be read are added to ``unreadable``;
+        ``changed`` gets an entry when the export may miss rows that changed
+        during the read.
+        """
         await self._ensure_address()
         await self._ensure_registered()
-        return await export_facts(self._keys, self._wallet_address, self._relay)
+        return await export_facts(
+            self._keys,
+            self._wallet_address,
+            self._relay,
+            unreadable=unreadable,
+            # Also what this process removed: the index can still list it.
+            skip_ids=[e["id"] for e in self.forget_ledger.entries()]
+            + list(ledger_for(self).forgotten_ids()),
+            changed=changed,
+        )
+
+    def unconfirmed_writes(self, listed: set[str]) -> int:
+        """Memories saved or changed here that a read may not show yet: waiting
+        in the retry queue, or written by this process and not in ``listed``."""
+        ledger = ledger_for(self)
+        recent = (
+            {c["id"] for c in ledger.candidates()}
+            | ledger.pending_ids()
+            | {fact_id for fact_id, _, _ in ledger.blobs()}  # imports, pins
+        )
+        try:
+            waiting = self.pending_store.count()
+        except Exception:  # noqa: BLE001 - no queue for this client
+            waiting = 0
+        return waiting + len(recent - listed - ledger.forgotten_ids())
 
     async def fetch_recent_facts(self, limit: int = 10) -> list[dict]:
         """The ``limit`` newest active facts, decrypted, newest first.

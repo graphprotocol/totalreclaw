@@ -566,13 +566,6 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
             # that boundary; otherwise a fresh UUIDv7 is minted. Runs before the
             # unconfigured-state early-return so log-only sessions still get an id.
             state.start_session(external_id=(session_id or None))
-    # internal#645 — drop stale plaintext export dumps once per process.
-    try:
-        from totalreclaw.hermes.tools import prune_exports_once_per_process
-
-        prune_exports_once_per_process()
-    except Exception:  # noqa: BLE001 — housekeeping must never break session start
-        logger.debug("export prune at session start failed", exc_info=True)
     # 2.4.4rc2 (F6) — reset the debrief-nudge latch so each new
     # session can independently nudge the agent if the user requests
     # a debrief.
