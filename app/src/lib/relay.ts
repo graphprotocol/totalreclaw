@@ -6,8 +6,9 @@
 /** Sent on every `/v1/subgraph` and `/v1/bundler` request, reads included. */
 export const INDEX_SCHEME_HEADER = { "X-TotalReclaw-Index-Scheme": "1" } as const;
 
+/** The update step of a web app is a reload. It may not be enough yet, so no promise. */
 export const TOO_OLD =
-  "This version of TotalReclaw is too old. Update it to use your memory. Reload this page to get the new version.";
+  "This version of TotalReclaw is too old to use your memory. Reload the page. If this message comes back, try again later.";
 
 const REJECTED: Record<string, string> = {
   payload_too_large: "Nothing was changed: this memory is too large to send.",

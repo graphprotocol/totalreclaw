@@ -108,6 +108,12 @@ it("a passkey unlock brings the search-tag keys back", async () => {
   expect([...ctx.keys!.tagKeys!.dedupKey]).toEqual(copy.dedupKey);
 });
 
+it("forget this device removes the record and the session that hold them", async () => {
+  await act(async () => ctx.forgetDevice());
+  expect(await entries()).toEqual([]);
+  expect(sessionStorage.length).toBe(0);
+});
+
 it("a record of an earlier build unlocks without them", async () => {
   const [key, record] = (await entries())[0] as [string, Record<string, unknown>];
   const { wrapped_lsh_seed: _lsh, wrapped_dedup_key: _dedup, ...earlier } = record;

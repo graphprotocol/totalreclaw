@@ -373,8 +373,9 @@ export async function batchDeleteFacts(
 const UNCONFIRMED = "This cannot be done right now. Nothing was changed.";
 const OLDER_FORMAT =
   "An older version of TotalReclaw saved this memory, so it cannot be changed here. Nothing was changed.";
+/** Shown only when a change is tried on a device without the search-tag keys. */
 const NEEDS_PHRASE =
-  "To change a memory on this device, lock your vault and choose “Use recovery phrase instead” once. Nothing was changed.";
+  "To change a memory, this device needs one more key from your recovery phrase. Lock your vault and choose “Use recovery phrase instead” once. Nothing was changed.";
 
 /**
  * The one lookup before a rewrite: that the fact is there, is active and is
