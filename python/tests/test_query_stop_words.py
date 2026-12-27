@@ -1,8 +1,5 @@
-"""Query stop-word filter (internal plan 2026-12-01, phase P2).
-
-Search queries drop English stop words before hashing word trapdoors; index
-writes keep every word. These tests run against the real ``totalreclaw_core``
-(>= 2.8.0rc3) and need no network.
+"""English stop words on the keyed path: core gives them no word tag, on writes
+and queries alike (internal#573). Real ``totalreclaw_core``, no network.
 """
 
 from __future__ import annotations
@@ -10,58 +7,58 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
+import totalreclaw_core as core
 
-from totalreclaw import crypto
-
+from totalreclaw import blind_tags
 from totalreclaw import operations
-from totalreclaw.crypto import generate_blind_indices, generate_query_blind_indices
 
 
-def _set(text: str) -> set[str]:
-    return set(generate_blind_indices(text))
+def _keys():
+    keys = mock.Mock()
+    keys.encryption_key = b"\x00" * 32
+    keys.dedup_key = b"\x01" * 32
+    return keys
 
 
-def test_query_indices_drop_stop_words() -> None:
-    query = generate_query_blind_indices("what is my dog name")
-    assert set(query) == _set("dog name")
-    # The stop-word hashes are absent from the query set.
-    for stop in ("what", "is", "my"):
-        assert _set(stop).isdisjoint(query)
+def _query_tags(text: str) -> set[str]:
+    return set(blind_tags.query_trapdoors(_keys(), text))
 
 
-def test_write_indices_keep_stop_words() -> None:
-    text = "what is my dog name"
-    written = _set(text)
-    for word in ("what", "is", "my", "dog", "name"):
-        assert _set(word) <= written
-    assert written == set(generate_blind_indices(text))
+def _write_tags(text: str) -> set[str]:
+    return set(blind_tags.fact_tags(_keys(), text))
 
 
-def test_kept_token_hashes_match_write_side() -> None:
-    assert set(generate_query_blind_indices("dog")) == _set("dog")
+def test_query_tags_drop_stop_words() -> None:
+    assert _query_tags("what is my dog name") == _write_tags("dog name")
 
 
-def test_all_stop_word_query_falls_back_to_unfiltered() -> None:
-    assert generate_query_blind_indices("who am I") == generate_blind_indices("who am I")
+def test_stop_words_have_no_write_tag() -> None:
+    assert _write_tags("what is my dog name") == _write_tags("dog name")
 
 
-def test_empty_query_yields_nothing() -> None:
-    assert generate_query_blind_indices("") == []
+def test_kept_token_tags_match_write_side() -> None:
+    assert _query_tags("dog") == _write_tags("dog")
+
+
+@pytest.mark.parametrize("query", ["who am I", ""])
+def test_no_word_tags_for_stop_words_or_nothing(query: str) -> None:
+    assert blind_tags.query_trapdoors(_keys(), query) == []
 
 
 class _RecordingRelay:
     def __init__(self) -> None:
         self.trapdoors: set[str] = set()
+        self.queries: list[tuple[str, dict]] = []
 
     async def query_subgraph(self, gql: str, variables: dict) -> dict:
+        self.queries.append((gql, variables))
         self.trapdoors.update(variables.get("trapdoors") or [])
         return {"data": {"blindIndexes": [], "facts": []}}
 
 
-async def _search(query: str) -> set[str]:
-    relay = _RecordingRelay()
-    keys = mock.Mock()
-    keys.encryption_key = b"\x00" * 32
+async def _search(query: str, relay=None, **kw) -> set[str]:
+    relay = relay or _RecordingRelay()
+    keys = _keys()
     with mock.patch.object(operations, "extract_query_entities", return_value=[]):
         await operations.search_facts(
             query=query,
@@ -70,24 +67,37 @@ async def _search(query: str) -> set[str]:
             relay=relay,  # type: ignore[arg-type]
             max_candidates=10,
             top_k=8,
+            **kw,
         )
     return relay.trapdoors
 
 
 @pytest.mark.asyncio
-async def test_search_facts_sends_filtered_trapdoors() -> None:
-    sent = await _search("what is my dog name")
-    assert sent == _set("dog name")
+async def test_search_facts_sends_keyed_query_trapdoors() -> None:
+    """The managed path sends what ``query_trapdoors`` gives, keyed: no unkeyed
+    query or write hash reaches the wire."""
+    query = "what is my dog name"
+    sent = await _search(query)
+    assert sent
+    assert sent == set(blind_tags.query_trapdoors(_keys(), query))
 
 
 @pytest.mark.asyncio
-async def test_search_facts_all_stop_word_query_keeps_todays_trapdoors() -> None:
-    sent = await _search("who am I")
-    assert sent == _set("who am I")
+async def test_stop_word_query_sends_only_the_broadened_query() -> None:
+    relay = _RecordingRelay()
+    assert await _search("who am I", relay=relay) == set()
+    assert [q for q, _v in relay.queries] == [operations.BROADENED_SEARCH_QUERY]
 
 
-def test_missing_core_function_raises_clear_error() -> None:
-    fake_core = mock.Mock(spec=[])  # no generate_query_blind_indices attribute
-    with mock.patch.object(crypto, "totalreclaw_core", fake_core):
-        with pytest.raises(RuntimeError, match=r"totalreclaw-core>=2\.8\.0rc3"):
-            crypto.generate_query_blind_indices("dog")
+@pytest.mark.asyncio
+async def test_search_facts_with_embedding_sends_filtered_trapdoors() -> None:
+    """With a query embedding core builds the trapdoors; the filter still holds."""
+    from totalreclaw.lsh import LSHHasher
+
+    query = "what is my dog name"
+    emb = [0.01 * (i % 7) - 0.03 for i in range(32)]
+    sent = await _search(query, query_embedding=emb, lsh_hasher=LSHHasher(b"\x02" * 32, len(emb)))
+    assert len(sent) > len(_write_tags("dog name"))  # stem tags and LSH bucket tags
+    assert _write_tags("dog name") <= sent
+    for stop in ("what", "is", "my"):
+        assert _write_tags(stop).isdisjoint(sent)

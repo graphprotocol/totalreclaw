@@ -30,9 +30,9 @@ from totalreclaw_core import (
     rows_hits,
 )
 
+from . import blind_tags
 from . import fact_ids as _fact_ids
 from .claims_helper import (
-    compute_entity_trapdoors,
     is_stub_blob_hex,
     read_claim_from_blob,
 )
@@ -41,8 +41,6 @@ from .crypto import (
     decrypt_embedding,
     encrypt,
     encrypt_embedding,
-    generate_blind_indices,
-    generate_content_fingerprint,
 )
 from .embedding import get_embedding_dims
 from . import userop
@@ -52,8 +50,8 @@ from .tuning_loop import remove_decision_rows
 from .protobuf import (
     PROTOBUF_VERSION_V4,
     FactPayload,
-    encode_fact_protobuf,
-    encode_tombstone_protobuf,
+    encode_fact_protobuf_keyed,
+    encode_tombstone_protobuf_keyed,
 )
 from .relay import (
     CLIENT_TOO_OLD_TEXT,
@@ -397,19 +395,21 @@ async def _replacement(client: Any, old_id: str, blob: str, old: _Row) -> tuple[
     keys = client._keys
     text = read_claim_from_blob(plaintext).get("text") or ""
     entities = claim.get("entities") or []
-    tags = generate_blind_indices(text)
     embedding = None
     if old.embedding is not None:
         embedding = await _embed_forgotten(text)
-    if embedding:
-        try:
-            tags = tags + client._get_lsh_hasher().hash(embedding)
-        except Exception as e:  # word and entity tags still find the row
-            logger.warning("forget: summary hashing failed (%s)", type(e).__name__)
-            embedding = None
-    if entities:
-        tags = tags + compute_entity_trapdoors(entities)
-    payload = encode_fact_protobuf(FactPayload(
+    names = blind_tags.entity_names(entities)
+    try:
+        tags = blind_tags.fact_tags(
+            keys, text, embedding=embedding or None,
+            lsh_hasher=client._get_lsh_hasher() if embedding else None,
+            entity_names=names,
+        )
+    except Exception as e:  # word and entity tags still find the row
+        logger.warning("forget: summary hashing failed (%s)", type(e).__name__)
+        embedding = None
+        tags = blind_tags.fact_tags(keys, text, entity_names=names)
+    payload = encode_fact_protobuf_keyed(FactPayload(
         id=new_id,
         timestamp=old.timestamp,
         owner=client._wallet_address,
@@ -417,7 +417,7 @@ async def _replacement(client: Any, old_id: str, blob: str, old: _Row) -> tuple[
         blind_indices=tags,
         decay_score=live_decay_score(),
         source="python-client",
-        content_fp=generate_content_fingerprint(text, keys.dedup_key),
+        content_fp=blind_tags.content_fp(keys, text),
         agent_id="python-client",
         encrypted_embedding=(
             encrypt_embedding(embedding, keys.encryption_key) if embedding else None
@@ -814,12 +814,12 @@ async def _forget(
         _clean_older(plan, rows, ledger.entries())
 
     tombstones: list[str] = plan["tombstone"]
-    payloads = [encode_tombstone_protobuf(i, client._wallet_address) for i in tombstones]
+    payloads = [encode_tombstone_protobuf_keyed(i, client._wallet_address) for i in tombstones]
     replaced: dict[str, tuple] = {}
     for item in plan["rewrite"]:
         new_id, blob, payload, emb = await _replacement(client, item["id"], item["blob"], rows[item["id"]])
         replaced[item["id"]] = (new_id, blob, emb, item["dropped"])
-        payloads += [encode_tombstone_protobuf(item["id"], client._wallet_address), payload]
+        payloads += [encode_tombstone_protobuf_keyed(item["id"], client._wallet_address), payload]
 
     under_way = fact_id in sent_hits  # the target itself may still be stored
     if under_way and fact_id in tombstones:
@@ -842,7 +842,7 @@ async def _forget(
                 deleted = not under_way and (target is None or fact_id in tombstones)
             elif failure != "write_unknown" and fact_id in tombstones and len(payloads) > 1:
                 second = await _send(client, [
-                    encode_tombstone_protobuf(fact_id, client._wallet_address)
+                    encode_tombstone_protobuf_keyed(fact_id, client._wallet_address)
                 ], why)
                 if second is None:
                     sent, deleted, target_alone = 1, True, True
