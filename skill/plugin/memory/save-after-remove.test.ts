@@ -834,6 +834,7 @@ await check('a repeat after "slow down" checks the forgotten list again', async 
   const stored = live(from).join(' | ');
   assert.ok(stored.includes('concertina'), stored);
   assert.ok(!stored.includes('cherry wood'), stored);
+  assert.equal(sent.length - from, 1, 'stored once is sent once');
   // tr remember, a program of its own.
   from = sent.length;
   busyOnce = forget(43, 'User repairs old barometers');
