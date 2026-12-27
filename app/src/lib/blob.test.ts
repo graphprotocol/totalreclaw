@@ -22,6 +22,12 @@ describe("readBlob", () => {
     expect(read({ t: "x", sa: "openclaw" })).not.toHaveProperty("source");
   });
 
+  it("drops entities without a name, which no page can show", () => {
+    const short = read({ t: "x", c: "fact", e: [null, { tp: "place" }, { n: "Porto", tp: "place" }] });
+    const now = read({ text: "x", type: "claim", entities: [null, 5, { type: "place" }, { name: "Porto", type: "place" }] });
+    for (const claim of [short, now]) expect((claim.entities as Array<{ name: string }>).map((e) => e.name)).toEqual(["Porto"]);
+  });
+
   it("labels a row without a source in the session panel", () => {
     const group = { facts: [{ claim: {} }] } as unknown as SessionGroup;
     expect(sourceBreakdown(group)).toEqual([{ label: "unknown", n: 1 }]);

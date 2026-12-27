@@ -19,7 +19,8 @@ const { SettingsPage } = await import("./SettingsPage");
 let root: Root;
 let host: HTMLDivElement;
 async function show(state: Record<string, unknown>) {
-  vault = { data: { items: [{}], unreadable: 0 }, refetch: vi.fn(), ...state };
+  const data = { items: [{}], unreadable: 0 };
+  vault = { data, refetch: vi.fn(async () => ({ data: (state as { data?: unknown }).data ?? data })), ...state };
   host = document.createElement("div");
   root = createRoot(host);
   await act(async () => root.render(<MemoryRouter><SettingsPage /></MemoryRouter>));
@@ -52,5 +53,25 @@ describe("Settings export", () => {
   it("says that the vault changed while it was read", async () => {
     await show({ data: { items: [{}], unreadable: 0, changed: true } });
     expect(host.textContent).toContain("changed while they were read");
+  });
+  it("reads the vault again at the click and writes what it read then", async () => {
+    const newer = { items: [{ id: "a" }, { id: "b" }], unreadable: 0 };
+    const refetch = vi.fn(async () => ({ data: newer }));
+    const [json] = await show({ refetch });
+    const asked = vi.fn(() => false);
+    vi.stubGlobal("confirm", asked);
+    await act(async () => json.click());
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(asked).toHaveBeenCalledWith(expect.stringContaining("Export 2 memories"));
+    vi.unstubAllGlobals();
+  });
+  it("writes nothing when the read at the click fails", async () => {
+    const [json] = await show({ refetch: vi.fn(async () => ({ isError: true, data: { items: [{}], unreadable: 0 } })) });
+    const asked = vi.fn(() => true);
+    vi.stubGlobal("confirm", asked);
+    await act(async () => json.click());
+    expect(asked).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("nothing was exported");
+    vi.unstubAllGlobals();
   });
 });

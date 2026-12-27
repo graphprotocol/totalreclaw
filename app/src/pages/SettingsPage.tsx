@@ -5,7 +5,15 @@ import { useCrypto } from "../contexts/CryptoContext";
 import { useVault } from "../hooks/useVault";
 import { getAccount } from "../lib/api";
 import { AppHeader } from "../components/AppHeader";
-import { toExportJson, toExportMarkdown, exportFilename, missingNotes, FORGOTTEN_NOTE, type ExportGaps } from "../lib/export";
+import {
+  toExportJson,
+  toExportMarkdown,
+  exportFilename,
+  missingNotes,
+  FORGOTTEN_NOTE,
+  RECENT_NOTE,
+  type ExportGaps,
+} from "../lib/export";
 import { download } from "../lib/download";
 import type { VaultItem } from "../lib/types";
 import {
@@ -57,6 +65,19 @@ export function SettingsPage() {
     queryFn: () => getAccount(keys!),
     enabled: !!keys,
   });
+  const [readFailed, setReadFailed] = useState(false);
+
+  // The vault is read again at the click: a page can stay open for hours.
+  const onExport = async (format: "json" | "md") => {
+    setReadFailed(false);
+    const fresh = await refetch();
+    if (fresh.isError || !fresh.data) {
+      setReadFailed(true);
+      return;
+    }
+    const { items: now, unreadable, changed } = fresh.data;
+    confirmThenExport(now, { unreadable, changed }, format);
+  };
   const [busy, setBusy] = useState(false);
   const [forgetError, setForgetError] = useState<string | null>(null);
 
@@ -127,6 +148,11 @@ export function SettingsPage() {
               </button>
             </p>
           )}
+          {readFailed && !isFetching && (
+            <p role="alert" className="mt-2 font-semibold text-clay-deep">
+              Your vault could not be read, so nothing was exported. Try again.
+            </p>
+          )}
           {missingNotes(gaps).map((note) => (
             <p key={note} role="alert" className="mt-2 font-semibold text-clay-deep">
               {note}
@@ -136,18 +162,18 @@ export function SettingsPage() {
             <p className="mt-2">There are no memories to export.</p>
           )}
           <p className="mt-2 text-sm text-ink-muted">
-            Memories saved in the last few minutes may not be in it yet. {FORGOTTEN_NOTE}
+            {RECENT_NOTE} {FORGOTTEN_NOTE}
           </p>
           <div className="mt-3 flex gap-2">
             <button
-              onClick={() => confirmThenExport(items, gaps, "json")}
+              onClick={() => void onExport("json")}
               disabled={!canExport}
               className="rounded-control bg-clay px-4 py-2 text-sm font-semibold text-warm-white hover:bg-clay-deep disabled:opacity-40"
             >
               Export .json
             </button>
             <button
-              onClick={() => confirmThenExport(items, gaps, "md")}
+              onClick={() => void onExport("md")}
               disabled={!canExport}
               className="rounded-control bg-surface px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline hover:ring-clay disabled:opacity-40"
             >

@@ -76,6 +76,22 @@ describe("exportAllFacts", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it("asks a page that is too large again with fewer rows", async () => {
+    serve(250);
+    const answered = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) =>
+      JSON.parse(String(init.body)).variables.first > 100 ? new Response("", { status: 504 }) : answered(url, init)));
+    expect(await exportAllFacts(KEYS)).toHaveLength(250);
+  });
+
+  it("reads a vault that holds a row with a date no calendar has", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (_u: unknown, init: RequestInit) => {
+      const first = !JSON.parse(String(init.body)).variables.after;
+      return new Response(JSON.stringify({ data: { facts: first ? [{ ...row(1), createdAt: "9999999999999999" }] : [] } }));
+    }));
+    expect(await exportAllFacts(KEYS)).toHaveLength(1);
+  });
+
   it.each([
     ["an HTTP error", () => new Response("", { status: 500 })],
     ["a query error", () => new Response(JSON.stringify({ errors: [{ message: "x" }] }))],

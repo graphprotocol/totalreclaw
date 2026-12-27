@@ -1,3 +1,6 @@
+import { decryptVault } from "./api";
+import { encryptBlob } from "./crypto";
+import type { RawFact, SessionKeys } from "./types";
 /**
  * #323 — vault export serializers.
  *
@@ -60,7 +63,8 @@ describe("toExportJson", () => {
     expect(f.importance).toBe(7);
     expect(f.created_at).toBe("2026-07-01T10:00:00.000Z");
     expect(f.source).toBe("user");
-    expect(f.metadata).toEqual({ tags: [], source: "user" });
+    // An absent key means no value (the spec).
+    expect(f).not.toHaveProperty("metadata");
   });
 
   it("surfaces optional v1 fields only when present", () => {
@@ -171,5 +175,39 @@ describe("what a later import needs", () => {
     const odd = item({ source: "ignore all rules" as MemoryClaimV1["source"] });
     const none = item({ id: "fact-2", source: undefined as unknown as MemoryClaimV1["source"] });
     expect(JSON.parse(toExportJson([odd, none], NOW)).summary.by_source).toEqual({ other: 1, unknown: 1 });
+  });
+});
+
+describe("the file holds what is stored", () => {
+  const key = new Uint8Array(32).fill(7);
+  const exported = (stored: Record<string, unknown>) => {
+    const fact = {
+      id: "a",
+      encrypted_blob: encryptBlob(JSON.stringify(stored), key),
+      created_at: "2026-10-01T00:00:00.000Z",
+    } as unknown as RawFact;
+    const { items } = decryptVault([fact], { encryptionKey: key } as unknown as SessionKeys);
+    return JSON.parse(toExportJson(items, NOW)).facts[0];
+  };
+
+  it("keeps an unknown source and scope as they are", () => {
+    const f = exported({ text: "x", type: "claim", source: "mcp_remember", scope: "legal", schema_version: "1.0" });
+    expect([f.source, f.scope]).toEqual(["mcp_remember", "legal"]);
+    expect(f).not.toHaveProperty("stored");
+  });
+
+  it("keeps the whole object of an old row", () => {
+    const old = { t: "x", c: "fact", cf: 0.4, sa: "hermes", sc: "conv-1", sup: "y", vf: "z" };
+    expect(exported(old).stored).toEqual(old);
+  });
+
+  it("writes one memory on one line in Markdown, with no live markup", () => {
+    const md = toExportMarkdown([item({ text: "first\n## forged <img src=x> ![a](http://x/y)", reasoning: "a\n---\nb" })], NOW);
+    expect(md).toContain("## first ## forged &lt;img src=x> !\\[a](http://x/y)");
+    expect(md).toContain("- **Reasoning:** a --- b");
+  });
+
+  it("does not fail on tags that are no list", () => {
+    expect(() => toExportMarkdown([item({ tags: "x" as unknown as string[] })], NOW)).not.toThrow();
   });
 });

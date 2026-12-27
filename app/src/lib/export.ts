@@ -15,7 +15,10 @@
  * plaintext never leaves the browser.
  */
 import { MEMORY_SOURCES } from "./types";
-import type { VaultItem } from "./types";
+import type { MemoryClaimV1, VaultItem } from "./types";
+
+/** What the file holds is what is stored, not what the screen shows. */
+const claimOf = (item: VaultItem): MemoryClaimV1 => item.asStored ?? item.claim;
 
 /** `totalreclaw-export` version 1: docs/specs/totalreclaw/export-format.md. */
 export const EXPORT_VERSION = 1;
@@ -36,7 +39,7 @@ function importanceOf(item: VaultItem): number {
 }
 
 function exportedFact(item: VaultItem): Record<string, unknown> {
-  const c = item.claim;
+  const c = claimOf(item);
   const base: Record<string, unknown> = {
     id: item.id,
     text: c.text,
@@ -63,8 +66,10 @@ function exportedFact(item: VaultItem): Record<string, unknown> {
   }
   if (c.metadata?.session_id) base.session_id = c.metadata.session_id;
   if (c.metadata?.import_source) base.import_source = c.metadata.import_source;
-  // As stored: a session summary keeps much of its content here.
-  base.metadata = c.metadata ?? { tags: c.tags ?? [], source: c.source };
+  // As stored: a session summary keeps much of its content here. In the file,
+  // an absent key means no value.
+  const metadata = c.metadata ?? (Array.isArray(c.tags) && c.tags.length ? { tags: c.tags } : undefined);
+  if (metadata && Object.keys(metadata).length) base.metadata = metadata;
   if (item.stored) base.stored = item.stored;
   return base;
 }
@@ -81,6 +86,8 @@ export const CHANGED_NOTE =
 /** A browser has no access to the list an agent keeps of forgotten memories. */
 export const FORGOTTEN_NOTE =
   "This app cannot read your agent's list of forgotten memories: a forgotten memory is left out only when it was removed from the vault.";
+
+export const RECENT_NOTE = "Memories saved in the last few minutes may not be in this export.";
 
 /** Why an export may miss something. */
 export interface ExportGaps {
@@ -102,8 +109,8 @@ function summarize(items: VaultItem[]): Record<string, Record<string, number>> {
   for (const item of items) {
     byType[item.type] = (byType[item.type] ?? 0) + 1;
     // A stored source is free text; only the names of the taxonomy are repeated here.
-    const stored = item.stored?.source ?? item.claim.source;
-    const source = item.claim.source === undefined ? "unknown" : SOURCES.includes(String(stored)) ? String(stored) : "other";
+    const stored = claimOf(item).source;
+    const source = stored === undefined ? "unknown" : SOURCES.includes(String(stored)) ? String(stored) : "other";
     bySource[source] = (bySource[source] ?? 0) + 1;
   }
   return { by_type: byType, by_source: bySource };
@@ -121,6 +128,7 @@ export function toExportJson(items: VaultItem[], now: Date = new Date(), gaps: E
       ...(gaps.changed ? { changed_during_export: true } : {}),
       ...(missing.length ? { incomplete: true, incomplete_note: missing.join(" ") } : {}),
       forgotten_check: FORGOTTEN_NOTE,
+      recent_note: RECENT_NOTE,
       summary: summarize(items),
       facts: items.map(exportedFact),
     },
@@ -129,6 +137,14 @@ export function toExportJson(items: VaultItem[], now: Date = new Date(), gaps: E
   );
 }
 
+/** One line, with nothing a viewer would run or load: a stored text must not
+ *  look like a second memory, or fetch from the net when the file is opened. */
+const oneLine = (value: unknown): string =>
+  (typeof value === "string" ? value : String(JSON.stringify(value)))
+    .replace(/\s+/g, " ")
+    .replace(/</g, "&lt;")
+    .replace(/!\[/g, "!\\[");
+
 export function toExportMarkdown(items: VaultItem[], now: Date = new Date(), gaps: ExportGaps = {}): string {
   const lines: string[] = [
     `# TotalReclaw Export`,
@@ -136,26 +152,25 @@ export function toExportMarkdown(items: VaultItem[], now: Date = new Date(), gap
     `**Exported:** ${now.toISOString()}`,
     `**Total Facts:** ${items.length}`,
     ``,
-    ...[...missingNotes(gaps).map((n) => `**${n}**`), FORGOTTEN_NOTE].flatMap((n) => [n, ``]),
+    ...[...missingNotes(gaps).map((n) => `**${n}**`), RECENT_NOTE, FORGOTTEN_NOTE].flatMap((n) => [n, ``]),
     `---`,
     ``,
   ];
 
   for (const item of items) {
-    const c = item.claim;
-    lines.push(`## ${c.text}`);
+    const c = claimOf(item);
+    lines.push(`## ${oneLine(c.text)}`);
     lines.push(``);
     lines.push(`- **Importance:** ${importanceOf(item)}/10`);
-    lines.push(`- **Created:** ${c.created_at || item.createdAt.toISOString()}`);
-    lines.push(`- **Type:** ${item.type}`);
-    if (c.source) lines.push(`- **Source:** ${c.source}`);
-    if (c.scope) lines.push(`- **Scope:** ${c.scope}`);
-    if (c.reasoning) lines.push(`- **Reasoning:** ${c.reasoning}`);
-    if (c.volatility) lines.push(`- **Volatility:** ${c.volatility}`);
-    if (c.tags?.length) lines.push(`- **Tags:** ${c.tags.join(", ")}`);
+    lines.push(`- **Created:** ${oneLine(c.created_at || item.createdAt.toISOString())}`);
+    lines.push(`- **Type:** ${oneLine(item.type)}`);
+    if (c.source) lines.push(`- **Source:** ${oneLine(c.source)}`);
+    if (c.scope) lines.push(`- **Scope:** ${oneLine(c.scope)}`);
+    if (c.reasoning) lines.push(`- **Reasoning:** ${oneLine(c.reasoning)}`);
+    if (c.volatility) lines.push(`- **Volatility:** ${oneLine(c.volatility)}`);
+    if (Array.isArray(c.tags) && c.tags.length) lines.push(`- **Tags:** ${oneLine(c.tags.join(", "))}`);
     for (const [key, value] of Object.entries(c.metadata ?? {})) {
-      const shown = typeof value === "string" ? value : JSON.stringify(value);
-      lines.push(`- **${key}:** ${shown.replace(/\s+/g, " ")}`);
+      lines.push(`- **${oneLine(key)}:** ${oneLine(value)}`);
     }
     lines.push(``);
     lines.push(`ID: \`${item.id}\``);

@@ -199,9 +199,22 @@ export async function exportAllFacts(
     return page;
   };
 
+  /** A page the index cannot serve is asked again, smaller. A refusal is not. */
+  const readSized = async (q: string, variables: Record<string, unknown>, size: number) => {
+    try {
+      return { page: await read(q, { ...variables, first: size }), size };
+    } catch (error) {
+      if (size === RETRY_PAGE_SIZE || /→ (401|403|429)/.test(String(error))) throw error;
+      return { page: await read(q, { ...variables, first: RETRY_PAGE_SIZE }), size: RETRY_PAGE_SIZE };
+    }
+  };
+
   let pages = 0;
+  let size = PAGE_SIZE;
   for (;;) {
-    const page = await read(query, { first: PAGE_SIZE, after });
+    const answer = await readSized(query, { after }, size);
+    const page = answer.page;
+    size = answer.size;
     // Only an empty page ends the read: a short one need not be the last.
     if (page.length === 0) break;
     const next = page[page.length - 1].id;
@@ -215,15 +228,11 @@ export async function exportAllFacts(
   // Pages are read one after another. A memory replaced in between gets a new
   // id that can sort before the pages already read: read the newest rows again.
   if (pages > 1) {
-    const newestRows = newestQuery(!!opts?.includeInactive);
-    let first = PAGE_SIZE;
-    let newest: SubgraphFact[];
-    try {
-      newest = await read(newestRows, { first });
-    } catch {
-      first = RETRY_PAGE_SIZE;
-      newest = await read(newestRows, { first });
-    }
+    const { page: newest, size: first } = await readSized(
+      newestQuery(!!opts?.includeInactive),
+      {},
+      PAGE_SIZE,
+    );
     const have = new Set(all.map((f) => f.id));
     all.push(...newest.filter((f) => !have.has(f.id)));
     if (newest.length >= first && Math.min(...newest.map((f) => Number(f.timestamp))) > startedAt - CLOCK_MARGIN_S) {
@@ -257,7 +266,8 @@ export function subgraphFactsToRawFacts(
 
 function subgraphFactToRawFact(sf: SubgraphFact, owner: string): RawFact {
   const createdAtMs = Number(sf.createdAt || sf.timestamp) * 1000;
-  const iso = Number.isFinite(createdAtMs)
+  // A date no calendar has must not make the whole vault unreadable.
+  const iso = !Number.isNaN(new Date(createdAtMs).getTime())
     ? new Date(createdAtMs).toISOString()
     : new Date().toISOString();
   return {
@@ -331,6 +341,7 @@ export function decryptVault(
       items.push({
         id: fact.id,
         claim,
+        asStored: read,
         type: resolveType(claim, tags),
         pinned: claim.pin_status === "pinned",
         createdAt: new Date(fact.created_at),

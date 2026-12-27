@@ -30,6 +30,12 @@ const record = (v: unknown): Record<string, unknown> =>
 
 const oldType = (token: unknown): MemoryTypeV1 => OLD_TYPES.get(String(token)) ?? "claim";
 
+/** An entity without a name can be shown by no page, and breaks some. */
+const named = (entities: unknown): MemoryEntityV1[] =>
+  Array.isArray(entities)
+    ? (entities as MemoryEntityV1[]).filter((e) => typeof e?.name === "string" && !!e.name)
+    : [];
+
 /**
  * The row as a claim. `'digest'` for a compiled digest, which is not a memory.
  * Throws when there is no text to show, so that the row counts as unreadable.
@@ -47,13 +53,15 @@ export function readBlob(plaintext: string): MemoryClaimV1 | "digest" {
   if (typeof raw.t === "string") {
     // Short keys. `st: "p"` is a pin; `ea` is the date of the memory.
     if (!raw.t) throw new Error("no text");
-    const entities: MemoryEntityV1[] = Array.isArray(raw.e)
-      ? (raw.e as Array<{ n: string; tp?: string; r?: string }>).map((e) => ({
-          name: e.n,
-          type: e.tp,
-          ...(e.r ? { role: e.r } : {}),
-        }))
-      : [];
+    const entities = named(
+      Array.isArray(raw.e)
+        ? (raw.e as Array<{ n?: string; tp?: string; r?: string } | null>).map((e) => ({
+            name: e?.n,
+            type: e?.tp,
+            ...(e?.r ? { role: e.r } : {}),
+          }))
+        : [],
+    );
     return {
       text: raw.t,
       type: oldType(raw.c),
@@ -66,6 +74,7 @@ export function readBlob(plaintext: string): MemoryClaimV1 | "digest" {
 
   if (typeof raw.text === "string") {
     if (!raw.text) throw new Error("no text");
+    if (raw.entities !== undefined) raw = { ...raw, entities: named(raw.entities) };
     const metadata = record(raw.metadata);
     // The current format carries `type` at the top (also without a version).
     if (typeof raw.type === "string" || raw.schema_version !== undefined || Array.isArray(raw.tags)) {
