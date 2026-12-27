@@ -211,6 +211,8 @@ export const HELD_MAX_MS = 24 * 60 * 60 * 1000;
 /** This many refused single writes in a row, none sent between: the fault is not one fact. */
 const DOWN_AFTER_REJECTED = 2;
 const DOWN_WAIT_MS = 60 * 60 * 1000;
+/** Refusals further apart than this say nothing about each other. */
+const REJECTED_IN_ROW_MS = 2 * DOWN_WAIT_MS;
 
 /** Wait before the next write after the monthly limit refused one. */
 export const QUOTA_WAIT_MS = 6 * 60 * 60 * 1000;
@@ -324,6 +326,7 @@ export function startTrajectoryPoller(
   // Single writes refused since the last one that was sent, and the hour in
   // which nothing is read because of them.
   let rejectedInRow = 0;
+  let rejectedAt = 0;
   let downUntil = 0;
   const lock = captureLock(lockPathFor(stateFile), opts.lockTimes);
   // The files the provider refused in this run. A refused file is read after
@@ -571,7 +574,17 @@ export function startTrajectoryPoller(
         const send = async (some: ExtractedFactLike[]): Promise<number> => {
           const stored = await deps.persistFacts(some);
           rejectedInRow = 0;
+          through = true;
           return stored;
+        };
+        // Once a write of this attempt is through, a refusal is about its fact.
+        let through = false;
+        /** True when this refusal, after the one before, says the service takes nothing. */
+        const serviceDown = () => {
+          if (through) return false;
+          if (Date.now() - rejectedAt > REJECTED_IN_ROW_MS) rejectedInRow = 0;
+          rejectedAt = Date.now();
+          return ++rejectedInRow >= DOWN_AFTER_REJECTED;
         };
         // Refused alone and not yet given up: the next write tells whether it was the fact.
         const bad: ExtractedFactLike[] = [];
@@ -601,7 +614,7 @@ export function startTrajectoryPoller(
           };
           if (open.length === 1) {
             bad.push(open[0]);
-            if (++rejectedInRow >= DOWN_AFTER_REJECTED) throw down([]);
+            if (serviceDown()) throw down([]);
           } else {
             for (let i = 0; i < open.length; i++) {
               try {
@@ -611,7 +624,7 @@ export function startTrajectoryPoller(
               } catch (one) {
                 if (rejected(one)) {
                   bad.push(open[i]);
-                  if (++rejectedInRow >= DOWN_AFTER_REJECTED) throw down(open.slice(i + 1));
+                  if (serviceDown()) throw down(open.slice(i + 1));
                   continue;
                 }
                 const known = one instanceof FactsNotStoredError ? one : undefined;

@@ -553,6 +553,27 @@ describe('outage retry', () => {
       now?.mockRestore();
     }
     expect(stored).toEqual(['good']);
+    // Something got through, so the two are refused for what they hold: set aside, no second hour.
+    expect(r.errors).toEqual([expect.stringContaining('2 facts dropped')]);
+    expect(Object.values(readState(r.stateFile))[0].waiting).toBeUndefined();
+  });
+
+  it('refusals hours apart are not two in a row', async () => {
+    const r = setup();
+    writeFile(r.home, 's1', 2);
+    r.extractor = async () => [{ text: 'bad', importance: 0.8 }];
+    r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why: 'rejected' }); };
+    let now: jest.SpyInstance | undefined;
+    try {
+      await r.poll(1, 2, () => {
+        const at = Date.now() + 3 * 60 * 60_000;
+        now = jest.spyOn(Date, 'now').mockReturnValue(at);
+        writeFile(r.home, 's2', 2);
+      });
+    } finally {
+      now?.mockRestore();
+    }
+    expect(r.errors).toEqual([expect.stringContaining('1 facts dropped'), expect.stringContaining('1 facts dropped')]);
   });
 
   it('a busy service is waited out for the time it states', async () => {
