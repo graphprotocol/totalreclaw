@@ -146,6 +146,12 @@ def _set_aside(entry: dict) -> bool:
     return entry.get(_SET_ASIDE_KEY) is True
 
 
+def _held(entry: dict, now: float) -> bool:
+    """Waits out a refused payload (``held_until``, at most an hour ahead)."""
+    until = entry.get("held_until")
+    return isinstance(until, (int, float)) and 0 < until - now <= 3600
+
+
 def _given_up(entry: dict) -> bool:
     return _GIVEN_UP_KEY in entry.get("fact", {})
 
@@ -300,11 +306,12 @@ class PendingStoreQueue:
         self._keep(new)
         return 0
 
-    def take(self, limit: int) -> list[dict]:
+    def take(self, limit: int, *, with_held: bool = False) -> list[dict]:
         """Claim and return up to *limit* entries, oldest first. They stay in
         the file until :meth:`finish`; hand back any that were not stored with
         :meth:`put_back`. An entry that gets neither (the process was killed)
-        is taken again after :data:`CLAIM_TTL_S`."""
+        is taken again after :data:`CLAIM_TTL_S`. ``with_held``: also take
+        entries that wait out a refused payload."""
         try:
             with self._file.lock():
                 held = self._unwritten()
@@ -315,6 +322,7 @@ class PendingStoreQueue:
                 taken = [
                     e for e in entries
                     if not _claimed(e, now) and not _given_up(e) and not _set_aside(e)
+                    and (with_held or not _held(e, now))
                 ][: max(limit, 0)]
                 for entry in taken:
                     entry["claim"] = {"token": token, "at": now}

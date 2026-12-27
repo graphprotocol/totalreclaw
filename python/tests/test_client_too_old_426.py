@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import os
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -175,7 +176,9 @@ def test_the_queue_sends_a_bad_payload_once_and_tells(tmp_path):
     [entry] = queue.take(5)
     client, state = MagicMock(), MagicMock()
     client.remember_batch = AsyncMock(side_effect=relay.RelayPayloadRefused())
-    lifecycle._submit_queued(state, client, queue, [entry["fact"]], [entry], [""])
+    suspects: list = []
+    lifecycle._submit_queued(state, client, queue, [entry["fact"]], [entry], [""], suspects)
+    lifecycle._judge_refused(state, queue, suspects, True)  # another write passed
     assert queue.take(5) == [] and client.remember_batch.await_count == 1
     assert "not sent again" in state.push_quota_notice.call_args.args[0]
 
@@ -236,9 +239,12 @@ def _send_queued(client, queue):
 
     state = MagicMock()
     entries = queue.take(10)
+    suspects: list = []
     out = lifecycle._submit_queued(
-        state, client, queue, [dict(e["fact"]) for e in entries], entries, [""] * len(entries)
+        state, client, queue, [dict(e["fact"]) for e in entries], entries, [""] * len(entries),
+        suspects,
     )
+    lifecycle._judge_refused(state, queue, suspects, out[0] > 0)
     return out, state
 
 
@@ -257,7 +263,30 @@ def test_refused_writes_count_no_try_and_no_refusal(monkeypatch, tmp_path):
     assert all(e["attempts"] == 0 and "refusals" not in e for e in entries)
 
 
-def test_the_real_batch_sets_a_bad_payload_aside(monkeypatch, tmp_path):
+def _drain(client, queue, state, **kw):
+    from totalreclaw.agent import lifecycle
+
+    with patch.object(lifecycle, "_pending_store", lambda c: queue):
+        return lifecycle.drain_pending_stores(state, client, max_facts=10, **kw)
+
+
+def _clock(monkeypatch):
+    now = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    return now
+
+
+def _alone(queue):
+    """Mark every queued entry to be sent by itself."""
+    entries = queue.take(20)
+    for e in entries:
+        e["refusals"] = 2
+    queue.put_back(entries)
+
+
+def test_a_relay_that_refuses_every_write_sets_nothing_aside(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
     asked = []
 
     def bad(method):
@@ -265,10 +294,120 @@ def test_the_real_batch_sets_a_bad_payload_aside(monkeypatch, tmp_path):
         return httpx.Response(400, json={"error_code": "payload_undecodable"})
 
     client = _client_with(monkeypatch, tmp_path, bad)
+    now = _clock(monkeypatch)
+    texts = ["User likes tea", "User lives in Porto", "User owns a cat",
+             "User runs on Sundays", "User speaks Dutch"]
+    queue = _queue(tmp_path, *texts)
+    _alone(queue)
+    state = MagicMock()
+    for hour in range(12):
+        for _ in range(4):  # several turns within the hour
+            before = len(asked)
+            _drain(client, queue, state)
+            assert len(asked) - before <= 2
+        now[0] += 3601
+    entries = queue._load()
+    assert sorted(e["fact"]["text"] for e in entries) == sorted(texts)
+    assert all(e["attempts"] == 0 and not e.get("set_aside") for e in entries)
+    assert not state.push_quota_notice.called and asked
+
+
+def test_two_bad_facts_in_a_row_are_set_aside_once_a_write_passes(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    sent: list = []
+
+    async def batch(facts, source=""):
+        texts = [f["text"] for f in facts]
+        sent.append(texts)
+        if any("BAD" in t for t in texts):
+            raise relay.RelayPayloadRefused()
+        return [f"id-{t}" for t in texts]
+
+    client = MagicMock(settle_pending_writes=None, fetch_recent_facts=None)
+    client.remember_batch = batch
+    now = _clock(monkeypatch)
+    queue = _queue(tmp_path, "BAD likes tea", "BAD lives in Porto",
+                   "User owns a grey cat", "User runs on Sundays")
+    _alone(queue)
+    state = MagicMock()
+    assert _drain(client, queue, state) == 0 and len(sent) == 2  # both refused: stop
+    assert not state.push_quota_notice.called
+    assert _drain(client, queue, state) == 2  # the good ones are not held back
+    now[0] += 3601
+    queue.add([{"text": "User speaks Dutch"}], reason="not_sent")
+    assert _drain(client, queue, state) == 1  # a good one passes, so the two are bad
+    entries = queue._load()
+    assert len(entries) == 2 and all(e.get("set_aside") for e in entries)
+    assert state.push_quota_notice.call_count == 2
+
+
+def test_a_relay_that_starts_to_refuse_after_a_write_sets_two_aside_at_most(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    client = _client_with(
+        monkeypatch, tmp_path,
+        lambda m: httpx.Response(400, json={"error_code": "payload_too_large"}),
+    )
+    queue = _queue(tmp_path, "User likes tea", "User lives in Porto", "User owns a cat",
+                   "User runs on Sundays", "User speaks Dutch")
+    _alone(queue)
+    _drain(client, queue, MagicMock(), write_passed=True)
+    assert [bool(e.get("set_aside")) for e in queue._load()].count(True) == 2
+    assert len(queue.take(10)) == 3
+
+
+def test_unreadable_facts_do_not_keep_the_good_ones_waiting(monkeypatch, tmp_path):
+    """One session a day, nothing new saved."""
+    from unittest.mock import MagicMock
+
+    async def batch(facts, source=""):
+        if any("BAD" in f["text"] for f in facts):
+            raise relay.RelayPayloadRefused()
+        return [f"id-{f['text']}" for f in facts]
+
+    client = MagicMock(settle_pending_writes=None, fetch_recent_facts=None)
+    client.remember_batch = batch
+    now = _clock(monkeypatch)
+    queue = _queue(tmp_path, "BAD likes tea", "BAD lives in Porto",
+                   "User owns a grey cat", "User runs on Sundays")
+    _alone(queue)
+    stored = 0
+    for _ in range(3):
+        stored += _drain(client, queue, MagicMock())
+        now[0] += 86400
+    assert stored == 2
+    assert all(e.get("set_aside") for e in queue._load())
+
+
+def test_a_held_fact_is_judged_after_the_next_write_that_passes(monkeypatch, tmp_path):
+    """Short sessions: the session-start drain refuses and holds it first."""
+    from unittest.mock import MagicMock
+
+    client = _client_with(
+        monkeypatch, tmp_path,
+        lambda m: httpx.Response(400, json={"error_code": "payload_too_large"}),
+    )
+    queue = _queue(tmp_path, "User likes tea")
+    state = MagicMock()
+    _drain(client, queue, state)  # session start: held
+    assert not queue._load()[0].get("set_aside")
+    _drain(client, queue, state, write_passed=True)  # a write of the session passed
+    assert queue._load()[0].get("set_aside") and state.push_quota_notice.call_count == 1
+
+
+def test_a_bad_fact_is_set_aside_when_a_write_just_passed(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    client = _client_with(
+        monkeypatch, tmp_path,
+        lambda m: httpx.Response(400, json={"error_code": "payload_undecodable"}),
+    )
     queue = _queue(tmp_path, "one")
-    _, state = _send_queued(client, queue)
+    state = MagicMock()
+    _drain(client, queue, state, write_passed=True)
     assert "not sent again" in state.push_quota_notice.call_args.args[0]
-    assert queue.take(5) == [] and len(queue._load()) == 1 and len(asked) == 1
+    assert queue.take(5) == [] and len(queue._load()) == 1
 
 
 def test_a_bad_payload_in_a_group_is_then_sent_alone(monkeypatch, tmp_path):
@@ -297,7 +436,12 @@ def test_forget_says_why_only_writes_were_refused(monkeypatch, tmp_path, code, s
     assert said in why[0]
 
 
-def test_a_refused_session_summary_is_queued(state, monkeypatch):
+@pytest.mark.parametrize("payload,reason", [(False, "client_too_old"), (True, "refused")])
+def test_a_refused_session_summary_is_queued(state, monkeypatch, payload, reason):
+    if payload:  # a relay that reads no payload: the summary waits too
+        monkeypatch.setattr(
+            state.get_client(), "remember", AsyncMock(side_effect=relay.RelayPayloadRefused())
+        )
     from totalreclaw.agent import lifecycle
     from totalreclaw.agent.debrief import Crystal
 
@@ -310,7 +454,7 @@ def test_a_refused_session_summary_is_queued(state, monkeypatch):
     lifecycle.session_debrief(state, gate_already_passed=True, outcome=outcome)
     assert outcome == ["queued"]
     queue = state.get_client().pending_store
-    assert [e["reason"] for e in queue._load()] == ["client_too_old"]
+    assert [e["reason"] for e in queue._load()] == [reason]
 
 
 def test_a_full_queue_says_what_was_dropped(tmp_path, monkeypatch):

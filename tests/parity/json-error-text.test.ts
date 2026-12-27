@@ -116,6 +116,27 @@ for (const [name, args, indexes] of CASES) {
   }
 }
 
+// The export reader answers with a fixed code instead of throwing.
+for (const input of ['{', ...WRONG]) {
+  const got = run('readExportFile', [input]);
+  check(!got.threw && got.text.includes('error') && !got.text.includes(MARKER), 'readExportFile does not quote its input');
+}
+
+// A billing number that is not a whole number from 0 is unknown, never 0.
+for (const bad of [Number.NaN, '5', {}, -1, 1.5, null, undefined]) {
+  for (const [limit, used] of [[bad, 0], [250, bad]]) {
+    const got = JSON.parse(wasm.ownExportGate(true, 'free', limit, used, 1));
+    check(got.allowed === false && got.reason === 'limit_unknown', `ownExportGate(${String(limit)}, ${String(used)})`);
+  }
+}
+check(JSON.parse(wasm.ownExportGate(true, 'free', 250, 0, 1)).allowed === true, 'ownExportGate with numbers');
+// The export reader's limit, on the same file as test_json_error_text.py.
+const tooMany = wasm.readExportFile(`{"format":"totalreclaw-export","version":1,"facts":[${'{"a":0},'.repeat(200_000)}0]}`);
+check(tooMany === '{"error":"too_many_entries","max_entries":200000}', 'readExportFile over the entry limit');
+for (const bad of [true, 2 ** 32]) {
+  check(JSON.parse(wasm.ownExportGate(true, 'free', bad, 0, 1)).reason === 'limit_unknown', `ownExportGate(${bad}, 0)`);
+}
+
 // Half an emoji: tests/parity/fixtures/half-emoji-v1.json pins these results for
 // both bindings.
 const half = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'half-emoji-v1.json'), 'utf8'));

@@ -84,6 +84,7 @@ from .fact_ids import own_payload_id
 from .relay import RelayClient
 from .userop import UserOpAmbiguousError, build_and_send_userop_batch
 from .operations import (
+    FACT_REMOVED_MSG,
     INDEX_SCHEME_UNCONFIRMED_CODE,
     IndexSchemeUnconfirmedError,
     _fetch_fact_by_id,
@@ -361,6 +362,9 @@ async def _rewrite_with_mutation(
             "fact_id": fact_id,
             "error": f"Fact not found: {fact_id}",
         }
+
+    if fact.get("isActive") is False:
+        return {"success": False, "fact_id": fact_id, "error": FACT_REMOVED_MSG}
 
     # 2. Decrypt + project.
     encrypted_hex = fact.get("encryptedBlob", "") or ""
