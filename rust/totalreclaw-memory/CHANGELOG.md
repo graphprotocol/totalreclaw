@@ -17,6 +17,7 @@
 
 ### Changed
 
+- Depends on the published `totalreclaw-core` 2.9, not on the core in this repository. The crate still writes unkeyed search tags, which core 3.0 removes.
 - Requires `totalreclaw-core` 2.8.0-rc.3 or later (was 2.7.0: the reranker's `Candidate` and `RerankerConfig` gained fields, and `recall` now calls `generate_query_blind_indices`, first in core 2.8.0-rc.3); `totalreclaw-memory` 2.0.1 does not compile against core 2.7.0.
 - **`recall` drops English stop words from the query's word trapdoors (internal plan 2026-12-01).** Words like "the", "what" and "my" matched a large share of the vault and filled the candidate page, so rare-word rows fell off the end. `backend.rs` now uses `generate_query_blind_indices`; a query made only of stop words keeps the unfiltered trapdoors. Writes are unchanged (`store.rs` keeps `generate_blind_indices`), so no migration is needed. The core dependency floor is `^2.8.0`.
 - **`search::search_candidates` downloads much less data and runs batches concurrently.** Blind-index queries now return fact ids only, up to 6 at a time (they ran one by one). Each unique fact's payload is then fetched once, in batches of 100. The candidate set is the same as before, and results now come back in first-hit order instead of `HashMap` order. Adds a direct `futures-util` dependency, already in the tree through `reqwest`. Port of the Python change (public #703); internal #666.

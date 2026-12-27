@@ -34,7 +34,7 @@ pip install totalreclaw-core
 ```toml
 # Rust
 [dependencies]
-totalreclaw-core = "2"
+totalreclaw-core = "3"
 ```
 
 Most Rust users should depend on [`totalreclaw-memory`](https://crates.io/crates/totalreclaw-memory), which bundles core into a high-level `Memory` trait.
