@@ -4,9 +4,12 @@ on:
   push:
     branches:
       - main
+      - v1-keyed
   pull_request:
     branches:
       - main
+      # Integration branch of the keyed-search-tags release (internal#573).
+      - v1-keyed
 
 jobs:
   # Path filter — lets the heavy JS workspace jobs (client, mcp, app) run ONLY
