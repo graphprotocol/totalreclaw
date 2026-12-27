@@ -117,7 +117,7 @@ The v1 Claim shape (see `MemoryClaimV1` in `claims.rs`):
 | `expires_at` | optional | ISO8601 UTC expiration; set by extractor per type + volatility heuristic | `"2026-05-02T10:00:00Z"` |
 | `importance` | advisory | 1-10, auto-ranked in comparative pass | `8` |
 | `confidence` | advisory | 0-1, extractor self-assessment | `0.85` |
-| `superseded_by` | optional | Claim ID that overrides this (tombstone chain) | `"01900000-..."` |
+| `superseded_by` | optional | ID of the OLDER claim that this one replaced (tombstone chain); an export calls it `replaces` | `"01900000-..."` |
 
 Long-form keys make the blob self-documenting and cross-client portable — any v1-compatible agent can parse the claim without a short-key cheat sheet. Default-valued optional fields are omitted on serialization to keep the blob small (`schema_version == "1.0"`, `scope == "unspecified"`, `volatility == "updatable"` all drop from the JSON). The outer protobuf wrapper sets `version = 4` to signal an inner v1 payload (legacy wrappers used `version = 3` with a v0 short-key inner blob).
 

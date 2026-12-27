@@ -125,6 +125,7 @@ function makeDeps(overrides: Partial<PinOpDeps> = {}): PinOpDeps & { _submitted:
   const base: PinOpDeps = {
     owner: '0x1234567890abcdef1234567890abcdef12345678',
     sourceAgent: 'mcp-server',
+    fetchIndexScheme: async () => 1,
     contentFingerprint: () => 'ab'.repeat(32),
     async fetchFactById(_factId: string) {
       return null;

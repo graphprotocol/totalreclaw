@@ -111,6 +111,7 @@ export {
   type FactPayload,
 } from './protobuf.js';
 import { factOwner } from './protobuf.js';
+import { admit, relayAnswers } from './refused.js';
 import { buildBundlerHeaders } from './headers.js';
 
 // ---------------------------------------------------------------------------
@@ -157,7 +158,7 @@ export async function submitFactOnChain(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
-  return retryOnDeployState(config, (cfg) => sendFactOnce(protobufPayload, cfg));
+  return admitted(() => retryOnDeployState(config, (cfg) => sendFactOnce(protobufPayload, cfg)));
 }
 
 /** Names the account on its chain; one owner has one Smart Account. */
@@ -212,6 +213,16 @@ function assertRecordsNameSender(payloads: Buffer[], sender: string): void {
   }
 }
 
+/** Nothing is sent while writes are refused; after the hour one write asks again. */
+async function admitted<T>(write: () => Promise<T>): Promise<T> {
+  const done = await admit('bundler');
+  try {
+    return await write();
+  } finally {
+    done();
+  }
+}
+
 async function sendFactOnce(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
@@ -233,7 +244,8 @@ async function sendFactOnce(
   const headers = buildBundlerHeaders(config);
 
   const sends = userOpSends(config.beforeSend);
-  const fetchFn = boundedFetch();
+  const relay = relayAnswers(boundedFetch());
+  const fetchFn = relay.fetch;
   const authTransport = http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest });
 
   // 1. Resolve the owner signer — mnemonic-derived EOA (BIP-44
@@ -302,7 +314,7 @@ async function sendFactOnce(
       ],
     })
     .catch((err: unknown) => {
-      throw sends.mark(err);
+      throw relay.errorFor(sends.mark(err));
     });
 
   // 7. Wait for the UserOp to be included in a transaction
@@ -333,7 +345,7 @@ export async function submitFactBatchOnChain(
   protobufPayloads: Buffer[],
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }> {
-  return retryOnDeployState(config, (cfg) => sendBatchOnce(protobufPayloads, cfg));
+  return admitted(() => retryOnDeployState(config, (cfg) => sendBatchOnce(protobufPayloads, cfg)));
 }
 
 async function sendBatchOnce(
@@ -365,7 +377,8 @@ async function sendBatchOnce(
   const headers = buildBundlerHeaders(config);
 
   const sends = userOpSends(config.beforeSend);
-  const fetchFn = boundedFetch();
+  const relay = relayAnswers(boundedFetch());
+  const fetchFn = relay.fetch;
   const authTransport = http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest });
 
   const ownerAccount = resolveOwnerAccount(config);
@@ -418,7 +431,7 @@ async function sendBatchOnce(
   const userOpHash = await (smartAccountClient as any)
     .sendUserOperation({ calls })
     .catch((err: unknown) => {
-      throw sends.mark(err);
+      throw relay.errorFor(sends.mark(err));
     });
   const receipt = await pimlicoClient
     .waitForUserOperationReceipt({ hash: userOpHash })

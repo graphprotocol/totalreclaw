@@ -15,6 +15,7 @@
  * key, or any decrypted blob.
  */
 
+import { relayFetch } from './refused.js';
 import { buildSubgraphHeaders } from './headers.js';
 import { confirmLookupParse, confirmLookupQuery, lookupIds } from './fact-ids.js';
 
@@ -79,7 +80,7 @@ export async function confirmIndexed(
   const poster =
     options.poster ??
     (async (url, b, h) => {
-      const r = await fetch(url, { method: 'POST', headers: h, body: b });
+      const r = await relayFetch(url, { method: 'POST', headers: h, body: b });
       return { ok: r.ok, status: r.status, text: () => r.text() };
     });
 

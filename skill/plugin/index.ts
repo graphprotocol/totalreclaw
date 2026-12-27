@@ -66,6 +66,7 @@
  * sees plaintext.
  */
 
+import { isJobTurn, parseSessionKey } from './chat-groups/decide.js';
 import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch, withLimit, type RunLease } from './extraction/session-gate.js';
 import {
   deriveKeys,
@@ -73,9 +74,10 @@ import {
   computeAuthKeyHash,
   encrypt,
   decrypt,
-  generateBlindIndices,
-  generateQueryBlindIndices,
-  generateContentFingerprint,
+  stemTags,
+  searchTags,
+  digestTag,
+  generateContentFingerprintV2,
 } from './crypto/crypto.js';
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
 import {
@@ -149,14 +151,11 @@ import {
   type DecryptedCandidate,
 } from './extraction/consolidation.js';
 import { BILLING_TIMEOUT_MS, importRoutingPlan } from './billing/routing.js';
-import { isSubgraphMode, getSubgraphConfig, encodeFactProtobuf, submitFactOnChain, submitFactBatchOnChain, deriveSmartAccountAddress, PROTOBUF_VERSION_V4, type FactPayload } from './subgraph/subgraph-store.js';
+import { isSubgraphMode, getSubgraphConfig, encodeFactProtobufKeyed, submitFactOnChain, submitFactBatchOnChain, probeWrites, deriveSmartAccountAddress, PROTOBUF_VERSION_V4, type FactPayload } from './subgraph/subgraph-store.js';
 import { liveDecayScore } from './subgraph/decay-score.js';
 import { confirmIndexed } from './subgraph/confirm-indexed.js';
 import {
-  DIGEST_TRAPDOOR,
   buildCanonicalClaim,
-  computeEntityTrapdoor,
-  computeEntityTrapdoors,
   isDigestBlob,
   normalizeToV1Type,
   readClaimFromBlob,
@@ -179,7 +178,7 @@ import {
 } from './contradiction/contradiction-sync.js';
 import { isOwnerAddress, ownPayloadId, toPayloadId } from './subgraph/fact-ids.js';
 import { readKnownIds } from './subgraph/forget-read.js';
-import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, READ_FAILED_MESSAGE, PARTIAL_READ_MESSAGE, VaultReadError, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
+import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, READ_FAILED_MESSAGE, PARTIAL_READ_MESSAGE, VaultReadError, fetchFactById, fetchFactByIdAnyState, assertKeyedFact, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
   validatePinArgs,
@@ -196,13 +195,16 @@ import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
 import { conversationSince } from './forget/guard.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, mayBeRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { exportAllFacts } from './cli/tr-cli-export-helper.js';
+import { exportWarnings, RECENT_NOTE, toFileContent } from './cli/export-format.js';
+import { exportReport, writeExportFile } from './cli/export-file.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
 import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
-import { noteRelayResponse, relayTooOld, TOO_OLD } from './billing/too-old.js';
+import { isRefusedWrite, noteRelayResponse, readsRefused, relayTooOld, TOO_OLD } from './billing/too-old.js';
 import {
   setBillingCacheAccount,
   readBillingCache,
@@ -469,7 +471,6 @@ function resumeWaitingImport(logger: OpenClawPluginApi['logger']): void {
 
 // LSH hasher — lazily initialized on first use (needs credentials + embedding dims)
 let lshHasher: LSHHasher | null = null;
-let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn't support embeddings)
 
 // Hot cache for managed service (subgraph mode) — lazily initialized
 
@@ -600,6 +601,10 @@ async function extractUnread(
         logger.info(`${hook}: no model for extraction now; ${unread.length - at} messages not read`);
         return false;
       }
+      if (relayTooOld()) {
+        logger.info(`${hook}: ${TOO_OLD} ${unread.length - at} messages not read`);
+        return false;
+      }
       parts++;
       const log = (line: string) => logger.info(`${hook}: ${line}`);
       const { batch, read } = readBatch(unread.slice(at), messageToText, log, sessionMarks.saidAt);
@@ -637,7 +642,16 @@ async function extractUnread(
           texts.push(...facts.map((f) => f.text));
         }
       } catch (err) {
-        const given = storing ? 0 : resetMark?.failed();
+        if (isRefusedWrite(err)) {
+          // Tried once: this part counts as read, and the next one follows.
+          logger.warn(`${hook}: a write was refused; ${batch.length} messages are not read again`);
+          storing = 0;
+          sessionMarks.lostRead(session, unread.slice(at, Math.min(at + read, older)));
+          at += read;
+          if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
+          continue;
+        }
+        const given = storing || relayTooOld() ? 0 : resetMark?.failed();
         if (given) logger.warn(`${hook}: the model failed twice at the same place; ${given} messages given up`);
         storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
@@ -1435,25 +1449,17 @@ let saltCache: Buffer | null = null;
  */
 function getLSHHasher(logger: OpenClawPluginApi['logger']): LSHHasher | null {
   if (lshHasher) return lshHasher;
-  if (lshInitFailed) return null;
 
-  try {
-    if (!masterPasswordCache || !saltCache) {
-      logger.warn('LSH hasher: credentials not available yet');
-      return null;
-    }
-
-    const dims = getEmbeddingDims();
-    const lshSeed = deriveLshSeed(masterPasswordCache, saltCache);
-    lshHasher = new LSHHasher(lshSeed, dims);
-    logger.info(`LSH hasher initialized (dims=${dims}, tables=${lshHasher.tables}, bits=${lshHasher.bits})`);
-    return lshHasher;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn(`LSH hasher initialization failed (will use word-only indices): ${msg}`);
-    lshInitFailed = true;
+  if (!masterPasswordCache || !saltCache) {
+    logger.warn('LSH hasher: credentials not available yet');
     return null;
   }
+
+  const dims = getEmbeddingDims();
+  const lshSeed = deriveLshSeed(masterPasswordCache, saltCache);
+  lshHasher = new LSHHasher(lshSeed, dims);
+  logger.info(`LSH hasher initialized (dims=${dims}, tables=${lshHasher.tables}, bits=${lshHasher.bits})`);
+  return lshHasher;
 }
 
 /**
@@ -1488,23 +1494,25 @@ async function generateEmbeddingAndLSH(
   text: string,
   logger: OpenClawPluginApi['logger'],
 ): Promise<{ embedding: number[]; lshBuckets: string[]; encryptedEmbedding: string } | null> {
+  let embedding: number[];
   try {
-    const embedding = await generateEmbeddingCached(text);
-
-    const hasher = getLSHHasher(logger);
-    const lshBuckets = hasher ? hasher.hash(embedding) : [];
-
-    // Encrypt the embedding for server-blind storage. The pre-encryption
-    // payload is canonical f16 when @totalreclaw/core exposes the codec, else
-    // the legacy JSON array (see embedding/embedding-codec.ts, #479 Part B).
-    const encryptedEmbedding = encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!);
-
-    return { embedding, lshBuckets, encryptedEmbedding };
+    embedding = await generateEmbeddingCached(text);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn(`Embedding/LSH generation failed (falling back to word-only indices): ${msg}`);
     return null;
   }
+
+  // Not caught: a failing core function must not leave a row without its tags.
+  const hasher = getLSHHasher(logger);
+  const lshBuckets = hasher ? hasher.hash(embedding) : [];
+
+  // Encrypt the embedding for server-blind storage. The pre-encryption
+  // payload is canonical f16 when @totalreclaw/core exposes the codec, else
+  // the legacy JSON array (see embedding/embedding-codec.ts, #479 Part B).
+  const encryptedEmbedding = encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!);
+
+  return { embedding, lshBuckets, encryptedEmbedding };
 }
 
 // ---------------------------------------------------------------------------
@@ -1675,6 +1683,7 @@ function scheduleDigestRecompile(
   previousClaimId: string | null,
   logger: OpenClawPluginApi['logger'],
 ): void {
+  if (relayTooOld()) return; // no model call for a digest that cannot be saved
   if (!isRecompileInProgress()) {
     if (!tryBeginRecompile()) return;
   } else {
@@ -1730,13 +1739,13 @@ function scheduleDigestRecompile(
       // Self-hosted mode — store via the REST API.
       if (!apiClient) throw new Error('apiClient not initialized');
       const encryptedBlob = encryptToHex(canonicalClaimJson, encKey);
-      const contentFp = generateContentFingerprint(canonicalClaimJson, dedupKey!);
+      const contentFp = generateContentFingerprintV2(canonicalClaimJson, dedupKey!);
       digestStop(forgottenList, canonicalClaimJson)();
       const payload: StoreFactPayload = {
         id: crypto.randomUUID(),
         timestamp: compiledAt,
         encrypted_blob: encryptedBlob,
-        blind_indices: [DIGEST_TRAPDOOR],
+        blind_indices: [digestTag(encKey)],
         decay_score: 10, // self-hosted REST: server column is 0-10, unchanged (#789 covers on-chain writes only)
         source: 'openclaw-plugin-digest',
         content_fp: contentFp,
@@ -1748,13 +1757,13 @@ function scheduleDigestRecompile(
 
     // Subgraph / managed-service mode — encrypt, encode, submit as a single-fact UserOp.
     const encryptedBlob = encryptToHex(canonicalClaimJson, encKey);
-    const contentFp = generateContentFingerprint(canonicalClaimJson, dedupKey!);
-    const protobuf = encodeFactProtobuf({
+    const contentFp = generateContentFingerprintV2(canonicalClaimJson, dedupKey!);
+    const protobuf = encodeFactProtobufKeyed({
       id: crypto.randomUUID(),
       timestamp: compiledAt,
       owner,
       encryptedBlob,
-      blindIndices: [DIGEST_TRAPDOOR],
+      blindIndices: [digestTag(encKey)],
       decayScore: liveDecayScore(), // live fact = 1.0 (#789; was a raw 10)
       source: 'openclaw-plugin-digest',
       contentFp,
@@ -1789,7 +1798,7 @@ function scheduleDigestRecompile(
       agentId: 'openclaw-plugin-digest',
       version: PROTOBUF_VERSION_V4,
     };
-    const protobuf = encodeFactProtobuf(tombstone);
+    const protobuf = encodeFactProtobufKeyed(tombstone);
     const config = { ...getSubgraphConfig(), authKeyHex: authKey, walletAddress: ownerForBatch };
     const batchResult = await submitFactBatchOnChain([protobuf], config);
     if (!batchResult.success) {
@@ -1984,7 +1993,7 @@ async function fetchExistingMemoriesForExtraction(
     const queryText = textChunks.join(' ').slice(0, 500); // cap to avoid giant trapdoor sets
     if (!queryText.trim()) return [];
 
-    const trapdoors = generateQueryBlindIndices(queryText);
+    const trapdoors = stemTags(queryText, encryptionKey);
     if (trapdoors.length === 0) return [];
 
     const results: Array<{ id: string; text: string }> = [];
@@ -2116,14 +2125,11 @@ async function storeExtractedFacts(
   >();
 
   for (const fact of facts) {
-    try {
-      const embeddingResult = await generateEmbeddingAndLSH(fact.text, logger);
-      if (embeddingResult) {
-        embeddingMap.set(fact.text, embeddingResult.embedding);
-        embeddingResultMap.set(fact.text, embeddingResult);
-      }
-    } catch {
-      // Embedding generation failed for this fact -- proceed without it.
+    // Throws only when core fails: then nothing may be stored.
+    const embeddingResult = await generateEmbeddingAndLSH(fact.text, logger);
+    if (embeddingResult) {
+      embeddingMap.set(fact.text, embeddingResult.embedding);
+      embeddingResultMap.set(fact.text, embeddingResult);
     }
   }
 
@@ -2190,7 +2196,7 @@ async function storeExtractedFacts(
         agentId: 'openclaw-plugin-auto',
         version: PROTOBUF_VERSION_V4,
       };
-      const encoded = encodeFactProtobuf(tombstone);
+      const encoded = encodeFactProtobufKeyed(tombstone);
       pendingPayloads.push(encoded);
       payloadKinds.push('tombstone');
       queuedRemovals.push({ payload: encoded, record: { ...tombstone, encryptedBlob: TOMBSTONE_BLOB_HEX } });
@@ -2219,21 +2225,15 @@ async function storeExtractedFacts(
 
   for (const fact of dedupedFacts) {
     try {
-      const blindIndices = generateBlindIndices(fact.text);
-      const entityTrapdoors = computeEntityTrapdoors(fact.entities);
-
       // Use pre-computed embedding result if available.
       const embeddingResult = embeddingResultMap.get(fact.text) ?? null;
-      const allIndices = embeddingResult
-        ? [...blindIndices, ...embeddingResult.lshBuckets, ...entityTrapdoors]
-        : [...blindIndices, ...entityTrapdoors];
-      // Write-gate candidate query: a QUERY, so stop-word trapdoors are
-      // dropped. `allIndices` above is stored with the fact and stays as is.
-      const gateQueryIndices = [
-        ...generateQueryBlindIndices(fact.text),
-        ...(embeddingResult?.lshBuckets ?? []),
-        ...entityTrapdoors,
-      ];
+      // Stored with the fact, and the write gate's candidate query.
+      const allIndices = searchTags(
+        fact.text,
+        embeddingResult?.lshBuckets ?? [],
+        (fact.entities ?? []).map((e) => e.name),
+        encryptionKey!,
+      );
 
       // Decide what to do with this fact (extraction/store-plan.ts): NOOP / DELETE /
       // UPDATE-with-id / the store-time write gate (core decideWrite, auto mode).
@@ -2243,7 +2243,7 @@ async function storeExtractedFacts(
       let notChecked = false;
       const planDeps: PlanDeps = {
         // One read for the plan and for the resolver's guard below.
-        loadCandidates: () => (loaded ??= loadWriteCandidates(gateQueryIndices, logger, tombstonedIds, {
+        loadCandidates: () => (loaded ??= loadWriteCandidates(allIndices, logger, tombstonedIds, {
           text: fact.text,
           embedding: embeddingResult?.embedding ?? null,
         }, () => { notChecked = true; })),
@@ -2442,7 +2442,7 @@ async function storeExtractedFacts(
       }
 
       const encryptedBlob = encryptToHex(blobPlaintext, encryptionKey);
-      const contentFp = generateContentFingerprint(fact.text, dedupKey);
+      const contentFp = generateContentFingerprintV2(fact.text, dedupKey);
 
       if (isSubgraphMode()) {
         const payload: FactPayload = {
@@ -2460,7 +2460,7 @@ async function storeExtractedFacts(
         };
         written.push(payload);
         const from = pendingPayloads.length;
-        pendingPayloads.push(encodeFactProtobuf(payload));
+        pendingPayloads.push(encodeFactProtobufKeyed(payload));
         payloadKinds.push('fact');
         preparedForSubgraph++;
         // The replacement passed every check: now queue the tombstone(s).
@@ -2529,7 +2529,8 @@ async function storeExtractedFacts(
         kinds: payloadKinds,
         written,
         removals: queuedRemovals,
-        submit: (beforeSend) => submitFactBatchOnChain(pendingPayloads, batchConfig, { beforeSend }),
+        // Without a removal in it, a write the relay cannot take is set aside alone.
+        submit: (beforeSend) => submitFactBatchOnChain(pendingPayloads, batchConfig, { beforeSend, setAside: queuedRemovals.length === 0 }),
       }) ?? { success: true, batchSize: 0, groupResults: [], errors: [] };
       // `batchSize` counts tombstones too; report the number of FACTS stored.
       stored += countStoredFacts({
@@ -2551,7 +2552,12 @@ async function storeExtractedFacts(
           stored = facts.length;
         }
         if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) quotaRefusedAt = Date.now();
-        batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${submitResult.errors.join('; ')}`;
+        if (submitResult.errors.some(isRefusedWrite)) {
+          failedFacts += pendingPayloads.filter((p, i) => payloadKinds[i] === 'fact' && !landed.has(p)).length;
+        }
+        // A refused write beside another failure is tried again with it: only then is it given up.
+        const passing = submitResult.errors.filter((e) => !isRefusedWrite(e));
+        batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${(passing.length ? passing : submitResult.errors).join('; ')}`;
         logger.warn(batchError);
         // A mid-batch 403/quota (earlier groups landed, a later one hit the
         // cap) surfaces via `errors`, not a throw — invalidate the billing
@@ -2564,6 +2570,7 @@ async function storeExtractedFacts(
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      if (isRefusedWrite(err)) failedFacts += payloadKinds.filter((k) => k === 'fact').length;
       if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
         if (errMsg.includes('quota_exceeded')) markAllowanceUsedUp();
@@ -2640,6 +2647,7 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
     warn: (message) => process.stderr.write(`${message}\n`),
   });
   // Nothing goes to the model that could not be saved (also: a new user not registered yet).
+  if (authKeyHex && owner) await probeWrites({ ...getSubgraphConfig(), authKeyHex, walletAddress: owner });
   return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: relayTooOld() ? TOO_OLD : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
 }
 
@@ -2651,7 +2659,7 @@ configureImportRuntime({ storeExtractedFacts, getImportPlan });
 //
 // WHY THIS LIVES IN index.ts (not in native-memory.ts):
 //   The real `recall` / `getById` closures must reach unexported index.ts
-//   helpers (generateBlindIndices, generateEmbedding, getLSHHasher,
+//   helpers (stemTags, generateEmbedding, getLSHHasher,
 //   computeCandidatePool, isDigestBlob, readClaimFromBlob, searchSubgraph,
 //   searchSubgraphBroadened, getSubgraphFactCount, fetchFactById,
 //   ensureInitialized) AND module-level state (authKeyHex, encryptionKey,
@@ -2736,7 +2744,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     const markIncomplete = () => { incomplete = true; };
 
     // 1. Generate word trapdoors (blind indices for the query).
-    const wordTrapdoors = generateQueryBlindIndices(query);
+    const wordTrapdoors = stemTags(query, encryptionKey!);
 
     // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
     let queryEmbedding: number[] | null = null;
@@ -2754,7 +2762,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
 
     // 3. Merge word + LSH trapdoors.
     const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
-    if (allTrapdoors.length === 0) return [];
+    // A query of stop words has no tags: the newest memories still answer it.
+    if (allTrapdoors.length === 0 && !isSubgraphMode()) return [];
 
     // 4. Build reranker candidates from the decrypted subgraph results.
     const rerankerCandidates: RerankerCandidate[] = [];
@@ -3053,11 +3062,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           },
           loadCandidates: (text, entities, lshBuckets, onPartial) =>
             loadWriteCandidates(
-              [
-                ...generateQueryBlindIndices(text),
-                ...lshBuckets,
-                ...computeEntityTrapdoors(entities as ExtractedFact['entities']),
-              ],
+              searchTags(text, lshBuckets, ((entities ?? []) as Array<{ name: string }>).map((e) => e.name), encryptionKey!),
               logger,
               undefined,
               undefined,
@@ -3141,8 +3146,11 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         sourceAgent: 'openclaw-plugin-curated',
         fetchFactById: async (factId: string): Promise<SubgraphSearchFact | null> => {
           const row = await fetchFactByIdAnyState(owner, factId, authKeyHex!);
-          if (row) return row.isActive === false ? null : row;
-          return recentWrites.get(owner, toPayloadId(owner, factId)); // not in the index yet
+          // What this process wrote is keyed, and may not be in the index yet.
+          const written = recentWrites.get(owner, toPayloadId(owner, factId));
+          if (row?.isActive === false) return null;
+          if (row && !written) await assertKeyedFact(owner, factId, authKeyHex!);
+          return row ?? written;
         },
         // Plugin-native crypto helpers (cleaner than the CLI's manual
         // hex↔base64 dance — see cli/tr-cli.ts:668-678 vs. these one-liners).
@@ -3155,26 +3163,20 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           const result = await submitAsOne(payloads, config, beforeSend);
           return { txHash: result.txHash, success: result.success };
         },
+        fingerprint: (text: string) => generateContentFingerprintV2(text, dedupKey!),
         generateIndices: async (text: string, entityNames: string[]) => {
           if (!text) return { blindIndices: [] };
-          const wordIndices = generateBlindIndices(text);
           let lshIndices: string[] = [];
           let encryptedEmbedding: string | undefined;
-          try {
-            const embedding = await generateEmbedding(text);
-            const hasher = getLSHHasher(logger);
-            if (hasher && embedding) {
-              lshIndices = hasher.hash(embedding);
-              encryptedEmbedding = encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!);
-            }
-          } catch {
-            // Best-effort: word + entity trapdoors alone still surface the
-            // claim after the original is tombstoned (BM25-style recall). Same
-            // tolerance as cli/tr-cli.ts:701-704 and the auto-extraction path.
+          // Without the model, word and entity tags still find the memory.
+          const embedding = await generateEmbedding(text).catch(() => null);
+          const hasher = getLSHHasher(logger);
+          if (hasher && embedding) {
+            lshIndices = hasher.hash(embedding);
+            encryptedEmbedding = encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!);
           }
-          const entityTrapdoors = entityNames.map((n) => computeEntityTrapdoor(n));
           return {
-            blindIndices: [...wordIndices, ...lshIndices, ...entityTrapdoors],
+            blindIndices: searchTags(text, lshIndices, entityNames, encryptionKey!),
             encryptedEmbedding,
           };
         },
@@ -4065,6 +4067,53 @@ const plugin = {
               process.stdout.write(chatGroups.groupsCommand(groupDir, (words ?? []).join(' ')) + '\n');
             });
 
+          // `openclaw totalreclaw export` — every memory, as a file only its
+          // owner can read.
+          tr.command('export')
+            .description('Save all your memories to a file only you can read. The file is readable text, not encrypted.')
+            .option('--format <format>', 'json or markdown', 'json')
+            .option('--json', 'Emit machine-parseable JSON')
+            .action(async (opts: { format?: string; json?: boolean }) => {
+              // As `tr export`: memory is not reachable from an agent's shell.
+              if (chatGroups.inAgentShell()) {
+                process.stderr.write('Run this command yourself in a terminal. It is not for the agent.\n');
+                process.exitCode = 1;
+                return;
+              }
+              try {
+                if (opts.format !== 'json' && opts.format !== 'markdown') throw new Error('--format is json or markdown');
+                setBillingCacheReadOnly();
+                await requireFullSetup(api.logger);
+                if (!authKeyHex || !encryptionKey) {
+                  throw new Error('Auth credentials are not available. Pair first (`openclaw totalreclaw pair`).');
+                }
+                const forgotten = forgottenList();
+                const { facts, unreadable, changed, forgottenLeftOut } = await exportAllFacts(
+                  accountOwner(), authKeyHex, encryptionKey, forgotten,
+                );
+                const gaps = { unreadable, changed, forgottenLeftOut, forgottenUnread: !!forgotten?.unreadable };
+                const now = new Date();
+                const path = facts.length === 0 ? null : writeExportFile(
+                  nodePath.dirname(CREDENTIALS_PATH),
+                  opts.format === 'json' ? 'json' : 'md',
+                  toFileContent(facts, gaps, opts.format, now),
+                  now,
+                );
+                process.stdout.write(opts.json
+                  ? JSON.stringify({
+                      ok: true, count: facts.length, unreadable, ...exportWarnings(gaps), path,
+                      ...(forgottenLeftOut ? { forgotten_left_out: forgottenLeftOut } : {}),
+                      ...(path ? { note: 'The file is readable text, not encrypted. Keep it safe and delete it when no longer needed.', recent_note: RECENT_NOTE } : {}),
+                    }) + '\n'
+                  : exportReport(facts.length, gaps, path));
+              } catch (err: unknown) {
+                const message = err instanceof Error ? err.message : String(err);
+                if (opts.json) process.stdout.write(JSON.stringify({ ok: false, error: message }) + '\n');
+                else process.stderr.write(`export failed: ${humanizeError(message)}\n`);
+                process.exitCode = 1;
+              }
+            });
+
           // `openclaw totalreclaw upgrade` — Stripe checkout URL for Pro.
           // Restores the retired totalreclaw_upgrade agent tool (cd21176).
           // Self-contained: POST /v1/billing/checkout → checkout_url.
@@ -4890,7 +4939,7 @@ const plugin = {
 
             // Recall results always come from a new search (#1016): nothing is cached.
             // 1. Generate word trapdoors from the user prompt.
-            const wordTrapdoors = generateQueryBlindIndices(evt.prompt);
+            const wordTrapdoors = stemTags(evt.prompt, encryptionKey!);
 
             // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
             let queryEmbedding: number[] | null = null;
@@ -4913,8 +4962,6 @@ const plugin = {
             // 3. Merge trapdoors — always include word trapdoors for small-dataset coverage.
             // LSH alone has low collision probability on <100 facts, causing 0 matches.
             const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
-
-            if (allTrapdoors.length === 0) return undefined;
 
             // 4. Query subgraph. A failed search is logged, and its block is not kept.
             let partial = false;
@@ -5060,7 +5107,7 @@ const plugin = {
           // --- Server mode (existing behavior) ---
 
           // 1. Generate word trapdoors from the user prompt.
-          const wordTrapdoors = generateQueryBlindIndices(evt.prompt);
+          const wordTrapdoors = stemTags(evt.prompt, encryptionKey!);
 
           // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
           let queryEmbedding: number[] | null = null;
@@ -5181,7 +5228,8 @@ const plugin = {
       if (toldTooOld.has(session) && (!c?.runId || toldTooOld.get(session) !== c.runId)) return undefined;
       toldTooOld.set(session, c?.runId);
       api.logger.warn(`Automatic recall: ${TOO_OLD}`);
-      return { prependContext: `TotalReclaw memory is not available. Tell the user: "${TOO_OLD}" Do not say that there are no memories.` };
+      const state = readsRefused() ? 'TotalReclaw memory is not available.' : 'TotalReclaw cannot save new memories.';
+      return { prependContext: `${state} Tell the user: "${TOO_OLD}" Do not say that there are no memories.` };
     };
 
     api.on(
@@ -5195,11 +5243,14 @@ const plugin = {
           return { prependContext: offLine(decision) };
         }
         // Only a person in a direct chat can act on it: not a scheduled job, not a group.
-        const asker = ctx as { trigger?: string; sessionKey?: string } | undefined;
+        const asker = ctx as { trigger?: string; jobId?: string; messageProvider?: string; sessionKey?: string } | undefined;
         const canUpdate =
           decision.kind === 'direct' && (!asker?.trigger || asker.trigger === 'user') &&
-          !/:subagent:/.test(asker?.sessionKey ?? '');
-        if (relayTooOld()) return canUpdate ? tooOldNotice(ctx) : undefined;
+          !isJobTurn({ ...asker, provider: asker?.messageProvider }) &&
+          !/:subagent:/.test(asker?.sessionKey ?? '') &&
+          parseSessionKey(asker?.sessionKey ?? '').form !== 'job';
+        // With only writes refused, recall still runs.
+        if (readsRefused()) return canUpdate ? tooOldNotice(ctx) : undefined;
         const built = await oncePerRun(event, ctx, async (dontKeep) => {
           let digest = '';
           const found = await keepNoticesUnlessDelivered((keep) =>
@@ -5433,8 +5484,15 @@ const plugin = {
                   return;
                 }
                 cycleDone();
-                // A used-up allowance is no failure of this part: it is read later.
-                if (quotaUsedUp() || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
+                // A write the relay cannot take is tried once: its turns are done.
+                if (isRefusedWrite(err)) {
+                  api.logger.warn(`agent_end: a write was refused; ${batch.length} messages are not read again`);
+                  extractionFailures.clear(session);
+                  sessionMarks.done(session, history, upTo, start);
+                  return;
+                }
+                // A used-up allowance or a too old version is no failure of this part: it is read later.
+                if (quotaUsedUp() || relayTooOld() || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
                 const tries = extractionFailures.failed(session);
                 const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
                 if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {
@@ -5482,7 +5540,7 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           if (relayTooOld() || memoryUnreachable()) {
-            api.logger.info(`before_compaction: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read`);
+            api.logger.info(`before_compaction: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
           markLogger = api.logger;
@@ -5524,9 +5582,10 @@ const plugin = {
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
+          if (relayTooOld()) api.logger.warn(`before_compaction: no session summary is saved: ${TOO_OLD}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || relayTooOld() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5540,7 +5599,7 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_compaction Crystal failed: ${llmErrorLabel(debriefErr)}`);
+            api.logger.warn(relayTooOld() ? `before_compaction: the session summary was not saved: ${TOO_OLD}` : `before_compaction Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
           api.logger.warn(`before_compaction extraction failed: ${llmErrorLabel(err)}`);
@@ -5572,7 +5631,7 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           if (relayTooOld() || memoryUnreachable()) {
-            api.logger.info(`before_reset: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read`);
+            api.logger.info(`before_reset: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
           markLogger = api.logger;
@@ -5624,9 +5683,10 @@ const plugin = {
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
+          if (relayTooOld()) api.logger.warn(`before_reset: no session summary is saved: ${TOO_OLD}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || relayTooOld() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5640,7 +5700,7 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
+            api.logger.warn(relayTooOld() ? `before_reset: the session summary was not saved: ${TOO_OLD}` : `before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
           api.logger.warn(`before_reset extraction failed: ${llmErrorLabel(err)}`);
@@ -5759,7 +5819,6 @@ export function __resetForTesting(): void {
   initPromise = null;
   initFailure = null;
   lshHasher = null;
-  lshInitFailed = false;
   masterPasswordCache = null;
   saltCache = null;
   cachedFactCount = null;

@@ -71,6 +71,7 @@ function opDeps(submitError: Error) {
   const blob = buildV1ClaimBlob({ text: 'always check nil first', type: 'claim', source: 'user', id: 'old-id' });
   return {
     owner: '0x1234567890abcdef1234567890abcdef12345678',
+    fetchIndexScheme: async () => 1,
     sourceAgent: 'mcp-server',
     contentFingerprint: () => 'ab'.repeat(32),
     async fetchFactById(id: string) {
@@ -362,10 +363,11 @@ describe('full error goes to stderr, one line to the model (review finding 1)', 
     (outer as Error & { cause?: unknown }).cause = inner;
     const full = describeErrorFull(outer);
     expect(full).toContain('AA25');
-    expect(full).toContain('callData');
     expect(full).toContain('inner cause');
+    // the request (encrypted text, search tags, signature) is not logged
+    expect(full).not.toMatch(/callData|signature|0x[0-9a-f]{20,}/i);
   });
-  test('logWriteError writes the full text to stderr; tool message stays one line', () => {
+  test('logWriteError writes the details to stderr; tool message stays one line', () => {
     const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
     const e = viemError('"AA25 invalid account nonce"');
     logWriteError('Batch submission failed', e);

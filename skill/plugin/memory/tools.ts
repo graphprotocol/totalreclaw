@@ -97,7 +97,7 @@
 // with no env or net token, so this file's scanner-clean posture is unchanged
 // (memory-runtime.ts already makes the same runtime import — see its l.68).
 // ---------------------------------------------------------------------------
-import { relayTooOld, TOO_OLD } from '../billing/too-old.js';
+import { readsRefused, TOO_OLD } from '../billing/too-old.js';
 import { cutChecked } from '../forget/pii-check.js';
 import { RECALL_MARKS } from './recall-block.js';
 import type { TrForgetFn } from './forget-runtime.js';
@@ -261,7 +261,7 @@ function buildUnavailableResult(failure: unknown): {
   warning: string;
   action: string;
 } {
-  if (relayTooOld()) {
+  if (readsRefused()) {
     return {
       disabled: true,
       unavailable: true,

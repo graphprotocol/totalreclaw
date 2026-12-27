@@ -191,8 +191,9 @@ class FakeSubgraph {
     }
     if (/facts\s*\(/.test(query)) {
       const owner = String(variables.owner).toLowerCase();
-      const rows = [...this.rows.values()].filter((r) => r.owner === owner && (!/isActive:\s*true/.test(query) || r.isActive));
-      return { facts: rows };
+      // The export pages by id (`id_gt`) until an empty page.
+      const rows = [...this.rows.values()].filter((r) => r.owner === owner && (!/isActive:\s*true/.test(query) || r.isActive) && r.id > (variables.lastId ?? ''));
+      return { facts: rows.sort((x, y) => (x.id < y.id ? -1 : 1)) };
     }
     return {};
   }
@@ -258,7 +259,8 @@ function depsFor(sg: FakeSubgraph, writes: Buffer[][]) {
       sg.applyBatch(OWNER, payloads, true);
       return { txHash: '0x' + 'a'.repeat(64), success: true };
     },
-    generateIndices: async () => ({ blindIndices: ['aa'] }),
+    fingerprint: () => 'f'.repeat(64),
+    generateIndices: async () => ({ blindIndices: ['aa'.repeat(32)] }),
   };
 }
 const FAST = { pollIntervalMs: 5, timeoutMs: 1500 };

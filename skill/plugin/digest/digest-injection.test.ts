@@ -1,7 +1,7 @@
 /**
  * Tests for Stage 3b: digest read path, staleness, and mode resolution.
  *
- * Covers pure helpers in claims-helper.ts (DIGEST_TRAPDOOR, resolveDigestMode,
+ * Covers pure helpers in claims-helper.ts (resolveDigestMode,
  * buildDigestClaim, extractDigestFromClaim, isDigestStale, shouldRecompile,
  * hoursSince) plus the recompile-guard state machine.
  *
@@ -10,7 +10,6 @@
 
 import crypto from 'node:crypto';
 import {
-  DIGEST_TRAPDOOR,
   DIGEST_CATEGORY,
   DIGEST_SOURCE_AGENT,
   DIGEST_CLAIM_CAP,
@@ -46,16 +45,6 @@ function assertEq<T>(actual: T, expected: T, name: string): void {
     console.log(`  expected: ${JSON.stringify(expected)}`);
   }
   assert(ok, name);
-}
-
-// ---------------------------------------------------------------------------
-// DIGEST_TRAPDOOR — deterministic, matches plain SHA-256("type:digest")
-// ---------------------------------------------------------------------------
-
-{
-  const expected = crypto.createHash('sha256').update('type:digest').digest('hex');
-  assert(DIGEST_TRAPDOOR === expected, 'DIGEST_TRAPDOOR: equals sha256("type:digest")');
-  assert(/^[0-9a-f]{64}$/.test(DIGEST_TRAPDOOR), 'DIGEST_TRAPDOOR: 64-hex-char SHA-256');
 }
 
 // ---------------------------------------------------------------------------

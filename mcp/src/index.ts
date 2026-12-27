@@ -79,7 +79,8 @@ import {
 } from './subgraph/credentials.js';
 import type { UnusableCredentials } from './dispatch.js';
 import { bundleVaultToBuffers, redactedBundleSummary, type DerivedBundleV1 } from './subgraph/bundle.js';
-import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
+import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, lookupFactIndexScheme, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
+import { createIndexSchemeLookup } from './subgraph/index-scheme-guard.js';
 import {
   RelayReadBlocked,
   RelayReadFailed,
@@ -88,6 +89,7 @@ import {
   recallFailurePayload,
   withReadPauseNotice,
 } from './subgraph/read-block.js';
+import { TOO_OLD, refusalIn, relayTooOld, withTooOldNotice } from './subgraph/refused.js';
 import { liveDecayScore } from './subgraph/decay.js';
 import {
   MemoryBeingForgottenError,
@@ -141,7 +143,7 @@ import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatche
 const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter facts and save those.';
 const WRITE_NOT_ACCEPTED = 'The write was not accepted, so nothing was stored.';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
-import { submitOutcome } from './forget/submit-outcome.js';
+import { markNotSent, submitOutcome } from './forget/submit-outcome.js';
 import { pinConfirmations } from './pin-confirm.js';
 import { removeDecisionRows, sealDecisionLog } from './decision-log.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
@@ -544,10 +546,20 @@ function submitBatchForState(state: SubgraphState, payloads: Buffer[], beforeSen
  * Every write of a new fact row goes through here: the row is pending while it
  * is sent, so that a forget running beside it sees it (#934).
  */
+/** A record the core cannot encode was never sent. */
+function encodeAll(records: FactPayload[]): Buffer[] {
+  try {
+    return records.map(encodeRecordKeyed);
+  } catch (error) {
+    markNotSent(error);
+    throw error;
+  }
+}
+
 function sendTracked(
   state: SubgraphState,
   records: FactPayload[],
-  payloads: Buffer[] = records.map(encodeRecordKeyed),
+  payloads: Buffer[] = encodeAll(records),
   stop: { replaces?: string; blocked?: () => boolean } = {},
 ) {
   return submitTracked({
@@ -2291,6 +2303,7 @@ async function handleForgetSubgraph(
           reason: 'reads_unavailable',
           complete: false,
           user_note: forgetCore().forgetUserNote(false, 'reads_unavailable'),
+          ...(refusalIn(lookupErr) ? { error: 'client_unsupported', message: TOO_OLD, user_note: `Nothing was deleted. ${TOO_OLD}` } : {}),
           ...(lookupErr instanceof RelayReadBlocked && lookupErr.retryAfterS !== null
             ? { retry_after: lookupErr.retryAfterS }
             : {}),
@@ -2421,6 +2434,18 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
       ),
     }),
     recordWrites: (records) => recordSubmittedPayloads(recentWrites, state.smartAccountAddress, records, { success: true }),
+    // internal#573: facts this process wrote skip the query (keyed by
+    // construction); everything else is checked on the subgraph.
+    fetchIndexScheme: createIndexSchemeLookup({
+      owner: state.smartAccountAddress,
+      cache: recentWrites,
+      lookupSubgraph: (factId: string) => lookupFactIndexScheme(
+        state.smartAccountAddress,
+        factId,
+        state.serverUrl,
+        Buffer.from(state.authKey).toString('hex'),
+      ),
+    }),
     decryptBlob: (hexEncryptedBlob: string) => {
       const base64 = Buffer.from(hexEncryptedBlob, 'hex').toString('base64');
       return decrypt(base64, state.encryptionKey);
@@ -2486,6 +2511,7 @@ function buildMetadataOpDepsFromState(state: SubgraphState): MetadataOpDeps {
     submitBatch: pinDeps.submitBatch,
     generateIndices: pinDeps.generateIndices,
     contentFingerprint: pinDeps.contentFingerprint,
+    fetchIndexScheme: pinDeps.fetchIndexScheme,
     confirmIndexed: pinDeps.confirmIndexed,
     recordWrites: pinDeps.recordWrites,
   };
@@ -2653,7 +2679,7 @@ async function statusHandler(args: unknown): Promise<ToolResponse> {
     // Best-effort cache — don't fail the status call.
   }
 
-  return withCaptureNotice(withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress));
+  return withTooOldNotice(withCaptureNotice(withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress)));
 }
 
 type CaptureState =
@@ -3075,6 +3101,7 @@ function startPollerSafely(): void {
       isPairingPending: () => !subgraphState,
       // No import-flow tracking in mcp-server today.
       isImportActive: () => false,
+      isRefused: relayTooOld,
       hasModel: () => captureState!()?.enabled !== false,
       // The agent is the folder: agents/<id>/sessions/.
       agentOff: (file) => llmClient.agentMemoryOff(path.basename(path.dirname(path.dirname(file)))) !== null,

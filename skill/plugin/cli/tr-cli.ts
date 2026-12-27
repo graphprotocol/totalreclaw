@@ -58,12 +58,12 @@ import {
   encrypt,
   decrypt,
   deriveLshSeed,
-  generateBlindIndices,
-  generateContentFingerprint,
+  searchTags,
+  generateContentFingerprintV2,
 } from '../crypto/crypto.js';
 import { createApiClient } from '../billing/api-client.js';
 import {
-  encodeFactProtobuf,
+  encodeFactProtobufKeyed,
   submitFactBatchOnChain,
   deriveSmartAccountAddress,
   getSubgraphConfig,
@@ -71,6 +71,7 @@ import {
   type FactPayload,
 } from '../subgraph/subgraph-store.js';
 import { exportAllFacts } from './tr-cli-export-helper.js';
+import { allNotes, exportWarnings, forgottenLeftOutNote, toMarkdown } from './export-format.js';
 import { applyWriteRouting, fetchBillingStatus } from '../billing/routing.js';
 import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 
@@ -99,13 +100,12 @@ import {
   type CurationOp,
   type CurationParsedArgs,
 } from '../memory/curation-op.js';
-import { fetchFactById } from '../subgraph/subgraph-search.js';
+import { fetchFactById, assertKeyedFact } from '../subgraph/subgraph-search.js';
 import { confirmIndexed } from '../subgraph/confirm-indexed.js';
 import { ownPayloadId } from '../subgraph/fact-ids.js';
 import { generateEmbedding, getEmbeddingDims } from '../embedding/embedding.js';
 import { LSHHasher } from '../embedding/lsh.js';
 import { encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
-import { computeEntityTrapdoor } from '../extraction/claims-helper.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
 import { inAgentShell } from '../chat-groups/agent-shell.js';
 
@@ -119,7 +119,7 @@ const STATE_PATH = CONFIG.onboardingStatePath;
 // Auto-synced by skill/scripts/sync-version.mjs from skill/plugin/package.json::version.
 // Do not edit by hand — running tests will catch drift but the publish workflow
 // rewrites this constant at the start of every npm/ClawHub publish.
-const PLUGIN_VERSION = '3.5.0';
+const PLUGIN_VERSION = '3.5.1';
 
 /** Set by `main()` when the command line has `--json`. */
 let jsonErrors = false;
@@ -444,8 +444,8 @@ export async function cmdRemember(rawArgs: string[]): Promise<void> {
   });
 
   const encryptedBlob = toHexBlob(blob, ctx.encryptionKey);
-  const blindIndices = generateBlindIndices(text);
-  const contentFp = generateContentFingerprint(text, ctx.dedupKey);
+  const blindIndices = searchTags(text, [], [], ctx.encryptionKey);
+  const contentFp = generateContentFingerprintV2(text, ctx.dedupKey);
 
   // On-chain submission: encode protobuf, build SubgraphStoreConfig (auth +
   // wallet), submit a single-fact UserOp through the relay bundler. The
@@ -465,7 +465,7 @@ export async function cmdRemember(rawArgs: string[]): Promise<void> {
   };
 
   try {
-    const protobuf = encodeFactProtobuf(fact);
+    const protobuf = encodeFactProtobufKeyed(fact);
     const config = {
       ...getSubgraphConfig(),
       authKeyHex: ctx.authKeyHex,
@@ -580,34 +580,32 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
   // tr-cli.ts already includes `fs.readFileSync` (status command), and
   // adding outbound HTTP here would trip the OpenClaw scanner's
   // potential-exfiltration rule. See tr-cli-export-helper.ts.
-  const { facts: allFacts, unreadable } = await exportAllFacts(
+  const { facts: allFacts, unreadable, changed, forgottenLeftOut } = await exportAllFacts(
     ctx.walletAddress,
     ctx.authKeyHex,
     ctx.encryptionKey,
+    ctx.forgotten,
   );
-  if (unreadable > 0) {
-    process.stderr.write(`tr: ${unreadable} memories could not be decrypted and are not in this export.\n`);
-  }
+  const gaps = { unreadable, changed, forgottenLeftOut, forgottenUnread: ctx.forgotten.unreadable };
+  for (const note of allNotes(gaps)) process.stderr.write(`tr: ${note}\n`);
+  if (forgottenLeftOut > 0) process.stderr.write(`tr: ${forgottenLeftOutNote(forgottenLeftOut)}\n`);
+  process.stderr.write(
+    'tr: this is readable text, not encrypted. A file you make from it may be readable by others on this computer; ' +
+      '`openclaw totalreclaw export` makes a file only you can read.\n',
+  );
 
   if (format === 'markdown') {
-    if (allFacts.length === 0) {
-      log('*No memories stored.*');
-    } else {
-      const lines = allFacts.map((f, i) => {
-        const meta = f.metadata;
-        const type = (meta.type as string) ?? 'fact';
-        return `${i + 1}. **[${type}]** ${f.text}  \n   _ID: ${f.id} | Created: ${f.created_at}_`;
-      });
-      log(`# Exported Memories (${allFacts.length})\n\n${lines.join('\n')}`);
-    }
+    log(toMarkdown(allFacts, gaps));
     return;
   }
 
   // json format (default — both --json mode and --format=json end up here)
   if (jsonMode) {
-    log(JSON.stringify({ count: allFacts.length, unreadable, facts: allFacts }));
+    log(JSON.stringify({ count: allFacts.length, unreadable, ...exportWarnings(gaps), ...(forgottenLeftOut ? { forgotten_left_out: forgottenLeftOut } : {}), facts: allFacts }));
   } else {
     log(JSON.stringify(allFacts, null, 2));
+    // A bare array cannot say that rows are missing; the exit code does.
+    if (unreadable > 0 || changed) process.exitCode = 1;
   }
 }
 
@@ -729,8 +727,11 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
     // Provenance: curation done via the standalone CLI (mirrors cmdRemember's
     // 'tr-cli' agentId, distinct from the in-process agent tool path).
     sourceAgent: 'tr-cli',
-    fetchFactById: (factId: string) =>
-      fetchFactById(ctx.walletAddress, factId, ctx.authKeyHex),
+    fetchFactById: async (factId: string) => {
+      const row = await fetchFactById(ctx.walletAddress, factId, ctx.authKeyHex);
+      if (row) await assertKeyedFact(ctx.walletAddress, factId, ctx.authKeyHex);
+      return row;
+    },
     decryptBlob: (hexEncryptedBlob: string) => {
       const hex = hexEncryptedBlob.startsWith('0x')
         ? hexEncryptedBlob.slice(2)
@@ -751,26 +752,23 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
       const result = await submitAsOne(payloads, config, beforeSend);
       return { txHash: result.txHash, success: result.success };
     },
+    fingerprint: (text: string) => generateContentFingerprintV2(text, ctx.dedupKey),
     generateIndices: async (text: string, entityNames: string[]) => {
       if (!text) return { blindIndices: [] };
-      const wordIndices = generateBlindIndices(text);
       let lshIndices: string[] = [];
       let encryptedEmbedding: string | undefined;
-      try {
-        const embedding = await generateEmbedding(text);
+      // Without the model, word and entity tags still find the memory.
+      const embedding = await generateEmbedding(text).catch(() => null);
+      if (embedding) {
         if (!lshHasher) {
           lshHasher = new LSHHasher(ctx.lshSeed, getEmbeddingDims());
         }
         lshIndices = lshHasher.hash(embedding);
         const encB64 = encrypt(encodeEmbeddingPayload(embedding), ctx.encryptionKey);
         encryptedEmbedding = Buffer.from(encB64, 'base64').toString('hex');
-      } catch {
-        // Best-effort: word + entity trapdoors alone still surface the claim
-        // after the original is tombstoned (BM25-style recall covers it).
       }
-      const entityTrapdoors = entityNames.map((n) => computeEntityTrapdoor(n));
       return {
-        blindIndices: [...wordIndices, ...lshIndices, ...entityTrapdoors],
+        blindIndices: searchTags(text, lshIndices, entityNames, ctx.encryptionKey),
         encryptedEmbedding,
       };
     },
@@ -954,7 +952,7 @@ export async function main(): Promise<void> {
         '  pin/unpin: {"ok":true,"op":"pin","fact_id":"...","new_fact_id":"...","new_status":"pinned","tx_hash":"0x..."}\n' +
         '  retype:    {"ok":true,"op":"retype","fact_id":"...","new_type":"preference","tx_hash":"0x..."}\n' +
         '  set_scope: {"ok":true,"op":"set_scope","fact_id":"...","new_scope":"work","tx_hash":"0x..."}\n' +
-        '  export:    {"count":N,"facts":[{"id":"...","text":"...","metadata":{...},"created_at":"..."}]}\n\n' +
+        '  export:    {"count":N,"unreadable":0,"facts":[{"id":"...","text":"...","type":"...","created_at":"...","metadata":{...}}]}\n\n' +
         'Environment:\n' +
         '  TOTALRECLAW_SERVER_URL           — relay URL (default: api.totalreclaw.xyz; staging: api-staging.totalreclaw.xyz)\n' +
         '  TOTALRECLAW_CREDENTIALS_PATH     — override credentials.json path\n' +

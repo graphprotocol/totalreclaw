@@ -11,6 +11,7 @@
  */
 
 import { busyIn, busyMessage } from '../subgraph/relay-busy.js';
+import { refusalIn } from '../subgraph/refused.js';
 
 /** viem's "HTTP request failed." and "took too long" for a request to the relay, in plain words. */
 function relayLost(error: unknown): string | null {
@@ -61,6 +62,8 @@ export function rethrowIfQuota(error: unknown): void {
  * when present, otherwise the first line of `message`.
  */
 export function shortErrorMessage(error: unknown): string {
+  const refusal = refusalIn(error);
+  if (refusal) return refusal.message;
   const busy = busyIn(error);
   if (busy) return busyMessage(busy);
   const lost = relayLost(error);
@@ -76,34 +79,31 @@ export function shortErrorMessage(error: unknown): string {
 }
 
 /**
- * Full error text for operators (stderr only, never the tool response):
- * message, viem `details`, and the cause chain, so codes like AA25 survive the
- * one-line message the model sees. Callers must not pass phrase or key
- * material; calldata hex and signatures in viem dumps are acceptable here.
+ * The error for operators (stderr only, never the tool response): the short
+ * message and viem `details` of each cause, so codes like AA25 survive. viem's
+ * full message repeats the whole request (calldata with the encrypted text and
+ * the search tags, and the signature), and the host app keeps these logs, so it
+ * is not printed.
  */
 export function describeErrorFull(error: unknown): string {
   const parts: string[] = [];
   const seen = new Set<unknown>();
-  let cur: unknown = error;
-  for (let depth = 0; cur && depth < 5 && !seen.has(cur); depth++) {
+  const add = (value: unknown): void => {
+    if (typeof value !== 'string') return;
+    const line = (value.split('\n')[0] ?? '').trim().replace(/0x[0-9a-fA-F]{64,}/g, '0x...').slice(0, 300);
+    if (line && !parts.includes(line)) parts.push(line);
+  };
+  for (let cur: unknown = error; cur && !seen.has(cur) && seen.size < 10; cur = (cur as { cause?: unknown }).cause) {
     seen.add(cur);
-    if (cur instanceof Error) {
-      parts.push(cur.message);
-      const details = (cur as { details?: unknown }).details;
-      if (typeof details === 'string' && details && !cur.message.includes(details)) {
-        parts.push(`details: ${details}`);
-      }
-      cur = (cur as { cause?: unknown }).cause;
-      if (cur) parts.push('caused by:');
-    } else {
-      parts.push(String(cur));
-      break;
-    }
+    const e = cur as { shortMessage?: unknown; details?: unknown; message?: unknown };
+    add(typeof e.shortMessage === 'string' && e.shortMessage.trim() ? e.shortMessage : e.message);
+    add(e.details);
+    if (typeof cur !== 'object') break;
   }
-  return parts.join('\n') || 'Unknown error';
+  if (typeof error === 'string') add(error);
+  return parts.join(' | ') || 'Unknown error';
 }
 
-/** Log the full error to stderr, tagged with the operation. */
 export function logWriteError(context: string, error: unknown): void {
   console.error(`${context}: ${describeErrorFull(error)}`);
 }
