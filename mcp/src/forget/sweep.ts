@@ -7,7 +7,7 @@
  * A page that fails changes nothing. No fact text is logged.
  */
 
-import { blobIsPinned, computeEntityTrapdoors } from '../claims-helper.js';
+import { blobIsPinned } from '../claims-helper.js';
 import { OWN_NOTES_NOTE, REMOVED_ONLY_NOTE } from './own-notes.js';
 import { factWasPinned, forgetNotFoundResponse, pinnedForgetResponse } from '../tools/forget.js';
 import { RelayReadBlocked } from '../subgraph/read-block.js';
@@ -55,8 +55,8 @@ export interface SweepCrypto {
   encryptBlob(plaintext: string): string;
   encryptEmbedding(embedding: number[]): string;
   embed(text: string): Promise<number[]>;
-  lshHash(embedding: number[]): string[];
-  wordIndices(text: string): string[];
+  /** The search tags of a rewritten row. */
+  tags(text: string, embedding: number[] | null, entityNames: string[]): string[];
   fingerprint(text: string): string;
   cosine(a: number[], b: number[]): number;
   newId(): string;
@@ -343,11 +343,11 @@ async function rewritePayload(
     timestamp: new Date(createdAt * 1000).toISOString(),
     owner: deps.owner,
     encryptedBlob: crypto.encryptBlob(JSON.stringify(obj)),
-    blindIndices: [
-      ...crypto.wordIndices(text),
-      ...(embedding ? crypto.lshHash(embedding) : []),
-      ...computeEntityTrapdoors(entities.filter((e) => typeof e?.name === 'string')),
-    ],
+    blindIndices: crypto.tags(
+      text,
+      embedding,
+      entities.map((e) => e?.name).filter((n): n is string => typeof n === 'string'),
+    ),
     decayScore: liveDecayScore(),
     source: 'mcp_forget',
     contentFp: crypto.fingerprint(text),

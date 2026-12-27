@@ -126,8 +126,10 @@ function fake(
       encryptBlob: (p) => hex(p),
       encryptEmbedding: (e) => hex(JSON.stringify(e)),
       embed: async (text) => [text.length, 1],
-      lshHash: (e) => [`lsh:${e[0]}`],
-      wordIndices: (text) => text.toLowerCase().split(/\W+/).filter(Boolean).map((w) => `w:${w}`),
+      tags: (text, embedding) => [
+        ...text.toLowerCase().split(/\W+/).filter(Boolean).map((w) => `w:${w}`),
+        ...(embedding ? [`lsh:${embedding[0]}`] : []),
+      ],
       fingerprint: (text) => `fp:${text}`,
       cosine: (a, b) => (a[0] === b[0] ? 1 : 0),
       newId: () => `new-${++n}`,
