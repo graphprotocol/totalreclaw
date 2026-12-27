@@ -12,7 +12,7 @@ import { decrypt } from '../src/subgraph/crypto';
 import { clearImportTokens, importOwnExport, type ImportDeps, type Plan } from '../src/subgraph/import-own';
 import type { FactPayload } from '../src/subgraph/protobuf';
 import { indexHandlers } from './helpers/index-handlers';
-import { ClientTooOld } from '../src/subgraph/refused';
+import { ClientTooOld, WriteRejected } from '../src/subgraph/refused';
 
 const KEY = Buffer.alloc(32, 7);
 const OWNER = '0xabc0000000000000000000000000000000000001';
@@ -30,6 +30,8 @@ let dir: string;
 let listUnreadable: boolean;
 let unconfirmed: string[];
 let embeds: number;
+/** The model loads for this many calls, then fails. */
+let modelFailsAfter: number;
 let tagged: string[][];
 
 const blobOf = (p: FactPayload) => JSON.parse(decrypt(Buffer.from(p.encryptedBlob, 'hex').toString('base64'), KEY));
@@ -43,6 +45,7 @@ const deps = (): ImportDeps => ({
   // "attic" memories get a vector at a right angle to every other text's.
   embed: async (text) => {
     embeds++;
+    if (embeds > modelFailsAfter) throw new Error('model download failed');
     if (text.includes('attic')) return Array.from({ length: 640 }, (_v, i) => (i % 2 ? -0.1 : 0.1));
     return Array(640).fill(0.1);
   },
@@ -112,6 +115,7 @@ beforeEach(() => {
   listUnreadable = false;
   unconfirmed = [];
   embeds = 0;
+  modelFailsAfter = Infinity;
   tagged = [];
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -378,10 +382,10 @@ describe('preview, checks and answers', () => {
   });
 
   test('a bad entity is left out and counted, the memory is stored', async () => {
-    const out = await both(file([fact(1, { entities: [{ name: 'attic', type: 'place' }, { name: 'x', type: 'room' }, { name: 'y', type: 'tool', role: 7 }] })]));
+    const out = await both(file([fact(1, { entities: [{ name: 'attic', type: 'place' }, { name: 'x', type: 'room' }, { name: 'y', type: 'tool', role: null }] })]));
     expect(out.imported).toBe(1);
-    expect(blobOf(sent[0]).entities).toEqual([{ name: 'attic', type: 'place' }]);
-    expect(out.notes.join(' ')).toContain('2 names of people, places or things');
+    expect(blobOf(sent[0]).entities).toEqual([{ name: 'attic', type: 'place' }, { name: 'y', type: 'tool' }]);
+    expect(out.notes.join(' ')).toContain('1 names of people, places or things');
   });
 
   test('entity names get search tags', async () => {
@@ -392,7 +396,7 @@ describe('preview, checks and answers', () => {
   test('a memory that cannot be stored is not answered with "run it again"', async () => {
     const out = await both(file([fact(1, { text: 'a '.repeat(30_000) })]));
     expect(out).toMatchObject({ imported: 0, cannot_be_stored: 1 });
-    expect(out.message).toContain('Running the import again does not help');
+    expect(out.message).toContain('Finished. 1 was left out: 1 that cannot be stored');
   });
 
   test('a version that is too old gets that answer', async () => {
@@ -442,7 +446,7 @@ describe('"complete" means every memory of the file is in the account', () => {
     expect(await both(at)).toMatchObject({ complete: false, imported: 1 });
     const again = await run({ path: at });
     expect(again).toMatchObject({ complete: false, imported: 0 });
-    expect(again.message).toContain('Keep the file');
+    expect(again.message).toContain('Finished. 1 was left out');
   });
 });
 
@@ -521,5 +525,65 @@ describe('the tool of index.ts', () => {
     expect(answer.error).toBe(error);
     if (!error) expect(answer.monthly).toEqual({ limit: 250, used: 7, this_import_uses: 1, do_not_fit: 0 });
     expect(asked.some((u) => u.includes('bundler'))).toBe(false);
+  });
+});
+
+describe('the answer says whether there is more to do', () => {
+  test('left out on purpose: finished, not complete, with reasons and entry numbers', async () => {
+    forgotten.add({ id: fact(2).id, text: fact(2).text });
+    forgotten.add({ id: fact(4).id, text: fact(4).text });
+    const at = file([fact(1), fact(2), fact(3, { expires_at: '2020-01-01T00:00:00Z' }), fact(4)]);
+    const done = await both(at);
+    expect(done).toMatchObject({ complete: false, finished: true, imported: 1 });
+    expect(done.message).toContain('Finished. 3 were left out: 2 you forgot (entries 2 and 4), 1 expired. Importing again does not change this.');
+    expect(done.message).toContain('To store a forgotten one anyway, the user can tell the agent to remember it.');
+    expect(done.message).not.toContain('attic');
+    const again = await both(at);
+    expect(again).toMatchObject({ complete: false, finished: true, imported: 0 });
+    expect(again.message).toContain('Finished. 3 were left out');
+  });
+
+  test('numbers count the readable memories when the file has entries that cannot be read', async () => {
+    forgotten.add({ id: fact(2).id, text: fact(2).text });
+    const done = await both(file([{ id: 'x', created_at: '2025-01-01T00:00:00Z' }, fact(1), fact(2)]));
+    expect(done.message).toContain('1 you forgot (readable memory 2)');
+    expect(done.message).toContain('1 that cannot be read');
+  });
+
+  test('everything stored is complete and finished', async () => {
+    expect(await both(file([fact(1)]))).toMatchObject({ complete: true, finished: true });
+  });
+
+  test('a write with no answer is not finished', async () => {
+    sendFails = () => new Error('socket hang up');
+    const out = await both(file([fact(1)]));
+    expect(out).toMatchObject({ complete: false, finished: false });
+    expect(out.message).toContain('Keep the file and import it again');
+    expect(out.message).not.toContain('Importing again does not change this');
+  });
+
+  test('a model that does not load is temporary: it is tried once and nothing is lost', async () => {
+    modelFailsAfter = 0;
+    const at = file(Array.from({ length: 30 }, (_v, i) => fact(i + 1)));
+    const out = await both(at);
+    expect(embeds).toBe(1);
+    expect(out).toMatchObject({ complete: false, finished: false, imported: 0, not_stored: 30, cannot_be_stored: 0 });
+    expect(out.error).toBe('model_not_loaded');
+    expect(out.message).toContain('Nothing is lost: keep the file and try again when the model has loaded.');
+    expect(out.confirm_token).toEqual(expect.any(String));
+    modelFailsAfter = Infinity;
+    clock += 6000;
+    expect(await run({ path: at, confirm_token: out.confirm_token })).toMatchObject({ complete: true, imported: 30 });
+  });
+
+  test('what was prepared before the model failed is still stored', async () => {
+    modelFailsAfter = 3;
+    const out = await both(file(Array.from({ length: 10 }, (_v, i) => fact(i + 1))));
+    expect(out).toMatchObject({ imported: 3, not_stored: 7, finished: false });
+  });
+
+  test('only a version refusal is called client_unsupported', async () => {
+    sendFails = () => new WriteRejected('payload_undecodable');
+    expect((await both(file([fact(1)]))).error).toBe('payload_undecodable');
   });
 });

@@ -38,8 +38,9 @@ Ask your assistant to import the file, for example "Import my TotalReclaw export
 - It is open to every plan, within the plan's monthly limit. What does not fit waits: run the same import after the limit resets. Memories your account already has (the same text) are skipped, so running it again is safe.
 - Of the TotalReclaw folder, only the exports in its `exports` folder can be imported.
 - A large file is imported in several calls; the assistant goes on until it is done.
-- The answer says the import is complete only when every memory of the file is confirmed in your account. Keep the file until then.
-- Memories you forgot, and memories with sensitive data, are left out and named by their place in the file, never quoted. They are stored only if you name them. The preview checks forgotten memories by their words; the import also checks by meaning, so it can leave out a few more.
+- The answer says the import is complete only when every memory of the file is stored and confirmed. "Finished" with memories left out says why each was left out, and importing again does not change that. Otherwise it says to keep the file and import it again.
+- If the search model does not load (it is downloaded on first use), nothing is lost: keep the file and try again when the model has loaded.
+- Memories you forgot, and memories with sensitive data, are left out and named by their entry number in the file, never quoted (when the file has entries that cannot be read, the numbers count the readable memories). They are stored only if you name them; you can also tell the assistant to remember a forgotten one. The preview checks forgotten memories by their words; the import also checks by meaning, so it can leave out a few more.
 - If the list of forgotten memories cannot be read, nothing is imported, and the answer says how to repair it.
 - Very old memories that the export keeps whole (`stored`) come back with their text, type, date, importance, names and pin; other old fields do not.
 - A file made by an older version may not hold every memory, and may have no types or pins. The preview says so.
