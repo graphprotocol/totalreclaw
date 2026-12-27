@@ -73,3 +73,15 @@ fn debug_of_a_read_export_file_hides_the_text() {
     .unwrap();
     assert_hidden(file);
 }
+
+#[test]
+fn a_rejected_entry_with_text_leaves_only_its_place() {
+    let long = format!("{MARKER}{}", "a".repeat(totalreclaw_core::export_file::MAX_ENTRY_BYTES));
+    let input = format!(
+        r#"{{"format":"totalreclaw-export","version":1,"facts":["{MARKER}",{{"id":"b","text":"{long}"}}]}}"#
+    );
+    let file = totalreclaw_core::export_file::read_export_file(&input).unwrap();
+    assert_eq!(file.rejected_entries, [1, 2]);
+    assert_hidden(file);
+    assert!(!totalreclaw_core::export_file::read_export_file_json(&input).contains(MARKER));
+}

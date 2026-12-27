@@ -140,7 +140,6 @@ pub struct ExportFile {
     /// Entries of the file with no text. Never dropped without this count.
     pub rejected: usize,
     /// Their places in the file, as [`ExportedMemory::entry`] counts them.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rejected_entries: Vec<usize>,
     /// Memories the export itself could not read.
     pub unreadable_at_export: u64,

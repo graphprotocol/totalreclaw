@@ -14,7 +14,7 @@
         }]
       },
       "expect": {
-        "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no",
+        "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "no",
         "memories": [{ "entry": 1,
           "id": "00000000-0000-4000-8000-000000000001", "text": "Allergic to hazelnuts", "type": "directive", "importance": 9,
           "created_at": "2026-05-01T00:00:00Z", "source": "user", "scope": "health", "volatility": "stable", "reasoning": "a reaction in May",
@@ -26,7 +26,7 @@
     {
       "case": "current format that was not complete",
       "input": { "format": "totalreclaw-export", "version": 1, "incomplete": true, "unreadable": 2, "facts": [{ "id": "a", "text": "one", "type": "claim" }] },
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 2, "incomplete": "yes", "memories": [{ "entry": 1, "id": "a", "text": "one", "type": "claim" }] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 2, "incomplete": "yes", "memories": [{ "entry": 1, "id": "a", "text": "one", "type": "claim" }] }
     },
     {
       "case": "Hermes before 2.8: short type names, timestamp only",
@@ -38,7 +38,7 @@
         ]
       },
       "expect": {
-        "file": "hermes", "rejected": 0, "unreadable_at_export": 0, "incomplete": "unknown",
+        "file": "hermes", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "unknown",
         "memories": [
           { "entry": 1, "id": "a", "text": "Prefers tea", "type": "preference", "importance": 6, "created_at": "2026-03-02T09:00:05Z", "source": "user", "pinned": true },
           { "entry": 2, "id": "b", "text": "Never call before nine", "type": "directive", "importance": 8 }
@@ -52,7 +52,7 @@
         { "id": "b", "text": "Moved to Lisbon", "metadata": { "type": "epi", "importance": 8 }, "created_at": "2026-04-02T00:00:00.000Z" }
       ],
       "expect": {
-        "file": "openclaw", "rejected": 0, "unreadable_at_export": 0, "incomplete": "unknown",
+        "file": "openclaw", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "unknown",
         "memories": [
           { "entry": 1, "id": "a", "text": "Plays the oboe", "type": "preference", "importance": 6, "created_at": "2026-04-01T00:00:00.000Z", "session_id": "s-9", "metadata": { "type": "preference", "importance": 0.6, "session_id": "s-9" } },
           { "entry": 2, "id": "b", "text": "Moved to Lisbon", "type": "episode", "importance": 8, "created_at": "2026-04-02T00:00:00.000Z", "metadata": { "type": "epi", "importance": 8 } }
@@ -62,7 +62,7 @@
     {
       "case": "OpenClaw tr export --json",
       "input": { "count": 1, "unreadable": 1, "facts": [{ "id": "a", "text": "one", "metadata": {}, "created_at": "2026-04-01T00:00:00Z" }] },
-      "expect": { "file": "openclaw", "rejected": 0, "unreadable_at_export": 1, "incomplete": "yes", "memories": [{ "entry": 1, "id": "a", "text": "one", "created_at": "2026-04-01T00:00:00Z" }] }
+      "expect": { "file": "openclaw", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 1, "incomplete": "yes", "memories": [{ "entry": 1, "id": "a", "text": "one", "created_at": "2026-04-01T00:00:00Z" }] }
     },
     {
       "case": "web vault",
@@ -71,7 +71,7 @@
         "facts": [{ "id": "a", "text": "Likes hiking", "importance": 7, "created_at": "2026-02-01T00:00:00.000Z", "type": "claim", "source": "user", "scope": "personal", "pin_status": "pinned", "metadata": { "tags": [], "source": "user", "session_id": "s-3" } }]
       },
       "expect": {
-        "file": "web", "rejected": 0, "unreadable_at_export": 0, "incomplete": "unknown",
+        "file": "web", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "unknown",
         "memories": [{ "entry": 1, "id": "a", "text": "Likes hiking", "type": "claim", "importance": 7, "created_at": "2026-02-01T00:00:00.000Z", "source": "user", "scope": "personal", "pinned": true, "session_id": "s-3", "metadata": { "tags": [], "source": "user", "session_id": "s-3" } }]
       }
     },
@@ -91,73 +91,73 @@
     {
       "case": "half an emoji, as JavaScript writes it: the file is still read",
       "input": "{\"format\":\"totalreclaw-export\",\"version\":1,\"facts\":[{\"id\":\"a\",\"text\":\"cut \\ud83d here, whole \\ud83d\\ude00, typed \\\\ud83d\",\"type\":\"claim\"}]}",
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "cut \ufffd here, whole \ud83d\ude00, typed \\ud83d", "type": "claim" }] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "cut \ufffd here, whole \ud83d\ude00, typed \\ud83d", "type": "claim" }] }
     },
     {
       "case": "importance 1 is the lowest, not the old 0 to 1 scale",
       "input": { "format": "totalreclaw-export", "version": 1, "facts": [{ "id": "a", "text": "minor", "type": "claim", "importance": 1 }] },
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "minor", "type": "claim", "importance": 1 }] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "minor", "type": "claim", "importance": 1 }] }
     },
     {
       "case": "importance in the metadata of a tr export is the old scale, where 1 is the highest",
       "input": [{ "id": "a", "text": "major", "metadata": { "importance": 1 }, "created_at": "2026-04-01T00:00:00Z" }],
-      "expect": { "file": "openclaw", "rejected": 0, "unreadable_at_export": 0, "incomplete": "unknown", "memories": [{ "entry": 1, "id": "a", "text": "major", "importance": 10, "created_at": "2026-04-01T00:00:00Z" }] }
+      "expect": { "file": "openclaw", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "unknown", "memories": [{ "entry": 1, "id": "a", "text": "major", "importance": 10, "created_at": "2026-04-01T00:00:00Z" }] }
     },
     {
       "case": "a date without a time or a zone is kept",
       "input": { "format": "totalreclaw-export", "version": 1, "facts": [{ "id": "a", "text": "trip", "type": "claim", "created_at": "2026-05-01T08:30:00", "expires_at": "2027-06-30" }] },
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "trip", "type": "claim", "created_at": "2026-05-01T08:30:00Z", "expires_at": "2027-06-30T00:00:00Z" }] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "trip", "type": "claim", "created_at": "2026-05-01T08:30:00Z", "expires_at": "2027-06-30T00:00:00Z" }] }
     },
     { "case": "one entry like ours does not make a file ours", "input": [{ "id": "x", "text": "a", "created_at": "2025-01-01T00:00:00Z" }, { "text": "from another program" }], "expect": { "error": "not_a_totalreclaw_export" } },
     {
       "case": "values that cannot be read are counted and the memory is kept",
       "input": { "format": "totalreclaw-export", "version": 1, "facts": [{ "id": "a", "text": "trip", "type": "idea", "created_at": "next spring", "expires_at": "soon", "source": "me", "scope": "boat", "volatility": "rare", "entities": [{ "name": "attic" }], "timestamp": "2026-05-01 08:30:00 UTC" }] },
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no", "left_out": { "created_at": 1, "entities": 1, "expires_at": 1, "scope": 1, "source": 1, "type": 1, "volatility": 1 }, "memories": [{ "entry": 1, "id": "a", "text": "trip", "created_at": "2026-05-01T08:30:00Z" }] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "no", "left_out": { "created_at": 1, "entities": 1, "expires_at": 1, "scope": 1, "source": 1, "type": 1, "volatility": 1 }, "memories": [{ "entry": 1, "id": "a", "text": "trip", "created_at": "2026-05-01T08:30:00Z" }] }
     },
     {
       "case": "other ISO 8601 forms of a date",
       "input": { "format": "totalreclaw-export", "version": 1, "facts": [{ "id": "a", "text": "trip", "type": "claim", "created_at": "2026-05-01T08:30Z", "expires_at": "2027-06-30T10:00:00+0200" }] },
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "trip", "type": "claim", "created_at": "2026-05-01T08:30:00Z", "expires_at": "2027-06-30T10:00:00+02:00" }] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "trip", "type": "claim", "created_at": "2026-05-01T08:30:00Z", "expires_at": "2027-06-30T10:00:00+02:00" }] }
     },
     {
       "case": "a tr export without types says none, and cannot say whether it is whole",
       "input": [{ "id": "a", "text": "sails on Sundays", "metadata": {}, "created_at": "2025-01-01T00:00:00Z" }],
-      "expect": { "file": "openclaw", "rejected": 0, "unreadable_at_export": 0, "incomplete": "unknown", "memories": [{ "entry": 1, "id": "a", "text": "sails on Sundays", "created_at": "2025-01-01T00:00:00Z" }] }
+      "expect": { "file": "openclaw", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "unknown", "memories": [{ "entry": 1, "id": "a", "text": "sails on Sundays", "created_at": "2025-01-01T00:00:00Z" }] }
     },
     {
       "case": "an older copy named superseded_by or replaces: both memories are kept, without a link",
       "input": { "format": "totalreclaw-export", "version": 1, "facts": [{ "id": "a", "text": "allergic to walnuts", "type": "claim", "pinned": true, "superseded_by": "b" }, { "id": "c", "text": "keeps a ladder", "type": "claim", "pinned": true, "replaces": "d" }] },
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "allergic to walnuts", "type": "claim", "pinned": true }, { "entry": 2, "id": "c", "text": "keeps a ladder", "type": "claim", "pinned": true }] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "allergic to walnuts", "type": "claim", "pinned": true }, { "entry": 2, "id": "c", "text": "keeps a ladder", "type": "claim", "pinned": true }] }
     },
     {
       "case": "metadata does not fill or change a field of a current file",
       "input": { "format": "totalreclaw-export", "version": 1, "facts": [{ "id": "a", "text": "a", "type": "claim", "pinned": false, "metadata": { "pin_status": "pinned", "scope": "work" } }] },
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "a", "type": "claim" }] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "no", "memories": [{ "entry": 1, "id": "a", "text": "a", "type": "claim" }] }
     },
     {
       "case": "fewer entries than the file's count",
       "input": { "format": "totalreclaw-export", "version": 1, "count": 9, "facts": [{ "id": "a", "text": "a", "type": "claim" }] },
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "yes", "memories": [{ "entry": 1, "id": "a", "text": "a", "type": "claim" }] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "yes", "memories": [{ "entry": 1, "id": "a", "text": "a", "type": "claim" }] }
     },
     {
       "case": "a change without a known outcome",
       "input": { "format": "totalreclaw-export", "version": 1, "unconfirmed": 1, "facts": [{ "id": "a", "text": "a", "type": "claim" }] },
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "yes", "memories": [{ "entry": 1, "id": "a", "text": "a", "type": "claim" }] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "yes", "memories": [{ "entry": 1, "id": "a", "text": "a", "type": "claim" }] }
     },
     {
       "case": "every value that cannot be read is counted",
       "input": { "format": "totalreclaw-export", "version": 1, "facts": [{ "id": "a", "text": "allergic to peanuts", "type": "directive", "pinned": "yes", "pin_status": "PINNED", "reasoning": 1, "session_id": 42, "agent_name": {}, "import_source": [1], "stored": "x", "metadata": "y", "entities": "attic" }] },
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no", "left_out": { "agent_name": 1, "entities": 1, "import_source": 1, "metadata": 1, "pin_status": 1, "pinned": 1, "reasoning": 1, "session_id": 1, "stored": 1 }, "memories": [{ "entry": 1, "id": "a", "text": "allergic to peanuts", "type": "directive" }] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "no", "left_out": { "agent_name": 1, "entities": 1, "import_source": 1, "metadata": 1, "pin_status": 1, "pinned": 1, "reasoning": 1, "session_id": 1, "stored": 1 }, "memories": [{ "entry": 1, "id": "a", "text": "allergic to peanuts", "type": "directive" }] }
     },
     {
       "case": "the short type names dec and ctx of older Hermes exports",
       "input": { "count": 2, "facts": [{ "id": "a", "text": "chose Postgres", "type": "dec", "timestamp": "2026-03-02 09:00:05 UTC" }, { "id": "b", "text": "moving house", "type": "ctx", "timestamp": "2026-03-02 09:00:05 UTC" }], "summary": "2" },
-      "expect": { "file": "hermes", "rejected": 0, "unreadable_at_export": 0, "incomplete": "unknown", "memories": [{ "entry": 1, "id": "a", "text": "chose Postgres", "type": "claim", "created_at": "2026-03-02T09:00:05Z" }, { "entry": 2, "id": "b", "text": "moving house", "type": "claim", "created_at": "2026-03-02T09:00:05Z" }] }
+      "expect": { "file": "hermes", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "unknown", "memories": [{ "entry": 1, "id": "a", "text": "chose Postgres", "type": "claim", "created_at": "2026-03-02T09:00:05Z" }, { "entry": 2, "id": "b", "text": "moving house", "type": "claim", "created_at": "2026-03-02T09:00:05Z" }] }
     },
     {
       "case": "an empty export",
       "input": { "format": "totalreclaw-export", "version": 1, "facts": [] },
-      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": "no", "memories": [] }
+      "expect": { "file": "current", "rejected": 0, "rejected_entries": [], "unreadable_at_export": 0, "incomplete": "no", "memories": [] }
     },
     { "case": "Markdown", "input": "# TotalReclaw memories (1)\n\n- **[claim]** one\n", "expect": { "error": "not_json" } },
     { "case": "a newer version", "input": { "format": "totalreclaw-export", "version": 2, "facts": [] }, "expect": { "error": "newer_version" } },
