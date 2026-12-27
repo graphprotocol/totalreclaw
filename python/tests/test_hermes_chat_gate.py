@@ -849,7 +849,7 @@ def test_refused_facts_of_a_blocked_group_are_dropped(host, state, tmp_path, mon
     lifecycle.auto_extract(state)
 
     stored: list = []
-    monkeypatch.setattr(lifecycle, "_drain_entries", lambda st, c, q, entries: stored.extend(
+    monkeypatch.setattr(lifecycle, "_drain_entries", lambda st, c, q, entries, write_passed=False: stored.extend(
         (e["fact"]["text"], e.get("groups")) for e in entries) or len(entries))
     allow(tmp_path)
     assert lifecycle.drain_pending_stores(state) == 1
@@ -1853,7 +1853,7 @@ def test_waiting_facts_stay_while_the_list_cannot_be_read(host, state, tmp_path,
     token = chat_groups.GROUPS_IN_WORK.set({GID: 5})
     queue.add([{"text": "a"}, {"text": "b"}], reason="write_quota")
     chat_groups.GROUPS_IN_WORK.reset(token)
-    monkeypatch.setattr(lifecycle, "_drain_entries", lambda st, c, q, entries: len(entries))
+    monkeypatch.setattr(lifecycle, "_drain_entries", lambda st, c, q, entries, write_passed=False: len(entries))
     _broken(tmp_path)
     assert lifecycle.drain_pending_stores(state) == 0 and queue.count() == 2
     allow(tmp_path, GID)
