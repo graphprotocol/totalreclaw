@@ -1244,3 +1244,25 @@ def test_an_error_of_a_run_that_waited_is_said(background, monkeypatch, caplog):
     answer = own_export.status_of(run.import_id, CONV)
     assert answer["error"] == "no answer" and not answer["finished"] and env[1] == []
     assert "totalreclaw_import_from failed: OSError" in caplog.text
+
+
+def test_a_left_out_summary_after_an_untyped_entry_is_not_a_repeat(env):
+    barred = {"text": "Trip planning", "type": "summary", "metadata": {"key_outcomes": [CARD]}}
+    preview = _run(env, content=_entries_file([{"text": "Trip planning"}, barred]))
+    assert preview["repeated_in_file"] == 0 and preview["sensitive_left_out"] == 1
+    assert preview["to_import"] == 1
+
+
+def test_a_value_split_over_a_role_and_a_summary_entry(env):
+    memory = {"text": "Planned the trip", "type": "summary", "metadata": {"key_outcomes": ["4821"]},
+              "entities": [{"name": "Bank", "type": "company", "role": "the PIN code"}]}
+    preview = _run(env, content=_file(memory))
+    assert preview["sensitive_left_out"] == 1
+
+
+def test_a_memory_too_large_to_store_is_not_read(env, monkeypatch):
+    seen: list = []
+    real = pii.check
+    monkeypatch.setattr(pii, "check", lambda t: seen.append(len(t)) or real(t))
+    preview, done = _import(env, _file({"text": "Ann keeps bees", "metadata": {"note": "zzz " * 50000}}))
+    assert not seen and done["cannot_be_stored"] == 1

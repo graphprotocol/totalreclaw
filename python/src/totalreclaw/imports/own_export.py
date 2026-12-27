@@ -144,19 +144,21 @@ def _other_texts(memory: dict) -> list[str]:
     return [v for v in out if v]
 
 
-def _read_together(memory: dict) -> list:
-    """The texts in which a value split over the fields of one memory shows
-    ("PIN code" in the text, the number in a list entry or an entity role):
-    the text with each other field, and all of them as one."""
-    out: list = [memory.get("reasoning")]
+def _checked(memory: dict):
+    """The sensitive-data check of a memory: every free text of it as
+    ``pii.check_memory`` reads them together; ids and fixed codes on their own."""
+    free: list = []
+    codes: list = []
+    _strings(memory.get("agent_name"), free)
     for entity in memory.get("entities") or []:
-        _strings([entity.get("name"), entity.get("role")], out)
+        _strings([entity.get("name"), entity.get("role")], free)
     for key, value in (memory.get("metadata") or {}).items():
-        if key not in pii._CODE_KEYS:  # ids and fixed codes are not content
-            _strings(value, out)
-    rest = [str(v) for v in out if v]
-    text = memory["text"]
-    return [f"{text}\n{v}" for v in rest] + ["\n".join([text, *rest])]
+        _strings({key: value}, codes if key in pii._CODE_KEYS else free)
+    _strings([memory.get("session_id"), memory.get("import_source")], codes)
+    result = pii.check_memory(memory["text"], memory.get("reasoning"), [v for v in free if v])
+    if result.decision == "block":
+        return result
+    return next((r for r in (pii.check(v) for v in codes if v) if r.decision == "block"), result)
 
 
 def _time_of(value: Any) -> Optional[float]:
@@ -349,11 +351,13 @@ def _own_status(
     ends = _time_of(memory.get("expires_at"))
     if ends is not None and ends <= time.time():
         return "expired"
-    checked = pii.check_memory(memory["text"], memory.get("reasoning"), _other_texts(memory))
-    if checked.decision != "block":
-        found_together = (pii.check(t) for t in _read_together(memory))
-        checked = next((r for r in found_together if r.decision == "block"), checked)
-    if checked.decision == "block" or checked.category == pii.FILTER_ERROR_CATEGORY:
+    # One that is too large to store is not read for sensitive data: no run
+    # writes it, and the check of its parts takes long.
+    known = item.get("checked")
+    if known is None or known[0] is not memory:
+        known = item["checked"] = (memory, _checked(memory) if _can_be_written(item) else None)
+    checked = known[1]
+    if checked and (checked.decision == "block" or checked.category == pii.FILTER_ERROR_CATEGORY):
         item["category"] = str(checked.category)  # its text is never quoted
     if _forget_wish(memory):  # its own reason: nothing was forgotten by it
         return "forget_wish"
@@ -365,9 +369,16 @@ def _own_status(
     ):
         return "forgotten"
     # One that no run can store is reported as that (the write refuses it).
-    if item.get("category") and n not in yes_sensitive and _storable(_record(item, None)):
+    if item.get("category") and n not in yes_sensitive:
         return "sensitive"
     return None
+
+
+def _can_be_written(item: dict) -> bool:
+    try:
+        return _storable(_record(item, None))
+    except Exception:  # noqa: BLE001 - the write reports it
+        return False
 
 
 def _leave_out(out: dict, item: dict, status: str) -> None:
@@ -444,7 +455,10 @@ def _sort(
                 _leave_out(out, item, status)
                 continue
             out["to_store"].append(item)
-            planned.add(facts, item)
+            # What it is written as, where the file does not say: a later entry
+            # that is another memory must not count as a repeat of it.
+            today = datetime.now(timezone.utc).date().isoformat()
+            planned.add({**facts, "type": facts["type"] or "claim", "day": facts["day"] or today}, item)
     return out
 
 
