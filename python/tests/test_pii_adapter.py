@@ -1125,3 +1125,10 @@ def test_a_line_break_does_not_hide_a_number_split_over_two_parts():
 def test_every_blocked_pair_is_kept_for_the_confirmation():
     blocked, _ = pii._blocked_fields("My bank PIN code", None, ["4821", "1234"])
     assert {field for field, _ in blocked} >= {"My bank PIN code 4821", "My bank PIN code 1234"}
+
+
+def test_a_number_over_two_lines_in_one_part_is_seen():
+    over_two = "4111 1111\n1111 1111"
+    assert pii.check_memory(over_two).decision == "block"
+    result, kept = pii.screen_summary("Note", {"key_outcomes": [over_two, "done"]})
+    assert kept["key_outcomes"] == ["done"]

@@ -116,12 +116,25 @@ def _read_together(parts: list[str]) -> Iterator[str]:
     yield " ".join(spaced)
 
 
+def _check_part(part: str) -> PiiResult:
+    """:func:`check` of one part, also in its one-line form: a number written
+    over two lines shows only there."""
+    result = check(part)
+    if result.decision == "block":
+        return result
+    line = " ".join(part.split())
+    if line == part:
+        return result
+    joined = check(line)
+    return joined if joined.decision == "block" or (result.is_allow and not joined.is_allow) else result
+
+
 def _blocked_fields(
     text: str, reasoning: Optional[str], others: Iterable[str],
 ) -> tuple[list[tuple[str, PiiResult]], Optional[PiiResult]]:
     """``(field, result)`` for each blocked field, and the first flag."""
     parts = [text] + [str(f) for f in (reasoning, *others) if f]
-    results = [(field, check(field)) for field in parts]
+    results = [(field, _check_part(field)) for field in parts]
     alone = [(" ".join(field.split()), r.category) for field, r in results if not r.is_allow]
     for joined in _read_together(parts):
         result = check(joined)
@@ -171,7 +184,7 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
     removed: set[str] = set()
     for key, value in (metadata or {}).items():
         if key not in _CODE_KEYS and isinstance(value, (list, tuple)):
-            results = [(item, check(str(item))) for item in value]
+            results = [(item, _check_part(str(item))) for item in value]
             removed |= {str(r.category) for _, r in results if not r.is_allow}
             value = [item for item, r in results if r.is_allow]
             # Two harmless entries can hold one value: "PIN code" and "4821".
