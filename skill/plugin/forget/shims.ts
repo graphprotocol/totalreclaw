@@ -10,7 +10,6 @@ import { blobIsPinned } from '../extraction/write-gate.js';
 import { pinForgetConfirmation } from '../memory/pin-confirm.js';
 
 export { blobIsPinned } from '../extraction/write-gate.js';
-export { computeEntityTrapdoors } from '../extraction/claims-helper.js';
 export { ConfirmationStore } from '../memory/pin-confirm.js';
 export { liveDecayScore } from '../subgraph/decay-score.js';
 export { toPayloadId } from '../subgraph/fact-ids.js';
