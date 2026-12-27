@@ -45,7 +45,7 @@ describe('MCP Tool Definitions', () => {
   it('should define import tool with correct schema', () => {
     expect(importToolDefinition.name).toBe('totalreclaw_import');
     expect(Object.keys(importToolDefinition.inputSchema.properties)).toEqual(
-      ['path', 'content', 'confirm_token', 'include_sensitive'],
+      ['path', 'content', 'confirm_token', 'stop', 'include_sensitive'],
     );
   });
 });

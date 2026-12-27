@@ -18,8 +18,15 @@ import { liveDecayScore } from './decay.js';
 import type { FileMemory, ImportDeps, ImportResult, Item } from './import-own.js';
 import { encodeRecordKeyed, type FactPayload } from './protobuf.js';
 import { ClientTooOld, WriteRejected, refusalIn } from './refused.js';
+import { addsTo, formOf, Known, type Form, type StoredMemory } from './import-same.js';
+import { submitOutcome } from '../forget/submit-outcome.js';
 import { busyIn } from './relay-busy.js';
 
+/**
+ * Bytes of one operation here, more than elsewhere: an import is long. Measured
+ * on staging; the first batch that is certainly not stored ends it for the run.
+ */
+export const IMPORT_BATCH_BYTES = 60_000;
 /** After this long the tool answers, and the import goes on: hosts stop waiting. */
 const ANSWER_AFTER_MS = 40 * 1000;
 /** Failed batches in a row before it gives up, and the wait after the first. */
@@ -29,7 +36,7 @@ const FAILURE_WAIT_MS = 10 * 1000;
 const BUSY_WAIT_MS = 60 * 1000;
 const MAX_BUSY_WAITS = 30;
 
-export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'busy' | 'failed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost';
+export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'busy' | 'failed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user';
 
 export interface Written {
   stored: number;
@@ -44,7 +51,12 @@ export interface Written {
   forgotten: Item[];
   /** Written by this process while the import ran. */
   alreadyThere: number;
+  otherDetails: number;
   notConfirmed: number;
+  /** Copies taken up because the first one was left out. */
+  promoted: Item[];
+  /** Copies that are not written for a reason of their own. */
+  leftOut: Item[];
   stopped?: StopReason;
   error?: unknown;
 }
@@ -58,6 +70,8 @@ export interface ImportJob {
   stop?: StopReason;
   /** True while it sits out a busy service or a failed send. */
   waiting?: boolean;
+  /** Ends a pause at once. */
+  wake?: () => void;
   /** The last answer, once it has ended. */
   result?: ImportResult;
   done: Promise<void>;
@@ -70,6 +84,12 @@ export const currentImport = (): ImportJob | null => current;
 /** How far a running import is, or null. */
 export function importProgress(): { imported: number; total: number } | null {
   return current && !current.result && !current.stop ? { imported: current.stored, total: current.total } : null;
+}
+
+/** The user asked: the batch being sent finishes, nothing is sent after it. */
+export function stopImport(job: ImportJob): void {
+  job.stop ??= 'user';
+  job.wake?.();
 }
 
 /** For tests, and when the account changes: nothing more is sent. */
@@ -123,19 +143,6 @@ export function forgetCheck(
   return found.some((f) => f !== null) ? 'forgotten' : null;
 }
 
-/** What a session summary holds besides its title. */
-const CONTENT_KEYS = ['session_summary', 'key_outcomes', 'open_threads', 'lessons', 'files_affected', 'topics_discussed'];
-
-/** A stored memory, or its text alone. */
-export type StoredMemory = string | { text: string; metadata?: unknown };
-
-/** Two memories with the same identity are one: the same text and, for a summary, the same content. */
-export function identity(normalize: (text: string) => string, memory: StoredMemory): string {
-  const { text, metadata } = typeof memory === 'string' ? { text: memory, metadata: undefined } : memory;
-  const content = CONTENT_KEYS.map((key) => (metadata as Record<string, unknown> | undefined)?.[key] ?? null);
-  return `${normalize(text)}\0${content.some((v) => v !== null) ? JSON.stringify(content) : ''}`;
-}
-
 export function startImport(
   deps: ImportDeps,
   opts: {
@@ -174,17 +181,16 @@ export async function waitForImport(deps: ImportDeps, job: ImportJob): Promise<v
 
 type ImportGroup = FactGroup & { item: Item };
 
-/** The record of one memory, with the same content as the file has. */
-function record(deps: ImportDeps, item: Item, embedding: number[]): FactPayload {
-  const m = item.memory;
-  // A date in the future is not taken: the memory is dated now.
-  const createdAt = m.created_at && Date.parse(m.created_at) <= (deps.now ?? Date.now)() ? m.created_at : undefined;
+/** The claim an import writes for one memory of the file. Throws when it cannot be written. */
+export function claimOf(m: FileMemory, now: number): string {
+    // A date in the future is not taken: the memory is dated now.
+  const createdAt = m.created_at && Date.parse(m.created_at) <= now ? m.created_at : undefined;
   const metadata = {
     ...(m.metadata ?? {}),
     ...(m.import_source ? { import_source: m.import_source } : {}),
     ...(m.session_id ? { session_id: m.session_id } : {}),
   };
-  const blob = buildV1ClaimBlob({
+  return buildV1ClaimBlob({
     text: m.text,
     type: (m.type ?? 'claim') as MemoryTypeV1,
     source: (m.source ?? 'external') as MemorySource,
@@ -200,6 +206,12 @@ function record(deps: ImportDeps, item: Item, embedding: number[]): FactPayload 
     metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
     agentName: m.agent_name,
   });
+}
+
+/** The record of one memory, with the same content as the file has. */
+function record(deps: ImportDeps, item: Item, embedding: number[]): FactPayload {
+  const m = item.memory;
+  const blob = claimOf(m, (deps.now ?? Date.now)());
   return {
     id: randomUUID(),
     timestamp: new Date().toISOString(),
@@ -233,7 +245,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const pause = async (ms: number): Promise<void> => {
     job.waiting = true;
-    await sleep(ms);
+    await Promise.race([sleep(ms), new Promise<void>((resolve) => { job.wake = resolve; })]);
     job.waiting = false;
   };
   const stopAsked = (): boolean => {
@@ -242,9 +254,23 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
   };
   const out: Written = {
     stored: 0, forgottenMeanwhile: 0, notStored: 0, cannotStore: 0, unconfirmed: 0, left: 0,
-    forgotten: [], alreadyThere: 0, notConfirmed: 0,
+    forgotten: [], alreadyThere: 0, otherDetails: 0, notConfirmed: 0, promoted: [], leftOut: [],
   };
   const queue = [...items];
+  /** A first copy that is left out: the next one is looked at on its own. */
+  const drop = (item: Item): void => {
+    const copies = item.copies?.splice(0) ?? [];
+    for (let next = copies.shift(); next; next = copies.shift()) {
+      if (next.own) {
+        out.leftOut.push(next);
+        continue;
+      }
+      next.copies = copies.splice(0);
+      out.promoted.push(next);
+      queue.unshift(next);
+    }
+  };
+  let maxBytes = IMPORT_BATCH_BYTES;
   let failures = 0;
   let busyWaits = 0;
   while (queue.length > 0 && !stopAsked()) {
@@ -263,6 +289,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
       } catch (err) {
         if (await modelWorks(deps)) {
           out.cannotStore++;
+          drop(item);
           deps.log(`[import] the model did not take a memory (${shortErrorMessage(err)})`);
           continue;
         }
@@ -274,7 +301,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
       try {
         const fact = record(deps, item, item.embedding);
         const payload = encodeRecordKeyed(fact);
-        if (prepared.length > 0 && bytes + payload.length > MAX_BATCH_BYTES) {
+        if (prepared.length > 0 && bytes + payload.length > maxBytes) {
           queue.unshift(item);
           break;
         }
@@ -283,6 +310,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
         if (item.alone) break;
       } catch (err) {
         out.cannotStore++;
+        drop(item);
         deps.log(`[import] could not prepare a memory (${shortErrorMessage(err)})`);
       }
     }
@@ -301,18 +329,32 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
       break;
     }
     const meanwhile = deps.writtenMeanwhile?.() ?? { stored: [], pending: [] };
-    const keyOf = (m: StoredMemory): string => identity((t) => deps.core.normalizeText(t), m);
-    const written = new Set(meanwhile.stored.map(keyOf));
-    const unsure = new Set(meanwhile.pending.map(keyOf));
+    const known = (list: StoredMemory[]): Known<{ form: Form }> => {
+      const found = new Known<{ form: Form }>();
+      for (const m of list) found.add({ form: formOf((t) => deps.core.normalizeText(t), m, (deps.now ?? Date.now)()) });
+      return found;
+    };
+    const written = known(meanwhile.stored);
+    const unsure = known(meanwhile.pending);
     const records: FactPayload[] = [];
     const payloads: Buffer[] = [];
     const groups: ImportGroup[] = [];
     for (const { item, fact, payload, embedding } of prepared) {
-      const key = keyOf(item.memory);
-      if (written.has(key)) out.alreadyThere++;
-      else if (unsure.has(key)) out.notConfirmed++;
+      const form = item.form as Form;
+      const there = written.find(form);
+      if (there.length > 0) {
+        if (there.some((t) => !addsTo(form, t.form))) out.alreadyThere++;
+        else out.otherDetails++;
+        drop(item);
+      } else if (unsure.find(form).length > 0) {
+        out.notConfirmed++;
+        drop(item);
+      }
       // Requests to forget were left out at the start: what is found here is forgotten.
-      else if (forgetCheck(deps.guard, item.memory, embedding, entries) !== null) out.forgotten.push(item);
+      else if (forgetCheck(deps.guard, item.memory, embedding, entries) !== null) {
+        out.forgotten.push(item);
+        drop(item);
+      }
       else {
         const start = payloads.length;
         payloads.push(payload);
@@ -336,12 +378,20 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
         core: deps.guard,
         list: deps.forgotten,
         groups,
+        maxBytes,
         payloadCount: payloads.length,
         size: (i) => payloads[i].length,
-        tooLarge: () => void out.cannotStore++,
+        tooLarge: (g) => {
+          out.cannotStore++;
+          drop(g.item);
+        },
         isBlocked: deps.isBlocked,
-        dropped: () => void out.forgottenMeanwhile++,
-        stored: () => {
+        dropped: (g) => {
+          out.forgottenMeanwhile++;
+          drop(g.item);
+        },
+        stored: (g) => {
+          g.item.outcome = 'stored';
           job.stored++;
           out.stored++;
         },
@@ -356,6 +406,10 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
           notWritten: () => {},
         });
         out.unconfirmed += report.failed?.unconfirmed ?? 0;
+        for (const r of report.results) {
+          const g = groups.find((x) => x.item.n === r.index);
+          if (g && !r.success) g.item.outcome = r.status === 'not_stored' ? 'not_stored' : 'unconfirmed';
+        }
         if (report.failed) {
           const byPlace = new Map(groups.map((g) => [g.item.n, g.item]));
           again = report.results.flatMap((r) => (r.status === 'not_stored' ? [byPlace.get(r.index as number) as Item] : []));
@@ -371,6 +425,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     if (noModel !== undefined && error === undefined) {
       // Nothing more is tried: what is left counts as not stored.
       out.notStored += again.length + queue.length;
+      for (const item of [...again, ...queue]) item.outcome = 'not_stored';
       queue.length = 0;
       out.stopped = 'model_not_loaded';
       out.error = noModel;
@@ -384,12 +439,17 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     deps.log(`[import] a batch failed (${shortErrorMessage(error)})`);
     out.error = error;
     const refusal = refusalIn(error);
+    // A larger batch that was certainly not stored: the usual size for the rest of the run.
+    if (bytes > MAX_BATCH_BYTES && submitOutcome(error) === 'refused' && !busyIn(error)) maxBytes = MAX_BATCH_BYTES;
     // A write the service cannot take: one by one, so that only the bad one stays out.
     if (refusal instanceof WriteRejected) {
       if (again.length > 1) {
         for (const item of again) item.alone = true;
         queue.unshift(...again);
-      } else out.notStored += again.length;
+      } else {
+        out.notStored += again.length;
+        again.forEach(drop);
+      }
       continue;
     }
     queue.unshift(...again);

@@ -147,6 +147,7 @@ import { completeForget, createSerial, type SweepCore } from './forget/sweep.js'
 import { markNotSent, submitOutcome } from './forget/submit-outcome.js';
 import { importProgress } from './subgraph/import-run.js';
 import { clearImportTokens, importOwnExport, type ImportDeps, type Plan } from './subgraph/import-own.js';
+import type { StoredMemory } from './subgraph/import-same.js';
 import { pinConfirmations } from './pin-confirm.js';
 import { removeDecisionRows, sealDecisionLog } from './decision-log.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
@@ -2222,15 +2223,15 @@ function exportDepsFor(state: SubgraphState): ExportDeps {
 }
 
 /** The plan as the relay says it now: no cached answer decides an import. */
-/** Text and metadata of rows this process holds; a row that cannot be read is left out. */
+/** The rows this process holds, as memories; a row that cannot be read is left out. */
 function storedIn(
   rows: Array<{ encryptedBlob: string }>,
   decryptBlob: (blob: string) => string,
-): Array<{ text: string; metadata?: unknown }> {
+): StoredMemory[] {
   return rows.flatMap((row) => {
     try {
-      const { text, metadata } = JSON.parse(decryptBlob(row.encryptedBlob)) as { text?: unknown; metadata?: unknown };
-      return typeof text === 'string' ? [{ text, metadata }] : [];
+      const claim = JSON.parse(decryptBlob(row.encryptedBlob)) as Exclude<StoredMemory, string> & { pin_status?: string };
+      return typeof claim.text === 'string' ? [{ ...claim, pinned: claim.pin_status === 'pinned' }] : [];
     } catch {
       return [];
     }
@@ -2266,8 +2267,12 @@ const oneImportAtATime = createSerial();
 async function handleImportSubgraph(state: SubgraphState, args: unknown): Promise<ToolResponse> {
   const owner = state.smartAccountAddress;
   const core = require('@totalreclaw/core') as unknown as ImportDeps['core'];
+  // A stop does not queue behind the call that is running.
+  const inTurn = (args as { stop?: unknown } | undefined)?.stop === true
+    ? <T,>(task: () => Promise<T>): Promise<T> => task()
+    : oneImportAtATime;
   try {
-    return await oneImportAtATime(() =>
+    return await inTurn(() =>
       importOwnExport(
         {
           core,

@@ -834,11 +834,141 @@ describe('what counts as the same memory, and what is not a forgotten one', () =
   test('a text that reads as a request to forget is left out under its own reason', async () => {
     const at = file([fact(1, { text: 'User asked the assistant to forget that Ines proposed PgBouncer' }), fact(2)]);
     const preview = await run({ path: at });
-    expect(preview).toMatchObject({ to_import: 1, forgotten_left_out: 0, forget_requests_left_out: 1 });
+    expect(preview).toMatchObject({ to_import: 1, forgotten_left_out: 0, forget_wish_left_out: 1 });
     const out = await run({ path: at, confirm_token: preview.confirm_token });
     expect(out).toMatchObject({ imported: 1, forgotten_meanwhile: 0, finished: true, complete: false });
-    expect(out.message).toContain('1 that reads as a request to forget something');
+    expect(out.message).toContain('1 that read like a wish to forget something');
     expect(out.message).not.toContain('you had forgotten');
   });
 });
 
+
+describe('the shared table of what counts as the same memory', () => {
+  const { cases } = JSON.parse(fs.readFileSync(path.join(__dirname, '../../tests/parity/fixtures/own-import-same-v1.json'), 'utf8'));
+  const filled = (m: any, i: number) => ({
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+    ...m,
+    ...(m.metadata?.note === 'LONG' ? { metadata: { note: 'zzz '.repeat(30_000) } } : {}),
+    ...(m.reasoning === 'REASON' ? { reasoning: 'because of the sound '.repeat(40) } : {}),
+    ...(m.entities === 'TWELVE' ? { entities: Array.from({ length: 12 }, (_v, k) => ({ name: `Name ${k}`, type: 'person' })) } : {}),
+  });
+  const runs = cases.flatMap((c: any) => [
+    [c.name, c, c.entries, c.expect],
+    ...(c.entries.length > 1 ? [[`${c.name}, turned round`, c, [...c.entries].reverse(), c.expect_turned]] : []),
+  ]);
+
+  test.each(runs)('%s', async (_name: string, c: any, entries: any[], expected: any) => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    for (const text of c.forgotten ?? []) forgotten.add({ id: 'zz', text });
+    const account: any[] = (c.account ?? []).map((m: any) => ({ created_at: '2025-03-01T10:00:00Z', type: 'claim', ...m }));
+    const given: ImportDeps = {
+      ...deps(),
+      existing: async () => ({ texts: [...account, ...sent.map((p) => blobOf(p))].map(asExported), pending: [], unreadable: 0 }),
+    };
+    const at = file(entries.map(filled));
+    const go = async () => {
+      const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+      if (!preview.preview) return preview;
+      return JSON.parse((await importOwnExport(given, { path: at, confirm_token: preview.confirm_token })).content[0].text);
+    };
+    const first = await go();
+    const { complete, finished, ...numbers } = expected;
+    expect(Object.fromEntries(Object.keys(numbers).map((k) => [k, first[k] ?? 0]))).toEqual(numbers);
+    expect([first.complete, first.finished]).toEqual([complete, finished]);
+    const stored = sent.length;
+    await go();
+    expect(sent.length).toBe(stored);
+  });
+});
+/** A stored claim in the names the export gives. */
+const asExported = (claim: any) => ({ ...claim, pinned: claim.pinned ?? claim.pin_status === 'pinned' });
+
+describe('the size of one operation', () => {
+  const sizes: number[] = [];
+  const long = () => file(Array.from({ length: 30 }, (_v, i) => fact(i, { text: `Fact number ${i}. ${'zzz '.repeat(400)}` })));
+  const run = async (given: ImportDeps) => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    const at = long();
+    const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+    return JSON.parse((await importOwnExport(given, { path: at, confirm_token: preview.confirm_token })).content[0].text);
+  };
+  const measured = (failFirst?: () => Error): ImportDeps => {
+    sizes.length = 0;
+    const base = deps();
+    return {
+      ...base,
+      send: async (records, payloads, blocked) => {
+        sizes.push(payloads.reduce((n, p) => n + p.length, 0));
+        if (failFirst && sizes.length === 1) throw failFirst();
+        return base.send(records, payloads, blocked);
+      },
+    };
+  };
+
+  test('an import sends up to 60,000 bytes at once', async () => {
+    expect(await run(measured())).toMatchObject({ complete: true, imported: 30 });
+    expect(Math.max(...sizes)).toBeGreaterThan(32_000);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(60_000);
+  });
+
+  test('after a larger batch is refused unsent, the rest goes at 32,000', async () => {
+    const out = await run(measured(() => Object.assign(new Error('refused'), { userOpNotSent: true })));
+    expect(out).toMatchObject({ complete: true, imported: 30 });
+    expect(Math.max(...sizes.slice(1))).toBeLessThanOrEqual(32_000);
+  });
+});
+
+describe('stopping a running import', () => {
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
+  const many = () => file(Array.from({ length: 90 }, (_v, i) => fact(i)));
+  const start = async (given: ImportDeps, at: string) => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+    return { token: preview.confirm_token as string, run: importOwnExport(given, { path: at, confirm_token: preview.confirm_token }) };
+  };
+
+  test('the batch being sent finishes, nothing is sent after it, and the yes is over', async () => {
+    let release = (): void => {};
+    const base = deps();
+    const given: ImportDeps = {
+      ...base,
+      send: async (...args) => {
+        await new Promise<void>((resolve) => { release = resolve; });
+        return base.send(...args);
+      },
+    };
+    const at = many();
+    const { token, run } = await start(given, at);
+    await settle();
+    const stopping = importOwnExport(given, { stop: true });
+    await settle();
+    release();
+    const out = JSON.parse((await stopping).content[0].text);
+    await run;
+    expect(sends).toBe(1);
+    expect(out).toMatchObject({ complete: false, stopped: 'user', in_file: 90 });
+    expect(out.imported).toBeGreaterThan(0);
+    expect(out.imported + out.not_yet_imported).toBe(90);
+    expect(out.message).toContain('Keep the file and import it again');
+    const again = JSON.parse((await importOwnExport(given, { path: at, confirm_token: token })).content[0].text);
+    expect(again).toEqual(out);
+    const fresh = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+    expect(fresh).toMatchObject({ preview: true, already_in_your_account: out.imported });
+    expect(sends).toBe(1);
+  });
+
+  test('a stop ends a wait at once', async () => {
+    const given: ImportDeps = { ...deps(), sleep: () => new Promise<void>(() => {}) };
+    sendFails = () => new RelayBusyError(30, 'https://relay.invalid');
+    const { run } = await start(given, many());
+    await settle();
+    const out = JSON.parse((await importOwnExport(given, { stop: true })).content[0].text);
+    await run;
+    expect(out).toMatchObject({ stopped: 'user', imported: 0 });
+  });
+
+  test('with nothing running it says so, and needs no token', async () => {
+    const out = JSON.parse((await importOwnExport(deps(), { stop: true })).content[0].text);
+    expect(out).toMatchObject({ success: true, running: false });
+  });
+});

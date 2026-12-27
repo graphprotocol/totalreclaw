@@ -1,4 +1,4 @@
 ### Added
 
 - `totalreclaw_import` reads TotalReclaw's own export files (managed service). Every plan, within the monthly limit. The first call previews and writes nothing; forgotten memories are never imported, and sensitive ones only when you name them.
-- A long import goes on in the background after the tool has answered; calling `totalreclaw_import` with no arguments gives the progress and the end.
+- A long import goes on in the background after the tool has answered; calling `totalreclaw_import` with no arguments gives the progress and the end, and with `stop: true` it stops after the batch being sent.

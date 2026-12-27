@@ -80,7 +80,12 @@ interface Unit<G> {
  * and {@link MAX_BATCH_CALLS} calls. A fact is never apart from the tombstone
  * it replaces. A single unit over the bytes goes alone.
  */
-function cutBatches<G extends FactGroup>(groups: G[], payloadCount: number, size: (index: number) => number): {
+function cutBatches<G extends FactGroup>(
+  groups: G[],
+  payloadCount: number,
+  size: (index: number) => number,
+  maxBytes: number,
+): {
   batches: Unit<G>[][];
   tooLarge: G[];
 } {
@@ -112,7 +117,7 @@ function cutBatches<G extends FactGroup>(groups: G[], payloadCount: number, size
       tooLarge.push(...unit.groups);
       continue;
     }
-    if (batches.length === 0 || bytes + unitBytes > MAX_BATCH_BYTES || calls + unit.indices.length > MAX_BATCH_CALLS) {
+    if (batches.length === 0 || bytes + unitBytes > maxBytes || calls + unit.indices.length > MAX_BATCH_CALLS) {
       batches.push([]);
       bytes = 0;
       calls = 0;
@@ -149,6 +154,8 @@ export async function sendFactGroups<G extends FactGroup, R extends { success: b
   stored: (group: G) => void;
   /** `keep` says which payload indexes to send. */
   send: (keep: (index: number) => boolean, blocked: () => boolean) => Promise<R>;
+  /** Bytes of one UserOp, when not {@link MAX_BATCH_BYTES}. */
+  maxBytes?: number;
 }): Promise<BatchesOut<G, R> | null> {
   const { core, list } = opts;
   const removed = new Set<number>();
@@ -161,7 +168,7 @@ export async function sendFactGroups<G extends FactGroup, R extends { success: b
     return checkWrite(core, g.reasoning, null, entries) !== null;
   };
 
-  const { batches, tooLarge } = cutBatches(opts.groups, opts.payloadCount, opts.size);
+  const { batches, tooLarge } = cutBatches(opts.groups, opts.payloadCount, opts.size, opts.maxBytes ?? MAX_BATCH_BYTES);
   tooLarge.forEach(opts.tooLarge);
 
   const done: Array<{ sent: G[]; result: R }> = [];

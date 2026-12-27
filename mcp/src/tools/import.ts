@@ -18,6 +18,7 @@ export const importToolDefinition = {
         type: 'string',
         description: 'From the preview. Without it nothing is written',
       },
+      stop: { type: 'boolean', description: 'true stops the import that is running' },
       include_sensitive: {
         type: 'array',
         items: { type: 'integer' },
