@@ -485,6 +485,20 @@ describe('outage retry', () => {
     expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
   });
 
+  it('a window that was partly settled stays so when a single write then fails', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.extractor = async () => ['two', 'three'].map((text) => ({ text, importance: 0.8 }));
+    r.persistImpl = (facts) => {
+      if (r.writes.length === 1) {
+        throw new FactsNotStoredError(facts, { why: 'rejected' }, new Map(), true);
+      }
+      throw new FactsNotStoredError(facts, { why: facts[0].text === 'two' ? 'rejected' : 'quota' });
+    };
+    await r.poll();
+    expect(readState(r.stateFile)[file].waiting).toMatchObject({ count: 1, partly: true });
+  });
+
   it('a busy service is waited out for the time it states', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);

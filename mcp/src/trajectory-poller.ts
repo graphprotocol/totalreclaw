@@ -568,10 +568,14 @@ export function startTrajectoryPoller(
           const open = err.remaining;
           let stored = 0;
           let dropped = 0;
+          // True once any fact of the window is stored or settled: it is then
+          // not extracted again.
+          let someStored = !!err.someStored;
           for (let i = 0; i < open.length; i++) {
             if (open.length === 1) { dropped = 1; break; }
             try {
               stored += await deps.persistFacts([open[i]]);
+              someStored = true;
             } catch (one) {
               if (rejected(one)) { dropped++; continue; }
               if (dropped > 0) setAside(dropped);
@@ -581,7 +585,7 @@ export function startTrajectoryPoller(
                 [...(known?.remaining ?? [open[i]]), ...rest],
                 known?.failure ?? { why: 'other' },
                 known?.unconfirmed ?? new Map(),
-                stored > 0 || !!known?.someStored,
+                someStored || !!known?.someStored,
               );
             }
           }
