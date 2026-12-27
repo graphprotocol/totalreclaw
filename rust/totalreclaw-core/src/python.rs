@@ -284,7 +284,6 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Knowledge Graph Phase 1
     m.add_function(wrap_pyfunction!(py_normalize_entity_name, m)?)?;
-    m.add_function(wrap_pyfunction!(py_deterministic_entity_id, m)?)?;
     m.add_function(wrap_pyfunction!(py_parse_claim_or_legacy, m)?)?;
     m.add_function(wrap_pyfunction!(py_canonicalize_claim, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_template_digest, m)?)?;
@@ -393,10 +392,6 @@ mod tests {
         with_py(|py| super::py_normalize_entity_name(&PyString::new(py, text)))
     }
 
-    fn py_deterministic_entity_id(text: &str) -> String {
-        with_py(|py| super::py_deterministic_entity_id(&PyString::new(py, text)))
-    }
-
     fn py_parse_claim_or_legacy(text: &str) -> PyResult<String> {
         with_py(|py| super::py_parse_claim_or_legacy(&PyString::new(py, text)))
     }
@@ -466,11 +461,6 @@ mod tests {
     #[test]
     fn py_normalize_entity_name_lowercases() {
         assert_eq!(py_normalize_entity_name("PostgreSQL"), "postgresql");
-    }
-
-    #[test]
-    fn py_deterministic_entity_id_known_answer_pedro() {
-        assert_eq!(py_deterministic_entity_id("pedro"), "ee5cd7d5d96c8874");
     }
 
     #[test]
@@ -717,10 +707,7 @@ mod tests {
         assert_eq!(parsed[0].claim_a_id, "new_id");
         assert_eq!(parsed[0].claim_b_id, "exist");
         assert!((parsed[0].similarity - 0.5).abs() < 1e-6);
-        assert_eq!(
-            parsed[0].entity_id,
-            claims::deterministic_entity_id("editor")
-        );
+        assert_eq!(parsed[0].entity_id, "");
     }
 
     #[test]

@@ -459,11 +459,13 @@ jobs:
         run: |
           node -e "const p = require('./mcp/package.json'); console.log('Published:', p.name + '@' + p.version)"
 
+  # Not part of `all`: its hooks use @totalreclaw/client, which writes the older
+  # search tags.
   publish-nanoclaw:
     needs: [publish-core, publish-client]
     if: |
       always() &&
-      (inputs.package == 'nanoclaw' || inputs.package == 'all') &&
+      inputs.package == 'nanoclaw' &&
       (needs.publish-core.result != 'cancelled') &&
       (needs.publish-client.result != 'cancelled')
     name: Publish @totalreclaw/skill-nanoclaw
