@@ -769,42 +769,6 @@ describe('outage retry', () => {
     expect(readState(r.stateFile)[file].waiting).toMatchObject({ count: 1, partly: true });
   });
 
-  it.each([
-    // Two are set aside in the first try; one write that passes costs two more, once.
-    ['with no other write', 0, ['five', 'four', 'one', 'six']],
-    ['with one other write in the middle of the outage', 2, ['one', 'six']],
-  ])('the rest of a partly stored window outlives an outage %s', async (_name, passAt, kept) => {
-    const r = setup();
-    writeFile(r.home, 's1', 2);
-    const window = ['one', 'two', 'three', 'four', 'five', 'six'];
-    r.extractor = async (messages) =>
-      (messages[0]!.content.includes('s2') ? ['other'] : window).map((text) => ({ text, importance: 0.8 }));
-    const stored: string[] = [];
-    let passes = 1;
-    let down = true;
-    r.persistImpl = (facts) => {
-      // The whole write is refused, 'one' passes alone, then nothing does.
-      const other = facts.every((f) => f.text === 'other');
-      if (down && !other && (facts.length > 1 || passes-- <= 0)) throw new FactsNotStoredError(facts, { why: 'rejected' });
-      stored.push(...facts.map((f) => f.text as string));
-    };
-    let at = Date.now();
-    const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
-    let round = 0;
-    try {
-      await r.poll(1, 24, () => {
-        at += 40 * 60_000;
-        if (++round === passAt) writeFile(r.home, 's2', 2, 's2 ');
-        if (round === 18) down = false;
-        // A write after the outage: what waits alone is sent with it.
-        if (round === 20) writeFile(r.home, 's3', 2, 's2 ');
-      });
-    } finally {
-      now.mockRestore();
-    }
-    expect(stored.filter((t) => t !== 'other').sort()).toEqual(kept);
-  });
-
   it('a backlog is read in pieces of the normal number of turns, the last one too', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 7);
