@@ -187,7 +187,7 @@ for (const send of [
     send: async (payloads, beforeSend) => {
       beforeSend();
       return payloads.length === 30
-        ? { success: false, txHash: '0x1', errors: [TOO_LARGE], stored: payloads.slice(1), unsure: [] }
+        ? { success: false, txHash: '0x1', errors: [TOO_LARGE], stored: payloads.slice(1), unsure: [], refused: payloads.slice(0, 1) }
         : { success: true, txHash: '0x1' };
     },
   });
@@ -197,6 +197,48 @@ for (const send of [
   const alone = world({ send: async (_p, beforeSend) => { beforeSend(); throw new Error(TOO_LARGE); } });
   const single = await run(alone, write('one.json', [fact(1)]));
   assert.deepEqual([single.cannot_be_stored, single.finished, single.success], [1, true, false]);
+}
+
+// One refused beside another failure: only the refused one cannot be stored, the rest is not stored.
+{
+  const w = world({
+    send: async (payloads, beforeSend) => {
+      beforeSend();
+      throw Object.assign(new Error(`${TOO_LARGE}; sponsor answered 503`), { stored: [], unsure: [], refused: payloads.slice(0, 1) });
+    },
+  });
+  const res = await run(w, write('thirty.json', many.slice(0, 30)));
+  assert.deepEqual([res.cannot_be_stored, res.not_stored, res.unconfirmed, res.finished], [1, 29, 0, false], res.message);
+  // Refused by the bundler as a whole: nothing was sent, so nothing is "not confirmed".
+  const off = world({
+    send: async (_p, beforeSend) => {
+      beforeSend();
+      throw Object.assign(new Error('paymaster said no'), { stored: [], unsure: [], refused: [], userOpNotSent: true });
+    },
+  });
+  const none = await run(off, write('thirty.json', many.slice(0, 30)));
+  assert.deepEqual([none.not_stored, none.unconfirmed, none.cannot_be_stored], [30, 0, 0], none.message);
+}
+
+// The sensitive check reads all free text of one memory together.
+{
+  for (const more of [{ metadata: { key_outcomes: ['4821'] } }, { entities: [{ name: '4821', type: 'concept' }] }]) {
+    const split = write('split.json', [fact(1, { text: 'My PIN code', type: 'summary', agent_name: 'helper', ...more })]);
+    const res = await run(world(), split, {});
+    assert.equal(res.sensitive_left_out, 1, `${JSON.stringify(more)}: ${JSON.stringify(res)}`);
+  }
+}
+
+// The account changed while it was read: read once more, then a note.
+{
+  let reads = 0;
+  const w = world({ existing: async () => ({ facts: [], unreadable: 0, changed: ++reads > 0 }) });
+  const res = await run(w, manyFile, {});
+  assert.equal(reads, 2);
+  assert.match(JSON.stringify(res.notes), /changed while they were read/);
+  let once = 0;
+  const settled = world({ existing: async () => ({ facts: [], unreadable: 0, changed: once++ === 0 }) });
+  assert.doesNotMatch(JSON.stringify((await run(settled, manyFile, {})).notes), /changed while/);
 }
 
 // The service takes nothing: the run stops and the file is kept.
@@ -345,6 +387,12 @@ for (const send of [
     account: [{ text: 'Trip planning', type: 'summary', metadata: { key_outcomes: ['booked the train'] } }],
     expect: { imported: 0, already_in_your_account: 1, complete: true },
   });
+  table.cases.push({
+    name: 'an entry without a type before the summary with its text',
+    entries: [{ text: 'Trip planning' }, { text: 'Trip planning', type: 'summary', metadata: { key_outcomes: ['booked the train'] } }],
+    expect: { imported: 1, repeated_in_file: 1, complete: true },
+    expect_turned: { imported: 1, repeated_in_file: 1, complete: true },
+  });
   for (const c of table.cases) {
     for (const [order, expect] of [['as written', c.expect], ['turned', c.expect_turned]] as const) {
       if (!expect) continue;
@@ -371,7 +419,7 @@ for (const send of [
         built = [];
         return good.length === payloads.length
           ? { success: true, txHash: '0x1' }
-          : { success: false, txHash: '0x1', errors: [TOO_LARGE], stored: good, unsure: [] };
+          : { success: false, txHash: '0x1', errors: [TOO_LARGE], stored: good, unsure: [], refused: payloads.filter((b) => !good.includes(b)) };
       };
       const got = await run(w, file);
       const seen = Object.fromEntries(Object.keys(expect).map((k) =>
@@ -493,6 +541,20 @@ for (const then of ['forgotten', 'refused'] as const) {
   const own = m.claimOwnImport()!;
   assert.equal(m.claimOwnImport(), null);
   assert.equal(m.ownImportRuns(), true);
+  // An import of stored facts (no conversations) waits for it too.
+  const { configureImportRuntime, handlePluginImportFrom } = await import('./import-runtime.js');
+  let storedCalls = 0;
+  configureImportRuntime({
+    storeExtractedFacts: (async (facts: unknown[]) => { storedCalls++; return facts.length; }) as never,
+    getImportPlan: (async () => ({ managed: false, tier: null })) as never,
+  });
+  const quiet = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+  const mem0 = () => handlePluginImportFrom(
+    { source: 'mem0', content: JSON.stringify({ memories: [{ id: 'm1', memory: 'User keeps bees' }] }), disclosure_confirmed: true },
+    quiet as never,
+  ) as Promise<Record<string, unknown>>;
+  const blocked = await mem0();
+  assert.deepEqual([blocked.reason, storedCalls], ['already_running', 0], JSON.stringify(blocked));
   own.release();
 }
 

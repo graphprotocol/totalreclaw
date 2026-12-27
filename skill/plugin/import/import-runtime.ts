@@ -519,29 +519,48 @@ export async function handlePluginImportFrom(
     let notSendable = false;
     const batchSize = 50;
 
-    for (let i = 0; i < extractedFacts.length; i += batchSize) {
-      const batch = extractedFacts.slice(i, i + batchSize);
-      if (modelTarget()?.host !== target?.host) {
-        storeError = 'the model provider changed while the import ran; start it again to see where the text goes now';
-        break;
-      }
-      try {
-        const stored = await storeExtractedFacts(batch, logger, undefined, (n) => { leftOut += n; });
-        totalStored += stored;
-
-        logger.info(
-          `Import progress: ${Math.min(i + batchSize, extractedFacts.length)}/${extractedFacts.length} processed, ${totalStored} stored`,
-        );
-      } catch (err: unknown) {
-        if (isDroppedWrite(err)) {
-          totalStored += (err as { stored?: number }).stored ?? 0;
-          notSendable = true;
-          continue;
+    // One import writes at a time, as for conversations.
+    const claim = claimImport(importId);
+    if (!claim || ownImportRuns()) {
+      claim?.release();
+      return {
+        success: false,
+        blocked: true,
+        reason: 'already_running',
+        import_id: importId,
+        error: claim
+          ? 'An import of a TotalReclaw export file is running. Run this one again when it ends.'
+          : 'This import is already running.',
+      };
+    }
+    try {
+      for (let i = 0; i < extractedFacts.length; i += batchSize) {
+        claim.progress();
+        const batch = extractedFacts.slice(i, i + batchSize);
+        if (modelTarget()?.host !== target?.host) {
+          storeError = 'the model provider changed while the import ran; start it again to see where the text goes now';
+          break;
         }
-        storeError = nothingCanBeSaved() ? whyNothingIsSaved() : err instanceof Error ? err.message : String(err);
-        logger.warn(`Import stopped at batch ${Math.floor(i / batchSize) + 1}: ${storeError}`);
-        break; // Stop processing further batches
+        try {
+          const stored = await storeExtractedFacts(batch, logger, undefined, (n) => { leftOut += n; });
+          totalStored += stored;
+
+          logger.info(
+            `Import progress: ${Math.min(i + batchSize, extractedFacts.length)}/${extractedFacts.length} processed, ${totalStored} stored`,
+          );
+        } catch (err: unknown) {
+          if (isDroppedWrite(err)) {
+            totalStored += (err as { stored?: number }).stored ?? 0;
+            notSendable = true;
+            continue;
+          }
+          storeError = nothingCanBeSaved() ? whyNothingIsSaved() : err instanceof Error ? err.message : String(err);
+          logger.warn(`Import stopped at batch ${Math.floor(i / batchSize) + 1}: ${storeError}`);
+          break; // Stop processing further batches
+        }
       }
+    } finally {
+      claim.release();
     }
 
     if (notSendable && totalStored === 0) storeError ??= NOTHING_STORED;

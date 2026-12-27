@@ -881,6 +881,7 @@ export interface BatchSubmitResult {
   stored?: Buffer[];
   /** The payloads of a split batch whose answer was lost: they may be stored. */
   unsure?: Buffer[];
+  refused?: Buffer[];
   txHash: string;
   userOpHash: string;
   success: boolean;
@@ -980,16 +981,28 @@ export async function submitFactBatchOnChain(
     }
     const stored: Buffer[] = []; // for a caller that sends the rest again (#934)
     const unsure: Buffer[] = [];
+    const refused: Buffer[] = []; // one by one: refused for what they hold
+    const refusal = (group: Buffer[], err: unknown): void => {
+      if (group.length === 1 && isRefusedWrite(err)) refused.push(group[0]!);
+    };
     const storeFn = async (group: Buffer[]) => {
       let sent = false; // a group that never left is not unsure
       const beforeSend = opts.beforeSend
         && Object.assign(() => { opts.beforeSend!(); sent = true; }, opts.beforeSend);
-      assertSendable(group);
+      try {
+        assertSendable(group);
+      } catch (err) {
+        refusal(group, err);
+        throw err;
+      }
       const r = await runWithDataEdgeRetry(
         holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender, beforeSend),
       ).catch((err: unknown) => {
         if (sent && submitOutcome(err) === 'unknown') unsure.push(...group);
-        else if (opts.large && (isSimRevertError(err) || isRefusedWrite(err))) opts.large.refused = true;
+        else {
+          if (opts.large && (isSimRevertError(err) || isRefusedWrite(err))) opts.large.refused = true;
+          refusal(group, err);
+        }
         throw err;
       });
       if (!r.success) {
@@ -1017,7 +1030,10 @@ export async function submitFactBatchOnChain(
     // multi-payload caller can see which groups landed on-chain.
     if (errors.length > 0 && results.length === 0) {
       // A group sent without an answer may still land: the caller must know which.
-      throw Object.assign(new Error(errors.join('; ')), { stored, unsure });
+      const error = Object.assign(new Error(errors.join('; ')), { stored, unsure, refused });
+      // What was sent is followed only with `beforeSend`: then nothing can land.
+      if (opts.beforeSend && stored.length === 0 && unsure.length === 0) markNotSent(error);
+      throw error;
     }
     const batchSize = results.reduce((n, r) => n + r.batchSize, 0);
     return {
@@ -1029,6 +1045,7 @@ export async function submitFactBatchOnChain(
       groupResults: results,
       stored,
       unsure,
+      refused,
     };
   });
 }

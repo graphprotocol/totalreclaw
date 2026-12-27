@@ -20,6 +20,7 @@ import { isRefusedWrite } from '../billing/too-old.js';
 import { checkWrite, mustDrop, type ForgottenList, type GuardCore } from '../forget/guard.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { memoryDecision } from '../forget/pii-check.js';
+import { fieldsOf } from '../memory/sensitive.js';
 
 /** One memory as core's `readExportFile` gives it. */
 export interface FileMemory {
@@ -68,6 +69,8 @@ export interface SendResult {
   errors?: string[];
   stored?: unknown[];
   unsure?: unknown[];
+  /** Payloads refused for what they hold: sending them again cannot help. */
+  refused?: unknown[];
 }
 
 export interface NewRecord {
@@ -92,7 +95,8 @@ export interface OwnImportDeps {
   /** A billing answer read now, or null when there is none. */
   plan(): Promise<OwnImportPlan | null>;
   /** Every memory of the account. Throws when they cannot all be asked for. */
-  existing(): Promise<{ facts: Sameness[]; unreadable: number }>;
+  /** `changed`: memories were saved or removed while they were read. */
+  existing(): Promise<{ facts: Sameness[]; unreadable: number; changed?: boolean }>;
   embed(text: string): Promise<number[]>;
   embeddingModelId?: string;
   forgotten: ForgottenList & { readonly cannotRead?: boolean; readonly unreadable?: boolean };
@@ -239,19 +243,32 @@ function otherTexts(m: FileMemory): Record<string, string> {
   }
   // Numbered, not named by path: two paths can spell the same name.
   let part = 0;
+  // Checked on their own, and left out of what is read together.
+  const walkCode = (value: unknown): void => {
+    if (typeof value === 'string' || typeof value === 'number') add(`code ${++part}`, value);
+    else if (value && typeof value === 'object') Object.values(value).forEach(walkCode);
+  };
   const walk = (value: unknown): void => {
     if (typeof value === 'string' || typeof value === 'number') add(`metadata ${++part}`, value);
     else if (Array.isArray(value)) value.forEach(walk);
     else if (value && typeof value === 'object') {
       for (const [key, inner] of Object.entries(value)) {
-        add(`metadata ${++part}`, key);
-        walk(inner);
+        add(`metadata key ${++part}`, key);
+        if (!CODE_KEYS.has(key)) walk(inner);
+        else walkCode(inner);
       }
     }
   };
   walk(m.metadata);
   return out;
 }
+
+/** Keys whose values are ids and fixed codes, not memory content. */
+const CODE_KEYS = new Set(['subtype', 'session_id', 'source_message_ids', 'import_source']);
+
+/** The values that are read together: no key names, ids or codes between "PIN code" and "4821". */
+const content = (all: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(Object.entries(all).filter(([name]) => name.startsWith('entity ') || /^metadata \d/.test(name)));
 
 interface Item {
   /** 1-based place among the readable memories. */
@@ -379,7 +396,9 @@ function sort(
         out.wishes.push(item);
         return true;
       }
-      const pii = memoryDecision({ text: memory.text, reasoning: memory.reasoning, others: free });
+      // All free text of the memory together, as for our own writes: "PIN code" and "4821".
+      const together = fieldsOf({ text: memory.text, reasoning: memory.reasoning }, content(free));
+      const pii = memoryDecision({ ...together, others: free });
       if (pii.decision === 'block') {
         if (!yesSensitive.has(item.n)) {
           out.sensitive.push({ ...item, category: String(pii.category) });
@@ -417,8 +436,9 @@ function sort(
 /** A first entry without a type, or without a date, takes the one of a copy that has it. */
 function takeOver(first: Item, copy: Item): void {
   if (first.shape.type === undefined && copy.shape.type !== undefined) {
-    first.memory = { ...first.memory, type: copy.memory.type };
-    first.shape = { ...first.shape, type: copy.shape.type };
+    // A summary's details come with its type.
+    first.memory = { ...first.memory, type: copy.memory.type, metadata: copy.memory.metadata };
+    first.shape = { ...first.shape, type: copy.shape.type, content: copy.shape.content };
   }
   if (first.shape.day === undefined && copy.shape.day !== undefined) {
     first.memory = { ...first.memory, created_at: copy.memory.created_at };
@@ -697,10 +717,10 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
           sent = true;
         }, { repeat: check }));
       } catch (err) {
-        const { stored, unsure } = (err ?? {}) as Partial<SendResult>;
-        // The store says which were sent: that counts like an answer.
-        if (stored?.length || unsure?.length) {
-          result = { success: false, stored, unsure, errors: [err instanceof Error ? err.message : String(err)] };
+        const { stored, unsure, refused } = (err ?? {}) as Partial<SendResult>;
+        // The store lists what happened to each: that counts like an answer.
+        if (stored?.length || unsure?.length || refused?.length) {
+          result = { success: false, stored, unsure, refused, errors: [err instanceof Error ? err.message : String(err)] };
         } else error = err;
       }
     }
@@ -721,7 +741,8 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
     again = 0;
     if (error !== undefined) {
       const why = deps.cannotSave();
-      if (isRefusedWrite(error) && !why) {
+      // One error for several memories does not say which one was refused.
+      if (payloads.length === 1 && isRefusedWrite(error) && !why) {
         out.cannotStore += payloads.length;
         sending.forEach(giveUp);
       } else if (sent && !isRefusedWrite(error) && submitOutcome(error) === 'unknown' && !why) {
@@ -739,19 +760,19 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
       } else {
         const stored = result.stored?.length ?? 0;
         const unsure = result.unsure?.length ?? (result.txHash || stored > 0 ? 0 : payloads.length);
-        const rest = Math.max(0, payloads.length - stored - unsure);
+        const why = deps.cannotSave();
+        // While nothing can be saved, a refusal says nothing about the memory.
+        const refused = new Set(why ? [] : result.refused ?? []);
+        const rest = Math.max(0, payloads.length - stored - unsure - refused.size);
         out.stored += stored;
         out.unconfirmed += unsure;
         const went = new Set<unknown>([...(result.stored ?? []), ...(result.unsure ?? [])]);
         // No list and no transaction: all of it is unconfirmed.
         landed(unsure > 0 && went.size === 0 ? new Set(payloads) : went);
-        const errors = result.errors ?? [];
-        const why = deps.cannotSave();
-        // Only refused for what they hold: the rest of the file goes on.
-        if (!why && unsure === 0 && errors.length > 0 && errors.every((e) => isRefusedWrite(e))) {
-          out.cannotStore += rest;
-          sending.filter((item) => !out.done.has(item)).forEach(giveUp);
-        } else {
+        // Refused for what they hold: the rest of the file goes on.
+        out.cannotStore += refused.size;
+        sending.forEach((item, i) => { if (refused.has(payloads[i])) giveUp(item); });
+        if (rest > 0 || unsure > 0) {
           out.notStored += rest;
           out.stopped = why ?? 'The last write failed.';
         }
@@ -767,15 +788,17 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
 /** Every memory the account has, by what makes it the same; a refusal when they cannot be read. */
 async function inAccount(
   deps: OwnImportDeps,
-): Promise<{ have: Map<string, Shape[]>; unreadable: number; refused?: OwnImportResult }> {
+): Promise<{ have: Map<string, Shape[]>; unreadable: number; changed?: boolean; refused?: OwnImportResult }> {
   try {
-    const existing = await deps.existing();
+    let existing = await deps.existing();
+    // Changed while it was read: one more read, then only a note.
+    if (existing.changed) existing = await deps.existing();
     const have = new Map<string, Shape[]>();
     for (const fact of existing.facts) {
       const s = shape(deps, fact, fact.type ?? 'claim', fact.created_at);
       have.set(s.text, [...(have.get(s.text) ?? []), s]);
     }
-    return { have, unreadable: existing.unreadable };
+    return { have, unreadable: existing.unreadable, changed: existing.changed };
   } catch {
     return { have: new Map(), unreadable: 0, refused: refuse('memories_not_read', 'Your memories could not all be read, so nothing was imported. Try again later.') };
   }
@@ -838,6 +861,11 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
   let sorted = sortFor(account.have);
   let { plan, gate, fits } = await allowance(deps, sorted.toStore.length);
   const notes = fileNotes(file, account.unreadable, badEntities);
+  const noteChanged = (changed?: boolean): void => {
+    const note = 'Your memories changed while they were read, so one saved just now may be stored a second time.';
+    if (changed && !notes.includes(note)) notes.push(note);
+  };
+  noteChanged(account.changed);
   if (deps.forgotten.entries().length > 0) {
     notes.push(
       'Memories you forgot are checked by their words now. A last check by meaning runs during the import, so a few more may be left out then.',
@@ -909,6 +937,7 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
     if (listUnreadable(deps)) return listRefusal(deps);
     const now = await inAccount(deps);
     if (now.refused) return now.refused;
+    noteChanged(now.changed);
     sorted = sortFor(now.have);
     if (sorted.toStore.length === 0) return nothingNew();
     ({ plan, gate, fits } = await allowance(deps, sorted.toStore.length));

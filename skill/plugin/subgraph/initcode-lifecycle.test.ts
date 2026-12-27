@@ -649,6 +649,53 @@ const record = (body: Buffer, owner = '0xaaaa' + 'a'.repeat(36)) => Buffer.conca
 }
 
 // ---------------------------------------------------------------------------
+// Scenario 9: the bundler refuses a send: the batch error says nothing left
+// ---------------------------------------------------------------------------
+
+{
+  const ctl = installFetchMock();
+  const address = '0xaaaa' + 'a'.repeat(36);
+  __setWasmForTests({
+    deriveEoa: () => ({ private_key: '0x' + 'a'.repeat(64), address: '0xbbbb' + 'b'.repeat(36) }),
+    smartAccountAddress: () => address,
+    encodeBatchCall: () => new Uint8Array([1]),
+    encodeBatchCallTo: () => new Uint8Array([1]),
+    encodeSingleCall: () => new Uint8Array([1]),
+    encodeSingleCallTo: () => new Uint8Array([1]),
+    getEntryPointAddress: () => '0x5FF137D4b0FD9490299197e9fB6f7936EF32a416',
+    hashUserOp: () => '0x' + 'c'.repeat(64),
+    signUserOp: () => 'd'.repeat(128),
+    getSimpleAccountFactory: () => '0x9406Cc6185a346906296840746125A0E4493a848',
+    getDataEdgeAddress: () => '0x' + 'e'.repeat(40),
+  });
+  const stage = (method: string, result: unknown, error?: { message: string }) => {
+    ctl.responseQueue.set(method, [...(ctl.responseQueue.get(method) ?? []), { result, error }]);
+  };
+  const gas = { callGasLimit: '0x10000', verificationGasLimit: '0x10000', preVerificationGas: '0x10000' };
+  for (let i = 0; i < 4; i++) {
+    stage('eth_getCode', '0x1234');
+    stage('pimlico_getUserOperationGasPrice', { fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
+    stage('eth_call', '0x0');
+    stage('eth_estimateUserOperationGas', gas);
+  }
+  stage('eth_sendUserOperation', null, { message: 'paymaster rejected the operation', code: -32000 } as { message: string });
+  for (let i = 0; i < 1; i++) stage('pm_sponsorUserOperation', { ...gas, paymaster: '0x' + 'f'.repeat(40), paymasterData: '0x' });
+
+  const { submitFactBatchOnChain } = await import('./subgraph-store.js');
+  try {
+    const err = await submitFactBatchOnChain([record(Buffer.from([1])), record(Buffer.from([2]))], {
+      relayUrl: 'http://dummy-relay/v1', mnemonic: 'test test test test test test test test test test test junk',
+      walletAddress: address, chainId: 100, entryPointAddress: '0x5FF137D4b0FD9490299197e9fB6f7936EF32a416',
+      cachePath: '', dataEdgeAddress: '0x' + 'e'.repeat(40),
+    }, { setAside: true, beforeSend: () => {} }).then(() => null, (e: Error & { userOpNotSent?: boolean; unsure?: unknown[] }) => e);
+    check(err?.userOpNotSent === true && err.unsure?.length === 0, `refused send: the error says nothing left (${err?.message})`);
+  } finally {
+    restoreFetch(ctl);
+    __clearWasmForTests();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
 

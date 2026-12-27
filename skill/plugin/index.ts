@@ -2687,7 +2687,7 @@ async function runOwnImport(
       plan: async () => plan,
       existing: async () => {
         const all = await exportAllFacts(owner, auth, key, null);
-        return { facts: all.facts, unreadable: all.unreadable };
+        return { facts: all.facts, unreadable: all.unreadable, changed: all.changed };
       },
       embed: (text) => generateEmbedding(text),
       embeddingModelId: getEmbeddingModelId(),
