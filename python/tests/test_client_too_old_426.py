@@ -342,6 +342,44 @@ def test_two_bad_facts_in_a_row_are_set_aside_once_a_write_passes(monkeypatch, t
     assert state.push_quota_notice.call_count == 2
 
 
+def test_a_relay_that_starts_to_refuse_after_a_write_sets_two_aside_at_most(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    client = _client_with(
+        monkeypatch, tmp_path,
+        lambda m: httpx.Response(400, json={"error_code": "payload_too_large"}),
+    )
+    queue = _queue(tmp_path, "User likes tea", "User lives in Porto", "User owns a cat",
+                   "User runs on Sundays", "User speaks Dutch")
+    _alone(queue)
+    _drain(client, queue, MagicMock(), write_passed=True)
+    assert [bool(e.get("set_aside")) for e in queue._load()].count(True) == 2
+    assert len(queue.take(10)) == 3
+
+
+def test_unreadable_facts_do_not_keep_the_good_ones_waiting(monkeypatch, tmp_path):
+    """One session a day, nothing new saved."""
+    from unittest.mock import MagicMock
+
+    async def batch(facts, source=""):
+        if any("BAD" in f["text"] for f in facts):
+            raise relay.RelayPayloadRefused()
+        return [f"id-{f['text']}" for f in facts]
+
+    client = MagicMock(settle_pending_writes=None, fetch_recent_facts=None)
+    client.remember_batch = batch
+    now = _clock(monkeypatch)
+    queue = _queue(tmp_path, "BAD likes tea", "BAD lives in Porto",
+                   "User owns a grey cat", "User runs on Sundays")
+    _alone(queue)
+    stored = 0
+    for _ in range(3):
+        stored += _drain(client, queue, MagicMock())
+        now[0] += 86400
+    assert stored == 2
+    assert all(e.get("set_aside") for e in queue._load())
+
+
 def test_a_held_fact_is_judged_after_the_next_write_that_passes(monkeypatch, tmp_path):
     """Short sessions: the session-start drain refuses and holds it first."""
     from unittest.mock import MagicMock

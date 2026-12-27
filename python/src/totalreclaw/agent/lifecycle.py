@@ -3076,12 +3076,14 @@ def _drain_ready_entries(
         r for r in rows
         if max(int(r[1].get("refusals") or 0), int(r[1].get("attempts") or 0)) >= _SEND_ALONE_AFTER
     ]
+    alone.sort(key=lambda r: "held_until" in r[1])  # refused before: after the others
     groups = [[r for r in rows if r not in alone]] + [[r] for r in alone]
     groups = [g for g in groups if g]
     stored = 0
     # Facts refused for their payload, sent alone. Set aside only when another
     # write passes: a relay that refuses every write sets nothing aside.
     suspects: list[tuple[dict, RelayPayloadRefused]] = []
+    in_a_row = 0
     for n, group in enumerate(groups):
         # Before each send: the owner may have blocked the chat meanwhile.
         usable = {id(e) for e in _without_blocked(queue, [entry for _, entry, _ in group])}
@@ -3093,8 +3095,10 @@ def _drain_ready_entries(
             state, client, queue, *(list(column) for column in zip(*group)), suspects,
         )
         stored += got
-        # Two in a row and nothing passed: take the relay as down for now.
-        if len(suspects) >= 2 > before and not (stored or write_passed):
+        # Two refused in a row: take the relay as down for now, also after a
+        # write that passed. At most these two are judged.
+        in_a_row = 0 if got else in_a_row + len(suspects) - before
+        if in_a_row >= 2:
             stop = True
         if stop:  # no quota or the program ends: the rest goes back as it is
             queue.put_back([entry for g in groups[n + 1:] for _, entry, _ in g])
