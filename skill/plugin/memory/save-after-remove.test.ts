@@ -812,6 +812,30 @@ await check('our own export file is imported: written, readable, and nothing twi
   assert.equal(process.exitCode ?? 0, 0);
 });
 
+await check('a repeat after "slow down" checks the forgotten list again', async () => {
+  rows = [];
+  ahead += 2 * 60 * 60_000;
+  const forget = (n: number, text: string) => (): void => { list().add({ id: row(n, text).id, text }); };
+  // An explicit save: forgotten while the relay says wait, so nothing is sent.
+  let from = sent.length;
+  busyOnce = forget(41, 'User collects glass marbles from Sintra');
+  await call('memory_save', { text: 'User collects glass marbles from Sintra' });
+  assert.equal(busyOnce, undefined, 'the relay was asked');
+  assert.equal(sent.length, from, live(from).join(' | '));
+  // Automatic extraction: the forgotten one stays out, the other one is sent.
+  from = sent.length;
+  extracted = ['User whittles spoons out of cherry wood', 'User plays the concertina on Mondays']
+    .map((text) => ({ text, type: 'preference', source: 'user', importance: 8, action: 'ADD', confidence: 0.9 }));
+  busyOnce = forget(42, 'User whittles spoons out of cherry wood');
+  history.push({ role: 'user', content: 'two things' }, { role: 'assistant', content: 'Noted.' });
+  await hooks.get('message_received')!({ content: 'two things' }, session);
+  await hooks.get('agent_end')!({ success: true, messages: history }, session);
+  await new Promise((r) => setTimeout(r, 8000));
+  const stored = live(from).join(' | ');
+  assert.ok(stored.includes('concertina'), stored);
+  assert.ok(!stored.includes('cherry wood'), stored);
+});
+
 // internal#573: nothing this run wrote or searched for is an unkeyed hash.
 await check('the wire holds keyed tags only', async () => {
   const { stemTags, entityTag } = await import('../crypto/vault-crypto.js');
