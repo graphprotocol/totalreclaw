@@ -10,6 +10,8 @@
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { buildV1ClaimBlob } from '../claims-helper.js';
 import { RECALL_DATA_NOTE, RECALL_DATA_SOURCE } from '../recall-format.js';
@@ -89,6 +91,8 @@ export interface ImportDeps {
   ): Promise<{ success: boolean; txHash: string }>;
   log(line: string): void;
   now?: () => number;
+  /** The folder of the server's own files: nothing in it is read but its exports. */
+  stateDir: string;
 }
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -147,17 +151,43 @@ const answer = (body: Record<string, unknown>, isError = false): ImportResult =>
 const refuse = (error: string, message: string): ImportResult =>
   answer({ success: false, imported: 0, error, message }, true);
 
-function readContent(args: Record<string, unknown>): string | ImportResult {
-  const path = typeof args.path === 'string' ? args.path : '';
-  if (!path) {
+const real = (at: string): string => {
+  try {
+    return fs.realpathSync.native(at);
+  } catch {
+    return path.resolve(at);
+  }
+};
+
+/**
+ * The server's own files hold keys and state: of its folders only an export in
+ * `<state_dir>/exports` is read. `file` has its links resolved.
+ */
+function mayRead(file: string, stateDir: string): boolean {
+  if (path.dirname(file) === path.join(real(stateDir), 'exports')) {
+    return /^totalreclaw-.*\.json$/.test(path.basename(file));
+  }
+  return [stateDir, path.join(os.homedir(), '.totalreclaw')].every((dir) => {
+    const to = path.relative(real(dir), file);
+    return to === '..' || to.startsWith(`..${path.sep}`) || path.isAbsolute(to);
+  });
+}
+
+function readContent(args: Record<string, unknown>, stateDir: string): string | ImportResult {
+  const given = typeof args.path === 'string' ? args.path : '';
+  if (!given) {
     if (typeof args.content === 'string' && args.content) return args.content;
     return refuse('invalid_input', 'Give the path of the export file.');
   }
   try {
-    const stat = fs.statSync(path);
+    const file = fs.realpathSync.native(given);
+    if (!mayRead(file, stateDir)) {
+      return refuse('file_not_allowed', 'This file is in the TotalReclaw folder. Only the exports saved there can be imported.');
+    }
+    const stat = fs.statSync(file);
     if (!stat.isFile()) return refuse('file_not_read', 'That path is not a file.');
     if (stat.size > MAX_FILE_BYTES) return refuse('too_large', ERRORS.too_large);
-    return fs.readFileSync(path, 'utf8');
+    return fs.readFileSync(file, 'utf8');
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     return refuse('file_not_read', code === 'ENOENT' ? 'There is no file at that path.' : 'The file could not be read.');
@@ -448,7 +478,7 @@ async function write(deps: ImportDeps, items: Item[]): Promise<Written> {
 }
 
 export async function importOwnExport(deps: ImportDeps, args: Record<string, unknown>): Promise<ImportResult> {
-  const content = readContent(args);
+  const content = readContent(args, deps.stateDir);
   if (typeof content !== 'string') return content;
   const file = JSON.parse(deps.core.readExportFile(content)) as ReadFile;
   if (file.error) return refuse(file.error, ERRORS[file.error] ?? 'The file cannot be imported.');
