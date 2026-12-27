@@ -206,7 +206,7 @@ EXPORT_QUERY = """
   }
 """
 
-#: Read once more after a walk of a full page or more: a memory another client
+#: Read once more after a walk of more than one page: a memory another client
 #: rewrote during the walk has a new random id, which the walk may have passed.
 EXPORT_NEWEST_QUERY = """
   query ExportNewest($owner: Bytes!, $first: Int!) {
@@ -225,6 +225,8 @@ EXPORT_NEWEST_QUERY = """
 """
 
 DEFAULT_TRAPDOOR_BATCH_SIZE = 5
+#: Page size for an index that cannot serve a large one.
+EXPORT_SMALL_PAGE = 100
 DEFAULT_PAGE_SIZE = 1000
 #: Trapdoor chunks sent as aliased sub-queries of one request (#936). The relay
 #: counts one read per request. Not all of them: a request waits for its
@@ -2485,43 +2487,64 @@ async def export_facts(
     *,
     unreadable: Optional[list[str]] = None,
     skip_ids: Iterable[str] = (),
-    changed: Optional[list[str]] = None,
+    changed: Optional[list[bool]] = None,
 ) -> list[dict]:
     """Every active memory of the account, decrypted, oldest first.
 
     A page that cannot be read raises: the result is never a shorter vault. The
     id of each row that cannot be decrypted is added to ``unreadable``.
-    ``skip_ids`` are memories the user forgot. The id of each row that appeared
-    while the pages were read is added to ``changed``.
+    ``skip_ids`` are memories the user forgot. ``changed`` gets an entry when
+    more rows changed during the read than could be read again.
     """
     # Normalize owner address to lowercase for subgraph Bytes! type
     owner = owner.lower() if owner else owner
 
+    size = page_size
+
+    async def read(query: str, variables: dict) -> list[dict]:
+        # #662 — a failed read, or an error body, fails the export
+        # (internal#559). An index that cannot serve a large page is asked for
+        # small ones; a paused account is not asked again.
+        nonlocal size
+        try:
+            data = await relay.query_subgraph(query, {**variables, "first": size})
+            return parse_subgraph_data(data)["facts"]
+        except RelayReadBlocked:
+            raise
+        except Exception:
+            if size <= EXPORT_SMALL_PAGE:
+                raise
+            size = EXPORT_SMALL_PAGE
+            data = await relay.query_subgraph(query, {**variables, "first": size})
+            return parse_subgraph_data(data)["facts"]
+
     rows: list[dict] = []
     last_id = ""
+    pages = 0
+    first_newest = 0
     while True:
-        # #662 — no ``except`` here: a failed page, or an error body, fails the
-        # export (internal#559).
-        data = await relay.query_subgraph(
-            EXPORT_QUERY, {"owner": owner, "lastId": last_id, "first": page_size}
-        )
-        page = parse_subgraph_data(data)["facts"]
+        page = await read(EXPORT_QUERY, {"owner": owner, "lastId": last_id})
         if not page:  # a short page need not be the last one
             break
         if page[-1]["id"] <= last_id:  # would read the same rows for ever
             raise RuntimeError("vault read does not advance")
         last_id = page[-1]["id"]
+        if not pages:
+            first_newest = max(map(_block_time, page))
+        pages += 1
         rows.extend(page)
 
-    if len(rows) >= page_size:
-        data = await relay.query_subgraph(
-            EXPORT_NEWEST_QUERY, {"owner": owner, "first": page_size}
-        )
+    # A memory replaced between two pages has a new id the walk may have passed.
+    if pages > 1 or len(rows) >= size:
+        newest = await read(EXPORT_NEWEST_QUERY, {"owner": owner})
         seen = {r.get("id") for r in rows}
-        late = [r for r in parse_subgraph_data(data)["facts"] if r.get("id") not in seen]
-        rows.extend(late)
-        if changed is not None:
-            changed.extend(r["id"] for r in late)
+        rows.extend(r for r in newest if r.get("id") not in seen)
+        if (
+            changed is not None
+            and len(newest) >= size
+            and min(map(_block_time, newest)) > first_newest
+        ):
+            changed.append(True)
 
     results: list[dict] = []
     skip = set(skip_ids)
@@ -2534,8 +2557,12 @@ async def export_facts(
             if unreadable is not None:
                 unreadable.append(fact_id)
             continue
-        if entry is not None:
+        if entry is None:
+            continue
+        if str(entry.get("text") or "").strip():
             results.append(entry)
+        elif unreadable is not None:  # an empty text is not a memory
+            unreadable.append(fact_id)
 
     results.sort(key=lambda e: (e.get("created_at", ""), e["id"]))
     return results
@@ -2605,8 +2632,8 @@ def _export_entry(fact_id: str, fact: dict, key: bytes) -> Optional[dict]:
     # a title.
     if isinstance(raw.get("metadata"), dict) and raw["metadata"]:
         entry["metadata"] = raw["metadata"]
-    if raw and not _fully_understood(raw):
-        entry["stored"] = raw  # the only copy: keep what this version cannot read
+    if raw and not (is_v1_rewrite_blob(raw) and raw["type"] in VALID_MEMORY_TYPES):
+        entry["stored"] = raw  # not the current format: nothing in it is lost
     if isinstance(raw.get("t"), str) and isinstance(raw.get("cf"), (int, float)):
         entry.setdefault("confidence", raw["cf"])
     # H14 — mark pinned facts (same test as get_fact_pin_status).
@@ -2618,14 +2645,11 @@ def _export_entry(fact_id: str, fact: dict, key: bytes) -> Optional[dict]:
     return entry
 
 
-def _fully_understood(raw: dict) -> bool:
-    """Is every part of this stored object one of the known memory formats?"""
-    if isinstance(raw.get("t"), str) and isinstance(raw.get("c"), str):
-        return True  # short keys (before v1)
-    if is_v1_rewrite_blob(raw):
-        return raw["type"] in VALID_MEMORY_TYPES
-    # The old plugin's {text, metadata}.
-    return isinstance(raw.get("text"), str) and "type" not in raw and "schema_version" not in raw
+def _block_time(row: dict) -> int:
+    try:
+        return int(row.get("timestamp") or row.get("createdAt") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 async def find_existing_content_fps(

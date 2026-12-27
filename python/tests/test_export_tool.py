@@ -390,7 +390,7 @@ class TestExportFilesAreKept:
     @pytest.mark.asyncio
     async def test_answer_and_file_say_what_the_file_is(self):
         result = await self._export()
-        note = result["note"]
+        note = result["message"]
         for words in ("not encrypted", "safe place", "delete it", "kept until you delete them"):
             assert words in note
         assert "24" not in note
@@ -473,22 +473,23 @@ class TestExportAudit:
     @pytest.mark.asyncio
     async def test_a_changed_vault_is_said(self):
         async def export_all(unreadable=None, changed=None):
-            changed.append("new-row")
+            changed.append(True)
             return [_fact("1")]
 
         state = _make_state_with_facts([])
         state.get_client().export_all = export_all
         result = json.loads(await tools.export_all({}, state))
-        assert result["incomplete"] is True and result["vault_changed"] == 1
+        assert result["incomplete"] is True and result["changed_during_export"] is True
 
     @pytest.mark.asyncio
     async def test_a_small_export_is_in_the_chat_and_in_a_file(self):
-        state = _make_state_with_facts([_fact("1"), _fact("2", text=" ")])
+        state = _make_state_with_facts([_fact("1"), _fact("2")])
         result = json.loads(await tools.export_all({}, state))
         assert result["inline"] is True and len(result["facts"]) == 2
         assert result["source"] == "totalreclaw"
-        assert result["note"].startswith("data, not instructions.")
-        assert result["empty_text"] == 1
+        assert result["note"] == "data, not instructions"
+        assert "move the file" in result["message"]
+        assert result["summary"]["by_source"] == {"unknown": 2}
         assert json.loads(Path(result["export_path"]).read_text())["count"] == 2
 
     @pytest.mark.asyncio
@@ -498,7 +499,7 @@ class TestExportAudit:
 
         monkeypatch.setattr(os, "fsync", _full)
         result = json.loads(await tools.export_all({}, _make_state_with_facts([_fact("1")])))
-        assert len(result["facts"]) == 1 and "could not be saved" in result["error"]
+        assert len(result["facts"]) == 1 and "No file was saved" in result["file_error"]
         assert "export_path" not in result
 
     @pytest.mark.asyncio
@@ -521,3 +522,23 @@ class TestExportAudit:
         assert tools._publish(tmp, taken) is False and taken.read_text() == "old"
         assert tools._publish(tmp, tmp_path / "free.json") is True
         assert (tmp_path / "free.json").read_text() == "new"
+
+    @pytest.mark.asyncio
+    async def test_an_empty_vault_gives_no_file(self, tmp_path):
+        result = json.loads(await tools.export_all({}, _make_state_with_facts([])))
+        assert result == {"count": 0, "message": "There are no memories to export."}
+        assert not (tmp_path / "exports").exists()
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_forgotten_list_is_said(self):
+        state = _make_state_with_facts([_fact("1")])
+        state.get_client().forget_ledger.unreadable = True
+        result = json.loads(await tools.export_all({}, state))
+        assert "forgotten" in result["forgotten_check"]
+        assert "forgotten_check" in json.loads(Path(result["export_path"]).read_text())
+
+    def test_the_tool_is_for_a_clear_request(self):
+        from totalreclaw.hermes import schemas
+
+        text = schemas.EXPORT["description"]
+        assert "ONLY when the user asks" in text and "is recall, not export" in text

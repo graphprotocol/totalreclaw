@@ -511,7 +511,47 @@ class TestExportAudit:
         relay.query_subgraph = AsyncMock(side_effect=query)
         changed: list = []
         out = await export_facts(keys, OWNER, relay, page_size=2, changed=changed)
-        assert "m3 pinned" in [e["text"] for e in out] and changed == ["a0"]
+        assert "m3 pinned" in [e["text"] for e in out] and changed == []
+
+    @pytest.mark.asyncio
+    async def test_more_changes_than_can_be_read_again_are_said(self, keys):
+        key = keys.encryption_key
+        rows = [_export_row(key, f"m{i}", {"t": f"m{i}", "c": "fact"}) for i in (1, 2, 3)]
+        later = [dict(_export_row(key, f"n{i}", {"t": "n", "c": "fact"}), timestamp="9999999999")
+                 for i in (1, 2)]
+        paged = _paged_relay(rows, 2).query_subgraph
+
+        async def query(q, variables):
+            if "ExportNewest" in q:
+                return {"data": {"facts": later}}
+            return await paged(q, variables)
+
+        relay = AsyncMock(spec=RelayClient)
+        relay.query_subgraph = AsyncMock(side_effect=query)
+        changed: list = []
+        await export_facts(keys, OWNER, relay, page_size=2, changed=changed)
+        assert changed == [True]
+
+    @pytest.mark.asyncio
+    async def test_an_index_that_cannot_serve_large_pages_is_asked_for_small_ones(self, keys):
+        rows = [_export_row(keys.encryption_key, "m1", {"t": "m1", "c": "fact"})]
+        paged = _paged_relay(rows, 100).query_subgraph
+
+        async def query(q, variables):
+            if variables["first"] > 100:
+                raise RuntimeError("502")
+            return await paged(q, variables)
+
+        relay = AsyncMock(spec=RelayClient)
+        relay.query_subgraph = AsyncMock(side_effect=query)
+        assert [e["text"] for e in await export_facts(keys, OWNER, relay)] == ["m1"]
+
+    @pytest.mark.asyncio
+    async def test_an_empty_text_counts_as_unreadable(self, keys):
+        rows = [_export_row(keys.encryption_key, "m1", {"t": " ", "c": "fact"})]
+        unreadable: list = []
+        out = await export_facts(keys, OWNER, _paged_relay(rows, 10), unreadable=unreadable)
+        assert out == [] and unreadable == ["m1"]
 
     @pytest.mark.asyncio
     async def test_an_unknown_stored_object_is_kept(self, keys):
@@ -522,4 +562,4 @@ class TestExportAudit:
         rows = [_export_row(keys.encryption_key, i, d) for i, d in docs.items()]
         out = {e["id"]: e for e in await export_facts(keys, OWNER, _paged_relay(rows, 10))}
         assert out["a"]["stored"] == docs["a"]
-        assert "stored" not in out["b"] and out["b"]["confidence"] == 0.4
+        assert out["b"]["stored"] == docs["b"] and out["b"]["confidence"] == 0.4

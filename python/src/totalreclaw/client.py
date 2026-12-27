@@ -1871,12 +1871,13 @@ class TotalReclaw:
     async def export_all(
         self,
         unreadable: Optional[list[str]] = None,
-        changed: Optional[list[str]] = None,
+        changed: Optional[list[bool]] = None,
     ) -> list[dict]:
         """Export all active facts, decrypted, without forgotten ones.
 
-        The ids of rows that cannot be decrypted are added to ``unreadable``,
-        the ids of rows that appeared during the read to ``changed``.
+        The ids of rows that cannot be read are added to ``unreadable``;
+        ``changed`` gets an entry when the export may miss rows that changed
+        during the read.
         """
         await self._ensure_address()
         await self._ensure_registered()

@@ -202,15 +202,12 @@ FORGET = {
 EXPORT = {
     "name": "totalreclaw_export",
     "description": (
-        "Export all TotalReclaw memories as decrypted plaintext. Always "
-        "returns an accurate summary: total fact count, per-type breakdown, "
-        "and provenance (import_source / session_id / agent_name presence "
-        "counts plus per-client and per-agent breakdowns derived from the "
-        "real data). For large vaults the full dump is written to a file and "
-        "the path is returned instead of inlining it, to avoid chat "
-        "truncation; provenance is always summarized so it is never reported "
-        "as absent. Small exports inline the facts. Export files are readable "
-        "text and are kept until the user deletes them."
+        "Save every memory to a file, decrypted. Use it ONLY when the user asks "
+        "for an export, a backup, a file, or to move their memories. A question "
+        "such as 'show me everything you know about me' is recall, not export. "
+        "Always writes a file and returns its path with an accurate summary "
+        "(counts and provenance); a small export is also in the answer. The "
+        "file is readable text and is kept until the user deletes it."
     ),
     "parameters": {
         "type": "object",
