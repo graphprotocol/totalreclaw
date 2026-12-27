@@ -18,7 +18,9 @@ The rules:
   after it is cut to 32 or 64 bits does not count.
 
 `parses` says whether the bytes are a sequence of fields. `counts` says whether
-the payload counts: it parses and field 14 follows its rule.
+the payload counts: it parses and field 14 follows its rule. `counts` says
+nothing about the other fields: the marker is the writer's claim, so a marked
+payload with an unkeyed tag in field 5 counts.
 
 Run from the repo root:  python3 tests/parity/fixtures/generate-payload-grammar-v1.py
 Check without writing:   add --check
@@ -129,6 +131,10 @@ CASES = [
     ("unknown_bytes_cut", BODY + MARK + key(20, 2) + varint(4) + b"xyz", False, False),
     ("unknown_bytes_no_length", BODY + MARK + key(20, 2), False, False),
     ("unknown_bytes_huge_length", BODY + MARK + key(20, 2) + varint(2**64 - 1), False, False),
+    # A length that would fit after a cut to 32 or 64 bits, and one written too long.
+    ("unknown_bytes_length_3_plus_2_pow_32", BODY + MARK + key(20, 2) + varint(2**32 + 3) + b"xyz", False, False),
+    ("unknown_bytes_length_3_plus_2_pow_64", BODY + MARK + key(20, 2) + varint(2**64 + 3) + b"xyz", False, False),
+    ("unknown_bytes_length_of_11_bytes", BODY + MARK + key(20, 2) + b"\x83" + b"\x80" * 9 + b"\x00xyz", False, False),
     ("unknown_fixed32", BODY + MARK + key(20, 5) + bytes(4), True, True),
     ("unknown_fixed32_cut", BODY + MARK + key(20, 5) + bytes(3), False, False),
     ("marker_cut", BODY + key(14, 0), False, False),
@@ -140,6 +146,9 @@ CASES = [
     ("closed_group", BODY + MARK + key(20, 3) + key(20, 4), False, False),
     # Field numbers and varint length.
     ("field_number_0", BODY + MARK + vf(0, 0), False, False),
+    ("field_number_0_as_bytes", BODY + MARK + ld(0, b""), False, False),
+    ("field_number_2_pow_60", BODY + MARK + vf(2**60, 0), True, True),
+    ("known_field_with_another_wire_type", BODY + MARK + vf(5, 1), True, True),
     ("key_of_11_bytes", BODY + MARK + b"\x80" * 10 + b"\x01\x00", False, False),
     ("value_of_11_bytes", BODY + MARK + key(20, 0) + b"\x80" * 10 + b"\x00", False, False),
     ("value_of_10_bytes", BODY + MARK + vf(20, 2**63), True, True),
@@ -154,6 +163,9 @@ CASES = [
     ("marker_as_fixed64", BODY + key(14, 1) + (1).to_bytes(8, "little"), True, False),
     ("marker_and_a_second_as_bytes", BODY + MARK + ld(14, b"\x01"), True, False),
     ("marker_value_longer_encoding_of_1", BODY + key(14, 0) + b"\x81\x00", True, True),
+    # The key of field 14 written longer than it needs to be.
+    ("marker_with_longer_key", BODY + b"\xf0\x00\x01", True, True),
+    ("marker_and_a_second_with_longer_key", BODY + MARK + b"\xf0\x00\x01", True, False),
     ("marker_value_1_plus_2_pow_32", BODY + vf(14, 2**32 + 1), True, False),
     ("marker_value_1_plus_2_pow_64", BODY + key(14, 0) + b"\x81" + b"\x80" * 8 + b"\x02", True, False),
     ("field_number_14_plus_2_pow_32", BODY + vf(2**32 + 14, 1), True, False),
@@ -161,6 +173,8 @@ CASES = [
     ("marker_and_field_number_14_plus_2_pow_61", BODY + MARK + vf(2**61 + 14, 1), True, True),
     # The marker only counts in a payload that parses to its end.
     ("marker_inside_bytes", BODY + ld(20, MARK), True, False),
+    # A key held in a float rounds this field number to one that ends the key elsewhere.
+    ("marker_inside_bytes_of_a_very_high_field", BODY + ld(2**61 + 20, MARK), True, False),
     ("marker_then_garbage", BODY + MARK + b"\xff\xff\xff", False, False),
     ("marker_then_partial_key", BODY + MARK + b"\x80", False, False),
     ("marker_then_zero_byte", BODY + MARK + b"\x00", False, False),
