@@ -218,8 +218,12 @@ describe('#702 contract gaps', () => {
     }
   });
 
+  test('import says that it previews first, and names no self-hosting', () => {
+    expect(importToolDefinition.description).toMatch(/previews and writes nothing/);
+    expect(importToolDefinition.description).not.toMatch(/self-hosted/i);
+  });
+
   test.each([
-    ['import', importToolDefinition],
     ['import_from', importFromToolDefinition],
     ['import_batch', importBatchToolDefinition],
     ['consolidate', consolidateToolDefinition],

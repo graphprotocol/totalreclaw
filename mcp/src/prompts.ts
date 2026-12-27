@@ -99,7 +99,7 @@ Billing status is cached for up to 2 hours. If Pro features are not active after
 
 ## Imports
 Import is not available through this server on the managed service yet. Hermes and the OpenClaw plugin import with a Pro plan: https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/importing-memories.md
-totalreclaw_import_from and totalreclaw_import are not available yet through this server. When import is available: run with dry_run=true first, show the preview, then confirm. API keys the user provides are used only for the import and are never stored.
+totalreclaw_import reads a TotalReclaw export file (preview first). totalreclaw_import_from is not available yet through this server. When import is available: run with dry_run=true first, show the preview, then confirm. API keys the user provides are used only for the import and are never stored.
 
 ## Editing memories
 **Forget.** MUST call totalreclaw_forget ONLY when the user asks to forget, delete or remove a memory. When the user corrects or contradicts a stored memory (a new car, a new city), NEVER forget the old one: call totalreclaw_remember with replaces=<old fact id>, which keeps the history, or leave it to auto-extraction. If you are unsure whether the user wants a memory removed, ask first.
@@ -192,16 +192,16 @@ WHEN NOT TO USE: TotalReclaw backup → totalreclaw_import. Single fact → tota
 DOES: adapter parses+stores (unless dry_run).
 ALWAYS dry_run=true first.`;
 
-export const IMPORT_TOOL_DESCRIPTION = `Restore from totalreclaw_export backup (JSON/Markdown). Not available yet.
+export const IMPORT_TOOL_DESCRIPTION = `Import a TotalReclaw export file (JSON) into this account.
 INVOKE WHEN USER SAYS:
-- "restore memories from this backup" / "import this JSON"
-- "I exported from another TotalReclaw account"
+- "restore memories from this backup" / "import this export"
 - "put the export back"
+- "import my old account"
 WHEN NOT TO USE:
 - Mem0/ChatGPT/Claude → totalreclaw_import_from
 - single fact → totalreclaw_remember
-DOES: parse JSON/Markdown (auto), store.
-PARAMS: content (req), format, merge_strategy, validate_only.`;
+DOES: first call previews and writes nothing. Show the numbers, then call again with confirm_token; repeat while asked.
+include_forgotten / include_sensitive: only what the user named.`;
 
 export const SUPPORT_TOOL_DESCRIPTION = `Support contact, docs, troubleshooting.
 INVOKE WHEN USER SAYS:

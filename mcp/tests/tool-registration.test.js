@@ -124,10 +124,6 @@ describe('Tool Registration & Routing', () => {
       expect(recallToolDefinition.inputSchema.required).toContain('query');
     });
 
-    it('import requires content field', () => {
-      expect(importToolDefinition.inputSchema.required).toContain('content');
-    });
-
     it('remember does not strictly require any single field (fact OR facts)', () => {
       // Neither fact nor facts is in required -- the handler validates the union
       const required = rememberToolDefinition.inputSchema.required;
@@ -156,11 +152,8 @@ describe('Tool Registration & Routing', () => {
       expect(formatProp.enum).toContain('json');
     });
 
-    it('import.merge_strategy enum contains all three strategies', () => {
-      const msProp = importToolDefinition.inputSchema.properties.merge_strategy;
-      expect(msProp.enum).toContain('skip_existing');
-      expect(msProp.enum).toContain('overwrite');
-      expect(msProp.enum).toContain('merge');
+    it('import writes only with the token of a preview', () => {
+      expect(importToolDefinition.inputSchema.properties.confirm_token.type).toBe('string');
     });
   });
 });

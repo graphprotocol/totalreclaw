@@ -1,0 +1,317 @@
+/**
+ * `totalreclaw_import` of a TotalReclaw export file on the managed service:
+ * the preview, the plan limit, reruns, forgotten and sensitive memories.
+ * The real core reads the file and holds the plan rule.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { ForgottenList } from '../src/forget/guard';
+import { decrypt } from '../src/subgraph/crypto';
+import { clearImportTokens, importOwnExport, type ImportDeps, type Plan } from '../src/subgraph/import-own';
+import type { FactPayload } from '../src/subgraph/protobuf';
+import { indexHandlers } from './helpers/index-handlers';
+
+const KEY = Buffer.alloc(32, 7);
+const OWNER = '0xabc0000000000000000000000000000000000001';
+const core = require('@totalreclaw/core');
+
+let vault: string[];
+let sent: FactPayload[];
+let logs: string[];
+let plan: Plan | null;
+let forgotten: ForgottenList;
+let clock: number;
+let sendFails: ((call: number) => Error | null) | null;
+let sends: number;
+let dir: string;
+
+const blobOf = (p: FactPayload) => JSON.parse(decrypt(Buffer.from(p.encryptedBlob, 'hex').toString('base64'), KEY));
+
+const deps = (): ImportDeps => ({
+  core,
+  guard: core,
+  owner: OWNER,
+  plan: async () => plan,
+  existing: async () => ({ texts: [...vault], unreadable: 0 }),
+  embed: async () => Array(640).fill(0.1),
+  forgotten,
+  isBlocked: () => false,
+  tagger: { factTags: () => ['ab'.repeat(32)], contentFp: (t) => `fp:${t}` },
+  encryptionKey: KEY,
+  encryptEmbedding: () => 'emb',
+  send: async (records) => {
+    const failure = sendFails?.(++sends);
+    if (failure) throw failure;
+    sent.push(...records);
+    vault.push(...records.map((r) => blobOf(r).text));
+    return { success: true, txHash: '0x1' };
+  },
+  log: (line) => logs.push(line),
+  now: () => clock,
+});
+
+const fact = (n: number, extra: Record<string, unknown> = {}) => ({
+  id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+  text: `User keeps box number ${n} in the attic`,
+  type: 'claim',
+  importance: 6,
+  created_at: '2025-03-01T10:00:00.000Z',
+  source: 'user',
+  ...extra,
+});
+
+function file(facts: unknown[], extra: Record<string, unknown> = {}): string {
+  const at = path.join(dir, 'export.json');
+  fs.writeFileSync(at, JSON.stringify({ format: 'totalreclaw-export', version: 1, facts, ...extra }));
+  return at;
+}
+
+async function run(args: Record<string, unknown>) {
+  const result = await importOwnExport(deps(), args);
+  return { ...JSON.parse(result.content[0].text), isError: result.isError === true };
+}
+
+/** Preview, then the call with its token. */
+async function both(at: string, extra: Record<string, unknown> = {}) {
+  const first = await run({ path: at });
+  clock += 6000;
+  return run({ path: at, confirm_token: first.confirm_token, ...extra });
+}
+
+beforeEach(() => {
+  vault = [];
+  sent = [];
+  logs = [];
+  plan = { tier: 'free', limit: 250, used: 0 };
+  forgotten = new ForgottenList();
+  clock = Date.parse('2027-01-01T00:00:00Z');
+  sendFails = null;
+  sends = 0;
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-import-'));
+  clearImportTokens();
+});
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+test('the first call writes nothing and says what the file holds', async () => {
+  vault = [fact(1).text];
+  const answer = await run({ path: file([fact(1), fact(2), fact(2), fact(3, { type: 'preference' })]) });
+  expect(sent).toEqual([]);
+  expect(answer).toMatchObject({
+    preview: true,
+    imported: 0,
+    in_file: 4,
+    already_in_your_account: 1,
+    repeated_in_file: 1,
+    to_import: 2,
+    monthly: { limit: 250, used: 0, this_import_uses: 2, do_not_fit: 0 },
+  });
+  expect(answer.confirm_token).toEqual(expect.any(String));
+});
+
+test('keeps what a memory is: type, dates, scope, pin, reason, entities, metadata, agent', async () => {
+  const full = fact(1, {
+    type: 'preference',
+    scope: 'work',
+    volatility: 'stable',
+    pinned: true,
+    reasoning: 'because it is dry',
+    entities: [{ name: 'attic', type: 'place' }],
+    session_id: 's-1',
+    agent_name: 'John',
+    replaces: 'an-id-of-the-old-account',
+    metadata: { subtype: 'session_crystal', key_outcomes: ['boxes moved'] },
+  });
+  const answer = await both(file([full]));
+  expect(answer).toMatchObject({ success: true, complete: true, imported: 1 });
+  const blob = blobOf(sent[0]);
+  expect(blob).toMatchObject({
+    text: full.text,
+    type: 'preference',
+    source: 'user',
+    scope: 'work',
+    volatility: 'stable',
+    importance: 6,
+    pin_status: 'pinned',
+    reasoning: 'because it is dry',
+    entities: [{ name: 'attic', type: 'place' }],
+    agent_name: 'John',
+    created_at: '2025-03-01T10:00:00.000Z',
+    metadata: { subtype: 'session_crystal', key_outcomes: ['boxes moved'], session_id: 's-1' },
+  });
+  expect(blob.superseded_by).toBeUndefined();
+  expect(JSON.stringify(blob)).not.toContain('an-id-of-the-old-account');
+  expect(blob.id).not.toBe(full.id);
+});
+
+test('the same file again imports nothing', async () => {
+  const at = file([fact(1), fact(2)]);
+  await both(at);
+  const again = await run({ path: at });
+  expect(again).toMatchObject({ success: true, complete: true, imported: 0, already_in_your_account: 2 });
+  expect(sent).toHaveLength(2);
+});
+
+test('a token of another file, or none, writes nothing', async () => {
+  const first = await run({ path: file([fact(1)]) });
+  const other = await run({ path: file([fact(2)]), confirm_token: first.confirm_token });
+  expect(other.preview).toBe(true);
+  expect(sent).toEqual([]);
+});
+
+test('stops at the monthly limit and goes on after it resets', async () => {
+  plan = { tier: 'free', limit: 250, used: 248 };
+  const at = file([fact(1), fact(2), fact(3)]);
+  const answer = await both(at);
+  expect(answer).toMatchObject({ complete: false, imported: 2, not_yet_imported: 1 });
+  expect(answer.message).toContain('do not fit');
+  plan = { tier: 'free', limit: 250, used: 0 };
+  const later = await both(at);
+  expect(later).toMatchObject({ complete: true, imported: 1, already_in_your_account: 2 });
+});
+
+test.each([
+  [null, 'tier_unknown'],
+  [{ tier: 'free' }, 'limit_unknown'],
+  [{ tier: 'free', limit: 250, used: 250 }, 'limit_reached'],
+])('plan %j: stops with %s and writes nothing', async (value, reason) => {
+  plan = value;
+  const answer = await run({ path: file([fact(1)]) });
+  expect(answer).toMatchObject({ success: false, error: reason, imported: 0, isError: true });
+  expect(answer.confirm_token).toBeUndefined();
+  expect(sent).toEqual([]);
+});
+
+test('a forgotten memory is left out unless the user names it', async () => {
+  forgotten.add({ id: fact(1).id, text: fact(1).text });
+  const at = file([fact(1), fact(2)]);
+  const preview = await run({ path: at });
+  expect(preview.forgotten).toEqual([{ n: 1, text: fact(1).text }]);
+  expect(preview.note).toEqual(expect.any(String));
+  const done = await both(at);
+  expect(done).toMatchObject({ imported: 1, forgotten_left_out: 1 });
+  expect(sent.map((p) => blobOf(p).text)).toEqual([fact(2).text]);
+  const yes = await both(at, { include_forgotten: [1] });
+  expect(yes).toMatchObject({ imported: 1, forgotten_left_out: 0 });
+  expect(forgotten.entries()).toEqual([]);
+});
+
+test('a sensitive memory is left out, never quoted, and stored only when named', async () => {
+  const card = fact(1, { text: 'My card number is 4111 1111 1111 1111' });
+  const at = file([card]);
+  const preview = await run({ path: at });
+  expect(preview).toMatchObject({ imported: 0, sensitive_left_out: 1 });
+  expect(JSON.stringify(preview)).not.toContain('4111');
+  const soon = await run({ path: at, confirm_token: preview.confirm_token, include_sensitive: [1] });
+  expect(soon.error).toBe('confirmation_too_soon');
+  clock += 6000;
+  const yes = await run({ path: at, confirm_token: preview.confirm_token, include_sensitive: [1] });
+  expect(yes).toMatchObject({ imported: 1 });
+});
+
+test('a failed send is not called done, and the next run goes on', async () => {
+  const facts = Array.from({ length: 12 }, (_v, i) => fact(i + 1));
+  const at = file(facts);
+  sendFails = (call) => (call === 2 ? new Error('quota_exceeded') : null);
+  const answer = await both(at);
+  expect(answer.complete).toBe(false);
+  expect(answer.imported + answer.not_stored + answer.unconfirmed + answer.not_yet_imported).toBe(12);
+  sendFails = null;
+  const again = await both(at);
+  expect(again).toMatchObject({ complete: true, imported: 12 - answer.imported });
+});
+
+test('after the time budget it reports and asks to be called again', async () => {
+  const at = file(Array.from({ length: 20 }, (_v, i) => fact(i + 1)));
+  sendFails = () => {
+    clock += 60_000;
+    return null;
+  };
+  const answer = await both(at);
+  expect(answer.complete).toBe(false);
+  expect(answer.not_yet_imported).toBeGreaterThan(0);
+  expect(answer.message).toContain('Call again');
+  const next = await run({ path: at, confirm_token: answer.confirm_token });
+  expect(next.imported).toBeGreaterThan(0);
+});
+
+test('an old plugin file says what it cannot tell, and its memories become claims', async () => {
+  const at = path.join(dir, 'old.json');
+  fs.writeFileSync(at, JSON.stringify([{ id: 'a', text: 'User sails on Sundays', metadata: {}, created_at: '2025-01-01T00:00:00Z' }]));
+  const answer = await run({ path: at });
+  expect(answer.by_type).toEqual({ not_said: 1 });
+  expect(answer.notes.join(' ')).toContain('may not hold every memory, and it has no types or pins');
+  await both(at);
+  expect(blobOf(sent[0])).toMatchObject({ type: 'claim', source: 'external' });
+});
+
+test('says what the file claims before the yes, and takes no date in the future', async () => {
+  const at = file([fact(1, { pinned: true, type: 'directive', created_at: '2099-01-01T00:00:00Z' })]);
+  const answer = await run({ path: at });
+  expect(answer.marked_as).toEqual({ pinned: 1, directives: 1, said_by_you: 1 });
+  await both(at);
+  expect(blobOf(sent[0]).created_at.startsWith('2099')).toBe(false);
+});
+
+test("an id in the file does not release another forgotten memory's entry", async () => {
+  forgotten.add({ id: fact(1).id, text: 'something else entirely about gardening' });
+  const at = file([fact(1)]);
+  expect((await run({ path: at })).forgotten_left_out).toBe(1);
+  await both(at, { include_forgotten: [1] });
+  expect(forgotten.entries()).toHaveLength(1);
+});
+
+test('superseded_by does not make a memory obsolete', async () => {
+  const answer = await both(file([fact(1, { pinned: true, superseded_by: fact(2).id }), fact(2)]));
+  expect(answer.imported).toBe(2);
+});
+
+test.each([
+  ['# Memories', 'not_json'],
+  ['{"facts":[{"text":"x"}]}', 'not_a_totalreclaw_export'],
+])('refuses %j with %s', async (content, error) => {
+  expect(await run({ content })).toMatchObject({ error, imported: 0, isError: true });
+});
+
+test('no memory text or path in the log', async () => {
+  await both(file([fact(1)]));
+  expect(logs.join(' ')).not.toContain('attic');
+});
+
+describe('the tool of index.ts', () => {
+  const { handleImportSubgraph } = indexHandlers('handleImportSubgraph');
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.TOTALRECLAW_STATE_DIR;
+  });
+
+  test.each([
+    [200, { tier: 'free', free_writes_limit: 250, free_writes_used: 7 }, undefined],
+    [500, {}, 'tier_unknown'],
+  ])('reads the plan now (HTTP %i) and the vault, and writes nothing', async (status, billing, error) => {
+    process.env.TOTALRECLAW_STATE_DIR = dir;
+    const asked: string[] = [];
+    globalThis.fetch = (async (url: unknown) => {
+      asked.push(String(url));
+      return String(url).includes('/v1/billing/status')
+        ? new Response(JSON.stringify(billing), { status })
+        : new Response(JSON.stringify({ data: { facts: [] } }), { status: 200 });
+    }) as typeof fetch;
+    const state = {
+      smartAccountAddress: OWNER,
+      ownerAddress: OWNER,
+      authKey: Buffer.alloc(32, 1),
+      encryptionKey: KEY,
+      serverUrl: 'http://127.0.0.1:9',
+    };
+    const result = (await handleImportSubgraph(state as never, { path: file([fact(1)]) })) as {
+      content: Array<{ text: string }>;
+    };
+    const answer = JSON.parse(result.content[0].text);
+    expect(answer.error).toBe(error);
+    if (!error) expect(answer.monthly).toEqual({ limit: 250, used: 7, this_import_uses: 1, do_not_fit: 0 });
+    expect(asked.some((u) => u.includes('bundler'))).toBe(false);
+  });
+});

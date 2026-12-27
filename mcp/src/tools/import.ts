@@ -6,28 +6,29 @@ export const importToolDefinition = {
   inputSchema: {
     type: 'object',
     properties: {
+      path: {
+        type: 'string',
+        description: 'Path of the JSON export file on this computer',
+      },
       content: {
         type: 'string',
-        description: 'The exported content (JSON or Markdown string)',
+        description: 'The file content, only when there is no path',
       },
-      format: {
+      confirm_token: {
         type: 'string',
-        enum: ['markdown', 'json'],
-        description: 'Format of content (auto-detected if not specified)',
+        description: 'From the preview. Without it nothing is written',
       },
-      merge_strategy: {
-        type: 'string',
-        enum: ['skip_existing', 'overwrite', 'merge'],
-        default: 'skip_existing',
-        description: 'How to handle conflicts',
+      include_forgotten: {
+        type: 'array',
+        items: { type: 'integer' },
+        description: 'n of each forgotten memory the user said to store again',
       },
-      validate_only: {
-        type: 'boolean',
-        default: false,
-        description: 'Parse and validate without importing',
+      include_sensitive: {
+        type: 'array',
+        items: { type: 'integer' },
+        description: 'n of each sensitive memory the user said to store',
       },
     },
-    required: ['content'],
   },
   annotations: {
     readOnlyHint: false,

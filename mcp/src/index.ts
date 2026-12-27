@@ -17,7 +17,7 @@ import { armSetupNote, withSetupNote } from './setup-note.js';
 import type { ToolResponse } from './tools/types.js';
 import { isQuotaExceededError, rethrowIfQuota, shortErrorMessage, logWriteError } from './tools/write-errors.js';
 import { forgetQuotaFields, quotaExceededMessage } from './quota-copy.js';
-import { exportMemories } from './subgraph/export.js';
+import { exportMemories, collectMemories, type ExportDeps } from './subgraph/export.js';
 import { forgetBusyFields } from './subgraph/relay-busy.js';
 import { pickMemoryId } from './tools/helpers.js';
 import { classifyForgetTarget, forgetNotFoundResponse, forgetLookupFailedResponse } from './tools/forget.js';
@@ -145,6 +145,7 @@ const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter fa
 const WRITE_NOT_ACCEPTED = 'The write was not accepted, so nothing was stored.';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
 import { markNotSent, submitOutcome } from './forget/submit-outcome.js';
+import { clearImportTokens, importOwnExport, type ImportDeps, type Plan } from './subgraph/import-own.js';
 import { pinConfirmations } from './pin-confirm.js';
 import { removeDecisionRows, sealDecisionLog } from './decision-log.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
@@ -341,6 +342,7 @@ function resetPerAccountState(): void {
   confirmations.clear();
   pinConfirmations.clear();
   forgottenConfirmations.clear();
+  clearImportTokens();
   billingCache = null;
   billingFetchInProgress = false;
   resetLastBillingResponse();
@@ -2195,29 +2197,101 @@ async function handleRecallSubgraph(
 }
 
 /** Export on the managed service: every active memory, or an error. */
+function exportDepsFor(state: SubgraphState): ExportDeps {
+  const owner = state.smartAccountAddress;
+  const authKeyHex = Buffer.from(state.authKey).toString('hex');
+  return {
+    owner,
+    stateDir: stateDirPath(),
+    readPage: (after, size) => readActiveRowsPage(owner, after, size, state.serverUrl, authKeyHex),
+    readNewest: (size) => searchSubgraphBroadened(owner, size, state.serverUrl, authKeyHex),
+    ownRows: () => recentWrites.entriesFor(owner),
+    pendingRows: () => recentWrites.pendingFor(owner),
+    knownIds: (ids) => readKnownIds(owner, ids, state.serverUrl, authKeyHex),
+    // Not `removals`: a change with no known outcome leaves the old row active.
+    removed: () => {
+      const listed = new Set(forgottenOf(state).list.entries().map((e) => toPayloadId(owner, e.id)));
+      return (id) => listed.has(id) || recentWrites.hides(owner, id);
+    },
+    forgottenUnread: () => forgottenOf(state).list.unreadable,
+    decryptBlob: (hex) =>
+      decrypt(Buffer.from(hex.startsWith('0x') ? hex.slice(2) : hex, 'hex').toString('base64'), state.encryptionKey),
+    log: (line) => console.error(line),
+  };
+}
+
+/** The plan as the relay says it now: no cached answer decides an import. */
+async function readPlanNow(state: SubgraphState): Promise<Plan | null> {
+  try {
+    const response = await fetch(
+      `${state.serverUrl.replace(/\/+$/, '')}/v1/billing/status?wallet_address=${encodeURIComponent(state.smartAccountAddress)}`,
+      { headers: buildRelayHeaders({ 'Authorization': `Bearer ${Buffer.from(state.authKey).toString('hex')}` }) },
+    );
+    if (!response.ok) return null;
+    const raw = (await response.json()) as Record<string, unknown>;
+    const count = (v: unknown): number | undefined => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : undefined);
+    return {
+      tier: typeof raw.tier === 'string' ? raw.tier : undefined,
+      limit: count(raw.free_writes_limit),
+      used: count(raw.free_writes_used),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// One at a time: two imports of one file would both see it as not yet stored.
+const oneImportAtATime = createSerial();
+
+/** `totalreclaw_import`: a TotalReclaw export file, back into the account. */
+async function handleImportSubgraph(state: SubgraphState, args: unknown): Promise<ToolResponse> {
+  const owner = state.smartAccountAddress;
+  const core = require('@totalreclaw/core') as unknown as ImportDeps['core'];
+  try {
+    return await oneImportAtATime(() =>
+      importOwnExport(
+        {
+          core,
+          guard: forgetCore(),
+          owner,
+          plan: () => readPlanNow(state),
+          existing: async () => {
+            const all = await collectMemories(exportDepsFor(state));
+            return { texts: all.memories.map((m) => m.text), unreadable: all.unreadable };
+          },
+          embed: (text) => generateEmbedding(text),
+          forgotten: forgottenOf(state).list,
+          isBlocked: (id) => recentWrites.isBlocked(owner, id),
+          tagger: state.tagger,
+          encryptionKey: state.encryptionKey,
+          encryptEmbedding: (embedding) => encryptEmbedding(embedding, state.encryptionKey),
+          send: (records, payloads, blocked) => sendTracked(state, records, payloads, { blocked }),
+          log: (line) => console.error(line),
+        },
+        (args ?? {}) as Record<string, unknown>,
+      ),
+    );
+  } catch (error) {
+    if (error instanceof RelayReadBlocked) {
+      return readBlockToolResult(error, owner, { mode: 'subgraph', import_note: 'Nothing was imported. Tell the user to ask again later.' });
+    }
+    console.error(`[import] failed (${shortErrorMessage(error)})`);
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({ ...recallFailurePayload(error), message: 'Nothing was imported.', mode: 'subgraph' }),
+      }],
+      isError: true,
+    };
+  }
+}
+
 async function handleExportSubgraph(state: SubgraphState, args: unknown): Promise<ToolResponse> {
   const owner = state.smartAccountAddress;
   const authKeyHex = Buffer.from(state.authKey).toString('hex');
   try {
     return await exportMemories(
-      {
-        owner,
-        stateDir: stateDirPath(),
-        readPage: (after, size) => readActiveRowsPage(owner, after, size, state.serverUrl, authKeyHex),
-        readNewest: (size) => searchSubgraphBroadened(owner, size, state.serverUrl, authKeyHex),
-        ownRows: () => recentWrites.entriesFor(owner),
-        pendingRows: () => recentWrites.pendingFor(owner),
-        knownIds: (ids) => readKnownIds(owner, ids, state.serverUrl, authKeyHex),
-        // Not `removals`: a change with no known outcome leaves the old row active.
-        removed: () => {
-          const listed = new Set(forgottenOf(state).list.entries().map((e) => toPayloadId(owner, e.id)));
-          return (id) => listed.has(id) || recentWrites.hides(owner, id);
-        },
-        forgottenUnread: () => forgottenOf(state).list.unreadable,
-        decryptBlob: (hex) =>
-          decrypt(Buffer.from(hex.startsWith('0x') ? hex.slice(2) : hex, 'hex').toString('base64'), state.encryptionKey),
-        log: (line) => console.error(line),
-      },
+      exportDepsFor(state),
       (args ?? {}) as Record<string, unknown>,
     );
   } catch (error) {
@@ -2859,8 +2933,7 @@ function subgraphBundle(state: SubgraphState): HandlerBundle {
     totalreclaw_retype: (args) => handleRetypeWithDeps(args, buildMetadataOpDepsFromState(state)),
     totalreclaw_set_scope: (args) => handleSetScopeWithDeps(args, buildMetadataOpDepsFromState(state)),
     totalreclaw_export: (args) => handleExportSubgraph(state, args),
-    totalreclaw_import: async () =>
-      unsupportedInSubgraph('Restoring a TotalReclaw export is not available on the managed service yet. Memories that are already in your account need no import.'),
+    totalreclaw_import: (args) => handleImportSubgraph(state, args),
     totalreclaw_import_from: async () =>
       unsupportedInSubgraph(IMPORT_ELSEWHERE),
     totalreclaw_import_batch: async () =>
