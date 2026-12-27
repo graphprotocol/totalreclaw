@@ -31,13 +31,18 @@ Object.assign(process.env, {
 const unmarked: string[] = [];
 let guarded = 0;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+let asked = 0; // model calls
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
+  if (url.startsWith('http://llm.test')) {
+    asked++;
+    return json({ choices: [{ message: { content: '{"topics":[],"facts":[]}' } }] });
+  }
   if (/\/v1\/(subgraph|bundler)/.test(url)) {
     guarded++;
     const headers = new Headers(init?.headers);
     if (headers.get('x-totalreclaw-index-scheme') !== '1') unmarked.push(url);
-    return json({ error: 'client_too_old' }, 426);
+    return json({ error_code: 'client_unsupported' }, 426);
   }
   if (url.includes('/v1/billing/status')) {
     return json({ tier: 'pro', free_writes_used: 1, free_writes_limit: 3000, chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
@@ -48,7 +53,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return json({});
 }) as typeof fetch;
 
-const settings = { agents: { defaults: {} }, models: { providers: {} } };
+const settings = {
+  agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
+  models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
+};
 const { default: plugin } = await import('./index.js');
 const { TOO_OLD } = await import('./billing/too-old.js');
 type Hook = (event: unknown, ctx: unknown) => Promise<unknown>;
@@ -68,8 +76,8 @@ plugin.register({
 
 const call = async (name: string, params: unknown) =>
   (await tools.find((t) => t.name === name)!.execute('c1', params)).content[0].text;
-const turn = async (sessionId: string, runId?: string) =>
-  JSON.stringify((await hooks.get('before_prompt_build')!({ prompt: 'where do I live?', messages: [] }, { sessionKey: 'agent:main:main', sessionId, runId })) ?? null);
+const turn = async (sessionId: string, runId?: string, more: object = {}) =>
+  JSON.stringify((await hooks.get('before_prompt_build')!({ prompt: 'where do I live?', messages: [] }, { sessionKey: 'agent:main:main', sessionId, runId, ...more })) ?? null);
 const told = TOO_OLD.split('.')[0];
 
 // The first refused read is the turn's own recall: nothing has set the flag yet.
@@ -80,6 +88,34 @@ assert.ok(searched.includes(told), `memory_search says to update: ${searched.sli
 assert.ok(!/"results":\s*\[\]/.test(searched), 'not an empty result');
 const saved = await call('memory_save', { text: 'I live in Porto' });
 assert.ok(saved.includes(told), `memory_save says to update: ${saved.slice(0, 300)}`);
+assert.ok(told && TOO_OLD.includes('nothing new is saved'), 'the notice says that nothing is saved');
+assert.ok(!(await turn('cron', 'c1', { trigger: 'cron', sessionKey: 'agent:main:cron:job1' })).includes(told), 'no notice in a scheduled job');
+
+// Forget and pin say it too.
+const id = '00000000-0000-4000-8000-000000000001';
+for (const name of ['memory_forget', 'memory_pin']) {
+  const out = await call(name, { memory_id: id });
+  assert.ok(out.includes(told), `${name} says to update: ${out.slice(0, 200)}`);
+}
+// Automatic extraction reads nothing, so nothing is taken as read.
+await hooks.get('message_received')!({ content: 'I live in Porto' }, { sessionKey: 'agent:main:main' });
+await hooks.get('agent_end')!({ success: true, messages: [{ role: 'user', content: 'I live in Porto' }, { role: 'assistant', content: 'Noted.' }] }, { sessionKey: 'agent:main:main' });
+await new Promise((r) => setTimeout(r, 300));
+assert.equal(asked, 0, 'no model call');
+
+// `tr` says it.
+const { main } = await import('./cli/tr-cli.js');
+const exit = process.exit;
+const write = process.stderr.write;
+let errors = '';
+process.argv = ['node', 'tr', 'remember', 'I live in Porto'];
+process.exit = (() => { throw new Error('exit'); }) as typeof process.exit;
+process.stderr.write = ((chunk: string) => { errors += chunk; return true; }) as typeof process.stderr.write;
+await main().catch(() => {});
+process.exit = exit;
+process.stderr.write = write;
+assert.ok(errors.includes(told), `tr says to update: ${errors.slice(0, 300)}`);
+
 // A run that is built again (a model retry) gets it again.
 assert.ok((await turn('s3', 'r1')).includes(told) && (await turn('s3', 'r1')).includes(told), 'again for the same run');
 assert.ok(!(await turn('s3', 'r2')).includes(told), 'not for the next run');

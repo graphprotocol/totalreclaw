@@ -125,7 +125,7 @@ const PLUGIN_VERSION = '3.5.0';
 let jsonErrors = false;
 
 /** A refused client is told to update, whatever failed because of it. */
-const said = (msg: string): string => (relayTooOld() || /HTTP 426\b/.test(msg) ? TOO_OLD : msg);
+const said = (msg: string): string => (relayTooOld() ? TOO_OLD : msg);
 
 function die(failure: string, code = 1): never {
   const msg = said(failure);

@@ -202,7 +202,7 @@ import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-con
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
-import { noteRelayStatus, relayTooOld, TOO_OLD } from './billing/too-old.js';
+import { noteRelayResponse, relayTooOld, TOO_OLD } from './billing/too-old.js';
 import {
   setBillingCacheAccount,
   readBillingCache,
@@ -1856,7 +1856,7 @@ async function migrationGqlQuery<T>(
       headers,
       body: JSON.stringify({ query, variables }),
     });
-    noteRelayStatus(response.status, endpoint);
+    await noteRelayResponse(response, endpoint);
     if (!response.ok) return null;
     const json = await response.json() as { data?: T; errors?: unknown[] };
     return json.data ?? null;
@@ -5194,7 +5194,12 @@ const plugin = {
           ensureMemoryHeader(api.logger);
           return { prependContext: offLine(decision) };
         }
-        if (relayTooOld()) return tooOldNotice(ctx);
+        // Only a person in a direct chat can act on it: not a scheduled job, not a group.
+        const asker = ctx as { trigger?: string; sessionKey?: string } | undefined;
+        const canUpdate =
+          decision.kind === 'direct' && (!asker?.trigger || asker.trigger === 'user') &&
+          !/:subagent:/.test(asker?.sessionKey ?? '');
+        if (relayTooOld()) return canUpdate ? tooOldNotice(ctx) : undefined;
         const built = await oncePerRun(event, ctx, async (dontKeep) => {
           let digest = '';
           const found = await keepNoticesUnlessDelivered((keep) =>
@@ -5207,7 +5212,7 @@ const plugin = {
         // This turn's own reads can be the first ones refused.
         // What else was built (welcome, billing) still goes out after it.
         if (relayTooOld()) {
-          const told = tooOldNotice(ctx);
+          const told = canUpdate ? tooOldNotice(ctx) : undefined;
           if (told) return { prependContext: `${told.prependContext}\n${(built as { prependContext?: string } | undefined)?.prependContext ?? ''}` };
           return built;
         }

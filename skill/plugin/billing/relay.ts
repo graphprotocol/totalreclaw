@@ -39,7 +39,7 @@
  *      contract).
  */
 
-import { noteRelayStatus } from './too-old.js';
+import { noteRelayResponse, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
 
 // ---------------------------------------------------------------------------
 // Low level: the single fetch site
@@ -77,7 +77,7 @@ export async function relayFetch(opts: {
   if (opts.body !== undefined) init.body = opts.body;
   if (opts.signal !== undefined) init.signal = opts.signal;
   const response = await fetch(opts.url, init);
-  noteRelayStatus(response.status, opts.url);
+  await noteRelayResponse(response, opts.url);
   return response;
 }
 
@@ -186,6 +186,13 @@ export async function rpcWithRetry(opts: {
       console.error(`Pimlico rate limited, retrying in ${delay}ms (attempt ${attempt}/${maxRetries})...`);
       await new Promise(r => setTimeout(r, delay));
       continue;
+    }
+
+    // One write the relay cannot take. It was not sent on, and is not retried.
+    if (resp.status === 400) {
+      const code = ((await resp.json().catch(() => null)) as { error_code?: string } | null)?.error_code;
+      if (code === 'payload_too_large') throw new Error(TOO_LARGE);
+      if (code === 'payload_undecodable') throw new Error(UNREADABLE_WRITE);
     }
 
     // A used-up monthly allowance is told apart from every other 403 (#550, #929).
