@@ -719,8 +719,9 @@ export function startTrajectoryPoller(
       }
       const due = () => suspects.filter((s) => throughAt > s.at && Date.now() >= s.next);
       for (const suspect of closed ? [] : due().slice(0, DOWN_AFTER_REJECTED)) {
-        // The one before it can have found that the service takes no write now.
-        if (Date.now() < suspect.next) continue;
+        // The one before it can have found that the service takes no write now,
+        // or was dropped.
+        if (Date.now() < suspect.next || throughAt <= suspect.at) continue;
         const where = await verdicts(suspect.file, suspect.turns);
         if (where.includes('unknown')) continue;
         if (!stillMine()) return;
@@ -757,6 +758,8 @@ export function startTrajectoryPoller(
           if (failure.why === 'rejected' || suspect.refusals >= PERSIST_MAX_REFUSALS) {
             dropSuspects(suspect.file, 1, 'the service cannot take this write');
             settle();
+            // One write that passed drops one fact: the others wait for a new one.
+            for (const other of suspects) other.at = Date.now();
             continue;
           }
           suspect.id = notStored?.unconfirmed.get(suspect.fact);
@@ -802,6 +805,9 @@ export function startTrajectoryPoller(
         const bad: ExtractedFactLike[] = [];
         const setAside = () => {
           if (bad.length === 0) return;
+          // One write that passed drops once: what is left needs a new one.
+          const kept = held.get(file);
+          if (kept?.refusedAt !== undefined) kept.refusedAt = Date.now();
           deps.logger.error(
             `extractd: ${path.basename(file)}: the service cannot take this write; ${bad.length} facts dropped`,
           );
