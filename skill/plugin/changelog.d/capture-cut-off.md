@@ -1,0 +1,1 @@
+- Automatic capture of OpenClaw chats: a chat begun after the model came back is no longer skipped. The log now says why nothing is read and from which time chats are read. What is said while extraction is switched off is never read, also in a chat that was already being read and after a restart. A message without a time counts as older than the switch.

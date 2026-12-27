@@ -460,6 +460,7 @@ async def _rewrite_with_mutation(
         original_timestamp = public_date(fact.get("createdAt"), timestamp)
         new_blob_plaintext = build_canonical_claim_v1(
             projected,
+            whole_reason=True,  # a stored reason is never cut by a rewrite
             **carried_identity(plaintext),
             env_agent_name=False,
             importance=next_state["importance"],

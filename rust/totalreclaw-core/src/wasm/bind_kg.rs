@@ -16,12 +16,6 @@ pub fn wasm_normalize_entity_name(name: &str) -> String {
     claims::normalize_entity_name(name)
 }
 
-/// Deterministic entity ID from a name (first 8 bytes of SHA256 as hex).
-#[wasm_bindgen(js_name = "deterministicEntityId")]
-pub fn wasm_deterministic_entity_id(name: &str) -> String {
-    claims::deterministic_entity_id(name)
-}
-
 // The JSON-in/JSON-out inner implementations live in [`crate::kg_ffi`] (shared
 // byte-for-byte with the python bindings). The `#[wasm_bindgen]` wrappers below
 // just call those `kg_*_inner` helpers and map String errors to JsError.

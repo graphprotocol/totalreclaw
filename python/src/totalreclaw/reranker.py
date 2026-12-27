@@ -123,6 +123,9 @@ class RerankerCandidate:
     #: decrypted blob. Never sent to the reranker; rejoined by id and read by
     #: ``agent/contradiction.py`` to hand core's resolver shared entities.
     entities: Optional[list[dict]] = None
+    #: The date stored inside the memory (``claims_helper.said_at``), shown to
+    #: the model instead of ``created_at``. Never sent to core: ranking has no age.
+    said_at: Optional[float] = None
 
 
 @dataclass
@@ -141,6 +144,7 @@ class RerankerResult:
     metadata: Optional[dict] = None
     pinned: bool = False
     entities: Optional[list[dict]] = None
+    said_at: Optional[float] = None
 
 
 # ---------------------------------------------------------------------------
@@ -225,6 +229,7 @@ def rerank(
                 embedding=orig.embedding if orig else None,
                 importance=orig.importance if orig else None,
                 created_at=orig.created_at if orig else None,
+                said_at=orig.said_at if orig else None,
                 category=orig.category if orig else "fact",
                 rrf_score=float(r.get("score", 0.0)),
                 cosine_sim=float(r.get("cosine_score", 0.0)),

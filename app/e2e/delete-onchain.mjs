@@ -27,6 +27,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { applySponsorship, checkedNonce } from "./sponsor.mjs";
+import { INDEX_SCHEME_HEADER, keyedIndex } from "./keyed.mjs";
 
 const require = createRequire(import.meta.url);
 const core = require("@totalreclaw/core");
@@ -73,6 +74,7 @@ async function relayFetch(path, opts = {}, authKeyHex, wallet) {
     "Content-Type": "application/json",
     "X-TotalReclaw-Client": "ts-spa-vault",
     "X-TotalReclaw-Test": "true",
+    ...(path === "/v1/subgraph" ? INDEX_SCHEME_HEADER : {}),
     ...(authKeyHex ? { Authorization: `Bearer ${authKeyHex}` } : {}),
     ...(wallet ? { "X-Wallet-Address": wallet } : {}),
     ...(opts.headers || {}),
@@ -93,6 +95,7 @@ async function bundlerRpc(authKeyHex, wallet, method, params) {
       "Content-Type": "application/json",
       "X-TotalReclaw-Client": "ts-spa-vault",
       "X-TotalReclaw-Test": "true",
+      ...INDEX_SCHEME_HEADER,
       Authorization: `Bearer ${authKeyHex}`,
       "X-Wallet-Address": wallet,
     },
@@ -245,15 +248,14 @@ try {
     timestamp: claim.created_at,
     owner: wallet,
     encrypted_blob_hex: Buffer.from(encB64, "base64").toString("hex"),
-    blind_indices: core.generateBlindIndices(claim.text),
+    ...keyedIndex(core, keys, claim.text),
     decay_score: 1.0,
     source: "user",
-    content_fp: core.generateContentFingerprint(claim.text, keys.dedup_key),
     agent_id: "a2-delete-e2e",
     encrypted_embedding: null,
     version: 4,
   });
-  const writeCalldata = core.encodeSingleCallTo(core.encodeFactProtobuf(factJson), dataEdge);
+  const writeCalldata = core.encodeSingleCallTo(core.encodeFactProtobufKeyed(factJson), dataEdge);
   out(`writing throwaway fact ${factId} …`);
   const write = await submitUserOp(writeCalldata, { authKeyHex, wallet, eoa, dataEdge, needsInitCode: true });
   check("write UserOp mined", !!write.receipt);
@@ -274,7 +276,7 @@ try {
   out(`active facts before delete: ${activeBefore}`);
 
   // 2. DELETE (tombstone) — the A.2 Phase 1 write under test.
-  const tombstone = core.encodeTombstoneProtobuf(factId, wallet, 4);
+  const tombstone = core.encodeTombstoneProtobufKeyed(factId, wallet);
   const delCalldata = core.encodeSingleCallTo(tombstone, dataEdge);
   out(`deleting fact ${factId} …`);
   const del = await submitUserOp(delCalldata, { authKeyHex, wallet, eoa, dataEdge, needsInitCode: false });

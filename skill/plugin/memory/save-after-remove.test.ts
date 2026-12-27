@@ -460,6 +460,10 @@ await check('a write the relay cannot take is tried once, and an explicit save s
   gate = { status: 400, error_code: 'payload_too_large' };
   const out = (await call('memory_save', { text: 'User collects ferry tickets from Lisbon' })).text as string;
   assert.match(out, /too large to send/, out);
+  // A write that lands in between: the next refusal is one bad memory again.
+  gate = null;
+  await call('memory_save', { text: 'User collects matchboxes from Faro' });
+  gate = { status: 400, error_code: 'payload_too_large' };
   logs.length = 0;
   await capture('User paints lighthouses in watercolour');
   assert.ok(logs.some((l) => /a write was refused; \d+ messages are not read again/.test(l)), logs.join(' | '));
@@ -620,6 +624,64 @@ await check('pin, unpin, retype and set scope keep every tag and the fingerprint
     assert.equal(sent.length, from + 1, `tr ${argv[0]}`);
     same(`tr ${argv[0]}`);
   }
+});
+
+await check('a relay that refuses every write: turns stay unread and an import can be resumed', async () => {
+  rows = [];
+  ahead += 2 * 60 * 60_000;
+  await call('memory_save', { text: 'User waters orchids on Fridays' }); // a write that lands
+  gate = { status: 400, error_code: 'payload_undecodable' };
+  logs.length = 0;
+  await capture('User collects old keys');
+  await capture('User repairs a canoe'); // the second refusal in a row
+  prompts.length = 0;
+  await capture('User grows chillies');
+  assert.equal(prompts.length, 0, 'down: no model call');
+  const answer = (await call('memory_save', { text: 'User feeds pigeons at noon' })).text as string;
+  assert.match(answer, /did not take/, answer);
+  const other = (await call('memory_save', { text: 'User keeps two geese', replaces: 'no-such-id' })).text as string;
+  assert.doesNotMatch(other, /did not take/, other);
+  // Hour after hour of the same: nothing is given up.
+  logs.length = 0;
+  for (let n = 0; n < 12; n++) {
+    ahead += 61 * 60_000;
+    await capture(`User repaints the gate, week ${n}`);
+  }
+  assert.ok(!logs.some((l) => /giving up on|not read again/.test(l)), logs.filter((l) => /giving up|not read/.test(l)).join(' | '));
+  gate = null;
+  ahead += 61 * 60_000;
+  prompts.length = 0;
+  await capture('User learns the accordion');
+  assert.ok(prompts.some((p) => p.includes('repairs a canoe')), 'what was said while down is read');
+
+  tier = 'pro';
+  const { handlePluginImportFrom } = await import('../import/import-runtime.js');
+  const file = path.join(home, 'all-refused.json');
+  writeFileSync(file, JSON.stringify([{
+    title: 'u1', create_time: 1780000101, mapping: {
+      a: { id: 'a', parent: null, children: [], message: { author: { role: 'user' }, create_time: 1780000101, content: { content_type: 'text', parts: ['Last year I started to paint boats in Olhao every weekend'] } } },
+    },
+  }]));
+  const run = (more: object = {}) => handlePluginImportFrom({ source: 'chatgpt', file_path: file, ...more }, { info: log, warn: log, error: log, debug: noop } as never, async () => 'yes');
+  ahead += 2 * 60 * 60_000;
+  await call('memory_save', { text: 'User counts swallows at dusk' }); // ends the row of refusals
+  extracted = [{ text: 'User paints boats in Olhao', type: 'claim', source: 'user', importance: 8, action: 'ADD' }];
+  gate = { status: 400, error_code: 'payload_undecodable', method: 'pm_sponsorUserOperation' };
+  const refused = await run();
+  assert.equal(refused.status, 'failed', JSON.stringify(refused));
+  assert.match(String(refused.error), /nothing could be stored/);
+  // Down after one more refusal: no model is asked about an import.
+  await call('memory_save', { text: 'User sketches lighthouses at night' });
+  prompts.length = 0;
+  const blocked = await run({ resume_id: refused.import_id });
+  assert.match(String(blocked.error), /did not take/, JSON.stringify(blocked));
+  assert.equal(prompts.length, 0, 'nothing went to the model');
+  gate = null;
+  ahead += 2 * 60 * 60_000;
+  const resumed = await run({ resume_id: refused.import_id });
+  assert.equal(resumed.status, 'completed', JSON.stringify(resumed));
+  tier = 'free';
+  ahead += 2 * 60 * 60_000;
 });
 
 // internal#573: nothing this run wrote or searched for is an unkeyed hash.

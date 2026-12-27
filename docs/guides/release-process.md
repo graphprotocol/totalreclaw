@@ -179,13 +179,15 @@ differ. Ship with the table below in front of you.
    `gh workflow run`:
 
    ```bash
-   # npm packages (core, client, mcp-server, nanoclaw, plugin, all)
+   # npm packages (core, client, mcp-server, nanoclaw, plugin, all).
+   # "all" leaves out nanoclaw while its hooks write the older search tags.
    gh workflow run npm-publish.yml \
      -f package=all \
      -f release-type=rc \
      -f rc-number=1
 
-   # crates.io (totalreclaw-core, totalreclaw-memory, all)
+   # crates.io (totalreclaw-core, totalreclaw-memory, all).
+   # While totalreclaw-memory is parked on core 2.9, "all" publishes core only.
    gh workflow run publish-crates.yml \
      -f crate=all \
      -f release-type=rc \
@@ -231,12 +233,13 @@ differ. Ship with the table below in front of you.
    RC and QA it instead. Then dispatch:
 
    ```bash
-   # npm (core, client, mcp-server, nanoclaw, plugin, all)
+   # npm (core, client, mcp-server, nanoclaw, plugin, all; "all" leaves out nanoclaw)
    gh workflow run npm-publish.yml \
      -f package=core \
      -f release-type=stable
 
-   # crates.io (totalreclaw-core, totalreclaw-memory, all)
+   # crates.io (totalreclaw-core, totalreclaw-memory, all).
+   # While totalreclaw-memory is parked on core 2.9, "all" publishes core only.
    gh workflow run publish-crates.yml \
      -f crate=all \
      -f release-type=stable

@@ -21,14 +21,6 @@ pub(crate) fn py_normalize_entity_name(name: &pyo3::Bound<'_, pyo3::types::PyStr
     claims::normalize_entity_name(name)
 }
 
-/// Deterministic entity ID from a name (first 8 bytes of SHA256 as hex).
-#[pyfunction]
-#[pyo3(name = "deterministic_entity_id")]
-pub(crate) fn py_deterministic_entity_id(name: &pyo3::Bound<'_, pyo3::types::PyString>) -> String {
-    let name = &*crate::python::lossy(name);
-    claims::deterministic_entity_id(name)
-}
-
 /// Parse a decrypted blob as a Claim, falling back to legacy formats.
 /// Returns JSON-serialized Claim string.
 #[pyfunction]

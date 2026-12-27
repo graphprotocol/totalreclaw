@@ -19,6 +19,8 @@ import { SessionKeys } from "./types";
 // Type-only: erased at compile time, so it does NOT pull the userop/wasm write
 // chunk into the read bundle. The runtime import is dynamic (see deleteFact).
 import type { SignUserOpHash } from "./userop";
+import { memoryDate } from "./memoryDate";
+import { INDEX_SCHEME_HEADER, NotConfirmed, relayRefusal, TOO_LARGE } from "./relay";
 export type { SignUserOpHash } from "./userop";
 
 const SERVER_URL =
@@ -44,16 +46,21 @@ async function apiFetch<T>(
   keys: SessionKeys,
   init?: RequestInit,
 ): Promise<T> {
+  const subgraph = path === "/v1/subgraph";
   const response = await fetch(`${SERVER_URL}${path}`, {
     ...init,
     headers: {
       ...authHeaders(keys),
+      ...(subgraph ? INDEX_SCHEME_HEADER : {}),
       ...(init?.headers ?? {}),
     },
   });
   if (!response.ok) {
     const body = await response.text().catch(() => "");
-    throw new Error(`API ${path} → ${response.status}: ${body}`);
+    throw (
+      (subgraph ? relayRefusal("subgraph", response.status, body) : null) ??
+      new Error(`API ${path} → ${response.status}: ${body}`)
+    );
   }
   return response.json() as Promise<T>;
 }
@@ -234,7 +241,9 @@ function subgraphFactToRawFact(sf: SubgraphFact, owner: string): RawFact {
     // so this stub is only used to keep the RawFact shape stable.
     source: "",
     created_at: iso,
-    updated_at: iso,
+    // When this row was written (block time). `createdAt` can be far older: a
+    // rewrite and an import keep the memory's first date.
+    updated_at: Number(sf.timestamp) > 0 ? new Date(Number(sf.timestamp) * 1000).toISOString() : iso,
     // encrypted_embedding intentionally omitted — not fetched on the browse path.
     is_active: sf.isActive,
   };
@@ -283,7 +292,8 @@ export function decryptFacts(
         claim,
         type: resolveType(claim, tags),
         pinned: claim.pin_status === "pinned",
-        createdAt: new Date(fact.created_at),
+        createdAt: memoryDate(claim, new Date(fact.created_at)),
+        writtenAt: new Date(fact.updated_at),
         rawBlob: fact.encrypted_blob,
         blindIndices: fact.blind_indices,
         decayScore: fact.decay_score,
@@ -326,6 +336,11 @@ async function resolveWriteTarget(
   return { dataEdgeAddress, chainId: billing.chain_id ?? keys.chainId };
 }
 
+/** Sent, but no receipt that says it worked. It may still be saved, and a
+ *  repeat too early can store a memory twice. */
+const unconfirmed = (what: "delete" | "update") =>
+  new NotConfirmed(`The ${what} is not confirmed yet. Look again in a few minutes before you repeat it.`);
+
 /**
  * Soft-delete (tombstone) a single fact on-chain. `sign` is the caller's
  * master-key signer (CryptoContext.withMasterKey → WASM signUserOp).
@@ -341,7 +356,7 @@ export async function deleteFact(
   const { submitTombstones } = await import("./userop");
   const res = await submitTombstones([writeId], { keys, sign, ...target });
   if (!res.success) {
-    throw new Error("The delete was submitted but not confirmed on-chain. Try again.");
+    throw unconfirmed("delete");
   }
 }
 
@@ -356,28 +371,41 @@ export async function batchDeleteFacts(
   const writeIds = factIds.map((id) => toWriteId(keys.walletAddress, id));
   const target = await resolveWriteTarget(keys);
   const { submitTombstones } = await import("./userop");
-  const res = await submitTombstones(writeIds, { keys, sign, ...target });
+  const res = await submitTombstones(writeIds, { keys, sign, ...target }).catch((e: unknown) => {
+    if (writeIds.length > 1 && e instanceof Error && e.message === TOO_LARGE) {
+      throw new Error("Nothing was changed: these are too many memories at once. Delete fewer.");
+    }
+    throw e;
+  });
   if (!res.success) {
-    throw new Error("The delete was submitted but not confirmed on-chain. Try again.");
+    throw unconfirmed("delete");
   }
 }
 
+/** internal#573: a memory is rewritten only when its stored format is
+ *  confirmed keyed. Rewriting an unkeyed one would leave a readable twin. */
+const UNCONFIRMED = "This cannot be done right now. Nothing was changed.";
+const OLDER_FORMAT =
+  "An older version of TotalReclaw saved this memory, so it cannot be changed here. Nothing was changed.";
+/** Shown only when a change is tried on a device without the search-tag keys. */
+const NEEDS_PHRASE =
+  "To change a memory, this device needs one more key from your recovery phrase. Lock your vault and choose “Use recovery phrase instead” once. Nothing was changed.";
+
 /**
- * Fetch the on-chain wire fields of a single fact that the browse query
- * deliberately skips (`encryptedEmbedding` is ~5.2KB/fact) plus its blind
- * indices (derived `blindIndexEntries`). A supersession write copies both
- * forward — the text never changes on pin/unpin, so the old search vectors
- * stay exact.
+ * The one lookup before a rewrite: that the fact is there, is active and is
+ * stored in the keyed format (`indexScheme` 1), and its encrypted embedding,
+ * which the browse query skips (~5.2KB/fact). `indexScheme` is selected here
+ * only: a read or export query must not depend on that field.
  *
  * One owner-scoped `id_in` query finds the fact on V1 (bare id) and V2
  * (`<owner>:<id>`). A fact the subgraph does not return, or one that is no
- * longer active, throws: the write would otherwise lose the search vectors or
+ * longer active, throws: the write would otherwise lose the search vector or
  * bring a deleted fact back. Never read as "no fields".
  */
 export async function fetchFactWireFields(
   keys: SessionKeys,
   factId: string,
-): Promise<{ encryptedEmbedding?: string; blindIndices: string[] }> {
+): Promise<{ encryptedEmbedding?: string; createdAt?: string }> {
   const ids = lookupIds(keys.walletAddress, factId);
   const query = `
     query FactWireFields($ids: [ID!]!, $owner: Bytes!) {
@@ -385,14 +413,16 @@ export async function fetchFactWireFields(
         id
         owner
         isActive
+        indexScheme
         encryptedEmbedding
-        blindIndexEntries { hash }
+        createdAt
       }
     }
   `;
   type WireRow = FactRow & {
+    indexScheme?: number | null;
     encryptedEmbedding?: string | null;
-    blindIndexEntries?: Array<{ hash: string }>;
+    createdAt?: string;
   };
   const resp = await apiFetch<SubgraphResponse<{ facts: WireRow[] }>>("/v1/subgraph", keys, {
     method: "POST",
@@ -401,10 +431,14 @@ export async function fetchFactWireFields(
       variables: { ids, owner: subgraphOwner(keys) },
     }),
   });
-  if (resp.errors?.length) {
-    throw new Error(`subgraph: ${resp.errors.map((e) => e.message).join("; ")}`);
+  if (resp.errors?.length) throw new Error(UNCONFIRMED);
+  let fact: WireRow | null;
+  try {
+    fact = selectFactRow<WireRow>(keys.walletAddress, factId, resp.data?.facts);
+  } catch {
+    // A row that cannot be trusted, or no answer at all.
+    throw new Error(UNCONFIRMED);
   }
-  const fact = selectFactRow<WireRow>(keys.walletAddress, factId, resp.data?.facts);
   if (!fact) {
     throw new Error(
       "This memory was not found in the index yet, so it was not changed. Try again in a moment.",
@@ -413,10 +447,17 @@ export async function fetchFactWireFields(
   if (!fact.isActive) {
     throw new Error("This memory is no longer active, so it was not changed.");
   }
-  return {
-    encryptedEmbedding: fact.encryptedEmbedding ?? undefined,
-    blindIndices: (fact.blindIndexEntries ?? []).map((e) => e.hash),
-  };
+  if (fact.indexScheme !== 1) {
+    throw new Error(!fact.indexScheme ? OLDER_FORMAT : UNCONFIRMED);
+  }
+  return { encryptedEmbedding: fact.encryptedEmbedding ?? undefined, createdAt: fact.createdAt };
+}
+
+/** A record's public date (Unix seconds) as ISO text, or now if it has none. */
+function publicDate(createdAt: string | undefined): string {
+  const seconds = Number(createdAt);
+  // 8.64e12 seconds is the last instant a Date can hold.
+  return (seconds > 0 && seconds <= 8.64e12 ? new Date(seconds * 1000) : new Date()).toISOString();
 }
 
 /** Result of a curation write (pin/unpin/retype/set_scope). `idempotent:
@@ -459,9 +500,13 @@ async function supersedeClaim(
 ): Promise<CurationWriteResult> {
   // Payload id of the old fact; another account's id throws before any network call.
   const oldFactId = toWriteId(keys.walletAddress, item.id);
+  const { tagKeys } = keys;
+  if (!tagKeys) throw new Error(NEEDS_PHRASE);
+  // Before anything is derived, signed or sent.
+  const wire = await fetchFactWireFields(keys, oldFactId);
   const targetChain = await resolveWriteTarget(keys);
-  const [{ loadCore }, { rebuildClaimJson }, { submitSupersession }] =
-    await Promise.all([import("./wasm"), import("./claim"), import("./userop")]);
+  const [{ loadCore }, { rebuildClaimJson }, { keyedIndex }, { submitSupersession }] =
+    await Promise.all([import("./wasm"), import("./claim"), import("./tags"), import("./userop")]);
   const core = await loadCore();
 
   // Rebuild from the RAW decrypted blob (not the normalized VaultItem.claim —
@@ -469,33 +514,33 @@ async function supersedeClaim(
   // wire). Full field carry-forward + metadata preservation live in claim.ts.
   const plaintext = decryptBlob(item.rawBlob, keys.encryptionKey);
   const newFactId = crypto.randomUUID();
+  // The new row keeps the old row's public date, as the other clients write it (#954).
+  const timestamp = publicDate(wire.createdAt);
   const canonicalJson = rebuildClaimJson(core, plaintext, {
+    createdAt: timestamp,
     newId: newFactId,
     supersededBy: oldFactId,
     ...mutation,
   });
   const newBlobHex = encryptBlob(canonicalJson, keys.encryptionKey);
 
-  // Copy embedding + blind indices forward from the old on-chain fact.
-  const wire = await fetchFactWireFields(keys, oldFactId);
-  const blindIndices =
-    item.blindIndices.length > 0 ? item.blindIndices : wire.blindIndices;
+  // Tags are built again from the memory; only the encrypted embedding is copied.
+  const index = keyedIndex(core, canonicalJson, wire.encryptedEmbedding, { ...keys, tagKeys });
 
   const res = await submitSupersession(
     oldFactId,
     {
       id: newFactId,
+      timestamp,
       encryptedBlobHex: newBlobHex,
-      blindIndices,
+      ...index,
       encryptedEmbedding: wire.encryptedEmbedding,
       source: sourceTag,
     },
     { keys, sign, ...targetChain },
   );
   if (!res.success) {
-    throw new Error(
-      "The update was submitted but not confirmed on-chain. Try again.",
-    );
+    throw unconfirmed("update");
   }
   return {
     idempotent: false,

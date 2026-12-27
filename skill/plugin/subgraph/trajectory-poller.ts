@@ -67,7 +67,7 @@
  *   text free of trigger markers.
  */
 
-import { isRefusedWrite } from '../billing/too-old.js';
+import { isDroppedWrite, isRefusedWrite } from '../billing/too-old.js';
 import { failureLabel } from '../extraction/store-plan.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -86,7 +86,8 @@ import {
   writeCaptureState,
   type CaptureMark,
 } from '../forget/capture-state.js';
-import { isReadable, type Range } from '../chat-groups/closed.js';
+import { closeRange, isReadable, type Range } from '../chat-groups/closed.js';
+import type { OffSwitch } from './off-switch.js';
 
 // ---------------------------------------------------------------------------
 // Public surface
@@ -113,6 +114,8 @@ export interface TrajectoryPollerDeps {
   isImportActive: () => boolean;
   /** False: nothing is read and the saved positions are not touched. */
   hasModel?: () => boolean;
+  /** The user's off switch for extraction. What is said while off is not read later. */
+  offSwitch?: OffSwitch;
   /** True once the agent_end hook captures in this process: the poller then reads nothing (#929). */
   hookCaptures?: () => boolean;
   /** The hook cannot store now: nobody reads or moves the positions. */
@@ -309,6 +312,18 @@ export function startTrajectoryPoller(
   let readBefore = false;
   // Not paired, an import or no model since the last read.
   let blocked = false;
+  // The off switch was what stopped the reading last.
+  let stoppedOff = false;
+  // The last poll that found no model; unset when something else stopped the reading.
+  let noModelAt: number | undefined;
+  // The new `since`: fixed once, kept until a read gets through.
+  let cutOff: number | undefined;
+  /** Why the last poll read nothing; a line in the log only when that changes. */
+  let waitsFor: string | undefined;
+  const early = (reason: string): void => {
+    if (reason !== waitsFor) deps.logger.info(`extractd: not reading: ${reason}`);
+    waitsFor = reason;
+  };
   // When the holder that this poller replaced last renewed its lock.
   let replacedAt: number | undefined;
   // A running program takes over at most this long after that renewal.
@@ -348,8 +363,12 @@ export function startTrajectoryPoller(
   };
 
   /** A poller that cannot capture lets another program do it, but only once the positions are on disk. */
-  const standAside = (): void => {
+  const standAside = (reason: string): void => {
+    early(reason);
     blocked = true;
+    noModelAt = reason === 'no model' ? Date.now() : undefined;
+    stoppedOff = reason === 'extraction is switched off';
+    cutOff = undefined;
     if (marks && unsaved && !save(marks)) return;
     marks = null;
     lock.release();
@@ -408,18 +427,26 @@ export function startTrajectoryPoller(
         stop();
         return;
       }
+      // Looked at first: a switch-on counts from now, also while nothing can be saved.
+      const switchedOff = deps.offSwitch?.observe() === true;
       try {
         await deps.ensureInitialized();
       } catch (err) {
-        standAside();
+        standAside('setup failed');
         throw err;
       }
-      if (deps.isPairingPending() || deps.hasModel?.() === false || deps.isImportActive()) {
-        standAside();
+      const reason = deps.isPairingPending() ? 'not paired' : deps.isImportActive() ? 'an import is running'
+        : switchedOff ? 'extraction is switched off'
+        : deps.hasModel?.() === false ? 'no model' : undefined;
+      if (reason) {
+        standAside(reason);
         return;
       }
       // Not standing aside: the positions stay, so what is said now is read later.
-      if (deps.isUnreachable?.()) return;
+      if (deps.isUnreachable?.()) {
+        early('nothing can be saved now');
+        return;
+      }
       // Said before the lock is taken: another program may hold it, and stands
       // aside while this marker is fresh.
       const holds = deps.hookHolds?.() === true;
@@ -428,6 +455,7 @@ export function startTrajectoryPoller(
       // Lost since the last poll: the positions may be another program's by now.
       if (marks && !lock.isMine()) marks = null;
       if (!lock.take()) {
+        early('another program is reading');
         marks = null;
         return;
       }
@@ -435,9 +463,18 @@ export function startTrajectoryPoller(
       if (!marks || blocked) {
         // After a crash, a session that began just then is read from its start.
         // Else, and after a time of not reading, what was said stays out.
-        if (blocked) since = Date.now();
-        else if (replacedAt !== undefined && Date.now() - replacedAt <= takeoverMs) since = replacedAt - TAKEOVER_MARGIN_MS;
-        else if (readBefore) since = Date.now();
+        const fixed = cutOff;
+        // Without a model: from the last poll that saw that, so a chat begun since then is read.
+        // After the off switch: from the switch-on, so what was said since is read.
+        if (blocked) cutOff ??= noModelAt ?? (stoppedOff ? deps.offSwitch?.pending()?.[1] : undefined) ?? Date.now();
+        else if (replacedAt !== undefined && Date.now() - replacedAt <= takeoverMs) cutOff ??= replacedAt - TAKEOVER_MARGIN_MS;
+        else if (readBefore) cutOff ??= Date.now();
+        if (cutOff !== undefined) {
+          since = cutOff;
+          if (cutOff !== fixed) {
+            deps.logger.info(`extractd: a chat without a position that began before ${new Date(since).toISOString()} is read from its end`);
+          }
+        }
         if (!unsaved) marks = null; // read again
       }
       blocked = false;
@@ -446,12 +483,30 @@ export function startTrajectoryPoller(
       // Read now, so no program that uses the lock holds facts of a partly stored window.
       const fresh = !marks;
       marks ??= loadState(stateFile, deps.logger) ?? null;
-      if (!marks) return;
+      if (!marks) {
+        early('the state file cannot be read');
+        return;
+      }
       readBefore = true;
       const state = marks;
       takeNewer(state);
       const files = findTrajectoryFiles();
-      if (!markFiles(state, files, since)) return;
+      const wasOff = deps.offSwitch?.pending();
+      // A chat begun while it was off gets its position at its start: the closed
+      // time keeps that part out, and what was said in it since is read.
+      if (wasOff && wasOff[0] > 0 && since <= wasOff[1]) updateMarks(state, files, wasOff[0]);
+      if (!markFiles(state, files, since)) {
+        early('the positions cannot be saved');
+        return;
+      }
+      cutOff = undefined;
+      waitsFor = undefined;
+      // The time it was off is closed in every chat that has a position.
+      if (wasOff) {
+        for (const [file, mark] of Object.entries(state)) off.set(file, closeRange(off.get(file) ?? mark.off ?? [], ...wasOff));
+        if (!save(state)) return;
+        deps.offSwitch!.done();
+      }
       // Facts another reader holds are given up after 24 hours. A window it
       // stored in part is not extracted again: what is left was only in its memory.
       let dropped = 0;
@@ -525,6 +580,9 @@ export function startTrajectoryPoller(
         // One part after the other, while enough turns are left.
         let ready = false;
         while (extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL && !stopped && !unsaved) {
+          // Switched off, or off and on again, while a model call ran: nothing more
+          // is read before the next poll has closed that time.
+          if (deps.offSwitch?.observe() || deps.offSwitch?.pending()) break;
           // Again just before the read: OpenClaw may have cut the file (#1035).
           takeNewer(state);
           if (updateMarks(state, [file], since, true) && !save(state)) break;
@@ -559,6 +617,8 @@ export function startTrajectoryPoller(
           // waiting. `turnsAccum` is what an earlier release left behind.
           const turns = (lastEntry.turnsAccum ?? 0) + countTurns(messages);
           if (turns < extractInterval || messages.length < 2) break;
+          // A write of this poll can have shown that nothing is taken now.
+          if (deps.isUnreachable?.()) break;
           if (deps.isQuotaUsedUp?.()) {
             if (!quotaLogged) deps.logger.info('extractd: monthly allowance used up; not extracting');
             quotaLogged = true;
@@ -611,11 +671,15 @@ export function startTrajectoryPoller(
             // A used-up allowance is no failure of this part.
             // Nor is a call that OpenClaw did not make for want of an agent.
             // Nor is a relay that refuses this client, or cannot be reached.
-            if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner') || (!isRefusedWrite(err) && deps.isUnreachable?.())) {
+            if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner') || deps.isUnreachable?.()) {
               deps.logger.warn(`extractd: ${failureLabel(err)}`);
               break;
             }
             // A write the relay cannot take is tried once: these messages are done.
+            if (isRefusedWrite(err) && !isDroppedWrite(err)) {
+              deps.logger.warn(`extractd: ${failureLabel(err)}`);
+              break;
+            }
             if (isRefusedWrite(err)) {
               deps.logger.warn(`extractd: a write was refused; ${batch.length} messages are not read again`);
               failures.clear(file);

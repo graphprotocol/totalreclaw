@@ -52,6 +52,8 @@ interface StoredSession {
   eoaAddress: string;
   walletAddress: string;
   chainId: number;
+  lshSeed?: string; // base64
+  dedupKey?: string; // base64
   /** Unix seconds — set once per real passkey assertion, not on refresh. */
   unlocked_at: number;
 }
@@ -90,6 +92,9 @@ export function saveSessionKeys(keys: SessionKeys): void {
     walletAddress: keys.walletAddress,
     chainId: keys.chainId,
     unlocked_at: nowSeconds(),
+    ...(keys.tagKeys
+      ? { lshSeed: bytesToB64(keys.tagKeys.lshSeed), dedupKey: bytesToB64(keys.tagKeys.dedupKey) }
+      : {}),
   };
   try {
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(rec));
@@ -136,9 +141,17 @@ export function loadSessionKeys(): SessionKeys | null {
     const authKey = b64ToBytes(rec.authKey);
     const encryptionKey = b64ToBytes(rec.encryptionKey);
     if (authKey.length !== KEY_LEN || encryptionKey.length !== KEY_LEN) return null;
+    let tagKeys: SessionKeys["tagKeys"];
+    if (typeof rec.lshSeed === "string" && typeof rec.dedupKey === "string") {
+      const lshSeed = b64ToBytes(rec.lshSeed);
+      const dedupKey = b64ToBytes(rec.dedupKey);
+      if (lshSeed.length !== KEY_LEN || dedupKey.length !== KEY_LEN) return null;
+      tagKeys = { lshSeed, dedupKey };
+    }
     return {
       authKey,
       encryptionKey,
+      ...(tagKeys ? { tagKeys } : {}),
       authKeyHex: rec.authKeyHex,
       eoaAddress: rec.eoaAddress ?? "",
       walletAddress: rec.walletAddress,

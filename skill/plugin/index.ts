@@ -114,6 +114,7 @@ import {
   getEmbeddingModelId,
   configureEmbedder,
   prefetchEmbedderBundle,
+  extractionSwitchedOff,
 } from './llm/llm-client.js';
 import {
   defaultAuthProfilesRoot,
@@ -140,6 +141,7 @@ import { guardCuration, recentWrites } from './memory/forget-op.js';
 import { submitAsOne } from './memory/forget-deps.js';
 import { hookSays } from './forget/capture-state.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
+import { createOffSwitch } from './subgraph/off-switch.js';
 import { createChatGate, offLine, sessionEntryReader } from './chat-groups/gate.js';
 import * as chatGroups from './chat-groups/command.js';
 import { setNoticeGiven } from './chat-groups/files.js';
@@ -204,7 +206,7 @@ import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-con
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
-import { isRefusedWrite, noteRelayResponse, readsRefused, relayTooOld, TOO_OLD } from './billing/too-old.js';
+import { isDroppedWrite, isRefusedWrite, noteRelayResponse, nothingCanBeSaved, readsRefused, relayTooOld, TOO_OLD, whyNothingIsSaved, WRITES_DOWN, writesDown } from './billing/too-old.js';
 import {
   setBillingCacheAccount,
   readBillingCache,
@@ -487,7 +489,7 @@ const hookWord = hookSays();
 /** The hook cannot store now; what it was given stays for a reader. */
 /** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
 const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
-const hookStuck = () => hookWord.holds(quotaUsedUp(), relayTooOld() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
+const hookStuck = () => hookWord.holds(quotaUsedUp(), nothingCanBeSaved() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate(
   (err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`),
@@ -601,8 +603,8 @@ async function extractUnread(
         logger.info(`${hook}: no model for extraction now; ${unread.length - at} messages not read`);
         return false;
       }
-      if (relayTooOld()) {
-        logger.info(`${hook}: ${TOO_OLD} ${unread.length - at} messages not read`);
+      if (nothingCanBeSaved()) {
+        logger.info(`${hook}: ${whyNothingIsSaved()} ${unread.length - at} messages not read`);
         return false;
       }
       parts++;
@@ -642,7 +644,7 @@ async function extractUnread(
           texts.push(...facts.map((f) => f.text));
         }
       } catch (err) {
-        if (isRefusedWrite(err)) {
+        if (isDroppedWrite(err)) {
           // Tried once: this part counts as read, and the next one follows.
           logger.warn(`${hook}: a write was refused; ${batch.length} messages are not read again`);
           storing = 0;
@@ -651,7 +653,7 @@ async function extractUnread(
           if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
           continue;
         }
-        const given = storing || relayTooOld() ? 0 : resetMark?.failed();
+        const given = storing || nothingCanBeSaved() || isRefusedWrite(err) ? 0 : resetMark?.failed();
         if (given) logger.warn(`${hook}: the model failed twice at the same place; ${given} messages given up`);
         storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
@@ -1683,7 +1685,7 @@ function scheduleDigestRecompile(
   previousClaimId: string | null,
   logger: OpenClawPluginApi['logger'],
 ): void {
-  if (relayTooOld()) return; // no model call for a digest that cannot be saved
+  if (nothingCanBeSaved()) return; // no model call for a digest that cannot be saved
   if (!isRecompileInProgress()) {
     if (!tryBeginRecompile()) return;
   } else {
@@ -2408,18 +2410,18 @@ async function storeExtractedFacts(
           if (decision.action === 'supersede_existing') {
             logger.info(
               `Auto-resolve: supersede for ${decision.existingFactId.slice(0, 10)}… ` +
-                `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
+                `(sim=${decision.similarity.toFixed(3)})`,
             );
           } else if (decision.action === 'skip_new') {
             if (decision.reason === 'existing_pinned') {
               logger.warn(
                 `Auto-resolve: skipped new write — existing claim ${decision.existingFactId.slice(0, 10)}… is pinned ` +
-                  `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
+                  `(sim=${decision.similarity.toFixed(3)})`,
               );
             } else {
               logger.info(
                 `Auto-resolve: skipped new write — existing ${decision.existingFactId.slice(0, 10)}… wins ` +
-                  `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
+                  `(sim=${decision.similarity.toFixed(3)})`,
               );
             }
           }
@@ -2648,7 +2650,7 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
   });
   // Nothing goes to the model that could not be saved (also: a new user not registered yet).
   if (authKeyHex && owner) await probeWrites({ ...getSubgraphConfig(), authKeyHex, walletAddress: owner });
-  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: relayTooOld() ? TOO_OLD : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
+  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: nothingCanBeSaved() ? whyNothingIsSaved() : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
@@ -3221,7 +3223,14 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     getById,
     store: (input) =>
       unlessTooOld(
-        async () => ((await unreachable()) ? { ok: false, stored: 0, error: UNREACHABLE_WRITE } : store(input)),
+        async () => {
+          if (await unreachable()) return { ok: false, stored: 0, error: UNREACHABLE_WRITE };
+          const result = await store(input);
+          // Not "save it shorter": a relay that takes nothing is not this memory's fault.
+          // Only for a refused write; any other failure (and a half-done replacement) keeps its reason.
+          const refused = !result.ok && isRefusedWrite(result.error) && !result.error?.includes('already stored');
+          return refused && writesDown() ? { ...result, error: WRITES_DOWN } : result;
+        },
         () => ({ ok: false, stored: 0, error: TOO_OLD }),
       ),
     curate: (input) =>
@@ -3624,6 +3633,13 @@ const plugin = {
     // accumulation + zombie-old-version submitters seen on pop-os.
     // ---------------------------------------------------------------
 
+    // The user's off switch: hooks and poller leave out what was said while it was off.
+    const offSwitch = createOffSwitch(nodePath.join(homedir() || CONFIG.home, '.totalreclaw'), extractionSwitchedOff, (line) => api.logger.warn(line));
+    // A change of the setting loads the plugin again or shows at the next message:
+    // looked at there, so that a turn soon after a switch-on is read. Only when it
+    // is on: a command's own process does not know since when it is off.
+    const registration = (api as { registrationMode?: string }).registrationMode;
+    if (!listing && (registration === undefined || registration === 'full') && !extractionSwitchedOff()) offSwitch.observe();
     let poller: ReturnType<typeof startTrajectoryPoller> | undefined;
     api.registerService({
       id: 'totalreclaw',
@@ -3666,9 +3682,10 @@ const plugin = {
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup,
-          isUnreachable: () => relayTooOld() || memoryUnreachable(),
+          isUnreachable: () => nothingCanBeSaved() || memoryUnreachable(),
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
+          offSwitch,
           agentOff: (sessionKey) => agentOff({ sessionKey }) !== null,
           getExtractInterval,
           getMaxFactsPerExtraction,
@@ -4578,8 +4595,12 @@ const plugin = {
       chatGate.spawned(event, ctx);
     }, { priority: 10 });
     /** The messages that may be read for memory (group rule). */
-    const readableFor = (ctx: unknown) => (messages: unknown[]) =>
-      chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages);
+    const readableFor = (ctx: unknown) => {
+      offSwitch.observe(); // every hook that reads text notes a change of the setting
+      return (messages: unknown[]) =>
+        chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages)
+          .map((m) => (offSwitch.readable((m as { timestamp?: unknown } | undefined)?.timestamp) ? m : {}));
+    };
     /** Why the chat's agent gets no automatic memory, or null. */
     const agentOff = (ctx: { sessionKey?: string; agentId?: string } | undefined): string | null => {
       resolveLLMConfig(); // the settings as they are now
@@ -4589,6 +4610,7 @@ const plugin = {
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
+        offSwitch.observe();
         const evt = event as { from?: string; senderId?: string; metadata?: { senderId?: string } } | undefined;
         const c = ctx as { channelId?: string; sessionKey?: string; senderId?: string } | undefined;
         const sessionKey = c?.sessionKey ?? (event as { sessionKey?: string } | undefined)?.sessionKey;
@@ -5237,6 +5259,7 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         // Before the run's tool calls: the chat they ask in.
         noteRun(ctx);
+        offSwitch.observe(); // as at message_received, for a turn without a channel
         const decision = await chatGate.beginTurn(event, ctx);
         if (!decision.on) {
           ensureMemoryHeader(api.logger);
@@ -5395,8 +5418,8 @@ const plugin = {
                 cycleDone();
                 return;
               }
-              if (relayTooOld() || memoryUnreachable()) {
-                api.logger.info(`agent_end: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; not read`);
+              if (nothingCanBeSaved() || memoryUnreachable()) {
+                api.logger.info(`agent_end: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; not read`);
                 cycleDone();
                 return;
               }
@@ -5485,14 +5508,14 @@ const plugin = {
                 }
                 cycleDone();
                 // A write the relay cannot take is tried once: its turns are done.
-                if (isRefusedWrite(err)) {
+                if (isDroppedWrite(err)) {
                   api.logger.warn(`agent_end: a write was refused; ${batch.length} messages are not read again`);
                   extractionFailures.clear(session);
                   sessionMarks.done(session, history, upTo, start);
                   return;
                 }
                 // A used-up allowance or a too old version is no failure of this part: it is read later.
-                if (quotaUsedUp() || relayTooOld() || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
+                if (quotaUsedUp() || nothingCanBeSaved() || isRefusedWrite(err) || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
                 const tries = extractionFailures.failed(session);
                 const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
                 if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {
@@ -5539,8 +5562,8 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
-          if (relayTooOld() || memoryUnreachable()) {
-            api.logger.info(`before_compaction: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read, no session summary`);
+          if (nothingCanBeSaved() || memoryUnreachable()) {
+            api.logger.info(`before_compaction: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
           markLogger = api.logger;
@@ -5582,10 +5605,10 @@ const plugin = {
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
-          if (relayTooOld()) api.logger.warn(`before_compaction: no session summary is saved: ${TOO_OLD}`);
+          if (nothingCanBeSaved()) api.logger.warn(`before_compaction: no session summary is saved: ${whyNothingIsSaved()}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept || relayTooOld() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || nothingCanBeSaved() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5599,7 +5622,7 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(relayTooOld() ? `before_compaction: the session summary was not saved: ${TOO_OLD}` : `before_compaction Crystal failed: ${llmErrorLabel(debriefErr)}`);
+            api.logger.warn(nothingCanBeSaved() ? `before_compaction: the session summary was not saved: ${whyNothingIsSaved()}` : `before_compaction Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
           api.logger.warn(`before_compaction extraction failed: ${llmErrorLabel(err)}`);
@@ -5630,8 +5653,8 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
-          if (relayTooOld() || memoryUnreachable()) {
-            api.logger.info(`before_reset: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read, no session summary`);
+          if (nothingCanBeSaved() || memoryUnreachable()) {
+            api.logger.info(`before_reset: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
           markLogger = api.logger;
@@ -5683,10 +5706,10 @@ const plugin = {
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
-          if (relayTooOld()) api.logger.warn(`before_reset: no session summary is saved: ${TOO_OLD}`);
+          if (nothingCanBeSaved()) api.logger.warn(`before_reset: no session summary is saved: ${whyNothingIsSaved()}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept || relayTooOld() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || nothingCanBeSaved() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5700,7 +5723,7 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(relayTooOld() ? `before_reset: the session summary was not saved: ${TOO_OLD}` : `before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
+            api.logger.warn(nothingCanBeSaved() ? `before_reset: the session summary was not saved: ${whyNothingIsSaved()}` : `before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
           api.logger.warn(`before_reset extraction failed: ${llmErrorLabel(err)}`);

@@ -42,6 +42,8 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
+from totalreclaw.relay import RelayReadBlocked
+
 if TYPE_CHECKING:
     from .state import PluginState
 
@@ -296,14 +298,22 @@ def _make_llm_completion(state: "PluginState"):
 def _lock_or_refusal(client, source: str, import_id: str):
     """``(release, None)`` when this import may run, else ``(None, reply)``:
     two imports of one source and account at once would store all twice."""
+    from totalreclaw.imports import own_export
     from totalreclaw.imports.state import lock_running_import, read_import_state
 
     account = getattr(client, "eoa_address", None)
-    release, running = lock_running_import(
-        source, account if isinstance(account, str) else "", import_id,
-    )
+    account = account if isinstance(account, str) else ""
+    release, running = lock_running_import(source, account, import_id)
     if release is not None:
-        return release, None
+        # This lock first, then a look at the own-export one: an import of the
+        # other kind that starts in between sees ours.
+        probe, _ = lock_running_import("totalreclaw", account, "probe")
+        if probe is not None:
+            probe()
+            if not own_export.running_here():
+                return release, None
+        release()
+        return None, json.dumps({"error": own_export.ALREADY_RUNNING})
     other = read_import_state(running) if running else None
     return None, json.dumps({
         "error": f"An import from {source} is already running for this account; "
@@ -1423,6 +1433,34 @@ def _refused_file_path(file_path: object, source: str) -> Optional[str]:
     return json.dumps({"error": refusal}) if refusal else None
 
 
+async def _import_own(args: dict, state: "PluginState", client, kwargs: dict) -> str:
+    """Our own export files: every plan, direct chats only, no model call."""
+    from totalreclaw.imports.own_export import import_own_export
+
+    from . import chat_gate
+
+    _tools = _dispatch_module()
+    chat = chat_gate.decide(explicit=True)
+    if chat.kind != chat_gate.DIRECT or chat.groups or chat.job or chat_gate._is_sub_agent():
+        return json.dumps({
+            "success": False, "imported": 0, "error": "direct_chat_only",
+            "message": "This import only works in your own direct chat. Nothing was imported.",
+        })
+    conversation = kwargs.get("session_id")
+    conversation = conversation if isinstance(conversation, str) else None
+    try:
+        return json.dumps(await import_own_export(
+            client, args, conversation,
+            str(_tools._exports_dir()), chat=chat_gate.chat_key(conversation),
+            still_paired=lambda: state.get_client() is client,
+        ))
+    except RelayReadBlocked as e:
+        return _tools._read_block_response(state, client, e)
+    except Exception as e:  # noqa: BLE001
+        logger.error("totalreclaw_import_from failed: %s", type(e).__name__)
+        return json.dumps(_tools.error_fields(e))
+
+
 async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     """Import memories from other AI tools (Gemini, ChatGPT, Claude, Mem0, etc.)."""
     _tools = _dispatch_module()
@@ -1435,6 +1473,8 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     content = args.get("content")
     dry_run = args.get("dry_run", False)
     resume_id = args.get("resume_id")
+    if source == "totalreclaw":  # our own export files: their own rules
+        return await _import_own(args, state, client, kwargs)
     refused = _refused_import_id(resume_id) or _refused_file_path(file_path, source)
     if refused:
         return refused
@@ -1752,6 +1792,23 @@ def _open_note(s) -> str:
     )
 
 
+def _own_import(import_id: Optional[str], kwargs: dict, stop: bool = False) -> Optional[str]:
+    """Status or abort of an import of our own export, for the direct chat that
+    said yes; ``None`` when there is none to show here."""
+    from totalreclaw.imports import own_export
+
+    from . import chat_gate
+
+    chat = chat_gate.decide(explicit=True)
+    if chat.kind != chat_gate.DIRECT or chat.groups or chat.job or chat_gate._is_sub_agent():
+        return None
+    conversation = kwargs.get("session_id")
+    conversation = conversation if isinstance(conversation, str) else None
+    found = (own_export.abort if stop else own_export.status_of)(
+        import_id, conversation, chat_gate.chat_key(conversation))
+    return None if found is None else json.dumps(found)
+
+
 async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
     """Check the progress of a background import."""
     from totalreclaw.import_state import STATE_LOCK
@@ -1768,6 +1825,10 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
     if refused_id:
         return refused_id
 
+    own = _own_import(import_id, kwargs)
+    if own is not None:
+        return own
+
     if import_id:
         s = read_import_state(import_id)
         if not s:
@@ -1783,6 +1844,9 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
             s = read_most_recent_import(max_age_hours=48)
             if not s:
                 return json.dumps({"status": "no_import_found", "message": "No active or recent import found. Start one with totalreclaw_import_from."})
+
+    if s.source == "totalreclaw":  # only the chat that said yes is told about it
+        return json.dumps({"status": "no_import_found", "message": "No import of an export file to show in this chat."})
 
     if s.status == "running" and not _runs_here(s.import_id) and _stopped_in_a_wait(s):
         with STATE_LOCK:
@@ -1899,11 +1963,17 @@ async def import_abort(args: dict, state: "PluginState", **kwargs) -> str:
     if not import_id:
         return json.dumps({"error": "import_id is required"})
 
+    own = _own_import(import_id, kwargs, stop=True)
+    if own is not None:
+        return own
+
     with STATE_LOCK:
         s = read_import_state(import_id)
         if not s:
             return json.dumps({"error": f"No import found with id: {import_id}"})
 
+        if s.source == "totalreclaw":
+            return json.dumps({"error": f"No import found with id: {import_id}"})
         if s.status == "aborted":
             return json.dumps({"aborted": True, "idempotent": True, "import_id": import_id, "facts_already_stored": s.facts_stored})
         if s.status == "completed":

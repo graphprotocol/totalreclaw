@@ -259,6 +259,7 @@ const ALLOWED = new Set([
   // #929: `reason` in these is a fixed word (timeout, http_<code>, parse, store, ...).
   "index.ts: agent_end: giving up on * messages (* characters) after * tries, reason=*",
   "subgraph/trajectory-poller.ts: extractd: * -> giving up on * messages (* characters) after * tries, reason=*",
+  "subgraph/trajectory-poller.ts: extractd: not reading: *",
   "extraction/same-fact-judge.ts: Same-fact judge: no answer reason=* id=* ",
   "extraction/same-fact-judge.ts: Same-fact judge: update check not answered reason=* id=*",
 ]);

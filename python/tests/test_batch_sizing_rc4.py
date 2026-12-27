@@ -228,7 +228,7 @@ def _keys():
     )
 
 
-def _real_protobuf_bytes(text, embedding=None, extra_metadata=None, entities=None):
+def _real_protobuf_bytes(text, embedding=None, extra_metadata=None, entities=None, reasoning=None):
     """Build a fact the way operations.store_fact_batch does and measure its
     actual on-chain protobuf byte length — the ground truth the estimate must
     bound. Non-circular: measures encode_fact_protobuf_keyed, not the estimator."""
@@ -245,7 +245,8 @@ def _real_protobuf_bytes(text, embedding=None, extra_metadata=None, entities=Non
     keys = _keys()
     key = keys.encryption_key
     claim = build_canonical_claim_v1(
-        {"text": text, "type": "fact", "source": "external", "scope": "personal"},
+        {"text": text, "type": "fact", "source": "external", "scope": "personal",
+         "reasoning": reasoning, "entities": entities},
         importance=8, claim_id="id-" + "x" * 32, extra_metadata=extra_metadata,
     )
     enc_hex = base64.b64decode(encrypt(claim, key)).hex()
@@ -454,3 +455,32 @@ def test_estimate_counts_entity_tags():
 def test_estimate_without_tag_count_falls_back_conservatively():
     text = "The user moved to Berlin in May 2026 for a new engineering role."
     assert _estimate_payload_bytes(_payload(text)) >= _real_protobuf_bytes(text)
+
+
+@pytest.mark.parametrize("reason,name", [
+    ("because " * 32, "Prenzlauer Berg housing office"),
+    ("理" * 256, "柏" * 100),
+    ('say "no"\n' * 28, "x"),
+])
+def test_groups_with_long_reasons_and_many_entities_stay_under_the_cap(reason, name):
+    from totalreclaw import blind_tags
+    from totalreclaw.operations import MAX_BATCH_BYTES, MAX_BATCH_GROUP_COUNT, group_payloads_by_size
+
+    facts = [
+        {
+            "text": f"The user signed lease number {i} in Berlin.",
+            "embedding": [0.01 * j for j in range(640)],
+            "reasoning": reason,
+            "entities": [{"name": f"{name} {n}", "type": "place", "role": name} for n in range(8)],
+        }
+        for i in range(30)
+    ]
+    counter = blind_tags.tag_counter(_keys())
+    groups = list(group_payloads_by_size(facts, MAX_BATCH_GROUP_COUNT, MAX_BATCH_BYTES, counter))
+    assert sum(map(len, groups)) == 30
+    for group in groups:
+        real = sum(
+            _real_protobuf_bytes(f["text"], f["embedding"], entities=f["entities"], reasoning=f["reasoning"]) + 200
+            for f in group
+        )
+        assert len(group) == 1 or real <= MAX_BATCH_BYTES, (len(group), real)
