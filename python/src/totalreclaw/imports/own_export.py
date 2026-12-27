@@ -570,7 +570,7 @@ def _last_send_wait(client) -> tuple[float, bool]:
     return max(0.0, (now if wrong else at) + LAST_SEND_WAIT_S - now), wrong
 
 
-async def _wait_for_last_send(client) -> Optional[bool]:
+async def _wait_for_last_send(client, stopped=None) -> Optional[bool]:
     """True if it waited, False if there was nothing to wait for, None while
     another program goes on sending."""
     waited = False
@@ -581,7 +581,12 @@ async def _wait_for_last_send(client) -> Optional[bool]:
             return waited
         waited = True
         logger.warning("import: %s", WAITED_NOTE)
-        await asyncio.sleep(wait)
+        while wait > 0:  # in short steps where the wait can be stopped
+            if stopped and stopped():
+                return True
+            step = wait if stopped is None else min(wait, 1.0)
+            await asyncio.sleep(step)
+            wait -= step
         if _noted(client) == noted:  # nothing was sent meanwhile
             if wrong:  # waited for once, not on every run
                 _note_send(client)
@@ -748,6 +753,7 @@ async def _write(
         def send_at(size: int) -> Any:
             return _noting_sends(client, client.remember_batch(
                 batch, source="import", max_batch_bytes=size, max_single_refusals=SINGLE_REFUSALS,
+                on_operation=lambda: _note_send(client),
             ))
 
         try:
@@ -1046,10 +1052,135 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
             if valid:
                 agreed_sensitive = agreed_sensitive | yes_sensitive
 
-    unreadable: list[str] = []
+    asker = pii._asker.get()
     # Only a run waits.
     early = not valid and _last_send_wait(client)[0] > 0
     waited = False
+
+    async def proceed(background: Optional["_Run"] = None):
+        """Reads the account, and then previews or writes."""
+        unreadable: list[str] = []
+        existing = await client.export_all(unreadable=unreadable)
+        # Also what this process wrote and the index may not show yet.
+        # Of them, only a confirmed write counts as stored.
+        pending = ledger_for(client).pending_ids()
+        confirmed, waiting = [], []
+        for fact_id, blob, _ in ledger_for(client).blobs():
+            (waiting if fact_id in pending else confirmed).append(_written_entry(blob))
+        have = _held(list(existing) + confirmed)
+        unsure = _held(waiting)
+        # Without a valid token nothing is left in by name: the preview lists it all.
+        sorted_ = _sort(
+            client, file["memories"], have, unsure,
+            agreed_sensitive if valid else set(),
+            grant["found"] if valid else set(),
+        )
+        if sorted_ is None:
+            return _refuse(
+                "check_took_too_long",
+                "Checking this file takes too long. Nothing was imported. Split the file and import the parts.",
+            )
+
+        try:
+            status = await client.status()
+            tier, limit, used = status.tier, status.free_writes_limit, status.free_writes_used
+        except Exception as e:  # noqa: BLE001 - the gate then refuses
+            logger.warning("import: no billing answer (%s)", type(e).__name__)
+            tier = limit = used = None
+        gate = json.loads(totalreclaw_core.own_export_gate(True, tier, limit, used, len(sorted_["to_store"])))
+
+        found_before = set(grant["found"]) if valid else set()
+
+        def issue(confirmed: bool, found: set = frozenset()) -> str:
+            token = pii.confirmations.issue(_CATEGORY, digest, conversation_id)
+            _grants[token] = {
+                "digest": digest, "conversation": conversation_id, "asker": asker,
+                "at": time.time(), "confirmed": confirmed,
+                "sensitive": set(agreed_sensitive) if confirmed else set(),
+                "found": found_before | set(found),
+            }
+            while len(_grants) > pii.CONFIRM_TOKEN_MAX_LIVE:
+                _grants.pop(next(iter(_grants)))
+            return token
+
+        def monthly(fits: int, over: int) -> dict:
+            return {"limit": limit, "used": used, "this_import_uses": fits, "do_not_fit": over}
+
+        notes = _file_notes(file, len(unreadable))
+        if waited:
+            notes.insert(0, WAITED_NOTE)
+        if early:
+            notes.insert(0, NOT_COUNTED_NOTE)
+        to_store = sorted_["to_store"]
+        if ledger_entries(client):
+            notes.append(
+                "Memories you forgot are checked by their words now. A last check by meaning runs during "
+                "the import, so a few more may be left out then."
+            )
+        if not to_store:
+            left_out = sorted_["forgotten"] or sorted_["sensitive"]
+            complete, finished, ending = _ending(file, sorted_, 0, sorted_["unsure"])
+            if sorted_["forgotten"]:
+                notes.append(REMEMBER_ONE)
+            return {
+                "success": True, "complete": complete, "finished": finished, "imported": 0,
+                **_counts(file, sorted_),
+                **({"confirm_token": issue(False)} if left_out else {}),
+                "notes": notes,
+                "message": f"There is nothing new to import from this file. {ending}".rstrip(),
+            }
+        if not gate.get("allowed"):
+            return {
+                "success": False, "complete": False, "finished": False, "imported": 0, "error": gate.get("reason"),
+                **_counts(file, sorted_),
+                "to_import": len(to_store),
+                "message": PLAN_REFUSALS.get(gate.get("reason"), "Your plan does not allow this import."),
+            }
+        fits = gate.get("fits", len(to_store))
+        over = len(to_store) - fits
+
+        notes += _cut_notes(to_store[:fits])
+        if not valid:
+            if sorted_["forgotten"]:
+                notes.append(REMEMBER_ONE)
+            return {
+                "success": True, "preview": True, "imported": 0, **_counts(file, sorted_),
+                "to_import": len(to_store), "monthly": monthly(fits, over), "notes": notes,
+                "confirm_token": issue(False),
+                "next_step": (
+                    "Nothing was imported yet. Tell the user these numbers and ask. Only after they answer "
+                    "in a later message, call again with the same file_path and this confirm_token. To also "
+                    "store a sensitive memory that was left out, the user must name it: pass its n in "
+                    "include_sensitive."
+                ),
+            }
+
+        try:
+            get_embedding("ready")
+        except Exception as e:  # noqa: BLE001 - nothing is written without the model
+            logger.warning("import: the search model did not load (%s)", type(e).__name__)
+            return {
+                "success": False, "complete": False, "finished": False, "imported": 0,
+                "error": "model_not_loaded", "confirm_token": issue(True), "message": MODEL_NOT_LOADED,
+            }
+        if background is not None:  # the run that waited goes on with the writes
+            items = to_store[:fits]
+            background.total = len(items)
+            _save(background.import_id, total_chunks=len(items), batch_total=len(items))
+            written = await _write(client, items, sorted_["status_of"], background)
+            return _report(
+                file, sorted_, written, over, notes, {**monthly(fits, over), "this_import_uses": written["stored"]},
+                background=background.halted() and written["left"] > 0,
+            )
+        if len(to_store[:fits]) > INLINE_MAX:
+            return _start(client, file, sorted_, to_store[:fits], over, notes, monthly(fits, over),
+                          digest, conversation_id, account, chat, still_paired, held)
+        written = await _write(client, to_store[:fits], sorted_["status_of"])
+        out = _report(file, sorted_, written, over, notes, monthly(written["stored"], over))
+        if out["not_yet_imported"] or written["not_stored"] or written["unconfirmed"] or written["forgotten"]:
+            out["confirm_token"] = issue(True, {i["n"] for i in written["forgotten"]})
+        return out
+
     if valid:
         # Before the wait, so that no import of this computer sends during it.
         import_id = str(uuid.uuid4())
@@ -1057,6 +1188,23 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
         if release is None:
             return _refuse("import_already_running", ALREADY_RUNNING)
         held.append((release, import_id))
+        if len(file["memories"]) > INLINE_MAX and _last_send_wait(client)[0]:
+            waited = True
+
+            async def wait_and_go(run: "_Run") -> dict:
+                if await _wait_for_last_send(client, run.halted) is None:
+                    return _refuse("import_already_running", ALREADY_RUNNING)
+                if run.halted():
+                    return {
+                        "success": False, "imported": 0, "complete": False, "finished": False,
+                        "message": f"The import stopped before anything was stored. {KEEP_FILE}",
+                    }
+                return await proceed(run)
+
+            run = _Run(import_id, account, conversation_id, asker, len(file["memories"]), digest=digest,
+                       chat=chat or ("session", conversation_id), paired=still_paired)
+            _launch(run, wait_and_go, held.pop()[0])  # the run releases the lock
+            return {**_progress_answer(run), "notes": [WAITED_NOTE]}
         waited = await _wait_for_last_send(client)
         if waited is None:
             return _refuse("import_already_running", ALREADY_RUNNING)
@@ -1064,117 +1212,7 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
             return _refuse(
                 "account_changed", "The account changed while the import waited. Nothing was imported.",
             )
-    existing = await client.export_all(unreadable=unreadable)
-    # Also what this process wrote and the index may not show yet.
-    # Of them, only a confirmed write counts as stored.
-    pending = ledger_for(client).pending_ids()
-    confirmed, waiting = [], []
-    for fact_id, blob, _ in ledger_for(client).blobs():
-        (waiting if fact_id in pending else confirmed).append(_written_entry(blob))
-    have = _held(list(existing) + confirmed)
-    unsure = _held(waiting)
-    # Without a valid token nothing is left in by name: the preview lists it all.
-    sorted_ = _sort(
-        client, file["memories"], have, unsure,
-        agreed_sensitive if valid else set(),
-        grant["found"] if valid else set(),
-    )
-    if sorted_ is None:
-        return _refuse(
-            "check_took_too_long",
-            "Checking this file takes too long. Nothing was imported. Split the file and import the parts.",
-        )
-
-    try:
-        status = await client.status()
-        tier, limit, used = status.tier, status.free_writes_limit, status.free_writes_used
-    except Exception as e:  # noqa: BLE001 - the gate then refuses
-        logger.warning("import: no billing answer (%s)", type(e).__name__)
-        tier = limit = used = None
-    gate = json.loads(totalreclaw_core.own_export_gate(True, tier, limit, used, len(sorted_["to_store"])))
-
-    found_before = set(grant["found"]) if valid else set()
-
-    def issue(confirmed: bool, found: set = frozenset()) -> str:
-        token = pii.confirmations.issue(_CATEGORY, digest, conversation_id)
-        _grants[token] = {
-            "digest": digest, "conversation": conversation_id, "asker": pii._asker.get(),
-            "at": time.time(), "confirmed": confirmed,
-            "sensitive": set(agreed_sensitive) if confirmed else set(),
-            "found": found_before | set(found),
-        }
-        while len(_grants) > pii.CONFIRM_TOKEN_MAX_LIVE:
-            _grants.pop(next(iter(_grants)))
-        return token
-
-    def monthly(fits: int, over: int) -> dict:
-        return {"limit": limit, "used": used, "this_import_uses": fits, "do_not_fit": over}
-
-    notes = _file_notes(file, len(unreadable))
-    if waited:
-        notes.insert(0, WAITED_NOTE)
-    if early:
-        notes.insert(0, NOT_COUNTED_NOTE)
-    to_store = sorted_["to_store"]
-    if ledger_entries(client):
-        notes.append(
-            "Memories you forgot are checked by their words now. A last check by meaning runs during "
-            "the import, so a few more may be left out then."
-        )
-    if not to_store:
-        left_out = sorted_["forgotten"] or sorted_["sensitive"]
-        complete, finished, ending = _ending(file, sorted_, 0, sorted_["unsure"])
-        if sorted_["forgotten"]:
-            notes.append(REMEMBER_ONE)
-        return {
-            "success": True, "complete": complete, "finished": finished, "imported": 0,
-            **_counts(file, sorted_),
-            **({"confirm_token": issue(False)} if left_out else {}),
-            "notes": notes,
-            "message": f"There is nothing new to import from this file. {ending}".rstrip(),
-        }
-    if not gate.get("allowed"):
-        return {
-            "success": False, "complete": False, "finished": False, "imported": 0, "error": gate.get("reason"),
-            **_counts(file, sorted_),
-            "to_import": len(to_store),
-            "message": PLAN_REFUSALS.get(gate.get("reason"), "Your plan does not allow this import."),
-        }
-    fits = gate.get("fits", len(to_store))
-    over = len(to_store) - fits
-
-    notes += _cut_notes(to_store[:fits])
-    if not valid:
-        if sorted_["forgotten"]:
-            notes.append(REMEMBER_ONE)
-        return {
-            "success": True, "preview": True, "imported": 0, **_counts(file, sorted_),
-            "to_import": len(to_store), "monthly": monthly(fits, over), "notes": notes,
-            "confirm_token": issue(False),
-            "next_step": (
-                "Nothing was imported yet. Tell the user these numbers and ask. Only after they answer "
-                "in a later message, call again with the same file_path and this confirm_token. To also "
-                "store a sensitive memory that was left out, the user must name it: pass its n in "
-                "include_sensitive."
-            ),
-        }
-
-    try:
-        get_embedding("ready")
-    except Exception as e:  # noqa: BLE001 - nothing is written without the model
-        logger.warning("import: the search model did not load (%s)", type(e).__name__)
-        return {
-            "success": False, "complete": False, "finished": False, "imported": 0,
-            "error": "model_not_loaded", "confirm_token": issue(True), "message": MODEL_NOT_LOADED,
-        }
-    if len(to_store[:fits]) > INLINE_MAX:
-        return _start(client, file, sorted_, to_store[:fits], over, notes, monthly(fits, over),
-                      digest, conversation_id, account, chat, still_paired, held)
-    written = await _write(client, to_store[:fits], sorted_["status_of"])
-    out = _report(file, sorted_, written, over, notes, monthly(written["stored"], over))
-    if out["not_yet_imported"] or written["not_stored"] or written["unconfirmed"] or written["forgotten"]:
-        out["confirm_token"] = issue(True, {i["n"] for i in written["forgotten"]})
-    return out
+    return await proceed()
 
 
 # ── A large import runs in the background ─────────────────────────────────
@@ -1313,24 +1351,20 @@ def _take_lock(client, import_id: str):
     return release
 
 
-def _start(client, file, sorted_, items, over, notes, monthly, digest, conversation_id, account,
-           chat, still_paired, held) -> dict:
+def _launch(run: "_Run", answer, release) -> None:
+    """Starts *run*: ``answer(run)`` in the background, under the lock that
+    *release* frees. No yes given before stands from here on."""
     from totalreclaw.agent.loop_runner import submit_background
 
     from .state import ImportState, write_import_state
 
-    release, import_id = held.pop()  # the run releases it when it ends
-    _drop_grants(digest)
-    run = _Run(import_id, account, conversation_id, pii._asker.get(), len(items), digest=digest,
-               chat=chat or ("session", conversation_id), paired=still_paired)
+    _drop_grants(run.digest)
     now = datetime.now(timezone.utc).isoformat()
 
     async def work() -> None:
         leave_call()  # a silent read of the call that started it is not its own
         try:
-            written = await _write(client, items, sorted_["status_of"], run)
-            run.answer = _report(file, sorted_, written, over, notes, {**monthly, "this_import_uses": written["stored"]},
-                                 background=run.halted() and written["left"] > 0)
+            run.answer = await answer(run)
         finally:
             end()
 
@@ -1341,9 +1375,9 @@ def _start(client, file, sorted_, items, over, notes, monthly, digest, conversat
                 "success": False, "status": "stopped", "imported": run.stored, "complete": False,
                 "finished": False, "message": f"The import stopped: {run.stored} are stored. {KEEP_FILE}",
             }
-        finished = run.answer["finished"]
+        finished = run.answer.get("finished", False)
         run.answer.setdefault("status", "stopped" if run.halted() and not finished else "done")
-        _save(import_id, status="completed" if finished else "aborted" if run.stop else "failed",
+        _save(run.import_id, status="completed" if finished else "aborted" if run.stop else "failed",
               facts_stored=run.stored)
 
     def done(task) -> None:
@@ -1354,8 +1388,8 @@ def _start(client, file, sorted_, items, over, notes, monthly, digest, conversat
     try:
         # announced: no other chat is told about this import.
         write_import_state(ImportState(
-            import_id=import_id, source=SOURCE, status="running", started_at=now, last_updated=now,
-            total_chunks=len(items), batch_total=len(items), announced=True,
+            import_id=run.import_id, source=SOURCE, status="running", started_at=now, last_updated=now,
+            total_chunks=run.total, batch_total=run.total, announced=True,
         ))
         coro = work()
         try:
@@ -1366,8 +1400,22 @@ def _start(client, file, sorted_, items, over, notes, monthly, digest, conversat
     except BaseException:
         release()
         raise
-    _runs[account] = run
+    _runs[run.account] = run
     run.task.add_done_callback(done)
+
+
+def _start(client, file, sorted_, items, over, notes, monthly, digest, conversation_id, account,
+           chat, still_paired, held) -> dict:
+    release, import_id = held.pop()  # the run releases it when it ends
+    run = _Run(import_id, account, conversation_id, pii._asker.get(), len(items), digest=digest,
+               chat=chat or ("session", conversation_id), paired=still_paired)
+
+    async def write(run: "_Run") -> dict:
+        written = await _write(client, items, sorted_["status_of"], run)
+        return _report(file, sorted_, written, over, notes, {**monthly, "this_import_uses": written["stored"]},
+                       background=run.halted() and written["left"] > 0)
+
+    _launch(run, write, release)
     return {**_progress_answer(run), "monthly": monthly, "notes": notes, "message": (
         f"The import started and runs in the background: 0 of {run.total:,}, NOT finished. Call this "
         f"again later to see the progress. It stops if Hermes stops, and a one-shot command ends before "

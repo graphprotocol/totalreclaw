@@ -1106,3 +1106,55 @@ def test_the_time_is_written_while_a_send_runs(env, monkeypatch):
     monkeypatch.setattr(operations, "build_and_send_userop_batch", slow)
     _yes(env)
     assert len(noted) > 4
+
+
+def test_a_large_import_waits_in_the_background(background, monkeypatch):
+    env, gate = background
+    gate.set()
+    monkeypatch.setattr(own_export, "LAST_SEND_WAIT_S", 1.0)
+    _last_send(env).write_text(str(int(time.time() * 1000)))
+    started_at = time.monotonic()
+    preview, started = _import(env, _many())
+    assert time.monotonic() - started_at < 0.9  # neither call waited
+    assert preview["notes"][0] == own_export.NOT_COUNTED_NOTE
+    assert started["status"] == "running" and started["notes"] == [own_export.WAITED_NOTE] and env[1] == []
+    run = next(iter(own_export._runs.values()))
+    assert own_export._take_lock(env[0], "x") is None
+    _wait(run)
+    assert run.answer["imported"] == 30 and run.answer["finished"] and run.answer["status"] == "done"
+    assert read_import_state(run.import_id).status == "completed"
+
+
+def test_a_stop_ends_the_wait(background, monkeypatch):
+    env, gate = background
+    gate.set()
+    monkeypatch.setattr(own_export, "LAST_SEND_WAIT_S", 30.0)
+    _last_send(env).write_text(str(int(time.time() * 1000)))
+    _import(env, _many())
+    run = next(iter(own_export._runs.values()))
+    assert own_export.abort(run.import_id, CONV)["aborted"]
+    run.task.result(timeout=5)
+    time.sleep(0.1)
+    assert env[1] == [] and run.answer["imported"] == 0 and run.answer["status"] == "stopped"
+    assert read_import_state(run.import_id).status == "aborted"
+    release = own_export._take_lock(env[0], "x")
+    assert release is not None
+    release()
+
+
+def test_the_time_is_written_after_each_operation(env, monkeypatch):
+    events: list = []
+    monkeypatch.setattr(own_export, "_note_send", lambda client: events.append("time"))
+
+    async def send(**kw):
+        events.append("operation")
+        return "0xhash"
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", send)
+    _yes(env)
+    preview = _run(env, content=_many(20))
+    _answer()
+    events.clear()
+    _run(env, content=_many(20), confirm_token=preview["confirm_token"])
+    assert events.count("operation") == 2
+    assert all(events[i + 1] == "time" for i, e in enumerate(events) if e == "operation") and events[0] == "time"
