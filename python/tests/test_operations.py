@@ -405,6 +405,25 @@ class TestExportCompleteness:
         assert entry["timestamp"] == "2026-03-29 10:00:00 UTC" and entry["importance"] == 8
 
     @pytest.mark.asyncio
+    async def test_session_summary_content_in_metadata(self, keys):
+        meta = {
+            "session_summary": "Planned the trip and booked two nights",
+            "key_outcomes": ["booked"], "open_threads": ["train times"],
+            "lessons": ["book early"], "files_affected": ["trip.md"], "session_id": "s-1",
+        }
+        doc = {
+            "id": "a", "text": "Autumn trip", "type": "summary", "source": "derived",
+            "schema_version": "1.0", "metadata": meta, "confidence": 0.9,
+            "expires_at": "2027-01-01T00:00:00Z", "superseded_by": "old",
+        }
+        (entry,) = await export_facts(
+            keys, OWNER, _paged_relay([_export_row(keys.encryption_key, "a", doc)], 10)
+        )
+        assert entry["metadata"] == meta and entry["session_id"] == "s-1"
+        for name in ("confidence", "expires_at", "superseded_by"):
+            assert entry[name] == doc[name]
+
+    @pytest.mark.asyncio
     async def test_old_short_key_memory(self, keys):
         doc = {"t": "Likes tea", "c": "pref", "i": 6, "e": [{"n": "tea", "tp": "drink"}]}
         relay = _paged_relay([_export_row(keys.encryption_key, "a", doc)], 10)

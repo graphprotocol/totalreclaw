@@ -2567,6 +2567,14 @@ def _export_entry(fact_id: str, fact: dict, key: bytes) -> Optional[dict]:
         ]
     if isinstance(entities, list) and entities:
         entry["entities"] = entities
+    for name in ("confidence", "expires_at", "superseded_by"):
+        val = raw.get(name)
+        if val is not None and val != "":
+            entry[name] = val
+    # As stored: a session summary keeps content here, and its text can be only
+    # a title.
+    if isinstance(raw.get("metadata"), dict) and raw["metadata"]:
+        entry["metadata"] = raw["metadata"]
     # H14 — mark pinned facts (same test as get_fact_pin_status).
     try:
         if _core.is_pinned_claim(decrypted_blob) or _has_raw_pin_sentinel(decrypted_blob):
