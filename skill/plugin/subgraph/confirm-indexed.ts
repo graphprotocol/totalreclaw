@@ -132,7 +132,7 @@ export async function confirmIndexed(
     options.poster ??
     (async (url, b, h) => {
       const r = await fetch(url, { method: 'POST', headers: h, body: b, signal: AbortSignal.timeout(12_000) });
-      noteRelayStatus(r.status);
+      noteRelayStatus(r.status, url);
       return { ok: r.ok, status: r.status, text: () => r.text() };
     });
 

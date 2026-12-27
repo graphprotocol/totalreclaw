@@ -68,18 +68,25 @@ plugin.register({
 
 const call = async (name: string, params: unknown) =>
   (await tools.find((t) => t.name === name)!.execute('c1', params)).content[0].text;
-const turn = async (sessionId: string) =>
-  JSON.stringify((await hooks.get('before_prompt_build')!({ prompt: 'where do I live?', messages: [] }, { sessionKey: 'agent:main:main', sessionId })) ?? null);
+const turn = async (sessionId: string, runId?: string) =>
+  JSON.stringify((await hooks.get('before_prompt_build')!({ prompt: 'where do I live?', messages: [] }, { sessionKey: 'agent:main:main', sessionId, runId })) ?? null);
 const told = TOO_OLD.split('.')[0];
 
+// The first refused read is the turn's own recall: nothing has set the flag yet.
+assert.ok((await turn('s1')).includes(told), 'automatic recall says it');
+assert.ok(!(await turn('s1')).includes(told), 'once per session');
 const searched = await call('memory_search', { query: 'where do I live' });
 assert.ok(searched.includes(told), `memory_search says to update: ${searched.slice(0, 300)}`);
 assert.ok(!/"results":\s*\[\]/.test(searched), 'not an empty result');
 const saved = await call('memory_save', { text: 'I live in Porto' });
 assert.ok(saved.includes(told), `memory_save says to update: ${saved.slice(0, 300)}`);
-assert.ok((await turn('s1')).includes(told), 'automatic recall says it');
-assert.ok(!(await turn('s1')).includes(told), 'once per session');
+// A run that is built again (a model retry) gets it again.
+assert.ok((await turn('s3', 'r1')).includes(told) && (await turn('s3', 'r1')).includes(told), 'again for the same run');
+assert.ok(!(await turn('s3', 'r2')).includes(told), 'not for the next run');
 assert.ok((await turn('s2')).includes(told), 'and again in the next session');
+const { withoutInjectedBlocks } = await import('./extraction/injected-blocks.js');
+const line = (JSON.parse(await turn('s4')) as { prependContext: string }).prependContext.split('\n')[0];
+assert.equal(withoutInjectedBlocks(`${line}\nmy question`).trim(), 'my question', 'the line is not captured');
 assert.ok(guarded > 0, 'the relay was asked');
 assert.deepEqual(unmarked, [], 'every request carries the scheme header');
 

@@ -9,9 +9,12 @@ export const TOO_OLD =
 
 let refused = false;
 
-/** Called with every answer of the relay. */
-export function noteRelayStatus(status: number): void {
-  if (status === 426) refused = true;
+/**
+ * Called with every answer of the relay. Only its two guarded paths count: the
+ * same helpers also call the public chain RPC, whose 426 means nothing here.
+ */
+export function noteRelayStatus(status: number, url: string): void {
+  if (status === 426 && /\/v1\/(subgraph|bundler)(\?|$)/.test(url)) refused = true;
 }
 
 export const relayTooOld = (): boolean => refused;

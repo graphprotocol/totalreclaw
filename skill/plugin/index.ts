@@ -1856,7 +1856,7 @@ async function migrationGqlQuery<T>(
       headers,
       body: JSON.stringify({ query, variables }),
     });
-    noteRelayStatus(response.status);
+    noteRelayStatus(response.status, endpoint);
     if (!response.ok) return null;
     const json = await response.json() as { data?: T; errors?: unknown[] };
     return json.data ?? null;
@@ -2640,7 +2640,7 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
     warn: (message) => process.stderr.write(`${message}\n`),
   });
   // Nothing goes to the model that could not be saved (also: a new user not registered yet).
-  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
+  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: relayTooOld() ? TOO_OLD : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
@@ -4337,7 +4337,7 @@ const plugin = {
               text:
                 `TotalReclaw onboarding state: ${stateLabel}.\n` +
                 (stateLabel === 'active'
-                  ? 'Memory tools are active on this machine.'
+                  ? relayTooOld() ? TOO_OLD : 'Memory tools are active on this machine.'
                   : 'Memory tools are gated. Run `openclaw totalreclaw onboard` (local) or `openclaw totalreclaw pair` (remote) to complete setup.') +
                 (memoryCore ? `\n${memoryCore}` : '') +
                 (noModelReason() ? `\nAutomatic memory is off. ${noModelReason()}` : agentsOffNotes().map((note) => `\n${note}`).join('')) +
@@ -5172,13 +5172,14 @@ const plugin = {
 
     /** Sessions whose running turn was asked for the group notice, with the run. */
     const noticeAsked = new Map<string, string | undefined>();
-    const toldTooOld = new Set<string>();
-    /** Instead of anything recalled: said once per session. */
+    /** Sessions told that this version is too old, with the run that was told. */
+    const toldTooOld = new Map<string, string | undefined>();
+    /** Once per session; a run that is built again gets it again. */
     const tooOldNotice = (ctx: unknown) => {
-      const c = ctx as { sessionKey?: string; sessionId?: string } | undefined;
+      const c = ctx as { sessionKey?: string; sessionId?: string; runId?: string } | undefined;
       const session = `${c?.sessionKey ?? ''} ${c?.sessionId ?? ''}`;
-      if (toldTooOld.has(session)) return undefined;
-      toldTooOld.add(session);
+      if (toldTooOld.has(session) && (!c?.runId || toldTooOld.get(session) !== c.runId)) return undefined;
+      toldTooOld.set(session, c?.runId);
       api.logger.warn(`Automatic recall: ${TOO_OLD}`);
       return { prependContext: `TotalReclaw memory is not available. Tell the user: "${TOO_OLD}" Do not say that there are no memories.` };
     };
@@ -5204,7 +5205,12 @@ const plugin = {
           return withDigest(withDigest(found, digest), notice);
         });
         // This turn's own reads can be the first ones refused.
-        if (relayTooOld()) return tooOldNotice(ctx);
+        // What else was built (welcome, billing) still goes out after it.
+        if (relayTooOld()) {
+          const told = tooOldNotice(ctx);
+          if (told) return { prependContext: `${told.prependContext}\n${(built as { prependContext?: string } | undefined)?.prependContext ?? ''}` };
+          return built;
+        }
         // The one-time notice about groups: only in the owner's own direct chat.
         const c = ctx as { trigger?: string; sessionKey?: string; runId?: string } | undefined;
         const ownerReads =

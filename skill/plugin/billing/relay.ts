@@ -77,7 +77,7 @@ export async function relayFetch(opts: {
   if (opts.body !== undefined) init.body = opts.body;
   if (opts.signal !== undefined) init.signal = opts.signal;
   const response = await fetch(opts.url, init);
-  noteRelayStatus(response.status);
+  noteRelayStatus(response.status, opts.url);
   return response;
 }
 
