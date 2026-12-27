@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 SOURCE = "totalreclaw"
 MAX_FILE_BYTES = 50 * 1024 * 1024
+#: A check of the file that takes longer is given up: hosts stop waiting.
+SORT_BUDGET_S = 40.0
 #: After this long, a call reports and asks to be called again.
 TIME_BUDGET_S = 40.0
 LISTED = 20
@@ -163,15 +165,17 @@ def _words(entries: list[dict]) -> list[dict]:
     return [{k: v for k, v in e.items() if k != "embedding"} for e in entries]
 
 
-def _restates(item: dict, entries: list[dict], words_only: bool = False) -> bool:
+def _restates(
+    item: dict, entries: list[dict], words_only: bool = False, listed: Optional[tuple] = None,
+) -> bool:
     """*words_only*: core's word rules, with no embedding (the preview). A text
     with no vector of its own is compared by its words."""
     memory = item["memory"]
-    words = _words(entries)
+    words, as_json = listed or (_words(entries), None)
 
     def hit(text: str, embedding: Optional[list]) -> bool:
         if words_only:
-            return core_check(text, None, words) is not None
+            return core_check(text, None, words, as_json) is not None
         return write_hit(text, embedding, entries if embedding else words) is not None
 
     if hit(memory["text"], item.get("embedding")):
@@ -289,27 +293,29 @@ def _fill_missing(items: list[dict]) -> None:
     """An entry without a type takes the type of a later copy that has one, and
     an episode without a date its date: else the second run of the same file
     finds no match for what was stored and stores it again."""
-    later = _Known()
+    typed: dict = {}  # text -> the nearest later memory with a type
+    dated: dict = {}  # text -> the nearest later episode with a day
     for item in reversed(items):
         facts, memory = item["facts"], item["memory"]
-        if not facts["type"]:
-            for found, other in reversed(later.matches(facts)):
-                if found["type"]:
-                    memory = {**memory, "type": other["memory"]["type"]}
-                    if found["type"] == "summary" and not memory.get("metadata"):
-                        memory["metadata"] = other["memory"].get("metadata")
-                    break
-        if (memory.get("type") == "episode") and not facts["day"]:
-            for found, other in reversed(later.matches(_facts_of(memory))):
-                if found["day"]:
-                    memory = {**memory, "created_at": other["memory"]["created_at"]}
-                    break
+        text = facts["text"]
+        if not facts["type"] and text in typed:
+            other = typed[text]
+            memory = {**memory, "type": other["type"]}
+            if other["type"] == "summary" and not memory.get("metadata"):
+                memory["metadata"] = other.get("metadata")
+        if memory.get("type") == "episode" and not facts["day"] and text in dated:
+            memory = {**memory, "created_at": dated[text]}
         if memory is not item["memory"]:
             item["memory"], item["facts"] = memory, _facts_of(memory)
-        later.add(item["facts"], item)
+        if item["facts"]["type"]:
+            typed[text] = memory
+        if item["facts"]["type"] == "episode" and item["facts"]["day"]:
+            dated[text] = memory["created_at"]
 
 
-def _own_status(item: dict, entries: list, yes_sensitive: set, found: set) -> Optional[str]:
+def _own_status(
+    item: dict, entries: list, yes_sensitive: set, found: set, listed: Optional[tuple] = None,
+) -> Optional[str]:
     """Why this memory is left out whatever else the file or account holds:
     ``expired``, ``forget_wish``, ``forgotten``, ``sensitive``, or None."""
     memory, n = item["memory"], item["n"]
@@ -325,7 +331,7 @@ def _own_status(item: dict, entries: list, yes_sensitive: set, found: set) -> Op
     if entries and (
         n in found
         or (bool(memory.get("id")) and any(e.get("id") == memory["id"] for e in entries))
-        or _restates(item, entries, words_only=True)
+        or _restates(item, entries, words_only=True, listed=listed)
     ):
         return "forgotten"
     # One that no run can store is reported as that (the write refuses it).
@@ -355,10 +361,15 @@ def _copies(items: list[dict]) -> tuple[int, int]:
 
 def _sort(
     client, memories: list[dict], have: "_Known", unsure: "_Known", yes_sensitive: set, found: set,
-) -> dict:
+) -> Optional[dict]:
     """*unsure*: writes that are not confirmed. *found*: places an earlier write
     of this import found to restate a forgotten memory. A later copy of a
-    memory to store waits in that one's ``copies`` until it is stored."""
+    memory to store waits in that one's ``copies`` until it is stored. ``None``
+    when the check takes longer than a call may."""
+    started = time.monotonic()
+    entries = ledger_entries(client)
+    words = _words(entries)
+    listed = (words, json.dumps(words))
     out: dict = {
         "to_store": [], "already_there": 0, "unsure": 0, "repeated": 0, "forgotten": [], "sensitive": [],
         "expired": 0, "other_marks": 0, "forget_wish": 0,
@@ -368,6 +379,8 @@ def _sort(
     items = [{"n": n, "memory": m, "facts": _facts_of(m), "copies": []} for n, m in enumerate(memories, start=1)]
     _fill_missing(items)
     for item in items:
+        if time.monotonic() - started >= SORT_BUDGET_S:
+            return None
         facts = item["facts"]
         held = have.matches(facts)
         if any(not _says_more(facts, f) for f, _ in held):
@@ -379,7 +392,7 @@ def _sort(
         elif first := planned.matches(facts):
             first[0][1]["copies"].append(item)
         else:
-            status = out["status_of"](item)
+            status = _own_status(item, entries, yes_sensitive, found, listed)
             if status:  # left out, so the next copy is looked at on its own
                 _leave_out(out, item, status)
                 continue
@@ -886,6 +899,11 @@ async def import_own_export(
         agreed_sensitive if valid else set(),
         grant["found"] if valid else set(),
     )
+    if sorted_ is None:
+        return _refuse(
+            "check_took_too_long",
+            "Checking this file takes too long. Nothing was imported. Split the file and import the parts.",
+        )
 
     try:
         status = await client.status()
@@ -1137,7 +1155,7 @@ def _start(client, file, sorted_, items, over, notes, monthly, digest, conversat
         try:
             written = await _write(client, items, sorted_["status_of"], run)
             run.answer = _report(file, sorted_, written, over, notes, {**monthly, "this_import_uses": written["stored"]},
-                                 background=run.halted())
+                                 background=run.halted() and written["left"] > 0)
         finally:
             end()
 
@@ -1148,9 +1166,10 @@ def _start(client, file, sorted_, items, over, notes, monthly, digest, conversat
                 "success": False, "status": "stopped", "imported": run.stored, "complete": False,
                 "finished": False, "message": f"The import stopped: {run.stored} are stored. {KEEP_FILE}",
             }
-        run.answer.setdefault("status", "stopped" if run.halted() else "done")
-        _save(import_id, status="aborted" if run.stop else
-              "completed" if run.answer["finished"] else "failed", facts_stored=run.stored)
+        finished = run.answer["finished"]
+        run.answer.setdefault("status", "stopped" if run.halted() and not finished else "done")
+        _save(import_id, status="completed" if finished else "aborted" if run.stop else "failed",
+              facts_stored=run.stored)
 
     def done(task) -> None:
         if task.cancelled() and run.answer is None:
@@ -1176,5 +1195,6 @@ def _start(client, file, sorted_, items, over, notes, monthly, digest, conversat
     run.task.add_done_callback(done)
     return {**_progress_answer(run), "monthly": monthly, "notes": notes, "message": (
         f"The import started and runs in the background: 0 of {run.total:,}, NOT finished. Call this "
-        f"again later to see the progress. It stops if Hermes stops. {KEEP_FILE}"
+        f"again later to see the progress. It stops if Hermes stops, and a one-shot command ends before "
+        f"it is done: use a chat that stays open. {KEEP_FILE}"
     )}
