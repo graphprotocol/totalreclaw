@@ -12,6 +12,7 @@ import { forgetNotFoundResponse, pinnedForgetResponse } from '../src/tools/forge
 import { handleUnpinSubgraphWithDeps, type PinOpDeps } from '../src/tools/pin';
 import { handleRetypeWithDeps, type MetadataOpDeps } from '../src/tools/retype';
 import { handleSetScopeWithDeps } from '../src/tools/set-scope';
+import { MOCK_KEYED_TAGS } from './helpers/keyed-fixture';
 
 type Resp = { content: Array<{ type: string; text: string }> };
 const parse = (r: Resp) => JSON.parse(r.content[0].text);
@@ -46,6 +47,7 @@ function makeDeps(pinned: boolean): PinOpDeps & MetadataOpDeps & { submitted: Bu
     submitted,
     owner: '0x1234567890abcdef1234567890abcdef12345678',
     sourceAgent: 'mcp-server',
+    contentFingerprint: () => 'ab'.repeat(32),
     async fetchFactById(id: string) {
       return { id, encryptedBlob: b, encryptedEmbedding: null, decayScore: '0.8', timestamp: '1700000000', isActive: true };
     },
@@ -56,7 +58,7 @@ function makeDeps(pinned: boolean): PinOpDeps & MetadataOpDeps & { submitted: Bu
       return { txHash: '0xdeadbeef', success: true };
     },
     async generateIndices() {
-      return { blindIndices: ['a', 'b'], encryptedEmbedding: 'e' };
+      return { blindIndices: MOCK_KEYED_TAGS, encryptedEmbedding: 'e' };
     },
   } as unknown as PinOpDeps & MetadataOpDeps & { submitted: Buffer[][] };
 }

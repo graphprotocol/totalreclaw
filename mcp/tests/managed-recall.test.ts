@@ -18,7 +18,7 @@ const OWNER = '0x00000000000000000000000000000000000000a1';
 const KEY = Buffer.alloc(32, 7);
 const state = {
   smartAccountAddress: OWNER, serverUrl: 'https://relay.test', authKey: Buffer.alloc(32, 1),
-  encryptionKey: KEY, lshHasher: { hash: () => [] },
+  encryptionKey: KEY, tagger: { queryTrapdoors: () => ['ab'.repeat(32)] },
 };
 const DAY = Date.UTC(2026, 0, 2) / 1000;
 

@@ -12,6 +12,7 @@ import {
 } from '../src/tools/retype';
 import { buildV1ClaimBlob } from '../src/claims-helper';
 import { executeSetScope } from '../src/tools/set-scope';
+import { MOCK_KEYED_TAGS } from './helpers/keyed-fixture';
 
 // ── Tool definition ──────────────────────────────────────────────────────────
 
@@ -147,6 +148,7 @@ function makeDeps(overrides: Partial<MetadataOpDeps> = {}): MetadataOpDeps & { _
   const base: MetadataOpDeps = {
     owner: '0x1234567890abcdef1234567890abcdef12345678',
     sourceAgent: 'mcp-server',
+    contentFingerprint: () => 'ab'.repeat(32),
     async fetchFactById() {
       return null;
     },
@@ -161,7 +163,7 @@ function makeDeps(overrides: Partial<MetadataOpDeps> = {}): MetadataOpDeps & { _
       return { txHash: '0xdeadbeef', success: true };
     },
     async generateIndices() {
-      return { blindIndices: ['mock-1', 'mock-2'], encryptedEmbedding: 'mock-emb' };
+      return { blindIndices: MOCK_KEYED_TAGS, encryptedEmbedding: 'mock-emb' };
     },
   };
   const merged = { ...base, ...overrides } as MetadataOpDeps & { _submitted: Buffer[][] };
@@ -412,7 +414,7 @@ describe('rewrite of older blob shapes (#954)', () => {
       },
       async generateIndices(_text: string, entityNames: string[]) {
         names.push(entityNames);
-        return { blindIndices: ['a'] };
+        return { blindIndices: ['a'.repeat(64)] };
       },
       encryptBlob(pt: string) {
         written = JSON.parse(pt);

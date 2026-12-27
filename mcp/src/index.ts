@@ -43,12 +43,10 @@ import {
   computeAuthKeyHash,
   encrypt,
   decrypt,
-  generateBlindIndices,
-  generateQueryBlindIndices,
-  generateContentFingerprint,
 } from './subgraph/crypto.js';
 import { isDerivablePhrase, type PhraseWarning } from './subgraph/phrase.js';
 import { LSHHasher } from './subgraph/lsh.js';
+import { KeyedTagger } from './subgraph/keyed-tags.js';
 import { generateEmbedding, getEmbeddingDims } from './subgraph/embedding.js';
 import {
   rerank,
@@ -58,7 +56,7 @@ import {
 } from './subgraph/reranker.js';
 import {
   submitFactBatchOnChain,
-  encodeFactProtobuf,
+  encodeRecordKeyed,
   getSubgraphConfig,
   DEFAULT_DATA_EDGE_ADDRESS,
   type FactPayload,
@@ -126,8 +124,6 @@ import {
 } from './tools/set-scope.js';
 import {
   buildV1ClaimBlob,
-  computeEntityTrapdoor,
-  computeEntityTrapdoors,
   isDigestBlob,
   readBlobUnified,
   recallType,
@@ -434,6 +430,8 @@ interface SubgraphState {
    */
   salt: Buffer;
   lshHasher: LSHHasher;
+  /** Makes every search tag and fingerprint that leaves this server. */
+  tagger: KeyedTagger;
   serverUrl: string;
   smartAccountAddress: string;
   /** Chain to write to — resolved verbatim from billing chain_id (#439). */
@@ -546,7 +544,7 @@ function submitBatchForState(state: SubgraphState, payloads: Buffer[], beforeSen
 function sendTracked(
   state: SubgraphState,
   records: FactPayload[],
-  payloads: Buffer[] = records.map(encodeFactProtobuf),
+  payloads: Buffer[] = records.map(encodeRecordKeyed),
   stop: { replaces?: string; blocked?: () => boolean } = {},
 ) {
   return submitTracked({
@@ -646,6 +644,7 @@ async function initSubgraphState(
     dedupKey,
     salt,
     lshHasher,
+    tagger: new KeyedTagger(encryptionKey, dedupKey, lshHasher),
     serverUrl: SERVER_URL,
     smartAccountAddress,
     chainId,
@@ -776,6 +775,7 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
     // Bundle mode carries no salt — see the SubgraphState.salt doc comment.
     salt: Buffer.alloc(0),
     lshHasher,
+    tagger: new KeyedTagger(vault.encryptionKey, vault.dedupKey, lshHasher),
     serverUrl: SERVER_URL,
     smartAccountAddress,
     ...(accountNote ? { accountNote } : {}),
@@ -1202,7 +1202,7 @@ async function rememberSubgraph(
       contentFp: '',
       agentId: 'mcp-server',
     };
-    pendingPayloads.push(encodeFactProtobuf(tombstonePayload));
+    pendingPayloads.push(encodeRecordKeyed(tombstonePayload));
     pendingRecords.push(tombstonePayload);
     return true;
   };
@@ -1229,12 +1229,8 @@ async function rememberSubgraph(
     wantedTombstones = [];
     const before = { results: results.length, payloads: pendingPayloads.length };
     try {
-      // 1. Generate blind indices (word-based)
-      const wordIndices = generateBlindIndices(item.text);
-
-      // 2. Generate embedding and LSH indices
+      // 1. Embedding
       const embedding = embeddings.get(item) ?? await generateEmbedding(item.text);
-      const lshIndices = state.lshHasher.hash(embedding);
 
       // #934: an automatic write that would bring a forgotten fact back is
       // dropped; a forgotten reason is left out and the fact is kept.
@@ -1246,12 +1242,9 @@ async function rememberSubgraph(
         item.reasoning = undefined;
       }
 
-      // 3. Combine word + LSH indices
-      const allIndices = [...wordIndices, ...lshIndices];
-
-      // Write-gate candidate query: a QUERY, so stop-word trapdoors are
-      // dropped. `allIndices` above is stored with the fact and stays as is.
-      const gateQueryIndices = [...generateQueryBlindIndices(item.text), ...lshIndices];
+      // 3. The stored tags, and the trapdoors of the write-gate candidate query
+      const allIndices = state.tagger.factTags(item.text, embedding);
+      const gateQueryIndices = state.tagger.queryTrapdoors(item.text, embedding);
 
       // Explicit remember (single fact or host batch): validate `replaces`,
       // then core decideWrite. A close match writes nothing and returns the
@@ -1404,6 +1397,7 @@ async function rememberSubgraph(
           authKeyHex,
           encryptionKey: state.encryptionKey,
           deps: {
+            entityTag: (name) => state.tagger.entityTag(name),
             searchSubgraph: (owner, trapdoors, maxCandidates, authKey) =>
               searchSubgraph(owner, trapdoors, maxCandidates, state.serverUrl, authKey).then((rows) =>
                 rows.filter((r) => !mayBeRemoved(state, r.id)).map((r) => ({
@@ -1469,7 +1463,7 @@ async function rememberSubgraph(
       const encryptedBlob = encrypt(blobPlaintext, state.encryptionKey);
 
       // 5. Generate content fingerprint for dedup (over plaintext text, not blob)
-      const contentFp = generateContentFingerprint(item.text, state.dedupKey);
+      const contentFp = state.tagger.contentFp(item.text);
 
       // 6. Encrypt the embedding for on-chain storage
       const encryptedEmb = encryptEmbedding(embedding, state.encryptionKey);
@@ -1489,7 +1483,7 @@ async function rememberSubgraph(
       };
 
       // 8. Encode as protobuf and queue for batch submission
-      const protobuf = encodeFactProtobuf(factPayload);
+      const protobuf = encodeRecordKeyed(factPayload);
       const factIndex = pendingPayloads.length;
       pendingPayloads.push(protobuf);
       pendingRecords.push(factPayload);
@@ -1528,7 +1522,7 @@ async function rememberSubgraph(
                   ...factPayload,
                   encryptedBlob: Buffer.from(encrypt(buildBlob(undefined), state.encryptionKey), 'base64').toString('hex'),
                 };
-                pendingPayloads[factIndex] = encodeFactProtobuf(rebuilt);
+                pendingPayloads[factIndex] = encodeRecordKeyed(rebuilt);
                 pendingRecords[factIndex] = rebuilt;
               },
             }
@@ -1720,9 +1714,8 @@ function summaryDepsFor(state: SubgraphState): SummaryDeps {
     list: forgottenOf(state).list,
     owner: state.smartAccountAddress,
     embed: (text) => generateEmbedding(text),
-    lsh: (embedding) => state.lshHasher.hash(embedding),
-    words: (text) => generateBlindIndices(text),
-    fingerprint: (text) => generateContentFingerprint(text, state.dedupKey),
+    tags: (text, embedding) => state.tagger.factTags(text, embedding),
+    fingerprint: (text) => state.tagger.contentFp(text),
     encryptBlob: (plaintext) => Buffer.from(encrypt(plaintext, state.encryptionKey), 'base64').toString('hex'),
     encryptEmbedding: (embedding) => encryptEmbedding(embedding, state.encryptionKey),
     newId: () => crypto.randomUUID(),
@@ -1875,7 +1868,7 @@ async function handleDebriefSubgraph(
         continue;
       }
       const { payload, text, embedding, blob } = prepared;
-      pendingPayloads.push(encodeFactProtobuf(payload));
+      pendingPayloads.push(encodeRecordKeyed(payload));
       pendingRecords.push(payload);
       pendingFactMeta.push({ factId: payload.id, text, embedding, blob });
     } catch (error) {
@@ -1964,17 +1957,13 @@ async function handleRecallSubgraph(
   if (k > 50) k = 50;
 
   try {
-    // 1. Generate blind indices for the query (word + LSH trapdoors)
-    const wordTrapdoors = generateQueryBlindIndices(query.trim());
-    timer.mark('trapdoors');
-
-    // 2. Generate query embedding for LSH trapdoors and cosine reranking
+    // 1. Query embedding, for the similarity trapdoors and cosine reranking
     const queryEmbedding = await generateEmbedding(query.trim(), { isQuery: true });
     timer.mark('embedding');
-    const lshTrapdoors = state.lshHasher.hash(queryEmbedding);
 
-    // 3. Combine trapdoors
-    const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
+    // 2. Trapdoors
+    const allTrapdoors = state.tagger.queryTrapdoors(query.trim(), queryEmbedding);
+    timer.mark('trapdoors');
 
     // 4. Search the subgraph
     const maxCandidates = getMaxCandidatePool(k);
@@ -2287,12 +2276,8 @@ async function handleForgetSubgraph(
             encryptBlob: (plaintext) => Buffer.from(encrypt(plaintext, state.encryptionKey), 'base64').toString('hex'),
             encryptEmbedding: (embedding) => encryptEmbedding(embedding, state.encryptionKey),
             embed: (text) => generateEmbedding(text),
-            tags: (text, embedding, entityNames) => [
-              ...generateBlindIndices(text),
-              ...(embedding ? state.lshHasher.hash(embedding) : []),
-              ...computeEntityTrapdoors(entityNames.map((name) => ({ name, type: 'concept' as const }))),
-            ],
-            fingerprint: (text) => generateContentFingerprint(text, state.dedupKey),
+            tags: (text, embedding, entityNames) => state.tagger.factTags(text, embedding ?? undefined, entityNames),
+            fingerprint: (text) => state.tagger.contentFp(text),
             cosine: cosineSimilarity,
             newId: () => crypto.randomUUID(),
           },
@@ -2413,21 +2398,19 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
       });
       return { txHash: batchResult.txHash, success: batchResult.success };
     },
+    contentFingerprint: (text: string) => state.tagger.contentFp(text),
     generateIndices: async (text: string, entityNames: string[]) => {
       if (!text) return { blindIndices: [] };
-      const wordIndices = generateBlindIndices(text);
-      let lshIndices: string[] = [];
+      let embedding: number[] | undefined;
       let encryptedEmbedding: string | undefined;
       try {
-        const embedding = await generateEmbedding(text);
-        lshIndices = state.lshHasher.hash(embedding);
+        embedding = await generateEmbedding(text);
         encryptedEmbedding = encryptEmbedding(embedding, state.encryptionKey);
       } catch {
         // Best-effort: if embedding fails, word trapdoors alone still surface the claim.
       }
-      const entityTrapdoors = entityNames.map((n) => computeEntityTrapdoor(n));
       return {
-        blindIndices: [...wordIndices, ...lshIndices, ...entityTrapdoors],
+        blindIndices: state.tagger.factTags(text, embedding, entityNames),
         encryptedEmbedding,
       };
     },
@@ -2458,6 +2441,7 @@ function buildMetadataOpDepsFromState(state: SubgraphState): MetadataOpDeps {
     encryptBlob: pinDeps.encryptBlob,
     submitBatch: pinDeps.submitBatch,
     generateIndices: pinDeps.generateIndices,
+    contentFingerprint: pinDeps.contentFingerprint,
     confirmIndexed: pinDeps.confirmIndexed,
     recordWrites: pinDeps.recordWrites,
   };

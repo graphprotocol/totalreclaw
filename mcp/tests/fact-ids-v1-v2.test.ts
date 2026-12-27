@@ -169,6 +169,7 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('fact ids on DataEdge %s', (version
     const deps: PinOpDeps & MetadataOpDeps = {
       owner: OWNER,
       sourceAgent: 'mcp-server',
+      contentFingerprint: () => 'ab'.repeat(32),
       fetchFactById: createRewriteLookup({
         owner: OWNER, cache, retry: { totalMs: 0 }, log: () => {},
         lookupSubgraph: (id) => lookupFactById(OWNER, id, RELAY, AUTH),

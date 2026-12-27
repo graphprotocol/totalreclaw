@@ -18,7 +18,7 @@ import {
   type RecentWriteInput,
   type Rewrite,
 } from '../subgraph/recent-writes.js';
-import { encodeFactProtobuf } from '../subgraph/store.js';
+import { encodeRecordKeyed } from '../subgraph/store.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import {
   VALID_MEMORY_TYPES_V1,
@@ -141,6 +141,8 @@ export interface MetadataOpDeps {
    * forget running beside it stops the write (#934).
    */
   submitBatch: (protobufPayloads: Buffer[], rewrite: Rewrite) => Promise<{ txHash: string; success: boolean }>;
+  /** The v2 fingerprint of a claim's text, for its rewritten row. */
+  contentFingerprint: (text: string) => string;
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
@@ -497,12 +499,12 @@ export async function executeMetadataOp<T>(
     blindIndices: trapdoors.blindIndices,
     decayScore: liveDecayScore(), // live fact = 1.0 (#789; was 0.85)
     source: `mcp_${opName}`,
-    contentFp: '',
+    contentFp: deps.contentFingerprint(extracted.text),
     agentId: deps.sourceAgent,
     encryptedEmbedding: trapdoors.encryptedEmbedding,
   };
 
-  const payloads = [encodeFactProtobuf(tombstonePayload), encodeFactProtobuf(newPayload)];
+  const payloads = [encodeRecordKeyed(tombstonePayload), encodeRecordKeyed(newPayload)];
 
   // 8. Submit
   try {

@@ -379,8 +379,7 @@ describe('a new summary', () => {
     list,
     owner: '0xabc',
     embed: async (text) => [text.length, 1],
-    lsh: (e) => [`lsh:${e[0]}`],
-    words: (text) => text.toLowerCase().split(/\W+/).filter(Boolean).map((w) => `w:${w}`),
+    tags: (text, e) => [...text.toLowerCase().split(/\W+/).filter(Boolean).map((w) => `w:${w}`), `lsh:${e[0]}`],
     fingerprint: (text) => `fp:${text}`,
     encryptBlob: (p) => Buffer.from(p).toString('hex'),
     encryptEmbedding: (e) => JSON.stringify(e),
@@ -416,8 +415,9 @@ describe('a new summary', () => {
 // ── One call, several UserOps: the bundler refuses one over 120,000 bytes ──
 
 const { LSHHasher } = require('../src/subgraph/lsh') as typeof import('../src/subgraph/lsh');
+const { KeyedTagger } = require('../src/subgraph/keyed-tags') as typeof import('../src/subgraph/keyed-tags');
 const chain = require('../src/subgraph/crypto') as typeof import('../src/subgraph/crypto');
-const { encodeFactProtobuf } = require('../src/subgraph/protobuf') as typeof import('../src/subgraph/protobuf');
+const { encodeRecordKeyed } = require('../src/subgraph/protobuf') as typeof import('../src/subgraph/protobuf');
 const { RelayBusyError } = require('../src/subgraph/relay-busy') as typeof import('../src/subgraph/relay-busy');
 const { encodeEmbeddingPayload } = require('../src/embedding-codec') as typeof import('../src/embedding-codec');
 const { buildV1ClaimBlob } = require('../src/claims-helper') as typeof import('../src/claims-helper');
@@ -428,16 +428,16 @@ function factBytes(chars: number, n: number): number {
   const words = Array.from({ length: Math.ceil(chars / 6) }, (_v, i) => `w${(n * 131 + i * 17) % 997}x`);
   const text = words.join(' ').slice(0, chars);
   const vector = Array.from({ length: 640 }, (_v, i) => Math.sin(i + n) / 20);
-  const lsh = new LSHHasher(Buffer.alloc(32, 3), 640);
-  return encodeFactProtobuf({
+  const tagger = new KeyedTagger(key, key, new LSHHasher(Buffer.alloc(32, 3), 640));
+  return encodeRecordKeyed({
     id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
     timestamp: new Date().toISOString(),
     owner: `0x${'11'.repeat(20)}`,
     encryptedBlob: Buffer.from(chain.encrypt(buildV1ClaimBlob({ text, type: 'claim', source: 'user' }), key), 'base64').toString('hex'),
-    blindIndices: [...chain.generateBlindIndices(text), ...lsh.hash(vector)],
+    blindIndices: tagger.factTags(text, vector),
     decayScore: 1,
     source: 'mcp_remember',
-    contentFp: chain.generateContentFingerprint(text, key),
+    contentFp: tagger.contentFp(text),
     agentId: 'mcp-server',
     encryptedEmbedding: chain.encrypt(encodeEmbeddingPayload(vector), key),
   }).length;
@@ -501,7 +501,7 @@ test('the byte limit is the one of core', () => {
 });
 
 describe('one call is cut into UserOps by size', () => {
-  test.each([300, 2000])('15 facts of %i characters go out in several, each under the limit', async (chars) => {
+  test.each([400, 2000])('15 facts of %i characters go out in several, each under the limit', async (chars) => {
     const { sizes, groups } = sized(Array(15).fill(chars), 4);
     expect(bytes(sizes.map((_s, i) => i), sizes)).toBeGreaterThan(120_000);
     const r = await sendSized(sizes, groups);
@@ -580,7 +580,7 @@ describe('one call is cut into UserOps by size', () => {
   });
 
   test('a very large fact goes alone, and one no operation can take is refused by itself', async () => {
-    const { sizes, groups } = sized([300, 2_000, 300, 60_000]);
+    const { sizes, groups } = sized([300, 3_000, 300, 60_000]);
     expect(sizes[1]).toBeGreaterThan(MAX_BATCH_BYTES);
     expect(sizes[3]).toBeGreaterThan(115_000);
     const r = await sendSized(sizes, groups);

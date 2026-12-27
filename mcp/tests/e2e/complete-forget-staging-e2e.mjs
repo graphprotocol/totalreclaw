@@ -44,7 +44,7 @@ delete process.env.TOTALRECLAW_SUBGRAPH_URL;
 delete process.env.TOTALRECLAW_RECOVERY_PHRASE;
 
 const dist = (p) => require(path.join(MCP_ROOT, 'dist', p));
-const { deriveKeys, deriveLshSeed, computeAuthKeyHash, encrypt, decrypt, generateBlindIndices, generateContentFingerprint } =
+const { deriveKeys, deriveLshSeed, computeAuthKeyHash, encrypt, decrypt } =
   dist('subgraph/crypto.js');
 const { LSHHasher } = dist('subgraph/lsh.js');
 const { generateEmbedding, getEmbeddingDims } = dist('subgraph/embedding.js');
@@ -52,7 +52,8 @@ const { deriveSmartAccountAddress } = dist('smart-account-address.js');
 const { readActiveRowsPage } = dist('subgraph/search.js');
 const { toPayloadId } = dist('subgraph/fact-ids.js');
 const { buildV1ClaimBlob } = dist('claims-helper.js');
-const { encodeFactProtobuf } = dist('subgraph/protobuf.js');
+const { encodeRecordKeyed } = dist('subgraph/protobuf.js');
+const { KeyedTagger } = dist('subgraph/keyed-tags.js');
 const { submitFactBatchOnChain } = dist('subgraph/store.js');
 const { encodeEmbeddingPayload } = dist('embedding-codec.js');
 
@@ -120,6 +121,7 @@ async function main() {
   const authKeyHex = Buffer.from(keys.authKey).toString('hex');
   const owner = (await deriveSmartAccountAddress(phrase)).toLowerCase();
   const lsh = new LSHHasher(deriveLshSeed(phrase, keys.salt), getEmbeddingDims());
+  const tagger = new KeyedTagger(keys.encryptionKey, keys.dedupKey, lsh);
 
   // Loads the embedding model once, in this process.
   await generateEmbedding('warm up');
@@ -179,10 +181,10 @@ async function main() {
       timestamp: new Date().toISOString(),
       owner,
       encryptedBlob: Buffer.from(encrypt(blobPlaintext, keys.encryptionKey), 'base64').toString('hex'),
-      blindIndices: [...generateBlindIndices(text), ...lsh.hash(embedding)],
+      blindIndices: tagger.factTags(text, embedding),
       decayScore: 1,
       source: 'e2e',
-      contentFp: generateContentFingerprint(`${id}:${text}`, keys.dedupKey),
+      contentFp: tagger.contentFp(`${id}:${text}`),
       agentId: 'mcp-server',
       encryptedEmbedding: encrypt(encodeEmbeddingPayload(embedding), keys.encryptionKey),
     };
@@ -202,7 +204,7 @@ async function main() {
     await libraryPayload(crystal, crystalText),
     { ...(await libraryPayload(JSON.stringify({ id: ids.digest, ...JSON.parse(digest) }), digestText)), id: ids.digest },
   ];
-  const stored = await submitFactBatchOnChain(payloads.map(encodeFactProtobuf), {
+  const stored = await submitFactBatchOnChain(payloads.map(encodeRecordKeyed), {
     relayUrl: STAGING_URL,
     mnemonic: phrase,
     chainId: 100,

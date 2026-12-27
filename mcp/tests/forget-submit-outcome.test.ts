@@ -93,8 +93,8 @@ test('stopped right before the first send: nothing leaves, and the error is the 
 
 test('both submit paths count the sends of the UserOp', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/subgraph/store.ts'), 'utf-8');
-  // Each path builds the bundler transport with or without headers.
-  expect(src.match(/onFetchRequest: sends\.onFetchRequest/g)).toHaveLength(4);
+  // Each path builds one bundler transport; it always sends headers.
+  expect(src.match(/onFetchRequest: sends\.onFetchRequest/g)).toHaveLength(2);
   expect(src.match(/sends\.mark\(err\)/g)).toHaveLength(2);
   expect(src.match(/userOpSends\(config\.beforeSend\)/g)).toHaveLength(2);
 });
