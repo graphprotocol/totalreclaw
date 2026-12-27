@@ -348,6 +348,7 @@ describe('a long import goes on in the background', () => {
     ['the app is closed', () => { closed = true; }],
   ])('sends nothing more when %s', async (_what, happen) => {
     const { finish } = await started(many(70));
+    await settle(); // the first operation is being sent
     happen();
     await finish();
     expect(sends).toBe(1);
@@ -736,5 +737,74 @@ describe('what may start and go on', () => {
     const out = JSON.parse((await importOwnExport(sleeping, { path: at, confirm_token: preview.confirm_token })).content[0].text);
     expect(sent.map((p) => blobOf(p).text)).toEqual([fact(1).text]);
     expect(out).toMatchObject({ imported: 1, finished: true });
+  });
+});
+
+describe('a run makes the checks of its start again before every send', () => {
+  const many = (n: number) => file(Array.from({ length: n }, (_v, i) => fact(i + 1)));
+  const busy = () => Object.assign(new Error('busy'), { name: 'RelayBusyError', retryAfterS: 60 });
+  const go = async (given: ImportDeps, at: string) => {
+    const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+    return JSON.parse((await importOwnExport(given, { path: at, confirm_token: preview.confirm_token })).content[0].text);
+  };
+  const inPause = (what: () => void): ImportDeps => ({ ...deps(), sleep: async () => what() });
+  const sentTexts = () => sent.map((p) => blobOf(p).text);
+
+  test('a list that can no longer be read stops it', async () => {
+    sendFails = (call) => (call === 1 ? busy() : null);
+    const out = await go(inPause(() => { listUnreadable = true; }), many(3));
+    expect(sent).toEqual([]);
+    expect(out).toMatchObject({ finished: false, error: 'forgotten_list_unreadable', not_yet_imported: 3 });
+    expect(out.message).toContain('forget-ledger');
+  });
+
+  test('a side text forgotten in a pause leaves the memory out', async () => {
+    sendFails = (call) => (call === 1 ? busy() : null);
+    const at = file([fact(1, { metadata: { key_outcomes: ['User sold the old piano'] } }), fact(2)]);
+    const out = await go(inPause(() => forgotten.add({ id: fact(9).id, text: 'User sold the old piano' })), at);
+    expect(sentTexts()).toEqual([fact(2).text]);
+    expect(out).toMatchObject({ imported: 1, forgotten_left_out: 1 });
+  });
+
+  test('a memory saved in a pause is not stored again', async () => {
+    sendFails = (call) => (call === 1 ? busy() : null);
+    let saved: string[] = [];
+    const given = { ...inPause(() => { saved = [fact(2).text]; }), writtenMeanwhile: () => ({ stored: saved, pending: [] }) };
+    const out = await go(given, many(3));
+    expect(sentTexts()).toEqual([fact(1).text, fact(3).text]);
+    expect(out).toMatchObject({ imported: 2, already_in_your_account: 1, complete: true });
+  });
+
+  test('a lock taken over by another program stops it', async () => {
+    sendFails = (call) => (call === 1 ? busy() : null);
+    const lock = () => fs.writeFileSync(path.join(dir, 'state', 'import.lock'), JSON.stringify({ pid: process.ppid, token: 'x' }));
+    const out = await go(inPause(lock), many(3));
+    expect(sent).toEqual([]);
+    expect(out).toMatchObject({ stopped: 'lock_lost', finished: false });
+  });
+
+  test('one memory the service refuses for good does not keep the others out', async () => {
+    const bad = fact(2).text;
+    const given: ImportDeps = {
+      ...deps(),
+      send: async (records, payloads, blocked) => {
+        if (records.some((r) => blobOf(r).text === bad)) throw new WriteRejected('payload_undecodable');
+        return deps().send(records, payloads, blocked);
+      },
+    };
+    const out = await go(given, many(30));
+    expect(out).toMatchObject({ imported: 29, not_stored: 1, finished: false });
+  });
+
+  test('progress says when it is waiting, and that closing the app stops it', async () => {
+    sendFails = (call) => (call === 1 ? busy() : null);
+    let wake!: () => void;
+    const given: ImportDeps = { ...deps(), answerAfter: () => new Promise<void>((r) => setTimeout(r, 30)),
+      sleep: () => new Promise<void>((r) => { wake = r; }) };
+    const out = await go(given, many(3));
+    expect(out.message).toContain('it is waiting and will go on');
+    expect(out.message).toContain('closing the app stops it');
+    wake();
+    await new Promise<void>((r) => setTimeout(r, 30));
   });
 });

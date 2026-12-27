@@ -14,13 +14,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { checkWrite, type ForgottenList, type GuardCore } from '../forget/guard.js';
+import type { ForgottenList, GuardCore } from '../forget/guard.js';
 import { memoryDecision } from '../pii-check.js';
 import { ClientTooOld, refusalIn } from './refused.js';
 import { shortErrorMessage } from '../tools/write-errors.js';
 import {
   currentImport,
   dropImport,
+  otherTexts,
+  restatesForgotten,
   startImport,
   waitForImport,
   type ImportJob,
@@ -85,6 +87,8 @@ export interface ImportDeps {
   existing(): Promise<{ texts: string[]; pending: string[]; unreadable: number }>;
   embed(text: string): Promise<number[]>;
   forgotten: ForgottenList;
+  /** Texts this process wrote lately, so that one saved during a run is not stored twice. */
+  writtenMeanwhile?(): { stored: string[]; pending: string[] };
   /** True when the forgotten list cannot be read: nothing is imported then. */
   forgottenCannotRead(): boolean;
   isBlocked(factId: string): boolean;
@@ -133,6 +137,12 @@ function withGoodEntities(memories: FileMemory[]): number {
   }
   return dropped;
 }
+
+const listUnreadable = (stateDir: string, soFar: string): string =>
+  `The list of forgotten memories cannot be read, so an import could bring back what you forgot. ${soFar} ` +
+  `To repair: update this server, and check that your user can read the forget-ledger files in ${stateDir}. ` +
+  'A file there ending in .unreadable-... is a damaged list: what is only in it cannot be checked, so move it out ' +
+  'of that folder only if you accept that.';
 
 const ERRORS: Record<string, string> = {
   not_json: 'The file is not JSON. Import needs the JSON file that export writes; the Markdown one cannot be read back.',
@@ -218,34 +228,13 @@ function readContent(args: Record<string, unknown>, stateDir: string): string | 
   }
 }
 
-/** Every free text of a memory that is stored with it. */
-function otherTexts(m: FileMemory): Record<string, unknown> {
-  const out: Record<string, unknown> = { agent_name: m.agent_name, session_id: m.session_id, import_source: m.import_source };
-  for (const [i, e] of (m.entities ?? []).entries()) {
-    out[`entity ${i + 1}`] = e.name;
-    out[`entity ${i + 1} role`] = e.role;
-  }
-  // Numbered, not named by path: two paths can spell the same name.
-  let part = 0;
-  const walk = (value: unknown): void => {
-    if (typeof value === 'string' || typeof value === 'number') out[`metadata ${++part}`] = String(value);
-    else if (Array.isArray(value)) value.forEach(walk);
-    else if (value && typeof value === 'object') {
-      for (const [key, inner] of Object.entries(value)) {
-        out[`metadata ${++part}`] = key;
-        walk(inner);
-      }
-    }
-  };
-  walk(m.metadata);
-  return out;
-}
-
 export interface Item {
   /** 1-based place in the file: how the user names it. */
   n: number;
   memory: FileMemory;
   embedding?: number[];
+  /** Sent without others: an operation it was in was refused for good. */
+  alone?: boolean;
 }
 
 interface Sorted {
@@ -305,19 +294,9 @@ async function sort(
     // Before anything of this memory can be shown to anyone.
     const pii = memoryDecision({ text: memory.text, reasoning: memory.reasoning, others: otherTexts(memory) });
     const category = pii.decision === 'block' ? String(pii.category) : undefined;
-    if (entries.length > 0) {
-      const free = Object.values({ reasoning: memory.reasoning, ...otherTexts(memory) }).filter(
-        (t): t is string => typeof t === 'string' && t !== '',
-      );
-      const sameId = memory.id !== undefined && entries.some((e) => e.id === memory.id);
-      if (
-        sameId ||
-        checkWrite(deps.guard, memory.text, null, entries) !== null ||
-        free.some((t) => checkWrite(deps.guard, t, null, entries) !== null)
-      ) {
-        out.forgotten.push(item);
-        continue;
-      }
+    if (restatesForgotten(deps.guard, memory, null, entries)) {
+      out.forgotten.push(item);
+      continue;
     }
     if (category !== undefined && !yesSensitive.has(item.n)) {
       out.sensitive.push({ ...item, category });
@@ -404,7 +383,9 @@ function progress(job: ImportJob): ImportResult {
     left,
     message:
       `NOT finished: ${left} of ${job.total} memories are still to be imported (${job.stored} imported so far). ` +
-      'Keep the app open until it is done; if it stops, import the same file again, nothing is stored twice. ' +
+      'Keep the app open until it is done (closing the app stops it); if it stops, import the same file again, ' +
+      'nothing is stored twice. ' +
+      (job.waiting ? 'The service is busy or a send failed: it is waiting and will go on. ' : '') +
       'Do not tell the user it is done. Call totalreclaw_import with no arguments for progress.',
   });
 }
@@ -413,6 +394,7 @@ const STOPPED: Record<string, string> = {
   quota_exceeded: "Stopped: this month's limit is reached.",
   busy: 'Stopped: the service stayed busy.',
   failed: 'Stopped after 3 failed tries.',
+  lock_lost: 'Stopped: another program took over the import.',
 };
 
 /** What is left out on purpose: another run does not change it. */
@@ -475,13 +457,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   const file = JSON.parse(deps.core.readExportFile(content)) as ReadFile;
   if (file.error) return refuse(file.error, ERRORS[file.error] ?? 'The file cannot be imported.');
   if (deps.forgottenCannotRead()) {
-    return refuse(
-      'forgotten_list_unreadable',
-      'The list of forgotten memories cannot be read, so an import could bring back what you forgot. Nothing was ' +
-        `imported. To repair: update this server, and check that your user can read the forget-ledger files in ${deps.stateDir}. ` +
-        'A file there ending in .unreadable-... is a damaged list: what is only in it cannot be checked, so move it out ' +
-        'of that folder only if you accept that.',
-    );
+    return refuse('forgotten_list_unreadable', listUnreadable(deps.stateDir, 'Nothing was imported.'));
   }
   const badEntities = withGoodEntities(file.memories);
 
@@ -585,10 +561,10 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   const other = currentImport();
   if (other && !other.result) return other.digest === digest ? progress(other) : refuseRunning(other);
   if (!tokens.has(given)) return refuse('confirmation_used', 'This yes was already used. Show the preview again and ask.');
-  // No yes given before this run starts anything after it.
-  for (const [key, value] of tokens) if (value.digest === digest) tokens.delete(key);
   const finish = (written: Written): ImportResult => {
     sorted.forgotten.push(...written.forgotten);
+    sorted.alreadyThere += written.alreadyThere;
+    sorted.notConfirmed += written.notConfirmed;
     const left = written.left + over;
     const failed = written.notStored + written.unconfirmed;
     const gone = leftOut(file, sorted, written.cannotStore, written.forgottenMeanwhile);
@@ -596,9 +572,12 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     const finished = left === 0 && failed === 0 && sorted.notConfirmed === 0;
     const complete = finished && gone.total === 0;
     const noModel = written.stopped === 'model_not_loaded';
+    const noList = written.stopped === 'list_unreadable';
     const refusal = written.stopped || failed > 0 ? refusalIn(written.error) : undefined;
     const error = noModel
       ? 'model_not_loaded'
+      : noList
+        ? 'forgotten_list_unreadable'
       : refusal instanceof ClientTooOld
         ? 'client_unsupported'
         : refusal?.code;
@@ -610,6 +589,8 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
       message =
         `The search model did not load, so ${what}. ` +
         'This is temporary: nothing is lost, keep the file and try again when the model has loaded.';
+    } else if (noList) {
+      message = listUnreadable(deps.stateDir, `${written.stored} are imported, ${left + failed} are not.`);
     } else if (refusal) {
       // Say what the service said and no more.
       message = `${shortErrorMessage(refusal)} ${written.stored} are imported.`;
@@ -658,8 +639,13 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     },
   });
   if (!started) {
-    return refuse('import_running', 'Another program on this computer is importing. Wait for it, then import this file again.');
+    return refuse(
+      'import_running',
+      'Another program on this computer is importing, or one was stopped less than a minute ago. Wait, then import this file again.',
+    );
   }
+  // No yes given before this run starts anything after it.
+  for (const [key, value] of tokens) if (value.digest === digest) tokens.delete(key);
   await waitForImport(deps, started);
   return started.result ?? progress(started);
 }

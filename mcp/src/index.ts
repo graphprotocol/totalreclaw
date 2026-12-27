@@ -2280,9 +2280,22 @@ async function handleImportSubgraph(state: SubgraphState, args: unknown): Promis
           encryptionKey: state.encryptionKey,
           encryptEmbedding: (embedding) => encryptEmbedding(embedding, state.encryptionKey),
           send: (records, payloads, blocked) => sendTracked(state, records, payloads, { blocked }),
+          writtenMeanwhile: () => {
+            const { decryptBlob } = exportDepsFor(state);
+            const texts = (rows: Array<{ encryptedBlob: string }>): string[] =>
+              rows.flatMap((row) => {
+                try {
+                  const text = (JSON.parse(decryptBlob(row.encryptedBlob)) as { text?: unknown }).text;
+                  return typeof text === 'string' ? [text] : [];
+                } catch {
+                  return [];
+                }
+              });
+            return { stored: texts(recentWrites.entriesFor(owner)), pending: texts(recentWrites.pendingFor(owner)) };
+          },
           log: (line) => console.error(line),
           // The import goes on after the answer, but not after the app is gone.
-          closed: () => process.stdin.readableEnded,
+          closed: () => hostGone || process.stdin.readableEnded,
         },
         (args ?? {}) as Record<string, unknown>,
       ),
@@ -2686,6 +2699,8 @@ function quotaExceededResponse(): { content: Array<{ type: string; text: string 
 // handler bundles + cross-cutting deps the dispatcher needs.
 
 let server: ReturnType<typeof createTotalReclawServer> | undefined;
+/** True once the connection of the serving host has closed. */
+let hostGone = false;
 
 // ── Client identification (resolved after initialize handshake) ──────────────
 
@@ -3112,6 +3127,12 @@ async function main(): Promise<void> {
     {
       onServerCreated: (created) => {
         server = created;
+        hostGone = false;
+        const prevClose = created.onclose;
+        created.onclose = () => {
+          if (server === created) hostGone = true;
+          prevClose?.();
+        };
         const prevInit = created.oninitialized;
         created.oninitialized = () => {
           logClientOnce();
