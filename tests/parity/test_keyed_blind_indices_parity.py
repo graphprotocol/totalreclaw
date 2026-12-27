@@ -30,29 +30,14 @@ def test_stem_tags():
         assert ix.stem_tags(v["text"]) == v["tags"], v["name"]
 
 
-def test_query_stem_tags():
-    ix = core.BlindIndexer(ENC)
-    for v in FX["query_stem_vectors"]:
-        got = ix.query_stem_tags(v["query"])
-        assert got == v["tags"], v["name"]
-        if v["kept_tokens"]:
-            # The filter is observable, and every kept token keeps its tag.
-            assert len(ix.stem_tags(v["query"])) > len(got), v["name"]
-            for token in v["kept_tokens"]:
-                assert set(ix.stem_tags(token)) <= set(got), (v["name"], token)
-        elif got:
-            # Only stop words: every tag is kept.
-            assert got == ix.stem_tags(v["query"]), v["name"]
-
-
-def test_keyed_query_trapdoors_filter_stop_words():
-    # With no entities, the result is exactly the query stem tags plus the keyed LSH tags.
+def test_keyed_query_trapdoors_are_the_stem_tags_and_lsh():
+    # With no entities, the result is exactly the stem tags plus the keyed LSH tags.
     lsh = FX["lsh"]
     hasher = core.LshHasher(SEED, lsh["dims"], lsh["n_tables"], lsh["n_bits"])
     ix = core.BlindIndexer(ENC)
     keyed = set(hasher.hash_keyed(lsh["embedding"]))
-    for v in FX["query_stem_vectors"]:
-        got = core.generate_search_trapdoors_keyed(v["query"], [], lsh["embedding"], ix, hasher)
+    for v in FX["stem_vectors"]:
+        got = core.generate_search_trapdoors_keyed(v["text"], [], lsh["embedding"], ix, hasher)
         assert got == sorted(set(v["tags"]) | keyed), v["name"]
 
 

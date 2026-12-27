@@ -170,6 +170,5 @@ def test_half_an_emoji_reads_as_in_wasm(case):
     assert core.forget_release_ids(text, "null", entries) == case["forget_release_ids"]
     indexer = core.BlindIndexer(key)
     assert indexer.stem_tags(text) == case["stem_tags"]
-    assert indexer.query_stem_tags(text) == case["query_stem_tags"]
     assert indexer.entity_tag(text) == case["entity_tag"]
     assert _present(json.loads(core.parse_gemini(text))) == _present(case["parse_gemini"])

@@ -238,11 +238,9 @@ pub fn generate_search_trapdoors(
 /// tag per name in `entity_names`, and keyed LSH bucket tags, combined, sorted
 /// and deduplicated.
 ///
-/// The stem part goes through [`blind::BlindIndexer::query_stem_tags`], so it
-/// carries the query stop-word filter of [`blind::generate_query_blind_indices`]
-/// (same list, the token is tested, a query made only of stop words keeps all
-/// of its tags). Store paths do not filter: they keep
-/// [`blind::BlindIndexer::stem_tags`].
+/// The stem part is [`blind::BlindIndexer::stem_tags`], the same function the
+/// write path uses: stop words give no tag. A query made only of stop words has
+/// entity and LSH tags only.
 ///
 /// The result is final: split it into batches as is, so a tail batch cannot
 /// reveal which family it belongs to.
@@ -253,8 +251,8 @@ pub fn generate_search_trapdoors_keyed(
     indexer: &crate::blind::BlindIndexer,
     lsh_hasher: &LshHasher,
 ) -> Result<Vec<String>> {
-    // 1. Stem tags (query filter: stop words give no tag)
-    let mut trapdoors = indexer.query_stem_tags(query);
+    // 1. Stem tags (none for a stop word)
+    let mut trapdoors = indexer.stem_tags(query);
     trapdoors.extend(entity_names.iter().map(|name| indexer.entity_tag(name)));
     let embedding_f64: Vec<f64> = query_embedding.iter().map(|&f| f as f64).collect();
     trapdoors.extend(lsh_hasher.hash_keyed(&embedding_f64)?);
@@ -605,28 +603,19 @@ mod tests {
         let lsh_tags =
             || lsh_hasher.hash_keyed(&embedding.iter().map(|&f| f as f64).collect::<Vec<f64>>()).unwrap();
 
-        // Stop words give no stem tag; the other tokens and the LSH tags are unchanged.
+        // Stop words give no stem tag; the other tokens and the LSH tags are there.
         let query = "what is my dog's name";
         let trapdoors =
             generate_search_trapdoors_keyed(query, &[], &embedding, &indexer, &lsh_hasher).unwrap();
-        let mut expect = indexer.query_stem_tags(query);
+        assert_eq!(indexer.stem_tags(query).len(), 2); // "dog", "name"
+        let mut expect = indexer.stem_tags(query);
         expect.extend(lsh_tags());
         assert_eq!(trapdoors, blind::sort_dedup_tags(expect));
-        let what = indexer.stem_tags("what");
-        assert_eq!(what.len(), 1);
-        assert!(!trapdoors.contains(&what[0]));
-        assert_eq!(
-            indexer.query_stem_tags(query).len(),
-            indexer.stem_tags(query).len() - 3 // "what", "is", "my"
-        );
 
-        // An all-stop-word query gives what it gave before the filter.
-        let all_stop = "who am I";
+        // An all-stop-word query has the LSH tags only.
         let trapdoors =
-            generate_search_trapdoors_keyed(all_stop, &[], &embedding, &indexer, &lsh_hasher).unwrap();
-        let mut expect = indexer.stem_tags(all_stop);
-        expect.extend(lsh_tags());
-        assert_eq!(trapdoors, blind::sort_dedup_tags(expect));
+            generate_search_trapdoors_keyed("who am I", &[], &embedding, &indexer, &lsh_hasher).unwrap();
+        assert_eq!(trapdoors, blind::sort_dedup_tags(lsh_tags()));
     }
 
     #[test]
