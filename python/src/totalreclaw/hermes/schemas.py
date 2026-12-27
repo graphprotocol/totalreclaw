@@ -447,11 +447,6 @@ IMPORT_FROM = {
                 "type": "string",
                 "description": "source=totalreclaw: the token from the preview. Without it nothing is written",
             },
-            "include_forgotten": {
-                "type": "array",
-                "items": {"type": "integer"},
-                "description": "source=totalreclaw: n of each forgotten memory the user said to store again",
-            },
             "include_sensitive": {
                 "type": "array",
                 "items": {"type": "integer"},

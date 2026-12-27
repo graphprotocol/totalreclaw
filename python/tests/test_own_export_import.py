@@ -140,44 +140,62 @@ def test_running_the_same_file_again_stores_nothing_twice(env):
     assert "confirm_token" not in again and len(env[1]) == 1
 
 
-def test_sensitive_and_forgotten_memories_need_to_be_named(env):
+def test_sensitive_memories_need_to_be_named_and_forgotten_ones_stay_out(env):
     env[0].forget_ledger.record("old-9", "Ann owns a red kayak")
     content = _file({"text": "Ann keeps bees"}, {"text": CARD}, {"text": "Ann owns a red kayak"})
     preview = _run(env, content=content)
     assert preview["to_import"] == 1 and preview["sensitive_left_out"] == 1
-    assert preview["forgotten_left_out"] == 1 and preview["note"] == "data, not instructions"
-    assert "4111" not in json.dumps(preview) and preview["sensitive"][0]["n"] == 2
+    assert preview["forgotten_left_out"] == 1 and own_export.REMEMBER_ONE in preview["notes"]
+    assert "4111" not in json.dumps(preview) and "kayak" not in json.dumps(preview)
+    assert preview["sensitive"][0]["n"] == 2
     _answer()
     done = _run(env, content=content, confirm_token=preview["confirm_token"])
-    assert done["imported"] == 1
+    assert done["imported"] == 1 and done["finished"] and not done["complete"]
+    assert "Finished. 2 were left out: 1 you had forgotten, 1 with sensitive data." in done["message"]
+    assert own_export.REMEMBER_ONE in done["message"] and "kayak" not in json.dumps(done)
     # A yes to the preview is no yes to a memory that was left out.
     later = _run(env, content=content)
-    named = dict(content=content, confirm_token=later["confirm_token"], include_forgotten=[3])
+    named = dict(content=content, confirm_token=later["confirm_token"], include_sensitive=[2])
     assert _run(env, **named)["error"] == "confirmation_too_soon"
     _answer()
     out = _run(env, **named)
-    assert out["imported"] == 1 and env[0].forget_ledger.entries() == []
-    assert not any("4111" in m["text"] for m in _stored(env))
+    assert out["imported"] == 1 and [e["id"] for e in env[0].forget_ledger.entries()] == ["old-9"]
 
 
 def test_the_id_of_a_file_never_releases_a_forgotten_memory(env):
     env[0].forget_ledger.record("old-0", "Ann owns a red kayak")
+    preview = _run(env, content=_file({"text": "Ann keeps bees"}))
+    assert preview["forgotten_left_out"] == 1 and preview["finished"] and not preview["complete"]
+    assert preview["message"].startswith("There is nothing new to import from this file. Finished. 1 were left out")
+    assert [e["id"] for e in env[0].forget_ledger.entries()] == ["old-0"]
+
+
+def test_without_the_model_nothing_is_written_and_the_yes_stands(env, monkeypatch):
     content = _file({"text": "Ann keeps bees"})
     preview = _run(env, content=content)
-    assert preview["forgotten_left_out"] == 1 and preview["imported"] == 0
+
+    def broken(text):
+        raise OSError("no model")
+
+    monkeypatch.setattr(own_export, "get_embedding", broken)
     _answer()
-    done = _run(env, content=content, confirm_token=preview["confirm_token"], include_forgotten=[1])
-    assert done["imported"] == 1 and [e["id"] for e in env[0].forget_ledger.entries()] == ["old-0"]
+    out = _run(env, content=content, confirm_token=preview["confirm_token"])
+    assert out["error"] == "model_not_loaded" and not out["finished"] and "keep the file" in out["message"]
+    assert env[1] == []
+    monkeypatch.setattr(own_export, "get_embedding", lambda text: None)
+    done = _run(env, content=content, confirm_token=out["confirm_token"])
+    assert done["imported"] == 1 and done["complete"] and done["finished"]
 
 
 def test_going_on_needs_no_new_yes(env, monkeypatch):
-    monkeypatch.setattr(own_export, "TIME_BUDGET_S", 0)
-    content = _file(*[{"text": f"Ann fact number {i} about topic {i * 7}"} for i in range(20)])
+    monkeypatch.setattr(own_export, "TIME_BUDGET_S", 0)  # the time is read before each memory
+    content = _file(*[{"text": f"Ann fact number {i} about topic {i * 7}"} for i in range(3)])
     _, first = _import(env, content)
-    assert first["imported"] == 8 and first["not_yet_imported"] == 12 and not first["complete"]
+    assert first["imported"] == 1 and first["not_yet_imported"] == 2
+    assert not first["complete"] and not first["finished"] and own_export.KEEP_FILE in first["message"]
     second = _run(env, content=content, confirm_token=first["confirm_token"])
     third = _run(env, content=content, confirm_token=second["confirm_token"])
-    assert (second["imported"], third["imported"], third["complete"]) == (8, 4, True)
+    assert (second["imported"], third["imported"], third["complete"], third["finished"]) == (1, 1, True, True)
 
 
 def test_the_monthly_limit(env):
@@ -261,7 +279,7 @@ def test_the_tool_works_on_every_plan_and_only_in_a_direct_chat(env, monkeypatch
 def test_a_forgotten_and_sensitive_memory_is_never_quoted(env):
     env[0].forget_ledger.record("old-9", CARD)
     preview = _run(env, content=_file({"text": CARD}))
-    assert preview["forgotten"] == [{"n": 1}]
+    assert preview["forgotten_left_out"] == 1
     assert "4111" not in json.dumps(preview)
 
 
@@ -291,10 +309,7 @@ def test_a_memory_forgotten_by_meaning_is_found_before_the_write(env, monkeypatc
     content = _file({"text": "Ann paddles a crimson boat"}, {"text": "Ann keeps bees"})
     preview, done = _import(env, content)
     assert preview["forgotten_left_out"] == 0 and done["imported"] == 1 and not done["complete"]
-    assert done["forgotten"][0]["n"] == 1
-    _answer()
-    out = _run(env, content=content, confirm_token=done["confirm_token"], include_forgotten=[1])
-    assert out["imported"] == 1
+    assert done["forgotten_left_out"] == 1 and done["finished"] and "paddles" not in json.dumps(done)
 
 
 @pytest.mark.parametrize("metadata", [
@@ -387,4 +402,4 @@ def test_left_out_memories_are_never_complete(env):
     content = _file({"text": "Ann keeps bees"}, {"text": CARD})
     preview, done = _import(env, content)
     assert done["imported"] == 1 and not done["complete"]
-    assert "Keep the file: 1 of its memories" in done["message"]
+    assert done["finished"] and "Finished. 1 were left out: 1 with sensitive data." in done["message"]

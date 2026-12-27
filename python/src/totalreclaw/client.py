@@ -1409,10 +1409,13 @@ class TotalReclaw:
             )
             lsh = self._get_lsh_hasher() if needs_lsh else None
             wallet = self._wallet_context(chain_id)
-        except (RelayWriteQuotaExceeded, RelayReadBlocked):
-            raise  # callers act on these types
-        except Exception as e:
-            if _is_shutdown_error(e):
+        except BaseException as e:
+            for f in facts:  # nothing was sent: take the notes back
+                if isinstance(f, dict):
+                    ledger_for(self).record_blob(f.get("_write_id"), None)
+            if isinstance(e, (RelayWriteQuotaExceeded, RelayReadBlocked)):
+                raise  # callers act on these types
+            if not isinstance(e, Exception) or _is_shutdown_error(e):
                 raise
             # No group was started: every fact is safe to send again.
             raise BatchStoreError(

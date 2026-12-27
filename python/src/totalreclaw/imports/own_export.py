@@ -24,7 +24,6 @@ from typing import Any, Optional
 import totalreclaw_core
 
 from .. import pii, userop
-from ..agent.recall import RECALL_DATA_NOTE, RECALL_DATA_SOURCE
 from ..claims_helper import CORE_ENTITY_TYPES, build_canonical_claim_v1
 from ..client import batch_outcome_flags
 from ..embedding import get_embedding
@@ -149,14 +148,21 @@ def _embed(text: str) -> Optional[list]:
         return None
 
 
+def _words(entries: list[dict]) -> list[dict]:
+    """The list without its vectors: the word rules read none, and passing them to core is slow."""
+    return [{k: v for k, v in e.items() if k != "embedding"} for e in entries]
+
+
 def _restates(item: dict, entries: list[dict], words_only: bool = False) -> bool:
-    """*words_only*: core's word rules, with no embedding (the preview)."""
+    """*words_only*: core's word rules, with no embedding (the preview). A text
+    with no vector of its own is compared by its words."""
     memory = item["memory"]
+    words = _words(entries)
 
     def hit(text: str, embedding: Optional[list]) -> bool:
         if words_only:
-            return core_check(text, None, entries) is not None
-        return write_hit(text, embedding, entries) is not None
+            return core_check(text, None, words) is not None
+        return write_hit(text, embedding, entries if embedding else words) is not None
 
     if hit(memory["text"], item.get("embedding")):
         return True
@@ -165,8 +171,7 @@ def _restates(item: dict, entries: list[dict], words_only: bool = False) -> bool
 
 
 def _sort(
-    client, memories: list[dict], have: set, unsure: set, yes_forgotten: set, yes_sensitive: set,
-    found: set,
+    client, memories: list[dict], have: set, unsure: set, yes_sensitive: set, found: set,
 ) -> dict:
     """*unsure*: texts of writes that are not confirmed. *found*: places an
     earlier write of this import found to restate a forgotten memory."""
@@ -176,11 +181,9 @@ def _sort(
     }
     seen: set = set()
     entries = ledger_entries(client)
-    # The word rules read no vector, and passing them to core is slow.
-    words = [{k: v for k, v in e.items() if k != "embedding"} for e in entries]
     now = time.time()
     for n, memory in enumerate(memories, start=1):
-        item: dict = {"n": n, "memory": memory, "exempt": set(), "release": []}
+        item: dict = {"n": n, "memory": memory}
         key = totalreclaw_core.normalize_text(memory["text"])
         if key in have:
             out["already_there"] += 1
@@ -199,17 +202,14 @@ def _sort(
         checked = pii.check_memory(memory["text"], memory.get("reasoning"), _other_texts(memory))
         if checked.decision == "block" or checked.category == pii.FILTER_ERROR_CATEGORY:
             item["category"] = str(checked.category)  # its text is never quoted
-        if entries:
-            if n in yes_forgotten:
-                item["embedding"] = _embed(memory["text"])
-                item["exempt"] = {e.get("id") for e in entries}
-                item["release"] = [e.get("id") for e in entries if _restates(item, [e])]
-            # The id of a file only leaves a memory out. It never releases an entry.
-            elif n in found or (
-                bool(memory.get("id")) and any(e.get("id") == memory["id"] for e in entries)
-            ) or _restates(item, words, words_only=True):
-                out["forgotten"].append(item)
-                continue
+        # The id of a file only leaves a memory out. It never releases an entry.
+        if entries and (
+            n in found
+            or (bool(memory.get("id")) and any(e.get("id") == memory["id"] for e in entries))
+            or _restates(item, entries, words_only=True)
+        ):
+            out["forgotten"].append(item)
+            continue
         if item.get("category") and n not in yes_sensitive:
             out["sensitive"].append(item)
             continue
@@ -217,16 +217,34 @@ def _sort(
     return out
 
 
-def _missing(file: dict, sorted_: dict) -> int:
-    """Memories of the file that are certainly not, or not certainly, in the account."""
-    return (
-        file["rejected"] + len(sorted_["forgotten"]) + len(sorted_["sensitive"])
-        + sorted_["expired"] + sorted_["unsure"]
-    )
+KEEP_FILE = "Keep the file and import it again."
+
+REMEMBER_ONE = "To store one of them anyway, the user can tell you to remember it."
+
+MODEL_NOT_LOADED = (
+    "The search model did not load, so nothing was imported. This is temporary: nothing is lost, keep the "
+    "file and try again when the model has loaded."
+)
 
 
-def _keep(n: int) -> str:
-    return f"Keep the file: {n} of its memories are not confirmed in your account (see the counts)."
+def _ending(file: dict, sorted_: dict, cannot: int, pending: int) -> tuple[bool, bool, str]:
+    """``(complete, finished, sentence)``. *pending*: memories not confirmed or
+    not sent yet. complete: every memory of the file is stored and confirmed.
+    finished: importing again changes nothing."""
+    left_out = [
+        (len(sorted_["forgotten"]), "you had forgotten"),
+        (len(sorted_["sensitive"]), "with sensitive data"),
+        (sorted_["expired"], "expired"),
+        (file["rejected"], "that cannot be read from the file"),
+        (cannot, "too long or not a valid memory"),
+    ]
+    total = sum(n for n, _ in left_out)
+    if pending:
+        return False, False, KEEP_FILE
+    if not total:
+        return True, True, ""
+    reasons = ", ".join(f"{n} {why}" for n, why in left_out if n)
+    return False, True, f"Finished. {total} were left out: {reasons}. Importing again does not change this."
 
 
 def _counts(file: dict, sorted_: dict) -> dict:
@@ -250,8 +268,6 @@ def _counts(file: dict, sorted_: dict) -> dict:
         "cannot_be_read": file["rejected"],
         "forgotten_left_out": len(sorted_["forgotten"]),
     }
-    if sorted_["forgotten"]:  # by number only, never their text
-        out["forgotten"] = [{"n": i["n"]} for i in sorted_["forgotten"][:LISTED]]
     out["sensitive_left_out"] = len(sorted_["sensitive"])
     if sorted_["sensitive"]:  # never the text: it holds what the filter keeps out
         out["sensitive"] = [{"n": i["n"], "category": i["category"]} for i in sorted_["sensitive"][:LISTED]]
@@ -370,16 +386,18 @@ async def _write(client, items: list[dict]) -> dict:
     while nxt < len(items):
         if nxt and time.monotonic() - started >= TIME_BUDGET_S:
             break
-        chunk = items[nxt:nxt + CHUNK]
-        nxt += len(chunk)
         sending: list[dict] = []
         facts: list[dict] = []
-        for item in chunk:
+        for item in items[nxt:nxt + CHUNK]:
+            # Read before each memory: the check against a long list takes time.
+            if nxt and time.monotonic() - started >= TIME_BUDGET_S:
+                break
+            nxt += 1
             try:
                 embedding = item.get("embedding") or _embed(item["memory"]["text"])
                 item["embedding"] = embedding
                 # Directly before the send: nothing the user forgot meanwhile.
-                entries = [e for e in ledger_entries(client) if e.get("id") not in item["exempt"]]
+                entries = ledger_entries(client)
                 if entries and _restates(item, entries):
                     out["forgotten"].append(item)
                     continue
@@ -412,8 +430,6 @@ async def _write(client, items: list[dict]) -> dict:
         for pos, (item, fact_id) in enumerate(zip(sending, results)):
             if fact_id:
                 out["stored"] += 1
-                if item["release"]:
-                    client.forget_ledger.release_ids(item["release"])
             elif pos in unsure:
                 out["unconfirmed"] += 1
             else:
@@ -464,13 +480,12 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
         and time.time() - grant["at"] < pii.CONFIRM_TOKEN_TTL_SECONDS
         and pii._same_person(grant["asker"])
     )
-    yes_forgotten = _places(args.get("include_forgotten"))
     yes_sensitive = _places(args.get("include_sensitive"))
-    agreed_forgotten, agreed_sensitive = set(), set()
+    agreed_sensitive: set = set()
     if valid:
-        agreed_forgotten, agreed_sensitive = grant["forgotten"], grant["sensitive"]
+        agreed_sensitive = grant["sensitive"]
         # A yes is a later message of the user. Going on with what was agreed is not a new one.
-        if not grant["confirmed"] or yes_forgotten - agreed_forgotten or yes_sensitive - agreed_sensitive:
+        if not grant["confirmed"] or yes_sensitive - agreed_sensitive:
             reason = pii.confirmations.redeem(given, _CATEGORY, digest, conversation_id)
             if reason == "same_turn":
                 return _refuse(
@@ -480,7 +495,6 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
                 )
             valid = reason is None
             if valid:
-                agreed_forgotten = agreed_forgotten | yes_forgotten
                 agreed_sensitive = agreed_sensitive | yes_sensitive
 
     unreadable: list[str] = []
@@ -496,7 +510,7 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
     # Without a valid token nothing is left in by name: the preview lists it all.
     sorted_ = _sort(
         client, file["memories"], have, unsure - have,
-        agreed_forgotten if valid else set(), agreed_sensitive if valid else set(),
+        agreed_sensitive if valid else set(),
         grant["found"] if valid else set(),
     )
 
@@ -515,7 +529,6 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
         _grants[token] = {
             "digest": digest, "conversation": conversation_id, "asker": pii._asker.get(),
             "at": time.time(), "confirmed": confirmed,
-            "forgotten": set(agreed_forgotten) if confirmed else set(),
             "sensitive": set(agreed_sensitive) if confirmed else set(),
             "found": found_before | set(found),
         }
@@ -526,11 +539,6 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
     def monthly(fits: int, over: int) -> dict:
         return {"limit": limit, "used": used, "this_import_uses": fits, "do_not_fit": over}
 
-    def answer(body: dict) -> dict:
-        # Memory text from a file is data, as recalled text is.
-        note = {"source": RECALL_DATA_SOURCE, "note": RECALL_DATA_NOTE} if "forgotten" in body else {}
-        return {**note, **body}
-
     notes = _file_notes(file, len(unreadable))
     to_store = sorted_["to_store"]
     if ledger_entries(client):
@@ -540,47 +548,61 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
         )
     if not to_store:
         left_out = sorted_["forgotten"] or sorted_["sensitive"]
-        gone = _missing(file, sorted_)
-        return answer({
-            "success": True, "complete": not gone, "imported": 0, **_counts(file, sorted_),
+        complete, finished, ending = _ending(file, sorted_, 0, sorted_["unsure"])
+        if sorted_["forgotten"]:
+            notes.append(REMEMBER_ONE)
+        return {
+            "success": True, "complete": complete, "finished": finished, "imported": 0,
+            **_counts(file, sorted_),
             **({"confirm_token": issue(False)} if left_out else {}),
             "notes": notes,
-            "message": "There is nothing new to import from this file." + (f" {_keep(gone)}" if gone else ""),
-        })
+            "message": f"There is nothing new to import from this file. {ending}".rstrip(),
+        }
     if not gate.get("allowed"):
-        return answer({
-            "success": False, "imported": 0, "error": gate.get("reason"), **_counts(file, sorted_),
+        return {
+            "success": False, "complete": False, "finished": False, "imported": 0, "error": gate.get("reason"),
+            **_counts(file, sorted_),
             "to_import": len(to_store),
             "message": PLAN_REFUSALS.get(gate.get("reason"), "Your plan does not allow this import."),
-        })
+        }
     fits = gate.get("fits", len(to_store))
     over = len(to_store) - fits
 
     notes += _cut_notes(to_store[:fits])
     if not valid:
-        return answer({
+        if sorted_["forgotten"]:
+            notes.append(REMEMBER_ONE)
+        return {
             "success": True, "preview": True, "imported": 0, **_counts(file, sorted_),
             "to_import": len(to_store), "monthly": monthly(fits, over), "notes": notes,
             "confirm_token": issue(False),
             "next_step": (
                 "Nothing was imported yet. Tell the user these numbers and ask. Only after they answer "
                 "in a later message, call again with the same file_path and this confirm_token. To also "
-                "store a memory that was left out, the user must name it: pass its n in "
-                "include_forgotten or include_sensitive."
+                "store a sensitive memory that was left out, the user must name it: pass its n in "
+                "include_sensitive."
             ),
-        })
+        }
 
+    try:
+        get_embedding("ready")
+    except Exception as e:  # noqa: BLE001 - nothing is written without the model
+        logger.warning("import: the search model did not load (%s)", type(e).__name__)
+        return {
+            "success": False, "complete": False, "finished": False, "imported": 0,
+            "error": "model_not_loaded", "confirm_token": issue(True), "message": MODEL_NOT_LOADED,
+        }
     written = await _write(client, to_store[:fits])
     left = written["left"] + over
     failed = written["not_stored"] + written["unconfirmed"]
     found = written["forgotten"]  # by meaning: the preview compares words only
     sorted_["forgotten"] = sorted_["forgotten"] + found
-    gone = _missing(file, sorted_) + left + failed + written["cannot"]
-    complete = not gone
+    pending = sorted_["unsure"] + left + failed
+    complete, finished, ending = _ending(file, sorted_, written["cannot"], pending)
     if written["no_vector"]:
         notes.append(
-            f"{written['no_vector']} memories were stored without a search vector (the model did not "
-            "load), so they are found less well."
+            f"{written['no_vector']} memories were stored without a search vector (the model gave none "
+            "for them), so they are found less well."
         )
     error = written["error"]
     stored = written["stored"]
@@ -608,22 +630,14 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
         message = f"{stored} are stored. {over} do not fit in this month's limit: run the same import after it resets."
     else:
         message = f"{stored} memories imported."
-    if found:
-        message += (
-            f" {len(found)} more were left out because you forgot them; they are stored only if you name "
-            "them (include_forgotten)."
-        )
-    if written["cannot"]:
-        message += (
-            f" {written['cannot']} cannot be stored (too long, or not a valid memory). Running the import "
-            "again does not help for them."
-        )
-    if not complete:
-        message += f" {_keep(gone)}"
+    message = f"{message} {ending}".rstrip()
+    if sorted_["forgotten"]:
+        message += f" {REMEMBER_ONE}"
 
-    return answer({
+    return {
         "success": stored > 0 or not (failed or written["cannot"]),
         "complete": complete,
+        "finished": finished,
         "imported": stored,
         "not_stored": written["not_stored"],
         "unconfirmed": written["unconfirmed"],
@@ -634,4 +648,4 @@ async def import_own_export(client, args: dict, conversation_id: Optional[str], 
         "notes": notes,
         **({"confirm_token": issue(True, {i["n"] for i in found})} if left or failed or found else {}),
         "message": message,
-    })
+    }
