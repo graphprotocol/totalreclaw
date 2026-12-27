@@ -61,7 +61,7 @@ Only `id`, `text` and `type` are always there. An absent key means the memory ha
 | `pinned` | `true` when pinned |
 | `import_source`, `session_id`, `agent_name` | provenance |
 | `confidence`, `expires_at` | as in the memory taxonomy v1 |
-| `replaces` | the id of the older copy that this memory replaced (after a pin, a retype, a new scope or a forget). The vault stores it as `superseded_by`; every memory in an export is active. An import must accept both names. Not in the Markdown file |
+| `replaces` | the id of the older copy that this memory replaced (after a pin, a retype, a new scope or a forget). The vault stores it as `superseded_by`; every memory in an export is active. An import ignores it, under both names, because it gives new ids. In a memory that has `stored`, the value can be there only. Not in the Markdown file |
 | `stored` | the whole stored object of a memory that is not in the current format (old formats), so nothing in it is lost |
 | `metadata` | the stored object, unchanged. A session summary keeps content here (`session_summary`, `key_outcomes`, `open_threads`, `lessons`, `files_affected`, `topics_discussed`); its `text` can be only a title. An import must keep it |
 

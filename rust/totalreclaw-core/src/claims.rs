@@ -949,7 +949,7 @@ pub struct MemoryClaimV1 {
     /// 0-1, extractor self-assessment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
-    /// Claim ID that overrides this (tombstone chain).
+    /// ID of the OLDER claim this one replaced (tombstone chain); an export calls it `replaces`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
 
