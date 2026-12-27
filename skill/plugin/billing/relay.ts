@@ -39,6 +39,8 @@
  *      contract).
  */
 
+import { noteRelayStatus } from './too-old.js';
+
 // ---------------------------------------------------------------------------
 // Low level: the single fetch site
 // ---------------------------------------------------------------------------
@@ -74,7 +76,9 @@ export async function relayFetch(opts: {
   if (opts.headers !== undefined) init.headers = opts.headers;
   if (opts.body !== undefined) init.body = opts.body;
   if (opts.signal !== undefined) init.signal = opts.signal;
-  return fetch(opts.url, init);
+  const response = await fetch(opts.url, init);
+  noteRelayStatus(response.status);
+  return response;
 }
 
 // ---------------------------------------------------------------------------
