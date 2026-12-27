@@ -134,16 +134,27 @@ def _blocked_fields(
 ) -> tuple[list[tuple[str, PiiResult]], Optional[PiiResult]]:
     """``(field, result)`` for each blocked field, and the first flag."""
     parts = [text] + [str(f) for f in (reasoning, *others) if f]
-    results = [(field, _check_part(field)) for field in parts]
-    alone = [(" ".join(field.split()), r.category) for field, r in results if not r.is_allow]
+    results = [(field, check(field)) for field in parts]
+    for field, raw in list(results):
+        line = " ".join(field.split())
+        if line != field:  # a number written over two lines
+            result = check(line)
+            if not result.is_allow and (result.decision, result.category) != (raw.decision, raw.category):
+                results.append((field, result))
+    alone = [(" ".join(f.split()), r.category) for f, r in results if r.decision == "block"]
+    whole = " ".join(" ".join(part.split()) for part in parts)
     for joined in _read_together(parts):
         result = check(joined)
         if result.is_allow:
             continue
-        # A yes holds for every value the user saw, so each one is kept. Not
-        # one that a part shows alone: the other part of the pair can change.
-        if not any(c == result.category and f in joined for f, c in alone):
-            results.append((joined, result))
+        # A yes holds for every value the user saw, so each reading is kept.
+        # Not a pair that only repeats what a part shows alone: the other part
+        # can change. All parts together count only for what nothing else shows.
+        if any(c == result.category and f in joined for f, c in alone):
+            continue
+        if joined == whole and any(r.decision == "block" and r.category == result.category for _, r in results):
+            continue
+        results.append((joined, result))
     blocked = [(field, r) for field, r in results if r.decision == "block"]
     return blocked, next((r for _, r in results if not r.is_allow), None)
 
