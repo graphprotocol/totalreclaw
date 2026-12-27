@@ -185,7 +185,8 @@ differ. Ship with the table below in front of you.
      -f release-type=rc \
      -f rc-number=1
 
-   # crates.io (totalreclaw-core, totalreclaw-memory, all)
+   # crates.io (totalreclaw-core, totalreclaw-memory, all).
+   # While totalreclaw-memory is parked on core 2.9, "all" publishes core only.
    gh workflow run publish-crates.yml \
      -f crate=all \
      -f release-type=rc \
@@ -236,7 +237,8 @@ differ. Ship with the table below in front of you.
      -f package=core \
      -f release-type=stable
 
-   # crates.io (totalreclaw-core, totalreclaw-memory, all)
+   # crates.io (totalreclaw-core, totalreclaw-memory, all).
+   # While totalreclaw-memory is parked on core 2.9, "all" publishes core only.
    gh workflow run publish-crates.yml \
      -f crate=all \
      -f release-type=stable

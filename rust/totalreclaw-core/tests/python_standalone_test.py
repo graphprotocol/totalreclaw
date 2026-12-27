@@ -139,34 +139,8 @@ def test_encrypt_decrypt_unicode():
 
 
 # ---------------------------------------------------------------------------
-# Blind indices
-# ---------------------------------------------------------------------------
-
-
-def test_blind_indices():
-    for tc in VECTORS["blind_indices"]["test_cases"]:
-        result = totalreclaw_core.generate_blind_indices(tc["text"])
-        assert result == tc["indices"], f"Blind indices mismatch for: {tc['text']}"
-
-
-def test_blind_indices_returns_list_of_strings():
-    result = totalreclaw_core.generate_blind_indices("hello world test")
-    assert isinstance(result, list)
-    assert all(isinstance(h, str) for h in result)
-    assert all(len(h) == 64 for h in result)  # SHA-256 hex = 64 chars
-
-
-# ---------------------------------------------------------------------------
 # Content fingerprint
 # ---------------------------------------------------------------------------
-
-
-def test_content_fingerprint():
-    fp = VECTORS["content_fingerprint"]
-    dedup_key = bytes.fromhex(fp["dedup_key_hex"])
-    for tc in fp["test_cases"]:
-        result = totalreclaw_core.generate_content_fingerprint(tc["text"], dedup_key)
-        assert result == tc["fingerprint"], f"Fingerprint mismatch for: {tc['text']}"
 
 
 def test_normalize_text():
@@ -176,42 +150,9 @@ def test_normalize_text():
     assert totalreclaw_core.normalize_text("a\t\nb") == "a b"
 
 
-def test_fingerprint_whitespace_invariance():
-    dedup_key = b"\x00" * 32
-    fp1 = totalreclaw_core.generate_content_fingerprint("hello  world", dedup_key)
-    fp2 = totalreclaw_core.generate_content_fingerprint("  hello   world  ", dedup_key)
-    assert fp1 == fp2
-
-
 # ---------------------------------------------------------------------------
 # LSH Hasher
 # ---------------------------------------------------------------------------
-
-
-def test_lsh_small_hashes():
-    small = VECTORS["lsh"]["small"]
-    seed = bytes.fromhex(VECTORS["lsh"]["lsh_seed_hex"])
-    hasher = totalreclaw_core.LshHasher(
-        seed, small["dims"], small["n_tables"], small["n_bits"]
-    )
-    hashes = hasher.hash(small["embedding"])
-    assert hashes == small["hashes"]
-
-
-def test_lsh_real_hashes():
-    real = VECTORS["lsh"]["real"]
-    seed = bytes.fromhex(VECTORS["lsh"]["lsh_seed_hex"])
-    dims = real["dims"]
-
-    # Reconstruct embedding: sin(i * 0.1) * 0.5 for i in 0..1024
-    import math
-    embedding = [math.sin(i * 0.1) * 0.5 for i in range(dims)]
-
-    hasher = totalreclaw_core.LshHasher(
-        seed, dims, real["n_tables"], real["n_bits"]
-    )
-    hashes = hasher.hash(embedding)
-    assert hashes == real["hashes"]
 
 
 def test_lsh_default_params():
@@ -226,41 +167,10 @@ def test_lsh_dimension_mismatch():
     seed = bytes.fromhex(VECTORS["lsh"]["lsh_seed_hex"])
     hasher = totalreclaw_core.LshHasher(seed, 4, 2, 2)
     try:
-        hasher.hash([1.0, 2.0])  # wrong dimension
+        hasher.hash_keyed([1.0, 2.0])  # wrong dimension
         assert False, "Should have raised ValueError"
     except ValueError as e:
         assert "mismatch" in str(e).lower()
-
-
-# ---------------------------------------------------------------------------
-# Protobuf
-# ---------------------------------------------------------------------------
-
-
-def test_encode_fact_protobuf():
-    payload = json.dumps({
-        "id": "test-id",
-        "timestamp": "2026-01-01T00:00:00Z",
-        "owner": "0xABCD",
-        "encrypted_blob_hex": "deadbeef",
-        "blind_indices": ["hash1", "hash2"],
-        "decay_score": 0.8,
-        "source": "zeroclaw_fact",
-        "content_fp": "fp123",
-        "agent_id": "zeroclaw",
-    })
-    result = totalreclaw_core.encode_fact_protobuf(payload)
-    assert isinstance(result, bytes)
-    assert len(result) > 0
-    assert b"test-id" in result
-
-
-def test_encode_tombstone_protobuf():
-    result = totalreclaw_core.encode_tombstone_protobuf("fact-123", "0xOwner")
-    assert isinstance(result, bytes)
-    assert len(result) > 0
-    assert b"fact-123" in result
-    assert b"0xOwner" in result
 
 
 # ---------------------------------------------------------------------------

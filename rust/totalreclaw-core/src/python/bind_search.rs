@@ -9,27 +9,6 @@ use super::*;
 // Search pipeline (feature-gated: managed)
 // ---------------------------------------------------------------------------
 
-/// Generate all search trapdoors for a query (word hashes + LSH bucket hashes).
-///
-/// Args:
-///     query: The search query text.
-///     query_embedding: List of floats (query embedding vector).
-///     lsh_hasher: A LshHasher instance.
-///
-/// Returns:
-///     List of hex-encoded trapdoor strings.
-#[cfg(feature = "managed")]
-#[pyfunction]
-#[pyo3(name = "generate_search_trapdoors")]
-pub(crate) fn py_generate_search_trapdoors(
-    query: &pyo3::Bound<'_, pyo3::types::PyString>,
-    query_embedding: Vec<f32>,
-    lsh_hasher: &PyLshHasher,
-) -> PyResult<Vec<String>> {
-    let query = &*crate::python::lossy(query);
-    search::generate_search_trapdoors(query, &query_embedding, &lsh_hasher.inner).map_err(to_pyerr)
-}
-
 /// Keyed search trapdoors (index scheme 1): stem tags + one entity tag per name +
 /// keyed LSH tags, sorted and deduplicated (list of hex strings). Final: batch as is.
 #[cfg(feature = "managed")]
@@ -156,30 +135,6 @@ pub(crate) fn py_get_export_query() -> &'static str {
 #[pyo3(name = "hex_blob_to_base64")]
 pub(crate) fn py_hex_blob_to_base64(hex_blob: &str) -> Option<String> {
     search::hex_blob_to_base64(hex_blob)
-}
-
-/// Generate trapdoors for multiple query reformulations (expansion pipeline).
-///
-/// Args:
-///     queries: List of query strings (original query + reformulations).
-///     embeddings: List of embedding vectors (one list-of-floats per query).
-///     lsh_hasher: A LshHasher instance.
-///
-/// Returns:
-///     List of trapdoor-string lists, one per query.
-#[cfg(feature = "managed")]
-#[pyfunction]
-#[pyo3(name = "generate_expansion_trapdoors")]
-pub(crate) fn py_generate_expansion_trapdoors(
-    queries: Vec<pyo3::Bound<'_, pyo3::types::PyString>>,
-    embeddings: Vec<Vec<f32>>,
-    lsh_hasher: &PyLshHasher,
-) -> PyResult<Vec<Vec<String>>> {
-    let queries: Vec<String> = queries.iter().map(|s| crate::python::lossy(s).into_owned()).collect();
-    let query_refs: Vec<&str> = queries.iter().map(|s| s.as_str()).collect();
-    let embedding_refs: Vec<&[f32]> = embeddings.iter().map(|v| v.as_slice()).collect();
-    search::generate_expansion_trapdoors(&query_refs, &embedding_refs, &lsh_hasher.inner)
-        .map_err(to_pyerr)
 }
 
 /// Merge multiple SubgraphFact sets from parallel query reformulations via RRF.

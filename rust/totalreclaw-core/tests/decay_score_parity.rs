@@ -50,10 +50,8 @@ fn prepare_fact_ignores_importance() {
     let envelope = r#"{"v":1,"t":"x"}"#;
     for v in fx["importances_ignored"].as_array().unwrap() {
         let imp = importance_of(v);
-        let a = store::prepare_fact("x", &keys.encryption_key, &keys.dedup_key, &hasher, &emb, imp, "t", "0xABCD", "t").unwrap();
-        assert_eq!(a.decay_score, 1.0, "prepare_fact importance {v}");
-        let b = store::prepare_fact_v1(envelope, "x", &keys.encryption_key, &keys.dedup_key, &hasher, &emb, imp, "t", "0xABCD", "t").unwrap();
-        assert_eq!(b.decay_score, 1.0, "prepare_fact_v1 importance {v}");
+        let a = store::prepare_fact_v1_keyed(envelope, "x", &[], false, &keys.encryption_key, &keys.dedup_key, &hasher, &emb, imp, "t", "0xABCD", "t").unwrap();
+        assert_eq!(a.decay_score, 1.0, "prepare_fact_v1_keyed importance {v}");
     }
 }
 

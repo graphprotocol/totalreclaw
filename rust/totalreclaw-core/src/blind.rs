@@ -1,69 +1,25 @@
 //! Blind index generation.
 //!
-//! Two schemes live here. [`generate_blind_indices`] is the legacy UNKEYED one
-//! (plain SHA-256 of words and stems; removed in core 3.0.0). [`BlindIndexer`]
-//! is index scheme 1: HMAC-SHA256 under a per-vault key, stems only.
+//! Index scheme 1 ([`BlindIndexer`]): HMAC-SHA256 tags under a per-vault key,
+//! word stems only. There is no unkeyed tag function (core 3.0.0).
 //!
-//! Legacy scheme:
-//!
-//! Matches `generateBlindIndices()` in `mcp/src/subgraph/crypto.ts`.
-//!
-//! Tokenization:
-//!   1. Lowercase
+//! Tokenization (frozen by the scheme):
+//!   1. Lowercase, then NFC
 //!   2. Replace non-alphanumeric/whitespace with space (Unicode-aware)
 //!   3. Split on whitespace
-//!   4. Filter tokens shorter than 2 characters
-//!   5. SHA-256 each token -> hex
-//!   6. Porter stem each token; if len >= 2, SHA-256("stem:" + stem) -> hex (always, even if stem == token)
-//!   7. Deduplicate (preserving insertion order)
+//!   4. Drop tokens under 2 bytes
+//!   5. Drop stop words ([`QUERY_STOP_WORDS`])
+//!   6. Porter stem; a stem under 2 bytes falls back to the token
 
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 use crate::crypto::{derive_blind_index_key, SecretKey};
 use crate::fingerprint::lowercase_nfc;
 use crate::{stemmer, Result};
 
-/// Generate blind indices for a text string.
-///
-/// Returns deduplicated hex-encoded SHA-256 hashes of tokens and their stems.
-pub fn generate_blind_indices(text: &str) -> Vec<String> {
-    let tokens = tokenize(text);
-    indices_for_tokens(tokens.iter())
-}
-
-/// Word hash then `stem:` hash for each token, deduplicated in token order.
-fn indices_for_tokens<'a>(tokens: impl Iterator<Item = &'a String>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut indices = Vec::new();
-
-    for token in tokens {
-        // Exact word hash
-        let hash = sha256_hex(token.as_bytes());
-        if seen.insert(hash.clone()) {
-            indices.push(hash);
-        }
-
-        // Stemmed word hash — ALWAYS generated (even when stem == token).
-        // This ensures "prefer" (stem=prefer) and "preferences" (stem=prefer)
-        // both produce SHA256("stem:prefer") and match each other.
-        let stem = stemmer::stem(token);
-        if stem.len() >= 2 {
-            let stem_input = format!("stem:{}", stem);
-            let stem_hash = sha256_hex(stem_input.as_bytes());
-            if seen.insert(stem_hash.clone()) {
-                indices.push(stem_hash);
-            }
-        }
-    }
-
-    indices
-}
-
-/// English stop words that get no tag under index scheme 1
-/// ([`BlindIndexer::stem_tags`], writes and queries alike). The list is part of
-/// the scheme: changing it means a new scheme. The unkeyed
-/// [`generate_query_blind_indices`] uses it for queries only.
+/// English stop words that get no tag ([`BlindIndexer::stem_tags`], writes and
+/// queries alike). The list is part of index scheme 1: changing it means a new
+/// scheme.
 ///
 /// 153 entries, verbatim from the accuracy replay that measured the filter.
 /// Entries are in tokenizer form (lower case, apostrophes already removed, so
@@ -92,34 +48,7 @@ fn is_query_stop_word(token: &str) -> bool {
     QUERY_STOP_WORDS.contains(&token)
 }
 
-/// Generate blind indices for a search QUERY.
-///
-/// Same tokenizer, word hash and `stem:` hash as [`generate_blind_indices`],
-/// but tokens in [`QUERY_STOP_WORDS`] produce no trapdoors (the filter tests
-/// the token, not its stem). A query that is only stop words (for example
-/// "who am I") returns [`generate_blind_indices`] unchanged. Result is
-/// deduplicated, in token order. Index writes must keep using
-/// [`generate_blind_indices`].
-pub fn generate_query_blind_indices(query: &str) -> Vec<String> {
-    let tokens = tokenize(query);
-    let kept: Vec<&String> = tokens.iter().filter(|t| !is_query_stop_word(t)).collect();
-    if kept.is_empty() {
-        return generate_blind_indices(query);
-    }
-    indices_for_tokens(kept.into_iter())
-}
-
-/// Tokenize text for blind indexing.
-///
-/// 1. Lowercase
-/// 2. Replace non-(letter/number/whitespace) with space (Unicode \p{L}\p{N}\s)
-/// 3. Split on whitespace
-/// 4. Filter tokens shorter than 2 chars
-fn tokenize(text: &str) -> Vec<String> {
-    split_tokens(&text.to_lowercase())
-}
-
-/// Steps 2-4 of [`tokenize`], on already-lowercased text.
+/// Steps 2-4 of the tokenizer, on already-lowercased text.
 fn split_tokens(lowered: &str) -> Vec<String> {
     // Replace non-(letter/number/whitespace) with space
     // This matches the TypeScript regex: /[^\p{L}\p{N}\s]/gu
@@ -141,11 +70,6 @@ fn split_tokens(lowered: &str) -> Vec<String> {
         .collect()
 }
 
-fn sha256_hex(data: &[u8]) -> String {
-    let hash = Sha256::digest(data);
-    hex::encode(hash)
-}
-
 // ---------------------------------------------------------------------------
 // Keyed blind indices (index scheme 1, internal#573)
 // ---------------------------------------------------------------------------
@@ -162,7 +86,7 @@ const DOMAIN_TYPE: &str = "type:";
 ///
 /// Holds the key privately. No `Debug`, no `Clone`, no `Serialize`, no key
 /// getter. Every method returns tags sorted and deduplicated where it returns
-/// a list. Nothing here calls the unkeyed [`generate_blind_indices`].
+/// a list.
 pub struct BlindIndexer {
     key: SecretKey,
 }
@@ -233,6 +157,12 @@ fn stem_input(token: String) -> String {
     if stem.len() >= 2 { stem } else { token }
 }
 
+/// How many stem tags [`BlindIndexer::stem_tags`] gives for `text`, without a
+/// key. For size estimates.
+pub(crate) fn stem_tag_count(text: &str) -> usize {
+    stem_inputs(text).into_iter().collect::<BTreeSet<_>>().len()
+}
+
 /// Sort ascending (byte order of the lowercase hex) and deduplicate.
 /// Apply to the combined stem + entity + marker + LSH list before it is
 /// written or, for a query, before it is split into batches.
@@ -243,13 +173,7 @@ pub fn sort_dedup_tags(tags: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn word(t: &str) -> String {
-        sha256_hex(t.as_bytes())
-    }
-    fn stem_hash(t: &str) -> String {
-        sha256_hex(format!("stem:{}", t).as_bytes())
-    }
+    use std::collections::HashSet;
 
     #[test]
     fn query_list_has_153_entries_and_is_in_tokenizer_form() {
@@ -260,141 +184,6 @@ mod tests {
             assert_eq!(w, w.to_lowercase());
             assert!(w.chars().all(|c| c.is_alphanumeric()), "{w}");
         }
-    }
-
-    #[test]
-    fn query_drops_stop_words() {
-        // "what", "is", "my" are dropped; "dog" and "name" stay (the "s" of
-        // "dog's" is under 2 chars and never a token).
-        let got = generate_query_blind_indices("what is my dog's name");
-        assert_eq!(
-            got,
-            vec![word("dog"), stem_hash("dog"), word("name"), stem_hash("name")]
-        );
-        let unfiltered = generate_blind_indices("what is my dog's name");
-        assert!(unfiltered.len() > got.len());
-        assert!(unfiltered.contains(&word("what")));
-        assert!(!got.contains(&word("what")));
-    }
-
-    #[test]
-    fn query_contractions() {
-        assert_eq!(
-            generate_query_blind_indices("what's my dog's name"),
-            generate_query_blind_indices("what is my dog's name")
-        );
-        // "don't" tokenizes to "don" (stop word) and "t" (dropped).
-        assert_eq!(
-            generate_query_blind_indices("don't forget guitar"),
-            generate_blind_indices("forget guitar")
-        );
-    }
-
-    #[test]
-    fn query_kept_token_hashes_match_the_write_path() {
-        // The stem hash of a kept token is byte-identical to the write path.
-        let q = generate_query_blind_indices("what keys");
-        let w = generate_blind_indices("keys");
-        assert_eq!(q, w);
-        assert!(q.contains(&stem_hash("kei")));
-    }
-
-    #[test]
-    fn query_filter_tests_the_token_not_the_stem() {
-        // "having" is a stop word (token); "ha" is not. A token whose STEM is a
-        // stop word is kept: "doing" is a stop word, "dos" stems to "do" but
-        // is not listed.
-        assert!(is_query_stop_word("having"));
-        assert!(!is_query_stop_word("dos"));
-        let got = generate_query_blind_indices("dos");
-        assert_eq!(got, generate_blind_indices("dos"));
-        assert!(got.contains(&word("dos")));
-    }
-
-    #[test]
-    fn query_all_stop_words_falls_back_to_unfiltered() {
-        for q in ["who am I", "what is the", "to be or not to be"] {
-            assert_eq!(generate_query_blind_indices(q), generate_blind_indices(q), "{q}");
-            assert!(!generate_query_blind_indices(q).is_empty(), "{q}");
-        }
-    }
-
-    #[test]
-    fn query_empty_and_punctuation_only_give_nothing() {
-        for q in ["", "*", "   ", "?!"] {
-            assert!(generate_query_blind_indices(q).is_empty(), "{q:?}");
-            assert_eq!(generate_query_blind_indices(q), generate_blind_indices(q));
-        }
-    }
-
-    #[test]
-    fn query_dedups_in_token_order() {
-        let got = generate_query_blind_indices("running runs run");
-        assert_eq!(
-            got,
-            vec![word("running"), stem_hash("run"), word("runs"), word("run")]
-        );
-    }
-
-    #[test]
-    fn query_no_stop_words_equals_write_path() {
-        let q = "favorite programming language";
-        assert_eq!(generate_query_blind_indices(q), generate_blind_indices(q));
-    }
-
-    #[test]
-    fn query_portuguese_collision_is_accepted_behaviour() {
-        // The list is English. "no", "do" and "me" are Portuguese words too,
-        // so their trapdoors vanish from Portuguese queries. Deliberate.
-        assert_eq!(
-            generate_query_blind_indices("no trabalho"),
-            generate_blind_indices("trabalho")
-        );
-        assert_eq!(
-            generate_query_blind_indices("do Pedro"),
-            generate_blind_indices("Pedro")
-        );
-        assert_eq!(
-            generate_query_blind_indices("me chama de Pedro"),
-            generate_blind_indices("chama de Pedro")
-        );
-        assert!(!generate_query_blind_indices("no trabalho").contains(&word("no")));
-    }
-
-    #[test]
-    fn query_parity_fixture() {
-        let fx: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/parity/fixtures/query-blind-indices-v1.json"
-        ))
-        .unwrap();
-        let listed: Vec<&str> = fx["meta"]["stop_words"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
-        assert_eq!(listed, QUERY_STOP_WORDS.to_vec(), "stop list drifted from the fixture");
-        for v in fx["vectors"].as_array().unwrap() {
-            let query = v["query"].as_str().unwrap();
-            let expected: Vec<String> = v["expected"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| x.as_str().unwrap().to_string())
-                .collect();
-            assert_eq!(generate_query_blind_indices(query), expected, "{}", v["name"]);
-            if v["fallback_to_unfiltered"].as_bool().unwrap() {
-                assert_eq!(generate_blind_indices(query), expected, "{}", v["name"]);
-            }
-        }
-        let c = &fx["unfiltered_contrast"];
-        let unf: Vec<String> = c["unfiltered"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_str().unwrap().to_string())
-            .collect();
-        assert_eq!(generate_blind_indices(c["query"].as_str().unwrap()), unf);
     }
 
     // ---- keyed stem tags: no tag for a stop word, writes and queries ----
@@ -462,49 +251,13 @@ mod tests {
     }
 
     #[test]
-    fn test_blind_indices_parity() {
-        let fixture: serde_json::Value = serde_json::from_str(
-            include_str!("../tests/fixtures/crypto_vectors.json"),
-        )
-        .unwrap();
-
-        let test_cases = fixture["blind_indices"]["test_cases"].as_array().unwrap();
-        for tc in test_cases {
-            let text = tc["text"].as_str().unwrap();
-            let expected: Vec<String> = tc["indices"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_str().unwrap().to_string())
-                .collect();
-
-            let result = generate_blind_indices(text);
-            assert_eq!(
-                result, expected,
-                "Blind indices mismatch for text: {:?}\n  got:      {:?}\n  expected: {:?}",
-                text, result, expected
-            );
+    fn stem_tag_count_is_the_number_of_stem_tags() {
+        let ix = keyed();
+        // Split accents (NFD): the tokenizer joins them before it cuts words.
+        let nfd = "cafe\u{301} e\u{301}t e\u{301}b nai\u{308}ve the running runs";
+        for text in [nfd, "who am I", "", "My favourite colour is blue"] {
+            assert_eq!(stem_tag_count(text), ix.stem_tags(text).len(), "{text:?}");
         }
-    }
-
-    #[test]
-    fn test_token_hash_mappings() {
-        let fixture: serde_json::Value = serde_json::from_str(
-            include_str!("../tests/fixtures/crypto_vectors.json"),
-        )
-        .unwrap();
-
-        let mappings = fixture["blind_indices"]["token_hash_mappings"]
-            .as_object()
-            .unwrap();
-        for (token, expected_hash) in mappings {
-            let hash = sha256_hex(token.as_bytes());
-            assert_eq!(
-                hash,
-                expected_hash.as_str().unwrap(),
-                "Token hash mismatch for '{}'",
-                token
-            );
-        }
+        assert_eq!(stem_tag_count(nfd), 5);
     }
 }

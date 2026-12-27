@@ -54,7 +54,6 @@ const CASES: Array<[string, unknown[], number[]]> = [
   ['resolveWithCandidates', [CLAIM, 'a', EMB, '[]', WEIGHTS, 0.3, 0.85, NOW, 0.01], [0, 2, 3, 4]],
   ['buildDecisionLogEntries', ['[]', CLAIM, '{}', 'active', NOW], [0, 2]],
   ['filterShadowMode', ['[]', 'active'], [0]],
-  ['encodeFactProtobuf', ['{}'], [0]],
   ['encodeFactProtobufKeyed', ['{}'], [0]],
   ['rerank', ['x', F32, '[]', 1], [2]],
   ['rerankWithConfig', ['x', F32, '[]', 1, false], [2]],
@@ -142,13 +141,11 @@ for (const bad of [true, 2 ** 32]) {
 const half = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'half-emoji-v1.json'), 'utf8'));
 for (const c of half.cases) {
   const got: Record<string, unknown> = {
-    fingerprint: wasm.generateContentFingerprint(c.text, half.dedup_key),
     fingerprint_v2: wasm.generateContentFingerprintV2(c.text, half.dedup_key),
     stem_tags: new wasm.WasmBlindIndexer(half.dedup_key).stemTags(c.text),
     entity_tag: new wasm.WasmBlindIndexer(half.dedup_key).entityTag(c.text),
     parse_gemini: JSON.parse(JSON.stringify(wasm.parseGemini(c.text))),
     normalized: wasm.normalizeText(c.text),
-    blind_indices: wasm.generateBlindIndices(c.text),
     match_forgotten: wasm.matchForgotten(c.text, 'null', half.forgotten_entries),
     forget_release_ids: wasm.forgetReleaseIds(c.text, 'null', half.forgotten_entries),
   };

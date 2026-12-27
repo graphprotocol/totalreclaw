@@ -153,6 +153,16 @@ jobs:
       - name: Plugin bundle pin guard
         run: node skill/scripts/check-bundle-pin.test.mjs
 
+  # Keyed search tags (internal#573): core 3.0.0 has no unkeyed tag or write
+  # function, and no client may name one. Its own job, so it always runs.
+  unkeyed-names:
+    name: No unkeyed search tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 scripts/check-unkeyed-names.py
+
   client-tests:
     name: Client Tests (TypeScript)
     needs: changes
@@ -428,10 +438,6 @@ jobs:
         run: |
           python3 tests/parity/fixtures/generate-payload-grammar-v1.py
           git diff --exit-code -- tests/parity/fixtures/payload-grammar-v1.json
-      - name: Query stop-word fixture is reproducible from the independent generator
-        run: |
-          python3 tests/parity/fixtures/generate-query-blind-indices-v1.py
-          git diff --exit-code -- tests/parity/fixtures/query-blind-indices-v1.json
       - name: Same-fact judge fixture is reproducible from the independent generator
         run: |
           python3 tests/parity/fixtures/generate-same-fact-judge-v1.py
@@ -485,8 +491,6 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_fact_ids_parity.py -v -p no:cacheprovider
       - name: Smart Account address — PyO3 parity
         run: cd python && python -m pytest ../tests/parity/test_account_address_parity.py -v -p no:cacheprovider
-      - name: Query stop-word filter — PyO3 parity
-        run: cd python && python -m pytest ../tests/parity/test_query_blind_indices_parity.py -v -p no:cacheprovider
       - name: Phrase errors hold no part of the phrase — PyO3 (#926)
         run: cd python && python -m pytest ../tests/parity/test_phrase_error_text.py -v -p no:cacheprovider
       - name: JSON function errors hold no input — PyO3 (#1008)
@@ -594,8 +598,6 @@ jobs:
         run: cd tests/parity && npx tsx decay-score-parity.test.ts
       - name: Keyed blind indices — WASM parity (index scheme 1, internal#573)
         run: cd tests/parity && npx tsx keyed-blind-indices-parity.test.ts
-      - name: Query stop-word filter — WASM parity
-        run: cd tests/parity && npx tsx query-blind-indices-parity.test.ts
       - name: Phrase errors hold no part of the phrase — WASM (#926)
         run: cd tests/parity && npx tsx phrase-error-text.test.ts
       - name: JSON function errors hold no input — WASM (#1008)

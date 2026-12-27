@@ -119,26 +119,6 @@ pub fn wasm_decrypt(encrypted_base64: &str, encryption_key_hex: &str) -> Result<
 // Blind indices
 // ---------------------------------------------------------------------------
 
-/// Generate blind indices (SHA-256 token hashes) for a text string.
-///
-/// Returns a JSON array of hex strings.
-#[wasm_bindgen(js_name = "generateBlindIndices")]
-pub fn wasm_generate_blind_indices(text: &str) -> Result<JsValue, JsError> {
-    let indices = blind::generate_blind_indices(text);
-    serde_wasm_bindgen::to_value(&indices).map_err(|e| JsError::new(&e.to_string()))
-}
-
-/// Generate blind indices for a search QUERY: like `generateBlindIndices`, but
-/// English stop words produce no trapdoors (a stop-word-only query keeps them).
-/// Use for queries only; facts being written keep `generateBlindIndices`.
-///
-/// Returns a JSON array of hex strings.
-#[wasm_bindgen(js_name = "generateQueryBlindIndices")]
-pub fn wasm_generate_query_blind_indices(query: &str) -> Result<JsValue, JsError> {
-    let indices = blind::generate_query_blind_indices(query);
-    serde_wasm_bindgen::to_value(&indices).map_err(|e| JsError::new(&e.to_string()))
-}
-
 /// Keyed blind-tag generator (index scheme 1). Construct from the vault's
 /// `encryptionKey`; `indexKey` is derived inside core and never exposed (no
 /// key getter, no string conversion).
@@ -192,7 +172,7 @@ pub fn wasm_sort_dedup_tags(tags: JsValue) -> Result<JsValue, JsError> {
 // ---------------------------------------------------------------------------
 
 /// Content fingerprint v2 (index scheme 1): HMAC under `fpKeyV2`, which core
-/// derives from `dedupKey`. Not interchangeable with `generateContentFingerprint`.
+/// derives from `dedupKey`.
 #[wasm_bindgen(js_name = "generateContentFingerprintV2")]
 pub fn wasm_generate_content_fingerprint_v2(
     plaintext: &str,
@@ -200,19 +180,6 @@ pub fn wasm_generate_content_fingerprint_v2(
 ) -> Result<String, JsError> {
     let key = parse_key_hex(dedup_key_hex, "dedup_key")?;
     fingerprint::generate_content_fingerprint_v2(plaintext, &key).map_err(to_js_error)
-}
-
-/// Compute HMAC-SHA256 content fingerprint.
-///
-/// `dedup_key_hex`: 64-char hex string (32 bytes).
-/// Returns 64-char hex fingerprint.
-#[wasm_bindgen(js_name = "generateContentFingerprint")]
-pub fn wasm_generate_content_fingerprint(
-    plaintext: &str,
-    dedup_key_hex: &str,
-) -> Result<String, JsError> {
-    let key = parse_key_hex(dedup_key_hex, "dedup_key")?;
-    Ok(fingerprint::generate_content_fingerprint(plaintext, &key))
 }
 
 /// Normalize text (NFC, lowercase, collapse whitespace, trim).
