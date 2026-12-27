@@ -75,6 +75,7 @@ jest.mock('../src/subgraph/search', () => {
     if (mockKnownDown) throw new RelayReadFailed('TotalReclaw relay read failed (HTTP 502)');
     return new Map(mockRemovedElsewhere ? ids.map((id) => [id, false]) : []);
   },
+  lookupFactIndexScheme: async () => 1,
   lookupFactById: async (_owner: string, id: string) =>
     mockRows.has(id) ? { state: 'active', fact: mockRows.get(id) } : { state: 'absent' },
   searchSubgraphBroadened: async () => [...mockRows.values()],

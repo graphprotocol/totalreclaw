@@ -47,6 +47,7 @@ function makeDeps(pinned: boolean): PinOpDeps & MetadataOpDeps & { submitted: Bu
     submitted,
     owner: '0x1234567890abcdef1234567890abcdef12345678',
     sourceAgent: 'mcp-server',
+    fetchIndexScheme: async () => 1,
     contentFingerprint: () => 'ab'.repeat(32),
     async fetchFactById(id: string) {
       return { id, encryptedBlob: b, encryptedEmbedding: null, decayScore: '0.8', timestamp: '1700000000', isActive: true };
