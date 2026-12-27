@@ -177,6 +177,8 @@ def _sort(
     }
     seen: set = set()
     entries = ledger_entries(client)
+    # The word rules read no vector, and passing them to core is slow.
+    words = [{k: v for k, v in e.items() if k != "embedding"} for e in entries]
     now = time.time()
     for n, memory in enumerate(memories, start=1):
         item: dict = {"n": n, "memory": memory, "exempt": set(), "release": []}
@@ -206,7 +208,7 @@ def _sort(
             # The id of a file only leaves a memory out. It never releases an entry.
             elif n in found or (
                 bool(memory.get("id")) and any(e.get("id") == memory["id"] for e in entries)
-            ) or _restates(item, entries, words_only=True):
+            ) or _restates(item, words, words_only=True):
                 out["forgotten"].append(item)
                 continue
         if item.get("category") and n not in yes_sensitive:

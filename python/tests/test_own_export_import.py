@@ -356,3 +356,28 @@ def test_what_is_cut_is_said(env):
                                        "entities": entities}))
     assert any("256 characters" in n for n in preview["notes"])
     assert any("8 entities" in n for n in preview["notes"])
+
+
+def test_one_odd_entity_costs_no_memory(env):
+    facts = [{"text": f"Ann fact number {i} about topic {i * 7}"} for i in range(20)]
+    facts[5]["entities"] = [{"name": "Lima", "type": "river"}]
+    content = _file(*facts)
+    _, done = _import(env, content)
+    assert done["imported"] == 20 and done["complete"]
+    assert any("1 entities could not be stored" in n for n in done["notes"])
+    again = _run(env, content=content)
+    assert again["already_in_your_account"] == 20 and again["complete"]
+
+
+def test_the_word_check_gets_no_vectors(env, monkeypatch):
+    env[0].forget_ledger.record("old-9", "Ann owns a red kayak", [0.1] * 640)
+    seen: list = []
+    real = own_export.core_check
+
+    def check(text, embedding, entries):
+        seen.extend("embedding" in e for e in entries)
+        return real(text, embedding, entries)
+
+    monkeypatch.setattr(own_export, "core_check", check)
+    _run(env, content=_file({"text": "Ann keeps bees"}))
+    assert seen and not any(seen)
