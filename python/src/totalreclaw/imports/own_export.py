@@ -535,7 +535,7 @@ def _last_send_path(client):
     return ledger.with_name("import-last-send-" + ledger.stem.removeprefix("forget-ledger-"))
 
 
-def _note_send(client) -> None:
+def _note_send(client, at: Optional[float] = None) -> None:
     """Written in one step, so that no reader sees half a number. A failure is
     logged: the import goes on."""
     try:
@@ -543,7 +543,7 @@ def _note_send(client) -> None:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
-            handle.write(str(int(time.time() * 1000)))
+            handle.write(str(int((time.time() if at is None else at) * 1000)))
         os.replace(temp, path)
     except OSError as e:
         logger.warning("import: could not note the time of a send (%s)", type(e).__name__)
@@ -594,7 +594,7 @@ async def _wait_for_last_send(client, stopped=None) -> Optional[bool]:
             wait -= step
         if _noted(client) == noted:  # nothing was sent meanwhile
             if wrong:  # waited for once, not on every run
-                _note_send(client)
+                _note_send(client, time.time() - LAST_SEND_WAIT_S)
             return True
     return None
 
@@ -1201,7 +1201,9 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
         if release is None:
             return _refuse("import_already_running", ALREADY_RUNNING)
         held.append((release, import_id))
-        if len(file["memories"]) > INLINE_MAX and _last_send_wait(client)[0]:
+        # A run that has to wait runs in the background, whatever its size: a
+        # call that waits is given up by the host.
+        if _last_send_wait(client)[0]:
             waited = True
 
             async def wait_and_go(run: "_Run") -> dict:
@@ -1220,13 +1222,6 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
             progress = _progress_answer(run)
             progress["message"] = f"{progress['message']} {STOPS_WITH_HERMES}"
             return {**progress, "notes": [WAITED_NOTE]}
-        waited = await _wait_for_last_send(client)
-        if waited is None:
-            return _refuse("import_already_running", ALREADY_RUNNING)
-        if waited and still_paired is not None and not still_paired():
-            return _refuse(
-                "account_changed", "The account changed while the import waited. Nothing was imported.",
-            )
     return await proceed()
 
 

@@ -1011,7 +1011,7 @@ def test_a_send_leaves_its_time(env, waits):
     _, done = _import(env, _file({"text": "Ann keeps bees"}))
     assert done["imported"] == 1 and not waits  # nothing was sent before these two calls
     path = _last_send(env)
-    assert path.name.startswith("import-last-send-0x") and path.stat().st_mode & 0o777 == 0o600
+    assert path.name == f"import-last-send-{env[0].eoa_address.lower()}" and path.stat().st_mode & 0o777 == 0o600
     assert abs(int(path.read_text()) / 1000 - time.time()) < 5
 
 
@@ -1021,13 +1021,28 @@ def test_only_the_run_waits(env, waits):
     preview = _run(env, content=content)
     assert not waits and preview["notes"][0] == own_export.NOT_COUNTED_NOTE
     _answer()
-    done = _run(env, content=content, confirm_token=preview["confirm_token"])
-    assert len(waits) == 1 and 50 < waits[0] <= 60 and done["imported"] == 1
+    own_export._runs.clear()
+    started = _run(env, content=content, confirm_token=preview["confirm_token"])
+    assert started["status"] == "running"  # a small file does not wait in the call
+    done = _finished(started)
+    assert sum(waits) <= 60 and sum(waits) > 50 and done["imported"] == 1
     assert done["notes"][0] == own_export.WAITED_NOTE
 
 
+def _finished(out):
+    """The answer of a run that waited in the background."""
+    if out.get("status") != "running":
+        return out
+    run = next(iter(own_export._runs.values()))
+    _wait(run)
+    time.sleep(0.05)  # the lock is released after the run
+    return own_export.status_of(run.import_id, CONV)
+
+
 def _yes(env):
-    return _import(env, _file({"text": "Ann keeps bees"}))
+    own_export._runs.clear()
+    preview, done = _import(env, _file({"text": "Ann keeps bees"}))
+    return preview, _finished(done)
 
 
 def test_an_old_send_is_not_waited_for(env, waits):
@@ -1040,27 +1055,30 @@ def test_an_old_send_is_not_waited_for(env, waits):
 def test_a_time_that_cannot_be_read_is_waited_for(env, waits, content):
     _last_send(env).write_text(content)
     _yes(env)
-    assert len(waits) == 1 and 59 < waits[0] <= 60
+    assert 59 < sum(waits) <= 60
 
 
 def test_a_time_in_the_future_is_waited_for_once(env, waits):
     _last_send(env).write_text(str(int((time.time() + 3600) * 1000)))
     _yes(env)
-    assert len(waits) == 1 and 59 < waits[0] <= 60
+    assert 59 < sum(waits) <= 60
     assert int(_last_send(env).read_text()) / 1000 <= time.time()
 
 
 def test_a_send_of_another_program_during_the_wait_is_waited_for(env, waits, monkeypatch):
     path = _last_send(env)
     path.write_text(str(int(time.time() * 1000)))
+    sent: list = []
 
     async def sleep(seconds):
         waits.append(seconds)
-        path.write_text(str(int(time.time() * 1000) - 500 * len(waits)))  # another one sent
+        if seconds and len(waits) % 60 == 1:  # another one sends at the start of each wait
+            sent.append(1)
+            path.write_text(str(int(time.time() * 1000) - 500 * len(sent)))
 
     monkeypatch.setattr(own_export.asyncio, "sleep", sleep)
     _, done = _yes(env)
-    assert len(waits) == own_export.WAIT_ROUNDS
+    assert len(sent) == own_export.WAIT_ROUNDS
     assert done["error"] == "import_already_running" and env[1] == []
     release = own_export._take_lock(env[0], "x")  # not left locked
     assert release is not None
@@ -1076,7 +1094,31 @@ def test_no_other_import_sends_during_the_wait(env, waits, monkeypatch):
 
     monkeypatch.setattr(own_export.asyncio, "sleep", sleep)
     _, done = _yes(env)
-    assert taken == [None] and done["imported"] == 1
+    assert taken and set(taken) == {None} and done["imported"] == 1
+
+
+def test_the_account_is_read_after_the_wait(env, waits):
+    _yes(env)
+    content = _file({"text": "Ann keeps hens"})
+    preview = _run(env, content=content)
+    _last_send(env).write_text(str(int(time.time() * 1000)))
+    real, read_after = env[0].export_all, []
+
+    async def export_all(**kw):
+        read_after.append(sum(waits))
+        return await real(**kw)
+
+    env[0].export_all = export_all
+    own_export._runs.clear()
+    _answer()
+    _finished(_run(env, content=content, confirm_token=preview["confirm_token"]))
+    assert read_after and read_after[0] > 50
+
+
+def test_a_damaged_time_is_replaced_by_an_old_one(env, waits):
+    _last_send(env).write_text("soon")
+    assert asyncio.run(own_export._wait_for_last_send(env[0])) is True
+    assert own_export._last_send_wait(env[0]) == (0.0, False)
 
 
 def test_an_account_changed_during_the_wait_stores_nothing(env, waits):
@@ -1090,8 +1132,9 @@ def test_an_account_changed_during_the_wait_stores_nothing(env, waits):
 
     preview = run(content=content)
     _answer()
-    out = run(content=content, confirm_token=preview["confirm_token"])
-    assert out["error"] == "account_changed" and sends == []
+    own_export._runs.clear()
+    out = _finished(run(content=content, confirm_token=preview["confirm_token"]))
+    assert out["imported"] == 0 and not out["finished"] and sends == []
 
 
 def test_the_time_is_written_while_a_send_runs(env, monkeypatch):
