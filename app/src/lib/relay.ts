@@ -10,8 +10,10 @@ export const INDEX_SCHEME_HEADER = { "X-TotalReclaw-Index-Scheme": "1" } as cons
 export const TOO_OLD =
   "This version of TotalReclaw is too old to use your memory. Reload the page. If this message comes back, try again later.";
 
+export const TOO_LARGE = "Nothing was changed: this memory is too large to send.";
+
 const REJECTED: Record<string, string> = {
-  payload_too_large: "Nothing was changed: this memory is too large to send.",
+  payload_too_large: TOO_LARGE,
   payload_undecodable: "Nothing was changed: the service could not read what was sent.",
 };
 

@@ -19,7 +19,7 @@ import { SessionKeys } from "./types";
 // Type-only: erased at compile time, so it does NOT pull the userop/wasm write
 // chunk into the read bundle. The runtime import is dynamic (see deleteFact).
 import type { SignUserOpHash } from "./userop";
-import { INDEX_SCHEME_HEADER, relayRefusal } from "./relay";
+import { INDEX_SCHEME_HEADER, relayRefusal, TOO_LARGE } from "./relay";
 export type { SignUserOpHash } from "./userop";
 
 const SERVER_URL =
@@ -332,6 +332,11 @@ async function resolveWriteTarget(
   return { dataEdgeAddress, chainId: billing.chain_id ?? keys.chainId };
 }
 
+/** Sent, but no receipt that says it worked. It may still be saved, and a
+ *  repeat too early can store a memory twice. */
+const unconfirmed = (what: "delete" | "update") =>
+  new Error(`The ${what} is not confirmed yet. Look again in a few minutes before you repeat it.`);
+
 /**
  * Soft-delete (tombstone) a single fact on-chain. `sign` is the caller's
  * master-key signer (CryptoContext.withMasterKey → WASM signUserOp).
@@ -347,7 +352,7 @@ export async function deleteFact(
   const { submitTombstones } = await import("./userop");
   const res = await submitTombstones([writeId], { keys, sign, ...target });
   if (!res.success) {
-    throw new Error("The delete was submitted but not confirmed on-chain. Try again.");
+    throw unconfirmed("delete");
   }
 }
 
@@ -362,9 +367,14 @@ export async function batchDeleteFacts(
   const writeIds = factIds.map((id) => toWriteId(keys.walletAddress, id));
   const target = await resolveWriteTarget(keys);
   const { submitTombstones } = await import("./userop");
-  const res = await submitTombstones(writeIds, { keys, sign, ...target });
+  const res = await submitTombstones(writeIds, { keys, sign, ...target }).catch((e: unknown) => {
+    if (writeIds.length > 1 && e instanceof Error && e.message === TOO_LARGE) {
+      throw new Error("Nothing was changed: these are too many memories at once. Delete fewer.");
+    }
+    throw e;
+  });
   if (!res.success) {
-    throw new Error("The delete was submitted but not confirmed on-chain. Try again.");
+    throw unconfirmed("delete");
   }
 }
 
@@ -507,9 +517,7 @@ async function supersedeClaim(
     { keys, sign, ...targetChain },
   );
   if (!res.success) {
-    throw new Error(
-      "The update was submitted but not confirmed on-chain. Try again.",
-    );
+    throw unconfirmed("update");
   }
   return {
     idempotent: false,

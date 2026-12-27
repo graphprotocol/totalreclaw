@@ -38,7 +38,7 @@ vi.mock("./wasm", () => ({
   }),
 }));
 
-import { deleteFact, exportAllFacts, fetchFactWireFields, retypeFact, setPinStatus } from "./api";
+import { batchDeleteFacts, deleteFact, exportAllFacts, fetchFactWireFields, retypeFact, setPinStatus } from "./api";
 import { deriveSessionKeys, encryptBlob } from "./crypto";
 import { keyedIndex } from "./tags";
 import { relayRefusal, TOO_OLD } from "./relay";
@@ -187,7 +187,11 @@ interface Sent {
   body: { query?: string; method?: string; params?: Array<Record<string, string>> };
 }
 
-function fakeRelay(row: Record<string, unknown> | null, refuse?: { path: string; status: number; body: unknown }) {
+function fakeRelay(
+  row: Record<string, unknown> | null,
+  refuse?: { path: string; status: number; body: unknown },
+  answers: Record<string, unknown> = {},
+) {
   const sent: Sent[] = [];
   encoded = { facts: [], factBytes: [], tombstones: [] };
   const price = { maxFeePerGas: "0x3b9aca00", maxPriorityFeePerGas: "0x3b9aca00" };
@@ -208,6 +212,7 @@ function fakeRelay(row: Record<string, unknown> | null, refuse?: { path: string;
     pm_sponsorUserOperation: sponsor,
     eth_sendUserOperation: `0x${"e".repeat(64)}`,
     eth_getUserOperationReceipt: { success: true, receipt: { transactionHash: "0xabc" } },
+    ...answers,
   };
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname;
@@ -336,6 +341,23 @@ describe("a refusal by the relay", () => {
     fakeRelay(row(), { path: "/v1/bundler", status: 400, body: { error_code } });
     await expect(deleteFact("old-1", KEYS, sign)).rejects.toThrow(message);
   });
+
+  it("several deletes that are too large say to delete fewer", async () => {
+    const refuse = { path: "/v1/bundler", status: 400, body: { error_code: "payload_too_large" } };
+    fakeRelay(null, refuse);
+    await expect(batchDeleteFacts(["old-1", "old-2"], KEYS, sign)).rejects.toThrow(
+      "Nothing was changed: these are too many memories at once. Delete fewer.",
+    );
+    await expect(batchDeleteFacts(["old-1"], KEYS, sign)).rejects.toThrow(/this memory is too large/);
+  });
+
+  it("an operation without a good receipt says to look again before a repeat", async () => {
+    fakeRelay(row(), undefined, { eth_getUserOperationReceipt: { success: false } });
+    const later = "is not confirmed yet. Look again in a few minutes before you repeat it.";
+    await expect(deleteFact("old-1", KEYS, sign)).rejects.toThrow(`The delete ${later}`);
+    await expect(batchDeleteFacts(["old-1", "old-2"], KEYS, sign)).rejects.toThrow(`The delete ${later}`);
+    await expect(setPinStatus(item(), "pinned", KEYS, sign)).rejects.toThrow(`The update ${later}`);
+  }, 20_000);
 
   it("no other answer is one of these", () => {
     expect(relayRefusal("subgraph", 426, "Upgrade Required")).toBeNull();
