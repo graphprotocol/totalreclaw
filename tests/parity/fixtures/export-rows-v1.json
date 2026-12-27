@@ -128,13 +128,6 @@
       "blob": {"text": "Weekly planning", "type": "summary", "source": "derived", "importance": 7, "created_at": "2026-08-04T00:00:00Z", "schema_version": "1.0", "metadata": {"subtype": "session_crystal", "session_id": "s-4", "session_summary": "Planned the week", "key_outcomes": ["fixed the dates"], "open_threads": ["call the landlord"], "lessons": ["start earlier"], "files_affected": ["plan.md"], "topics_discussed": ["housing"], "context": "Sunday evening"}},
       "expect": {"text": "Weekly planning", "type": "summary", "source": "derived", "session_id": "s-4", "metadata": {"subtype": "session_crystal", "session_id": "s-4", "session_summary": "Planned the week", "key_outcomes": ["fixed the dates"], "open_threads": ["call the landlord"], "lessons": ["start earlier"], "files_affected": ["plan.md"], "topics_discussed": ["housing"], "context": "Sunday evening"}},
       "absent": ["stored"]
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000013",
-      "case": "a pinned memory holds the id of the older copy it replaced: the export calls it replaces",
-      "blob": {"text": "Takes the train to work", "type": "preference", "source": "user", "importance": 7, "created_at": "2026-08-05T00:00:00Z", "schema_version": "1.0", "pin_status": "pinned", "superseded_by": "00000000-0000-4000-8000-0000000000ff"},
-      "expect": {"text": "Takes the train to work", "pinned": true, "replaces": "00000000-0000-4000-8000-0000000000ff"},
-      "absent": ["superseded_by", "stored"]
     }
   ]
 }

@@ -142,6 +142,16 @@ describe("toExportMarkdown (importer-regex round-trip)", () => {
   });
 });
 
+describe("the replaced copy", () => {
+  it("is called replaces in the JSON file and is not in the Markdown file", () => {
+    const pinned = item({ superseded_by: "00000000-0000-4000-8000-0000000000ff" });
+    const fact = JSON.parse(toExportJson([pinned], NOW)).facts[0];
+    expect(fact.replaces).toBe("00000000-0000-4000-8000-0000000000ff");
+    expect(fact).not.toHaveProperty("superseded_by");
+    expect(toExportMarkdown([pinned], NOW)).not.toMatch(/replaces|superseded|0000000000ff/);
+  });
+});
+
 describe("exportFilename", () => {
   it("stamps the UTC date", () => {
     expect(exportFilename("json", NOW)).toBe("totalreclaw-memories-20260716T000000Z.json");
