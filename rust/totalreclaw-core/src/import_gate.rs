@@ -214,12 +214,13 @@ fn py_import_tier_gate(managed: bool, tier: Option<&str>) -> String {
 #[pyo3(name = "own_export_gate", signature = (managed, tier=None, limit=None, used=None, wanted=0))]
 fn py_own_export_gate(
     managed: bool,
-    tier: Option<&str>,
+    tier: Option<&pyo3::Bound<'_, pyo3::types::PyString>>,
     limit: Option<u64>,
     used: Option<u64>,
     wanted: u64,
 ) -> String {
-    own_export_gate(managed, tier, limit, used, wanted).to_json()
+    let tier = tier.map(crate::python::lossy);
+    own_export_gate(managed, tier.as_deref(), limit, used, wanted).to_json()
 }
 
 /// Register the PyO3 functions of this module.

@@ -64,3 +64,12 @@ fn debug_of_the_write_gate_judge_and_dedup_types_hides_the_text() {
     });
     assert_hidden(DedupContextItem::new("id-1", MARKER));
 }
+
+#[test]
+fn debug_of_a_read_export_file_hides_the_text() {
+    let file = totalreclaw_core::export_file::read_export_file(&format!(
+        r#"{{"format":"totalreclaw-export","version":1,"facts":[{{"id":"id-1","text":"{MARKER}","type":"claim","reasoning":"{MARKER}","agent_name":"{MARKER}","metadata":{{"k":"{MARKER}"}},"stored":{{"k":"{MARKER}"}}}}]}}"#
+    ))
+    .unwrap();
+    assert_hidden(file);
+}

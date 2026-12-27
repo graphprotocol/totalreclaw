@@ -31,7 +31,7 @@ impl ExportReadError {
 }
 
 /// One memory of the file, in the current names. Absent values are left out.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Clone, Default, PartialEq, Serialize)]
 pub struct ExportedMemory {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -70,6 +70,17 @@ pub struct ExportedMemory {
     pub metadata: Option<Map<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored: Option<Value>,
+}
+
+/// Without the memory's text or anything else the user wrote.
+impl std::fmt::Debug for ExportedMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportedMemory")
+            .field("type", &self.memory_type)
+            .field("pinned", &self.pinned)
+            .field("text_bytes", &self.text.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a file holds.
@@ -166,10 +177,49 @@ fn memory(entry: &Map<String, Value>) -> Option<ExportedMemory> {
     })
 }
 
+/// `serde_json` refuses a `\u` escape of half a surrogate pair, and JavaScript
+/// writes one for a text cut in the middle of an emoji. Each becomes U+FFFD, so
+/// that one such memory does not make the whole file unreadable.
+fn without_lone_surrogates(json: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = json.as_bytes();
+    let unit = |at: usize| -> Option<u32> {
+        let escape = bytes.get(at..at + 6)?;
+        if !escape.starts_with(b"\\u") {
+            return None;
+        }
+        u32::from_str_radix(std::str::from_utf8(&escape[2..]).ok()?, 16).ok()
+    };
+    let mut lone = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'\\' {
+            at += 1;
+            continue;
+        }
+        match unit(at) {
+            Some(0xD800..=0xDBFF) if matches!(unit(at + 6), Some(0xDC00..=0xDFFF)) => at += 12,
+            Some(0xD800..=0xDFFF) => {
+                lone.push(at);
+                at += 6;
+            }
+            // Any other escape, also `\\`: its second byte starts nothing.
+            _ => at += 2,
+        }
+    }
+    if lone.is_empty() {
+        return json.into();
+    }
+    let mut out = json.to_string();
+    for at in lone {
+        out.replace_range(at..at + 6, "\\ufffd");
+    }
+    out.into()
+}
+
 /// Read an export file of ours.
 pub fn read_export_file(content: &str) -> Result<ExportFile, ExportReadError> {
-    let doc: Value = serde_json::from_str(content.trim_start_matches('\u{feff}'))
-        .map_err(|_| ExportReadError::NotJson)?;
+    let content = without_lone_surrogates(content.trim_start_matches('\u{feff}'));
+    let doc: Value = serde_json::from_str(&content).map_err(|_| ExportReadError::NotJson)?;
     let top = doc.as_object();
     let marked = top.and_then(|t| t.get("format")).and_then(Value::as_str) == Some("totalreclaw-export");
     if marked && top.and_then(|t| t.get("version")).and_then(Value::as_u64) != Some(1) {
@@ -235,8 +285,8 @@ mod wasm_bindings {
 #[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "read_export_file")]
-fn py_read_export_file(content: &str) -> String {
-    read_export_file_json(content)
+fn py_read_export_file(content: &pyo3::Bound<'_, pyo3::types::PyString>) -> String {
+    read_export_file_json(&crate::python::lossy(content))
 }
 
 /// Register the PyO3 functions of this module.

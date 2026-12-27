@@ -89,6 +89,11 @@
       "expect": { "file": "current", "rejected": 3, "unreadable_at_export": 0, "incomplete": false, "memories": [{ "id": "a", "text": "kept", "type": "claim", "importance": 10 }] }
     },
     {
+      "case": "half an emoji, as JavaScript writes it: the file is still read",
+      "input": "{\"format\":\"totalreclaw-export\",\"version\":1,\"facts\":[{\"id\":\"a\",\"text\":\"cut \\ud83d here, whole \\ud83d\\ude00, typed \\\\ud83d\",\"type\":\"claim\"}]}",
+      "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": false, "memories": [{ "id": "a", "text": "cut \ufffd here, whole \ud83d\ude00, typed \\ud83d", "type": "claim" }] }
+    },
+    {
       "case": "an empty export",
       "input": { "format": "totalreclaw-export", "version": 1, "facts": [] },
       "expect": { "file": "current", "rejected": 0, "unreadable_at_export": 0, "incomplete": false, "memories": [] }
