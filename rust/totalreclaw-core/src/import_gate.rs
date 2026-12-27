@@ -97,6 +97,68 @@ pub fn import_tier_gate(managed: bool, tier: Option<&str>) -> ImportGateDecision
 }
 
 // ---------------------------------------------------------------------------
+// TotalReclaw's own export files
+// ---------------------------------------------------------------------------
+
+/// Importing our own export files is open to every plan, within the plan's
+/// monthly limit (product decision, 27 December 2026). Import from any other
+/// source goes through [`import_tier_gate`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnExportDecision {
+    pub allowed: bool,
+    /// `own_export`, `self_hosted`, `tier_unknown`, `limit_unknown` or `limit_reached`.
+    pub reason: &'static str,
+    /// Memories left in the monthly limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
+    /// How many of the wanted memories can be stored now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fits: Option<u64>,
+    /// How many of them have to wait.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over: Option<u64>,
+}
+
+impl OwnExportDecision {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("decision always serializes")
+    }
+}
+
+/// `tier`, `limit` and `used` are the billing answer's `tier`,
+/// `free_writes_limit` and `free_writes_used`; `None` when the check failed or
+/// the field is missing. `wanted` is how many memories the import would store.
+/// Fail closed: with an unknown plan or limit nothing is stored.
+pub fn own_export_gate(
+    managed: bool,
+    tier: Option<&str>,
+    limit: Option<u64>,
+    used: Option<u64>,
+    wanted: u64,
+) -> OwnExportDecision {
+    let no = |reason| OwnExportDecision { allowed: false, reason, remaining: None, fits: None, over: None };
+    if !managed {
+        return OwnExportDecision { allowed: true, reason: "self_hosted", remaining: None, fits: Some(wanted), over: Some(0) };
+    }
+    if tier.map_or(true, |t| t.trim().is_empty()) {
+        return no("tier_unknown");
+    }
+    let (Some(limit), Some(used)) = (limit, used) else {
+        return no("limit_unknown");
+    };
+    let remaining = limit.saturating_sub(used);
+    let fits = wanted.min(remaining);
+    let allowed = remaining > 0;
+    OwnExportDecision {
+        allowed,
+        reason: if allowed { "own_export" } else { "limit_reached" },
+        remaining: Some(remaining),
+        fits: Some(fits),
+        over: Some(wanted - fits),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // WASM binding
 // ---------------------------------------------------------------------------
 
@@ -110,6 +172,20 @@ mod wasm_bindings {
     #[wasm_bindgen(js_name = "importTierGate")]
     pub fn wasm_import_tier_gate(managed: bool, tier: Option<String>) -> String {
         super::import_tier_gate(managed, tier.as_deref()).to_json()
+    }
+
+    /// Plan rule for our own export files. Numbers come from the billing answer;
+    /// pass `undefined` for one that is missing. Returns the decision JSON.
+    #[wasm_bindgen(js_name = "ownExportGate")]
+    pub fn wasm_own_export_gate(
+        managed: bool,
+        tier: Option<String>,
+        limit: Option<u32>,
+        used: Option<u32>,
+        wanted: u32,
+    ) -> String {
+        super::own_export_gate(managed, tier.as_deref(), limit.map(u64::from), used.map(u64::from), wanted.into())
+            .to_json()
     }
 }
 
@@ -132,11 +208,26 @@ fn py_import_tier_gate(managed: bool, tier: Option<&str>) -> String {
     import_tier_gate(managed, tier).to_json()
 }
 
+/// PyO3 binding: plan rule for our own export files.
+#[cfg(feature = "python")]
+#[pyo3::prelude::pyfunction]
+#[pyo3(name = "own_export_gate", signature = (managed, tier=None, limit=None, used=None, wanted=0))]
+fn py_own_export_gate(
+    managed: bool,
+    tier: Option<&str>,
+    limit: Option<u64>,
+    used: Option<u64>,
+    wanted: u64,
+) -> String {
+    own_export_gate(managed, tier, limit, used, wanted).to_json()
+}
+
 /// Register the PyO3 functions of this module.
 #[cfg(feature = "python")]
 pub fn register_python_functions(m: &pyo3::prelude::Bound<'_, pyo3::prelude::PyModule>) -> pyo3::PyResult<()> {
     use pyo3::prelude::*;
     m.add_function(pyo3::wrap_pyfunction!(py_import_tier_gate, m)?)?;
+    m.add_function(pyo3::wrap_pyfunction!(py_own_export_gate, m)?)?;
     Ok(())
 }
 
