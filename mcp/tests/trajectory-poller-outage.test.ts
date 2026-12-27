@@ -665,6 +665,61 @@ describe('outage retry', () => {
     expect(r.writes.filter((w) => w.includes('bad' as never))).toHaveLength(2);
   });
 
+  describe('a fact that waited for another write and is then not stored', () => {
+    /** 'bad' is refused alone, 'fine' passes, then 'bad' gets `again` once. */
+    const run = async (again: (facts: ExtractedFactLike[]) => Error, stored: boolean, hours: number[]) => {
+      const r = setup();
+      writeFile(r.home, 's1', 2);
+      r.extractor = async (messages) => [{ text: messages[0]!.content.includes('s2') ? 'fine' : 'bad', importance: 0.8 }];
+      let sends = 0;
+      r.persistImpl = (facts) => {
+        if (facts[0]!.text !== 'bad') return;
+        if (++sends === 1) throw new FactsNotStoredError(facts, { why: 'rejected' });
+        if (sends === 2) throw again(facts);
+      };
+      r.isStored = async () => stored;
+      let at = Date.now();
+      const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+      let round = 0;
+      const seen: number[] = [];
+      try {
+        await r.poll(1, 3 + hours.length, () => {
+          seen.push(sends);
+          if (++round === 1) {
+            at += 1000;
+            writeFile(r.home, 's2', 2, 's2 ');
+          }
+          if (round > 2) at += hours[round - 3]! * 60 * 60_000;
+        });
+      } finally {
+        now.mockRestore();
+      }
+      return { r, sends: () => sends, seen };
+    };
+
+    it.each([
+      ['not sooner', [1, 1, 1], 2],
+      ['then sent again', [1, 6, 1], 3],
+    ])('waits 6 hours after a spent allowance: %s', async (_name, hours, expected) => {
+      const { sends } = await run((facts) => new FactsNotStoredError(facts, { why: 'quota' }), false, hours);
+      expect(sends()).toBe(expected);
+    });
+
+    it('is looked up, and not sent again, after no clear answer', async () => {
+      const unclear = (facts: ExtractedFactLike[]) =>
+        new FactsNotStoredError(facts, { why: 'other' }, new Map([[facts[0]!, 'id-1']]));
+      const { r, sends } = await run(unclear, true, [0.1, 1, 1]);
+      expect(sends()).toBe(2);
+      expect(r.lookups).toEqual(['id-1']);
+    });
+
+    it('is dropped after 24 hours, with a line', async () => {
+      const { r, sends } = await run((facts) => new FactsNotStoredError(facts, { why: 'quota' }), false, [25, 1]);
+      expect(sends()).toBe(2);
+      expect(r.errors).toEqual([expect.stringContaining('after 24 hours')]);
+    });
+  });
+
   it('after a write that passed, two in a row are set aside and the rest waits', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);
