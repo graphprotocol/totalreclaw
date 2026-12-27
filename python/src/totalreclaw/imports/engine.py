@@ -99,6 +99,7 @@ def _import_concurrency() -> int:
 # ``totalreclaw.import_engine.{_estimate_payload_bytes,_group_payloads_by_size,
 # _MAX_BATCH_BYTES,IMPORT_MAX_BATCH_SIZE}`` keep working unchanged. The values
 # and the est>=real logic are byte-identical to the rc4 (internal#435) originals.
+from totalreclaw import blind_tags as _blind_tags  # noqa: E402
 from totalreclaw import forget_write  # noqa: E402
 from totalreclaw.agent.llm_client import LLMTruncatedError  # noqa: E402
 from totalreclaw.relay import (  # noqa: E402
@@ -2446,7 +2447,8 @@ class ImportEngine:
 
             # Keep the facts of one part in one write where they fit: a refused
             # write then leaves whole parts open, not half a part.
-            bins = _pack_by_part(facts, all_payloads)
+            tag_count = _blind_tags.tag_counter(getattr(client, "_keys", None))
+            bins = _pack_by_part(facts, all_payloads, tag_count)
             ids: list[str] = []
             for i, group in enumerate(bins):
                 if self._stopped():
@@ -2456,6 +2458,7 @@ class ImportEngine:
                     break
                 got, errs = await group_and_store_adaptive(
                     _store_group, group, IMPORT_MAX_BATCH_SIZE, _MAX_BATCH_BYTES,
+                    tag_count=tag_count,
                 )
                 ids.extend(got)
                 if self._relay_busy:
@@ -2534,7 +2537,9 @@ class ImportEngine:
         return _finish(facts_stored, errors, dups_skipped)
 
 
-def _pack_by_part(facts: list[dict], payloads: list[dict]) -> list[list[dict]]:
+def _pack_by_part(
+    facts: list[dict], payloads: list[dict], tag_count=None
+) -> list[list[dict]]:
     """Bins of payloads for one write each; a part is not spread over two bins
     unless it does not fit in one. ``payloads[i]`` belongs to ``facts[i]``. A
     fact with no part is its own part."""
@@ -2545,7 +2550,7 @@ def _pack_by_part(facts: list[dict], payloads: list[dict]) -> list[list[dict]]:
     bins: list[list[dict]] = []
     for part in parts.values():
         if bins and len(list(_group_payloads_by_size(
-            bins[-1] + part, IMPORT_MAX_BATCH_SIZE, _MAX_BATCH_BYTES,
+            bins[-1] + part, IMPORT_MAX_BATCH_SIZE, _MAX_BATCH_BYTES, tag_count,
         ))) == 1:
             bins[-1].extend(part)
         else:

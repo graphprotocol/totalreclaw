@@ -7,10 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
-from totalreclaw import forget_op, userop
+from totalreclaw import blind_tags, forget_op, userop
 from totalreclaw.agent.loop_runner import run_sync
-from totalreclaw.claims_helper import compute_entity_trapdoors
-from totalreclaw.crypto import generate_blind_indices
 from totalreclaw.userop import UserOpAmbiguousError
 from totalreclaw.write_gate import RecentWriteLedger, ledger_for
 
@@ -150,8 +148,9 @@ def test_m19_m20_m21_a_cleaned_summary_can_be_found_again(env):
     _forget(state, a)
     new = next(op for op in vault.sends[0] if not op["tombstone"])
     text = vault.open(new["id"])["text"]
-    want = {"word": generate_blind_indices(text), "entity": compute_entity_trapdoors([{"name": "Egypt", "type": "place"}]),
-            "lsh": client._get_lsh_hasher().hash(fake_embedding(text))}
+    ix = blind_tags.indexer(client._keys)
+    want = {"word": ix.stem_tags(text), "entity": [ix.entity_tag("Egypt")],
+            "lsh": client._get_lsh_hasher().hash_keyed(fake_embedding(text))}
     missing = [k for k, tags in want.items() if not tags or not set(tags) <= set(new["tags"])]
     assert missing == []
 
