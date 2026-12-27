@@ -53,15 +53,6 @@ impl WasmLshHasher {
         Ok(WasmLshHasher { inner })
     }
 
-    /// Hash an embedding vector to blind-hashed bucket IDs.
-    ///
-    /// `embedding`: Float64Array of length `dims`.
-    /// Returns a JSON array of hex strings (one per table).
-    pub fn hash(&self, embedding: &[f64]) -> Result<JsValue, JsError> {
-        let hashes = self.inner.hash(embedding).map_err(to_js_error)?;
-        serde_wasm_bindgen::to_value(&hashes).map_err(|e| JsError::new(&e.to_string()))
-    }
-
     /// Hash an embedding vector to KEYED bucket tags (index scheme 1).
     ///
     /// Returns a JSON array of hex strings (one per table). `lshBucketKey` is

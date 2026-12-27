@@ -81,7 +81,7 @@ const emb = Float64Array.from(l.embedding);
 const keyed = hasher.hashKeyed(emb) as string[];
 check(same(keyed, l.keyed_tags), 'LSH keyed tags (tables 0..19)');
 check(same(keyed, l.bucket_ids.map((id: string) => hmac(lshKey, id))), 'LSH keyed tags (node HMAC over bucket ids)');
-check(same(hasher.hash(emb), l.legacy_sha256_tags), 'legacy LSH hash() unchanged');
+check(keyed.every((t) => !(l.legacy_sha256_tags as string[]).includes(t)), 'keyed LSH tags differ from the unkeyed tags of the same buckets');
 produced.push(...keyed);
 
 // 5. contentFp v2.
@@ -92,7 +92,6 @@ for (const v of fx.fp_v2) {
 // 6. Wire bytes.
 const wf = fx.wire.fact;
 check(hex(wasm.encodeFactProtobufKeyed(JSON.stringify(wf.input))) === wf.expected_hex, 'keyed fact protobuf bytes');
-check(hex(wasm.encodeFactProtobuf(JSON.stringify(wf.input))) !== wf.expected_hex, 'legacy encoder output differs (no field 14, unsorted)');
 const wt = fx.wire.tombstone;
 const tomb = hex(wasm.encodeTombstoneProtobufKeyed(wt.fact_id, wt.owner));
 const mid = tomb.slice(wt.prefix_hex.length, tomb.length - wt.suffix_hex.length);
@@ -115,8 +114,7 @@ const f32 = Float32Array.from(l.embedding);
 const trap = wasm.generateSearchTrapdoorsKeyed(queryText, names, f32, ix, hasher) as string[];
 const expectTrap = [...new Set([...(ix.stemTags(queryText) as string[]), ...names.map((n) => ix.entityTag(n)), ...keyed])].sort();
 check(same(trap, expectTrap), 'keyed query trapdoors == sorted(stems U entities U keyed LSH)');
-const legacyTrap = new Set<string>(wasm.generateSearchTrapdoors(queryText, f32, hasher) as string[]);
-check(trap.every((t) => !legacyTrap.has(t)), 'keyed trapdoors share nothing with legacy trapdoors');
+produced.push(...trap);
 
 // 6c. With no entities, a query is exactly the fixture's stem tags plus the
 // keyed LSH tags (a query of stop words only is the LSH tags).

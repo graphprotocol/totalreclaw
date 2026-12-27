@@ -48,7 +48,6 @@ CASES = [
     ("resolve_with_candidates", [CLAIM, "a", EMB, "[]", WEIGHTS, 0.3, 0.85, 0, 0.01], [0, 2, 3, 4]),
     ("build_decision_log_entries", ["[]", CLAIM, "{}", "active", 0], [0, 2]),
     ("filter_shadow_mode", ["[]", "active"], [0]),
-    ("encode_fact_protobuf", ["{}"], [0]),
     ("encode_fact_protobuf_keyed", ["{}"], [0]),
     ("rerank", ["x", [1.0], "[]", 1], [2]),
     ("rerank_with_config", ["x", [1.0], "[]", 1, False], [2]),
@@ -110,9 +109,6 @@ def test_the_cases_reach_a_parser():
 # (function, arguments, indexes of the arguments that hold memory text)
 TEXT = [
     ("encrypt", ["x", KEY], [0]),
-    ("generate_blind_indices", ["x"], [0]),
-    ("generate_query_blind_indices", ["x"], [0]),
-    ("generate_content_fingerprint", ["x", KEY], [0]),
     ("normalize_text", ["x"], [0]),
     ("normalize_fact_text", ["x"], [0]),
     ("pii_filter", ["x"], [0]),
@@ -162,10 +158,8 @@ def test_half_an_emoji_reads_as_in_wasm(case):
     # JSON reads an escaped pair as one character; JavaScript kept two halves.
     if case["name"] == "two halves of one emoji":
         text = text.replace("\U0001F600", "\ud83d" + "\ude00")
-    assert core.generate_content_fingerprint(text, key) == case["fingerprint"]
     assert core.generate_content_fingerprint_v2(text, key) == case["fingerprint_v2"]
     assert core.normalize_text(text) == case["normalized"]
-    assert core.generate_blind_indices(text) == case["blind_indices"]
     assert core.match_forgotten(text, "null", entries) == case["match_forgotten"]
     assert core.forget_release_ids(text, "null", entries) == case["forget_release_ids"]
     indexer = core.BlindIndexer(key)

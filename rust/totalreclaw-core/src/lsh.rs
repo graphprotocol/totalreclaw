@@ -10,7 +10,6 @@
 //!      (legacy `hash`), or HMAC-SHA256 under `lshBucketKey` (`hash_keyed`,
 //!      index scheme 1; internal#573)
 
-use sha2::{Digest, Sha256};
 
 use crate::crypto::{derive_lsh_bucket_key, derive_random_bytes, SecretKey};
 use crate::{Error, Result};
@@ -27,7 +26,7 @@ const BYTES_PER_FLOAT: usize = 8;
 /// Random Hyperplane LSH hasher.
 ///
 /// All state is deterministic from the seed. Construct once per session;
-/// call `hash()` for every store/search operation.
+/// call `hash_keyed()` for every store/search operation.
 pub struct LshHasher {
     /// Hyperplane matrices: `hyperplanes[t]` has length `dims * n_bits`.
     hyperplanes: Vec<Vec<f64>>,
@@ -86,20 +85,6 @@ impl LshHasher {
             n_bits,
             bucket_key: derive_lsh_bucket_key(seed)?,
         })
-    }
-
-    /// Hash an embedding vector to blind-hashed bucket IDs (legacy, UNKEYED).
-    ///
-    /// Returns `n_tables` hex strings (one plain SHA-256 per table). The
-    /// bucket id space is small enough to enumerate, so these tags are
-    /// invertible by anyone. Index scheme 1 uses [`Self::hash_keyed`]; this
-    /// stays until core 3.0.0 and is not called by any keyed path.
-    pub fn hash(&self, embedding: &[f64]) -> Result<Vec<String>> {
-        Ok(self
-            .bucket_ids(embedding)?
-            .iter()
-            .map(|id| hex::encode(Sha256::digest(id.as_bytes())))
-            .collect())
     }
 
     /// Hash an embedding vector to KEYED bucket tags (index scheme 1).
@@ -217,6 +202,12 @@ fn generate_table_hyperplanes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
+
+    /// SHA-256 of each bucket id: the form the shared fixtures pin bucket ids in.
+    fn bucket_digests(hasher: &LshHasher, embedding: &[f64]) -> Vec<String> {
+        hasher.bucket_ids(embedding).unwrap().iter().map(|id| hex::encode(Sha256::digest(id.as_bytes()))).collect()
+    }
 
     #[test]
     fn test_lsh_small_hyperplanes_parity() {
@@ -284,7 +275,7 @@ mod tests {
             .collect();
 
         let hasher = LshHasher::with_params(&seed, dims, n_tables, n_bits).unwrap();
-        let hashes = hasher.hash(&embedding).unwrap();
+        let hashes = bucket_digests(&hasher, &embedding);
 
         assert_eq!(hashes, expected_hashes, "LSH small hashes mismatch");
     }
@@ -332,7 +323,7 @@ mod tests {
             .collect();
 
         let hasher = LshHasher::with_params(&seed, dims, n_tables, n_bits).unwrap();
-        let hashes = hasher.hash(&embedding).unwrap();
+        let hashes = bucket_digests(&hasher, &embedding);
 
         assert_eq!(hashes, expected_hashes, "LSH real (1024d) hashes mismatch");
     }

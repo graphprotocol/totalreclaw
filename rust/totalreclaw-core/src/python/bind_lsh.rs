@@ -34,17 +34,6 @@ impl PyLshHasher {
         Ok(Self { inner })
     }
 
-    /// Hash an embedding vector to blind-hashed bucket IDs.
-    ///
-    /// Args:
-    ///     embedding: List of floats (must have ``dims`` elements).
-    ///
-    /// Returns:
-    ///     List of hex strings (one blind hash per table).
-    fn hash(&self, embedding: Vec<f64>) -> PyResult<Vec<String>> {
-        self.inner.hash(&embedding).map_err(to_pyerr)
-    }
-
     /// Hash an embedding vector to KEYED bucket tags (index scheme 1).
     ///
     /// Returns a list of hex strings (one per table). ``lshBucketKey`` is derived

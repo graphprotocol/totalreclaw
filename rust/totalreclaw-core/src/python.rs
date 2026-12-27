@@ -171,9 +171,6 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_decrypt, m)?)?;
 
     // Search
-    m.add_function(wrap_pyfunction!(py_generate_blind_indices, m)?)?;
-    m.add_function(wrap_pyfunction!(py_generate_query_blind_indices, m)?)?;
-    m.add_function(wrap_pyfunction!(py_generate_content_fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(py_normalize_text, m)?)?;
     // Keyed blind indices, index scheme 1 (internal#573)
     m.add_class::<PyBlindIndexer>()?;
@@ -188,8 +185,6 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLshHasher>()?;
 
     // Protobuf
-    m.add_function(wrap_pyfunction!(py_encode_fact_protobuf, m)?)?;
-    m.add_function(wrap_pyfunction!(py_encode_tombstone_protobuf, m)?)?;
     m.add_function(wrap_pyfunction!(py_encode_fact_protobuf_keyed, m)?)?;
     m.add_function(wrap_pyfunction!(py_encode_tombstone_protobuf_keyed, m)?)?;
     m.add_function(wrap_pyfunction!(py_fact_owner, m)?)?;
@@ -260,10 +255,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_smart_account_address, m)?)?;
 
     // Store pipeline
-    m.add_function(wrap_pyfunction!(py_prepare_fact, m)?)?;
-    m.add_function(wrap_pyfunction!(py_prepare_fact_with_decay_score, m)?)?;
     m.add_function(wrap_pyfunction!(py_live_decay_score, m)?)?;
-    m.add_function(wrap_pyfunction!(py_prepare_tombstone, m)?)?;
 
     // UserOp (ERC-4337) — feature-gated: managed
     #[cfg(feature = "managed")]
@@ -279,7 +271,6 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Search pipeline — feature-gated: managed
     #[cfg(feature = "managed")]
     {
-        m.add_function(wrap_pyfunction!(py_generate_search_trapdoors, m)?)?;
         m.add_function(wrap_pyfunction!(py_generate_search_trapdoors_keyed, m)?)?;
         m.add_function(wrap_pyfunction!(py_parse_search_response, m)?)?;
         m.add_function(wrap_pyfunction!(py_parse_broadened_response, m)?)?;
@@ -288,7 +279,6 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_get_broadened_search_query, m)?)?;
         m.add_function(wrap_pyfunction!(py_get_export_query, m)?)?;
         m.add_function(wrap_pyfunction!(py_hex_blob_to_base64, m)?)?;
-        m.add_function(wrap_pyfunction!(py_generate_expansion_trapdoors, m)?)?;
         m.add_function(wrap_pyfunction!(py_merge_expansion_results, m)?)?;
     }
 

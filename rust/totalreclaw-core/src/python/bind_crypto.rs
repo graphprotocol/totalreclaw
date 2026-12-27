@@ -123,26 +123,6 @@ pub(crate) fn py_decrypt(encrypted_base64: &str, encryption_key: &[u8]) -> PyRes
 // Blind indices
 // ---------------------------------------------------------------------------
 
-/// Generate blind indices (SHA-256 hashes of tokens + stems) for a text string.
-///
-/// Returns a list of hex strings.
-#[pyfunction]
-#[pyo3(name = "generate_blind_indices")]
-pub(crate) fn py_generate_blind_indices(text: &pyo3::Bound<'_, pyo3::types::PyString>) -> Vec<String> {
-    let text = &*crate::python::lossy(text);
-    blind::generate_blind_indices(text)
-}
-
-/// Generate blind indices for a search QUERY: like `generate_blind_indices`,
-/// but English stop words produce no trapdoors (a stop-word-only query keeps
-/// them). Use for queries only; facts being written keep `generate_blind_indices`.
-#[pyfunction]
-#[pyo3(name = "generate_query_blind_indices")]
-pub(crate) fn py_generate_query_blind_indices(query: &pyo3::Bound<'_, pyo3::types::PyString>) -> Vec<String> {
-    let query = &*crate::python::lossy(query);
-    blind::generate_query_blind_indices(query)
-}
-
 /// Keyed blind-tag generator (index scheme 1).
 ///
 /// Construct from the vault's ``encryption_key``; ``indexKey`` is derived
@@ -189,22 +169,13 @@ pub(crate) fn py_sort_dedup_tags(tags: Vec<String>) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// Content fingerprint v2 (index scheme 1): HMAC under ``fpKeyV2``, derived in
-/// core from ``dedup_key``. Not interchangeable with ``generate_content_fingerprint``.
+/// core from ``dedup_key``.
 #[pyfunction]
 #[pyo3(name = "generate_content_fingerprint_v2")]
 pub(crate) fn py_generate_content_fingerprint_v2(plaintext: &pyo3::Bound<'_, pyo3::types::PyString>, dedup_key: &[u8]) -> PyResult<String> {
     let plaintext = &*crate::python::lossy(plaintext);
     let key = bytes_to_array32(dedup_key)?;
     fingerprint::generate_content_fingerprint_v2(plaintext, &key).map_err(to_pyerr)
-}
-
-/// Compute HMAC-SHA256 content fingerprint. Returns 64-char hex string.
-#[pyfunction]
-#[pyo3(name = "generate_content_fingerprint")]
-pub(crate) fn py_generate_content_fingerprint(plaintext: &pyo3::Bound<'_, pyo3::types::PyString>, dedup_key: &[u8]) -> PyResult<String> {
-    let plaintext = &*crate::python::lossy(plaintext);
-    let key = bytes_to_array32(dedup_key)?;
-    Ok(fingerprint::generate_content_fingerprint(plaintext, &key))
 }
 
 /// Normalize text for deterministic fingerprinting (NFC, lowercase, collapse whitespace, trim).
