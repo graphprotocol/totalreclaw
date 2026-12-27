@@ -81,6 +81,16 @@ def test_data_edges_match_the_deployment_record() -> None:
     assert prod == [PROD_DATA_EDGE]
 
 
+@pytest.mark.parametrize("env", ["dev", "staging"])
+def test_the_production_data_edge_is_refused_outside_prod(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: str
+) -> None:
+    monkeypatch.setattr("totalreclaw_enclave.settings.STAGING_DATA_EDGE", PROD_DATA_EDGE)
+    environ = {"ENCLAVE_ENV": "dev"} if env == "dev" else staging_env(tmp_path)
+    with pytest.raises(SettingsError, match="production DataEdge"):
+        load_settings(environ)
+
+
 def test_settings_are_frozen() -> None:
     s = load_settings({"ENCLAVE_ENV": "dev"})
     with pytest.raises(dataclasses.FrozenInstanceError):

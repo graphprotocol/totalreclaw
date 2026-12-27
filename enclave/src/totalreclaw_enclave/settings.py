@@ -233,6 +233,9 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         raise SettingsError("the production relay is refused unless ENCLAVE_ENV=prod")
     if env == "prod" and urlsplit(relay_url).netloc == urlsplit(STAGING_RELAY_URL).netloc:
         raise SettingsError("the staging relay is refused when ENCLAVE_ENV=prod")
+    # Guards against a wrong constant above: no variable sets the DataEdge.
+    if (env == "prod") != (data_edge == PROD_DATA_EDGE):
+        raise SettingsError("the production DataEdge is for ENCLAVE_ENV=prod only")
 
     log_level = (_get(environ, "ENCLAVE_LOG_LEVEL") or "INFO").upper()
     if log_level not in _LOG_LEVELS:

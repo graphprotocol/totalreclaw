@@ -26,10 +26,10 @@ dependencies = [
     # on_startup/on_shutdown).
     "starlette>=1.7,<2",
     "uvicorn>=0.54,<1",
-    # TotalReclaw Python client (memory tools, agent/ pipeline). Release floor =
-    # the current PyPI release; in dev and CI the in-repo ../python is installed
-    # first (editable), which satisfies this floor. Later leaves raise it when
-    # they need new client APIs (ENC-6: InferenceClient + extractor metadata).
+    # TotalReclaw Python client (memory tools, agent/ pipeline). Install the
+    # in-repo ../python first (editable), as CI does: the floor may be a release
+    # that is not on PyPI yet. Later leaves raise it when they need new client
+    # APIs (ENC-6: InferenceClient + extractor metadata).
     # >=2.7.0: the first release that handles the fact ids of DataEdge V2,
     # which staging uses.
     "totalreclaw>=2.7.0,<3",
