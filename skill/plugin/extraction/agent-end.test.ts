@@ -734,7 +734,7 @@ model = 'empty';
 // Past the used-up allowance of the tests above.
 Date.now = () => realNow() + 30 * 61 * 60 * 1000;
 await turn('nomodel', 'f0');
-initLLMClient({ pluginConfig: { extraction: { enabled: false } } });
+initLLMClient({}); // no provider at all
 lines.length = 0;
 await turn('nomodel', 'f1');
 await hooks.get('before_compaction')!({ messages: [...history.get('nomodel')!] }, { sessionKey: 'nomodel' });
@@ -821,6 +821,50 @@ model = 'empty';
 await turn('qh2', 'k1');
 assert(marker() === '', `a write by another path ends the hold (${marker()})`);
 Date.now = realNow;
+
+// Switched off by the user: what is said then is read by no hook, also later.
+// Last in this file: from here on a message without a time counts as older.
+const say = async (tag: string, at: number) => {
+  const messages = history.get('off') ?? [];
+  history.set('off', messages);
+  messages.push({ role: 'user', content: `${tag} is what I tell you now`, timestamp: at }, { role: 'assistant', content: 'Noted.', timestamp: at });
+  prompts = [];
+  await hooks.get('agent_end')!({ messages: [...messages], success: true }, { sessionKey: 'off' });
+};
+const model5 = () => initLLMClient({ primaryModel: 'zai/glm-5.1', openclawProviders: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } } as Parameters<typeof initLLMClient>[0]);
+model = 'empty';
+Date.now = () => realNow() + 1000 * 60 * 60 * 1000;
+model5();
+await say('o1', Date.now());
+initLLMClient({ pluginConfig: { extraction: { enabled: false } } });
+await say('o2', Date.now() + 1000);
+const onAgain = realNow() + 1001 * 60 * 60 * 1000;
+Date.now = () => onAgain;
+model5();
+// The next turn begins, and ends after some seconds, before any poll: its
+// message is older than the first finished turn that sees the switch on.
+await hooks.get('before_prompt_build')!({ prompt: 'hi', messages: [] }, { sessionKey: 'off' });
+Date.now = () => onAgain + 30_000;
+const offPrompts: string[] = [];
+await say('o3', onAgain + 1000);
+offPrompts.push(...prompts);
+await hooks.get('before_compaction')!({ messages: [...history.get('off')!] }, { sessionKey: 'off' });
+await resetWith('off', [...history.get('off')!]);
+await settled();
+offPrompts.push(...prompts);
+assert(offPrompts.some((p) => p.includes('o3 is what')) && !offPrompts.some((p) => p.includes('o2 is what')), 'switched off: that turn is never read');
+Date.now = realNow;
+
+// A command loads the plugin in its own process while extraction is off: it does
+// not know since when, so it writes nothing.
+for (const name of ['extract-off', 'extract-off-closed.json']) fs.rmSync(path.join(dir, name), { force: true });
+plugin.register({
+  logger: { info: log, warn: log, error: log, debug: noop },
+  config: {}, pluginConfig: { extraction: { enabled: false } },
+  runtime: { agent: { session: { getSessionEntry: () => undefined } } },
+  registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop, on: noop,
+} as unknown as Parameters<typeof plugin.register>[0]);
+assert(!fs.existsSync(path.join(dir, 'extract-off')), 'switched off: loading the plugin notes nothing');
 
 fs.rmSync(home, { recursive: true, force: true });
 console.log(`# ${passed}/${passed + failed} passed`);

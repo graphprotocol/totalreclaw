@@ -114,6 +114,7 @@ import {
   getEmbeddingModelId,
   configureEmbedder,
   prefetchEmbedderBundle,
+  extractionSwitchedOff,
 } from './llm/llm-client.js';
 import {
   defaultAuthProfilesRoot,
@@ -140,6 +141,7 @@ import { guardCuration, recentWrites } from './memory/forget-op.js';
 import { submitAsOne } from './memory/forget-deps.js';
 import { hookSays } from './forget/capture-state.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
+import { createOffSwitch } from './subgraph/off-switch.js';
 import { createChatGate, offLine, sessionEntryReader } from './chat-groups/gate.js';
 import * as chatGroups from './chat-groups/command.js';
 import { setNoticeGiven } from './chat-groups/files.js';
@@ -3631,6 +3633,13 @@ const plugin = {
     // accumulation + zombie-old-version submitters seen on pop-os.
     // ---------------------------------------------------------------
 
+    // The user's off switch: hooks and poller leave out what was said while it was off.
+    const offSwitch = createOffSwitch(nodePath.join(homedir() || CONFIG.home, '.totalreclaw'), extractionSwitchedOff, (line) => api.logger.warn(line));
+    // A change of the setting loads the plugin again or shows at the next message:
+    // looked at there, so that a turn soon after a switch-on is read. Only when it
+    // is on: a command's own process does not know since when it is off.
+    const registration = (api as { registrationMode?: string }).registrationMode;
+    if (!listing && (registration === undefined || registration === 'full') && !extractionSwitchedOff()) offSwitch.observe();
     let poller: ReturnType<typeof startTrajectoryPoller> | undefined;
     api.registerService({
       id: 'totalreclaw',
@@ -3676,6 +3685,7 @@ const plugin = {
           isUnreachable: () => nothingCanBeSaved() || memoryUnreachable(),
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
+          offSwitch,
           agentOff: (sessionKey) => agentOff({ sessionKey }) !== null,
           getExtractInterval,
           getMaxFactsPerExtraction,
@@ -4585,8 +4595,12 @@ const plugin = {
       chatGate.spawned(event, ctx);
     }, { priority: 10 });
     /** The messages that may be read for memory (group rule). */
-    const readableFor = (ctx: unknown) => (messages: unknown[]) =>
-      chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages);
+    const readableFor = (ctx: unknown) => {
+      offSwitch.observe(); // every hook that reads text notes a change of the setting
+      return (messages: unknown[]) =>
+        chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages)
+          .map((m) => (offSwitch.readable((m as { timestamp?: unknown } | undefined)?.timestamp) ? m : {}));
+    };
     /** Why the chat's agent gets no automatic memory, or null. */
     const agentOff = (ctx: { sessionKey?: string; agentId?: string } | undefined): string | null => {
       resolveLLMConfig(); // the settings as they are now
@@ -4596,6 +4610,7 @@ const plugin = {
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
+        offSwitch.observe();
         const evt = event as { from?: string; senderId?: string; metadata?: { senderId?: string } } | undefined;
         const c = ctx as { channelId?: string; sessionKey?: string; senderId?: string } | undefined;
         const sessionKey = c?.sessionKey ?? (event as { sessionKey?: string } | undefined)?.sessionKey;
@@ -5244,6 +5259,7 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         // Before the run's tool calls: the chat they ask in.
         noteRun(ctx);
+        offSwitch.observe(); // as at message_received, for a turn without a channel
         const decision = await chatGate.beginTurn(event, ctx);
         if (!decision.on) {
           ensureMemoryHeader(api.logger);
