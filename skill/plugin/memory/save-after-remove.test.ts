@@ -834,6 +834,20 @@ await check('a repeat after "slow down" checks the forgotten list again', async 
   const stored = live(from).join(' | ');
   assert.ok(stored.includes('concertina'), stored);
   assert.ok(!stored.includes('cherry wood'), stored);
+  // tr remember, a program of its own.
+  from = sent.length;
+  busyOnce = forget(43, 'User repairs old barometers');
+  const { main } = await import('../cli/tr-cli.js');
+  const { argv, exit } = process;
+  process.argv = ['node', 'tr-cli.js', 'remember', 'User repairs old barometers'];
+  process.exit = ((code?: number) => { throw new Error(`exit ${code}`); }) as typeof process.exit;
+  try {
+    await assert.rejects(main(), /exit 1/);
+  } finally {
+    Object.assign(process, { argv, exit });
+  }
+  assert.equal(busyOnce, undefined, 'the relay was asked');
+  assert.equal(sent.length, from, live(from).join(' | '));
 });
 
 // internal#573: nothing this run wrote or searched for is an unkeyed hash.
