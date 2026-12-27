@@ -188,7 +188,6 @@ describe('#702 contract gaps', () => {
   const path = require('node:path') as typeof import('node:path');
   const { debriefToolDefinition } = require('../src/tools/debrief');
   const { forgetToolDefinition } = require('../src/tools/forget');
-  const { exportToolDefinition } = require('../src/tools/export');
   const { importToolDefinition } = require('../src/tools/import');
   const { importFromToolDefinition } = require('../src/tools/import-from');
   const { importBatchToolDefinition } = require('../src/tools/import-batch');
@@ -219,7 +218,6 @@ describe('#702 contract gaps', () => {
   });
 
   test.each([
-    ['export', exportToolDefinition],
     ['import', importToolDefinition],
     ['import_from', importFromToolDefinition],
     ['import_batch', importBatchToolDefinition],

@@ -89,7 +89,7 @@ Delete a specific fact from memory.
 
 Export all stored memories in plaintext format.
 
-**Note:** Not available yet: the tool only answers that. The user can export from the web vault at app.totalreclaw.xyz (Settings).
+**Note:** Returns every memory as JSON (to keep) or Markdown (to read). The export is saved to a file that is readable text: give the user the path. If the answer says incomplete, say so.
 
 **Parameters:**
 
@@ -262,7 +262,7 @@ Use when:
 - The user asks about upgrading, pricing, or getting Pro
 - After a `totalreclaw_status` call shows the user is on the free tier and they want more
 
-#### totalreclaw_export (not available yet)
+#### totalreclaw_export
 
 Use when:
 - The user asks to export, backup, or download their memory data
@@ -340,6 +340,6 @@ for the canonical list.
 
 - **End-to-End Encrypted**: All encryption happens in the MCP server process. The relay cannot decrypt memories. It can recover keywords from the search tags.
 - **Recovery Phrase**: Never sent to the server. Used only for key derivation.
-- **Export Portability**: Full plaintext export available anytime from the web vault at app.totalreclaw.xyz (Settings).
+- **Export Portability**: Full plaintext export available anytime, with `totalreclaw_export` or from the web vault at app.totalreclaw.xyz (Settings).
 - **Tombstone Recovery**: Deleted memories can be recovered within 30 days.
 - **Secret Sanitization**: The agent-runner strips `TOTALRECLAW_RECOVERY_PHRASE` from Bash subprocess environments.

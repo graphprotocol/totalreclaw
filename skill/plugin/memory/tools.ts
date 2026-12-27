@@ -97,6 +97,7 @@
 // with no env or net token, so this file's scanner-clean posture is unchanged
 // (memory-runtime.ts already makes the same runtime import — see its l.68).
 // ---------------------------------------------------------------------------
+import { relayTooOld, TOO_OLD } from '../billing/too-old.js';
 import { cutChecked } from '../forget/pii-check.js';
 import { RECALL_MARKS } from './recall-block.js';
 import type { TrForgetFn } from './forget-runtime.js';
@@ -260,6 +261,15 @@ function buildUnavailableResult(failure: unknown): {
   warning: string;
   action: string;
 } {
+  if (relayTooOld()) {
+    return {
+      disabled: true,
+      unavailable: true,
+      error: TOO_OLD,
+      warning: 'Memory recall is unavailable until TotalReclaw is updated. Tell the user. Do not say that there are no memories.',
+      action: TOO_OLD,
+    };
+  }
   // By name, so that the tools do not load the relay reader.
   if (failure instanceof Error && failure.name === 'VaultReadError') {
     const { reason } = failure as Error & { reason: string };

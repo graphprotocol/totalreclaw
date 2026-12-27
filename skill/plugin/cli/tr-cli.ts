@@ -42,6 +42,7 @@
  * Usage from container: `docker exec tr-openclaw node ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js status --json`
  */
 
+import { relayTooOld, TOO_OLD } from '../billing/too-old.js';
 import { FILTER_ERROR_CATEGORY, piiDecision } from '../forget/pii-check.js';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -123,7 +124,11 @@ const PLUGIN_VERSION = '3.5.0';
 /** Set by `main()` when the command line has `--json`. */
 let jsonErrors = false;
 
-function die(msg: string, code = 1): never {
+/** A refused client is told to update, whatever failed because of it. */
+const said = (msg: string): string => (relayTooOld() ? TOO_OLD : msg);
+
+function die(failure: string, code = 1): never {
+  const msg = said(failure);
   if (jsonErrors) process.stdout.write(JSON.stringify({ ok: false, error: msg }) + '\n');
   process.stderr.write(`tr: ${msg}\n`);
   process.exit(code);
@@ -980,7 +985,7 @@ const isDirectRun = (() => {
 
 if (isDirectRun) {
   main().catch((err) => {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = said(err instanceof Error ? err.message : String(err));
     process.stderr.write(`tr: fatal: ${msg}\n`);
     process.exit(2);
   });

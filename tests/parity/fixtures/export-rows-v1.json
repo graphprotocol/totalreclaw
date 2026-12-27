@@ -1,0 +1,77 @@
+{
+  "description": "Rows of one account and what an export of each client holds. Rule: every active row is in the export or counted as unreadable. The exceptions are not memories any more, or never were: a forgotten fact and a digest. `blob` is the decrypted row (an object is JSON); null means the client writes bytes that do not decrypt. `expect` lists the fields that must be in the export with these values; `absent` lists fields that must not be there.",
+  "stored_at": 1776000000,
+  "rows": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "case": "old April format (short keys), with an entity",
+      "blob": { "t": "Moved to Lisbon for the new job", "c": "epi", "cf": 0.9, "i": 8, "sa": "auto-extraction", "ea": "2026-03-01T09:00:00Z", "e": [{ "n": "Lisbon", "tp": "place" }] },
+      "expect": { "text": "Moved to Lisbon for the new job", "type": "episode", "importance": 8, "created_at": "2026-03-01T09:00:00Z", "entities": [{ "name": "Lisbon", "type": "place" }] },
+      "absent": ["pinned", "scope"]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "case": "old April format, pinned",
+      "blob": { "t": "Prefers window seats on trains", "c": "pref", "cf": 0.9, "i": 6, "sa": "auto-extraction", "ea": "2026-03-02T09:00:00Z", "st": "p" },
+      "expect": { "text": "Prefers window seats on trains", "type": "preference", "importance": 6, "pinned": true }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "case": "old plugin format ({text, metadata})",
+      "blob": { "text": "Plays the oboe on Sundays", "metadata": { "type": "preference", "importance": 0.6 } },
+      "expect": { "text": "Plays the oboe on Sundays", "type": "preference", "importance": 6 }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "case": "plain text",
+      "blob": "The spare key is with the neighbour at number twelve",
+      "expect": { "text": "The spare key is with the neighbour at number twelve", "type": "claim" }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "case": "current format with every field, pinned",
+      "blob": {
+        "id": "00000000-0000-4000-8000-000000000005", "text": "Allergic to hazelnuts", "type": "directive", "source": "user", "scope": "health",
+        "volatility": "stable", "reasoning": "a reaction in May", "importance": 9, "pin_status": "pinned", "created_at": "2026-05-01T00:00:00Z",
+        "schema_version": "1.0", "entities": [{ "name": "hazelnut", "type": "concept" }], "metadata": { "session_id": "s-1", "import_source": "chatgpt" }, "agent_name": "John"
+      },
+      "expect": {
+        "text": "Allergic to hazelnuts", "type": "directive", "source": "user", "scope": "health", "volatility": "stable", "reasoning": "a reaction in May",
+        "importance": 9, "pinned": true, "created_at": "2026-05-01T00:00:00Z", "entities": [{ "name": "hazelnut", "type": "concept" }],
+        "session_id": "s-1", "import_source": "chatgpt", "agent_name": "John"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "case": "current format without schema_version (core leaves 1.0 out)",
+      "blob": { "id": "00000000-0000-4000-8000-000000000006", "text": "Likes green tea", "type": "preference", "source": "user-inferred", "importance": 7, "created_at": "2026-06-01T00:00:00Z" },
+      "expect": { "text": "Likes green tea", "type": "preference", "source": "user-inferred", "importance": 7, "created_at": "2026-06-01T00:00:00Z" },
+      "absent": ["pinned", "scope", "volatility"]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "case": "session summary",
+      "blob": { "id": "00000000-0000-4000-8000-000000000007", "text": "Planned the autumn trip to the lakes and booked two nights", "type": "summary", "source": "derived", "importance": 7, "created_at": "2026-07-01T00:00:00Z", "schema_version": "1.0", "metadata": { "session_id": "s-2" } },
+      "expect": { "text": "Planned the autumn trip to the lakes and booked two nights", "type": "summary", "source": "derived", "session_id": "s-2" }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "case": "cannot be decrypted",
+      "blob": null,
+      "expect": "unreadable"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000009",
+      "case": "forgotten: on the forgotten list, the row still active",
+      "blob": { "id": "00000000-0000-4000-8000-000000000009", "text": "Wants to get a scuba diving certification", "type": "commitment", "source": "user", "importance": 6, "created_at": "2026-08-01T00:00:00Z", "schema_version": "1.0" },
+      "forgotten": true,
+      "expect": "left out"
+    },
+    {
+      "id": "00000000-0000-4000-8000-00000000000a",
+      "case": "digest (not a memory)",
+      "blob": { "t": "{\"facts\":[]}", "c": "dig", "cf": 1, "i": 10, "sa": "openclaw-plugin", "ea": "2026-08-02T00:00:00Z" },
+      "expect": "left out"
+    }
+  ]
+}
