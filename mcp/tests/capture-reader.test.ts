@@ -868,9 +868,8 @@ it('a restart while a write fails stores no turn twice', async () => {
   const clock = jest.spyOn(Date, 'now').mockImplementation(() => later);
   const second = reader();
   try {
-    await second.handle.pollOnce();
-    await second.handle.pollOnce();
-    await second.handle.pollOnce();
+    // A backlog, so one piece a poll.
+    for (let i = 0; i < 8; i++) await second.handle.pollOnce();
     expect(second.read).toEqual([1, 2, 3, 4, 5, 6, 7].map((turn) => `turn ${turn}`));
   } finally {
     second.handle.stop();

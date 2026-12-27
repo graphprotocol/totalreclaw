@@ -600,6 +600,33 @@ describe('outage retry', () => {
     expect(r.errors).toEqual([expect.stringContaining('1 facts dropped'), expect.stringContaining('1 facts dropped')]);
   });
 
+  it('a backlog is read in pieces of the normal number of turns, the last one too', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 7);
+    await r.poll(1, 6);
+    expect(r.calls.map((c) => c.messages.length)).toEqual([4, 4, 4, 2]);
+    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
+  });
+
+  it('a backlog is read at most 20 pieces an hour', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 50);
+    let rounds = 0;
+    let now: jest.SpyInstance | undefined;
+    try {
+      await r.poll(1, 30, () => {
+        if (++rounds !== 25) return;
+        expect(r.calls).toHaveLength(20);
+        const at = Date.now() + 61 * 60_000;
+        now = jest.spyOn(Date, 'now').mockReturnValue(at);
+      });
+    } finally {
+      now?.mockRestore();
+    }
+    expect(r.calls).toHaveLength(25);
+    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
+  });
+
   it('a busy service is waited out for the time it states', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);

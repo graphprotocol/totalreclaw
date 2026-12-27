@@ -261,6 +261,22 @@ export function sliceToPromptBudget(
   return n;
 }
 
+/** A backlog is read in pieces of the normal number of turns, this many an hour: each is a model call. */
+const CATCH_UP_PIECES_PER_HOUR = 20;
+
+/** How many messages from the start hold `turns` turns, with every answer of the last one. */
+function firstTurns(messages: Array<{ role: 'user' | 'assistant' }>, turns: number): number {
+  let seen = 0;
+  for (let i = 1; i < messages.length; i++) {
+    if (messages[i - 1].role !== 'user' || messages[i].role !== 'assistant') continue;
+    if (++seen < turns) continue;
+    let end = i + 1;
+    while (messages[end]?.role === 'assistant') end++;
+    return end;
+  }
+  return messages.length;
+}
+
 /** A window longer than the turn-mode cut-off (6 messages) is read in full. */
 const TURN_MODE_MAX_MESSAGES = 6;
 
@@ -332,6 +348,10 @@ export function startTrajectoryPoller(
   // The last time any write got through.
   let throughAt = 0;
   let downUntil = 0;
+  // Files that are behind, with the offset where the backlog ends, and when the
+  // pieces of the last hour were read.
+  const catchUp = new Map<string, number>();
+  let pieces: number[] = [];
   const lock = captureLock(lockPathFor(stateFile), opts.lockTimes);
   // The files the provider refused in this run. A refused file is read after
   // the others, so that a provider that refuses one chat does not keep the rest
@@ -529,7 +549,10 @@ export function startTrajectoryPoller(
       }
       takeNewer();
       const state = marks;
-      const files = findTrajectoryFiles().sort((a, b) => (refused.get(a)?.order ?? 0) - (refused.get(b)?.order ?? 0));
+      // Refused files go last, then those with a backlog: new turns are not kept waiting by old ones.
+      const files = findTrajectoryFiles().sort(
+        (a, b) => (refused.get(a)?.order ?? 0) - (refused.get(b)?.order ?? 0) || Number(catchUp.has(a)) - Number(catchUp.has(b)),
+      );
       // New marks are saved at once.
       if (((!closed && updateMarks(state, files, since)) || unsaved) && !save()) return;
       // Facts that waited too long, and those of a partly stored window that a
@@ -877,9 +900,15 @@ export function startTrajectoryPoller(
           }
 
           const turns = countTurns(messages);
+          if (lastEntry.offset >= (catchUp.get(file) ?? Infinity)) catchUp.delete(file);
+          if (turns > 2 * extractInterval && !catchUp.has(file)) catchUp.set(file, readEnd);
+          const catching = catchUp.has(file);
+          if (catching) pieces = pieces.filter((at) => Date.now() - at < 60 * 60 * 1000);
           const shouldExtract =
+            !(catching && pieces.length >= CATCH_UP_PIECES_PER_HOUR) &&
             // Turns behind an old hold, and facts that wait, are not held back for being few.
-            turns >= (lastEntry.waiting || hookWantsAll(stateFile) ? 1 : extractInterval) &&
+            // Nor is the end of a backlog.
+            turns >= (lastEntry.waiting || catching || hookWantsAll(stateFile) ? 1 : extractInterval) &&
             messages.length >= 2 &&
             extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL;
 
@@ -895,12 +924,15 @@ export function startTrajectoryPoller(
           }
 
           extractionsThisPoll++;
+          if (catching) pieces.push(Date.now());
           const failedBefore = (lastEntry.outageRetries ?? 0) + (lastEntry.failures ?? 0) + (lastEntry.cutOffs ?? 0);
 
           // Take a slice that fits ONE extraction prompt (extractFacts keeps only
           // ~12k chars and drops the rest). The offset moves only past the
           // messages actually sent; the rest stays for the next poll.
-          const sliceLen = sliceToPromptBudget(messages);
+          const sliceLen = sliceToPromptBudget(
+            catching ? messages.slice(0, firstTurns(messages, extractInterval)) : messages,
+          );
           const batch = messages.slice(0, sliceLen);
           const batchEnd = sliceLen < messages.length ? endOffsets[sliceLen - 1] : readEnd;
           if (sliceLen === 1 && `[${batch[0].role}]: ${batch[0].content}`.length > PROMPT_CHAR_BUDGET) {
