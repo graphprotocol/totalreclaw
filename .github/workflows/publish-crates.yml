@@ -29,7 +29,7 @@ on:
         type: number
         default: 1
       core-rc-number:
-        description: 'RC increment of the totalreclaw-core release that totalreclaw-memory depends on (only used when release-type=rc; empty means the same as rc-number; set it only with crate=totalreclaw-memory, because crate=all publishes core at rc-number)'
+        description: 'RC increment of the totalreclaw-core release that totalreclaw-memory depends on (only used when release-type=rc; empty means the same as rc-number; set it only with crate=totalreclaw-memory)'
         required: false
         type: string
         default: ''
@@ -39,6 +39,10 @@ on:
         type: boolean
         default: false
 
+# While totalreclaw-memory is parked on core 2.9 (it has no `path` dependency),
+# `crate: all` publishes core only. A `totalreclaw-memory` dispatch stops at the
+# pin step, before anything is published.
+#
 # Publish order matters: totalreclaw-memory depends on totalreclaw-core, so core must
 # exist on crates.io before memory is published. The two jobs below encode that ordering.
 #
@@ -142,10 +146,7 @@ jobs:
     if: >
       always() &&
       (needs.publish-core.result == 'success' || needs.publish-core.result == 'skipped') &&
-      (
-        inputs.crate == 'totalreclaw-memory' ||
-        inputs.crate == 'all'
-      )
+      inputs.crate == 'totalreclaw-memory'
     name: Publish totalreclaw-memory
     runs-on: ubuntu-latest
     permissions:

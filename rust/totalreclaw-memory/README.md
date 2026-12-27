@@ -56,6 +56,8 @@ async fn main() -> anyhow::Result<()> {
 
 ## Cross-client parity
 
+This crate still builds on `totalreclaw-core` 2.9 and writes unkeyed search tags. It is not ported to core 3.0 (keyed search tags) yet, so what follows holds for clients on core 2.x.
+
 All encryption, fingerprinting, LSH, reranking, and v1 taxonomy validation is handled by the shared [`totalreclaw-core`](../totalreclaw-core) crate — the same Rust core compiled to WASM for the TypeScript clients and PyO3 for the Python client. Memories written by this crate are byte-equivalent to memories written by `@totalreclaw/client`, `totalreclaw` (Python), or `@totalreclaw/mcp-server`.
 
 ## Environment Variables

@@ -3211,6 +3211,8 @@ dependencies = [
 [[package]]
 name = "totalreclaw-core"
 version = "2.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7d0783e8c734a69058a351d5ec7fa515b70e7313106ef06eb2783435e5ecba8"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
