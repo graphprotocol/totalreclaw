@@ -27,14 +27,14 @@ import totalreclaw_core
 
 from .. import blind_tags, pii, userop
 from ..claims_helper import CORE_ENTITY_TYPES, build_canonical_claim_v1
-from ..client import BatchIds, batch_outcome_flags
+from ..client import BatchIds, BatchStoreError, batch_outcome_flags
 from ..embedding import get_embedding
 from ..forget_write import core_check, ledger_entries, write_hit
 from ..operations import MAX_BATCH_BYTES, MAX_BATCH_GROUP_COUNT, estimate_payload_bytes
 from ..relay import CLIENT_TOO_OLD_TEXT, RelayClientTooOld, RelayWriteQuotaExceeded
 from ..unreachable import leave_call
 from ..write_gate import ledger_for
-from .relay_wait import send_when_free
+from .relay_wait import refused_wait, send_when_free
 from .paths import own_export_refusal
 
 logger = logging.getLogger(__name__)
@@ -44,6 +44,8 @@ MAX_FILE_BYTES = 50 * 1024 * 1024
 #: After this long, a call reports and asks to be called again.
 TIME_BUDGET_S = 40.0
 LISTED = 20
+#: Batch size for an import of an own export: fewer round trips for a large file.
+IMPORT_BATCH_BYTES = 60_000
 #: More than this many memories to store: the import runs in the background.
 INLINE_MAX = 24
 _CATEGORY = "own_export_import"
@@ -446,6 +448,15 @@ def _record(item: dict, embedding: Optional[list]) -> dict:
     return fact
 
 
+def _refused_before_sending(error: BatchStoreError, n: int) -> bool:
+    """Nothing of the batch reached the chain, and not for a busy relay or an
+    old client."""
+    return (
+        not error.maybe_ops and error.too_old is None and not any(error.batch_results)
+        and set(error.unsent) == set(range(n)) and not refused_wait(error)[0]
+    )
+
+
 async def _write(
     client, items: list[dict], run: Optional["_Run"] = None,
 ) -> dict:
@@ -465,6 +476,19 @@ async def _write(
     }
     tags = blind_tags.tag_counter(getattr(client, "_keys", None))
     nxt = 0
+    cap = IMPORT_BATCH_BYTES  # back to the usual size once a batch is refused
+
+    async def store(batch: list) -> Any:
+        nonlocal cap
+        try:
+            return await client.remember_batch(batch, source="import", max_batch_bytes=cap)
+        except BatchStoreError as e:
+            if cap == MAX_BATCH_BYTES or not _refused_before_sending(e, len(batch)):
+                raise
+            cap = MAX_BATCH_BYTES
+            logger.warning("import: a large batch was refused, going on with smaller ones")
+            return await client.remember_batch(batch, source="import", max_batch_bytes=cap)
+
     while nxt < len(items):
         if stopped() or (nxt and time.monotonic() - started >= budget):
             break
@@ -482,7 +506,7 @@ async def _write(
                 item["embedding"] = embedding
                 fact = _record(item, embedding)
                 estimate = estimate_payload_bytes(fact, tags)
-                if facts and size + estimate > MAX_BATCH_BYTES:
+                if facts and size + estimate > cap:
                     break
                 nxt += 1
                 # Directly before the send: nothing the user forgot meanwhile.
@@ -535,7 +559,7 @@ async def _write(
                 if not facts:
                     return BatchIds([], [])
             tried = True
-            return await client.remember_batch(facts, source="import")
+            return await store(facts)
 
         try:
             sent = await (send() if run is None else send_when_free(

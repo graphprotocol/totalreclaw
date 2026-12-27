@@ -439,7 +439,7 @@ def test_the_batches_are_cut_by_size(env, monkeypatch):
     _, done = _import(env, content)
     sizes = [len(call) for call in env[1]]
     assert done["imported"] == 20 and sum(sizes) == 20
-    assert len(sizes) <= 4 and min(sizes[:-1]) >= 5
+    assert len(sizes) == 2 and min(sizes) >= 5
 
 
 def _many(n=30):
@@ -707,3 +707,24 @@ def test_a_wish_to_forget_is_its_own_reason(env):
     assert done["imported"] == 1 and done["finished"] and not done["complete"]
     assert "1 that read like a wish to forget something" in done["message"]
     assert "you had forgotten" not in done["message"]
+
+
+@pytest.mark.parametrize("refusals", [1, 99])
+def test_a_refused_large_batch_goes_on_at_the_usual_size(env, monkeypatch, refusals):
+    monkeypatch.setattr(own_export, "get_embedding", lambda t: [0.04] * 640)
+    send = operations.build_and_send_userop_batch
+    calls = []
+
+    async def refuse_large(**kw):
+        calls.append(len(kw["protobuf_payloads"]))
+        if len(calls) <= refusals:
+            raise NothingSentError("too large")
+        return await send(**kw)
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", refuse_large)
+    _, done = _import(env, _file(*[{"text": f"Ann fact number {i} about topic {i * 7}"} for i in range(24)]))
+    if refusals == 1:
+        assert done["imported"] == 24 and done["complete"]
+        assert calls[0] > 7 and max(calls[1:]) <= 7
+    else:
+        assert done["imported"] == 0 and not done["finished"] and len(calls) <= 4

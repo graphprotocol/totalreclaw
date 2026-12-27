@@ -1306,6 +1306,7 @@ class TotalReclaw:
         profile: str = "background",
         deadline_s: Optional[float] = None,
         on_lost: Optional[Callable[[list[str]], Any]] = None,
+        max_batch_bytes: int = MAX_BATCH_BYTES,
     ) -> "BatchIds":
         """Store N facts via byte-capped, adaptive batched UserOperations.
 
@@ -1509,7 +1510,7 @@ class TotalReclaw:
             _store_group,
             facts,
             MAX_BATCH_GROUP_COUNT,
-            MAX_BATCH_BYTES,
+            max_batch_bytes,
             tag_count=blind_tags.tag_counter(getattr(self, "_keys", None)),
         )
         results = [stored_at.get(i) for i in range(len(facts))]
