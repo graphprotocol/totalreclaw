@@ -92,6 +92,27 @@ describe('426 client_unsupported', () => {
     expect(relayTooOld()).toBe(false);
   });
 
+  test('after the hour, many searches at once ask only once', async () => {
+    jest.useFakeTimers({ now: 0 });
+    await expect(search()).rejects.toThrow(TOO_OLD);
+    const sent = calls.length;
+    jest.setSystemTime(60 * 60 * 1000 + 1);
+    const all = await Promise.allSettled([search(), search(), search(), search()]);
+    expect(all.every((r) => r.status === 'rejected')).toBe(true);
+    expect(calls).toHaveLength(sent + 1);
+  });
+
+  test('a search that passes does not end a refusal of writes', async () => {
+    answer = bundler(tooOld);
+    await expect(submitFactOnChain(record('f-1'), config())).rejects.toThrow(TOO_OLD);
+    answer = found;
+    await search();
+    expect(relayTooOld()).toBe(true);
+    const sent = calls.length;
+    await expect(submitFactOnChain(record('f-1'), config())).rejects.toThrow(TOO_OLD);
+    expect(calls).toHaveLength(sent);
+  });
+
   test.each([
     ['without the code', () => json(426, { message: 'upgrade' }), `${RELAY}/v1/subgraph`],
     ['from another path', tooOld, `${RELAY}/v1/billing/status`],
@@ -186,6 +207,8 @@ describe.each([
     expect(shortErrorMessage(error)).toMatch(words);
     expect(shortErrorMessage(error)).not.toBe(TOO_OLD);
     expect(writeFailure(error)).toEqual({ why: 'rejected' });
+    // the write certainly did not leave: a forget reports it as not done, not as unknown
+    expect(submitOutcome(error)).toBe('refused');
     expect(relayTooOld()).toBe(false);
   });
 });

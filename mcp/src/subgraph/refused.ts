@@ -42,16 +42,34 @@ export class WriteRejected extends Error {
   }
 }
 
-let refusedAt: number | undefined;
+type Route = 'subgraph' | 'bundler';
+/** Per route: a search can pass while every write is refused. */
+const refusedAt = new Map<Route, number>();
+const probing = new Set<Route>();
 let told = false;
 
+const routeOf = (url: string): Route | undefined => GUARDED.exec(url)?.[1] as Route | undefined;
+
 export function relayTooOld(): boolean {
-  return refusedAt !== undefined && Date.now() - refusedAt < RETRY_AFTER_MS;
+  return [...refusedAt.values()].some((at) => Date.now() - at < RETRY_AFTER_MS);
 }
 
 export function resetTooOld(): void {
-  refusedAt = undefined;
+  refusedAt.clear();
+  probing.clear();
   told = false;
+}
+
+/**
+ * Throws while the route is refused. Once the hour is over, one caller at a
+ * time asks again. Call the returned function when its request is over.
+ */
+export function admit(route: Route): () => void {
+  const at = refusedAt.get(route);
+  if (at === undefined) return () => {};
+  if (Date.now() - at < RETRY_AFTER_MS || probing.has(route)) throw new ClientTooOld();
+  probing.add(route);
+  return () => { probing.delete(route); };
 }
 
 /** The refusal behind `error`, if it is one of the two above. */
@@ -65,24 +83,28 @@ export function refusalIn(error: unknown): ClientTooOld | WriteRejected | undefi
 }
 
 /** Reads the relay's answer, keeps the state, and returns the refusal it is. */
-async function note(response: Response, url: string): Promise<ClientTooOld | WriteRejected | undefined> {
-  if (!GUARDED.test(url)) return undefined;
+async function note(response: Response, url: string, sent: unknown): Promise<ClientTooOld | WriteRejected | undefined> {
+  const route = routeOf(url);
+  if (!route) return undefined;
   if (response.ok) {
-    refusedAt = undefined;
-    told = false;
+    // A gas price answer says nothing about a write: only a UserOp body does.
+    if (route === 'subgraph' || (typeof sent === 'string' && sent.includes('"callData"'))) {
+      refusedAt.delete(route);
+      if (refusedAt.size === 0) told = false;
+    }
     return undefined;
   }
   if (response.status !== 426 && response.status !== 400) return undefined;
   const body = await response.clone().json().catch(() => null) as { error_code?: unknown } | null;
   const code = body?.error_code;
   if (response.status === 426 && code === 'client_unsupported') {
-    refusedAt = Date.now();
+    refusedAt.set(route, Date.now());
     // One line per refusal, also for the automatic capture, which has no one to tell.
     if (!told) console.error(`TotalReclaw: ${TOO_OLD}`);
     told = true;
     return new ClientTooOld();
   }
-  if (response.status === 400 && (code === 'payload_too_large' || code === 'payload_undecodable')) {
+  if (route === 'bundler' && response.status === 400 && (code === 'payload_too_large' || code === 'payload_undecodable')) {
     return new WriteRejected(code);
   }
   return undefined;
@@ -90,11 +112,16 @@ async function note(response: Response, url: string): Promise<ClientTooOld | Wri
 
 /** `fetch` for a search: throws while, and when, the client is refused. */
 export async function relayFetch(url: string, init: RequestInit): Promise<Response> {
-  if (relayTooOld() && GUARDED.test(url)) throw new ClientTooOld();
-  const response = await fetch(url, init);
-  const refusal = await note(response, url);
-  if (refusal instanceof ClientTooOld) throw refusal;
-  return response;
+  const route = routeOf(url);
+  const done = route ? admit(route) : undefined;
+  try {
+    const response = await fetch(url, init);
+    const refusal = await note(response, url, init.body);
+    if (refusal instanceof ClientTooOld) throw refusal;
+    return response;
+  } finally {
+    done?.();
+  }
 }
 
 /**
@@ -107,7 +134,7 @@ export function relayAnswers(inner: typeof fetch): { fetch: typeof fetch; errorF
   return {
     fetch: async (input, init) => {
       const response = await inner(input, init);
-      refusal = (await note(response, String(input))) ?? refusal;
+      refusal = (await note(response, String(input), init?.body)) ?? refusal;
       return response;
     },
     errorFor: (error) =>

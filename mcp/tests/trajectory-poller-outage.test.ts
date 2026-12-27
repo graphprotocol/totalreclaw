@@ -437,6 +437,22 @@ describe('outage retry', () => {
     expect(readState(r.stateFile)[file].offset).toBe(0);
   });
 
+  it('a write refused as too old is never given up, also after a day', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why: 'too_old' }); };
+    await r.poll(1, PERSIST_MAX_REFUSALS + 3, again(file));
+    const marks = readState(r.stateFile);
+    expect(marks[file].persistRetries).toBe(0);
+    // A day later, after a restart: the facts are not held any more.
+    (marks[file].waiting as unknown as { since: number }).since = 1;
+    marks[file].retryAt = 1;
+    fs.writeFileSync(r.stateFile, JSON.stringify(marks));
+    await r.poll();
+    expect(r.errors).toEqual([]);
+    expect(readState(r.stateFile)[file].offset).toBe(0);
+  });
+
   it('a busy service is waited out for the time it states', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);

@@ -180,7 +180,7 @@ export type PollerState = Record<
      * they are, and how many. `partly`: some of the window may be in the vault,
      * so it is not extracted again after a restart.
      */
-    waiting?: { since: number; end: number; endSeq?: number; count: number; partly?: boolean };
+    waiting?: { since: number; end: number; endSeq?: number; count: number; partly?: boolean; tooOld?: boolean };
   }
 >;
 
@@ -520,7 +520,8 @@ export function startTrajectoryPoller(
       for (const [file, entry] of Object.entries(state)) {
         const waiting = entry.waiting;
         if (!waiting || (closed && !held.has(file))) continue;
-        const expired = Date.now() - waiting.since >= HELD_MAX_MS;
+        // Refused as too old: the facts wait for the update, however long it takes.
+        const expired = !waiting.tooOld && Date.now() - waiting.since >= HELD_MAX_MS;
         if (!expired && !(waiting.partly && !held.has(file))) continue;
         deps.logger.warn(
           `extractd: ${path.basename(file)}: gave up on ${waiting.count} waiting facts (${expired ? 'after 24 hours' : 'after a restart'})`,
@@ -577,7 +578,9 @@ export function startTrajectoryPoller(
           const failure = notStored?.failure ?? { why: 'other' as const };
           const remaining = notStored?.remaining ?? facts;
           const unconfirmed = notStored?.unconfirmed ?? new Map<ExtractedFactLike, string>();
-          const retries = (state[file]?.persistRetries ?? 0) + 1;
+          // A refused version is not a failed try.
+          const tooOld = failure.why === 'too_old';
+          const retries = (state[file]?.persistRetries ?? 0) + (tooOld ? 0 : 1);
           const refusals = (state[file]?.persistRefusals ?? 0) + (failure.why === 'refused' ? 1 : 0);
           if (failure.why === 'rejected') {
             deps.logger.error(
@@ -627,11 +630,12 @@ export function startTrajectoryPoller(
             ...(refusals > 0 ? { persistRefusals: refusals } : {}),
             retryAt: Date.now() + waitMs,
             waiting: {
-              since: before?.since ?? Date.now(),
+              since: tooOld ? Date.now() : before?.since ?? Date.now(),
               end: batchEnd,
               endSeq,
               count: remaining.length,
               ...(partly ? { partly } : {}),
+              ...(tooOld ? { tooOld } : {}),
             },
           };
           // Now, not after the window: a stop in between must not lose `partly`.
