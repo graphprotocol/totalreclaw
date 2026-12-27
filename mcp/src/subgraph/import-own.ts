@@ -8,7 +8,7 @@
  * Forgotten and sensitive memories are left out unless the user names them.
  * No memory text is logged.
  */
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -125,6 +125,8 @@ interface Token {
   issuedAt: number;
 }
 const tokens = new Map<string, Token>();
+/** Binds a token to one account and one file; it never leaves this process. */
+const tokenKey = randomBytes(32);
 
 /** For tests, and when the account changes. */
 export function clearImportTokens(): void {
@@ -485,7 +487,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   if (file.error) return refuse(file.error, ERRORS[file.error] ?? 'The file cannot be imported.');
 
   const now = deps.now ?? Date.now;
-  const digest = createHash('sha256').update(deps.owner).update('\0').update(content).digest('hex');
+  const digest = createHmac('sha256', tokenKey).update(deps.owner).update('\0').update(content).digest('hex');
   const given = typeof args.confirm_token === 'string' ? args.confirm_token : '';
   const token = tokens.get(given);
   const valid = !!token && token.digest === digest && now() - token.issuedAt < TOKEN_TTL_MS;
