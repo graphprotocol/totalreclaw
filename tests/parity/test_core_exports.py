@@ -15,15 +15,20 @@ import totalreclaw_core as core
 LIST = Path(__file__).parent / "fixtures" / "core-exports.json"
 
 
+def is_dunder(name: str) -> bool:
+    """Python's own `__x__`. A name with one underscore is an export like any other."""
+    return name.startswith("__") and name.endswith("__")
+
+
 def exported() -> list[str]:
     names: list[str] = []
     for name in dir(core):
         value = getattr(core, name)
-        if name.startswith("_") or inspect.ismodule(value):
+        if is_dunder(name) or inspect.ismodule(value):
             continue
         names.append(name)
         if inspect.isclass(value):
-            names += [f"{name}.{m}" for m in vars(value) if not m.startswith("_")]
+            names += [f"{name}.{m}" for m in vars(value) if not is_dunder(m)]
     return sorted(names)
 
 

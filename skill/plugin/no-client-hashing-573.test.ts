@@ -30,24 +30,33 @@ const FORBIDDEN: Array<[string, RegExp]> = [
   ['type:digest', /type:digest/],
 ];
 
-const SHA256 = /createHash\(\s*['"]sha256['"]\s*\)/g;
+/** Every way to hash that is at hand in the plugin. */
+const HASHING: Array<[string, RegExp]> = [
+  ['createHash', /createHash\(\s*['"]sha-?256['"]/gi],
+  ['createHmac', /createHmac\(\s*['"]sha-?256['"]/gi],
+  ['hash()', /(?<![\w.])(?:crypto\.)?hash\(\s*['"]sha-?256['"]/gi],
+  ['subtle.digest', /subtle\.digest\(/g],
+  ['@noble/hashes', /@noble\/hashes/g],
+];
 
 /**
- * How often each file hashes with SHA-256 for its own use: model downloads, turn
- * and file marks, log labels, the page's script hash. None of these is sent as a
- * search tag. A new use changes a number here.
+ * How often each file hashes for its own use: model downloads, turn and file
+ * marks, log labels, a pin confirmation, the pairing page. None of these is sent
+ * as a search tag. A new use changes a number here.
  */
-const LOCAL_SHA256: Record<string, number> = {
-  'embedding/embedder-cache.ts': 1,
-  'embedding/embedder-network.ts': 4,
-  'extraction/reset-marks.ts': 1,
-  'extraction/session-gate.ts': 1,
-  'forget/capture-state.ts': 1,
-  'forget/guard.ts': 1,
-  'forget/ledger.ts': 1,
-  'import/import-runtime.ts': 1,
-  'index.ts': 2,
-  'pairing/pair-page.ts': 1,
+const LOCAL_HASHING: Record<string, number> = {
+  'embedding/embedder-cache.ts createHash': 1,
+  'embedding/embedder-network.ts createHash': 4,
+  'extraction/reset-marks.ts createHash': 1,
+  'extraction/session-gate.ts createHash': 1,
+  'forget/capture-state.ts createHash': 1,
+  'forget/guard.ts createHash': 1,
+  'forget/ledger.ts createHash': 1,
+  'import/import-runtime.ts createHash': 1,
+  'index.ts createHash': 2,
+  'memory/pin-confirm.ts createHmac': 1,
+  'pairing/pair-page.ts createHash': 1,
+  'pairing/pair-page.ts subtle.digest': 2,
 };
 
 /** Not in the published package (see `files` in package.json). */
@@ -70,18 +79,20 @@ const files = sources(ROOT).filter((f) => !notShipped(f));
 assert.ok(files.length > 100, `only ${files.length} source files found: the scan looks in the wrong place`);
 
 const hits: string[] = [];
-const sha256: Record<string, number> = {};
+const hashing: Record<string, number> = {};
 for (const file of files) {
   const text = readFileSync(join(ROOT, file), 'utf8');
   text.split('\n').forEach((line, i) => {
     for (const [label, re] of FORBIDDEN) if (re.test(line)) hits.push(`${file}:${i + 1} [${label}]`);
   });
-  const uses = text.match(SHA256)?.length ?? 0;
-  if (uses) sha256[file] = uses;
+  for (const [kind, re] of HASHING) {
+    const uses = text.match(re)?.length ?? 0;
+    if (uses) hashing[`${file} ${kind}`] = uses;
+  }
 }
 
 assert.deepEqual(hits, []);
-assert.deepEqual(sha256, LOCAL_SHA256, 'SHA-256 uses changed: check that none of them makes a search tag');
+assert.deepEqual(hashing, LOCAL_HASHING, 'hashing uses changed: check that none of them makes a search tag');
 
 // Every pattern can fire: a typo or a dead name fails here.
 const samples = [
@@ -90,6 +101,10 @@ const samples = [
   'encodeFactProtobuf(x)', 'this.inner.hash(e)', 'h.hash(new Float64Array(e))', "'entity:' + n", "'stem:' + s", '// type:digest',
 ];
 for (const [label, re] of FORBIDDEN) assert.ok(samples.some((s) => re.test(s)), label);
-assert.equal("createHash('sha256')".match(SHA256)?.length, 1);
+const uses = [
+  "createHash('sha256')", "createHmac('sha256', key)", "crypto.hash('sha256', x)",
+  "await crypto.subtle.digest('SHA-256', x)", "import { sha256 } from '@noble/hashes/sha2.js';",
+];
+HASHING.forEach(([kind, re], i) => assert.equal(uses[i].match(re)?.length, 1, kind));
 
 console.log(`ok - ${files.length} plugin source files, no client-side hashing of search tags`);

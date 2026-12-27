@@ -40,7 +40,6 @@ EXEMPT = {
     "app/src/lib/userop.ts": {"encodeFactProtobuf", "encodeTombstoneProtobuf"},
 }
 
-# `\b` on both sides: the `_keyed` / `Keyed` names do not match.
 NAMES = [
     "generate_blind_indices", "generateBlindIndices",
     "generate_query_blind_indices", "generateQueryBlindIndices",
@@ -56,7 +55,14 @@ NAMES = [
     "generate_content_fingerprint", "generateContentFingerprint",
     "compute_content_fingerprint", "computeContentFingerprint",
 ]
-PATTERN = re.compile(r"\b(" + "|".join(NAMES) + r")\b")
+# A leading underscore or `py_` does not hide a name: a snake_case name counts
+# after anything but a letter or digit, a camelCase name after anything but a
+# letter. The `_keyed` / `Keyed` / `_v2` names do not match.
+CAMEL = [n for n in NAMES if "_" not in n]
+SNAKE = [n for n in NAMES if "_" in n]
+PATTERN = re.compile(
+    r"(?:(?<![A-Za-z])(?:" + "|".join(CAMEL) + r")|(?<![A-Za-z0-9])(?:" + "|".join(SNAKE) + r"))(?!_*[A-Za-z0-9])"
+)
 
 
 def sources(root):
@@ -86,7 +92,7 @@ def main() -> int:
         checked += 1
         for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             for match in PATTERN.finditer(line):
-                file, name = path.relative_to(ROOT).as_posix(), match.group(1)
+                file, name = path.relative_to(ROOT).as_posix(), match.group(0)
                 if name in EXEMPT.get(file, ()):
                     exempted.add((file, name))
                 else:

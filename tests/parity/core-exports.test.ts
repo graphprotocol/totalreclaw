@@ -18,8 +18,8 @@ const wasm = createRequire(import.meta.url)(
   join(here, '..', '..', 'rust', 'totalreclaw-core', 'pkg', 'totalreclaw_core.js'),
 ) as Record<string, unknown>;
 
-// `__...` are wasm-bindgen's own helpers.
-const own = (name: string): boolean => !name.startsWith('__');
+// wasm-bindgen's own helpers, by name. Any other name with underscores is an export.
+const own = (name: string): boolean => !/^__(wbg|wbindgen)_|^__wrap$|^__destroy_into_raw$/.test(name);
 
 const names: string[] = [];
 for (const [name, value] of Object.entries(wasm)) {
