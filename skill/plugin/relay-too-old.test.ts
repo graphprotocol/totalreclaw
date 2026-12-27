@@ -91,6 +91,10 @@ assert.ok(saved.includes(told), `memory_save says to update: ${saved.slice(0, 30
 assert.ok(told && TOO_OLD.includes('nothing new is saved'), 'the notice says that nothing is saved');
 assert.ok(!(await turn('cron', 'c1', { trigger: 'cron', sessionKey: 'agent:main:cron:job1' })).includes(told), 'no notice in a scheduled job');
 
+// Nor in a job session, or a turn that only the provider marks as a job.
+assert.ok(!(await turn('j', 'j1', { sessionKey: 'agent:main:cron:job2' })).includes(told), 'no notice in a job session');
+assert.ok(!(await turn('h', 'h1', { sessionKey: 'agent:main:other', messageProvider: 'cron-event' })).includes(told), 'no notice in an event turn');
+
 // Forget and pin say it too.
 const id = '00000000-0000-4000-8000-000000000001';
 for (const name of ['memory_forget', 'memory_pin']) {

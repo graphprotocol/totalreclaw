@@ -14,7 +14,7 @@
 // Lazy-load WASM via createRequire — the shipped bundle is ESM-only and
 // the bare `require` global is undefined there (issue #124). Same pattern
 // as crypto / lsh / claims-helper / consolidation / digest-sync.
-import { TOO_LARGE } from '../billing/too-old.js';
+import { isRefusedWrite, TOO_LARGE } from '../billing/too-old.js';
 import { markNotSent, markUserOpSent, submitOutcome, type SentUserOpError } from '../forget/submit-outcome.js';
 import { factOwner } from '../forget/fact-owner.js';
 import type { BeforeSend } from '../forget/recent-writes.js';
@@ -546,6 +546,7 @@ const notSent = (err: unknown): never => {
 const sendFailed = (err: unknown): never => {
   // "Already being processed": the bundler has the operation, so it may land.
   const answered = !/already being processed/i.test(err instanceof Error ? err.message : '') && (
+    isRefusedWrite(err) ||
     typeof (err as { rpcCode?: unknown })?.rpcCode === 'number' ||
     /HTTP 4(?!08)\d\d\b/.test(err instanceof Error ? err.message : ''));
   if (answered) markNotSent(err);
@@ -610,7 +611,7 @@ function assertRecordsNameSender(payloads: Buffer[], sender: string): void {
 const MAX_RECORD_BYTES = 110_000;
 
 function assertSendable(payloads: Buffer[]): void {
-  if (payloads.some((p) => p.length > MAX_RECORD_BYTES)) throw new Error(TOO_LARGE);
+  if (payloads.some((p) => p.length > MAX_RECORD_BYTES)) notSent(new Error(TOO_LARGE));
 }
 
 export async function submitFactOnChain(

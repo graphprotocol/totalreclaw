@@ -69,6 +69,10 @@ let searchDown = false;
 let lost = false;
 /** The calldata of every send that went through. */
 const sent: string[] = [];
+/** The relay refuses every write with this. */
+let gate: { status: number; error_code: string } | null = null;
+/** What the model was asked. */
+const prompts: string[] = [];
 /** The search tags of every search. */
 const asked: string[] = [];
 
@@ -78,6 +82,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const rpc = (result: unknown) => json({ jsonrpc: '2.0', id: 1, result });
   const body = init?.body ? JSON.parse(String(init.body)) : {};
   if (url.host === 'llm.test') {
+    prompts.push(String(init?.body));
     return json({ choices: [{ message: { content: JSON.stringify({ topics: [], facts: extracted }) } }] });
   }
   if (url.host === 'rpc.test') {
@@ -87,6 +92,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   if (url.pathname === '/v1/register') return json({ success: true, user_id: 'u1' });
   if (url.pathname.startsWith('/v1/billing')) return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100 });
   if (url.pathname === '/v1/bundler') {
+    if (gate) return new Response(JSON.stringify({ error_code: gate.error_code }), { status: gate.status });
     if (body.method === 'pimlico_getUserOperationGasPrice') return rpc({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
     if (body.method === 'eth_call') return rpc('0x0');
     if (body.method === 'pm_sponsorUserOperation') {
@@ -441,6 +447,39 @@ await check('a forgotten list saved by 3.5 is read, and what is sent after a yes
   const { stemTags } = await import('../crypto/vault-crypto.js');
   const wire = Buffer.from(sent.at(-1)!.slice(2), 'hex').toString('latin1');
   assert.ok(stemTags(BEES, encryptionKey).every((tag) => wire.includes(tag)), 'keyed tags');
+});
+
+await check('a write the relay cannot take is tried once, and an explicit save says so', async () => {
+  rows = [];
+  gate = { status: 400, error_code: 'payload_too_large' };
+  const out = (await call('memory_save', { text: 'User collects ferry tickets from Lisbon' })).text as string;
+  assert.match(out, /too large to send/, out);
+  logs.length = 0;
+  await capture('User paints lighthouses in watercolour');
+  assert.ok(logs.some((l) => /a write was refused; \d+ messages are not read again/.test(l)), logs.join(' | '));
+  assert.ok(!logs.some((l) => /refused.*lighthouses/.test(l)));
+  gate = null;
+  prompts.length = 0;
+  await capture('User bakes rye bread on Sundays');
+  assert.ok(prompts.length > 0 && !prompts.some((p) => p.includes('lighthouses in watercolour')), 'not read again');
+});
+
+await check('writes refused as too old: no turn is given up', async () => {
+  rows = [];
+  gate = { status: 426, error_code: 'client_unsupported' };
+  logs.length = 0;
+  await capture('User keeps a map of every tram in Porto');
+  // A day later each time: past the hour and past every wait after a failure.
+  for (let n = 0; n < 16; n++) {
+    ahead += 24 * 60 * 60_000;
+    await capture(`User waters the lemon tree, week ${n}`);
+  }
+  gate = null;
+  ahead += 61 * 60_000;
+  prompts.length = 0;
+  await capture('User fixes an old radio');
+  assert.ok(prompts.some((p) => p.includes('every tram in Porto')), 'the first waiting turn is still read');
+  assert.ok(!logs.some((l) => /giving up on/.test(l)), logs.filter((l) => /giving up/.test(l)).join(' | '));
 });
 
 // internal#573: nothing this run wrote or searched for is an unkeyed hash.

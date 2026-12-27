@@ -66,6 +66,7 @@
  * sees plaintext.
  */
 
+import { isJobTurn, parseSessionKey } from './chat-groups/decide.js';
 import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch, withLimit, type RunLease } from './extraction/session-gate.js';
 import {
   deriveKeys,
@@ -200,7 +201,7 @@ import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-con
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
-import { noteRelayResponse, relayTooOld, TOO_OLD } from './billing/too-old.js';
+import { isRefusedWrite, noteRelayResponse, relayTooOld, TOO_OLD } from './billing/too-old.js';
 import {
   setBillingCacheAccount,
   readBillingCache,
@@ -598,6 +599,10 @@ async function extractUnread(
         logger.info(`${hook}: no model for extraction now; ${unread.length - at} messages not read`);
         return false;
       }
+      if (relayTooOld()) {
+        logger.info(`${hook}: ${TOO_OLD} ${unread.length - at} messages not read`);
+        return false;
+      }
       parts++;
       const log = (line: string) => logger.info(`${hook}: ${line}`);
       const { batch, read } = readBatch(unread.slice(at), messageToText, log, sessionMarks.saidAt);
@@ -635,7 +640,15 @@ async function extractUnread(
           texts.push(...facts.map((f) => f.text));
         }
       } catch (err) {
-        const given = storing ? 0 : resetMark?.failed();
+        if (isRefusedWrite(err)) {
+          // Tried once: this part counts as read, and the next one follows.
+          logger.warn(`${hook}: a write was refused; ${batch.length} messages are not read again`);
+          storing = 0;
+          at += read;
+          if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
+          continue;
+        }
+        const given = storing || relayTooOld() ? 0 : resetMark?.failed();
         if (given) logger.warn(`${hook}: the model failed twice at the same place; ${given} messages given up`);
         storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
@@ -5183,10 +5196,12 @@ const plugin = {
           return { prependContext: offLine(decision) };
         }
         // Only a person in a direct chat can act on it: not a scheduled job, not a group.
-        const asker = ctx as { trigger?: string; sessionKey?: string } | undefined;
+        const asker = ctx as { trigger?: string; jobId?: string; messageProvider?: string; sessionKey?: string } | undefined;
         const canUpdate =
           decision.kind === 'direct' && (!asker?.trigger || asker.trigger === 'user') &&
-          !/:subagent:/.test(asker?.sessionKey ?? '');
+          !isJobTurn({ ...asker, provider: asker?.messageProvider }) &&
+          !/:subagent:/.test(asker?.sessionKey ?? '') &&
+          parseSessionKey(asker?.sessionKey ?? '').form !== 'job';
         if (relayTooOld()) return canUpdate ? tooOldNotice(ctx) : undefined;
         const built = await oncePerRun(event, ctx, async (dontKeep) => {
           let digest = '';
@@ -5421,8 +5436,15 @@ const plugin = {
                   return;
                 }
                 cycleDone();
-                // A used-up allowance is no failure of this part: it is read later.
-                if (quotaUsedUp() || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
+                // A write the relay cannot take is tried once: its turns are done.
+                if (isRefusedWrite(err)) {
+                  api.logger.warn(`agent_end: a write was refused; ${batch.length} messages are not read again`);
+                  extractionFailures.clear(session);
+                  sessionMarks.done(session, history, upTo, start);
+                  return;
+                }
+                // A used-up allowance or a too old version is no failure of this part: it is read later.
+                if (quotaUsedUp() || relayTooOld() || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
                 const tries = extractionFailures.failed(session);
                 const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
                 if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {

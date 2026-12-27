@@ -13,6 +13,12 @@ export const TOO_LARGE =
   'This memory was not stored: it is too large to send. Save it as several shorter memories.';
 export const UNREADABLE_WRITE = 'This memory was not stored: the service could not read what was sent.';
 
+/** The write was refused for what it holds: it was not sent on, and sending it again cannot help. */
+export const isRefusedWrite = (err: unknown): boolean => {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.includes(TOO_LARGE) || message.includes(UNREADABLE_WRITE);
+};
+
 const RETRY_AFTER_MS = 60 * 60 * 1000;
 /** The relay's two guarded paths. The same helpers also call the public chain RPC. */
 const GUARDED = /\/v1\/(subgraph|bundler)(\?|$)/;
