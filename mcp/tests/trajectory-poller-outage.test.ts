@@ -496,7 +496,108 @@ describe('outage retry', () => {
       throw new FactsNotStoredError(facts, { why: facts[0].text === 'two' ? 'rejected' : 'quota' });
     };
     await r.poll();
-    expect(readState(r.stateFile)[file].waiting).toMatchObject({ count: 1, partly: true });
+    expect(readState(r.stateFile)[file].waiting).toMatchObject({ count: 2, partly: true });
+  });
+
+  it('a service that takes no write loses nothing: nothing is read for an hour, and no try is counted', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.extractor = async () => ['one', 'two', 'three'].map((text) => ({ text, importance: 0.8 }));
+    let down = true;
+    r.persistImpl = (facts) => {
+      if (down) throw new FactsNotStoredError(facts, { why: 'rejected' });
+    };
+    let now: jest.SpyInstance | undefined;
+    let before: Record<string, any> = {};
+    let writes = 0;
+    try {
+      // One run of the program: a second poll at once, a third after the hour.
+      await r.poll(1, 3, (marks) => {
+        if (writes === 0) {
+          writes = r.writes.length;
+          before = structuredClone(marks[file]);
+          return;
+        }
+        expect(r.writes).toHaveLength(writes);
+        down = false;
+        const at = Date.now() + 61 * 60_000;
+        now = jest.spyOn(Date, 'now').mockReturnValue(at);
+      });
+    } finally {
+      now?.mockRestore();
+    }
+    expect(before).toMatchObject({ offset: 0, persistRetries: 0, waiting: { count: 3 } });
+    expect(before.persistRefusals).toBeUndefined();
+    expect(r.errors).toEqual([]);
+    expect(r.writes[writes]).toHaveLength(3);
+    expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
+  });
+
+  it('two facts the service cannot take do not keep a good one waiting past the hour', async () => {
+    const r = setup();
+    writeFile(r.home, 's1', 2);
+    r.extractor = async () => ['bad 1', 'bad 2', 'good'].map((text) => ({ text, importance: 0.8 }));
+    const stored: string[] = [];
+    r.persistImpl = (facts) => {
+      const texts = facts.map((f) => f.text as string);
+      if (texts.some((t) => t.startsWith('bad'))) throw new FactsNotStoredError(facts, { why: 'rejected' });
+      stored.push(...texts);
+    };
+    let now: jest.SpyInstance | undefined;
+    try {
+      await r.poll(1, 2, () => {
+        const at = Date.now() + 61 * 60_000;
+        now = jest.spyOn(Date, 'now').mockReturnValue(at);
+      });
+    } finally {
+      now?.mockRestore();
+    }
+    expect(stored).toEqual(['good']);
+    // Something got through, so the two are refused for what they hold: set aside, no second hour.
+    expect(r.errors).toEqual([expect.stringContaining('2 facts dropped')]);
+    expect(Object.values(readState(r.stateFile))[0].waiting).toBeUndefined();
+  });
+
+  it('two facts that can never be sent stop reading once, not every hour, when other writes pass', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.extractor = async (messages) => (messages[0]!.content.includes('s2') ? ['fine'] : ['bad 1', 'bad 2'])
+      .map((text) => ({ text, importance: 0.8 }));
+    r.persistImpl = (facts) => {
+      if (facts.some((f) => (f.text as string).startsWith('bad'))) throw new FactsNotStoredError(facts, { why: 'rejected' });
+    };
+    let at = Date.now();
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+    let round = 0;
+    try {
+      await r.poll(1, 3, () => {
+        // Another chat is stored in the first hour after; then the two are tried again.
+        at += 61 * 60_000;
+        if (++round === 1) writeFile(r.home, 's2', 2, 's2 ');
+      });
+    } finally {
+      now.mockRestore();
+    }
+    expect(r.errors).toEqual([expect.stringContaining('2 facts dropped')]);
+    expect(readState(r.stateFile)[file].waiting).toBeUndefined();
+  });
+
+  it('refusals hours apart are not two in a row', async () => {
+    const r = setup();
+    writeFile(r.home, 's1', 2);
+    r.extractor = async () => [{ text: 'bad', importance: 0.8 }];
+    r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why: 'rejected' }); };
+    let now: jest.SpyInstance | undefined;
+    try {
+      await r.poll(1, 2, () => {
+        const at = Date.now() + 3 * 60 * 60_000;
+        now = jest.spyOn(Date, 'now').mockReturnValue(at);
+        writeFile(r.home, 's2', 2);
+      });
+    } finally {
+      now?.mockRestore();
+    }
+    expect(r.errors).toEqual([expect.stringContaining('1 facts dropped'), expect.stringContaining('1 facts dropped')]);
   });
 
   it('a busy service is waited out for the time it states', async () => {
