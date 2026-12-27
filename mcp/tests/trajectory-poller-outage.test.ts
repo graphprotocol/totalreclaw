@@ -303,6 +303,39 @@ describe('with the gate of the server', () => {
     expect(read.filter((text) => text.startsWith('off'))).toEqual([]);
   });
 
+  it('a switch-off during a slow write keeps what is said then from that poll', async () => {
+    const r = setup(1);
+    const say = (name: string, text: string) => {
+      const ts = new Date().toISOString();
+      const sessionKey = 'agent:main:telegram:direct:1';
+      fs.appendFileSync(
+        path.join(sessionsDir(r.home), `${name}.trajectory.jsonl`),
+        JSON.stringify({ ts, sessionKey, type: 'prompt.submitted', data: { prompt: text } }) + '\n' +
+          JSON.stringify({ ts, sessionKey, type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n',
+      );
+    };
+    const others = ['b', 'c', 'd', 'e'];
+    for (const name of ['a', ...others]) writeFile(r.home, name, 0);
+    say('a', 'first');
+    let off = false;
+    let sends = 0;
+    r.gate = { isSwitchedOff: () => off, hasModel: () => !off };
+    r.persistImpl = (facts) => {
+      if (++sends === 1) throw new FactsNotStoredError(facts, { why: 'quota' });
+      off = true;
+      for (const name of others) say(name, 'off');
+    };
+    let at = Date.now();
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+    try {
+      await r.poll(1, 2, () => { at += 7 * 60 * 60_000; });
+    } finally {
+      now.mockRestore();
+    }
+    expect(sends).toBe(2);
+    expect(r.calls.flatMap((c) => c.messages.map((m) => m.content))).not.toContain('off');
+  });
+
   it('facts that wait for their write are still written while the gate is closed', async () => {
     let now = Date.now();
     const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);

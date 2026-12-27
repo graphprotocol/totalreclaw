@@ -3102,10 +3102,8 @@ function startPollerSafely(): void {
       // No import-flow tracking in mcp-server today.
       isImportActive: () => false,
       isRefused: relayTooOld,
-      isSwitchedOff: () => {
-        llmClient.initLLMClient(modelSettings());
-        return llmClient.extractionSwitchedOff();
-      },
+      // Asked before every file: only openclaw.json is read.
+      isSwitchedOff: () => llmClient.extractionSwitchedOff(openclawConfig.readOpenClawModelSettings().pluginConfig),
       hasModel: () => captureState!()?.enabled !== false,
       // The agent is the folder: agents/<id>/sessions/.
       agentOff: (file) => llmClient.agentMemoryOff(path.basename(path.dirname(path.dirname(file)))) !== null,

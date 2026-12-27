@@ -988,6 +988,9 @@ export function startTrajectoryPoller(
 
       for (const file of files) {
         if (!stillMine() || unsaved) return;
+        // Switched off since this poll began (a write can take long): what is
+        // said from then on is not read by it. The next poll closes the time.
+        if (!closed && (deps.isSwitchedOff?.() || readOffTime(offFile) !== undefined)) break;
         // An error in one file does not stop the files after it.
         try {
           if (closed && (away || !held.has(file))) continue;
