@@ -77,7 +77,7 @@ interface Run {
   writes: string[][];
   persistImpl?: (facts: ExtractedFactLike[]) => void;
   /** The gate of the server: no model, or a refused one. */
-  gate?: Pick<TrajectoryPollerDeps, 'hasModel' | 'reopenModel'>;
+  gate?: Pick<TrajectoryPollerDeps, 'hasModel' | 'reopenModel' | 'isSwitchedOff'>;
   errors: string[];
   /** The ids looked up, and what the vault says. */
   lookups: string[];
@@ -217,6 +217,53 @@ describe('with the gate of the server', () => {
     expect(read.slice(4)).toEqual(counted ? ['b'] : []);
     expect(closed).toBe(!counted);
     expect(readState(r.stateFile)[a]?.failures ?? 0).toBe(counted ? 1 : 0);
+  });
+
+  it.each([
+    ['while the server runs', false],
+    ['over a restart', true],
+  ])('what is said while capture is switched off is never read, %s', async (_, restart) => {
+    const r = setup(1);
+    const tick = () => {
+      const t = Date.now();
+      while (Date.now() < t + 3);
+    };
+    const say = (file: string, text: string) => {
+      tick();
+      const ts = new Date().toISOString();
+      const sessionKey = 'agent:main:telegram:direct:1';
+      fs.appendFileSync(
+        file,
+        JSON.stringify({ ts, sessionKey, type: 'prompt.submitted', data: { prompt: text } }) + '\n' +
+          JSON.stringify({ ts, sessionKey, type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n',
+      );
+      tick();
+    };
+    const a = writeFile(r.home, 'a', 0);
+    let off = false;
+    r.gate = { isSwitchedOff: () => off, hasModel: () => !off };
+    r.extractor = async () => [];
+    const b = path.join(sessionsDir(r.home), 'b.trajectory.jsonl');
+    const steps = [
+      () => { off = true; say(a, 'off 1'); say(b, 'off new chat'); },
+      () => { say(a, 'off 2'); off = false; },
+      () => { say(a, 'after'); },
+    ];
+    say(a, 'before');
+    if (restart) {
+      await r.poll();
+      for (const step of steps) {
+        step();
+        await r.poll();
+      }
+    } else {
+      let i = 0;
+      await r.poll(1, 4, () => steps[i++]());
+    }
+    const read = r.calls.flatMap((c) => c.messages.map((m) => m.content));
+    expect(read).toContain('before');
+    expect(read).toContain('after');
+    expect(read.filter((text) => text.startsWith('off'))).toEqual([]);
   });
 
   it('facts that wait for their write are still written while the gate is closed', async () => {

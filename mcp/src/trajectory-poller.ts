@@ -99,6 +99,9 @@ export interface TrajectoryPollerDeps {
   /** True while the relay refuses this version: nothing is read and no mark is made. */
   isRefused?: () => boolean;
 
+  /** True while the user has automatic capture switched off: what is said then is never read. */
+  isSwitchedOff?: () => boolean;
+
   /** False when no extraction model is configured, or the provider refused it. Asked at every poll. */
   hasModel?: () => boolean;
   /** True: this file's agent gets no automatic memory; its chats wait. */
@@ -352,6 +355,19 @@ export function startTrajectoryPoller(
   // Refused alone with nothing to show that the service takes writes: sent once
   // more after a write passed, and dropped only if refused then.
   let suspects: Array<{ file: string; fact: ExtractedFactLike; turns: ReaderTurn[]; at: number }> = [];
+  // Kept on disk while capture is switched off, so that a restart does not
+  // forget it: the time from which nothing is read.
+  const offFile = path.join(path.dirname(stateFile), 'extract-off');
+  const offSince = (): number | undefined => {
+    try {
+      const from = Number(fs.readFileSync(offFile, 'utf8'));
+      return Number.isFinite(from) ? from : 0;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : 0;
+    }
+  };
+  // The last poll that saw capture on. 0: none, so it is not known since when it is off.
+  let lastOnAt = 0;
   // The last poll that saw no model; undefined when reading stopped for another reason.
   let modelMissingAt: number | undefined;
   // Where reading starts again. Fixed by the first poll that could read, and
@@ -511,6 +527,25 @@ export function startTrajectoryPoller(
   const pollBody = async (): Promise<void> => {
     inFlight = null;
     try {
+      const off = deps.isSwitchedOff?.() === true;
+      if (off) {
+        try {
+          fs.mkdirSync(path.dirname(offFile), { recursive: true });
+          // 'wx': the first time stays.
+          fs.writeFileSync(offFile, String(lastOnAt), { flag: 'wx', mode: 0o600 });
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+            deps.logger.warn(`extractd: ${offFile} cannot be written; after a restart, what was said while capture was off may be read`);
+          }
+        }
+      } else {
+        lastOnAt = Date.now();
+      }
+      // Off now, or before a restart: a chat that began meanwhile is not read.
+      if (off || offSince() !== undefined) {
+        blocked = true;
+        modelMissingAt = cutOff = undefined;
+      }
       if (deps.isRefused?.()) {
         // An unpaired time inside a refused one still keeps what was said out.
         if (deps.isPairingPending()) {
@@ -531,7 +566,7 @@ export function startTrajectoryPoller(
       // is read and no new mark is made. The lock is kept only for facts that
       // are already read: they are given up after 24 hours, and without a
       // model they are still written, which needs none.
-      const away = deps.isPairingPending() || deps.isImportActive();
+      const away = off || deps.isPairingPending() || deps.isImportActive();
       const closed = away || (deps.hasModel ? !deps.hasModel() : false);
       // What is said meanwhile stays out, also before the first read. Without a
       // model that is up to the last poll that saw none; before the pairing and
@@ -586,6 +621,19 @@ export function startTrajectoryPoller(
         for (const [file, mark] of Object.entries(marks)) if (Array.isArray(mark.off)) shut.set(file, mark.off);
         // The gate records its first start now, before any chat is waited for.
         newGate();
+      }
+      const offFrom = closed ? undefined : offSince();
+      if (offFrom !== undefined) {
+        for (const [file, mark] of Object.entries(marks)) {
+          const ranges = shut.get(file) ?? mark.off ?? [];
+          shut.set(file, closeRange(ranges, offFrom, cutOff ?? Date.now()));
+        }
+        if (!save()) return;
+        try {
+          fs.unlinkSync(offFile);
+        } catch {
+          // It stays: the next poll closes the time again.
+        }
       }
       if (!closed) {
         readBefore = true;
