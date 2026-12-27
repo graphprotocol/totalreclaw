@@ -517,6 +517,8 @@ def _counts(file: dict, sorted_: dict) -> dict:
 LAST_SEND_WAIT_S = 60.0
 
 WAITED_NOTE = "Waiting a moment until the last import is visible."
+# A preview does not wait: a tool call has to answer in time.
+NOT_COUNTED_NOTE = "Some memories of the last import may not be counted yet."
 
 
 def _last_send_path(client):
@@ -538,22 +540,28 @@ def _note_send(client) -> None:
         logger.warning("import: could not note the time of a send (%s)", type(e).__name__)
 
 
-async def _wait_for_last_send(client) -> bool:
-    """Waits until what an earlier import sent is visible; True if it waited.
-    A time that cannot be read, or one in the future, counts as now."""
+def _last_send_wait(client) -> tuple[float, bool]:
+    """``(seconds until what an earlier import sent is visible, the noted time is
+    in the future)``. A time that cannot be read, or one in the future, counts as
+    now."""
     now = time.time()
     try:
         at = int(_last_send_path(client).read_text(encoding="ascii").strip()) / 1000
     except FileNotFoundError:
-        return False
+        return 0.0, False
     except (OSError, ValueError, OverflowError):
         at = now
-    wait = min(at, now) + LAST_SEND_WAIT_S - now
-    if wait <= 0:
+    return max(0.0, min(at, now) + LAST_SEND_WAIT_S - now), at > now
+
+
+async def _wait_for_last_send(client) -> bool:
+    """True if it waited."""
+    wait, ahead = _last_send_wait(client)
+    if not wait:
         return False
     logger.warning("import: %s", WAITED_NOTE)
     await asyncio.sleep(wait)
-    if at > now:  # waited for once, not on every run
+    if ahead:  # waited for once, not on every run
         _note_send(client)
     return True
 
@@ -989,7 +997,9 @@ async def import_own_export(
                 agreed_sensitive = agreed_sensitive | yes_sensitive
 
     unreadable: list[str] = []
-    waited = await _wait_for_last_send(client)
+    # Only a run waits.
+    early = not valid and _last_send_wait(client)[0] > 0
+    waited = valid and await _wait_for_last_send(client)
     existing = await client.export_all(unreadable=unreadable)
     # Also what this process wrote and the index may not show yet.
     # Of them, only a confirmed write counts as stored.
@@ -1039,6 +1049,8 @@ async def import_own_export(
     notes = _file_notes(file, len(unreadable))
     if waited:
         notes.insert(0, WAITED_NOTE)
+    if early:
+        notes.insert(0, NOT_COUNTED_NOTE)
     to_store = sorted_["to_store"]
     if ledger_entries(client):
         notes.append(

@@ -1007,31 +1007,44 @@ def _last_send(env):
     return own_export._last_send_path(env[0])
 
 
-def test_a_send_leaves_its_time_and_the_next_run_waits(env, waits):
+def test_a_send_leaves_its_time(env, waits):
     _, done = _import(env, _file({"text": "Ann keeps bees"}))
     assert done["imported"] == 1 and not waits  # nothing was sent before these two calls
     path = _last_send(env)
     assert path.name.startswith("import-last-send-0x") and path.stat().st_mode & 0o777 == 0o600
     assert abs(int(path.read_text()) / 1000 - time.time()) < 5
-    later = _run(env, content=_file({"text": "Ann keeps hens"}))
-    assert len(waits) == 1 and 50 < waits[0] <= 60 and later["notes"][0] == own_export.WAITED_NOTE
+
+
+def test_only_the_run_waits(env, waits):
+    _import(env, _file({"text": "Ann keeps bees"}))
+    content = _file({"text": "Ann keeps hens"})
+    preview = _run(env, content=content)
+    assert not waits and preview["notes"][0] == own_export.NOT_COUNTED_NOTE
+    _answer()
+    done = _run(env, content=content, confirm_token=preview["confirm_token"])
+    assert len(waits) == 1 and 50 < waits[0] <= 60 and done["imported"] == 1
+    assert done["notes"][0] == own_export.WAITED_NOTE
+
+
+def _yes(env):
+    return _import(env, _file({"text": "Ann keeps bees"}))
 
 
 def test_an_old_send_is_not_waited_for(env, waits):
     _last_send(env).write_text(str(int((time.time() - 61) * 1000)))
-    _run(env, content=_file({"text": "Ann keeps bees"}))
-    assert not waits
+    preview, _ = _yes(env)
+    assert not waits and own_export.NOT_COUNTED_NOTE not in preview["notes"]
 
 
 @pytest.mark.parametrize("content", ["soon", "", str(10**30)])
 def test_a_time_that_cannot_be_read_is_waited_for(env, waits, content):
     _last_send(env).write_text(content)
-    _run(env, content=_file({"text": "Ann keeps bees"}))
+    _yes(env)
     assert len(waits) == 1 and 59 < waits[0] <= 60
 
 
 def test_a_time_in_the_future_is_waited_for_once(env, waits):
     _last_send(env).write_text(str(int((time.time() + 3600) * 1000)))
-    _run(env, content=_file({"text": "Ann keeps bees"}))
+    _yes(env)
     assert len(waits) == 1 and 59 < waits[0] <= 60
     assert int(_last_send(env).read_text()) / 1000 <= time.time()
