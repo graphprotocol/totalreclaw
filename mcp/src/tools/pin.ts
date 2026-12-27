@@ -35,7 +35,7 @@ import {
   type Rewrite,
 } from '../subgraph/recent-writes.js';
 import { encodeRecordKeyed } from '../subgraph/store.js';
-import { INDEX_SCHEME_OLDER_MSG, INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_UNCONFIRMED_CODE } from '../subgraph/index-scheme-guard.js';
+import { INDEX_SCHEME_OLDER_MSG, MEMORY_REMOVED_MSG, INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_UNCONFIRMED_CODE } from '../subgraph/index-scheme-guard.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import { carriedFields, extractV1Fields } from './retype.js';
 import { rethrowIfQuota, shortErrorMessage, logWriteError } from './write-errors.js';
@@ -582,7 +582,7 @@ export interface PinOpDeps {
    * resolve to 1 without a query. A read block throws `RelayReadBlocked`.
    * Required, so every harness has to choose a value.
    */
-  fetchIndexScheme: (factId: string) => Promise<number | null>;
+  fetchIndexScheme: (factId: string) => Promise<number | 'removed' | null>;
   /** The v2 fingerprint of a claim's text, for its rewritten row. */
   contentFingerprint: (text: string) => string;
   /**
@@ -752,7 +752,7 @@ export async function executePinOperation(
 
   // internal#573: refuse unless the fact is confirmed keyed (scheme 1). Before
   // the confirmation ask, any tag derivation and any feedback write or UserOp.
-  let scheme: number | null;
+  let scheme: number | 'removed' | null;
   try {
     scheme = await deps.fetchIndexScheme(factId);
   } catch (err) {
@@ -764,6 +764,9 @@ export async function executePinOperation(
         ? `Nothing was changed. ${TOO_OLD}`
         : `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
     };
+  }
+  if (scheme === 'removed') {
+    return { success: false, fact_id: factId, error: MEMORY_REMOVED_MSG };
   }
   if (scheme !== 1) {
     return {

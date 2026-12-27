@@ -20,7 +20,7 @@ import {
   type Rewrite,
 } from '../subgraph/recent-writes.js';
 import { encodeRecordKeyed } from '../subgraph/store.js';
-import { INDEX_SCHEME_OLDER_MSG, INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_UNCONFIRMED_CODE } from '../subgraph/index-scheme-guard.js';
+import { INDEX_SCHEME_OLDER_MSG, MEMORY_REMOVED_MSG, INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_UNCONFIRMED_CODE } from '../subgraph/index-scheme-guard.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import {
   VALID_MEMORY_TYPES_V1,
@@ -155,7 +155,7 @@ export interface MetadataOpDeps {
    * 1 without a query. A read block throws `RelayReadBlocked`. Required, so
    * every harness has to choose a value.
    */
-  fetchIndexScheme: (factId: string) => Promise<number | null>;
+  fetchIndexScheme: (factId: string) => Promise<number | 'removed' | null>;
   /**
    * Optional read-after-write hook. Called after submitBatch returns success;
    * polls the subgraph for the new fact id. Returning `false` causes the op
@@ -444,7 +444,7 @@ export async function executeMetadataOp<T>(
 
   // internal#573: refuse unless the fact is confirmed keyed (scheme 1). Before
   // the confirmation ask, any tag derivation and any UserOp.
-  let scheme: number | null;
+  let scheme: number | 'removed' | null;
   try {
     scheme = await deps.fetchIndexScheme(memoryId);
   } catch (err) {
@@ -456,6 +456,9 @@ export async function executeMetadataOp<T>(
         ? `Nothing was changed. ${TOO_OLD}`
         : `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
     };
+  }
+  if (scheme === 'removed') {
+    return { success: false, memory_id: memoryId, error: MEMORY_REMOVED_MSG };
   }
   if (scheme !== 1) {
     return {

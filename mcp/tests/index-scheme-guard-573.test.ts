@@ -24,7 +24,7 @@ import { FactIdError } from '../src/subgraph/fact-ids';
 import { createRewriteLookup } from '../src/subgraph/fact-lookup';
 import { clearReadBlock } from '../src/subgraph/read-block';
 import { RecentWrites, recordSubmittedPayloads } from '../src/subgraph/recent-writes';
-import { createIndexSchemeLookup, INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_OLDER_MSG } from '../src/subgraph/index-scheme-guard';
+import { createIndexSchemeLookup, INDEX_SCHEME_UNCONFIRMED_MSG, INDEX_SCHEME_OLDER_MSG, MEMORY_REMOVED_MSG } from '../src/subgraph/index-scheme-guard';
 import { confirmed } from './helpers/confirmed';
 import { FakeSubgraph, type DataEdgeVersion } from './helpers/fake-subgraph';
 import { MOCK_KEYED_TAGS } from './helpers/keyed-fixture';
@@ -170,6 +170,15 @@ for (const op of OPS) {
       answer = rowAnswer({ ...KEYED_ROW, owner: OWNER.toUpperCase().replace('0X', '0x') });
       const r = await op.run(harness({ blob: blobFor(op.name) }).deps);
       expect(r.success).toBe(true);
+    });
+
+    test('an inactive row is refused as already removed, and writes nothing', async () => {
+      answer = rowAnswer({ ...KEYED_ROW, isActive: false });
+      const h = harness({ blob: blobFor(op.name) });
+      const r = await op.run(h.deps);
+      expect(r.success).toBe(false);
+      expect(r.error).toBe(MEMORY_REMOVED_MSG);
+      expect(h.submitted).toHaveLength(0);
     });
 
     test('a read block is answered like one on the first read, and writes nothing', async () => {

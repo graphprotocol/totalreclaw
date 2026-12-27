@@ -794,10 +794,10 @@ export async function lookupFactIndexScheme(
   factId: string,
   relayUrl?: string,
   authKeyHex?: string,
-): Promise<number | null> {
+): Promise<number | 'removed' | null> {
   const effectiveRelayUrl = relayUrl ?? getSubgraphConfig().relayUrl;
   const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${effectiveRelayUrl}/v1/subgraph`;
-  const refuse = (reason: 'not_found' | 'owner_mismatch' | 'not_keyed' | 'query_error'): null => {
+  const refuse = (reason: 'not_found' | 'owner_mismatch' | 'not_keyed' | 'removed' | 'query_error'): null => {
     console.error(`[index-scheme-guard] refused: ${reason}`);
     return null;
   };
@@ -845,6 +845,10 @@ export async function lookupFactIndexScheme(
   if (!fact) return refuse('not_found');
   if (typeof fact.owner !== 'string' || fact.owner.toLowerCase() !== owner.toLowerCase()) {
     return refuse('owner_mismatch');
+  }
+  if (fact.isActive === false) {
+    refuse('removed');
+    return 'removed';
   }
   // Anything but scheme 1 is refused here, so every refusal logs its reason
   // code. 0 (or none) is a memory of an older version; any other value is
