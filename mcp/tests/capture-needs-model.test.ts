@@ -516,8 +516,12 @@ test('import on the managed service names what works, not self-hosted mode', asy
     const imported = await said('totalreclaw_import_from', { source: 'mem0' });
     expect(imported).toContain('Hermes and the OpenClaw plugin import with a Pro plan');
     expect(await said('totalreclaw_import_batch', { source: 'gemini' })).toBe(imported);
-    const restored = await said('totalreclaw_import', { content: '[]' });
-    expect(restored).toContain('Restoring a TotalReclaw export is not available');
+    // Our own export files are read here; anything else is not.
+    const file = require('node:path').join(require('node:os').tmpdir(), `tr-not-an-export-${process.pid}.md`);
+    require('node:fs').writeFileSync(file, '# Memories');
+    const restored = await said('totalreclaw_import', { path: file });
+    require('node:fs').rmSync(file);
+    expect(restored).toBe('not_json');
     for (const text of [imported, restored]) expect(text).not.toMatch(/self-hosted/i);
   } finally {
     server.stop();

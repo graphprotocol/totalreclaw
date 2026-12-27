@@ -281,54 +281,23 @@ Every export is written to a file (`export_path`). Up to 20 KB the answer also h
 
 ### totalreclaw_import
 
+Managed service. Reads TotalReclaw's own export files in the JSON form ([export-format.md](./export-format.md)). Open to every plan, within the monthly limit.
+
 ```typescript
 interface ImportInput {
-  content: string;              // Exported content (JSON or Markdown)
-  format?: "markdown" | "json"; // Auto-detected if not specified
-  namespace?: string;           // Target namespace (defaults to source namespace)
-  namespace_mapping?: Record<string, string>;  // Remap namespaces: {"work": "work-v2"}
-  merge_strategy?: "skip_existing" | "overwrite" | "merge";  // Default: "skip_existing"
-  reencrypt?: boolean;          // Re-encrypt with current recovery phrase (default: true)
-  validate_only?: boolean;      // Parse and validate without importing (dry-run)
+  path?: string;                 // The export file on this computer. Of the TotalReclaw folder, only `exports/totalreclaw-*.json`.
+  confirm_token?: string;        // From the preview. Without it nothing is written.
+  stop?: boolean;                // Stops the running import. Needs no token.
+  include_sensitive?: number[];  // `n` of each sensitive memory the user said to store.
 }
-
-interface ImportOutput {
-  success: boolean;
-  facts_imported: number;
-  facts_skipped: number;
-  facts_merged: number;
-  errors: Array<{
-    line?: number;
-    fact_id?: string;
-    error: string;
-  }>;
-  warnings: string[];
-  import_id: string;            // UUID for this import batch (for rollback)
-}
+// With no arguments: the progress of a running import, or the answer of the last one.
 ```
 
-#### Import Behavior
-
-1. **Format Detection**: Auto-detect JSON vs Markdown based on content structure
-2. **Validation**: 
-   - Verify JSON schema or Markdown structure
-   - Check required fields (fact_text, type, etc.)
-   - Validate importance range (1-10)
-3. **Deduplication** (merge_strategy):
-   - `skip_existing`: If similar fact exists (semantic similarity > 0.85), skip
-   - `overwrite`: Delete existing, import new
-   - `merge`: Use conflict resolution (see v0.3.1 §340-357)
-4. **Namespace Remapping**: Apply `namespace_mapping` before storage
-5. **Re-encryption**: All facts encrypted with current recovery phrase
-6. **Rollback**: `import_id` allows `totalreclaw_forget({ import_id })` within 24h
-
-#### Conflict Resolution
-
-Uses optimistic locking + LLM-assisted merge as defined in v0.3.1 §340-357:
-- Version field on facts enables optimistic locking
-- Conflicting updates trigger LLM-assisted merge
-- Merge preserves higher importance and more recent timestamp
-- User can override via explicit `overwrite` strategy
+- The first call previews: counts, the monthly limit, and a `confirm_token` bound to the file's content and the account. No memory text is in any answer.
+- The second call writes. After 40 s it answers that it is not finished, and the import goes on in the background. One import at a time on a computer.
+- Which memories are the same, and are not stored again: the cases in `tests/parity/fixtures/own-import-same-v1.json`.
+- The time of the last send is kept in `<state folder>/import-last-send-<eoa>` (Unix milliseconds). Within 60 s of it the preview does not wait but notes that not everything may be counted; a run takes the lock, waits (in the background, and a stop ends the wait), and only then reads the account.
+- Forgotten memories are never written; sensitive ones only when named. `complete` is true only when every memory of the file is stored and confirmed; `finished` means that another run changes nothing.
 
 ---
 

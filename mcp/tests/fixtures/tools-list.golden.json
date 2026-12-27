@@ -278,41 +278,30 @@
   },
   {
     "name": "totalreclaw_import",
-    "description": "Restore from totalreclaw_export backup (JSON/Markdown). Not available yet.\nINVOKE WHEN USER SAYS:\n- \"restore memories from this backup\" / \"import this JSON\"\n- \"I exported from another TotalReclaw account\"\n- \"put the export back\"\nWHEN NOT TO USE:\n- Mem0/ChatGPT/Claude → totalreclaw_import_from\n- single fact → totalreclaw_remember\nDOES: parse JSON/Markdown (auto), store.\nPARAMS: content (req), format, merge_strategy, validate_only.",
+    "description": "Import a TotalReclaw export file (JSON).\nINVOKE WHEN USER SAYS:\n- \"restore memories from this backup\" / \"import this export\"\n- \"import my old account\"\n- \"load my backup\"\nWHEN NOT TO USE:\n- Mem0/ChatGPT/Claude → totalreclaw_import_from\n- single fact → totalreclaw_remember\nDOES: first call previews and writes nothing. Show the numbers; on a yes, call with confirm_token. \"running\": not done, call with no args; stop: true stops.\ninclude_sensitive: only what the user named.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "content": {
+        "path": {
           "type": "string",
-          "description": "The exported content (JSON or Markdown string)"
+          "description": "Path of the JSON export file on this computer"
         },
-        "format": {
+        "confirm_token": {
           "type": "string",
-          "enum": [
-            "markdown",
-            "json"
-          ],
-          "description": "Format of content (auto-detected if not specified)"
+          "description": "From the preview. Without it nothing is written"
         },
-        "merge_strategy": {
-          "type": "string",
-          "enum": [
-            "skip_existing",
-            "overwrite",
-            "merge"
-          ],
-          "default": "skip_existing",
-          "description": "How to handle conflicts"
-        },
-        "validate_only": {
+        "stop": {
           "type": "boolean",
-          "default": false,
-          "description": "Parse and validate without importing"
+          "description": "true stops the import that is running"
+        },
+        "include_sensitive": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "n of each sensitive memory the user said to store"
         }
-      },
-      "required": [
-        "content"
-      ]
+      }
     },
     "annotations": {
       "readOnlyHint": false,

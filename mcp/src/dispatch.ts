@@ -98,6 +98,7 @@ export interface ToolPolicy {
 export const SUBGRAPH_POLICY: Record<string, ToolPolicy> = {
   totalreclaw_remember: { quotaGuard: true, invalidateCache: true },
   totalreclaw_forget: { invalidateCache: true },
+  totalreclaw_import: { invalidateCache: true },
   totalreclaw_debrief: { quotaGuard: true, invalidateCache: true },
   totalreclaw_pin: { quotaGuard: true, invalidateCache: true },
   totalreclaw_unpin: { quotaGuard: true, invalidateCache: true },
