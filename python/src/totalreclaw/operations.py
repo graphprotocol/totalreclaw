@@ -68,6 +68,7 @@ from .claims_helper import (
     original_created_at,
     is_v1_rewrite_blob,
     public_date,
+    said_at,
     carried_identity,
     read_claim_from_blob,
 )
@@ -1412,6 +1413,7 @@ async def search_facts(
                     metadata=extra_meta,
                     pinned=candidate_pinned,
                     entities=candidate_entities,
+                    said_at=said_at(decrypted_blob),
                 )
             )
         except Exception as e:
