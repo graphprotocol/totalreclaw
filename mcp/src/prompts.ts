@@ -151,12 +151,12 @@ Forget only what the user named. For another memory that says something like it 
 PARAMS: memory_id = fact_id from a recall result.`;
 
 export const EXPORT_TOOL_DESCRIPTION = `Export all memories to a readable (not encrypted) file; give the user its path.
-INVOKE WHEN USER SAYS:
-- "show everything you know about me"
-- "export / back up / download my memories"
-- "take my memory elsewhere"
+INVOKE WHEN USER SAYS (only then):
+- "export / back up my memories"
+- "save my memories to a file"
+- "move my memories elsewhere"
 WHEN NOT TO USE:
-- one thing → totalreclaw_recall
+- "what do you know about me", any question → totalreclaw_recall
 - cleanup → totalreclaw_consolidate/forget
 DOES: JSON (keep for backup) or Markdown (to read). If the answer says incomplete, say so.
 PARAMS: format, include_metadata.`;

@@ -234,6 +234,7 @@ export function blobText(blob: string): string | null {
 export async function readAllPages(
   readPage: SweepDeps['readPage'],
   log?: (line: string) => void,
+  opts: { untilEmpty?: boolean } = {},
 ): Promise<VaultRow[]> {
   const raw: VaultRow[] = [];
   let after: string | null = null;
@@ -250,7 +251,7 @@ export async function readAllPages(
       page = await readPage(after, size);
     }
     raw.push(...page);
-    if (page.length < size) break;
+    if (opts.untilEmpty ? page.length === 0 : page.length < size) break;
     const next = page[page.length - 1].id;
     if (after !== null && next <= after) throw new Error('page cursor did not move');
     after = next;

@@ -103,7 +103,7 @@ afterEach(() => {
 test('a vault of several pages is exported whole, to a private file', async () => {
   rows = Array.from({ length: 2300 }, (_v, n) => row(n, claim(`memory ${n}`)));
   const out = await run({ format: 'json' });
-  expect(pages).toBe(3);
+  expect(pages).toBe(4); // to the first empty page
   expect(out.count).toBe(2300);
   expect(out.summary.by_type).toEqual({ claim: 2300 });
   expect(out.message).toContain('not encrypted');
@@ -177,10 +177,11 @@ test('rows that cannot be decrypted are counted, never left out silently', async
   expect(none.error).toContain('None of the 1');
 });
 
-test('stubs and digests are not memories', async () => {
+test('removed rows and digests are not memories', async () => {
   rows = [
     row(1, claim('kept')),
     row(2, '00'),
+    row(4, TOMBSTONE_BLOB_HEX),
     row(3, seal(JSON.stringify({ t: '{}', c: 'dig', i: 10 }))),
   ];
   const out = await run({ format: 'json' });
@@ -407,4 +408,28 @@ test('a change confirmed while the index is asked about own rows is in the expor
     return real(u, init as never);
   }) as typeof fetch;
   expect((await run()).facts.map((f: { text: string }) => f.text).sort()).toEqual(['just saved', 'new text']);
+});
+
+test('a relay that gives fewer rows than asked does not cut the export short', async () => {
+  rows = Array.from({ length: 250 }, (_v, n) => row(n, claim(`memory ${n}`)));
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (u: never, init: { body: string }) => {
+    const body = JSON.parse(init.body);
+    body.variables.first = Math.min(body.variables.first ?? 90, 90);
+    return real(u, { ...init, body: JSON.stringify(body) } as never);
+  }) as typeof fetch;
+  expect((await run()).count).toBe(250);
+});
+
+test('new rows long before the export do not count as changes during it', async () => {
+  rows = Array.from({ length: 3000 }, (_v, n) => row(n, claim(`memory ${n}`)));
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (u: never, init: { body: string }) => {
+    const body = JSON.parse(init.body);
+    // Only 100 rows a request; the lowest ids are the oldest.
+    return (body.variables.first ?? 0) > 100 ? new Response('too slow', { status: 502 }) : real(u, init as never);
+  }) as typeof fetch;
+  const out = await run();
+  expect(out.count).toBe(3000);
+  expect(out).not.toHaveProperty('changed_during_export');
 });
