@@ -637,6 +637,15 @@ await check('a relay that refuses every write: turns stay unread and an import c
   prompts.length = 0;
   await capture('User grows chillies');
   assert.equal(prompts.length, 0, 'down: no model call');
+  const answer = (await call('memory_save', { text: 'User feeds pigeons at noon' })).text as string;
+  assert.match(answer, /did not take/, answer);
+  // Hour after hour of the same: nothing is given up.
+  logs.length = 0;
+  for (let n = 0; n < 12; n++) {
+    ahead += 61 * 60_000;
+    await capture(`User repaints the gate, week ${n}`);
+  }
+  assert.ok(!logs.some((l) => /giving up on|not read again/.test(l)), logs.filter((l) => /giving up|not read/.test(l)).join(' | '));
   gate = null;
   ahead += 61 * 60_000;
   prompts.length = 0;
