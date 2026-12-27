@@ -63,7 +63,7 @@ All configuration comes from environment variables, parsed once at boot into a f
 | `ENCLAVE_INFERENCE_POLICY_VERSION` | default `dev` | required |
 | `ENCLAVE_TRANSPARENCY_URL` | default `https://totalreclaw.xyz/enclave` | same default |
 
-Relay and DataEdge are fixed per environment: dev and staging use the staging relay (`https://api-staging.totalreclaw.xyz`) and the staging DataEdge (`0xE7a4D2677B686e13775Ba9092631089e35F0BB91`); only prod uses the production ones.
+Relay and DataEdge are fixed per environment: dev and staging use the staging relay (`https://api-staging.totalreclaw.xyz`) and the staging DataEdge (`0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6`); only prod uses the production ones.
 
 ## Invariants every change must keep
 

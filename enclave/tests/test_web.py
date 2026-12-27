@@ -240,7 +240,7 @@ def test_route_template_comes_from_route_definitions(dev_settings: Settings, dep
 
 @pytest.mark.usefixtures("restore_logging")
 def test_mcp_sdk_streamable_http_mounts_as_a_subsystem(dev_settings: Settings, deps: Deps) -> None:
-    """Proves the ENC-4 extension point against the pinned SDK (mcp 2.2):
+    """Proves the ENC-4 extension point against the MCP SDK we depend on:
     a Route whose endpoint is the SDK's ASGI app, plus a lifespan that runs
     the session manager. ENC-2 ships no /mcp route; this probe is test-only."""
     configure_logging("INFO", stream=io.StringIO())
