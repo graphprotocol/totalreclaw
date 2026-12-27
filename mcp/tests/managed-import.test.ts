@@ -1115,34 +1115,104 @@ describe('a new run soon after a send', () => {
     expect(fs.statSync(lastSend()).mode & 0o777).toBe(0o600);
   });
 
-  test('a run waits until 60 seconds after it, before it reads what is stored', async () => {
-    note(String(clock - 55_000));
-    expect(await ask(timed())).toMatchObject({ preview: true, to_import: 1 });
-    expect(waits).toEqual([5_000]);
+  /** Reads of the account, each with the time. */
+  const reading = (given: ImportDeps, reads: number[]): ImportDeps => ({
+    ...given,
+    existing: async () => (reads.push(clock), given.existing()),
+  });
+  const confirm = async (given: ImportDeps, at: string) => {
+    const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+    return { preview, out: JSON.parse((await importOwnExport(given, { path: at, confirm_token: preview.confirm_token })).content[0].text) };
+  };
+
+  test('the preview does not wait, and says that it may not count everything yet', async () => {
+    note(String(clock - 1_000));
+    const out = await ask(timed());
+    expect(out).toMatchObject({ preview: true, to_import: 1 });
+    expect(out.notes).toContain('Some memories of the last import may not be counted yet.');
+    expect(waits).toEqual([]);
+    clock += 61_000;
+    expect((await ask(timed())).notes).not.toContain('Some memories of the last import may not be counted yet.');
   });
 
-  test('a longer wait is answered, so the app does not give up', async () => {
+  test('the run waits, then reads the account again, then sends', async () => {
+    const start = clock;
+    note(String(start - 5_000));
+    const reads: number[] = [];
+    const { out } = await confirm(reading(timed(), reads), file([fact(1)]));
+    expect(out).toMatchObject({ complete: true, imported: 1 });
+    expect(waits).toEqual([55_000]);
+    expect(reads.slice(-1)[0]).toBeGreaterThanOrEqual(start + 55_000);
+  });
+
+  test('what the wait brought to light is not stored again', async () => {
+    note(String(clock - 5_000));
+    const base = timed();
+    let visible = false;
+    const given: ImportDeps = {
+      ...base,
+      sleep: async (ms) => void ((clock += ms), (visible = true)),
+      existing: async () => ({ texts: visible ? [fact(1).text] : [], pending: [], unreadable: 0 }),
+    };
+    const { out } = await confirm(given, file([fact(1), fact(2)]));
+    expect(out).toMatchObject({ imported: 1, already_in_your_account: 1, complete: true });
+    expect(sent.map((p) => blobOf(p).text)).toEqual([fact(2).text]);
+  });
+
+  test('another send during the wait makes it wait again', async () => {
+    note(String(clock - 5_000));
+    let again = true;
+    const given: ImportDeps = {
+      ...deps(),
+      sleep: async (ms) => {
+        waits.push(ms);
+        clock += ms;
+        if (again) note(String(clock - 10_000));
+        again = false;
+      },
+    };
+    const { out } = await confirm(given, file([fact(1)]));
+    expect(out).toMatchObject({ complete: true, imported: 1 });
+    expect(waits).toEqual([55_000, 50_000]);
+  });
+
+  test('a send by another program after the first read also makes it wait', async () => {
+    const given = timed();
+    const at = file([fact(1)]);
+    const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+    let first = true;
+    const racing: ImportDeps = {
+      ...given,
+      existing: async () => {
+        if (first) note(String(clock));
+        first = false;
+        return given.existing();
+      },
+    };
+    await importOwnExport(racing, { path: at, confirm_token: preview.confirm_token });
+    expect(waits).toEqual([60_000]);
+  });
+
+  test('it waits in the background: the answer says so, and a stop ends the wait', async () => {
     note(String(clock - 1_000));
-    let read = 0;
-    const given: ImportDeps = { ...timed(), existing: async () => (read++, { texts: [], pending: [], unreadable: 0 }) };
-    const first = await ask(given);
-    expect(first).toMatchObject({ waiting: true, complete: false, finished: false });
-    expect(first.message).toContain('Waiting a moment until the last import is visible.');
-    expect(read).toBe(0);
-    for (let i = 0; i < 4; i++) expect((await ask(given)).waiting).toBe(true);
-    expect((await ask(given)).preview).toBe(true);
-    expect(waits.reduce((a, b) => a + b, 0)).toBe(59_000);
+    answerAtOnce = true;
+    const given: ImportDeps = { ...deps(), sleep: () => new Promise<void>(() => {}) };
+    const { out } = await confirm(given, file([fact(1)]));
+    expect(out).toMatchObject({ running: true, imported: 0 });
+    expect(out.message).toContain('Waiting a moment until the last import is visible.');
+    answerAtOnce = false;
+    const stopped = JSON.parse((await importOwnExport(given, { stop: true })).content[0].text);
+    expect(stopped).toMatchObject({ stopped: 'user', imported: 0, not_yet_imported: 1 });
+    expect(sends).toBe(0);
   });
 
   test.each([['a time in the future', () => String(clock + 3_600_000)], ['no time', () => 'soon']])(
-    'with %s in the file it waits 60 seconds once',
+    'with %s in the file the run waits 60 seconds once',
     async (_what, text) => {
       note(text());
-      const given = timed();
-      let out = await ask(given);
-      for (let i = 0; i < 8 && out.waiting; i++) out = await ask(given);
-      expect(out.preview).toBe(true);
-      expect(waits.reduce((a, b) => a + b, 0)).toBe(60_000);
+      const { out } = await confirm(timed(), file([fact(1)]));
+      expect(out).toMatchObject({ complete: true, imported: 1 });
+      expect(waits).toEqual([60_000]);
     },
   );
 });
@@ -1178,5 +1248,22 @@ describe('what the answer says', () => {
   test('text of a file that is not given by its path is not read', async () => {
     const out = await run({ content: '{"format":"totalreclaw-export","version":1,"facts":[{"id":"a","text":"one"}]}' });
     expect(out).toMatchObject({ error: 'invalid_input', imported: 0 });
+  });
+});
+
+describe('a copy that would hand its content to the first one', () => {
+  const summary = (metadata: Record<string, unknown>) => fact(2, { text: 'Door notes', type: 'summary', metadata });
+  const untyped = (extra: Record<string, unknown> = {}) => ({ ...fact(1, { text: 'Door notes', ...extra }), type: undefined });
+
+  test.each([
+    ['sensitive on its own', {}, { key_outcomes: ['4111 1111 1111 1111'] }, 'sensitive_left_out'],
+    ['sensitive only together with the first', { reasoning: 'The PIN code is' }, { key_outcomes: ['4821'] }, 'sensitive_left_out'],
+    ['forgotten', {}, { key_outcomes: ['Allergic to peanuts since childhood'] }, 'forgotten_left_out'],
+  ])('hands over nothing and is counted as left out: %s', async (_what, first, metadata, count) => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    forgotten.add({ id: 'zz', text: 'Allergic to peanuts since childhood' });
+    const out = await both(file([untyped(first), summary(metadata)]));
+    expect(out).toMatchObject({ imported: 1, [count]: 1, repeated_in_file: 0, other_details: 0, complete: false, finished: true });
+    expect(blobOf(sent[0]).metadata?.key_outcomes).toBeUndefined();
   });
 });

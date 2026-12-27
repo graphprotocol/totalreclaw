@@ -71,6 +71,8 @@ export interface ImportJob {
   stop?: StopReason;
   /** True while it sits out a busy service or a failed send. */
   waiting?: boolean;
+  /** Waiting for the last import to show, before the account is read. */
+  settling?: boolean;
   /** Ends a pause at once. */
   wake?: () => void;
   /** The last answer, once it has ended. */
@@ -144,12 +146,22 @@ export function forgetCheck(
   return found.some((f) => f !== null) ? 'forgotten' : null;
 }
 
+/** A wait that a stop ends at once. */
+export async function pauseJob(deps: ImportDeps, job: ImportJob, ms: number): Promise<void> {
+  // A stop that came before has nothing left to wake.
+  if (job.stop) return;
+  const sleep = deps.sleep ?? ((time: number) => new Promise<void>((resolve) => setTimeout(resolve, time)));
+  await Promise.race([sleep(ms), new Promise<void>((resolve) => { job.wake = resolve; })]);
+}
+
 export function startImport(
   deps: ImportDeps,
   opts: {
     digest: string;
     token: string;
     items: Item[];
+    /** Run under the lock before the first send; what it gives is written. */
+    before?: (job: ImportJob) => Promise<Item[]>;
     finish: (written: Written) => ImportResult;
     failed: (error: unknown) => ImportResult;
   },
@@ -161,7 +173,11 @@ export function startImport(
   renew.unref();
   const job: ImportJob = { digest: opts.digest, token: opts.token, total: opts.items.length, stored: 0, done: Promise.resolve() };
   current = job;
-  job.done = write(deps, job, opts.items, lock.isMine)
+  job.done = (opts.before ? opts.before(job) : Promise.resolve(opts.items))
+    .then((items) => {
+      job.total = items.length;
+      return write(deps, job, items, lock.isMine);
+    })
     .then(opts.finish)
     .catch(opts.failed)
     .then((result) => {
@@ -243,12 +259,9 @@ async function modelWorks(deps: ImportDeps): Promise<boolean> {
 
 /** Writes `items` until done or until something says to stop, one operation at a time. */
 async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock: () => boolean): Promise<Written> {
-  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const pause = async (ms: number): Promise<void> => {
-    // A stop that came during the send has nothing left to wake.
-    if (job.stop) return;
     job.waiting = true;
-    await Promise.race([sleep(ms), new Promise<void>((resolve) => { job.wake = resolve; })]);
+    await pauseJob(deps, job, ms);
     job.waiting = false;
   };
   const stopAsked = (): boolean => {

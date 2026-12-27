@@ -25,20 +25,20 @@ export function noteSend(stateDir: string, eoa: string, now: number, log: (line:
 }
 
 /**
- * How long a new run still has to wait before it reads what is stored. A time
- * in the future, or a file that cannot be read, is a full wait, once: the file
- * is written over with the time now.
+ * The time of the last send, undefined with none. A time in the future, or a
+ * file that cannot be read, counts as a send just now, once: the file is
+ * written over with the time now.
  */
-export function waitForLastSend(stateDir: string, eoa: string, now: number, log: (line: string) => void): number {
+export function lastSend(stateDir: string, eoa: string, now: number, log: (line: string) => void): number | undefined {
   let text: string;
   try {
     text = fs.readFileSync(fileOf(stateDir, eoa), 'utf8').trim();
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     text = '';
   }
   const at = /^\d+$/.test(text) ? Number(text) : NaN;
-  if (at <= now) return Math.max(0, at + VISIBLE_AFTER_MS - now);
+  if (at <= now) return at;
   noteSend(stateDir, eoa, now, log);
-  return VISIBLE_AFTER_MS;
+  return now;
 }

@@ -296,7 +296,7 @@ interface ImportInput {
 - The first call previews: counts, the monthly limit, and a `confirm_token` bound to the file's content and the account. No memory text is in any answer.
 - The second call writes. After 40 s it answers that it is not finished, and the import goes on in the background. One import at a time on a computer.
 - Which memories are the same, and are not stored again: the cases in `tests/parity/fixtures/own-import-same-v1.json`.
-- A new run waits until 60 s after the last send (`<state folder>/import-last-send-<eoa>`, Unix milliseconds); a call may answer `waiting: true` and ask to be called again.
+- The time of the last send is kept in `<state folder>/import-last-send-<eoa>` (Unix milliseconds). Within 60 s of it the preview does not wait but notes that not everything may be counted; a run takes the lock, waits (in the background, and a stop ends the wait), and only then reads the account.
 - Forgotten memories are never written; sensitive ones only when named. `complete` is true only when every memory of the file is stored and confirmed; `finished` means that another run changes nothing.
 
 ---

@@ -24,13 +24,14 @@ import {
   otherTexts,
   forgetCheck,
   claimOf,
+  pauseJob,
   stopImport,
   startImport,
   waitForImport,
   type ImportJob,
   type Written,
 } from './import-run.js';
-import { waitForLastSend } from './import-last-send.js';
+import { lastSend, VISIBLE_AFTER_MS } from './import-last-send.js';
 import { addsTo, formOf, Known, type Form, type StoredMemory } from './import-same.js';
 import type { FactPayload } from './protobuf.js';
 import type { MemoryEntityV1 } from '../v1-types.js';
@@ -133,8 +134,6 @@ const YES_MIN_AGE_MS = 5 * 1000;
 /** A preview that takes longer gives up: hosts stop waiting. */
 export const TIME_BUDGET_MS = 40 * 1000;
 const LISTED = 20;
-/** The longest one call waits for the last import to show. */
-const WAIT_PER_CALL_MS = 10 * 1000;
 
 const ENTITY_TYPES = new Set(['person', 'project', 'tool', 'company', 'concept', 'place']);
 
@@ -284,6 +283,8 @@ async function sort(
   memories: FileMemory[],
   existing: { texts: StoredMemory[]; pending: StoredMemory[] },
   yesSensitive: Set<number>,
+  /** How long it may take; a run in the background has no caller waiting. */
+  budget = TIME_BUDGET_MS,
 ): Promise<Sorted | null> {
   const out: Sorted = {
     toStore: [], alreadyThere: 0, notConfirmed: 0, repeatedInFile: 0, otherDetails: 0,
@@ -343,7 +344,7 @@ async function sort(
   };
 
   for (const [index, memory] of memories.entries()) {
-    if (clock() - now >= TIME_BUDGET_MS) return null;
+    if (clock() - now >= budget) return null;
     const form = formInFile(memory);
     const item: Item & { form: Form } = { n: index + 1, memory, form };
     const there = have.find(form);
@@ -362,10 +363,21 @@ async function sort(
     if (first) {
       // A copy without a type or an episode date takes them from a later one, or
       // the next import of the file would store that one too.
-      if (!first.memory.type && memory.type && !(item.own && memory.type === 'summary')) {
-        // A summary brings what it holds besides its title.
+      if (!first.memory.type && memory.type) {
+        // A summary brings what it holds besides its title, and only if the two
+        // pass the checks as one memory: else it is left out, and hands over nothing.
         const metadata = memory.type === 'summary' ? (first.memory.metadata ?? memory.metadata) : first.memory.metadata;
-        first.memory = { ...first.memory, type: memory.type, ...(metadata ? { metadata } : {}) };
+        const whole = { ...first.memory, type: memory.type, ...(metadata ? { metadata } : {}) };
+        if (memory.type === 'summary' && metadata) {
+          const checked: Item = { n: item.n, memory: whole };
+          if (!item.own) ownStatus(checked);
+          const blocked = item.own ? item : checked;
+          if (blocked.own) {
+            countLeftOut(out, { ...item, own: blocked.own, category: blocked.category });
+            continue;
+          }
+        }
+        first.memory = whole;
         first.form.type = form.type;
         first.form.content ||= form.content;
       }
@@ -505,6 +517,7 @@ function progress(job: ImportJob): ImportResult {
       `NOT finished: ${left} of ${job.total} memories are still to be imported (${job.stored} imported so far). ` +
       'Keep the app open until it is done (closing the app stops it); if it stops, import the same file again: ' +
       'what is already there is not stored again. ' +
+      (job.settling ? 'Waiting a moment until the last import is visible. ' : '') +
       (job.waiting ? 'The service is busy or a send failed: it is waiting and will go on. ' : '') +
       'Do not tell the user it is done. Call totalreclaw_import with no arguments for progress, or with stop: true to stop it.',
   });
@@ -620,31 +633,17 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     return refuse('confirmation_too_soon', 'Show the user the memories that are left out and ask first, then call again.');
   }
 
-  // What the last run sent may not show yet: reading now would miss it.
-  const behind = waitForLastSend(deps.stateDir, deps.eoa, now(), deps.log);
-  if (behind > 0) {
-    await (deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms))))(
-      Math.min(behind, WAIT_PER_CALL_MS),
-    );
-    if (behind > WAIT_PER_CALL_MS) {
-      return answer({
-        success: true,
-        waiting: true,
-        complete: false,
-        finished: false,
-        imported: 0,
-        message:
-          'Waiting a moment until the last import is visible. Nothing was imported by this call: ' +
-          `call again with the same arguments in ${Math.ceil((behind - WAIT_PER_CALL_MS) / 1000)} seconds.`,
-      });
-    }
-  }
+  // A run reads the account again if what was sent before this read may not show in it.
+  const readAt = now();
   const existing = await deps.existing();
   // Without a valid token nothing is left in by name: the preview lists it all.
-  const sorted = await sort(deps, file.memories, existing, valid ? yesSensitive : new Set());
-  if (!sorted) {
+  const atStart = await sort(deps, file.memories, existing, valid ? yesSensitive : new Set());
+  if (!atStart) {
     return refuse('check_took_too_long', 'Checking this file takes too long. Nothing was imported. Split the file and import the parts.');
   }
+
+  // A run that had to wait sorts again.
+  let sorted: Sorted = atStart;
 
   const plan = await deps.plan();
   const gate = JSON.parse(
@@ -663,6 +662,10 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     do_not_fit: over,
   });
   const notes = fileNotes(file, existing.unreadable, badEntities);
+  const sentAt = lastSend(deps.stateDir, deps.eoa, readAt, deps.log);
+  if (sentAt !== undefined && sentAt + VISIBLE_AFTER_MS > readAt) {
+    notes.push('Some memories of the last import may not be counted yet.');
+  }
   if (existing.changed) {
     notes.push('Your memories changed while they were read, so a copy of one stored just now may not be detected.');
   }
@@ -710,7 +713,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     );
   }
   const fits = gate.fits ?? sorted.toStore.length;
-  const over = sorted.toStore.length - fits;
+  let over = sorted.toStore.length - fits;
 
   if (!valid) {
     return answer({
@@ -819,10 +822,41 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
       written.stored === 0 && (failed > 0 || written.cannotStore > 0),
     );
   };
+  /**
+   * Under the lock: wait until what was sent last shows, then read the account
+   * again, as often as another send came in between.
+   */
+  const settled = async (job: ImportJob): Promise<Item[]> => {
+    let items = sorted!.toStore.slice(0, fits);
+    let seenAt = readAt;
+    while (!job.stop) {
+      const at = lastSend(deps.stateDir, deps.eoa, now(), deps.log);
+      if (at === undefined || at + VISIBLE_AFTER_MS <= seenAt) break;
+      const behind = at + VISIBLE_AFTER_MS - now();
+      if (behind > 0) {
+        job.settling = true;
+        await pauseJob(deps, job, behind);
+        job.settling = false;
+        continue;
+      }
+      seenAt = now();
+      const again = await sort(deps, file.memories, await deps.existing(), yesSensitive, Infinity);
+      // Without a budget it always answers.
+      sorted = again as Sorted;
+      const room = JSON.parse(
+        deps.core.ownExportGate(true, plan?.tier, plan?.limit, plan?.used, sorted.toStore.length),
+      ) as { fits?: number; over?: number };
+      over = room.over ?? 0;
+      items = sorted.toStore.slice(0, room.fits ?? 0);
+    }
+    return items;
+  };
+
   const started = startImport(deps, {
     digest,
     token: given,
     items: sorted.toStore.slice(0, fits),
+    before: settled,
     finish,
     failed: (error) => {
       deps.log(`[import] failed (${shortErrorMessage(error)})`);
