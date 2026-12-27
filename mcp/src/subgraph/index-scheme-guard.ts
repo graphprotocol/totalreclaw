@@ -11,11 +11,11 @@
  * suggest saving the memory again: re-storing old text would create a twin.
  */
 export const INDEX_SCHEME_UNCONFIRMED_MSG =
-  "This memory can't be changed right now because its storage format could not be confirmed. Nothing was changed. Try again later.";
+  'This cannot be done right now. Nothing was changed.';
 
 /** The index answered: the memory is not of scheme 1. Waiting does not help. */
 export const INDEX_SCHEME_OLDER_MSG =
-  'This memory was saved by an older version of TotalReclaw and cannot be changed here. Nothing was changed.';
+  'An older version of TotalReclaw saved this memory, so it cannot be changed here. Nothing was changed.';
 
 export const INDEX_SCHEME_UNCONFIRMED_CODE = 'index_scheme_unconfirmed' as const;
 
