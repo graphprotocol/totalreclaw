@@ -172,3 +172,11 @@ def test_half_an_emoji_reads_as_in_wasm(case):
     assert indexer.stem_tags(text) == case["stem_tags"]
     assert indexer.entity_tag(text) == case["entity_tag"]
     assert _present(json.loads(core.parse_gemini(text))) == _present(case["parse_gemini"])
+
+
+@pytest.mark.parametrize("text", ["{", WRONG, WRONG_ITEM])
+def test_the_export_reader_answers_with_a_code_only(text):
+    """It does not raise: a refusal is {"error": <fixed code>}."""
+    result = json.loads(core.read_export_file(text))
+    assert list(result) == ["error"]
+    assert MARKER not in result["error"]

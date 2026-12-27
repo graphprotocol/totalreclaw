@@ -116,6 +116,12 @@ for (const [name, args, indexes] of CASES) {
   }
 }
 
+// The export reader answers with a fixed code instead of throwing.
+for (const input of ['{', ...WRONG]) {
+  const got = run('readExportFile', [input]);
+  check(!got.threw && got.text.includes('error') && !got.text.includes(MARKER), 'readExportFile does not quote its input');
+}
+
 // Half an emoji: tests/parity/fixtures/half-emoji-v1.json pins these results for
 // both bindings.
 const half = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'half-emoji-v1.json'), 'utf8'));
