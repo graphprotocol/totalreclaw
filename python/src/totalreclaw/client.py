@@ -1752,6 +1752,7 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             recent=ledger_for(self),
+            lsh_hasher=self._get_lsh_hasher(),
             wrote_here=keyed_writes_for(self).contains,
         )
         _ledger_rename(self, fact_id, result, pinned=True)
@@ -1782,6 +1783,7 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             recent=ledger_for(self),
+            lsh_hasher=self._get_lsh_hasher(),
             wrote_here=keyed_writes_for(self).contains,
         )
         _ledger_rename(self, fact_id, result, pinned=False)
@@ -1883,6 +1885,7 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             recent=ledger_for(self),
+            lsh_hasher=self._get_lsh_hasher(),
             wrote_here=keyed_writes_for(self).contains,
         )
         _ledger_rename(self, fact_id, result, pinned=None)
@@ -1915,6 +1918,7 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             recent=ledger_for(self),
+            lsh_hasher=self._get_lsh_hasher(),
             wrote_here=keyed_writes_for(self).contains,
         )
         _ledger_rename(self, fact_id, result, pinned=None)

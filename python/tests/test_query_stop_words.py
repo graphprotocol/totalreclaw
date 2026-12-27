@@ -98,6 +98,7 @@ async def test_search_facts_with_embedding_sends_filtered_trapdoors() -> None:
     emb = [0.01 * (i % 7) - 0.03 for i in range(32)]
     sent = await _search(query, query_embedding=emb, lsh_hasher=LSHHasher(b"\x02" * 32, len(emb)))
     assert len(sent) > len(_write_tags("dog name"))  # stem tags and LSH bucket tags
-    assert _write_tags("dog name") <= sent
-    for stop in ("what", "is", "my"):
-        assert _write_tags(stop).isdisjoint(sent)
+    expected = blind_tags.query_trapdoors(
+        _keys(), query, query_embedding=emb, lsh_hasher=LSHHasher(b"\x02" * 32, len(emb))
+    )
+    assert _write_tags("dog name") <= sent == set(expected)

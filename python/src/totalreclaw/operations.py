@@ -1547,9 +1547,12 @@ def _status_long_name(short: str | None) -> str:
 
 #: User-facing copy (proposed; needs owner approval). Do not suggest saving
 #: the memory again: re-storing old text would create a twin.
-INDEX_SCHEME_UNCONFIRMED_MSG = (
-    "This memory can't be changed right now because its storage format "
-    "could not be confirmed. Nothing was changed. Try again later."
+INDEX_SCHEME_UNCONFIRMED_MSG = "This cannot be done right now. Nothing was changed."
+
+#: The memory is there and has no index scheme 1: it can never be changed here.
+INDEX_SCHEME_OLDER_MSG = (
+    "An older version of TotalReclaw saved this memory, so it cannot be "
+    "changed here. Nothing was changed."
 )
 
 INDEX_SCHEME_UNCONFIRMED_CODE = "index_scheme_unconfirmed"
@@ -1620,6 +1623,8 @@ async def require_keyed_fact(
         reason = _unconfirmed_reason(fact, owner)
     if reason is not None:
         logger.warning("index-scheme guard refused: %s", reason)
+        if reason == "not_keyed":
+            raise IndexSchemeUnconfirmedError(INDEX_SCHEME_OLDER_MSG)
         raise IndexSchemeUnconfirmedError()
 
 
@@ -1647,6 +1652,10 @@ async def _fetch_fact_by_id(
     data = await relay.query_subgraph(
         query, {"ids": ids, "owner": owner.lower()}
     )
+    # An index without the field: the four changes cannot be made. Not "the
+    # memory service cannot be reached".
+    if with_scheme and isinstance(data, dict) and "indexScheme" in str(data.get("errors") or ""):
+        raise IndexSchemeUnconfirmedError()
     # Categorical message only; never echo the body, which may carry indexer
     # diagnostics (pin-guard log hygiene, PRD-04 DEP-5; internal#559).
     parse_subgraph_data(data)
@@ -2341,7 +2350,7 @@ async def _change_claim_status(
         # Active claims are always full-decay at write time.
         decay_score=live_decay_score(),  # live fact = 1.0 (#789)
         source=source_tag,
-        content_fp="",
+        content_fp=blind_tags.content_fp(keys, new_claim_text or ""),
         agent_id="python-client",
         encrypted_embedding=new_encrypted_emb,
         # Bug #8 (Wave 2a): the new v1.1 blob MUST ride a v=4 outer
@@ -2499,10 +2508,7 @@ async def pin_fact(
     chain_id : int
         Target chain (84532 = Base Sepolia, 100 = Gnosis).
     lsh_hasher : LSHHasher, optional
-        Reserved for a later slice. Phase 2 Slice 2e-python deliberately
-        leaves the new fact's blind indices empty so the Python and
-        TypeScript paths stay in lockstep; retrieval follows the
-        supersession chain instead. Accepted for forward compatibility.
+        Adds the similarity tags of the new row, as on a fresh store.
 
     Returns
     -------

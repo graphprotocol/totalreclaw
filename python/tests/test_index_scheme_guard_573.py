@@ -26,6 +26,7 @@ from totalreclaw.operations import (
     FACT_BY_ID_QUERY,
     FACT_BY_ID_QUERY_WITH_SCHEME,
     INDEX_SCHEME_UNCONFIRMED_CODE,
+    INDEX_SCHEME_OLDER_MSG,
     INDEX_SCHEME_UNCONFIRMED_MSG,
     IndexSchemeUnconfirmedError,
     require_keyed_fact,
@@ -198,7 +199,7 @@ def _refusal(op, result_or_exc):
         isinstance(result_or_exc, dict)
         and result_or_exc.get("success") is False
         and result_or_exc.get("error_code") == INDEX_SCHEME_UNCONFIRMED_CODE
-        and result_or_exc.get("error") == INDEX_SCHEME_UNCONFIRMED_MSG
+        and result_or_exc.get("error") == INDEX_SCHEME_OLDER_MSG
         and result_or_exc.get("fact_id") == "f1"
     )
 
@@ -259,7 +260,8 @@ async def test_failed_lookup_changes_nothing(op, mode, sends):
     try:
         result = await OPS[op](relay)
     except (SubgraphQueryError, RuntimeError, ValueError) as e:
-        assert not isinstance(e, IndexSchemeUnconfirmedError)
+        # only a subgraph without the field is the guard's own "not now"
+        assert isinstance(e, IndexSchemeUnconfirmedError) is (mode == "old_subgraph")
         result = None
     assert result is None or result.get("success") is not True
     assert sends["userop"] == [] and sends["feedback"] == []
@@ -282,7 +284,7 @@ async def test_unpin_guarded_and_refused_without_feedback(mode, sends):
     relay.rows["f1"] = _row("f1", {"zero": 0, "missing": None}[mode], pinned=True)
     with pytest.raises(IndexSchemeUnconfirmedError) as ei:
         await _unpin(relay)
-    assert str(ei.value) == INDEX_SCHEME_UNCONFIRMED_MSG
+    assert str(ei.value) == INDEX_SCHEME_OLDER_MSG
     assert len(relay.lookups) == 1
     assert sends["userop"] == [] and sends["feedback"] == []
 
@@ -376,7 +378,8 @@ async def test_guard_fails_closed(mode):
     relay = FakeRelay(mode)
     with pytest.raises(IndexSchemeUnconfirmedError) as ei:
         await require_keyed_fact("f1", SA, relay)
-    assert str(ei.value) == INDEX_SCHEME_UNCONFIRMED_MSG
+    older = mode in NOT_KEYED_MODES
+    assert str(ei.value) == (INDEX_SCHEME_OLDER_MSG if older else INDEX_SCHEME_UNCONFIRMED_MSG)
     assert len(relay.lookups) == 1 and relay.other_queries == 0
 
 
@@ -539,7 +542,7 @@ async def test_pin_right_after_remember(client_env):
     c2 = _client(FakeRelay("missing"))
     with pytest.raises(IndexSchemeUnconfirmedError) as ei:
         await c2.pin_fact(fid)
-    assert str(ei.value) == INDEX_SCHEME_UNCONFIRMED_MSG
+    assert str(ei.value) == INDEX_SCHEME_OLDER_MSG
     assert len(c2._relay.lookups) == 1 and c2._relay.other_queries == 0
     assert sends["userop"] == []
 
@@ -597,11 +600,11 @@ async def test_hermes_pin_and_retype_return_error_msg(client_env):
     state = MagicMock()
     state.get_client.return_value = c
     out = json.loads(await tools.pin({"fact_id": "f1"}, state))
-    assert out == {"error": INDEX_SCHEME_UNCONFIRMED_MSG}
+    assert out == {"error": INDEX_SCHEME_OLDER_MSG}
     out = json.loads(await tools.retype({"fact_id": "f1", "new_type": "claim"}, state))
-    assert out == {"error": INDEX_SCHEME_UNCONFIRMED_MSG}
+    assert out == {"error": INDEX_SCHEME_OLDER_MSG}
     out = json.loads(await tools.set_scope({"fact_id": "f1", "new_scope": "health"}, state))
-    assert out == {"error": INDEX_SCHEME_UNCONFIRMED_MSG}
+    assert out == {"error": INDEX_SCHEME_OLDER_MSG}
     assert client_env["userop"] == [] and c._relay.other_queries == 0
 
 
@@ -615,7 +618,7 @@ async def test_hermes_unpin_of_pinned_fact_refuses_before_confirmation(client_en
     state = MagicMock()
     state.get_client.return_value = c
     out = json.loads(await tools.unpin({"fact_id": "f1"}, state))
-    assert out == {"error": INDEX_SCHEME_UNCONFIRMED_MSG}
+    assert out == {"error": INDEX_SCHEME_OLDER_MSG}
     assert "confirm_token" not in out and client_env["userop"] == []
     assert len(c._relay.lookups) == 1  # the guard's lookup; no fetch, no write
     assert c._relay.other_queries == 0

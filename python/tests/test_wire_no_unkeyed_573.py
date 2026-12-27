@@ -501,3 +501,25 @@ async def test_a_half_ported_write_is_caught_by_the_scan(env):
     with patch.object(blind_tags, "fact_tags", leaky):
         await c.remember(TEXTS[0], embedding=list(STUB_EMB))
     assert (leaked, "hex") in scan(_bun_calldata_bodies(world))
+
+
+@pytest.mark.asyncio
+async def test_a_changed_memory_gets_the_tags_and_fingerprint_of_a_fresh_store(env):
+    world = env
+    c = _phrase_client(world)
+    await c.remember(TEXTS[0], embedding=list(STUB_EMB))
+    fresh = dict(parse_fields(sent_payloads(world)[-1]))
+    fresh_tags = [v for f, v in parse_fields(sent_payloads(world)[-1]) if f == 5]
+    assert fresh[10]
+    world.pinned_blobs.add("seeded-pinned")
+    for change in (
+        lambda: c.pin_fact("seeded-1"),
+        lambda: c.unpin_fact("seeded-pinned"),
+        lambda: c.retype("seeded-2", "claim"),
+        lambda: c.set_scope("seeded-3", "health"),
+    ):
+        start = len(world.bundler)
+        assert (await change())["success"] is True
+        new = parse_fields(sent_payloads(world, start)[-1])
+        assert [v for f, v in new if f == 5] == fresh_tags
+        assert dict(new)[10] == fresh[10]

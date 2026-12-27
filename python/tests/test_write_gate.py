@@ -500,6 +500,7 @@ class _StubClient:
     _eoa_address = "0x" + "cd" * 20
     _data_edge_address = None
     _keys = None
+    _get_lsh_hasher = staticmethod(lambda: None)
 
     async def _ensure_address(self):
         pass

@@ -8,13 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.8.0] - Unreleased
 
-Needs a relay that accepts keyed search tags. Needs `totalreclaw-core` 3.0.
+Needs a relay that accepts keyed search tags and a subgraph that has `indexScheme`. Needs `totalreclaw-core` 3.0.
 
 ### Changed
 
 - **Search tags are made with your key.** The words, names and content fingerprints that are used for search are now keyed tags (index scheme 1), for every new and changed memory, and every search uses them.
 - **An old version is refused with a clear message.** When the service no longer accepts this version, the tools and one notice per session say to update.
-- Pin, unpin, retype and scope change are refused for a memory that the service does not list with keyed tags.
+- Pin, unpin, retype and scope change are refused for a memory that an older version saved.
 
 ## [2.7.0] - 2026-12-27
 

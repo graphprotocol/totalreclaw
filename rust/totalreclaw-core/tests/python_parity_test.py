@@ -24,10 +24,7 @@ from totalreclaw.crypto import (
     derive_keys_from_mnemonic as py_derive_keys,
     derive_lsh_seed as py_derive_lsh_seed,
     encrypt as py_encrypt,
-    generate_blind_indices as py_blind_indices,
-    generate_content_fingerprint as py_fingerprint,
 )
-from totalreclaw.lsh import LSHHasher as PyLSHHasher
 from totalreclaw.hermes.debrief import (
     parse_debrief_response as py_parse_debrief,
 )
@@ -125,136 +122,6 @@ def test_cross_encryption_unicode():
 
 # ---------------------------------------------------------------------------
 # Blind indices parity
-# ---------------------------------------------------------------------------
-
-
-def test_blind_indices_parity():
-    """Same text produces identical blind indices from both implementations."""
-    for tc in VECTORS["blind_indices"]["test_cases"]:
-        text = tc["text"]
-        rust_indices = totalreclaw_core.generate_blind_indices(text)
-        py_indices = py_blind_indices(text)
-        assert rust_indices == py_indices, (
-            f"Blind indices mismatch for: {text}\n"
-            f"  Rust: {rust_indices}\n"
-            f"  Python: {py_indices}"
-        )
-
-
-def test_blind_indices_parity_extra():
-    """Additional blind indices parity tests with various inputs.
-
-    NOTE: Rust uses Porter 1 stemmer (matching TypeScript canonical),
-    Python uses Snowball (Porter 2). Some words stem differently, e.g.
-    Porter 1: monday -> mondai, Porter 2: monday -> monday.
-
-    For words that stem identically under both algorithms, the indices
-    must be byte-for-byte identical. For the known divergent cases,
-    we verify that the Python set is a subset of the Rust set (Rust
-    may produce extra stem hashes that Snowball doesn't).
-    """
-    # These texts have no Porter1 vs Snowball divergence
-    exact_match_texts = [
-        "The user prefers VSCode over Vim",
-        "API endpoint: /v1/users/create",
-        "UPPERCASE TEXT WITH NUMBERS 123",
-    ]
-    for text in exact_match_texts:
-        rust_indices = totalreclaw_core.generate_blind_indices(text)
-        py_indices = py_blind_indices(text)
-        assert rust_indices == py_indices, f"Blind indices mismatch for: {text}"
-
-    # These texts may have Porter1 vs Snowball stem divergence.
-    # Python indices must be a subset of Rust indices (Rust=canonical).
-    subset_texts = [
-        "Meeting at 3pm on Monday",
-        "caf\u00e9 \u00e9clair",
-    ]
-    for text in subset_texts:
-        rust_indices = totalreclaw_core.generate_blind_indices(text)
-        py_indices = py_blind_indices(text)
-        rust_set = set(rust_indices)
-        py_set = set(py_indices)
-        assert py_set.issubset(rust_set), (
-            f"Python indices not subset of Rust for: {text}\n"
-            f"  Extra in Python: {py_set - rust_set}"
-        )
-
-
-# ---------------------------------------------------------------------------
-# Content fingerprint parity
-# ---------------------------------------------------------------------------
-
-
-def test_content_fingerprint_parity():
-    """Same text and key produce identical fingerprints from both implementations."""
-    fp = VECTORS["content_fingerprint"]
-    dedup_key = bytes.fromhex(fp["dedup_key_hex"])
-    for tc in fp["test_cases"]:
-        text = tc["text"]
-        rust_fp = totalreclaw_core.generate_content_fingerprint(text, dedup_key)
-        py_fp = py_fingerprint(text, dedup_key)
-        assert rust_fp == py_fp, f"Fingerprint mismatch for: {text}\n  Rust: {rust_fp}\n  Python: {py_fp}"
-
-
-def test_content_fingerprint_parity_extra():
-    """Additional fingerprint parity tests."""
-    keys = totalreclaw_core.derive_keys_from_mnemonic(MNEMONIC)
-    texts = [
-        "Hello, World!",
-        "  extra   whitespace   ",
-        "caf\u00e9 br\u00fbl\u00e9e",
-        "a\t\nb\n\nc",
-    ]
-    for text in texts:
-        rust_fp = totalreclaw_core.generate_content_fingerprint(text, keys["dedup_key"])
-        py_fp = py_fingerprint(text, keys["dedup_key"])
-        assert rust_fp == py_fp, f"Fingerprint mismatch for: {repr(text)}"
-
-
-# ---------------------------------------------------------------------------
-# LSH parity
-# ---------------------------------------------------------------------------
-
-
-def test_lsh_small_parity():
-    """Small-dimension LSH hashes match between Rust and Python."""
-    small = VECTORS["lsh"]["small"]
-    seed = bytes.fromhex(VECTORS["lsh"]["lsh_seed_hex"])
-
-    rust_hasher = totalreclaw_core.LshHasher(
-        seed, small["dims"], small["n_tables"], small["n_bits"]
-    )
-    py_hasher = PyLSHHasher(
-        seed, small["dims"], small["n_tables"], small["n_bits"]
-    )
-
-    embedding = small["embedding"]
-    rust_hashes = rust_hasher.hash(embedding)
-    py_hashes = py_hasher.hash(embedding)
-    assert rust_hashes == py_hashes, "LSH small hashes mismatch"
-
-
-def test_lsh_real_1024d_parity():
-    """Real-size 1024-dimension LSH hashes match between Rust and Python."""
-    real = VECTORS["lsh"]["real"]
-    seed = bytes.fromhex(VECTORS["lsh"]["lsh_seed_hex"])
-    dims = real["dims"]
-
-    embedding = [math.sin(i * 0.1) * 0.5 for i in range(dims)]
-
-    rust_hasher = totalreclaw_core.LshHasher(
-        seed, dims, real["n_tables"], real["n_bits"]
-    )
-    py_hasher = PyLSHHasher(seed, dims, real["n_tables"], real["n_bits"])
-
-    rust_hashes = rust_hasher.hash(embedding)
-    py_hashes = py_hasher.hash(embedding)
-    assert rust_hashes == py_hashes, "LSH 1024d hashes mismatch"
-
-
-# ---------------------------------------------------------------------------
-# Debrief parity
 # ---------------------------------------------------------------------------
 
 

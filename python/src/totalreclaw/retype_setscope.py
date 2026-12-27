@@ -85,7 +85,6 @@ from .relay import RelayClient
 from .userop import UserOpAmbiguousError, build_and_send_userop_batch
 from .operations import (
     INDEX_SCHEME_UNCONFIRMED_CODE,
-    INDEX_SCHEME_UNCONFIRMED_MSG,
     IndexSchemeUnconfirmedError,
     _fetch_fact_by_id,
     live_decay_score,
@@ -347,7 +346,15 @@ async def _rewrite_with_mutation(
     # 1. Fetch existing fact (V1 + V2), with the index scheme for step 3b. An
     # indexer error body raises: it must not read as "Fact not found"
     # (internal#559).
-    fact = await _fetch_fact_by_id(fact_id, smart_account, relay, with_scheme=True)
+    try:
+        fact = await _fetch_fact_by_id(fact_id, smart_account, relay, with_scheme=True)
+    except IndexSchemeUnconfirmedError as exc:
+        return {
+            "success": False,
+            "fact_id": fact_id,
+            "error": str(exc),
+            "error_code": INDEX_SCHEME_UNCONFIRMED_CODE,
+        }
     if not fact:
         return {
             "success": False,
@@ -422,11 +429,11 @@ async def _rewrite_with_mutation(
         await require_keyed_fact(
             fact_id, smart_account, relay, wrote_here=wrote_here, fact=fact
         )
-    except IndexSchemeUnconfirmedError:
+    except IndexSchemeUnconfirmedError as exc:
         return {
             "success": False,
             "fact_id": fact_id,
-            "error": INDEX_SCHEME_UNCONFIRMED_MSG,
+            "error": str(exc),
             "error_code": INDEX_SCHEME_UNCONFIRMED_CODE,
         }
 
@@ -508,7 +515,7 @@ async def _rewrite_with_mutation(
         blind_indices=new_blind_indices,
         decay_score=live_decay_score(),  # live fact = 1.0 (#789)
         source=source_tag,
-        content_fp="",
+        content_fp=blind_tags.content_fp(keys, new_text or ""),
         agent_id="python-client",
         encrypted_embedding=new_encrypted_emb,
         version=PROTOBUF_VERSION_V4,
