@@ -49,12 +49,13 @@ export class RelayReadError extends Error {
 
 /** Reads are denied for a window. Starts the read pause. */
 export class RelayReadBlocked extends RelayReadError {
-  readonly kind: 'read_quota' | 'rate_limited';
+  /** `too_old`: see subgraph/refused.ts. It starts no read pause. */
+  readonly kind: 'read_quota' | 'rate_limited' | 'too_old';
   /** Seconds, from the body `retry_after`, else the `Retry-After` header. */
   readonly retryAfterS: number | null;
   readonly upgradeUrl: string | null;
   constructor(
-    kind: 'read_quota' | 'rate_limited',
+    kind: 'read_quota' | 'rate_limited' | 'too_old',
     statusCode: number,
     opts: {
       errorCode?: string | null;
@@ -353,6 +354,9 @@ export const READ_BLOCK_INSTRUCTION =
  * `count` key: that shape reads as "0 results".
  */
 export function readBlockPayload(err: RelayReadBlocked, blk?: ReadBlockState | null): Record<string, unknown> {
+  if (err.kind === 'too_old') {
+    return { error: err.message, error_code: 'client_unsupported', instruction: READ_BLOCK_INSTRUCTION };
+  }
   const state = blk === undefined ? getReadBlock() : blk;
   const isQuota = err instanceof RelayReadQuotaExceeded;
   return {
@@ -381,6 +385,8 @@ export class RelayReadFailed extends RelayReadError {
 
 /** Why a read failed, in words for the user. No URL or setting names. */
 export function readFailureCause(err: unknown): string {
+  // Refused as too old: the refusal's own words say what to do.
+  if (err instanceof RelayReadBlocked && err.kind === 'too_old') return err.message;
   if (err instanceof RelayReadError) {
     return err.statusCode
       ? `the TotalReclaw service answered with an error (HTTP ${err.statusCode})`

@@ -10,6 +10,7 @@
  */
 
 import { readFailureCause } from '../subgraph/read-block.js';
+import { TOO_OLD, refusalIn } from '../subgraph/refused.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -573,14 +574,15 @@ export interface PinOpDeps {
    * forget running beside it stops the write (#934).
    */
   submitBatch: (protobufPayloads: Buffer[], rewrite: Rewrite) => Promise<{ txHash: string; success: boolean }>;
+  /** The v2 fingerprint of a claim's text, for its rewritten row. */
+  contentFingerprint: (text: string) => string;
   /**
    * Regenerate blind indices + encrypted embedding for the pinned claim.
    * The new fact needs trapdoors pointing to its content so trapdoor-based
    * recall still finds pinned claims after the old fact is tombstoned.
-   * Returns empty indices + undefined embedding on failure — caller tolerates.
+   * The embedding is absent when the model fails. When the tags cannot be made it
+   * throws, and the caller changes nothing.
    */
-  /** The v2 fingerprint of a claim's text, for its rewritten row. */
-  contentFingerprint: (text: string) => string;
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
@@ -652,7 +654,9 @@ export async function executePinOperation(
     return {
       success: false,
       fact_id: factId,
-      error: `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
+      error: refusalIn(err)
+        ? `Nothing was changed. ${TOO_OLD}`
+        : `Nothing was changed: the memory could not be read (${readFailureCause(err)}). Try again later.`,
     };
   }
   if (!existing) {

@@ -574,6 +574,8 @@ async function runTests(): Promise<void> {
         await h.pollOnce();
         down = false;
         await h.pollOnce();
+        // Fails now and then on CI only (#1282): say what the poller saw.
+        if (r.seen.length === 0) console.log('diagnostics', fs.readFileSync(path.join(r.home, '.totalreclaw', 'extract-state.json'), 'utf8'), Date.now());
         assertEq(r.seen, ['held 1'], 'unreachable: what was said meanwhile is read later');
       });
     }
