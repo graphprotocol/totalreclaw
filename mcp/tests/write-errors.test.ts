@@ -15,6 +15,7 @@ import { executeRetype } from '../src/tools/retype';
 import { buildV1ClaimBlob } from '../src/claims-helper';
 import { createCallToolHandler, type DispatchDeps } from '../src/dispatch';
 import type { ToolResponse } from '../src/tools/types';
+import { MOCK_KEYED_TAGS } from './helpers/keyed-fixture';
 
 const HEX = '0x' + 'ab'.repeat(300);
 
@@ -71,6 +72,7 @@ function opDeps(submitError: Error) {
   return {
     owner: '0x1234567890abcdef1234567890abcdef12345678',
     sourceAgent: 'mcp-server',
+    contentFingerprint: () => 'ab'.repeat(32),
     async fetchFactById(id: string) {
       return { id, encryptedBlob: blob, encryptedEmbedding: null, decayScore: '0.8', timestamp: '1700000000', isActive: true };
     },
@@ -78,7 +80,7 @@ function opDeps(submitError: Error) {
     encryptBlob: (pt: string) => Buffer.from(pt, 'utf-8').toString('hex'),
     async submitBatch(): Promise<{ txHash: string; success: boolean }> { throw submitError; },
     async generateIndices() {
-      return { blindIndices: ['t1', 't2'], encryptedEmbedding: 'enc' };
+      return { blindIndices: MOCK_KEYED_TAGS, encryptedEmbedding: 'enc' };
     },
   };
 }
@@ -186,7 +188,6 @@ describe('#702 contract gaps', () => {
   const path = require('node:path') as typeof import('node:path');
   const { debriefToolDefinition } = require('../src/tools/debrief');
   const { forgetToolDefinition } = require('../src/tools/forget');
-  const { exportToolDefinition } = require('../src/tools/export');
   const { importToolDefinition } = require('../src/tools/import');
   const { importFromToolDefinition } = require('../src/tools/import-from');
   const { importBatchToolDefinition } = require('../src/tools/import-batch');
@@ -217,7 +218,6 @@ describe('#702 contract gaps', () => {
   });
 
   test.each([
-    ['export', exportToolDefinition],
     ['import', importToolDefinition],
     ['import_from', importFromToolDefinition],
     ['import_batch', importBatchToolDefinition],

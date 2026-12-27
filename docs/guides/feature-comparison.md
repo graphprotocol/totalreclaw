@@ -2,7 +2,7 @@
 
 TotalReclaw works across several AI agent platforms. Encryption, storage, search and the v1 memory taxonomy are the same everywhere. The differences are in automation (lifecycle hooks), which actions are available, and which storage modes each client supports.
 
-Current stable versions (2026-12-16): OpenClaw plugin `@totalreclaw/totalreclaw` 3.4.5, MCP server `@totalreclaw/mcp-server` 3.8.0, Hermes `totalreclaw` 2.6.0 (PyPI), ZeroClaw `totalreclaw-memory` 2.0.1 (crates.io), core 2.8.0 (npm; 2.7.0 on PyPI and crates.io).
+Current stable versions (2026-12-27): OpenClaw plugin `@totalreclaw/totalreclaw` 3.5.0, MCP server `@totalreclaw/mcp-server` 3.9.0, Hermes `totalreclaw` 2.7.0 (PyPI), ZeroClaw `totalreclaw-memory` 2.0.1 (crates.io), core 2.9.0 (npm, PyPI, crates.io).
 
 > **Using Claude Code?** The Claude Code integration is being revamped (hooks plus a skill, so recall and capture happen automatically). Until the new version ships, Claude Code uses the MCP server column below; follow [`claude-code-setup.md`](claude-code-setup.md), not the Claude Desktop guide.
 
@@ -27,7 +27,7 @@ Current stable versions (2026-12-16): OpenClaw plugin `@totalreclaw/totalreclaw`
 | Mirror the host's built-in memory | -- | -- | Yes (`USER.md` / `MEMORY.md`) | -- |
 | **Actions** | | | | |
 | Remember / Recall | Yes | Yes | Yes | Yes |
-| Forget / Export | Yes (CLI) | Forget: Yes. Export: not yet (web vault) | Yes | Yes |
+| Forget / Export | Yes (CLI) | Forget: Yes. Export: Yes | Yes | Yes |
 | Status (billing and usage) | Yes (CLI) | Yes | Yes | Yes |
 | Pin / Unpin | Yes | Managed service only | Yes | -- |
 | Retype / Set scope | Yes | Managed service only | Yes | -- |
@@ -61,7 +61,7 @@ Current stable versions (2026-12-16): OpenClaw plugin `@totalreclaw/totalreclaw`
 
 **OpenClaw** -- Fully automatic. Memory extraction and recall happen through lifecycle hooks with no user action. The agent has the native `memory_search` / `memory_get` / `memory_save` tools plus `memory_pin` / `memory_unpin` / `memory_retype` / `memory_set_scope`. Forget, export and status are terminal commands (`node .../tr-cli.js <command>` or `openclaw totalreclaw <command>`); import and upgrade run only as `openclaw totalreclaw import` / `openclaw totalreclaw upgrade`, because they need the running gateway.
 
-**MCP hosts (Claude Desktop, Codex, Claude Code, Cursor, Windsurf)** -- Tools only. The host agent decides when to call the memory tools; there is no automatic extraction. Account setup happens in your browser through `totalreclaw_pair`: your agent gives you a link and a PIN, and your recovery phrase never goes through the chat. On the managed service (the default), export, import and consolidate are not available yet. Pin, unpin, retype and set scope work on the managed service only.
+**MCP hosts (Claude Desktop, Codex, Claude Code, Cursor, Windsurf)** -- Tools only. The host agent decides when to call the memory tools; there is no automatic extraction. Account setup happens in your browser through `totalreclaw_pair`: your agent gives you a link and a PIN, and your recovery phrase never goes through the chat. On the managed service (the default), import and consolidate are not available yet. Pin, unpin, retype and set scope work on the managed service only.
 
 **Hermes (Python)** -- Automatic, through Hermes' pre/post LLM call and session hooks. Pairing makes TotalReclaw Hermes' memory provider, which adds extraction before context compaction and mirrors Hermes' built-in memory (`USER.md` / `MEMORY.md`) into the vault. Tools: remember / recall / forget / export / status / pair / pin / unpin / retype / set_scope / import_from / upgrade / debrief. Hermes works with the managed service only.
 
@@ -97,5 +97,5 @@ Version 1 works with the managed service, on every client. Self-hosted mode is n
 | **Free tier** | 250 memories/month on Gnosis mainnet, permanent | Subject to your infrastructure |
 | **Pro tier** | a higher write limit (3,000 memories/month on Gnosis mainnet, permanent), import, and a custom extraction interval (see `totalreclaw_status` for current pricing) | N/A |
 | **Setup** | Pair in your browser through your client's setup guide | Run `server/` and point the client at it |
-| **Export / import (MCP server)** | Not available: export in the [web vault](https://app.totalreclaw.xyz), import with Hermes or OpenClaw | Planned |
+| **Export / import (MCP server)** | [Export](exporting-memories.md): yes. Import: not yet, use Hermes or OpenClaw | Planned |
 | **Consolidation tool** | Not available (no batch delete on-chain) | Planned |

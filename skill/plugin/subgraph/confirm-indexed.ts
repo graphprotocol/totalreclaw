@@ -28,6 +28,7 @@
 
 import { getSubgraphConfig } from './subgraph-store.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
+import { noteRelayResponse } from '../billing/too-old.js';
 import { confirmLookupParse, confirmLookupQuery, lookupIds } from './fact-ids.js';
 
 // Default poll cadence + budget (same values as core's confirm defaults).
@@ -131,6 +132,7 @@ export async function confirmIndexed(
     options.poster ??
     (async (url, b, h) => {
       const r = await fetch(url, { method: 'POST', headers: h, body: b, signal: AbortSignal.timeout(12_000) });
+      await noteRelayResponse(r, url);
       return { ok: r.ok, status: r.status, text: () => r.text() };
     });
 

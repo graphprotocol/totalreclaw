@@ -13,7 +13,8 @@ import * as path from 'node:path';
 import { mnemonicToAccount } from 'viem/accounts';
 
 import { deriveSmartAccountAddress, smartAccountAddressOfKey } from '../src/smart-account-address';
-import { encodeFactProtobuf, factOwner } from '../src/subgraph/protobuf';
+import { factOwner } from '../src/subgraph/protobuf';
+import { encodeFactProtobufKeyed } from './helpers/keyed-fixture';
 
 const fixture = JSON.parse(
   fs.readFileSync(path.join(__dirname, '../../tests/parity/fixtures/account-address-v1.json'), 'utf8'),
@@ -34,9 +35,9 @@ const tmpDir = () => {
 afterAll(() => tmp.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
 
 test('the owner of a record is read back', () => {
-  const record = encodeFactProtobuf({
+  const record = encodeFactProtobufKeyed({
     id: 'id-1', timestamp: '2026-01-01T00:00:00.000Z', owner: ACCOUNT, encryptedBlob: 'ab'.repeat(200),
-    blindIndices: ['aa'], decayScore: 0.5, source: 's', contentFp: 'fp', agentId: 'a',
+    blindIndices: ['aa'.repeat(32)], decayScore: 0.5, source: 's', contentFp: 'fp', agentId: 'a',
   });
   expect(factOwner(record)).toBe(ACCOUNT);
   for (const other of ['', 'fact-one', '\x1a\x7f']) expect(factOwner(Buffer.from(other))).toBeUndefined();

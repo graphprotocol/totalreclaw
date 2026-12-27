@@ -13,6 +13,7 @@
  * pre-derived auth-key + wallet-address + encryption-key from the caller.
  */
 
+import { noteRelayResponse } from '../billing/too-old.js';
 import { CONFIG } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { decrypt } from '../crypto/crypto.js';
@@ -70,6 +71,7 @@ export async function exportAllFacts(
         body: JSON.stringify({ query, variables }),
         signal: AbortSignal.timeout(30_000),
       });
+      await noteRelayResponse(resp, subgraphUrl);
       if (resp.ok) {
         const json = (await resp.json()) as { data?: T; errors?: unknown };
         if (json.data && !json.errors) return json.data;

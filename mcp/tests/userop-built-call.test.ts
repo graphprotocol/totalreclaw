@@ -9,7 +9,8 @@
 import { decodeFunctionData, encodeAbiParameters, parseAbi, recoverAddress, toHex, type Hex } from 'viem';
 import { entryPoint07Address, getUserOperationHash } from 'viem/account-abstraction';
 import { mnemonicToAccount } from 'viem/accounts';
-import { encodeFactProtobuf, submitFactBatchOnChain, submitFactOnChain, getSubgraphConfig } from '../src/subgraph/store';
+import { submitFactBatchOnChain, submitFactOnChain, getSubgraphConfig } from '../src/subgraph/store';
+import { encodeFactProtobufKeyed } from './helpers/keyed-fixture';
 import { submitOutcome } from '../src/forget/submit-outcome';
 import { RecentWrites, submitTracked } from '../src/subgraph/recent-writes';
 import { DEPLOY_WAIT, deployRefusal, resetDeployState } from '../src/subgraph/deploy-state';
@@ -238,7 +239,7 @@ async function expectOwnCall(op: any, payloads: Buffer[], deployed: boolean) {
 
 /** A record that names `owner`; the client sends only records that name its own account. */
 const record = (id: string, owner: string = SENDER) =>
-  encodeFactProtobuf({
+  encodeFactProtobufKeyed({
     id, timestamp: '2026-01-01T00:00:00.000Z', owner, encryptedBlob: 'ab', blindIndices: [],
     decayScore: 0.5, source: 's', contentFp: '', agentId: 'a',
   });

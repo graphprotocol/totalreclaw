@@ -34,7 +34,7 @@ import {
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { computeEntityTrapdoor, isDigestBlob } from './claims-helper.js';
+import { isDigestBlob } from './claims-helper.js';
 import { decodeEmbeddingUniversal } from './embedding-codec.js';
 
 // MCP uses require('@totalreclaw/core') directly (see consolidation.ts,
@@ -330,6 +330,7 @@ export async function collectCandidatesForEntities(
   deps: {
     searchSubgraph: SubgraphSearchFn;
     decryptFromHex: DecryptFn;
+    entityTag: (name: string) => string;
   },
   logger: ContradictionLogger,
 ): Promise<CandidateClaim[]> {
@@ -342,7 +343,7 @@ export async function collectCandidatesForEntities(
   for (const entity of entities) {
     const name = typeof entity?.n === 'string' ? entity.n : null;
     if (!name) continue;
-    const trapdoor = computeEntityTrapdoor(name);
+    const trapdoor = deps.entityTag(name);
     let rows: Awaited<ReturnType<SubgraphSearchFn>> = [];
     try {
       rows = await deps.searchSubgraph(
@@ -550,6 +551,8 @@ export function resolveWithCore(input: ResolveWithCoreInput): ResolutionDecision
 export interface DetectAndResolveDeps {
   searchSubgraph: SubgraphSearchFn;
   decryptFromHex: DecryptFn;
+  /** The keyed tag of an entity name. */
+  entityTag: (name: string) => string;
   /** Now in Unix seconds — overridable for deterministic tests. */
   nowUnixSeconds?: number;
 }

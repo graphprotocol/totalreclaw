@@ -40,8 +40,9 @@ DERIVATION_ROOTS: Final[Mapping[Env, str]] = {
 
 STAGING_RELAY_URL: Final = "https://api-staging.totalreclaw.xyz"
 PROD_RELAY_URL: Final = "https://api.totalreclaw.xyz"
-# Stored lowercase; compare lowercase.
-STAGING_DATA_EDGE: Final = "0xe7a4d2677b686e13775ba9092631089e35f0bb91"
+# Stored lowercase; compare lowercase. tests/test_settings.py checks both against
+# contracts/deployed-addresses.json.
+STAGING_DATA_EDGE: Final = "0xd3dce61edbcfc76c781a617bed722bbdc23a57c6"
 PROD_DATA_EDGE: Final = "0xc445af1d4eb9fce4e1e61fe96ea7b8febf03c5ca"
 GNOSIS_CHAIN_ID: Final = 100
 
@@ -232,6 +233,9 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         raise SettingsError("the production relay is refused unless ENCLAVE_ENV=prod")
     if env == "prod" and urlsplit(relay_url).netloc == urlsplit(STAGING_RELAY_URL).netloc:
         raise SettingsError("the staging relay is refused when ENCLAVE_ENV=prod")
+    # Guards against a wrong constant above: no variable sets the DataEdge.
+    if (env == "prod") != (data_edge == PROD_DATA_EDGE):
+        raise SettingsError("the production DataEdge is for ENCLAVE_ENV=prod only")
 
     log_level = (_get(environ, "ENCLAVE_LOG_LEVEL") or "INFO").upper()
     if log_level not in _LOG_LEVELS:

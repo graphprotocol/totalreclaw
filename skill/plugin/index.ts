@@ -202,6 +202,7 @@ import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-con
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
+import { noteRelayResponse, relayTooOld, TOO_OLD } from './billing/too-old.js';
 import {
   setBillingCacheAccount,
   readBillingCache,
@@ -485,7 +486,7 @@ const hookWord = hookSays();
 /** The hook cannot store now; what it was given stays for a reader. */
 /** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
 const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
-const hookStuck = () => hookWord.holds(quotaUsedUp(), memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
+const hookStuck = () => hookWord.holds(quotaUsedUp(), relayTooOld() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate(
   (err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`),
@@ -1855,6 +1856,7 @@ async function migrationGqlQuery<T>(
       headers,
       body: JSON.stringify({ query, variables }),
     });
+    await noteRelayResponse(response, endpoint);
     if (!response.ok) return null;
     const json = await response.json() as { data?: T; errors?: unknown[] };
     return json.data ?? null;
@@ -2638,7 +2640,7 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
     warn: (message) => process.stderr.write(`${message}\n`),
   });
   // Nothing goes to the model that could not be saved (also: a new user not registered yet).
-  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
+  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: relayTooOld() ? TOO_OLD : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
@@ -3201,19 +3203,41 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     await ensureInitialized(logger).catch(() => {}); // the tool reports its own setup errors
     return memoryUnreachable();
   };
+  /** A call that ran into HTTP 426 answers with the update step, not with its own failure. */
+  const unlessTooOld = async <T>(run: () => Promise<T>, refused: () => T): Promise<T> => {
+    if (relayTooOld()) return refused();
+    try {
+      const result = await run();
+      return relayTooOld() ? refused() : result;
+    } catch (err) {
+      if (relayTooOld()) return refused();
+      throw err;
+    }
+  };
   return {
     recall,
     getById,
-    store: async (input) =>
-      (await unreachable()) ? { ok: false, stored: 0, error: UNREACHABLE_WRITE } : store(input),
-    curate: async (input) =>
-      (await unreachable())
-        ? { ok: false, op: input.op, fact_id: input.factId, error: UNREACHABLE_WRITE }
-        : curate(input),
-    forget: async (memoryId, confirmToken) =>
-      (await unreachable())
-        ? { deleted: false, error: UNREACHABLE_WRITE }
-        : forget(memoryId, confirmToken).finally(dropDecoded), // no forgotten text is kept
+    store: (input) =>
+      unlessTooOld(
+        async () => ((await unreachable()) ? { ok: false, stored: 0, error: UNREACHABLE_WRITE } : store(input)),
+        () => ({ ok: false, stored: 0, error: TOO_OLD }),
+      ),
+    curate: (input) =>
+      unlessTooOld(
+        async () =>
+          (await unreachable())
+            ? { ok: false, op: input.op, fact_id: input.factId, error: UNREACHABLE_WRITE }
+            : curate(input),
+        () => ({ ok: false, op: input.op, fact_id: input.factId, error: TOO_OLD }),
+      ),
+    forget: (memoryId, confirmToken) =>
+      unlessTooOld(
+        async () =>
+          (await unreachable())
+            ? { deleted: false, error: UNREACHABLE_WRITE }
+            : forget(memoryId, confirmToken).finally(dropDecoded), // no forgotten text is kept
+        () => ({ deleted: false, error: TOO_OLD }),
+      ),
     quota,
     pinned,
   };
@@ -3640,7 +3664,7 @@ const plugin = {
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup,
-          isUnreachable: () => memoryUnreachable(),
+          isUnreachable: () => relayTooOld() || memoryUnreachable(),
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
           agentOff: (sessionKey) => agentOff({ sessionKey }) !== null,
@@ -4313,7 +4337,7 @@ const plugin = {
               text:
                 `TotalReclaw onboarding state: ${stateLabel}.\n` +
                 (stateLabel === 'active'
-                  ? 'Memory tools are active on this machine.'
+                  ? relayTooOld() ? TOO_OLD : 'Memory tools are active on this machine.'
                   : 'Memory tools are gated. Run `openclaw totalreclaw onboard` (local) or `openclaw totalreclaw pair` (remote) to complete setup.') +
                 (memoryCore ? `\n${memoryCore}` : '') +
                 (noModelReason() ? `\nAutomatic memory is off. ${noModelReason()}` : agentsOffNotes().map((note) => `\n${note}`).join('')) +
@@ -5148,6 +5172,17 @@ const plugin = {
 
     /** Sessions whose running turn was asked for the group notice, with the run. */
     const noticeAsked = new Map<string, string | undefined>();
+    /** Sessions told that this version is too old, with the run that was told. */
+    const toldTooOld = new Map<string, string | undefined>();
+    /** Once per session; a run that is built again gets it again. */
+    const tooOldNotice = (ctx: unknown) => {
+      const c = ctx as { sessionKey?: string; sessionId?: string; runId?: string } | undefined;
+      const session = `${c?.sessionKey ?? ''} ${c?.sessionId ?? ''}`;
+      if (toldTooOld.has(session) && (!c?.runId || toldTooOld.get(session) !== c.runId)) return undefined;
+      toldTooOld.set(session, c?.runId);
+      api.logger.warn(`Automatic recall: ${TOO_OLD}`);
+      return { prependContext: `TotalReclaw memory is not available. Tell the user: "${TOO_OLD}" Do not say that there are no memories.` };
+    };
 
     api.on(
       'before_prompt_build',
@@ -5159,6 +5194,12 @@ const plugin = {
           ensureMemoryHeader(api.logger);
           return { prependContext: offLine(decision) };
         }
+        // Only a person in a direct chat can act on it: not a scheduled job, not a group.
+        const asker = ctx as { trigger?: string; sessionKey?: string } | undefined;
+        const canUpdate =
+          decision.kind === 'direct' && (!asker?.trigger || asker.trigger === 'user') &&
+          !/:subagent:/.test(asker?.sessionKey ?? '');
+        if (relayTooOld()) return canUpdate ? tooOldNotice(ctx) : undefined;
         const built = await oncePerRun(event, ctx, async (dontKeep) => {
           let digest = '';
           const found = await keepNoticesUnlessDelivered((keep) =>
@@ -5168,6 +5209,13 @@ const plugin = {
           checkDownNotice = '';
           return withDigest(withDigest(found, digest), notice);
         });
+        // This turn's own reads can be the first ones refused.
+        // What else was built (welcome, billing) still goes out after it.
+        if (relayTooOld()) {
+          const told = canUpdate ? tooOldNotice(ctx) : undefined;
+          if (told) return { prependContext: `${told.prependContext}\n${(built as { prependContext?: string } | undefined)?.prependContext ?? ''}` };
+          return built;
+        }
         // The one-time notice about groups: only in the owner's own direct chat.
         const c = ctx as { trigger?: string; sessionKey?: string; runId?: string } | undefined;
         const ownerReads =
@@ -5296,8 +5344,8 @@ const plugin = {
                 cycleDone();
                 return;
               }
-              if (memoryUnreachable()) {
-                api.logger.info(`agent_end: ${UNREACHABLE}; not read`);
+              if (relayTooOld() || memoryUnreachable()) {
+                api.logger.info(`agent_end: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; not read`);
                 cycleDone();
                 return;
               }
@@ -5433,8 +5481,8 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
-          if (memoryUnreachable()) {
-            api.logger.info(`before_compaction: ${UNREACHABLE}; nothing read`);
+          if (relayTooOld() || memoryUnreachable()) {
+            api.logger.info(`before_compaction: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read`);
             return;
           }
           markLogger = api.logger;
@@ -5523,8 +5571,8 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
-          if (memoryUnreachable()) {
-            api.logger.info(`before_reset: ${UNREACHABLE}; nothing read`);
+          if (relayTooOld() || memoryUnreachable()) {
+            api.logger.info(`before_reset: ${relayTooOld() ? TOO_OLD : UNREACHABLE}; nothing read`);
             return;
           }
           markLogger = api.logger;

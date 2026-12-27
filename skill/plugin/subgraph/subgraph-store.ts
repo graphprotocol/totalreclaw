@@ -14,6 +14,7 @@
 // Lazy-load WASM via createRequire — the shipped bundle is ESM-only and
 // the bare `require` global is undefined there (issue #124). Same pattern
 // as crypto / lsh / claims-helper / consolidation / digest-sync.
+import { TOO_LARGE } from '../billing/too-old.js';
 import { markNotSent, markUserOpSent, submitOutcome, type SentUserOpError } from '../forget/submit-outcome.js';
 import { factOwner } from '../forget/fact-owner.js';
 import type { BeforeSend } from '../forget/recent-writes.js';
@@ -602,11 +603,19 @@ function assertRecordsNameSender(payloads: Buffer[], sender: string): void {
   throw err;
 }
 
+/** The bundler takes about 120,000 bytes of calldata: one larger record can never be sent. */
+const MAX_RECORD_BYTES = 110_000;
+
+function assertSendable(payloads: Buffer[]): void {
+  if (payloads.some((p) => p.length > MAX_RECORD_BYTES)) throw new Error(TOO_LARGE);
+}
+
 export async function submitFactOnChain(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
   beforeSend?: () => void,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
+  assertSendable([protobufPayload]);
   assertDataEdgeOverride();
   if (!config.relayUrl) {
     throw new Error('Relay URL (TOTALRECLAW_SERVER_URL) is required for on-chain submission');
@@ -892,6 +901,7 @@ export async function submitFactBatchOnChain(
     return { ...result, batchSize: 1, errors: [], groupResults: [{ ...result, batchSize: 1 }] };
   }
 
+  assertSendable(protobufPayloads);
   assertDataEdgeOverride();
   if (!config.relayUrl) {
     throw new Error('Relay URL (TOTALRECLAW_SERVER_URL) is required for on-chain submission');
