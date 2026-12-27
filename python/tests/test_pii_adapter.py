@@ -570,7 +570,7 @@ def test_a_filter_that_fails_on_the_joined_summary_is_not_a_pass(monkeypatch) ->
     assert (result.decision, result.category) == ("flag", pii.FILTER_ERROR_CATEGORY)
 
 
-def test_a_merely_flagged_joined_summary_is_stored(monkeypatch) -> None:
+def test_a_merely_flagged_joined_summary_is_not_stored(monkeypatch) -> None:
     def fake(text: str) -> pii.PiiResult:
         if "alpha" in text and "beta" in text:
             return pii.PiiResult(decision="flag", category="government_id")
@@ -578,7 +578,7 @@ def test_a_merely_flagged_joined_summary_is_stored(monkeypatch) -> None:
 
     monkeypatch.setattr(pii, "check", fake)
     result, meta = pii.screen_summary("alpha", {"lessons": ["beta"]})
-    assert result.is_allow and meta == {"lessons": ["beta"]}
+    assert result.decision == "flag" and meta == {"lessons": ["beta"]}
 
 
 def test_a_filter_that_fails_on_one_entry_drops_that_entry(monkeypatch) -> None:
@@ -1116,3 +1116,12 @@ def test_above_200_parts_the_text_is_read_with_each():
     others = [f"item {i}" for i in range(250)]
     assert pii.check_memory("My bank PIN code", others=[*others, "4821"]).decision == "block"
     assert pii.check_memory("Trip", others=others).decision == "allow"
+
+
+def test_a_line_break_does_not_hide_a_number_split_over_two_parts():
+    assert pii.check_memory("My card number is 4111 1111 1111\n", "1111").decision == "block"
+
+
+def test_every_blocked_pair_is_kept_for_the_confirmation():
+    blocked, _ = pii._blocked_fields("My bank PIN code", None, ["4821", "1234"])
+    assert {field for field, _ in blocked} >= {"My bank PIN code 4821", "My bank PIN code 1234"}

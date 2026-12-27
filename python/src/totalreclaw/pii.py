@@ -94,7 +94,7 @@ _CODE_KEYS = frozenset({"subtype", "session_id", "source_message_ids", "import_s
 #: Above this many parts, pairs are read only of the text with each other part.
 _MAX_PAIR_PARTS = 200
 #: A part longer than this is read in a pair only by its two ends.
-_LONG_PART = 16_000
+_LONG_PART = 1_000
 _PART_END = 500
 
 
@@ -105,13 +105,15 @@ def _read_together(parts: list[str]) -> Iterator[str]:
     number or an IBAN is not read over two lines."""
     if len(parts) < 2:
         return
-    ends = [p if len(p) <= _LONG_PART else f"{p[:_PART_END]} {p[-_PART_END:]}" for p in parts]
+    spaced = [" ".join(p.split()) for p in parts]  # a line break hides a split number
+    ends = [p if len(p) <= _LONG_PART else f"{p[:_PART_END]} {p[-_PART_END:]}" for p in spaced]
     if len(parts) <= _MAX_PAIR_PARTS:
         pairs: Iterable[tuple[str, str]] = itertools.permutations(ends, 2)
     else:
-        pairs = (pair for p in ends[1:] for pair in ((ends[0], p), (p, ends[0])))
+        near = [(ends[0], p) for p in ends[1:]] + list(zip(ends[1:], ends[2:]))
+        pairs = (pair for a, b in near for pair in ((a, b), (b, a)))
     yield from (f"{a} {b}" for a, b in pairs)
-    yield " ".join(parts)
+    yield " ".join(spaced)
 
 
 def _blocked_fields(
@@ -120,11 +122,14 @@ def _blocked_fields(
     """``(field, result)`` for each blocked field, and the first flag."""
     parts = [text] + [str(f) for f in (reasoning, *others) if f]
     results = [(field, check(field)) for field in parts]
-    seen = {(r.decision, r.category) for _, r in results if not r.is_allow}
+    alone = [(" ".join(field.split()), r.category) for field, r in results if not r.is_allow]
     for joined in _read_together(parts):
         result = check(joined)
-        if not result.is_allow and (result.decision, result.category) not in seen:
-            seen.add((result.decision, result.category))
+        if result.is_allow:
+            continue
+        # A yes holds for every value the user saw, so each one is kept. Not
+        # one that a part shows alone: the other part of the pair can change.
+        if not any(c == result.category and f in joined for f, c in alone):
             results.append((joined, result))
     blocked = [(field, r) for field, r in results if r.decision == "block"]
     return blocked, next((r for _, r in results if not r.is_allow), None)
@@ -170,7 +175,7 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
             removed |= {str(r.category) for _, r in results if not r.is_allow}
             value = [item for item, r in results if r.is_allow]
             # Two harmless entries can hold one value: "PIN code" and "4821".
-            joined = check(" ".join(str(item) for item in value))
+            joined = check(" ".join(" ".join(str(item).split()) for item in value))
             if len(value) > 1 and not joined.is_allow:
                 removed.add(str(joined.category))
                 value = []
@@ -191,9 +196,11 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
         # Crystal holds its narrative in a single field, not in the text.
         for joined in _read_together([text, *single, *entries]):
             together = check(joined)
-            # A check that cannot run is not a pass.
-            if together.decision == "block" or together.category == FILTER_ERROR_CATEGORY:
+            # Only what is clearly allowed is stored; a check that cannot run
+            # is not a pass.
+            if together.decision == "block" or (result.is_allow and not together.is_allow):
                 result = together
+            if result.decision == "block":
                 break
     return result, cleaned
 
@@ -638,7 +645,7 @@ def screen_explicit(
     result = _merged(blocked, flagged)
     if blocked:
         known = {reasoning: "reasoning", text: "text"}
-        names = [known.get(field, "text and reasoning together") for field, _ in blocked]
+        names = list(dict.fromkeys(known.get(field, "text and reasoning together") for field, _ in blocked))
         text = "\n".join(field for field, _ in blocked)
 
         def notice(token: Optional[str] = None, rejected: Optional[str] = None) -> dict:

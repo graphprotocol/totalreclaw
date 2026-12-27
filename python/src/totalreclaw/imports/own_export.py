@@ -351,8 +351,13 @@ def _own_status(
     ends = _time_of(memory.get("expires_at"))
     if ends is not None and ends <= time.time():
         return "expired"
-    checked = _checked(memory)
-    if checked.decision == "block" or checked.category == pii.FILTER_ERROR_CATEGORY:
+    # One that is too large to store is not read for sensitive data: no run
+    # writes it, and the check of its parts takes long.
+    known = item.get("checked")
+    if known is None or known[0] is not memory:
+        known = item["checked"] = (memory, _checked(memory) if _can_be_written(item) else None)
+    checked = known[1]
+    if checked and (checked.decision == "block" or checked.category == pii.FILTER_ERROR_CATEGORY):
         item["category"] = str(checked.category)  # its text is never quoted
     if _forget_wish(memory):  # its own reason: nothing was forgotten by it
         return "forget_wish"
@@ -364,9 +369,16 @@ def _own_status(
     ):
         return "forgotten"
     # One that no run can store is reported as that (the write refuses it).
-    if item.get("category") and n not in yes_sensitive and _storable(_record(item, None)):
+    if item.get("category") and n not in yes_sensitive:
         return "sensitive"
     return None
+
+
+def _can_be_written(item: dict) -> bool:
+    try:
+        return _storable(_record(item, None))
+    except Exception:  # noqa: BLE001 - the write reports it
+        return False
 
 
 def _leave_out(out: dict, item: dict, status: str) -> None:
