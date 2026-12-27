@@ -184,8 +184,8 @@ assert(
 );
 
 assert(
-  src.includes('submitFactBatchOnChain') && src.includes('encodeFactProtobuf'),
-  "tr-cli.ts: imports submitFactBatchOnChain + encodeFactProtobuf for on-chain writes",
+  src.includes('submitFactBatchOnChain') && src.includes('encodeFactProtobufKeyed'),
+  "tr-cli.ts: imports submitFactBatchOnChain + encodeFactProtobufKeyed for on-chain writes",
 );
 
 assert(

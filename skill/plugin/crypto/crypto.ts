@@ -23,7 +23,9 @@ export {
   computeAuthKeyHash,
   encrypt,
   decrypt,
-  generateBlindIndices,
-  generateQueryBlindIndices,
-  generateContentFingerprint,
+  stemTags,
+  entityTag,
+  digestTag,
+  searchTags,
+  generateContentFingerprintV2,
 } from './vault-crypto.js';

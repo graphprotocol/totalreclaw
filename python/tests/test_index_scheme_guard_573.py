@@ -679,3 +679,28 @@ async def test_pinned_change_on_old_subgraph_asks_nothing(client_env):
         out = json.loads(await getattr(tools, name)(args, state))
         assert out == {"error": INDEX_SCHEME_UNCONFIRMED_MSG}, name
     assert client_env["userop"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["pin", "pin_pinned", "unpin", "retype", "set_scope"])
+async def test_a_removed_memory_is_not_changed(op, sends):
+    """The row is still there and no longer active: nothing is sent."""
+    relay = FakeRelay("ok")
+    relay.rows["f1"] = {**_row("f1", 1, pinned=op in ("pin_pinned", "unpin")), "isActive": False}
+    run = {**OPS, "pin_pinned": _pin, "unpin": _unpin}[op]
+    try:
+        result = await run(relay)
+    except operations.FactRemovedError as e:
+        assert str(e) == operations.FACT_REMOVED_MSG
+    else:
+        assert result == {"success": False, "fact_id": "f1", "error": operations.FACT_REMOVED_MSG}
+    assert sends["userop"] == [] and sends["feedback"] == []
+
+
+@pytest.mark.asyncio
+async def test_guard_refuses_a_removed_row_also_when_written_here():
+    relay = FakeRelay("ok")
+    for wrote in (lambda _: True, None):
+        with pytest.raises(operations.FactRemovedError):
+            await operations.require_keyed_fact(
+                "f1", SA, relay, wrote_here=wrote, fact={**_row("f1"), "isActive": False})

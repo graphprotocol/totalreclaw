@@ -34,6 +34,7 @@ function makeDeps(overrides: Partial<PinOpDeps> & { _submitted?: Buffer[][] } = 
   return {
     owner: '0x1234567890abcdef1234567890abcdef12345678',
     sourceAgent: 'mcp-server-pin',
+    fetchIndexScheme: async () => 1,
     contentFingerprint: () => 'ab'.repeat(32),
     async fetchFactById() { return null; },
     decryptBlob(hex: string) {

@@ -14,7 +14,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 
 logger = logging.getLogger(__name__)
@@ -66,9 +66,9 @@ from .claims_helper import (
     read_blob_unified,
     recall_type,
     original_created_at,
+    is_v1_rewrite_blob,
     public_date,
     carried_identity,
-    is_v1_rewrite_blob,
     read_claim_from_blob,
 )
 from .entity_extract import extract_query_entities
@@ -196,28 +196,45 @@ FACT_BY_ID_QUERY_WITH_SCHEME = FACT_BY_ID_QUERY.replace(
     "      owner\n", "      owner\n      indexScheme\n"
 )
 
+# By id, not by ``skip``: the gateway refuses a large ``skip``, and rows that
+# move between two pages would be missed.
 EXPORT_QUERY = """
-  query ExportFacts($owner: Bytes!, $first: Int!, $skip: Int!) {
+  query ExportFacts($owner: Bytes!, $lastId: ID!, $first: Int!) {
+    facts(
+      where: { owner: $owner, isActive: true, id_gt: $lastId }
+      first: $first
+      orderBy: id
+      orderDirection: asc
+    ) {
+      id
+      encryptedBlob
+      timestamp
+      createdAt
+    }
+  }
+"""
+
+#: Read once more after a walk of more than one page: a memory another client
+#: rewrote during the walk has a new random id, which the walk may have passed.
+EXPORT_NEWEST_QUERY = """
+  query ExportNewest($owner: Bytes!, $first: Int!) {
     facts(
       where: { owner: $owner, isActive: true }
       first: $first
-      skip: $skip
       orderBy: timestamp
       orderDirection: desc
     ) {
       id
       encryptedBlob
-      encryptedEmbedding
-      decayScore
       timestamp
       createdAt
-      isActive
-      contentFp
     }
   }
 """
 
 DEFAULT_TRAPDOOR_BATCH_SIZE = 5
+#: Page size for an index that cannot serve a large one.
+EXPORT_SMALL_PAGE = 100
 DEFAULT_PAGE_SIZE = 1000
 #: Trapdoor chunks sent as aliased sub-queries of one request (#936). The relay
 #: counts one read per request. Not all of them: a request waits for its
@@ -1545,7 +1562,7 @@ def _status_long_name(short: str | None) -> str:
 # Pin / retype guard (internal#573, index scheme 1)
 # ---------------------------------------------------------------------------
 
-#: User-facing copy (proposed; needs owner approval). Do not suggest saving
+#: Do not suggest saving
 #: the memory again: re-storing old text would create a twin.
 INDEX_SCHEME_UNCONFIRMED_MSG = "This cannot be done right now. Nothing was changed."
 
@@ -1558,11 +1575,27 @@ INDEX_SCHEME_OLDER_MSG = (
 INDEX_SCHEME_UNCONFIRMED_CODE = "index_scheme_unconfirmed"
 
 
+FACT_REMOVED_MSG = "This memory was already removed. Nothing was changed."
+
+
 class IndexSchemeUnconfirmedError(ValueError):
     """Raised by pin/unpin when the target fact is not confirmed keyed."""
 
     def __init__(self, message: str = INDEX_SCHEME_UNCONFIRMED_MSG):
         super().__init__(message)
+
+
+class FactRemovedError(ValueError):
+    """The row is there and no longer active: somebody removed it meanwhile."""
+
+    def __init__(self, message: str = FACT_REMOVED_MSG):
+        super().__init__(message)
+
+
+def refuse_removed(fact: Any) -> None:
+    if isinstance(fact, dict) and fact.get("isActive") is False:
+        logger.warning("index-scheme guard refused: removed")
+        raise FactRemovedError()
 
 
 def _unconfirmed_reason(fact: Any, owner: str) -> Optional[str]:
@@ -1603,6 +1636,7 @@ async def require_keyed_fact(
     (:class:`RelayReadBlocked`) propagates unchanged. Logs a reason code
     only, never fact content or query bodies.
     """
+    refuse_removed(fact)
     if wrote_here is not None and wrote_here(fact_id):
         logger.debug("index-scheme guard: written_here")
         return
@@ -1620,6 +1654,8 @@ async def require_keyed_fact(
             except Exception:
                 reason = "query_error"
     if reason is None:
+        if str((fact or {}).get("owner") or "").lower() == str(owner or "").lower():
+            refuse_removed(fact)
         reason = _unconfirmed_reason(fact, owner)
     if reason is not None:
         logger.warning("index-scheme guard refused: %s", reason)
@@ -2197,6 +2233,7 @@ async def _change_claim_status(
     fact = await _fetch_fact_by_id(fact_id, smart_account, relay, with_scheme=True)
     if not fact:
         raise ValueError(f"fact {fact_id} not found")
+    refuse_removed(fact)  # before the no-op answer too
 
     # 2. Decrypt + parse. We need the raw decrypted blob (not the
     # normalized-to-short-key output of ``_decrypt_and_parse_claim``) so
@@ -2584,90 +2621,208 @@ async def export_facts(
     owner: str,
     relay: RelayClient,
     page_size: int = 1000,
+    *,
+    unreadable: Optional[list[str]] = None,
+    skip_ids: Iterable[str] = (),
+    changed: Optional[list[bool]] = None,
 ) -> list[dict]:
-    """Export all active facts, decrypted."""
+    """Every active memory of the account, decrypted, oldest first.
+
+    A page that cannot be read raises: the result is never a shorter vault. The
+    id of each row that cannot be decrypted is added to ``unreadable``.
+    ``skip_ids`` are memories the user forgot. ``changed`` gets an entry when
+    more rows changed during the read than could be read again.
+    """
     # Normalize owner address to lowercase for subgraph Bytes! type
     owner = owner.lower() if owner else owner
 
-    results: list[dict] = []
-    rows: list[dict] = []
-    skip = 0
+    size = page_size
 
-    while True:
-        # #662 — no outer ``except Exception: break`` here. It used to turn
-        # *any* failure (including a read-quota/rate-limit denial) into a
-        # silent partial or empty export; a relay failure must now propagate
-        # (RelayReadBlocked or otherwise) rather than pass as "done
-        # exporting". Per-fact decrypt failures still degrade individually
-        # below — one bad blob shouldn't fail the whole export.
-        data = await relay.query_subgraph(
-            EXPORT_QUERY,
-            {"owner": owner, "first": page_size, "skip": skip},
-        )
-        # An error body mid-pagination must fail the export, not end it
-        # early as a silently truncated "complete" result (internal#559).
-        facts = parse_subgraph_data(data).get("facts", [])
-        rows.extend(facts)
-        if len(facts) < page_size:
-            break
-        skip += page_size
+    async def read(query: str, variables: dict) -> list[dict]:
+        # #662 — a failed read, or an error body, fails the export
+        # (internal#559). An index that cannot serve a large page is asked for
+        # small ones; a paused account is not asked again.
+        nonlocal size
 
-    for fact_id, fact in _fact_ids.by_payload_id(owner, rows).items():
+        async def once() -> list[dict]:
+            data = await relay.query_subgraph(query, {**variables, "first": size})
+            facts = parse_subgraph_data(data).get("facts")
+            if not isinstance(facts, list):  # not the end of the vault
+                raise SubgraphQueryError("vault read gave no list of memories")
+            return facts
+
         try:
-            encrypted_hex = fact.get("encryptedBlob", "")
-            if encrypted_hex.startswith("0x"):
-                encrypted_hex = encrypted_hex[2:]
-            encrypted_b64 = base64.b64encode(
-                bytes.fromhex(encrypted_hex)
-            ).decode("ascii")
-            decrypted_blob = decrypt(encrypted_b64, keys.encryption_key)
-            if is_digest_blob(decrypted_blob):
-                continue
-            doc = read_claim_from_blob(decrypted_blob)
-            text = doc["text"]
-
-            # Prefer createdAt (per-fact client timestamp) over
-            # timestamp (block time). Both are BigInt strings from
-            # the subgraph representing Unix seconds.
-            ts_secs = parse_subgraph_timestamp(
-                fact.get("createdAt")
-            ) or parse_subgraph_timestamp(fact.get("timestamp"))
-            formatted_ts = ""
-            if ts_secs:
-                formatted_ts = datetime.fromtimestamp(
-                    ts_secs, tz=timezone.utc
-                ).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-            entry = {
-                "id": fact_id,
-                "text": text,
-                "timestamp": formatted_ts,
-                "importance": doc.get("importance", 5),  # blob int 1-10, not decayScore (#789)
-                "type": doc.get("category", "fact"),
-            }
-            # #425 — export carries provenance: source +
-            # import_source + session_id (tagged on write since
-            # #356/#363 but previously dropped here).
-            # #317 — agent_name rides the same provenance passthrough.
-            doc_meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
-            for key in ("source", "import_source", "session_id", "agent_name"):
-                val = doc_meta.get(key)
-                if isinstance(val, str) and val:
-                    entry[key] = val
-            # H14 — mark pinned facts (same test as get_fact_pin_status),
-            # from the blob already decrypted here. Key absent otherwise.
-            try:
-                if _core.is_pinned_claim(decrypted_blob) or _has_raw_pin_sentinel(
-                    decrypted_blob
-                ):
-                    entry["pinned"] = True
-            except Exception:
-                pass
-            results.append(entry)
+            return await once()
+        except RelayReadBlocked:
+            raise
         except Exception:
-            continue
+            if size <= EXPORT_SMALL_PAGE:
+                raise
+            size = EXPORT_SMALL_PAGE
+            return await once()
 
+    rows: list[dict] = []
+    last_id = ""
+    pages = 0
+    first_newest = 0
+    while True:
+        page = await read(EXPORT_QUERY, {"owner": owner, "lastId": last_id})
+        if not page:  # a short page need not be the last one
+            break
+        if page[-1]["id"] <= last_id:  # would read the same rows for ever
+            raise RuntimeError("vault read does not advance")
+        last_id = page[-1]["id"]
+        if not pages:
+            first_newest = max(map(_block_time, page))
+        pages += 1
+        rows.extend(page)
+
+    # A memory replaced between two pages has a new id the walk may have passed.
+    if pages > 1 or len(rows) >= size:
+        newest = await read(EXPORT_NEWEST_QUERY, {"owner": owner})
+        seen = {r.get("id") for r in rows}
+        rows.extend(r for r in newest if r.get("id") not in seen)
+        if (
+            changed is not None
+            and len(newest) >= size
+            and min(map(_block_time, newest)) > first_newest
+        ):
+            changed.append(True)
+
+    results: list[dict] = []
+    skip = set(skip_ids)
+    for fact_id, fact in _fact_ids.by_payload_id(owner, rows).items():
+        blob_hex = fact.get("encryptedBlob", "") or ""
+        if (
+            fact_id in skip
+            or is_stub_blob_hex(blob_hex)
+            or blob_hex.lower().removeprefix("0x") == _REMOVAL_TEXT_HEX
+        ):
+            continue  # removed: not a memory, and not unreadable
+        try:
+            entry = _export_entry(fact_id, fact, keys.encryption_key)
+        except Exception:
+            if unreadable is not None:
+                unreadable.append(fact_id)
+            continue
+        if entry is None:
+            continue
+        if str(entry.get("text") or "").strip():
+            results.append(entry)
+        elif unreadable is not None:  # an empty text is not a memory
+            unreadable.append(fact_id)
+
+    results.sort(key=lambda e: (e.get("created_at", ""), e["id"]))
     return results
+
+
+#: What some removals left as the row's content.
+_REMOVAL_TEXT_HEX = b"tombstone".hex()
+
+
+def _export_entry(fact_id: str, fact: dict, key: bytes) -> Optional[dict]:
+    """One memory with the MCP server's export key names, or ``None`` for a row
+    that is not a memory. Raises when the row cannot be decrypted."""
+    encrypted_hex = fact.get("encryptedBlob", "")
+    if encrypted_hex.startswith("0x"):
+        encrypted_hex = encrypted_hex[2:]
+    encrypted_b64 = base64.b64encode(bytes.fromhex(encrypted_hex)).decode("ascii")
+    decrypted_blob = decrypt(encrypted_b64, key)
+    if is_digest_blob(decrypted_blob):
+        return None
+    doc = read_claim_from_blob(decrypted_blob)
+    try:
+        raw = json.loads(decrypted_blob)
+    except (ValueError, TypeError):
+        raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+
+    # Prefer createdAt (per-fact client timestamp) over timestamp (block
+    # time). Both are BigInt strings of Unix seconds.
+    ts_secs = parse_subgraph_timestamp(fact.get("createdAt")) or parse_subgraph_timestamp(
+        fact.get("timestamp")
+    )
+    stored = datetime.fromtimestamp(ts_secs, tz=timezone.utc) if ts_secs else None
+
+    entry = {
+        "id": fact_id,
+        "text": doc["text"],
+        "timestamp": stored.strftime("%Y-%m-%d %H:%M:%S UTC") if stored else "",
+        "importance": doc.get("importance", 5),  # blob int 1-10, not decayScore (#789)
+        "type": recall_type(doc.get("category", "fact")),
+    }
+    created_at = original_created_at(decrypted_blob) or (
+        stored.strftime("%Y-%m-%dT%H:%M:%SZ") if stored else ""
+    )
+    if created_at:
+        entry["created_at"] = created_at
+    # #425 / #317 — provenance.
+    doc_meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+    # ``source`` only as the row stores it: a read fills in a default, and old
+    # rows name the writer, which is not a source.
+    if "schema_version" in raw or is_v1_rewrite_blob(raw):
+        source = raw.get("source")
+    else:
+        nested = raw.get("metadata")
+        source = nested.get("source") if isinstance(nested, dict) else None
+    if isinstance(source, str) and source:
+        entry["source"] = source
+    for name in ("import_source", "session_id", "agent_name"):
+        val = doc_meta.get(name)
+        if isinstance(val, str) and val:
+            entry[name] = val
+    # What the memory itself holds, without the defaults a read fills in.
+    for name in ("scope", "volatility", "reasoning"):
+        val = raw.get(name)
+        if isinstance(val, str) and val:
+            entry[name] = val
+    entities = raw.get("entities")
+    if not isinstance(entities, list) and isinstance(raw.get("e"), list):
+        entities = [
+            {"name": e.get("n"), "type": e.get("tp"), "role": e.get("r")}
+            for e in raw["e"]
+            if isinstance(e, dict)
+        ]
+    if isinstance(entities, list):
+        kept = [
+            {k: v for k, v in e.items() if v not in (None, "")}
+            for e in entities
+            if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"]
+        ]
+        if kept:
+            entry["entities"] = kept
+    # ``superseded_by`` holds the id of the OLDER copy that this memory
+    # replaced. The name reads as the opposite, so the export says ``replaces``.
+    for stored_name, name in (
+        ("confidence", "confidence"),
+        ("expires_at", "expires_at"),
+        ("superseded_by", "replaces"),
+    ):
+        val = raw.get(stored_name)
+        if val is not None and val != "":
+            entry[name] = val
+    # As stored: a session summary keeps content here, and its text can be only
+    # a title.
+    if isinstance(raw.get("metadata"), dict) and raw["metadata"]:
+        entry["metadata"] = raw["metadata"]
+    if raw and not (is_v1_rewrite_blob(raw) and raw["type"] in VALID_MEMORY_TYPES):
+        entry["stored"] = raw  # not the current format: nothing in it is lost
+    if isinstance(raw.get("t"), str) and isinstance(raw.get("cf"), (int, float)):
+        entry.setdefault("confidence", raw["cf"])
+    # H14 — mark pinned facts (same test as get_fact_pin_status).
+    try:
+        if _core.is_pinned_claim(decrypted_blob) or _has_raw_pin_sentinel(decrypted_blob):
+            entry["pinned"] = True
+    except Exception:
+        pass
+    return entry
+
+
+def _block_time(row: dict) -> int:
+    try:
+        return int(row.get("timestamp") or row.get("createdAt") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 async def find_existing_content_fps(

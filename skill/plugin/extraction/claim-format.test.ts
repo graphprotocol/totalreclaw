@@ -15,8 +15,6 @@
 import crypto from 'node:crypto';
 import {
   buildCanonicalClaim,
-  computeEntityTrapdoor,
-  computeEntityTrapdoors,
   mapTypeToCategory,
   readClaimFromBlob,
 } from './claims-helper.js';
@@ -143,54 +141,6 @@ assert(mapTypeToCategory('rule') === 'rule', 'category: v0 rule → rule');
   });
   const parsed = JSON.parse(canonical) as Record<string, unknown>;
   assertEq(parsed.type, 'claim', 'v1: legacy "decision" coerced to "claim"');
-}
-
-// ---------------------------------------------------------------------------
-// Entity trapdoors
-// ---------------------------------------------------------------------------
-
-// Deterministic: same input → same output.
-{
-  const a = computeEntityTrapdoor('PostgreSQL');
-  const b = computeEntityTrapdoor('PostgreSQL');
-  assert(a === b, 'trapdoor: deterministic for same input');
-  assert(/^[0-9a-f]{64}$/.test(a), 'trapdoor: 64-hex-char SHA-256');
-}
-
-// Case / whitespace normalization: identical trapdoors.
-{
-  const a = computeEntityTrapdoor('PostgreSQL');
-  const b = computeEntityTrapdoor('postgresql');
-  const c = computeEntityTrapdoor('  POSTGRESQL  ');
-  assert(a === b, 'trapdoor: case-insensitive (Postgres mixed == lower)');
-  assert(a === c, 'trapdoor: whitespace trimmed');
-}
-
-// `entity:` prefix namespaces from word trapdoors.
-{
-  const entityTd = computeEntityTrapdoor('postgresql');
-  const wordHash = crypto.createHash('sha256').update('postgresql').digest('hex');
-  assert(entityTd !== wordHash, 'trapdoor: entity prefix distinct from raw word hash');
-
-  // Independently derive: sha256('entity:postgresql')
-  const expected = crypto.createHash('sha256').update('entity:postgresql').digest('hex');
-  assert(entityTd === expected, 'trapdoor: equals sha256("entity:" + normalized)');
-}
-
-// Multi-entity dedup: two references to the same name → one trapdoor.
-{
-  const td = computeEntityTrapdoors([
-    { name: 'Pedro', type: 'person' },
-    { name: 'pedro', type: 'person' },
-    { name: '  PEDRO ', type: 'person' },
-  ]);
-  assert(td.length === 1, 'trapdoors: three aliases dedup to one');
-}
-
-// Empty / undefined inputs → empty array.
-{
-  assert(computeEntityTrapdoors(undefined).length === 0, 'trapdoors: undefined → []');
-  assert(computeEntityTrapdoors([]).length === 0, 'trapdoors: empty array → []');
 }
 
 // ---------------------------------------------------------------------------

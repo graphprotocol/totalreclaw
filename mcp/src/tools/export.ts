@@ -10,7 +10,7 @@ export const exportToolDefinition = {
         type: 'string',
         enum: ['markdown', 'json'],
         default: 'json',
-        description: 'Output format',
+        description: 'JSON always. Markdown only when the user names Markdown or asks for a copy to read.',
       },
       include_metadata: {
         type: 'boolean',

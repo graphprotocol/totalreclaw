@@ -47,13 +47,13 @@ export class LSHHasher {
   }
 
   /**
-   * Hash an embedding vector to an array of blind-hashed bucket IDs.
+   * Hash an embedding vector to an array of keyed bucket tags.
    *
    * @param embedding - The embedding vector (must have `dims` elements).
    * @returns Array of `nTables` hex strings (one blind hash per table).
    */
   hash(embedding: number[]): string[] {
-    return this.inner.hash(new Float64Array(embedding));
+    return this.inner.hashKeyed(new Float64Array(embedding));
   }
 
   /** Number of hash tables. */

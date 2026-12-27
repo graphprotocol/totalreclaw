@@ -100,7 +100,7 @@ async function run(argv: string[], billing: Billing, opts: { refuse?: string } =
     }
     if (url.includes('/v1/subgraph')) {
       const { query, variables } = JSON.parse(String(init?.body ?? '{}'));
-      const row = (id: string) => ({ id, owner: variables.owner, encryptedBlob: '0x' + storedBlob(pinned), decayScore: '1', timestamp: '1', createdAt: '1', isActive: true });
+      const row = (id: string) => ({ id, owner: variables.owner, encryptedBlob: '0x' + storedBlob(pinned), decayScore: '1', timestamp: '1', createdAt: '1', isActive: true, indexScheme: 1 });
       // `forget` also walks the vault: its one row, then an empty page.
       const sweep = String(query).includes('ForgetSweepRows') && !variables.lastId;
       const facts = variables?.ids ? [row(variables.ids[0])] : sweep ? [row(FACT_ID)] : [];

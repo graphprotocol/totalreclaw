@@ -8,14 +8,14 @@
  *
  * The digest is stored on-chain as a regular encrypted fact where the
  * decrypted content is a canonical Claim with category="dig" and a
- * distinctive blind-index marker `DIGEST_TRAPDOOR`.
+ * distinctive keyed marker tag (`digestTag`).
  */
 
+import { digestTag } from '../crypto/vault-crypto.js';
 import { createRequire } from 'node:module';
 import { piiDecision } from '../forget/pii-check.js';
 import {
   DIGEST_CLAIM_CAP,
-  DIGEST_TRAPDOOR,
   buildDigestClaim,
   extractDigestFromClaim,
   hoursSince,
@@ -275,7 +275,7 @@ export async function loadLatestDigest(
 ): Promise<LoadedDigest | null> {
   let results: Awaited<ReturnType<typeof deps.searchSubgraph>>;
   try {
-    results = await deps.searchSubgraph(owner, [DIGEST_TRAPDOOR], 10, authKeyHex);
+    results = await deps.searchSubgraph(owner, [digestTag(encryptionKey)], 10, authKeyHex);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn(`Digest: subgraph query failed: ${msg}`);

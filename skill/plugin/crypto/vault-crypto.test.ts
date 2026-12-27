@@ -9,7 +9,7 @@
  *   1. ROUND-TRIP: decrypt(encrypt(x, key), key) === x for every AEAD
  *      primitive the vault exposes (XChaCha20-Poly1305 via WASM AND
  *      AES-256-GCM via node:crypto).
- *   2. BLIND-INDEX works: generateBlindIndices returns SHA-256 hex
+ *   2. BLIND-INDEX works: stemTags returns keyed hex tags
  *      digests (32 bytes = 64 hex chars).
  *   3. SOURCE-CONTRACT: vault-crypto.ts contains NEITHER the env-var
  *      read token NOR the outbound-network primitives. It is pure
@@ -25,14 +25,15 @@
  * Run with: npx tsx vault-crypto.test.ts
  */
 
+import { createHash } from 'node:crypto';
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import {
   // Vault (mnemonic-derived) crypto — XChaCha20-Poly1305 via WASM.
   encrypt,
   decrypt,
-  generateBlindIndices,
-  generateContentFingerprint,
+  stemTags,
+  generateContentFingerprintV2,
   deriveKeys,
   computeAuthKeyHash,
   // Pair crypto — x25519 ECDH + HKDF + AES-256-GCM via node:crypto.
@@ -96,19 +97,21 @@ check(/^[0-9a-f]{64}$/.test(computeAuthKeyHash(authKey)), 'computeAuthKeyHash: 3
 
 // Content fingerprint uses the dedup key — HMAC-SHA256 → 64 hex chars.
 check(
-  /^[0-9a-f]{64}$/.test(generateContentFingerprint(plaintext, dedupKey)),
-  'generateContentFingerprint: 64-char hex HMAC',
+  /^[0-9a-f]{64}$/.test(generateContentFingerprintV2(plaintext, dedupKey)),
+  'generateContentFingerprintV2: 64-char hex HMAC',
 );
 
 // ---------------------------------------------------------------------------
 // Hard contract 2: blind indices (SHA-256 hex digests).
 // ---------------------------------------------------------------------------
 
-const indices = generateBlindIndices('the quick brown fox');
-check(Array.isArray(indices) && indices.length > 0, 'generateBlindIndices: non-empty array');
+const tagKey = Buffer.alloc(32, 7);
+const indices = stemTags('the quick brown fox', tagKey);
+check(indices.length > 0 && indices.every((h) => /^[0-9a-f]{64}$/.test(h)), 'stemTags: 64-hex tags');
+check(stemTags('the', tagKey).length === 0, 'stemTags: a stop word has no tag');
 check(
-  indices.every((h) => /^[0-9a-f]{64}$/.test(h)),
-  'generateBlindIndices: each entry is a 32-byte SHA-256 hex digest',
+  !stemTags('fox', tagKey).includes(createHash('sha256').update('fox').digest('hex')),
+  'stemTags: not an unkeyed SHA-256',
 );
 
 // ---------------------------------------------------------------------------

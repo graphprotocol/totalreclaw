@@ -5,14 +5,14 @@
  * path (`subgraph-store.ts::submitFactBatchOnChain`). Ports the now-canonical
  * Python design (python/src/totalreclaw/operations.py::group_and_store_adaptive,
  * internal#435/#461/#490) to TS and CALIBRATES it against the plugin's real
- * `encodeFactProtobuf` output (the est>=real invariant the Python side
+ * `encodeFactProtobufKeyed` output (the est>=real invariant the Python side
  * verified across 3 review rounds).
  *
  * Three concerns, factored as pure functions so they pin without a bundler or
  * the AA10/AA25 submit machinery:
  *
  *   1. `estimatePayloadBytes` — a calibrated est>=real byte estimator. Bounds
- *      the REAL `encodeFactProtobuf` protobuf length for a fact, used to predict
+ *      the REAL `encodeFactProtobufKeyed` protobuf length for a fact, used to predict
  *      calldata size before a group is submitted.
  *   2. `groupPayloadsBySize` — a SINGLE grouping layer that flushes a group
  *      before appending a fact that would exceed EITHER the count cap or the
@@ -103,7 +103,7 @@ export interface FactSizing {
 
 /**
  * Estimate a single fact's encoded protobuf byte length, bounding the REAL
- * `encodeFactProtobuf` output (est >= real, verified in batch-sizing.test.ts).
+ * `encodeFactProtobufKeyed` output (est >= real, verified in batch-sizing.test.ts).
  *
  * Terms mirror the python estimator, calibrated to the plugin's encoder:
  *   - fixed overhead (scalar fields + framing) — `BYTES_FIXED_OVERHEAD`;
@@ -117,7 +117,7 @@ export interface FactSizing {
  */
 export function estimatePayloadBytes(fs: FactSizing): number {
   let est = BYTES_FIXED_OVERHEAD;
-  // Field 4 `encrypted_blob` (bytes): hex decoded to raw bytes by encodeFactProtobuf.
+  // Field 4 `encrypted_blob` (bytes): hex decoded to raw bytes by encodeFactProtobufKeyed.
   est += Math.ceil(fs.encryptedBlob.length / 2);
   // Field 5 `blind_indices` (repeated string): each 64-hex index stored as-is.
   est += fs.blindIndices.length * BYTES_PER_BLIND_INDEX;
@@ -224,12 +224,14 @@ export async function groupAndStoreAdaptive<T, R>(
   maxCount: number,
   maxBytes: number,
   sizeOf: (p: T) => number,
+  /** Other failures that are narrowed down to the one payload, like a size revert. */
+  alsoSplit?: (err: unknown) => boolean,
 ): Promise<AdaptiveStoreResult<R>> {
   const groups = groupPayloadsBySize(payloads, maxCount, maxBytes, sizeOf);
   const results: R[] = [];
   const errors: string[] = [];
   for (const group of groups) {
-    const r = await storeGroupAdaptive(storeFn, group);
+    const r = await storeGroupAdaptive(storeFn, group, alsoSplit);
     results.push(...r.results);
     errors.push(...r.errors);
   }
@@ -240,6 +242,7 @@ export async function groupAndStoreAdaptive<T, R>(
 async function storeGroupAdaptive<T, R>(
   storeFn: (group: T[]) => Promise<R>,
   group: T[],
+  alsoSplit?: (err: unknown) => boolean,
 ): Promise<AdaptiveStoreResult<R>> {
   try {
     const r = await storeFn(group);
@@ -257,10 +260,10 @@ async function storeGroupAdaptive<T, R>(
     if (/\b409\b/.test(msg) && /duplicate|fingerprint/i.test(msg)) {
       return { results: [], errors: [] };
     }
-    if (isSimRevertError(err) && group.length > 1) {
+    if ((isSimRevertError(err) || alsoSplit?.(err)) && group.length > 1) {
       const mid = group.length >> 1;
-      const a = await storeGroupAdaptive(storeFn, group.slice(0, mid));
-      const b = await storeGroupAdaptive(storeFn, group.slice(mid));
+      const a = await storeGroupAdaptive(storeFn, group.slice(0, mid), alsoSplit);
+      const b = await storeGroupAdaptive(storeFn, group.slice(mid), alsoSplit);
       return { results: [...a.results, ...b.results], errors: [...a.errors, ...b.errors] };
     }
     // Single-fact floor (can't split further) or a non-size error — surface it

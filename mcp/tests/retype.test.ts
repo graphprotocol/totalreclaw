@@ -148,6 +148,7 @@ function makeDeps(overrides: Partial<MetadataOpDeps> = {}): MetadataOpDeps & { _
   const base: MetadataOpDeps = {
     owner: '0x1234567890abcdef1234567890abcdef12345678',
     sourceAgent: 'mcp-server',
+    fetchIndexScheme: async () => 1,
     contentFingerprint: () => 'ab'.repeat(32),
     async fetchFactById() {
       return null;

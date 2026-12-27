@@ -7,6 +7,7 @@
  * Run with: npx tsx pin-unpin.test.ts
  */
 
+import { entityTag } from '../crypto/vault-crypto.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,7 +25,7 @@ import {
   runCurationOp,
   type CurationParsedArgs,
 } from './curation-op.js';
-import { buildCanonicalClaim, computeEntityTrapdoor, publicDate, readCarriedFields } from '../extraction/claims-helper.js';
+import { buildCanonicalClaim, publicDate, readCarriedFields } from '../extraction/claims-helper.js';
 import {
   appendDecisionLog,
   decisionsLogPath,
@@ -145,13 +146,14 @@ function makeDeps(state: MockState, overrides: Partial<PinOpDeps> = {}): PinOpDe
         success: !state.shouldFailSubmit,
       };
     },
+    fingerprint: () => 'f'.repeat(64),
     generateIndices: async (text: string, entityNames: string[]) => {
       // Deterministic: word-like trapdoors + entity trapdoors so tests can grep.
       const wordTrapdoors = text
         .split(/\s+/)
         .filter((w) => w.length > 0)
         .map((w) => crypto.createHash('sha256').update(w.toLowerCase()).digest('hex'));
-      const entityTrapdoors = entityNames.map((n) => computeEntityTrapdoor(n));
+      const entityTrapdoors = entityNames.map((n) => entityTag(n, Buffer.alloc(32)));
       return {
         blindIndices: [...wordTrapdoors, ...entityTrapdoors],
         encryptedEmbedding: 'deadbeef',
@@ -701,7 +703,7 @@ async function runTests(): Promise<void> {
     const result = await pin('trap-entity-1', 'pinned', deps);
     assertEq(result.success, true, 'entity trapdoor: pin succeeded');
 
-    const postgresEntityTrapdoor = computeEntityTrapdoor('PostgreSQL');
+    const postgresEntityTrapdoor = entityTag('PostgreSQL', Buffer.alloc(32));
     const payloadStr = capturedSecondPayload!.toString('binary');
     assert(payloadStr.includes(postgresEntityTrapdoor), 'entity trapdoor: PostgreSQL entity trapdoor embedded');
   }
@@ -733,7 +735,7 @@ async function runTests(): Promise<void> {
     assert(indicesCaptured !== null && indicesCaptured!.length === 3, 'trap-guard: three word trapdoors generated');
   }
 
-  // Defensive: if generateIndices throws, the op still succeeds with empty indices
+  // If generateIndices throws, nothing changes: a row without tags could not be found
   {
     const state: MockState = { facts: new Map(), submittedBatches: [] };
     const canonical = JSON.stringify({
@@ -747,8 +749,8 @@ async function runTests(): Promise<void> {
       },
     });
     const result = await pin('trap-throws', 'pinned', deps);
-    assertEq(result.success, true, 'trap-throws: pin still succeeded');
-    assertEq(state.submittedBatches.length, 1, 'trap-throws: batch still submitted');
+    assertEq(result.success, false, 'trap-throws: pin fails');
+    assertEq(state.submittedBatches.length, 0, 'trap-throws: nothing submitted');
   }
 
   // Supersession link: the new canonical claim has `sup` equal to the old id

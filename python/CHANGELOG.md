@@ -15,10 +15,23 @@ Needs a relay that accepts keyed search tags and a subgraph that has `indexSchem
 - **Search tags are made with your key.** The words, names and content fingerprints that are used for search are now keyed tags (index scheme 1), for every new and changed memory, and every search uses them.
 - **An old version is refused with a clear message.** When the service no longer accepts this version, the tools and one notice per session say to update.
 - Pin, unpin, retype and scope change are refused for a memory that an older version saved.
+- When the service refuses every write as unreadable or too large, waiting memories are kept and tried again; one is set aside only when other writes pass.
+- Pin, unpin, retype and scope change are refused for a memory that was removed meanwhile.
 
 ### After the update
 
 - Search does not look up memories from older versions. Export them with 2.7.1 before you update, then import the file.
+
+## [2.7.1] - unreleased
+
+### Fixed
+
+- **Export files are kept until you delete them.** 2.7.0 and older deleted export files after 24 hours. New files are named `totalreclaw-memories-<time>.json` in `~/.totalreclaw/exports`, so an older Hermes on the same machine does not delete them. The file is readable text, not encrypted: move it to a safe place and delete it when you no longer need it. Copy any `totalreclaw-export-*.json` file that you want to keep before an older Hermes runs.
+- The export holds every field of a memory (scope, volatility, reasoning, entities, creation date, pin, confidence, expiry, and the stored `metadata`, where a session summary keeps its content), with the six memory type names. Forgotten memories are not in it.
+- An export reads the whole vault by id. A memory that cannot be decrypted is counted, and the answer and the file say that the export is incomplete.
+- Every export is also saved to a file, a small one too. Memories written just now that the service does not list yet are counted, and memories removed just now are left out. The answer and the file say when a change is not confirmed yet, or when more memories changed during the read than could be read again. A memory in an older format also keeps its whole stored object under `stored`. The agent is told to export only when you ask for it. An empty vault gives no file.
+- A memory stored without a format version (the shared core leaves "1.0" out) is read with its type, source and importance, in recall too. It was read as a plain fact.
+- The export names the older copy that a memory replaced `replaces`. The vault calls it `superseded_by`, which reads as if the memory itself was replaced, and assistants took pinned memories for outdated ones. Every exported memory is current.
 
 ## [2.7.0] - 2026-12-27
 

@@ -25,7 +25,7 @@ This script provides two modes:
      * ``python.rs`` ``#[pymodule]``  -- declarations in ``python.rs`` +
        ``python/bind_*.rs``; registrations (``wrap_pyfunction!``) in ``python.rs``.
      * each external module that self-registers via
-       ``register_python_functions`` (``consolidation.rs``, ``import_gate.rs``,
+       ``register_python_functions`` (``consolidation.rs``, ``export_file.rs``, ``import_gate.rs``,
        ``import_parsers.rs``, ``local_file.rs``, ``memory_types.rs``,
        ``smart_import.rs``) --
        declarations + registrations both live in that one file.
@@ -234,6 +234,7 @@ PYTHON_REG_FILES = ["src/python.rs"]
 # registrations both live in the single named file.
 EXTERNAL_MODULES = [
     "src/consolidation.rs",
+    "src/export_file.rs",
     "src/import_gate.rs",
     "src/import_parsers.rs",
     "src/local_file.rs",
@@ -275,6 +276,13 @@ def run_parity(core: Path) -> int:
 
     failed = False
     print("# PyO3 pyfunction <-> registration parity")
+    # A file that is in no unit is invisible here and only fails at publish time.
+    listed = {rel for _, decl_files, _ in units for rel in decl_files}
+    for path in sorted((core / "src").rglob("*.rs")):
+        rel = path.relative_to(core).as_posix()
+        if rel not in listed and parse_pyfunctions(path.read_text(), rel):
+            failed = True
+            print(f"  [FAIL] {rel}: has a #[pyfunction] but is in no unit; add it to EXTERNAL_MODULES")
     for name, decl_files, reg_files in units:
         decls: list[PyFunc] = []
         for rel in decl_files:
