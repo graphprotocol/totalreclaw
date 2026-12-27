@@ -10,12 +10,24 @@
 
 use std::collections::BTreeMap;
 
+use serde::de::{Deserializer as _, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::Serialize;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 /// The largest file read. A memory in a file is about 500 bytes, so this holds
 /// about 100,000 of them: several years at the highest monthly limit we sell.
 pub const MAX_EXPORT_BYTES: usize = 50 * 1024 * 1024;
+
+/// The largest entry read; a longer one is rejected and counted. A parsed entry
+/// of many small values takes about 100 times its size in memory.
+pub const MAX_ENTRY_BYTES: usize = 256 * 1024;
+
+/// The most entries a file may have.
+pub const MAX_ENTRIES: usize = 200_000;
+
+/// `serde_json`'s own limit, checked here because skipped values are not.
+const MAX_DEPTH: usize = 127;
 
 /// Why a file cannot be imported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +38,8 @@ pub enum ExportReadError {
     NewerVersion,
     /// Over [`MAX_EXPORT_BYTES`].
     TooLarge,
+    /// Over [`MAX_ENTRIES`].
+    TooManyEntries,
 }
 
 impl ExportReadError {
@@ -35,7 +49,28 @@ impl ExportReadError {
             ExportReadError::NotATotalreclawExport => "not_a_totalreclaw_export",
             ExportReadError::NewerVersion => "newer_version",
             ExportReadError::TooLarge => "too_large",
+            ExportReadError::TooManyEntries => "too_many_entries",
         }
+    }
+}
+
+/// A value kept as JSON text: a parsed tree of it could take far more memory.
+#[derive(Clone, PartialEq)]
+pub struct Json(Box<str>);
+
+impl Json {
+    fn of(value: &impl Serialize) -> Self {
+        Json(serde_json::to_string(value).expect("parsed JSON always serializes").into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Serialize for Json {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde_json::from_str::<&RawValue>(&self.0).map_err(serde::ser::Error::custom)?.serialize(serializer)
     }
 }
 
@@ -60,8 +95,9 @@ pub struct ExportedMemory {
     pub volatility: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub entities: Vec<Value>,
+    /// A list of objects with `name` and `type`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entities: Option<Json>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,9 +111,9 @@ pub struct ExportedMemory {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<Map<String, Value>>,
+    pub metadata: Option<Json>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stored: Option<Value>,
+    pub stored: Option<Json>,
 }
 
 /// Without the memory's text or anything else the user wrote.
@@ -196,11 +232,10 @@ fn memory(
     let older = metadata.filter(|_| !marked);
     let field = |key: &str| entry.get(key).or_else(|| older.and_then(|m| m.get(key)));
     let listed = take(left_out, "entities", field("entities"), |v| v.and_then(Value::as_array));
-    let entities: Vec<Value> = listed
+    let entities: Vec<&Value> = listed
         .into_iter()
         .flatten()
         .filter(|e| e.get("name").is_some_and(Value::is_string) && e.get("type").is_some_and(Value::is_string))
-        .cloned()
         .collect();
     let lost = listed.map_or(0, |l| l.len() - entities.len()) as u64;
     if lost > 0 {
@@ -211,7 +246,7 @@ fn memory(
     let status = take(left_out, "pin_status", field("pin_status"), |v| one_of(v, &["pinned", "unpinned"]));
     let [reasoning, import_source, session_id, agent_name] =
         ["reasoning", "import_source", "session_id", "agent_name"].map(|name| take(left_out, name, field(name), string));
-    let stored = take(left_out, "stored", entry.get("stored"), |v| v.filter(|v| v.is_object()).cloned());
+    let stored = take(left_out, "stored", entry.get("stored"), |v| v.filter(|v| v.is_object()).map(Json::of));
     take(left_out, "metadata", entry.get("metadata"), |v| v.and_then(Value::as_object));
     let date_of = |name: &'static str, left_out: &mut _| take(left_out, name, field(name), date);
     let allowed = |name: &'static str, values: &[&str], left_out: &mut _| {
@@ -235,14 +270,14 @@ fn memory(
         ),
         volatility: allowed("volatility", &["stable", "updatable", "ephemeral"], left_out),
         reasoning,
-        entities,
+        entities: (!entities.is_empty()).then(|| Json::of(&entities)),
         pinned: pinned == Some(true) || status.as_deref() == Some("pinned"),
         import_source,
         session_id,
         agent_name,
         confidence: take(left_out, "confidence", field("confidence"), |v| v.and_then(Value::as_f64)),
         expires_at: date_of("expires_at", left_out),
-        metadata: metadata.cloned(),
+        metadata: metadata.map(Json::of),
         stored,
     })
 }
@@ -286,69 +321,175 @@ fn without_lone_surrogates(json: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
-/// What a file says, or shows, about memories that are not in it.
-fn says_incomplete(top: Option<&Map<String, Value>>, entries: usize) -> bool {
-    let Some(top) = top else { return false };
-    let flag = |key: &str| match top.get(key) {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_u64() != Some(0),
-        Some(Value::Array(a)) => !a.is_empty(),
-        _ => false,
-    };
-    ["incomplete", "unreadable", "unconfirmed", "changed_during_export"].into_iter().any(flag)
-        || top.get("count").and_then(Value::as_u64).is_some_and(|n| n != entries as u64)
+/// The named keys of an object, each as its raw text; other keys are skipped
+/// and the last of two same keys wins. `None` for anything but an object.
+fn pick<'a>(json: &'a str, keys: &[&'static str]) -> Option<BTreeMap<&'static str, &'a str>> {
+    struct Pick<'k>(&'k [&'static str]);
+    impl<'de> Visitor<'de> for Pick<'_> {
+        type Value = BTreeMap<&'static str, &'de str>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut found = BTreeMap::new();
+            while let Some(key) = map.next_key::<String>()? {
+                match self.0.iter().find(|wanted| **wanted == key) {
+                    Some(wanted) => {
+                        found.insert(*wanted, map.next_value::<&RawValue>()?.get());
+                    }
+                    None => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(found)
+        }
+    }
+    serde_json::Deserializer::from_str(json).deserialize_map(Pick(keys)).ok()
 }
 
+/// The entries of a list, each as its raw text.
+fn list(json: &str) -> Result<Vec<&str>, ExportReadError> {
+    struct List<'f>(&'f mut bool);
+    impl<'de> Visitor<'de> for List<'_> {
+        type Value = Vec<&'de str>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut entries = Vec::new();
+            while let Some(entry) = seq.next_element::<&RawValue>()? {
+                if entries.len() == MAX_ENTRIES {
+                    *self.0 = true;
+                    return Err(A::Error::custom("too many"));
+                }
+                entries.push(entry.get());
+            }
+            Ok(entries)
+        }
+    }
+    let mut over = false;
+    let entries = serde_json::Deserializer::from_str(json).deserialize_seq(List(&mut over));
+    entries.map_err(|_| {
+        if over {
+            ExportReadError::TooManyEntries
+        } else {
+            ExportReadError::NotATotalreclawExport
+        }
+    })
+}
+
+/// Whether lists and objects are nested deeper than [`MAX_DEPTH`].
+fn too_deep(json: &str) -> bool {
+    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
+    for byte in json.bytes() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            b'[' | b'{' if !in_string => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return true;
+                }
+            }
+            b']' | b'}' if !in_string => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A top-level value that is a string.
+fn top_string(value: Option<&&str>) -> Option<String> {
+    value.and_then(|raw| serde_json::from_str(raw).ok())
+}
+
+/// A top-level value that is a whole number from 0.
+fn top_number(value: Option<&&str>) -> Option<u64> {
+    value.and_then(|raw| raw.parse().ok())
+}
+
+/// What a file says, or shows, about memories that are not in it. The values
+/// are not parsed: each could be a list of millions.
+fn says_incomplete(top: &BTreeMap<&str, &str>, entries: usize) -> bool {
+    let flag = |key: &str| {
+        top.get(key).is_some_and(|raw| match raw.as_bytes().first() {
+            Some(b't') => true,
+            Some(b'[') => !raw[1..].trim_start().starts_with(']'),
+            Some(b'-' | b'0'..=b'9') => *raw != "0",
+            _ => false,
+        })
+    };
+    ["incomplete", "unreadable", "unconfirmed", "changed_during_export"].into_iter().any(flag)
+        || top_number(top.get("count")).is_some_and(|n| n != entries as u64)
+}
+
+const TOP_KEYS: [&str; 8] =
+    ["format", "version", "facts", "count", "incomplete", "unreadable", "unconfirmed", "changed_during_export"];
+
 /// Read an export file of ours.
+///
+/// Only one entry at a time is parsed into a tree; see [`MAX_ENTRY_BYTES`].
 pub fn read_export_file(content: &str) -> Result<ExportFile, ExportReadError> {
     if content.len() > MAX_EXPORT_BYTES {
         return Err(ExportReadError::TooLarge);
     }
     let content = without_lone_surrogates(content.trim_start_matches('\u{feff}'));
-    let doc: Value = serde_json::from_str(&content).map_err(|_| ExportReadError::NotJson)?;
-    let top = doc.as_object();
-    let marked = top.and_then(|t| t.get("format")).and_then(Value::as_str) == Some("totalreclaw-export");
-    if marked && top.and_then(|t| t.get("version")).and_then(Value::as_u64) != Some(1) {
+    // The whole file's syntax, without building anything from it.
+    let doc = serde_json::from_str::<&RawValue>(&content).map_err(|_| ExportReadError::NotJson)?.get();
+    if too_deep(doc) {
+        return Err(ExportReadError::NotJson);
+    }
+    let top = pick(doc, &TOP_KEYS).unwrap_or_default();
+    let marked = top_string(top.get("format")).as_deref() == Some("totalreclaw-export");
+    if marked && top_number(top.get("version")) != Some(1) {
         return Err(ExportReadError::NewerVersion);
     }
-    let entries = top
-        .and_then(|t| t.get("facts"))
-        .unwrap_or(&doc)
-        .as_array()
-        .ok_or(ExportReadError::NotATotalreclawExport)?;
+    let entries = list(top.get("facts").copied().unwrap_or(doc))?;
 
-    let web = top.and_then(|t| t.get("version")).and_then(Value::as_str).is_some_and(|v| v.starts_with("1."));
+    let web = top_string(top.get("version")).is_some_and(|v| v.starts_with("1."));
     // Every entry our older clients wrote has an id and a date field or
     // `metadata`, so a file without the format marker must have that in all of
     // them: import from other programs has another plan rule.
-    let ours = |e: &Value| {
-        e.get("id").is_some() && ["created_at", "timestamp", "metadata"].iter().any(|k| e.get(k).is_some())
-    };
-    if !marked && !entries.iter().all(ours) {
+    const SHAPE: [&str; 4] = ["id", "created_at", "timestamp", "metadata"];
+    let (mut all_ours, mut timestamps) = (true, false);
+    if !marked {
+        for entry in &entries {
+            let shape = pick(entry, &SHAPE).unwrap_or_default();
+            all_ours &= shape.contains_key("id") && SHAPE[1..].iter().any(|k| shape.contains_key(k));
+            timestamps |= shape.contains_key("timestamp");
+        }
+    }
+    if !all_ours {
         return Err(ExportReadError::NotATotalreclawExport);
     }
     let file = if marked {
         "current"
     } else if web {
         "web"
-    } else if entries.iter().any(|e| e.get("timestamp").is_some()) {
+    } else if timestamps {
         "hermes"
     } else {
         "openclaw"
     };
 
     let mut left_out = BTreeMap::new();
-    let memories: Vec<ExportedMemory> = entries
-        .iter()
-        .filter_map(|e| e.as_object().and_then(|e| memory(e, marked, file == "openclaw", &mut left_out)))
-        .collect();
-    let unreadable = top.and_then(|t| t.get("unreadable")).and_then(Value::as_u64).unwrap_or(0);
+    let mut memories = Vec::new();
+    for entry in entries.iter().filter(|e| e.len() <= MAX_ENTRY_BYTES) {
+        let entry: Value = serde_json::from_str(entry).map_err(|_| ExportReadError::NotJson)?;
+        memories.extend(entry.as_object().and_then(|e| memory(e, marked, file == "openclaw", &mut left_out)));
+    }
     Ok(ExportFile {
         file,
         rejected: entries.len() - memories.len(),
         memories,
-        unreadable_at_export: unreadable,
-        incomplete: if says_incomplete(top, entries.len()) {
+        unreadable_at_export: top_number(top.get("unreadable")).unwrap_or(0),
+        incomplete: if says_incomplete(&top, entries.len()) {
             "yes"
         } else if marked {
             "no"
@@ -360,12 +501,15 @@ pub fn read_export_file(content: &str) -> Result<ExportFile, ExportReadError> {
 }
 
 /// [`read_export_file`] as JSON: the file, or `{"error":"<code>"}` (with
-/// `max_bytes` for `too_large`).
+/// `max_bytes` for `too_large` and `max_entries` for `too_many_entries`).
 pub fn read_export_file_json(content: &str) -> String {
     match read_export_file(content) {
         Ok(file) => serde_json::to_string(&file).expect("export file always serializes"),
         Err(ExportReadError::TooLarge) => {
             serde_json::json!({ "error": "too_large", "max_bytes": MAX_EXPORT_BYTES }).to_string()
+        }
+        Err(ExportReadError::TooManyEntries) => {
+            serde_json::json!({ "error": "too_many_entries", "max_entries": MAX_ENTRIES }).to_string()
         }
         Err(e) => serde_json::json!({ "error": e.as_str() }).to_string(),
     }
@@ -444,6 +588,51 @@ mod tests {
             read_export_file_json(&(at_limit + " ")),
             format!(r#"{{"error":"too_large","max_bytes":{MAX_EXPORT_BYTES}}}"#),
         );
+    }
+
+    fn read(facts: &str) -> String {
+        read_export_file_json(&format!(r#"{{"format":"totalreclaw-export","version":1,"facts":[{facts}]}}"#))
+    }
+
+    #[test]
+    fn an_entry_over_the_limit_is_rejected_and_counted() {
+        let at = |bytes: usize| format!(r#"{{"text":"{}"}}"#, "a".repeat(bytes - r#"{"text":""}"#.len()));
+        let got = read_export_file(&format!(
+            r#"{{"format":"totalreclaw-export","version":1,"facts":[{},{}]}}"#,
+            at(MAX_ENTRY_BYTES),
+            at(MAX_ENTRY_BYTES + 1),
+        ))
+        .unwrap();
+        assert_eq!((got.memories.len(), got.rejected), (1, 1));
+    }
+
+    #[test]
+    fn refuses_more_entries_than_the_limit() {
+        assert!(read(&vec!["0"; MAX_ENTRIES].join(",")).contains("\"rejected\""));
+        assert_eq!(
+            read(&vec!["0"; MAX_ENTRIES + 1].join(",")),
+            format!(r#"{{"error":"too_many_entries","max_entries":{MAX_ENTRIES}}}"#),
+        );
+    }
+
+    #[test]
+    fn refuses_nesting_over_127_anywhere_in_the_file() {
+        // The file's own object is the first level.
+        let nested = |levels: usize| {
+            let v = format!("{}{}", "[".repeat(levels - 1), "]".repeat(levels - 1));
+            read_export_file_json(&format!(r#"{{"other":{v},"facts":[],"s":"[[[["}}"#))
+        };
+        assert!(nested(127).contains("\"memories\""));
+        assert_eq!(nested(128), r#"{"error":"not_json"}"#);
+    }
+
+    #[test]
+    fn the_last_of_two_same_keys_wins() {
+        let got = read_export_file(
+            r#"{"facts":1,"format":"totalreclaw-export","version":1,"facts":[{"text":"a","text":"b"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(got.memories[0].text, "b");
     }
 
     #[test]
