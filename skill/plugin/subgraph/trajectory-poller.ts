@@ -580,8 +580,9 @@ export function startTrajectoryPoller(
         // One part after the other, while enough turns are left.
         let ready = false;
         while (extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL && !stopped && !unsaved) {
-          // Switched off while a model call ran: nothing more is read.
-          if (deps.offSwitch?.observe()) break;
+          // Switched off, or off and on again, while a model call ran: nothing more
+          // is read before the next poll has closed that time.
+          if (deps.offSwitch?.observe() || deps.offSwitch?.pending()) break;
           // Again just before the read: OpenClaw may have cut the file (#1035).
           takeNewer(state);
           if (updateMarks(state, [file], since, true) && !save(state)) break;

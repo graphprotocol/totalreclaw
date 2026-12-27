@@ -3636,9 +3636,10 @@ const plugin = {
     // The user's off switch: hooks and poller leave out what was said while it was off.
     const offSwitch = createOffSwitch(nodePath.join(homedir() || CONFIG.home, '.totalreclaw'), extractionSwitchedOff, (line) => api.logger.warn(line));
     // A change of the setting loads the plugin again or shows at the next message:
-    // looked at there, so that the first turn after a switch-on is read.
+    // looked at there, so that a turn soon after a switch-on is read. Only when it
+    // is on: a command's own process does not know since when it is off.
     const registration = (api as { registrationMode?: string }).registrationMode;
-    if (!listing && (registration === undefined || registration === 'full')) offSwitch.observe();
+    if (!listing && (registration === undefined || registration === 'full') && !extractionSwitchedOff()) offSwitch.observe();
     let poller: ReturnType<typeof startTrajectoryPoller> | undefined;
     api.registerService({
       id: 'totalreclaw',

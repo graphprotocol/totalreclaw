@@ -674,6 +674,48 @@ async function runTests(): Promise<void> {
       assert(make().readable(Date.now() + 1000), `${how}: later text is readable`);
     }
 
+    // Off and on again while a model call runs, noted by a hook: nothing said
+    // while off is read by the poll that is under way.
+    {
+      let off = false;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-off3-'));
+      const poller = createOffSwitch(dir, () => off);
+      const hook = createOffSwitch(dir, () => off);
+      const flip = { run: async () => {} };
+      const r = await run('off-during-call', { offSwitch: poller });
+      const inner = r.read.runExtraction!;
+      r.read.runExtraction = async (messages, ...rest) => {
+        const facts = await inner(messages, ...rest);
+        await flip.run();
+        return facts;
+      };
+      const first = writeTrajectoryFile(r.home, 'a', [['before a', 'x']]);
+      const second = writeTrajectoryFile(r.home, 'b', [['before b', 'x']]);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        await tick();
+        r.seen.length = 0;
+        const timed = (t: string) => turn(t).replace(/\{"type"/g, `{"ts":"${new Date().toISOString()}","type"`);
+        fs.appendFileSync(first, timed('on a'));
+        fs.appendFileSync(second, timed('on b'));
+        flip.run = async () => {
+          flip.run = async () => {};
+          await tick();
+          off = true;
+          hook.observe();
+          await tick();
+          fs.appendFileSync(first, timed('OFF a'));
+          fs.appendFileSync(second, timed('OFF b'));
+          await tick();
+          off = false;
+          hook.observe();
+        };
+        await h.pollOnce();
+        await h.pollOnce();
+        assert(r.seen.length > 0 && !r.seen.some((t) => t.startsWith('OFF')), `off during a call: nothing said while off is read (${r.seen.join(', ')})`);
+      });
+    }
+
     // register() runs more than once: a switch that is not asked while it is off
     // still leaves that time out.
     {

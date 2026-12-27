@@ -855,6 +855,17 @@ offPrompts.push(...prompts);
 assert(offPrompts.some((p) => p.includes('o3 is what')) && !offPrompts.some((p) => p.includes('o2 is what')), 'switched off: that turn is never read');
 Date.now = realNow;
 
+// A command loads the plugin in its own process while extraction is off: it does
+// not know since when, so it writes nothing.
+for (const name of ['extract-off', 'extract-off-closed.json']) fs.rmSync(path.join(dir, name), { force: true });
+plugin.register({
+  logger: { info: log, warn: log, error: log, debug: noop },
+  config: {}, pluginConfig: { extraction: { enabled: false } },
+  runtime: { agent: { session: { getSessionEntry: () => undefined } } },
+  registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop, on: noop,
+} as unknown as Parameters<typeof plugin.register>[0]);
+assert(!fs.existsSync(path.join(dir, 'extract-off')), 'switched off: loading the plugin notes nothing');
+
 fs.rmSync(home, { recursive: true, force: true });
 console.log(`# ${passed}/${passed + failed} passed`);
 process.exit(failed > 0 ? 1 : 0);
