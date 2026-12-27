@@ -50,7 +50,6 @@ const wasm = require(wasmPath) as {
 interface EntityVector {
   input: string;
   normalized: string;
-  entity_id: string;
 }
 interface CanonicalVector {
   input: string;

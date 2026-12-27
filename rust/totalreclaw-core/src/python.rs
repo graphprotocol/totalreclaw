@@ -707,10 +707,7 @@ mod tests {
         assert_eq!(parsed[0].claim_a_id, "new_id");
         assert_eq!(parsed[0].claim_b_id, "exist");
         assert!((parsed[0].similarity - 0.5).abs() < 1e-6);
-        assert_eq!(
-            parsed[0].entity_id,
-            claims::deterministic_entity_id("editor")
-        );
+        assert_eq!(parsed[0].entity_id, "");
     }
 
     #[test]

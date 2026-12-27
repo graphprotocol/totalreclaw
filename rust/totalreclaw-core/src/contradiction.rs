@@ -1,6 +1,6 @@
 //! Contradiction detection and resolution primitives (Phase 2 Slice 2a).
 
-use crate::claims::{deterministic_entity_id, is_pinned_claim, normalize_entity_name, Claim};
+use crate::claims::{is_pinned_claim, normalize_entity_name, Claim};
 use crate::reranker::cosine_similarity_f32;
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,8 @@ pub struct ResolutionWeights {
 pub struct Contradiction {
     pub claim_a_id: String,
     pub claim_b_id: String,
+    /// Always empty. It held an unkeyed hash of the shared entity's name, which
+    /// a client wrote to its log. The field stays for the shape of the result.
     pub entity_id: String,
     pub similarity: f64,
 }
@@ -222,35 +224,26 @@ fn contains_whole_word(hay: &str, needle: &str) -> bool {
 }
 
 /// Name-in-text fallback for a pinned existing claim that shares no
-/// normalized entity name with the new claim. Returns the deterministic
-/// entity id of the first matching name: a new-claim entity name found as a
-/// whole word in the pinned claim's text, else a pinned-claim entity name
-/// found as a whole word in the new claim's text. Texts are normalized once
-/// (NFC, lowercase, whitespace collapsed) like the names; names shorter than
+/// normalized entity name with the new claim: true when a new-claim entity name
+/// is found as a whole word in the pinned claim's text, or a pinned-claim entity
+/// name in the new claim's text. Texts are normalized once (NFC, lowercase,
+/// whitespace collapsed) like the names; names shorter than
 /// [`MIN_NAME_MATCH_CHARS`] are ignored.
-fn pinned_name_match(new_claim: &Claim, pinned: &Claim) -> Option<String> {
-    let pinned_text = normalize_entity_name(&pinned.text);
-    for e in &new_claim.entities {
-        let n = normalize_entity_name(&e.name);
-        if n.chars().count() >= MIN_NAME_MATCH_CHARS && contains_whole_word(&pinned_text, &n) {
-            return Some(deterministic_entity_id(&e.name));
-        }
-    }
-    let new_text = normalize_entity_name(&new_claim.text);
-    for e in &pinned.entities {
-        let n = normalize_entity_name(&e.name);
-        if n.chars().count() >= MIN_NAME_MATCH_CHARS && contains_whole_word(&new_text, &n) {
-            return Some(deterministic_entity_id(&e.name));
-        }
-    }
-    None
+fn pinned_name_match(new_claim: &Claim, pinned: &Claim) -> bool {
+    let found_in = |claim: &Claim, text: &str| {
+        let text = normalize_entity_name(text);
+        claim.entities.iter().any(|e| {
+            let n = normalize_entity_name(&e.name);
+            n.chars().count() >= MIN_NAME_MATCH_CHARS && contains_whole_word(&text, &n)
+        })
+    };
+    found_in(new_claim, &pinned.text) || found_in(pinned, &new_claim.text)
 }
 
 /// Detect contradictions between a new claim and existing claims that share at least one entity.
 ///
 /// Returns contradictions where cosine similarity is in `[lower_threshold, upper_threshold)`.
-/// Pairs with multiple shared entities are reported once, using the first shared entity
-/// (by insertion order of the new claim's entity list) as the representative.
+/// Pairs with multiple shared entities are reported once.
 ///
 /// Existing claims with an empty embedding vector are skipped (cannot be evaluated).
 /// If the new claim has no entities, returns an empty vec.
@@ -273,10 +266,10 @@ pub fn detect_contradictions(
         return Vec::new();
     }
 
-    let new_entity_ids: Vec<String> = new_claim
+    let new_names: Vec<String> = new_claim
         .entities
         .iter()
-        .map(|e| deterministic_entity_id(&e.name))
+        .map(|e| normalize_entity_name(&e.name))
         .collect();
 
     let mut out: Vec<Contradiction> = Vec::new();
@@ -288,38 +281,25 @@ pub fn detect_contradictions(
         if existing_id == new_claim_id {
             continue;
         }
-        let existing_entity_ids: Vec<String> = existing_claim
+        let shares_entity = existing_claim
             .entities
             .iter()
-            .map(|e| deterministic_entity_id(&e.name))
-            .collect();
-
-        let shared_entity = new_entity_ids
-            .iter()
-            .find(|id| existing_entity_ids.iter().any(|eid| eid == *id));
-
-        let entity_id = match shared_entity {
-            Some(id) => id.clone(),
-            None => {
-                // Pinned candidates only: also match by entity name appearing
-                // as a whole word in the other claim's text (H14). Unpinned
-                // behaviour is unchanged.
-                if !is_pinned_claim(existing_claim) {
-                    continue;
-                }
-                match pinned_name_match(new_claim, existing_claim) {
-                    Some(id) => id,
-                    None => continue,
-                }
-            }
-        };
+            .any(|e| new_names.contains(&normalize_entity_name(&e.name)));
+        // Pinned candidates only: also match by entity name appearing as a
+        // whole word in the other claim's text (H14). Unpinned behaviour is
+        // unchanged.
+        if !shares_entity
+            && !(is_pinned_claim(existing_claim) && pinned_name_match(new_claim, existing_claim))
+        {
+            continue;
+        }
 
         let sim = cosine_similarity_f32(new_embedding, existing_emb);
         if sim >= lower_threshold && sim < upper_threshold {
             out.push(Contradiction {
                 claim_a_id: new_claim_id.to_string(),
                 claim_b_id: existing_id.clone(),
-                entity_id,
+                entity_id: String::new(),
                 similarity: sim,
             });
         }
@@ -1039,7 +1019,7 @@ mod tests {
         assert_eq!(out[0].claim_a_id, "new_id");
         assert_eq!(out[0].claim_b_id, "exist");
         assert!((out[0].similarity - 0.5).abs() < 1e-6);
-        assert_eq!(out[0].entity_id, deterministic_entity_id("editor"));
+        assert_eq!(out[0].entity_id, "", "no id made from a plain name");
     }
 
     #[test]
@@ -1196,9 +1176,8 @@ mod tests {
     }
 
     #[test]
-    fn test_detect_multi_shared_entity_reports_first() {
+    fn test_detect_multi_shared_entity_reports_once() {
         // New claim has entities [editor, language]. Existing shares both.
-        // First shared entity is "editor" (new claim's order).
         let new_claim = make_claim("x", 0.8, 1, "oc", None, vec!["editor", "language"]);
         let emb = emb_along_axis(0, 8);
         let existing_claim = make_claim("y", 0.8, 1, "oc", None, vec!["language", "editor"]);
@@ -1212,7 +1191,6 @@ mod tests {
             0.85,
         );
         assert_eq!(out.len(), 1);
-        assert_eq!(out[0].entity_id, deterministic_entity_id("editor"));
     }
 
     // ----- apply_feedback -----
@@ -1845,7 +1823,7 @@ mod tests {
         // Verify the entry has the right shape.
         let entry = &entries[0];
         assert!(entry.ts == NOW);
-        assert!(!entry.entity_id.is_empty());
+        assert_eq!(entry.entity_id, "");
         assert_eq!(entry.new_claim_id, "0xnew");
         assert_eq!(entry.existing_claim_id, "0xold");
 
