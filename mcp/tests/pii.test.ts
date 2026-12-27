@@ -545,6 +545,12 @@ describe('the parts of one memory are read together', () => {
     expect(got.decision).toBe(c.decision);
   });
 
+  test('with more than 200 parts two neighbours are still read together', () => {
+    const entries = Array.from({ length: 210 }, (_, i) => `file-${i}.ts`);
+    entries.splice(100, 0, '4821', 'the PIN code');
+    expect(pii.memoryDecision({ text: 'Planned the trip.', entries }).decision).toBe('block');
+  });
+
   test('an id is not read with the text', () => {
     expect(pii.memoryDecision({ text: 'My bank PIN code', others: { session_id: '4821' } }).decision).toBe('allow');
   });

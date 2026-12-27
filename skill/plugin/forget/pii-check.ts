@@ -88,10 +88,10 @@ interface BlockedField {
   result: PiiDecision;
 }
 
-/** Above this many parts only the text is paired with each. */
+/** Above this many parts only the text is paired with each, and neighbours. */
 const PAIRED_PARTS = 200;
 /** A longer part is paired by its start and end only; on its own it is read whole. */
-const LONG_PART = 16_000;
+const LONG_PART = 1_000;
 const PART_EDGE = 500;
 /** Fields that hold ids and fixed codes: checked on their own, not read together. */
 const CODE_FIELDS = new Set(['subtype', 'session_id', 'source_message_ids', 'import_source']);
@@ -133,6 +133,12 @@ function readTogether(parts: Part[], asked: Map<string, PiiDecision>): BlockedFi
       read(name, `${short[i]} ${short[j]}`);
       read(name, `${short[j]} ${short[i]}`);
     }
+  }
+  // With more parts than are paired, two that stand next to each other still are.
+  for (let i = 1; firsts === 1 && i + 1 < parts.length; i++) {
+    const name = nameTogether(parts[i]!.name, parts[i + 1]!.name);
+    read(name, `${short[i]} ${short[i + 1]}`);
+    read(name, `${short[i + 1]} ${short[i]}`);
   }
   read('all fields together', parts.map((p) => p.value).join(' '));
   return hits;
