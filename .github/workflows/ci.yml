@@ -50,6 +50,7 @@ jobs:
               - 'client/**'
             mcp:
               - 'mcp/**'
+              - 'tests/parity/fixtures/login-session-v1.json'
             mcpb:
               - 'mcp/**'
               - 'plugins/**'
