@@ -864,8 +864,10 @@ class TotalReclaw:
             else:
                 billing_fetch_failed = True
                 self._chain_id = self._chain_id_fallback()
-        except (SignInFailed, RelayClientTooOld):
-            raise  # not a billing failure: the user must see it; asked again later
+        except (SignInFailed, RelayClientTooOld) as exc:
+            # Not a billing failure: the user must see it; asked again later.
+            exc.nothing_sent = True  # so a 429 here is waited for like any other
+            raise
         except Exception:
             # Best-effort — network, timeout, or auth issues all fall back
             # to a safe default. Matches the MCP "silently default" contract
@@ -1431,11 +1433,14 @@ class TotalReclaw:
             if not isinstance(e, Exception) or _is_shutdown_error(e):
                 raise
             # No group was started: every fact is safe to send again.
-            raise BatchStoreError(
+            failed = BatchStoreError(
                 f"remember_batch: nothing was sent: {e}",
                 [None] * len(facts),
                 unsent=list(range(len(facts))),
-            ) from e
+            )
+            if getattr(e, "nothing_sent", False) is True:
+                failed.nothing_sent = True
+            raise failed from e
 
         # #747/#751: which input facts landed, and the first write-quota refusal.
         # The adaptive helper reduces failures to strings, and a group can be

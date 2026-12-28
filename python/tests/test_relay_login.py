@@ -545,3 +545,42 @@ async def test_a_refused_sign_in_counts_as_unreachable(status, code):
     with pytest.raises(relay_login.SignInFailed) as failed:
         await _client(relay).query_subgraph("{ x }", {})
     assert failure(failed.value)["error"] == SENTENCE
+
+
+@pytest.mark.parametrize("status", [404, 410])
+async def test_a_missing_registration_route_is_no_proof_without_a_sign_in(status):
+    from totalreclaw.client import TotalReclaw
+    from totalreclaw.pair.registration import register_vault
+
+    async def gone(request):
+        return httpx.Response(status, json={})
+
+    relay = Relay()
+    relay.handle = gone
+    client = TotalReclaw(
+        recovery_phrase="abandon " * 11 + "about", server_url=RELAY, suppress_welcome=True)
+    client._relay = _client(relay, client._signing_priv_key)
+    assert await register_vault(client) is False
+
+
+@pytest.mark.parametrize("batch", [False, True])
+async def test_a_429_at_the_first_sign_in_is_waited_for(batch):
+    from totalreclaw.client import TotalReclaw
+    from totalreclaw.imports.relay_wait import refused_wait
+
+    async def slow_down(request):
+        if request.url.path == "/v1/auth/login":
+            return httpx.Response(429, json={"error_code": "rate_limited", "retry_after": 7})
+        return httpx.Response(200, json=CHALLENGE)
+
+    relay = Relay()
+    relay.handle = slow_down
+    client = TotalReclaw(
+        recovery_phrase="abandon " * 11 + "about", server_url=RELAY, suppress_welcome=True)
+    client._relay = _client(relay, client._signing_priv_key)
+    with pytest.raises(Exception) as failed:
+        if batch:
+            await client.remember_batch([{"text": "a fact", "fact_type": "claim"}])
+        else:
+            await client.remember("a fact")
+    assert refused_wait(failed.value) == (True, 7.0)
