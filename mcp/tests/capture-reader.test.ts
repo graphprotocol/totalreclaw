@@ -278,9 +278,8 @@ describe('without a model', () => {
   it('the lock is left free, and chats from that time stay out', async () => {
     let model = true;
     const read: string[] = [];
-    const said: string[] = [];
     const deps: TrajectoryPollerDeps = {
-      logger: { info: (m) => said.push(m), warn: (m) => said.push(m), error: (m) => said.push(m) },
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
       ensureInitialized: async () => {},
       isPairingPending: () => false,
       hasModel: () => model,
@@ -305,12 +304,13 @@ describe('without a model', () => {
       expect(fs.existsSync(lockFile)).toBe(false);
       chat('without', 1, 2);
       await sleep(5);
+      await handle.pollOnce(); // still no model: what was said until now stays out
       model = true;
       await handle.pollOnce();
+      // A chat of the same millisecond as the cut-off does not count as newer (#1282).
+      await sleep(2);
       const later = chat('later', 1, 2);
       await handle.pollOnce();
-      // Fails now and then on CI only (#1282): say what the poller saw.
-      if (read.length !== later.length) process.stdout.write(`diagnostics ${JSON.stringify({ read, said, marks: fs.readFileSync(stateFile, 'utf8'), now: Date.now() })}\n`);
       expect(read).toEqual(later);
     } finally {
       handle.stop();
@@ -642,6 +642,87 @@ describe('two real processes', () => {
   }, 60_000);
 });
 
+describe('turns behind an old hold', () => {
+  it('are read at once, not in pieces', async () => {
+    const said = chat('held', 1, 9);
+    const file = path.join(home, '.openclaw', 'agents', 'main', 'sessions', 'held.trajectory.jsonl');
+    fs.writeFileSync(stateFile, JSON.stringify({ [file]: { offset: 0, turnsAccum: 0 } }), { mode: 0o600 });
+    fs.writeFileSync(path.join(home, '.totalreclaw', 'extract-hook.active'), 'left');
+    const r = reader();
+    try {
+      await r.handle.pollOnce();
+      expect(r.read).toEqual(said);
+    } finally {
+      r.handle.stop();
+    }
+  });
+});
+
+describe('the cut-off after a time without a model (#1282)', () => {
+  /** A reader whose model can be taken away; no poll runs on its own. */
+  function modelReader() {
+    const state = { model: true, paired: true };
+    const r = reader({ hasModel: () => state.model, isPairingPending: () => !state.paired });
+    return { ...r, state };
+  }
+
+  it.each(['at once', 'after a poll that could not read the state file'])(
+    'a chat begun after the last poll without a model is read: %s',
+    async (when) => {
+      const r = modelReader();
+      try {
+        await r.handle.pollOnce();
+        r.state.model = false;
+        await r.handle.pollOnce();
+        await sleep(2);
+        const back = chat('back', 1, 2);
+        r.state.model = true;
+        if (when !== 'at once') fs.writeFileSync(stateFile, '{', { mode: 0o600 });
+        for (let i = 0; i < 4; i++) await r.handle.pollOnce();
+        expect(r.read).toEqual(back);
+      } finally {
+        r.handle.stop();
+      }
+    },
+  );
+
+  it('an unpaired time inside a refused version stays out', async () => {
+    const state = { refused: false, paired: true };
+    const r = reader({ isRefused: () => state.refused, isPairingPending: () => !state.paired });
+    try {
+      await r.handle.pollOnce();
+      state.refused = true;
+      state.paired = false;
+      await r.handle.pollOnce();
+      await sleep(2);
+      chat('unpaired', 1, 2);
+      await sleep(2);
+      state.paired = true;
+      state.refused = false;
+      for (let i = 0; i < 3; i++) await r.handle.pollOnce();
+      expect(r.read).toEqual([]);
+    } finally {
+      r.handle.stop();
+    }
+  });
+
+  it('what was said before the pairing still stays out', async () => {
+    const r = modelReader();
+    try {
+      r.state.paired = false;
+      await r.handle.pollOnce();
+      await sleep(2);
+      chat('before', 1, 2);
+      await sleep(2);
+      r.state.paired = true;
+      for (let i = 0; i < 3; i++) await r.handle.pollOnce();
+      expect(r.read).toEqual([]);
+    } finally {
+      r.handle.stop();
+    }
+  });
+});
+
 describe('without a model, with facts that wait, in a file that gets cut', () => {
   it('the facts are written, each turn is read once, and a chat from that time stays out', async () => {
     let now = Date.now();
@@ -868,9 +949,8 @@ it('a restart while a write fails stores no turn twice', async () => {
   const clock = jest.spyOn(Date, 'now').mockImplementation(() => later);
   const second = reader();
   try {
-    await second.handle.pollOnce();
-    await second.handle.pollOnce();
-    await second.handle.pollOnce();
+    // A backlog, so one piece a poll.
+    for (let i = 0; i < 8; i++) await second.handle.pollOnce();
     expect(second.read).toEqual([1, 2, 3, 4, 5, 6, 7].map((turn) => `turn ${turn}`));
   } finally {
     second.handle.stop();

@@ -762,12 +762,12 @@ async function runTests(): Promise<void> {
         r.seen.length = 0;
         down = true;
         await h.pollOnce();
+        // A chat of the same millisecond as the cut-off does not count as newer (#1282).
+        await tick();
         writeTrajectoryFile(r.home, 'held', [['held 1', 'x']]);
         await h.pollOnce();
         down = false;
         await h.pollOnce();
-        // Fails now and then on CI only (#1282): say what the poller saw.
-        if (r.seen.length === 0) console.log('diagnostics', fs.readFileSync(path.join(r.home, '.totalreclaw', 'extract-state.json'), 'utf8'), Date.now());
         assertEq(r.seen, ['held 1'], 'unreachable: what was said meanwhile is read later');
       });
     }

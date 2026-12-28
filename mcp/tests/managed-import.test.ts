@@ -1363,3 +1363,15 @@ describe('when the run cannot go on', () => {
     }
   });
 });
+
+describe('every field of a memory is checked', () => {
+  test.each([
+    ['source_message_ids', { a: '4111 1111 1111 1111' }],
+    ['source_message_ids', [{ a: '4111 1111 1111 1111' }]],
+    ['source_message_ids', { '4111 1111 1111 1111': true }],
+    ['subtype', { note: '4111 1111 1111 1111' }],
+  ])('%s as %j', async (key, value) => {
+    const out = await run({ path: file([fact(1, { metadata: { [key]: value } })]) });
+    expect(out).toMatchObject({ sensitive_left_out: 1 });
+  });
+});
