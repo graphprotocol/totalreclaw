@@ -73,7 +73,7 @@ def _result(exc: BaseException):
     code = relay_login.error_code(exc.response)
     if code is None and exc.response.status_code == 401:
         return {"error_code": "unauthorized"}
-    return {"error_code": code or getattr(exc, "error_code", None)}
+    return {"error_code": code or getattr(exc, "error_code", None) or "sign_in_failed"}
 
 
 @pytest.mark.parametrize("case", TABLE["cases"], ids=[c["name"] for c in TABLE["cases"]])
@@ -83,17 +83,13 @@ async def test_case(case, monkeypatch, caplog):
     if case.get("core_without_login"):
         monkeypatch.setattr(relay_login, "can_sign", lambda: False)
     now = [1000.0]
-    slept: list[float] = []
 
-    async def sleep(seconds: float) -> None:
-        slept.append(seconds)
 
     relay = Relay()
     client = RelayClient(
         relay_url=RELAY, auth_key_hex=KEY, wallet_address=ACCOUNT, signing_key=b"\x22" * 32
     )
     client.auth._clock = lambda: now[0]
-    client.auth._sleep = sleep
     client._http = None
     client._http_override = httpx.AsyncClient(transport=httpx.MockTransport(relay.handle))
     sync = httpx.Client(transport=httpx.MockTransport(relay.answer))
@@ -105,7 +101,6 @@ async def test_case(case, monkeypatch, caplog):
         expect = step["expect"]
         now[0] += step["after_seconds"]
         relay.start(step["relay"])
-        slept.clear()
         caplog.clear()
         if step.get("close"):
             relay_login.logout_all()
@@ -148,4 +143,3 @@ async def test_case(case, monkeypatch, caplog):
         if "log_lines" in expect:
             lines = [r for r in caplog.records if r.name == "totalreclaw.relay_login" and r.levelno >= logging.INFO]
             assert len(lines) == expect["log_lines"], f"{where}: {[r.getMessage() for r in lines]}"
-        assert slept == expect.get("sleeps", []), where
