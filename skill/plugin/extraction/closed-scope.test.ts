@@ -33,6 +33,8 @@ Object.assign(process.env, {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
+  // A relay without sign-in.
+  if (String(url).includes('/v1/auth/')) return new Response('{}', { status: 404 });
   const body = init?.body ? JSON.parse(String(init.body)) : {};
   if (url.includes('/v1/billing/status')) {
     return json({ tier: 'pro', free_writes_used: 1, free_writes_limit: 3000, chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });

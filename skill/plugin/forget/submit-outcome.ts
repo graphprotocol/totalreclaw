@@ -46,13 +46,22 @@ export function userOpSends(beforeSend?: () => void): {
   return {
     onFetchRequest: async (_request, init) => {
       if (typeof init?.body !== 'string' || !init.body.includes('"eth_sendUserOperation"')) return;
-      try {
-        beforeSend?.();
-      } catch (error) {
-        stop = { error };
-        throw error;
-      }
+      const check = () => {
+        try {
+          beforeSend?.();
+        } catch (error) {
+          stop = { error };
+          throw error;
+        }
+      };
+      check();
       sends++;
+      // The sign-in sends it again only after the relay turned this one away.
+      (init as { beforeRepeat?: () => void }).beforeRepeat = () => {
+        sends--;
+        check();
+        sends++;
+      };
     },
     mark: (err) => {
       if (stop && sends === 0) return stop.error;

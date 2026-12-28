@@ -81,7 +81,8 @@ import {
 } from './crypto/crypto.js';
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
 import { SignInFailed } from './billing/relay-login.js';
-import { closeSignIns, loginFor, openSignIn, ownerKeyOf } from './billing/sign-in.js';
+import { isNoService, noteServiceAway, noteServiceBack, serviceAway } from './billing/reach.js';
+import { closeSignIns, loginFor, openSignIn, ownerKeyOf, startSignIns } from './billing/sign-in.js';
 import { relayFetch } from './billing/relay.js';
 import {
   extractFacts,
@@ -398,6 +399,11 @@ function memoryUnreachable(): boolean {
   return (isSubgraphMode() && !subgraphOwner) || (pendingRegistration !== null && !userId);
 }
 
+/** True: nothing could be stored now, so automatic capture asks no model. */
+async function serviceDown(): Promise<boolean> {
+  return !needsSetup && !!authKeyHex && !!subgraphOwner && (await serviceAway(CONFIG.serverUrl, subgraphOwner, authKeyHex));
+}
+
 // A slow relay gets more time with each try; all stay inside a tool's minute.
 const REGISTER_LIMITS_MS = [5_000, 15_000, 30_000];
 let registrationTries = 0;
@@ -622,6 +628,10 @@ async function extractUnread(
         logger.info(`${hook}: no model for extraction now; ${unread.length - at} messages not read`);
         return false;
       }
+      if (await serviceDown()) {
+        logger.info(`${hook}: ${UNREACHABLE}; ${unread.length - at} messages not read`);
+        return false;
+      }
       if (nothingCanBeSaved()) {
         logger.info(`${hook}: ${whyNothingIsSaved()} ${unread.length - at} messages not read`);
         return false;
@@ -672,7 +682,7 @@ async function extractUnread(
           if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
           continue;
         }
-        const given = storing || nothingCanBeSaved() || isRefusedWrite(err) || err instanceof SignInFailed ? 0 : resetMark?.failed();
+        const given = storing || nothingCanBeSaved() || isRefusedWrite(err) || isNoService(err) ? 0 : resetMark?.failed();
         if (given) logger.warn(`${hook}: the model failed twice at the same place; ${given} messages given up`);
         storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
@@ -2546,6 +2556,7 @@ async function storeExtractedFacts(
   // stored total (never the input length), so a partially failed batch
   // reports only what landed on-chain.
   let batchError: string | undefined;
+  let batchCause: unknown;
   let oldRemains = false; // a replacement landed and the removal of the old fact did not
   guard.recheck(pendingPayloads, payloadKinds, written); // forgotten while we worked
   if (pendingPayloads.length > 0 && isSubgraphMode()) {
@@ -2600,6 +2611,8 @@ async function storeExtractedFacts(
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      batchCause = err;
+      if (isNoService(err)) noteServiceAway();
       if (isRefusedWrite(err)) failedFacts += payloadKinds.filter((k) => k === 'fact').length;
       if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
@@ -2634,7 +2647,8 @@ async function storeExtractedFacts(
   // call will fetch the same on-chain nonce and hit AA25 ("invalid account nonce").
   // Throwing forces all callers (import loops, chunk handlers) to stop submitting.
   if (batchError) {
-    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`), { stored, oldRemains });
+    // The cause stays: a caller tells an unreachable service from a failed extraction.
+    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`, { cause: batchCause }), { stored, oldRemains });
   }
   if (stored === 0 && failedFacts > 0) {
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
@@ -2642,6 +2656,7 @@ async function storeExtractedFacts(
 
   // A write that worked ends a hold, on every path, unless a part of this one
   // was refused. All of it there already is no write: the allowance stays.
+  if (stored > 0) noteServiceBack();
   if (stored > 0 && quotaRefusedAt === refusedBefore) {
     quotaRefusedAt = 0;
     hookWord.stored();
@@ -3241,6 +3256,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       const owner = subgraphOwner!;
       return guardCuration({
         owner,
+        authKeyHex: authKeyHex ?? undefined,
         sourceAgent: 'openclaw-plugin-curated',
         fetchFactById: async (factId: string): Promise<SubgraphSearchFact | null> => {
           const row = await fetchFactByIdAnyState(owner, factId, authKeyHex!);
@@ -3741,6 +3757,7 @@ const plugin = {
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        startSignIns();
         // Before anything is read: without the list of sessions without memory
         // (a first start), what waits from before is not read.
         chatGate.start();
@@ -3778,7 +3795,7 @@ const plugin = {
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup,
-          isUnreachable: () => nothingCanBeSaved() || memoryUnreachable(),
+          isUnreachable: async () => nothingCanBeSaved() || memoryUnreachable() || serviceDown(),
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
           offSwitch,
@@ -4112,6 +4129,7 @@ const plugin = {
                 } else {
                   process.stderr.write(`import failed: ${message}\n`);
                 }
+                await closeSignIns();
                 process.exit(1);
               }
             });
@@ -4157,6 +4175,7 @@ const plugin = {
                 } else {
                   process.stderr.write(`import status failed: ${message}\n`);
                 }
+                await closeSignIns();
                 process.exit(1);
               }
             });
@@ -4193,6 +4212,7 @@ const plugin = {
                 } else {
                   process.stderr.write(`import abort failed: ${message}\n`);
                 }
+                await closeSignIns();
                 process.exit(1);
               }
             });
@@ -4308,6 +4328,7 @@ const plugin = {
                 } else {
                   process.stderr.write(`upgrade failed: ${humanizeError(message)}\n`);
                 }
+                await closeSignIns();
                 process.exit(1);
               }
             });
@@ -5544,7 +5565,7 @@ const plugin = {
                 cycleDone();
                 return;
               }
-              if (nothingCanBeSaved() || memoryUnreachable()) {
+              if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
                 api.logger.info(`agent_end: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; not read`);
                 cycleDone();
                 return;
@@ -5641,7 +5662,7 @@ const plugin = {
                   return;
                 }
                 // A used-up allowance or a too old version is no failure of this part: it is read later.
-                if (quotaUsedUp() || nothingCanBeSaved() || isRefusedWrite(err) || err instanceof SignInFailed || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
+                if (quotaUsedUp() || nothingCanBeSaved() || isRefusedWrite(err) || isNoService(err) || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
                 const tries = extractionFailures.failed(session);
                 const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
                 if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {
@@ -5688,7 +5709,7 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
-          if (nothingCanBeSaved() || memoryUnreachable()) {
+          if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
             api.logger.info(`before_compaction: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
@@ -5779,7 +5800,7 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
-          if (nothingCanBeSaved() || memoryUnreachable()) {
+          if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
             api.logger.info(`before_reset: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; nothing read, no session summary`);
             return;
           }

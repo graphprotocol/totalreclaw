@@ -15,6 +15,8 @@ interface Core {
 const requireCore = createRequire(import.meta.url);
 const accounts = new Map<string, Account>();
 const logins = new Map<string, RelayLogin>();
+/** After a stop: a late request signs in, and its sign-in ends with it. */
+let stopped = false;
 
 interface Account {
   serverUrl: string;
@@ -47,6 +49,12 @@ export function newSignIn(account: Account): RelayLogin {
   });
 }
 
+/** The gateway's service starts, also a second time in one process. */
+export function startSignIns(): void {
+  if (stopped) logins.clear();
+  stopped = false;
+}
+
 /** The process's sign-in of an account. `relayFetch` finds it by the auth key. */
 export function openSignIn(account: Account): RelayLogin {
   accounts.set(account.authKeyHex, account);
@@ -54,8 +62,13 @@ export function openSignIn(account: Account): RelayLogin {
 }
 
 function loginOf(account: Account): RelayLogin {
-  const login = logins.get(account.authKeyHex) ?? newSignIn(account);
-  logins.set(account.authKeyHex, login);
+  let login = logins.get(account.authKeyHex);
+  if (!login) {
+    login = newSignIn(account);
+    logins.set(account.authKeyHex, login);
+    // Closed from the start: it signs out when the last request that uses it is done.
+    if (stopped) void login.close();
+  }
   return login;
 }
 
@@ -69,6 +82,7 @@ export function loginFor(authorization: string | undefined): RelayLogin | undefi
  * signs in again.
  */
 export async function closeSignIns(): Promise<void> {
+  stopped = true;
   const open = [...logins.values()];
   logins.clear();
   await Promise.all(open.map((login) => login.close()));

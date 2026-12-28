@@ -108,7 +108,7 @@ export interface TrajectoryPollerDeps {
   isPairingPending: () => boolean;
 
   /** True while memory cannot be reached: skip, and read what was said then later. */
-  isUnreachable?: () => boolean;
+  isUnreachable?: () => boolean | Promise<boolean>;
 
   /** True when an import is mid-flight — skip to avoid re-import loops. */
   isImportActive: () => boolean;
@@ -443,7 +443,7 @@ export function startTrajectoryPoller(
         return;
       }
       // Not standing aside: the positions stay, so what is said now is read later.
-      if (deps.isUnreachable?.()) {
+      if ((await deps.isUnreachable?.())) {
         early('nothing can be saved now');
         return;
       }
@@ -618,7 +618,7 @@ export function startTrajectoryPoller(
           const turns = (lastEntry.turnsAccum ?? 0) + countTurns(messages);
           if (turns < extractInterval || messages.length < 2) break;
           // A write of this poll can have shown that nothing is taken now.
-          if (deps.isUnreachable?.()) break;
+          if ((await deps.isUnreachable?.())) break;
           if (deps.isQuotaUsedUp?.()) {
             if (!quotaLogged) deps.logger.info('extractd: monthly allowance used up; not extracting');
             quotaLogged = true;
@@ -671,7 +671,7 @@ export function startTrajectoryPoller(
             // A used-up allowance is no failure of this part.
             // Nor is a call that OpenClaw did not make for want of an agent.
             // Nor is a relay that refuses this client, or cannot be reached.
-            if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner') || deps.isUnreachable?.()) {
+            if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner') || (await deps.isUnreachable?.())) {
               deps.logger.warn(`extractd: ${failureLabel(err)}`);
               break;
             }

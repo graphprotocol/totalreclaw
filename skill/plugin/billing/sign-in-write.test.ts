@@ -23,6 +23,7 @@ let tokens = 0;
 let valid = '';
 let signInDown: Response | 'network' | undefined;
 let endSessionOn = '';
+let atChallenge = (): void => {};
 let sends = 0;
 const paths: string[] = [];
 const bearers = new Set<string>();
@@ -48,6 +49,7 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     if (signInDown === 'network') throw new TypeError('fetch failed');
     if (signInDown) return signInDown.clone();
     if (url.pathname.endsWith('/challenge')) {
+      atChallenge();
       return json({ domain: 'relay.test', chain_id: 100, nonce: `0x${'ab'.repeat(32)}`, expiry: Math.floor(Date.now() / 1000) + 300 });
     }
     valid = `token-${++tokens}`;
@@ -78,6 +80,8 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
   return json({ data: { facts: [], blindIndexes: [], globalStates: [] } });
 }) as typeof fetch;
 
+const { deriveKeys } = await import('../crypto/crypto.js');
+const { accountAddress, forgottenListFor } = await import('../memory/forget-write-guard.js');
 const { default: plugin } = await import('../index.js');
 
 interface Tool { name: string; execute: (id: string, params: unknown) => Promise<unknown> }
@@ -112,6 +116,7 @@ const check = async (name: string, fn: () => Promise<void>) => {
 };
 
 /** After a failed sign-in the next one waits a moment. */
+const phrase = () => process.env.TOTALRECLAW_RECOVERY_PHRASE!;
 const pause = () => new Promise((r) => setTimeout(r, 2600));
 
 await check('a save signs in, sends the token only, and does not register', async () => {
@@ -157,6 +162,21 @@ await check('no sign-in after the send: not reported as not stored, and not sent
 await check('a refused sign-in: a search says why and is not an empty vault', async () => {
   const out = JSON.stringify(await search.execute('c2', { query: 'cello' }));
   assert.match(out, /did not accept the signature/, out);
+});
+
+await check('a forget during the new sign-in stops the second send', async () => {
+  signInDown = undefined;
+  await pause();
+  await search.execute('c3', { query: 'cello' }); // signed in again
+  const list = forgottenListFor(home, accountAddress(phrase()), deriveKeys(phrase()).encryptionKey);
+  const text = 'User keeps a tortoise called Fred';
+  atChallenge = () => list.add({ id: 'gone', text });
+  endSessionOn = 'eth_sendUserOperation';
+  sends = 0;
+  const out = await run(text);
+  atChallenge = () => {};
+  assert.equal(list.size, 1);
+  assert.equal(sends, 0, out);
 });
 
 process.exit(failed ? 1 : 0);

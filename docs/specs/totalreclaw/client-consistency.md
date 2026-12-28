@@ -227,6 +227,10 @@ imports) and the OpenClaw plugin, which holds a generated copy of that file
 (`skill/plugin/billing/relay-login.ts`, `skill/scripts/sync-forget.mjs`); not released. The
 plugin keeps one sign-in per account and process, adds it in `billing/relay.ts` (every relay
 request goes through it), and signs out at the gateway's stop and at the end of a command.
+While its sign-in is refused or the relay gives no answer, automatic capture asks no model
+and counts no failed try; it asks the relay again with pauses from 30 s to 30 min. The turns
+that wait are held as when no model can be used: in the gateway's memory, so a restart before
+the service is back loses what only the hooks had seen.
 
 ### Relay Read-Error Contract (#662)
 

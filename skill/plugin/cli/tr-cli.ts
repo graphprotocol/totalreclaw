@@ -135,6 +135,12 @@ function die(failure: string, code = 1): never {
   process.exit(code);
 }
 
+/** For a failure after the sign-in: the process ends, so it signs out first. */
+async function dieSignedOut(failure: string): Promise<never> {
+  await closeSignIns();
+  return die(failure);
+}
+
 function log(msg: string): void {
   process.stdout.write(msg + '\n');
 }
@@ -318,7 +324,7 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
         (message) => process.stderr.write(`tr: ${message}\n`),
       );
     } catch (err) {
-      die(err instanceof Error ? err.message : String(err));
+      await dieSignedOut(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -390,7 +396,7 @@ async function cmdPair(args: string[]): Promise<void> {
       error: (m: string) => process.stderr.write(`[error] ${m}\n`),
     },
     pluginVersion: PLUGIN_VERSION,
-    deriveScopeAddress: undefined,
+    deriveScopeAddress: deriveSmartAccountAddress,
     renderQr: defaultRenderQr,
     io,
     outputMode: outputMode as import('../pairing/pair-cli.js').PairCliOutputMode,
@@ -493,7 +499,7 @@ export async function cmdRemember(rawArgs: string[]): Promise<void> {
     const submitResult = await submitFactBatchOnChain([protobuf], config, { beforeSend: forgottenStop });
 
     if (!submitResult.success) {
-      die(
+      await dieSignedOut(
         `remember failed: on-chain UserOp did not succeed (userOpHash=${
           submitResult.userOpHash || 'none'
         })`,
@@ -512,7 +518,7 @@ export async function cmdRemember(rawArgs: string[]): Promise<void> {
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    die(`remember failed: ${msg}`);
+    await dieSignedOut(`remember failed: ${msg}`);
   }
 }
 
@@ -536,7 +542,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
   try {
     factId = ownPayloadId(ctx.walletAddress, inputId);
   } catch {
-    die(
+    await dieSignedOut(
       `forget failed: "${inputId.slice(0, 60)}" is not one of this account's memory ids. ` +
         `Ask the agent to look it up via memory_search (or node <plugin dir>/dist/cli/tr-cli.js export) and pass a result's id.`,
     );
@@ -545,7 +551,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
   // tool applied. Prevents fabricated / natural-language IDs from reaching
   // the UserOp path and silently no-op'ing on-chain.
   if (!/^[0-9a-f-]{8,}$/i.test(factId)) {
-    die(
+    await dieSignedOut(
       `forget failed: "${inputId.slice(0, 60)}" doesn't look like a memory ID. ` +
         `Ask the agent to look it up via memory_search (or node <plugin dir>/dist/cli/tr-cli.js export) and pass a result's id.`,
     );
@@ -567,10 +573,10 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
       factId,
     );
     const failure = reportForget(result, factId, jsonMode, log);
-    if (failure) die(failure);
+    if (failure) await dieSignedOut(failure);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    die(`forget failed: ${msg}`);
+    await dieSignedOut(`forget failed: ${msg}`);
   }
 }
 
@@ -736,6 +742,7 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
 
   return {
     owner: ctx.walletAddress,
+    authKeyHex: ctx.authKeyHex,
     // Provenance: curation done via the standalone CLI (mirrors cmdRemember's
     // 'tr-cli' agentId, distinct from the in-process agent tool path).
     sourceAgent: 'tr-cli',
@@ -801,7 +808,7 @@ async function cmdCuration(op: CurationOp, rawArgs: string[]): Promise<void> {
   const result = await runCurationOp(parsed.args, deps);
 
   if (!result.ok) {
-    die(`${op} failed: ${result.error ?? 'unknown error'}`);
+    await dieSignedOut(`${op} failed: ${result.error ?? 'unknown error'}`);
   }
 
   if (jsonMode) {

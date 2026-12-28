@@ -40,7 +40,7 @@
  */
 
 import { markNotSent } from '../forget/submit-outcome.js';
-import { SIGN_IN_HEADER, SIGN_IN_UNREACHABLE, SignInFailed } from './relay-login.js';
+import { type LoginRequest, SIGN_IN_HEADER, SIGN_IN_UNREACHABLE, SignInFailed } from './relay-login.js';
 import { loginFor } from './sign-in.js';
 import { noteRelayResponse, noteWriteRefused, noteWriteSent, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
 
@@ -72,13 +72,16 @@ export async function relayFetch(opts: {
   headers?: Record<string, string>;
   body?: string;
   signal?: AbortSignal;
+  /** Runs before the sign-in sends it a second time, and throws to stop it. */
+  beforeRepeat?: () => void;
 }): Promise<Response> {
-  const init: RequestInit = {
+  const init: LoginRequest = {
     method: opts.method ?? 'GET',
   };
   if (opts.headers !== undefined) init.headers = opts.headers;
   if (opts.body !== undefined) init.body = opts.body;
   if (opts.signal !== undefined) init.signal = opts.signal;
+  if (opts.beforeRepeat !== undefined) init.beforeRepeat = opts.beforeRepeat;
   // A request with an account's auth key is sent with that account's sign-in.
   const login = loginFor(opts.headers?.Authorization);
   const response = await (login ? login.fetch(opts.url, init) : fetch(opts.url, init));
@@ -159,22 +162,25 @@ export async function rpcWithRetry(opts: {
   const maxDelay = 60_000;  // 60 seconds cap
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: opts.method, params: opts.params });
 
-  for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
-    if (attempt > 1) {
-      try {
-        opts.beforeRepeat?.();
-      } catch (err) {
-        // Every earlier attempt was turned away: nothing left.
-        markNotSent(err);
-        throw err;
-      }
+  // Every earlier attempt was turned away: stopped here, nothing left.
+  const beforeRepeat = () => {
+    try {
+      opts.beforeRepeat?.();
+    } catch (err) {
+      markNotSent(err);
+      throw err;
     }
+  };
+
+  for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    if (attempt > 1) beforeRepeat();
     const resp = await relayFetch({
       url: opts.url,
       method: 'POST',
       headers: opts.headers,
       body,
       signal: AbortSignal.timeout(RPC_LIMIT_MS),
+      beforeRepeat,
     });
 
     if (resp.ok) {
