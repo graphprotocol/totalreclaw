@@ -72,6 +72,14 @@ describe.each(requests)("%s request", (_name, request) => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["constructor", "__proto__", "toString"])("does not end the session for the code %s", async (code) => {
+    answer(401, { error_code: code });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(request(session)).rejects.toThrow();
+    expect(ended).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
   it("leaves a 401 on the auth key as it is today", async () => {
     answer(401, { error: "Invalid credentials" });
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
