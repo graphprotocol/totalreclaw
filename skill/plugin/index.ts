@@ -159,6 +159,7 @@ import { confirmIndexed } from './subgraph/confirm-indexed.js';
 import {
   buildCanonicalClaim,
   isDigestBlob,
+  memoryDate,
   normalizeToV1Type,
   readClaimFromBlob,
   resolveDigestMode,
@@ -2917,7 +2918,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             text: doc.text,
             embedding: decryptedEmbedding,
             importance: doc.importance / 10,
-            createdAt: result.timestamp ? parseInt(result.timestamp, 10) : undefined,
+            createdAt: memoryDate(docJson, result),
             // Retrieval v2 Tier 1 source — surfaced so applySourceWeights
             // could multiply the final RRF score (left false here to match
             // the recall tool's current behavior; TODO(task 2.7b): wire
@@ -2969,9 +2970,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             text: doc.text,
             embedding: decryptedEmbedding,
             importance: doc.importance / 10,
-            createdAt: typeof candidate.timestamp === 'number'
-              ? candidate.timestamp / 1000
-              : new Date(candidate.timestamp).getTime() / 1000,
+            createdAt: memoryDate(docJson, { timestamp: new Date(candidate.timestamp).getTime() / 1000 }),
             source: typeof doc.metadata?.source === 'string' ? doc.metadata.source : undefined,
           });
         } catch {
@@ -5171,13 +5170,12 @@ const plugin = {
                   }
                 }
 
-                const createdAtSec = result.timestamp ? parseInt(result.timestamp, 10) : undefined;
                 rerankerCandidates.push({
                   id: result.id,
                   text: doc.text,
                   embedding: decryptedEmbedding,
                   importance: doc.importance / 10,
-                  createdAt: createdAtSec,
+                  createdAt: memoryDate(docJson, result),
                   source: typeof doc.metadata?.source === 'string' ? doc.metadata.source : undefined,
                 });
 
@@ -5284,15 +5282,13 @@ const plugin = {
                 }
               }
 
-              const createdAtSec = typeof candidate.timestamp === 'number'
-                ? candidate.timestamp / 1000
-                : new Date(candidate.timestamp).getTime() / 1000;
+              const recordSec = new Date(candidate.timestamp).getTime() / 1000;
               rerankerCandidates.push({
                 id: candidate.fact_id,
                 text: doc.text,
                 embedding: decryptedEmbedding,
                 importance: doc.importance / 10,
-                createdAt: createdAtSec,
+                createdAt: memoryDate(docJson, { timestamp: recordSec }),
                 source: typeof doc.metadata?.source === 'string' ? doc.metadata.source : undefined,
               });
 
