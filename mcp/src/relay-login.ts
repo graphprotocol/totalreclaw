@@ -124,13 +124,10 @@ export class RelayLogin {
     return (await this.credential()).token ? 'session' : 'legacy';
   }
 
-  /** `ready`, with `none` for a sign-in that cannot be had now. */
-  async mode(): Promise<RelayLoginMode> {
-    try {
-      return await this.ready();
-    } catch {
-      return 'none';
-    }
+  /** What the next request would carry, without signing in. */
+  mode(): RelayLoginMode {
+    if (this.now() < this.legacyUntil) return 'legacy';
+    return this.session ? 'session' : 'none';
   }
 
   /**
@@ -148,6 +145,8 @@ export class RelayLogin {
       const res = await this.send(input, init, first);
       if (!first.token || res.status !== 401) return this.explain(res);
       const code = text((await jsonOf(res)).error_code);
+      // A token of the other environment is of no use: the next call signs in again.
+      if (code === 'token_wrong_env' && this.session?.token === first.token) this.session = undefined;
       if (code && !DEAD_TOKEN_CODES.includes(code)) return this.explain(res);
       if (this.session?.token === first.token) this.session = undefined;
       return this.explain(await this.send(input, init, await this.credential()));

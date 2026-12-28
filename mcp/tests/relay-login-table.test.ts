@@ -100,7 +100,7 @@ test.each(table.cases)('$name', async ({ steps }) => {
     expect(of('login')).toHaveLength(expected.logins);
     expect(of('login').map((r) => r.authorization).filter((a) => a !== null)).toEqual(expected.login_authorization ?? []);
     const requests = seen.length;
-    expect(await login.mode()).toBe(expected.mode);
+    expect(login.mode()).toBe(expected.mode);
     expect(seen).toHaveLength(requests);
     if (expected.log_lines !== undefined) expect(logs).toHaveLength(expected.log_lines);
     expect(sleeps).toEqual(expected.sleeps ?? []);
