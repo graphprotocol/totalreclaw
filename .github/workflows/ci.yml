@@ -36,6 +36,7 @@ jobs:
       pair-crypto: ${{ steps.filter.outputs.pair-crypto }}
       docs: ${{ steps.filter.outputs.docs }}
       enclave: ${{ steps.filter.outputs.enclave }}
+      subgraph: ${{ steps.filter.outputs.subgraph }}
     steps:
       - uses: actions/checkout@v5
       - uses: dorny/paths-filter@v3
@@ -61,6 +62,12 @@ jobs:
               - '**/*.md'
               - 'skill/plugin/skill.json'
               - 'scripts/check-docs.sh'
+            subgraph:
+              - 'subgraph/**'
+              - 'tests/parity/fixtures/protobuf-index-scheme-vectors.json'
+              - 'tests/parity/fixtures/payload-grammar-v1.json'
+              - 'rust/totalreclaw-core/src/protobuf.rs'
+              - 'rust/totalreclaw-core/examples/generate_index_scheme_vectors.rs'
             # The enclave imports the in-repo Python client and core, so
             # changes there must re-run its tests too. Its settings are tested
             # against the contract deployment record.
@@ -438,6 +445,8 @@ jobs:
         run: |
           python3 tests/parity/fixtures/generate-payload-grammar-v1.py
           git diff --exit-code -- tests/parity/fixtures/payload-grammar-v1.json
+      - name: Shared protobuf vectors are up to date with the core encoder
+        run: cd rust/totalreclaw-core && cargo run --locked --example generate_index_scheme_vectors -- --check
       - name: Same-fact judge fixture is reproducible from the independent generator
         run: |
           python3 tests/parity/fixtures/generate-same-fact-judge-v1.py
@@ -567,6 +576,40 @@ jobs:
           ruff format --check src tests
       - name: Test
         run: cd enclave && python -m pytest tests/ -v
+
+  # Subgraph build + matchstick tests (index_scheme gate, internal#573).
+  # matchstick runs in Docker: graph-cli 0.80 does not recognise Ubuntu 24.04
+  # runners for the native binary. `script` supplies the TTY docker run wants.
+  subgraph-tests:
+    name: Subgraph tests
+    needs: changes
+    if: needs.changes.outputs.subgraph == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Install
+        run: cd subgraph && npm ci --no-audit --no-fund
+      - name: Codegen + build (all three manifests)
+        run: |
+          cd subgraph
+          npx graph codegen
+          npx graph build
+          npx graph build subgraph-gnosis-staging.yaml
+          npx graph build subgraph-gnosis-mainnet.yaml
+      - name: Matchstick tests
+        run: |
+          cd subgraph
+          node scripts/gen-vector-tests.mjs
+          set -o pipefail
+          script -qec "npx graph test -d" /dev/null | tee /tmp/matchstick.log
+          grep -q "tests passed" /tmp/matchstick.log
+          ! grep -qiE "\b[1-9][0-9]* (tests? )?failed" /tmp/matchstick.log
 
   cross-language-parity:
     name: Cross-Language Parity Tests

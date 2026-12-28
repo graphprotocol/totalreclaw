@@ -94,7 +94,7 @@ const squash = (s: string) => s.replace(/("[^"\n]*")|\s+/g, '$1'); // keeps stri
 const squashed = squash(mapping.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ''));
 for (const text of [
   'function compositeId(senderHex: string, payloadId: string): string { let prefix = senderHex + ":"; if (payloadId.startsWith(prefix)) { return payloadId; } return prefix + payloadId; }',
-  'let sender: Address = event.params.sender; let senderHex = sender.toHexString(); let decoded = decodeFact(data); let payloadId = decoded.id; if (payloadId == "") { payloadId = event.transaction.hash.toHexString() + "-" + event.logIndex.toString(); } let factId = compositeId(senderHex, payloadId); let fact = Fact.load(factId);',
+  'let sender: Address = event.params.sender; let senderHex = sender.toHexString(); let decoded = decodeFact(data); if (decoded.unexpected) { log.warning("V2: skipping a record outside the expected format (tx {})", [event.transaction.hash.toHexString()]); return; } if (!isKeyedScheme(decoded)) { log.info("Ignoring unmarked payload (index_scheme {}) in tx {}", [ decoded.indexScheme.toString(), event.transaction.hash.toHexString() ]); return; } let payloadId = decoded.id; if (payloadId == "") { payloadId = event.transaction.hash.toHexString() + "-" + event.logIndex.toString(); } let factId = compositeId(senderHex, payloadId); if (factId.length > MAX_FACT_ID_LEN) { log.warning("V2: skipping a fact id outside the expected format (tx {})", [event.transaction.hash.toHexString()]); return; } let fact = Fact.load(factId);',
   'fact = new Fact(factId);',
   'fact!.owner = sender;',
 ]) {
