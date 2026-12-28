@@ -126,6 +126,7 @@ class RelayLogin:
         self._sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep
         self._lock = threading.Lock()
         self._token: Optional[str] = None
+        self._said_old_core = False
         self._refresh_at = 0.0
         self._expires_at = 0.0
         self._fallback_until = 0.0
@@ -211,6 +212,10 @@ class RelayLogin:
 
     async def _current_token(self) -> Optional[str]:
         if not self._able():
+            if self._signing_key and self._smart_account and not self._said_old_core:
+                self._said_old_core = True
+                logger.info("TotalReclaw: this version has no sign-in; "
+                            "the recovery key is used")
             return None
         while True:
             with self._lock:
