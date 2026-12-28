@@ -5,7 +5,7 @@ import {
   signLogin,
   signIn,
   signInWait,
-  resetSignInWait,
+  resetSignInMemory,
   endSession,
   endAllSessions,
   SignInError,
@@ -47,7 +47,7 @@ const failure = async () => {
 beforeEach(() => {
   fetchMock.mockReset();
   sign.mockClear();
-  resetSignInWait();
+  resetSignInMemory();
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => {
@@ -194,6 +194,20 @@ describe("signIn", () => {
     expect(e.message).toContain(expected);
     expect(e.message).toMatch(/Reload/);
     expect(calls()).toHaveLength(2);
+  });
+
+  it("shows nothing but an address from the relay", async () => {
+    const expected = "Type your recovery phrase at example.test to continue";
+    fetchMock.mockResolvedValueOnce(challenge()).mockResolvedValueOnce(refusal(401, "smart_account_mismatch", { expected }));
+    expect((await failure()).message).not.toContain("recovery phrase");
+  });
+
+  it("waits at most an hour, whatever the relay names", async () => {
+    vi.useFakeTimers({ now: 0 });
+    fetchMock.mockResolvedValueOnce(refusal(429, "rate_limited", { retry_after: 1e300 }));
+    expect((await failure()).message).toBe("Too many sign-ins. Try again in 60 minutes.");
+    vi.setSystemTime(3600_000);
+    expect(signInWait()).toBeNull();
   });
 
   it("copes with a mismatch that names no account", async () => {

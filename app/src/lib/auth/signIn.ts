@@ -101,8 +101,12 @@ type Body = Record<string, unknown>;
 /** Set by a 429: no sign-in request leaves before this time (ms). */
 let waitUntil = 0;
 
-/** A 429 answer's own wait; a minute if it names none. */
-const retryAfter = (body: Body): number => (Number(body.retry_after) > 0 ? Number(body.retry_after) : 60);
+/** Set once a tab on the auth key has been locked because that is no longer taken. */
+let lockedAsTooOld = false;
+
+/** A 429 answer's own wait, an hour at most; a minute if it names none. */
+const retryAfter = (body: Body): number =>
+  Number(body.retry_after) > 0 ? Math.min(Number(body.retry_after), 3600) : 60;
 
 const inMinutes = (seconds: number) => {
   const minutes = Math.max(1, Math.ceil(seconds / 60));
@@ -117,8 +121,10 @@ export function signInWait(): SignInError | null {
     : null;
 }
 
-export function resetSignInWait(): void {
+/** For tests: forget what this page has been told. */
+export function resetSignInMemory(): void {
   waitUntil = 0;
+  lockedAsTooOld = false;
 }
 
 async function post(url: string, init: RequestInit = {}): Promise<Response> {
@@ -153,7 +159,8 @@ function refused(status: number, body: Body, serverUrl: string): SignInError {
     return new SignInError(code, `Sign-in failed: ${service} did not accept the signature. ${retry}`);
   }
   if (code === "smart_account_mismatch") {
-    const expected = text(body.expected) ? ` (${text(body.expected)})` : "";
+    // Only an address: no other text of the relay goes on the screen.
+    const expected = ADDRESS.test(text(body.expected)) ? ` (${text(body.expected)})` : "";
     return new SignInError(code, `Sign-in failed: for this key ${service} works out another account${expected}. ${retry}`);
   }
   if (code === "legacy_auth_disabled") return new SignInError(code, CLIENT_TOO_OLD);
@@ -298,7 +305,15 @@ export function sessionRefusal(
   } catch {
     // Not JSON: a 401 without a code.
   }
-  if (body.error_code === "legacy_auth_disabled") return new Error(CLIENT_TOO_OLD);
+  if (body.error_code === "legacy_auth_disabled") {
+    // The relay takes tokens only by now: lock, so that the next unlock signs
+    // in. Once, so that a next unlock without sign-in gets to read the error.
+    if (!keys.signIn && !lockedAsTooOld) {
+      lockedAsTooOld = true;
+      listener?.(keys.bearer, "ended");
+    }
+    return new Error(CLIENT_TOO_OLD);
+  }
   if (keys.signIn && checkSession(keys.bearer, status, body)) {
     return new Error("Your session ended. Unlock your vault to sign in again.");
   }

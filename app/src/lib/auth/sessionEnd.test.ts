@@ -3,7 +3,7 @@
  * The app holds no owner key between prompts, so it never signs in by itself.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { onSessionEnded } from "./signIn";
+import { onSessionEnded, resetSignInMemory } from "./signIn";
 import { getAccount } from "../api";
 import { bundlerRpc } from "../bundler";
 import type { SessionKeys } from "../types";
@@ -27,6 +27,7 @@ const answer = (status: number, body: unknown) =>
 beforeEach(() => {
   fetchMock.mockReset();
   ended.mockReset();
+  resetSignInMemory();
   vi.stubGlobal("fetch", fetchMock);
   stop = onSessionEnded(ended);
 });
@@ -77,11 +78,11 @@ describe.each(requests)("%s request", (_name, request) => {
     expect(ended).not.toHaveBeenCalled();
   });
 
-  it("asks for an update when the auth key is no longer taken", async () => {
+  it("asks for an update when the auth key is no longer taken, and says so to the vault", async () => {
     answer(401, { error_code: "legacy_auth_disabled" });
     await expect(request(legacy)).rejects.toThrow(
       "This version of TotalReclaw is too old for our service. Please update it.",
     );
-    expect(ended).not.toHaveBeenCalled();
+    expect(ended).toHaveBeenCalledWith(legacy.bearer, "ended");
   });
 });

@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import { saveSessionKeys, loadSession, clearSessionKeys, SESSION_MAX_AGE_SECONDS } from "./session-storage";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { saveSessionKeys, loadSession, clearSessionKeys, SESSION_MAX_AGE_SECONDS, markSessionUsed } from "./session-storage";
 import type { SessionKeys } from "../types";
 
 // vitest.config.ts runs this suite under environment: "node" (no jsdom), so
@@ -74,7 +74,7 @@ describe("session-storage (version 2)", () => {
     expect(Object.keys(stored()).sort()).toEqual(
       [
         "access_token", "chainId", "encryptionKey", "eoaAddress", "expires_in", "token_received_at",
-        "unlocked_at", "v", "walletAddress",
+        "unlocked_at", "used_at", "v", "walletAddress",
       ].sort(),
     );
     expect(stored()).toMatchObject({ v: 2, access_token: "tra_stg_T1", expires_in: 86400 });
@@ -83,7 +83,7 @@ describe("session-storage (version 2)", () => {
   it("on a relay without sign-in it holds the auth key, as today", () => {
     saveSessionKeys(legacy());
     expect(Object.keys(stored()).sort()).toEqual(
-      ["auth_key", "chainId", "encryptionKey", "eoaAddress", "unlocked_at", "v", "walletAddress"].sort(),
+      ["auth_key", "chainId", "encryptionKey", "eoaAddress", "unlocked_at", "used_at", "v", "walletAddress"].sort(),
     );
     expect(restored()).toEqual(legacy());
   });
@@ -92,7 +92,7 @@ describe("session-storage (version 2)", () => {
     const tagKeys = { lshSeed: new Uint8Array(32).fill(0x33), dedupKey: new Uint8Array(32).fill(0x44) };
     saveSessionKeys(keys({ tagKeys }));
     expect(Object.keys(stored())).toEqual(expect.arrayContaining(["lshSeed", "dedupKey"]));
-    expect(Object.keys(stored())).toHaveLength(11);
+    expect(Object.keys(stored())).toHaveLength(12);
     expect(restored()!.tagKeys).toEqual(tagKeys);
     saveSessionKeys(keys({ tagKeys: { ...tagKeys, dedupKey: new Uint8Array(16) } }));
     expect(loadSession()).toBeNull();
@@ -103,6 +103,37 @@ describe("session-storage (version 2)", () => {
     expect(loadSession()).toEqual({ ended: "updated" });
     expect(sessionStorage.getItem(OLD_KEY)).toBeNull();
     expect(loadSession()).toBeNull();
+  });
+
+  it("drops both versions when both are there, and hands back the token", () => {
+    saveSessionKeys(keys());
+    sessionStorage.setItem(OLD_KEY, "{}");
+    expect(loadSession()).toEqual({ ended: "updated", token: "tra_stg_T1" });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+    expect(loadSession()).toBeNull();
+  });
+
+  it("ends a session not used for 30 minutes, and hands back the token", () => {
+    saveSessionKeys(keys());
+    const rec = stored();
+    sessionStorage.setItem(KEY, JSON.stringify({ ...rec, used_at: rec.used_at - 30 * 60 - 1 }));
+    expect(loadSession()).toEqual({ ended: "idle", token: "tra_stg_T1" });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("counts the 30 minutes from the last use", () => {
+    vi.useFakeTimers({ now: 0 });
+    saveSessionKeys(keys({ signIn: { receivedAt: 0, expiresIn: 86_400 } }));
+    vi.setSystemTime(20 * 60_000);
+    markSessionUsed();
+    vi.setSystemTime(45 * 60_000);
+    expect(loadSession()).toHaveProperty("keys");
+    vi.useRealTimers();
+  });
+
+  it("says when the tab was unlocked", () => {
+    saveSessionKeys(keys());
+    expect(loadSession()).toMatchObject({ unlockedAt: stored().unlocked_at });
   });
 
   it("clearSessionKeys removes the persisted session", () => {

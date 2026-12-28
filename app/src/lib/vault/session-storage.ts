@@ -25,6 +25,10 @@
  * it shipped; this text describes the model as it actually stands, per G-7
  * of the same spec.)
  *
+ * The two limits of a session (§7) are 30 minutes without use and 8 hours in
+ * all. CryptoContext holds them in an open tab; `loadSession()` holds them at a
+ * reload.
+ *
  * Absolute session max-age (§7): `unlocked_at` is stamped once, at the
  * moment of a real passkey assertion (`saveSessionKeys` is only called from
  * `enterUnlocked`, never on a mere same-tab restore), and is NOT bumped by
@@ -48,6 +52,9 @@ const KEY_LEN = 32;
  */
 export const SESSION_MAX_AGE_SECONDS = 8 * 60 * 60; // 8 hours
 
+/** Idle auto-lock (§7): this long without a use ends the session. */
+export const IDLE_LOCK_MS = 30 * 60 * 1000; // 30 minutes
+
 interface StoredSession {
   v: 2;
   /** Signed in: the token, when it came (Unix seconds) and its lifetime. */
@@ -64,12 +71,14 @@ interface StoredSession {
   dedupKey?: string; // base64
   /** Unix seconds — set once per real passkey assertion, not on refresh. */
   unlocked_at: number;
+  /** Unix seconds of the last use. */
+  used_at: number;
 }
 
 export type LoadedSession =
-  | { keys: SessionKeys }
+  | { keys: SessionKeys; unlockedAt: number }
   /** There was a session and it is over. `token` is to be ended at the relay. */
-  | { ended: "max-age" | "expired" | "updated"; token?: string }
+  | { ended: "max-age" | "idle" | "expired" | "updated"; token?: string }
   | null;
 
 function nowSeconds(): number {
@@ -107,6 +116,7 @@ export function saveSessionKeys(keys: SessionKeys): void {
     walletAddress: keys.walletAddress,
     chainId: keys.chainId,
     unlocked_at: nowSeconds(),
+    used_at: nowSeconds(),
     ...(keys.tagKeys
       ? { lshSeed: bytesToB64(keys.tagKeys.lshSeed), dedupKey: bytesToB64(keys.tagKeys.dedupKey) }
       : {}),
@@ -119,6 +129,18 @@ export function saveSessionKeys(keys: SessionKeys): void {
   }
 }
 
+/** Note a use, so that a reload counts the 30 minutes from it. */
+export function markSessionUsed(): void {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const rec = JSON.parse(raw) as StoredSession;
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...rec, used_at: nowSeconds() }));
+  } catch {
+    // As in saveSessionKeys: without storage there is nothing to restore.
+  }
+}
+
 /**
  * The session of this tab: restored, over (and why), or none. Malformed or
  * corrupt records read as none.
@@ -126,8 +148,11 @@ export function saveSessionKeys(keys: SessionKeys): void {
 export function loadSession(): LoadedSession {
   try {
     if (sessionStorage.getItem(OLD_STORAGE_KEY) !== null) {
-      sessionStorage.removeItem(OLD_STORAGE_KEY);
-      return { ended: "updated" };
+      // Both can be there, after the app went back a version and forward again.
+      const current = sessionStorage.getItem(STORAGE_KEY);
+      clearSessionKeys();
+      const token: unknown = current ? (JSON.parse(current) as Partial<StoredSession>).access_token : undefined;
+      return typeof token === "string" ? { ended: "updated", token } : { ended: "updated" };
     }
     const raw = sessionStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
@@ -141,20 +166,23 @@ export function loadSession(): LoadedSession {
       typeof rec.encryptionKey !== "string" ||
       typeof rec.walletAddress !== "string" ||
       typeof rec.chainId !== "number" ||
-      typeof rec.unlocked_at !== "number"
+      typeof rec.unlocked_at !== "number" ||
+      typeof rec.used_at !== "number"
     ) {
       return null;
     }
     const over =
       nowSeconds() - rec.unlocked_at > SESSION_MAX_AGE_SECONDS
         ? "max-age"
-        : signedIn && nowSeconds() - rec.token_received_at! >= rec.expires_in!
+        : nowSeconds() - rec.used_at > IDLE_LOCK_MS / 1000
+          ? "idle"
+          : signedIn && nowSeconds() - rec.token_received_at! >= rec.expires_in!
           ? "expired"
           : null;
     if (over) {
       sessionStorage.removeItem(STORAGE_KEY);
       // A token past its lifetime needs no sign-out.
-      return over === "max-age" && signedIn ? { ended: over, token: bearer } : { ended: over };
+      return over !== "expired" && signedIn ? { ended: over, token: bearer } : { ended: over };
     }
     const encryptionKey = b64ToBytes(rec.encryptionKey);
     if (encryptionKey.length !== KEY_LEN) return null;
@@ -166,6 +194,7 @@ export function loadSession(): LoadedSession {
       tagKeys = { lshSeed, dedupKey };
     }
     return {
+      unlockedAt: rec.unlocked_at,
       keys: {
         bearer,
         ...(signedIn

@@ -15,6 +15,8 @@ const passkey = vi.hoisted(() => ({
   enrolPasskey: vi.fn(),
   getPrfSecret: vi.fn(),
   ownerKeys: [] as Uint8Array[],
+  /** The requests that had left when each passkey prompt came. */
+  before: [] as string[][],
 }));
 vi.mock("../lib/auth/passkey", async (orig) => ({
   ...(await orig<typeof import("../lib/auth/passkey")>()),
@@ -40,7 +42,7 @@ vi.mock("../lib/crypto", async (orig) => {
 
 const { CryptoProvider, useCrypto } = await import("./CryptoContext");
 const { deriveEoaPrivateKey } = await import("../lib/crypto");
-const { signLogin, resetSignInWait } = await import("../lib/auth/signIn");
+const { signLogin, resetSignInMemory } = await import("../lib/auth/signIn");
 const { getAccount } = await import("../lib/api");
 const { loadVaultRecord, clearLocalRecords } = await import("../lib/vault/idb");
 
@@ -133,12 +135,20 @@ async function lockedDevice() {
   passkey.enrolPasskey.mockClear();
 }
 
+const paths = () => relay.log.map((r) => r.path);
 beforeEach(async () => {
+  passkey.before.length = 0;
   Object.assign(relay, { hasSignIn: true, tokens: 0, loginAnswer: null, dataStatus: 200, dataBody: { error_code: "token_revoked" }, log: [] });
   passkey.ownerKeys.length = 0;
-  passkey.enrolPasskey.mockReset().mockResolvedValue({ credentialId: new Uint8Array(16).fill(9) });
-  passkey.getPrfSecret.mockReset().mockImplementation(async () => ({ prfSecret: new Uint8Array(32).fill(7) }));
-  resetSignInWait();
+  passkey.enrolPasskey.mockReset().mockImplementation(async () => {
+    passkey.before.push(paths());
+    return { credentialId: new Uint8Array(16).fill(9) };
+  });
+  passkey.getPrfSecret.mockReset().mockImplementation(async () => {
+    passkey.before.push(paths());
+    return { prfSecret: new Uint8Array(32).fill(7) };
+  });
+  resetSignInMemory();
   sessionStorage.clear();
   await clearLocalRecords();
   vi.stubGlobal("fetch", vi.fn(relayFetch));
@@ -248,7 +258,7 @@ describe("signed in", () => {
 
   it("the idle lock signs out and says why", async () => {
     await lockedDevice();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     await act(async () => {
       await ctx.unlock();
     });
@@ -335,19 +345,21 @@ describe("a sign-in that does not work", () => {
     expect(relay.log.every((r) => !r.authorization)).toBe(true);
   });
 
-  it("set-up stores nothing and asks for no passkey", async () => {
+  it("set-up stores nothing", async () => {
     await load();
     relay.loginAnswer = { status: 500, body: {} };
     expect((await run(vault))?.name).toBe("SignInError");
-    expect(passkey.enrolPasskey).not.toHaveBeenCalled();
     expect(await loadVaultRecord()).toBeNull();
     expect(passkey.ownerKeys[0].every((b) => b === 0)).toBe(true);
   });
 
   it("a set-up that stops after the sign-in signs out", async () => {
     await load();
-    passkey.enrolPasskey.mockRejectedValueOnce(new Error("cancelled"));
-    await run(vault);
+    const put = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
+      throw new Error("idb down");
+    });
+    expect((await run(vault))?.message).toMatch(/idb down/);
+    put.mockRestore();
     expect(sent("/v1/auth/logout")).toEqual([expect.objectContaining({ authorization: "Bearer tra_stg_T1" })]);
   });
 
@@ -358,6 +370,132 @@ describe("a sign-in that does not work", () => {
     expect(passkey.getPrfSecret).toHaveBeenCalledTimes(1);
     expect((await run(() => ctx.unlock()))?.message).toMatch(/10 minutes/);
     expect(passkey.getPrfSecret).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Safari wants the passkey prompt right after the click, so no sign-in request
+// goes before it. (At set-up and phrase sign-in the account address is asked
+// first, as it was before.)
+describe.each([true, false])("the passkey prompt comes first (relay with sign-in: %s)", (hasSignIn) => {
+  beforeEach(() => {
+    relay.hasSignIn = hasSignIn;
+  });
+
+  it("unlock sends nothing before the prompt", async () => {
+    await lockedDevice();
+    passkey.before.length = 0;
+    await run(() => ctx.unlock());
+    expect(passkey.before).toEqual([[]]);
+  });
+
+  it.each([
+    ["set-up", () => ctx.bootstrap({ mnemonic: PHRASE })],
+    ["phrase sign-in", () => ctx.unlockWithPhrase(PHRASE, { reEnrol: true })],
+  ])("%s", async (_name, enter) => {
+    await load();
+    relay.log.length = 0;
+    expect(await run(enter)).toBeUndefined();
+    expect(passkey.before).toEqual([["/v1/smart-account"], ["/v1/smart-account"]]);
+  });
+});
+
+describe("the 30 minutes and the 8 hours in an open tab", () => {
+  const HOUR = 3_600_000;
+  const at = async (ms: number, event: Event) => {
+    vi.spyOn(Date, "now").mockReturnValue(ms);
+    await act(async () => void (event.type === "visibilitychange" ? document : window).dispatchEvent(event));
+  };
+  async function unlocked() {
+    await lockedDevice();
+    await run(() => ctx.unlock());
+    return Date.now();
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ["visibilitychange", 0.6, /30 minutes/],
+    ["pointerdown", 1, /30 minutes/],
+    ["keydown", 9, /8 hours/],
+    ["visibilitychange", 23, /8 hours/],
+  ])("after a sleep, %s after %s h locks and signs out", async (type, hours, why) => {
+    const start = await unlocked();
+    await at(start + hours * HOUR, new Event(type));
+    expect(ctx.status).toBe("locked");
+    expect(ctx.endedReason).toMatch(why);
+    expect(sent("/v1/auth/logout")).toHaveLength(1);
+  });
+
+  it("after a sleep in a tab that stays in view, locks within a minute", async () => {
+    await lockedDevice();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await act(async () => {
+      await ctx.unlock();
+    });
+    // The clock moves, the timers do not, and nothing is clicked.
+    vi.setSystemTime(Date.now() + HOUR);
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(ctx.status).toBe("locked");
+    expect(ctx.endedReason).toMatch(/30 minutes/);
+  });
+
+  it("a reload after 30 minutes without use finds the vault locked", async () => {
+    await unlocked();
+    const rec = stored();
+    sessionStorage.setItem(SESSION, JSON.stringify({ ...rec, used_at: rec.used_at - 31 * 60 }));
+    await load();
+    expect(ctx.status).toBe("locked");
+    expect(ctx.endedReason).toMatch(/30 minutes/);
+    expect(sent("/v1/auth/logout")).toHaveLength(1);
+  });
+
+  it("a tab in use stays open, and locks at 8 hours", async () => {
+    const start = await unlocked();
+    for (let minutes = 20; minutes < 8 * 60; minutes += 20) await at(start + minutes * 60_000, new Event("pointerdown"));
+    expect(ctx.status).toBe("unlocked");
+    await at(start + 8 * HOUR + 1000, new Event("pointerdown"));
+    expect(ctx.status).toBe("locked");
+    expect(ctx.endedReason).toMatch(/8 hours/);
+  });
+
+  it("after a reload the 8 hours still count from the unlock", async () => {
+    const start = await unlocked();
+    const rec = stored();
+    rec.unlocked_at -= 7 * 3600;
+    sessionStorage.setItem(SESSION, JSON.stringify(rec));
+    await load();
+    await at(start + HOUR + 2000, new Event("pointerdown"));
+    expect(ctx.status).toBe("locked");
+    expect(ctx.endedReason).toMatch(/8 hours/);
+  });
+});
+
+describe("a tab on the auth key that hears that it is too old", () => {
+  const tooOld = { dataStatus: 401, dataBody: { error_code: "legacy_auth_disabled" } };
+
+  it("is locked once; the next unlock signs in", async () => {
+    relay.hasSignIn = false;
+    await lockedDevice();
+    await run(() => ctx.unlock());
+    Object.assign(relay, tooOld);
+    await run(() => getAccount(ctx.keys!));
+    expect(ctx.status).toBe("locked");
+    expect(ctx.endedReason).toMatch(/session was ended/);
+    Object.assign(relay, { hasSignIn: true, dataStatus: 200 });
+    await run(() => ctx.unlock());
+    expect(ctx.keys?.signIn).toBeDefined();
+  });
+
+  it("stays open the second time, so that the request's own text is read", async () => {
+    relay.hasSignIn = false;
+    await lockedDevice();
+    await run(() => ctx.unlock());
+    Object.assign(relay, tooOld);
+    await run(() => getAccount(ctx.keys!));
+    await run(() => ctx.unlock());
+    expect((await run(() => getAccount(ctx.keys!)))?.message).toMatch(/too old/);
+    expect(ctx.status).toBe("unlocked");
   });
 });
 
