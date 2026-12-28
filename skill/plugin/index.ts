@@ -81,7 +81,7 @@ import {
 } from './crypto/crypto.js';
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
 import { SignInFailed } from './billing/relay-login.js';
-import { closeSignIns, loginFor, openSignIn } from './billing/sign-in.js';
+import { closeSignIns, loginFor, openSignIn, ownerKeyOf } from './billing/sign-in.js';
 import { relayFetch } from './billing/relay.js';
 import {
   extractFacts,
@@ -469,7 +469,7 @@ async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> 
     const [client, authHash, saltHex] = [apiClient, computeAuthKeyHash(Buffer.from(authKeyHex, 'hex')), saltCache.toString('hex')];
     openSignIn({
       serverUrl: CONFIG.serverUrl,
-      mnemonic: config.mnemonic,
+      signingKeyHex: ownerKeyOf(config.mnemonic),
       smartAccount: subgraphOwner,
       authKeyHex,
       register: () => client.register(authHash, saltHex, nextRegisterLimit()),

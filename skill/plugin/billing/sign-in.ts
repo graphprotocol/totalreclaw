@@ -18,7 +18,8 @@ const logins = new Map<string, RelayLogin>();
 
 interface Account {
   serverUrl: string;
-  mnemonic: string;
+  /** The owner key that signs: `ownerKeyOf` of the account. */
+  signingKeyHex: () => string;
   smartAccount: string;
   authKeyHex: string;
   /** See `RelayLogin.onFallback`. */
@@ -26,14 +27,19 @@ interface Account {
   log?: (message: string) => void;
 }
 
+const loadCore = () => requireCore('@totalreclaw/core') as Core;
+
+/** The key is derived when a sign-in needs it, and is not kept. */
+export const ownerKeyOf = (phrase: string) => () => loadCore().deriveEoa(phrase).private_key;
+
 /** A sign-in of its own, for a command that closes it itself (pairing). */
 export function newSignIn(account: Account): RelayLogin {
-  const core = requireCore('@totalreclaw/core') as Core;
+  const core = loadCore();
   return new RelayLogin({
     relayUrl: account.serverUrl,
     smartAccount: account.smartAccount,
     authKeyHex: account.authKeyHex,
-    signingKeyHex: () => core.deriveEoa(account.mnemonic).private_key,
+    signingKeyHex: account.signingKeyHex,
     signLogin: typeof core.signLogin === 'function' ? core.signLogin.bind(core) : undefined,
     headers: () => buildRelayHeaders(),
     onFallback: account.register,

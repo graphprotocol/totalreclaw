@@ -62,7 +62,7 @@ import {
   generateContentFingerprintV2,
 } from '../crypto/crypto.js';
 import { createApiClient } from '../billing/api-client.js';
-import { closeSignIns, openSignIn } from '../billing/sign-in.js';
+import { closeSignIns, openSignIn, ownerKeyOf } from '../billing/sign-in.js';
 import {
   encodeFactProtobufKeyed,
   submitFactBatchOnChain,
@@ -283,7 +283,7 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
   const register = () => apiClient.register(authHash, saltHex);
   const login = openSignIn({
     serverUrl: SERVER_URL,
-    mnemonic,
+    signingKeyHex: ownerKeyOf(mnemonic),
     smartAccount: walletAddress,
     authKeyHex,
     register,

@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { closeSignIns, openSignIn } from './sign-in.js';
+import { closeSignIns, openSignIn, ownerKeyOf } from './sign-in.js';
 import { relayFetch, rpcWithRetry } from './relay.js';
 import { SignInFailed } from './relay-login.js';
 
@@ -32,7 +32,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
 const account = () => ({
   serverUrl: BASE,
-  mnemonic: generateMnemonic(wordlist),
+  signingKeyHex: ownerKeyOf(generateMnemonic(wordlist)),
   smartAccount: '0x' + '1'.repeat(40),
   authKeyHex: AUTH_KEY,
   register: async () => {},

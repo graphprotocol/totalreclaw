@@ -68,7 +68,7 @@ import { setRecoveryPhraseOverride } from '../config.js';
 import { encodePng, encodeUnicode } from './pair-qr.js';
 import { deriveKeys, computeAuthKeyHash } from '../crypto/crypto.js';
 import { createApiClient } from '../billing/api-client.js';
-import { newSignIn } from '../billing/sign-in.js';
+import { newSignIn, ownerKeyOf } from '../billing/sign-in.js';
 import type {
   PairCliIo,
   PairCliJsonPayload,
@@ -346,7 +346,7 @@ export async function runRelayPairCli(
             // A relay with sign-in makes the account at the first sign-in.
             const login = newSignIn({
               serverUrl: httpsBase,
-              mnemonic,
+              signingKeyHex: ownerKeyOf(mnemonic),
               smartAccount: await opts.deriveScopeAddress(mnemonic),
               authKeyHex: keys.authKey.toString('hex'),
               register,

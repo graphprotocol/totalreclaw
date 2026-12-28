@@ -90,6 +90,8 @@ async function main() {
   // every other connection.
   let pairings = 0;
   const relay = http.createServer((req, res) => {
+    // A relay without sign-in.
+    if (req.url.startsWith('/v1/auth/')) return void res.writeHead(404).end();
     let asked = '';
     req.on('data', (d) => { asked += d; });
     req.on('end', () => {
