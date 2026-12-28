@@ -13,6 +13,7 @@ interface Core {
 }
 
 const requireCore = createRequire(import.meta.url);
+const accounts = new Map<string, Account>();
 const logins = new Map<string, RelayLogin>();
 
 interface Account {
@@ -42,16 +43,25 @@ export function newSignIn(account: Account): RelayLogin {
 
 /** The process's sign-in of an account. `relayFetch` finds it by the auth key. */
 export function openSignIn(account: Account): RelayLogin {
+  accounts.set(account.authKeyHex, account);
+  return loginOf(account);
+}
+
+function loginOf(account: Account): RelayLogin {
   const login = logins.get(account.authKeyHex) ?? newSignIn(account);
   logins.set(account.authKeyHex, login);
   return login;
 }
 
 export function loginFor(authorization: string | undefined): RelayLogin | undefined {
-  return authorization?.startsWith('Bearer ') ? logins.get(authorization.slice(7)) : undefined;
+  const account = authorization?.startsWith('Bearer ') ? accounts.get(authorization.slice(7)) : undefined;
+  return account && loginOf(account);
 }
 
-/** At the gateway's stop and at the end of a command. */
+/**
+ * At the gateway's stop and at the end of a command. A request that still comes
+ * signs in again.
+ */
 export async function closeSignIns(): Promise<void> {
   const open = [...logins.values()];
   logins.clear();

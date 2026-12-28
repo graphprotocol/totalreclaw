@@ -55,6 +55,13 @@ async function main(): Promise<void> {
   assert.equal(seen.at(-1)!.path, '/v1/auth/logout');
   console.log('ok - requests carry the token, one sign-in, signed out at the end');
 
+  // The gateway's service can start again in the same process.
+  seen.length = 0;
+  await post();
+  assert.equal(seen.at(-1)!.bearer, 'Bearer token-2');
+  await closeSignIns();
+  console.log('ok - a request after the sign-out signs in again');
+
   // A relay without sign-in: as before.
   seen.length = 0;
   challenge = () => json({}, 404);
