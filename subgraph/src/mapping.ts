@@ -31,17 +31,29 @@
  * crafted `victim:uuid` from an attacker just lands in the attacker's own
  * namespace (`attacker:victim:uuid`).
  *
- * The subgraph stores only ciphertext and SHA-256 blind-index hashes; it never
- * sees plaintext.
+ * Index scheme gate (internal#573, design v2.1 section 6): the rule is total.
+ * A payload counts only if the whole of it reads as fields and it has outer
+ * protobuf field 14 (index_scheme) == 1, once. Anything else (no field 14, wrong
+ * wire type, any other value, a second field 14, cut or left-over bytes) creates no
+ * Fact, no BlindIndex rows and has no tombstone effect. There is no liveness
+ * exception. A marked tombstone for an id this subgraph has never seen is
+ * ignored too (it no longer creates an empty Fact row).
+ *
+ * The subgraph stores only ciphertext and blind-index tags; it never sees
+ * plaintext.
  */
 
 import { Address, BigDecimal, BigInt, log } from "@graphprotocol/graph-ts";
 import { Log } from "../generated/EventfulDataEdgeV2/EventfulDataEdgeV2";
 import { Fact, BlindIndex, GlobalState } from "../generated/schema";
-import { decodeFact } from "./protobuf";
+import { decodeFact, isKeyedScheme, isTombstone } from "./protobuf";
 
 const GLOBAL_STATE_ID = "global";
 const INACTIVE_THRESHOLD = BigDecimal.fromString("0.3");
+
+// Honest composite ids are about 79 characters. The other size limits are in
+// protobuf.ts.
+const MAX_FACT_ID_LEN = 128;
 
 /**
  * Parse a subset of ISO 8601 timestamps into Unix seconds (BigInt).
@@ -133,6 +145,20 @@ export function handleLog(event: Log): void {
   let senderHex = sender.toHexString();
 
   let decoded = decodeFact(data);
+  if (decoded.unexpected) {
+    log.warning("V2: skipping a record outside the expected format (tx {})", [event.transaction.hash.toHexString()]);
+    return;
+  }
+
+  // Total rule: no field 14 = 1, no effect at all. Checked before anything
+  // else, including the liveness (decayScore) logic below.
+  if (!isKeyedScheme(decoded)) {
+    log.info("Ignoring unmarked payload (index_scheme {}) in tx {}", [
+      decoded.indexScheme.toString(),
+      event.transaction.hash.toHexString()
+    ]);
+    return;
+  }
 
   // Resolve the client-chosen fact id; fall back to a per-event unique id.
   let payloadId = decoded.id;
@@ -141,6 +167,13 @@ export function handleLog(event: Log): void {
   }
 
   let factId = compositeId(senderHex, payloadId);
+
+  // Honest ids are tens of characters. An id outside the expected format is not
+  // looked up or stored.
+  if (factId.length > MAX_FACT_ID_LEN) {
+    log.warning("V2: skipping a fact id outside the expected format (tx {})", [event.transaction.hash.toHexString()]);
+    return;
+  }
 
   let fact = Fact.load(factId);
   let isNew = fact == null;
@@ -159,6 +192,14 @@ export function handleLog(event: Log): void {
   }
 
   if (fact == null) {
+    // A tombstone cannot create a fact: nothing to deactivate.
+    if (isTombstone(decoded)) {
+      log.info("Ignoring tombstone for unknown fact {} in tx {}", [
+        factId,
+        event.transaction.hash.toHexString()
+      ]);
+      return;
+    }
     fact = new Fact(factId);
   }
 
@@ -170,6 +211,7 @@ export function handleLog(event: Log): void {
   fact!.isActive = decoded.decayScore.ge(INACTIVE_THRESHOLD);
   fact!.contentFp = decoded.contentFp;
   fact!.version = decoded.version;
+  fact!.indexScheme = decoded.indexScheme as i32;
   fact!.blockNumber = event.block.number;
   fact!.timestamp = event.block.timestamp;
   fact!.txHash = event.transaction.hash;
@@ -197,9 +239,22 @@ export function handleLog(event: Log): void {
 
   // Inverted BlindIndex entities for hash_in search, keyed off the composite id.
   let indices = decoded.blindIndices;
+  let seen = new Set<string>();
   for (let i = 0; i < indices.length; i++) {
     let hash = indices[i];
+
     let indexId = factId + "-" + hash;
+
+    // BlindIndex is immutable, so each id is created once. A re-write (forget,
+    // pin, retype) sends the same tags under the same fact id; the fact's own
+    // isActive gates search.
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    // A new row always gets a new id.
+    if (!isNew && BlindIndex.load(indexId) != null) {
+      continue;
+    }
+
     let blindIndex = new BlindIndex(indexId);
     blindIndex.hash = hash;
     blindIndex.fact = factId;
