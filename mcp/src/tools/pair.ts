@@ -61,6 +61,7 @@
  * verbatim port of the plugin equivalents.
  */
 
+import { signInOnce } from '../relay-login-account.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -371,7 +372,8 @@ function writePairedBundleCredentials(
 async function registerUser(
   httpsBase: string,
   authKeyHash: string,
-  saltHex: string,
+  saltHex: string | undefined,
+  timeoutMs?: number,
 ): Promise<string | undefined> {
   const url = `${httpsBase}/v1/register`;
   const response = await fetch(url, {
@@ -381,6 +383,7 @@ async function registerUser(
       auth_key_hash: authKeyHash,
       salt: saltHex,
     }),
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
   if (!response.ok) {
     const body = await response.text().catch(() => '');
@@ -515,8 +518,12 @@ export async function runPairBackgroundTask(opts: {
         // creds and let the next host restart retry register.
         let registeredUserId: string | undefined;
         try {
-          registeredUserId = await registerUser(httpsBase, authKeyHash, saltHex);
-          if (registeredUserId) {
+          const signedIn = (await signInOnce(mnemonic, httpsBase, authKeyHex)) === 'session';
+          if (!signedIn) registeredUserId = await registerUser(httpsBase, authKeyHash, saltHex);
+          if (signedIn) {
+            registeredUserId = authKeyHash.slice(0, 32);
+            log('info', 'pair: signed in');
+          } else if (registeredUserId) {
             log('info', `pair: registered user_id=${registeredUserId.slice(0, 8)}…`);
           } else {
             registeredUserId = authKeyHash.slice(0, 32);
@@ -570,16 +577,20 @@ export async function runPairBackgroundTask(opts: {
       if (preserved.failure) return preserved.failure;
       let written = false;
       try {
-        // NO registerWithServer()/registerUser() call — derived-bundle-v1.md
-        // §4.5's normative rule: a bundle-configured client MUST NOT call
-        // POST /v1/register. The vault is registered by the provisioning
-        // origin (the SPA, which holds the root), which is the only party
-        // able to register correctly.
         try {
           writePairedBundleCredentials(bundle, credentialsPath, replace);
           written = true;
         } catch (writeErr) {
           return writeFailure(writeErr);
+        }
+        // Once, at set-up, also with sign-in: a bundle cannot register later, and
+        // a relay rolled back to a version without sign-in needs the account. The
+        // relay ignores the salt, which a bundle does not have. Best effort.
+        try {
+          await registerUser(httpsBase, computeAuthKeyHash(bundle.vault.auth_key), undefined, 5000);
+        } catch (regErr) {
+          const m = regErr instanceof Error ? regErr.message : String(regErr);
+          log('warn', `pair: /v1/register failed (best-effort): ${m.slice(0, 200)}`);
         }
         log(
           'info',

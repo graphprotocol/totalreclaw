@@ -9,6 +9,7 @@
  * write site uses it.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -80,7 +81,7 @@ function write(
     state: h.state,
     buildConfig: async () =>
       getSubgraphConfig(buildSubgraphOverrides({
-        relayUrl: RELAY, mnemonic: 'x', authKeyHex: 'ab'.repeat(32), walletAddress: WALLET,
+        relayUrl: RELAY, mnemonic: 'x', auth: keyAuth('ab'.repeat(32)), walletAddress: WALLET,
         chainId: 100, dataEdgeAddress: h.state.dataEdgeAddress, chainResolved: true,
       })),
     submit: async (config) => {
@@ -284,7 +285,7 @@ describe('re-fetch through the real billing lookup (no cache, no retries)', () =
       json: async () => ({ tier: 'free', chain_id: 100, data_edge_address: NEW }),
     })) as unknown as typeof fetch;
     const refetch = () => fetchChainConfigWithRetry(
-      { serverUrl: RELAY, smartAccountAddress: WALLET, authKeyHex: 'ab'.repeat(32), fallbackChainId: 100, fetchImpl },
+      { serverUrl: RELAY, smartAccountAddress: WALLET, auth: keyAuth('ab'.repeat(32)), fallbackChainId: 100, fetchImpl },
       { attempts: 1, timeoutMs: 8000, backoffMs: [] },
     );
     const r = await write(h, [payload('a')], { acceptedEdge: NEW, refetch });
@@ -297,7 +298,7 @@ describe('re-fetch through the real billing lookup (no cache, no retries)', () =
     const h = harness();
     const fetchImpl = jest.fn(async () => ({ ok: false, status: 503, json: async () => ({}) })) as unknown as typeof fetch;
     const refetch = () => fetchChainConfigWithRetry(
-      { serverUrl: RELAY, smartAccountAddress: WALLET, authKeyHex: 'ab'.repeat(32), fallbackChainId: 100, fetchImpl, onBillingUnavailable: () => {} },
+      { serverUrl: RELAY, smartAccountAddress: WALLET, auth: keyAuth('ab'.repeat(32)), fallbackChainId: 100, fetchImpl, onBillingUnavailable: () => {} },
       { attempts: 1, timeoutMs: 8000, backoffMs: [] },
     );
     await expect(write(h, [payload('a')], { acceptedEdge: NEW, refetch })).rejects.toMatchObject({ message: 'Failed to send user operation' });

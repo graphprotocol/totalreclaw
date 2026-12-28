@@ -17,6 +17,7 @@
  * separator when present — never a hardcoded one.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import { handleStatus } from '../src/tools/status';
 import { handleAccount } from '../src/tools/account';
 
@@ -63,7 +64,7 @@ afterEach(() => {
 
 async function statusJson(): Promise<Record<string, unknown>> {
   const res = await handleStatus(
-    { serverUrl: 'http://x', authKeyHex: 'aa' },
+    { serverUrl: 'http://x', auth: keyAuth('aa') },
     { wallet_address: '0xabc' },
   );
   return JSON.parse(res.content[0].text);
@@ -72,7 +73,7 @@ async function statusJson(): Promise<Record<string, unknown>> {
 async function accountJson(): Promise<Record<string, unknown>> {
   const res = await handleAccount({
     serverUrl: 'http://x',
-    authKeyHex: 'aa',
+    auth: keyAuth('aa'),
     walletAddress: '0xabc',
     getFactCount: async () => 5,
   });

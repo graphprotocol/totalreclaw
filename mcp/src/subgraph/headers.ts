@@ -6,7 +6,8 @@
  * come through here.
  *
  * Only the Smart Account address (public on-chain) is sent as the wallet
- * header, same as the Python client; the auth key stays in `Authorization`.
+ * header, same as the Python client; `Authorization` is added by the sign-in
+ * (`../relay-login.ts`) when the request goes out.
  */
 
 import { getClientId } from '../client-id.js';
@@ -21,13 +22,11 @@ export const INDEX_SCHEME_VALUE = '1';
 /** Headers of the bundler and paymaster calls. */
 export function buildBundlerHeaders(opts: {
   walletAddress?: string;
-  authKeyHex?: string;
 }): Record<string, string> {
   const headers: Record<string, string> = {
     'X-TotalReclaw-Client': getClientId(),
     [INDEX_SCHEME_HEADER]: INDEX_SCHEME_VALUE,
   };
-  if (opts.authKeyHex) headers['Authorization'] = `Bearer ${opts.authKeyHex}`;
   if (opts.walletAddress) headers['X-Wallet-Address'] = opts.walletAddress;
   return headers;
 }
@@ -35,7 +34,6 @@ export function buildBundlerHeaders(opts: {
 export function buildSubgraphHeaders(opts: {
   /** Smart Account address the request is for (the owner the query filters on). */
   walletAddress?: string;
-  authKeyHex?: string;
 }): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -43,6 +41,5 @@ export function buildSubgraphHeaders(opts: {
     [INDEX_SCHEME_HEADER]: INDEX_SCHEME_VALUE,
   };
   if (opts.walletAddress) headers['X-Wallet-Address'] = opts.walletAddress;
-  if (opts.authKeyHex) headers['Authorization'] = `Bearer ${opts.authKeyHex}`;
   return headers;
 }

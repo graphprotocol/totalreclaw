@@ -9,7 +9,7 @@
  * checked. No network is reached.
  */
 
-const httpCalls: Array<{ url?: string; opts?: { fetchOptions?: { headers?: Record<string, string> } } }> = [];
+const httpCalls: Array<{ url?: string; opts?: { fetchFn?: typeof fetch; fetchOptions?: { headers?: Record<string, string> } } }> = [];
 
 jest.mock('viem', () => {
   const actual = jest.requireActual('viem');
@@ -23,6 +23,7 @@ jest.mock('viem', () => {
   };
 });
 
+import { keyAuth } from './helpers/key-auth';
 import { buildBundlerHeaders, INDEX_SCHEME_HEADER, INDEX_SCHEME_VALUE } from '../src/subgraph/headers';
 import { submitFactOnChain, submitFactBatchOnChain, type SubgraphStoreConfig } from '../src/subgraph/store';
 import { fx } from './helpers/keyed-fixture';
@@ -38,7 +39,7 @@ function config(): SubgraphStoreConfig {
     chainId: 100,
     dataEdgeAddress: '0xC445af1D4EB9fce4e1E61fE96ea7B8feBF03c5ca',
     entryPointAddress: '0x0000000071727De22E5E9d8BAf0edAc6f37da032',
-    authKeyHex: AUTH,
+    auth: keyAuth(AUTH),
     walletAddress: SA,
   };
 }
@@ -46,12 +47,12 @@ function config(): SubgraphStoreConfig {
 beforeEach(() => { httpCalls.length = 0; });
 
 describe('buildBundlerHeaders', () => {
-  test('has the scheme header, the client id, the wallet and the auth key', () => {
-    const h = buildBundlerHeaders({ walletAddress: SA, authKeyHex: AUTH });
+  test('has the scheme header, the client id and the wallet, and no credential', () => {
+    const h = buildBundlerHeaders({ walletAddress: SA });
     expect(h[INDEX_SCHEME_HEADER]).toBe(INDEX_SCHEME_VALUE);
     expect(h['X-TotalReclaw-Client']).toBeTruthy();
     expect(h['X-Wallet-Address']).toBe(SA);
-    expect(h['Authorization']).toBe(`Bearer ${AUTH}`);
+    expect(h['Authorization']).toBeUndefined();
   });
   test('the scheme header is present with no options at all', () => {
     expect(buildBundlerHeaders({})[INDEX_SCHEME_HEADER]).toBe('1');
@@ -66,7 +67,18 @@ describe('submit functions pass the scheme header to the bundler transport', () 
     expect(bundlerCalls().length).toBeGreaterThan(0);
     for (const c of bundlerCalls()) {
       expect(c.opts!.fetchOptions!.headers![INDEX_SCHEME_HEADER]).toBe('1');
-      expect(c.opts!.fetchOptions!.headers!['Authorization']).toBe(`Bearer ${AUTH}`);
+    }
+    // The credential is added by the transport's fetch, at the time of each request.
+    const realFetch = globalThis.fetch;
+    const stub = jest.fn(async () => new Response('{}'));
+    globalThis.fetch = stub as typeof fetch;
+    try {
+      for (const c of bundlerCalls()) await c.opts!.fetchFn!(c.url!, { method: 'POST', headers: c.opts!.fetchOptions!.headers, body: '{}' });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    for (const [, init] of stub.mock.calls as unknown as Array<[string, RequestInit]>) {
+      expect((init.headers as Record<string, string>)['Authorization']).toBe(`Bearer ${AUTH}`);
     }
   });
 

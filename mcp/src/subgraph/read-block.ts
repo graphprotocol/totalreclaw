@@ -30,6 +30,7 @@ const RATE_LIMIT_CEILING_S = 3_600;
 const RATE_LIMIT_DEFAULT_S = 300;
 
 /** Non-2xx answer from `POST /v1/subgraph`. */
+import { isSignInRefusal } from '../relay-login.js';
 export class RelayReadError extends Error {
   readonly statusCode: number;
   readonly errorCode: string | null;
@@ -387,6 +388,8 @@ export class RelayReadFailed extends RelayReadError {
 export function readFailureCause(err: unknown): string {
   // Refused as too old: the refusal's own words say what to do.
   if (err instanceof RelayReadBlocked && err.kind === 'too_old') return err.message;
+  // A refused sign-in says what to do.
+  if (err instanceof RelayReadError && isSignInRefusal(err.errorCode) && err.relayMessage) return err.relayMessage;
   if (err instanceof RelayReadError) {
     return err.statusCode
       ? `the TotalReclaw service answered with an error (HTTP ${err.statusCode})`

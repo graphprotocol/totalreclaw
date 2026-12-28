@@ -160,8 +160,9 @@ async function startServer(): Promise<void> {
 }
 
 beforeAll(async () => {
+  // These mocks are a relay without the login routes.
   globalThis.fetch = (async (input: unknown) =>
-    new Response(
+    String(input).includes('/v1/auth/') ? new Response('', { status: 404 }) : new Response(
       JSON.stringify(
         String(input).includes('/v1/billing/status')
           ? { tier: 'free', chain_id: 100, data_edge_address: '0x2222222222222222222222222222222222222222' }

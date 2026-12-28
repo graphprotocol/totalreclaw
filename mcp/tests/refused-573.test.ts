@@ -3,6 +3,7 @@
  * against a fake `fetch`.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,7 +53,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-const search = () => searchSubgraph(SA, TAGS, 10, RELAY, AUTH);
+const search = () => searchSubgraph(SA, TAGS, 10, RELAY, keyAuth(AUTH));
 
 describe('426 client_unsupported', () => {
   test('a search fails with the update message, never as an empty result', async () => {
@@ -67,8 +68,8 @@ describe('426 client_unsupported', () => {
   });
 
   test('the lookups of forget and pin fail with it too', async () => {
-    await expect(fetchFactForForget(SA, '11111111-1111-4111-8111-111111111111', RELAY, AUTH)).rejects.toThrow(TOO_OLD);
-    await expect(lookupFactIndexScheme(SA, '11111111-1111-4111-8111-111111111111', RELAY, AUTH)).rejects.toThrow(TOO_OLD);
+    await expect(fetchFactForForget(SA, '11111111-1111-4111-8111-111111111111', RELAY, keyAuth(AUTH))).rejects.toThrow(TOO_OLD);
+    await expect(lookupFactIndexScheme(SA, '11111111-1111-4111-8111-111111111111', RELAY, keyAuth(AUTH))).rejects.toThrow(TOO_OLD);
   });
 
   test('for an hour nothing more is sent; then the relay is asked again', async () => {
@@ -182,7 +183,7 @@ const config = (): SubgraphStoreConfig => ({
   relayUrl: RELAY, mnemonic: fx.meta.mnemonic, cachePath: '/nonexistent', chainId: 100,
   dataEdgeAddress: '0xE7a4D2677B686e13775Ba9092631089e35F0BB91',
   entryPointAddress: '0x0000000071727De22E5E9d8BAf0edAc6f37da032',
-  authKeyHex: AUTH, walletAddress: SA,
+  auth: keyAuth(AUTH), walletAddress: SA,
 });
 
 const record = (id: string) => encodeFactProtobufKeyed({

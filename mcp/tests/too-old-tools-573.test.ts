@@ -39,6 +39,7 @@ beforeAll(async () => {
     const url = String(input);
     const json = (body: unknown, status = 200) =>
       new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    if (url.includes('/v1/auth/')) return json({}, 404); // These mocks are a relay without the login routes.
     if (url.includes('/v1/subgraph')) return json({ error_code: 'client_unsupported' }, 426);
     if (url.includes('/v1/billing/status')) {
       return json({ tier: 'free', chain_id: 100, data_edge_address: '0x2222222222222222222222222222222222222222' });

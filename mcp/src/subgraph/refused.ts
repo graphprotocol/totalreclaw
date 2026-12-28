@@ -9,6 +9,7 @@
  * bad write. The client works on, and the same payload is not sent again.
  */
 
+import { SignInFailed, type RelayAuth } from '../relay-login.js';
 import { RelayReadBlocked } from './read-block.js';
 
 export const TOO_OLD =
@@ -40,6 +41,20 @@ export class WriteRejected extends Error {
     super(REJECTED[code]);
     this.name = 'WriteRejected';
   }
+}
+
+/** The words of a sign-in that stood in the way of a write. */
+export function signInRefusalIn(error: unknown): string | undefined {
+  return signInFailureIn(error)?.message;
+}
+
+export function signInFailureIn(error: unknown): SignInFailed | undefined {
+  let cur: unknown = error;
+  for (let depth = 0; cur && typeof cur === 'object' && depth < 10; depth++) {
+    if (cur instanceof SignInFailed) return cur;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return undefined;
 }
 
 type Route = 'subgraph' | 'bundler';
@@ -120,11 +135,11 @@ async function note(response: Response, url: string, sent: unknown): Promise<Cli
 }
 
 /** `fetch` for a search: throws while, and when, the client is refused. */
-export async function relayFetch(url: string, init: RequestInit): Promise<Response> {
+export async function relayFetch(url: string, init: RequestInit, auth?: RelayAuth): Promise<Response> {
   const route = routeOf(url);
   const done = route ? await admit(route) : undefined;
   try {
-    const response = await fetch(url, init);
+    const response = await (auth ? auth.fetch(url, init) : fetch(url, init));
     const refusal = await note(response, url, init.body);
     if (refusal instanceof ClientTooOld) throw refusal;
     return response;
@@ -140,14 +155,32 @@ export async function relayFetch(url: string, init: RequestInit): Promise<Respon
  */
 export function relayAnswers(inner: typeof fetch): { fetch: typeof fetch; errorFor(error: unknown): unknown } {
   let refusal: ClientTooOld | WriteRejected | undefined;
+  let signIn: SignInFailed | undefined;
+  // A send of the operation got past the sign-in, so it may have left.
+  let sent = false;
   return {
     fetch: async (input, init) => {
-      const response = await inner(input, init);
+      const send = typeof init?.body === 'string' && init.body.includes('"eth_sendUserOperation"');
+      let response: Response;
+      try {
+        response = await inner(input, init);
+      } catch (error) {
+        const failed = signInFailureIn(error);
+        if (failed) signIn = failed;
+        else if (send) sent = true;
+        throw error;
+      }
+      if (send) sent = true;
+      // The sign-in works again: what fails from here on is not its doing.
+      signIn = undefined;
       refusal = (await note(response, String(input), init?.body)) ?? refusal;
       return response;
     },
-    errorFor: (error) =>
-      refusal && !(error as { userOpSent?: unknown } | null)?.userOpSent ? refusal : error,
+    errorFor: (error) => {
+      // viem counts its tries as sends; none of them passed the sign-in.
+      if (signIn && !sent) return signIn;
+      return refusal && !(error as { userOpSent?: unknown } | null)?.userOpSent ? refusal : error;
+    },
   };
 }
 

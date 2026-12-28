@@ -81,7 +81,7 @@ export async function handleStatus(
   args: unknown,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const serverUrl = ctx.serverUrl ?? '';
-  const authKey = ctx.authKeyHex ?? '';
+  const auth = ctx.auth;
   const input = args as Record<string, unknown>;
   const walletAddress = input?.wallet_address as string;
 
@@ -100,14 +100,13 @@ export async function handleStatus(
     const url = `${serverUrl.replace(/\/+$/, '')}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddress)}`;
 
     const headers: Record<string, string> = {
-      'Authorization': `Bearer ${authKey}`,
       'Content-Type': 'application/json',
       'X-TotalReclaw-Client': getClientId(),
     };
     // Forward QA / observability session tag when set — see internal#127.
     const sid = getSessionId();
     if (sid) headers['X-TotalReclaw-Session'] = sid;
-    const response = await fetch(url, {
+    const response = await (auth?.fetch ?? fetch)(url, {
       method: 'GET',
       headers,
       signal: AbortSignal.timeout(10_000),

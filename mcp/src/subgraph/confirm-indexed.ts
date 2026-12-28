@@ -15,6 +15,7 @@
  * key, or any decrypted blob.
  */
 
+import type { RelayAuth } from '../relay-login.js';
 import { relayFetch } from './refused.js';
 import { buildSubgraphHeaders } from './headers.js';
 import { confirmLookupParse, confirmLookupQuery, lookupIds } from './fact-ids.js';
@@ -36,7 +37,7 @@ export interface ConfirmIndexedOptions {
   expect?: 'active' | 'inactive';
   /** Required: subgraph URL. Caller passes either `${relayUrl}/v1/subgraph` or `TOTALRECLAW_SUBGRAPH_URL`. */
   subgraphUrl: string;
-  authKeyHex?: string;
+  auth?: RelayAuth;
   /** Smart Account address; sent as X-Wallet-Address so the relay routes the read by tier (#513). */
   walletAddress: string;
   /** Test injection. */
@@ -72,7 +73,6 @@ export async function confirmIndexed(
 
   const headers = buildSubgraphHeaders({
     walletAddress: options.walletAddress,
-    authKeyHex: options.authKeyHex,
   });
 
   const body = JSON.stringify({ query, variables: { ids, owner: owner.toLowerCase() } });
@@ -80,7 +80,7 @@ export async function confirmIndexed(
   const poster =
     options.poster ??
     (async (url, b, h) => {
-      const r = await relayFetch(url, { method: 'POST', headers: h, body: b });
+      const r = await relayFetch(url, { method: 'POST', headers: h, body: b }, options.auth);
       return { ok: r.ok, status: r.status, text: () => r.text() };
     });
 

@@ -192,7 +192,12 @@ export function createCredentialActivator<S>(deps: ActivatorDeps<S>): Credential
       // tries again, as after a reload.
       if (phase === 'startup' && !(err instanceof Error && err.name === 'BundleLookupFailedError')) throw err;
       const msg = err instanceof Error ? err.message : String(err);
-      deps.setUnusable({ reason: 'activation_failed', message: ACTIVATION_FAILED_MESSAGE });
+      // A refused sign-in says what to do.
+      const why = (err as { signInRefusal?: unknown }).signInRefusal;
+      deps.setUnusable({
+        reason: 'activation_failed',
+        message: typeof why === 'string' ? `${ACTIVATION_FAILED_MESSAGE} ${why}` : ACTIVATION_FAILED_MESSAGE,
+      });
       drop();
       // Possibly transient (network): Trigger B retries after the cooldown.
       lastFailureAt = now();

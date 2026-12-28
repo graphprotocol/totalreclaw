@@ -8,18 +8,19 @@
  *
  * Not every field is populated for every call — a handler reads only the
  * fields it needs (e.g.
- * the billing handlers use `ctx.serverUrl` + `ctx.authKeyHex`). This keeps a
+ * the billing handlers use `ctx.serverUrl` + `ctx.auth`). This keeps a
  * single predictable signature across the whole tool surface instead of the
  * per-handler positional/options variance the server used to carry.
  */
 
+import type { RelayAuth } from '../relay-login.js';
 import type { PhraseWarning } from '../subgraph/phrase.js';
 
 export interface ToolContext {
   /** Relay base URL for billing/account/upgrade calls. */
   serverUrl?: string;
-  /** Hex-encoded auth key for relay `Authorization: Bearer` headers. */
-  authKeyHex?: string;
+  /** The account's relay sign-in; absent without an account. */
+  auth?: RelayAuth;
   /** Smart Account address (managed service) — used for billing + support. */
   walletAddress?: string | null;
   /**

@@ -11,7 +11,7 @@
  */
 
 import { busyIn, busyMessage } from '../subgraph/relay-busy.js';
-import { refusalIn } from '../subgraph/refused.js';
+import { refusalIn, signInRefusalIn } from '../subgraph/refused.js';
 
 /** viem's "HTTP request failed." and "took too long" for a request to the relay, in plain words. */
 function relayLost(error: unknown): string | null {
@@ -64,6 +64,8 @@ export function rethrowIfQuota(error: unknown): void {
 export function shortErrorMessage(error: unknown): string {
   const refusal = refusalIn(error);
   if (refusal) return refusal.message;
+  const signIn = signInRefusalIn(error);
+  if (signIn) return signIn;
   const busy = busyIn(error);
   if (busy) return busyMessage(busy);
   const lost = relayLost(error);

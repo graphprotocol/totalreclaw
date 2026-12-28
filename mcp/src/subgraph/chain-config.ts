@@ -9,6 +9,7 @@
  * was retired, so the local default here is 100, not 84532.
  */
 
+import type { RelayAuth } from '../relay-login.js';
 import { DEFAULT_DATA_EDGE_ADDRESS, type SubgraphStoreConfig } from './store.js';
 
 /** Default chain when billing is silent — Gnosis mainnet (single-chain, both tiers). */
@@ -76,7 +77,7 @@ export interface WriteConfigInput {
   mnemonic?: string;
   /** Bundle-mode signing key — 64 lowercase hex chars, no `0x` prefix. */
   ownerPrivateKeyHex?: string;
-  authKeyHex: string;
+  auth: RelayAuth;
   walletAddress: string;
   chainId: number;
   dataEdgeAddress?: string;
@@ -109,7 +110,7 @@ export function buildSubgraphOverrides(
   }
   const overrides: Partial<SubgraphStoreConfig> = {
     relayUrl: input.relayUrl,
-    authKeyHex: input.authKeyHex,
+    auth: input.auth,
     walletAddress: input.walletAddress,
   };
 
@@ -166,6 +167,8 @@ export function buildSubgraphOverrides(
  * See `billingResolved`'s own doc comment.
  */
 export interface FetchedChainConfig extends ResolvedChainConfig {
+  /** Why the relay refused the sign-in, in words for the user. */
+  signInRefusal?: string;
   /**
    * True iff the billing endpoint responded 200 with parseable JSON —
    * `resolveChainConfig` actually ran against real billing data (even if
@@ -182,8 +185,8 @@ export interface FetchedChainConfig extends ResolvedChainConfig {
 export interface FetchChainConfigOptions {
   serverUrl: string;
   smartAccountAddress: string;
-  authKeyHex: string;
-  /** Extra headers (client id, session tag, …) merged with Authorization. */
+  auth: RelayAuth;
+  /** Extra headers (client id, session tag, …). */
   headers?: Record<string, string>;
   /** Chain id to return when the billing call fails/is unreachable. */
   fallbackChainId: number;
@@ -207,15 +210,13 @@ const DEFAULT_BILLING_TIMEOUT_MS = 5000;
 export async function fetchChainConfig(
   opts: FetchChainConfigOptions,
 ): Promise<FetchedChainConfig> {
-  const doFetch = opts.fetchImpl ?? fetch;
+  const doFetch = opts.fetchImpl ?? opts.auth.fetch;
+  let signInRefusal: string | undefined;
   try {
     const billingUrl = `${opts.serverUrl.replace(/\/+$/, '')}/v1/billing/status?wallet_address=${encodeURIComponent(opts.smartAccountAddress)}`;
     const resp = await doFetch(billingUrl, {
       method: 'GET',
-      headers: {
-        ...(opts.headers ?? {}),
-        Authorization: `Bearer ${opts.authKeyHex}`,
-      },
+      headers: { ...(opts.headers ?? {}) },
       signal: AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_BILLING_TIMEOUT_MS),
     });
     if (resp.ok) {
@@ -228,12 +229,14 @@ export async function fetchChainConfig(
       opts.onResolved?.(billing, resolved);
       return { ...resolved, billingResolved: true };
     }
+    const body = await Promise.resolve().then(() => resp.json()).catch(() => null) as { sign_in?: unknown; message?: unknown } | null;
+    if (body?.sign_in === true && typeof body.message === 'string') signInRefusal = body.message;
     opts.onBillingUnavailable?.(`billing responded HTTP ${resp.status}`);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     opts.onBillingUnavailable?.(`billing fetch failed: ${msg}`);
   }
-  return { chainId: opts.fallbackChainId, dataEdgeAddress: undefined, billingResolved: false };
+  return { chainId: opts.fallbackChainId, dataEdgeAddress: undefined, billingResolved: false, signInRefusal };
 }
 
 // ---------------------------------------------------------------------------
@@ -259,7 +262,7 @@ export async function fetchChainConfig(
 
 /** A bundle account could not start because the relay did not answer. It is tried again. */
 export class BundleLookupFailedError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly signInRefusal?: string) {
     super(message);
     this.name = 'BundleLookupFailedError';
   }
@@ -272,6 +275,8 @@ export interface AssertDataEdgeResolvableOptions {
   envDataEdgeOverride: string | undefined;
   /** Relay base URL, for the error message only. */
   serverUrl: string;
+  /** From `fetchChainConfig`'s result: shown in place of the billing message. */
+  signInRefusal?: string;
 }
 
 /**
@@ -284,6 +289,7 @@ export interface AssertDataEdgeResolvableOptions {
  */
 export function assertDataEdgeResolvable(opts: AssertDataEdgeResolvableOptions): void {
   if (opts.billingResolved || opts.envDataEdgeOverride) return;
+  if (opts.signInRefusal) throw new BundleLookupFailedError(opts.signInRefusal, opts.signInRefusal);
   throw new BundleLookupFailedError(
     'derived-bundle-v1: cannot resolve environment DataEdge — refusing to guess the production ' +
       `default (${DEFAULT_DATA_EDGE_ADDRESS}). The billing lookup to ` +
@@ -396,9 +402,9 @@ export async function lookupAfterRegistration(
 
 /** Thrown when a write is attempted with no confirmed DataEdge for this relay. */
 export class DataEdgeUnresolvedError extends Error {
-  constructor(serverUrl: string) {
+  constructor(serverUrl: string, signInRefusal?: string) {
     super(
-      'The TotalReclaw service could not be reached or answered with an error, so nothing was changed. ' +
+      signInRefusal ? `Nothing was changed. ${signInRefusal}` : 'The TotalReclaw service could not be reached or answered with an error, so nothing was changed. ' +
         'Try again in a minute. If it fails again, check the internet connection.',
     );
     this.name = 'DataEdgeUnresolvedError';
@@ -430,7 +436,7 @@ export async function ensureWriteChainResolved(
   if (!p) {
     p = (async () => {
       const r = await refetch();
-      if (!r.billingResolved) throw new DataEdgeUnresolvedError(serverUrl);
+      if (!r.billingResolved) throw new DataEdgeUnresolvedError(serverUrl, r.signInRefusal);
       state.chainId = r.chainId;
       state.dataEdgeAddress = r.dataEdgeAddress;
       state.chainResolved = true;

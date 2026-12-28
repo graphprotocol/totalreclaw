@@ -11,6 +11,7 @@
  * second half runs the ops against the in-memory subgraph of each shape.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -94,7 +95,7 @@ function harness(opts: { cache?: RecentWrites; blob?: string } = {}) {
     fetchIndexScheme: createIndexSchemeLookup({
       owner: OWNER,
       cache,
-      lookupSubgraph: (id) => { order.push('guard'); return lookupFactIndexScheme(OWNER, id, RELAY, 'ab'.repeat(32)); },
+      lookupSubgraph: (id) => { order.push('guard'); return lookupFactIndexScheme(OWNER, id, RELAY, keyAuth('ab'.repeat(32))); },
     }),
     generateIndices: async () => ({ blindIndices: MOCK_KEYED_TAGS, encryptedEmbedding: 'e' }),
   };
@@ -306,14 +307,14 @@ function liveHarness() {
     contentFingerprint: () => 'ab'.repeat(32),
     fetchFactById: createRewriteLookup({
       owner: OWNER, cache, retry: { totalMs: 0 }, log: () => {},
-      lookupSubgraph: (id) => lookupFactById(OWNER, id, RELAY, AUTH),
+      lookupSubgraph: (id) => lookupFactById(OWNER, id, RELAY, keyAuth(AUTH)),
     }),
     decryptBlob: UNHEX,
     encryptBlob: hex,
     submitBatch: async (p) => { submitted.push(p); return { txHash: '0xabc', success: true }; },
     fetchIndexScheme: createIndexSchemeLookup({
       owner: OWNER, cache,
-      lookupSubgraph: (id) => lookupFactIndexScheme(OWNER, id, RELAY, AUTH),
+      lookupSubgraph: (id) => lookupFactIndexScheme(OWNER, id, RELAY, keyAuth(AUTH)),
     }),
     generateIndices: async () => ({ blindIndices: MOCK_KEYED_TAGS, encryptedEmbedding: 'e' }),
   };
@@ -338,7 +339,7 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('guard on DataEdge %s', (version) =
 
   test('the guard finds the fact by its payload id: ids from core, scoped by owner', async () => {
     sg.add({ payloadId: ID, owner: OWNER, indexScheme: 1 });
-    expect(await lookupFactIndexScheme(OWNER, ID, RELAY, AUTH)).toBe(1);
+    expect(await lookupFactIndexScheme(OWNER, ID, RELAY, keyAuth(AUTH))).toBe(1);
     const q = sg.requests.at(-1)!;
     expect(q.query).toContain('indexScheme');
     expect(q.variables.owner).toBe(OWNER.toLowerCase());
@@ -347,22 +348,22 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('guard on DataEdge %s', (version) =
 
   test('an unkeyed fact (scheme 0) does not pass the guard', async () => {
     sg.add({ payloadId: ID, owner: OWNER, indexScheme: 0 });
-    expect(await lookupFactIndexScheme(OWNER, ID, RELAY, AUTH)).not.toBe(1);
+    expect(await lookupFactIndexScheme(OWNER, ID, RELAY, keyAuth(AUTH))).not.toBe(1);
   });
 
   test('a fact the subgraph gives no scheme is from an older version', async () => {
     sg.add({ payloadId: ID, owner: OWNER });
-    expect(await lookupFactIndexScheme(OWNER, ID, RELAY, AUTH)).toBe(0);
+    expect(await lookupFactIndexScheme(OWNER, ID, RELAY, keyAuth(AUTH))).toBe(0);
   });
 
   test('a fact the subgraph does not return is refused', async () => {
     sg.add({ payloadId: ID, owner: OTHER, indexScheme: 1 });
-    expect(await lookupFactIndexScheme(OWNER, ID, RELAY, AUTH)).toBeNull();
+    expect(await lookupFactIndexScheme(OWNER, ID, RELAY, keyAuth(AUTH))).toBeNull();
   });
 
   test("another account's id throws before any request", async () => {
     const before = sg.requests.length;
-    await expect(lookupFactIndexScheme(OWNER, `${OTHER}:${ID}`, RELAY, AUTH)).rejects.toBeInstanceOf(FactIdError);
+    await expect(lookupFactIndexScheme(OWNER, `${OTHER}:${ID}`, RELAY, keyAuth(AUTH))).rejects.toBeInstanceOf(FactIdError);
     expect(sg.requests.length).toBe(before);
   });
 
@@ -417,12 +418,12 @@ describe('indexScheme appears in exactly one query', () => {
     const { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, getSubgraphFactCount, lookupFactById, fetchFactForForget } =
       await import('../src/subgraph/search');
     answer = () => ({ body: { data: { blindIndexes: [], facts: [], fact: null, globalStates: [] } } });
-    await searchSubgraph(OWNER, ['t'], 10, RELAY, 'ab');
-    await searchSubgraphBroadened(OWNER, 10, RELAY, 'ab');
-    await getOwnerFactCount(OWNER, RELAY, 'ab');
-    await getSubgraphFactCount(OWNER, RELAY, 'ab');
-    await lookupFactById(OWNER, 'id', RELAY, 'ab');
-    await fetchFactForForget(OWNER, 'id', RELAY, 'ab');
+    await searchSubgraph(OWNER, ['t'], 10, RELAY, keyAuth('ab'));
+    await searchSubgraphBroadened(OWNER, 10, RELAY, keyAuth('ab'));
+    await getOwnerFactCount(OWNER, RELAY, keyAuth('ab'));
+    await getSubgraphFactCount(OWNER, RELAY, keyAuth('ab'));
+    await lookupFactById(OWNER, 'id', RELAY, keyAuth('ab'));
+    await fetchFactForForget(OWNER, 'id', RELAY, keyAuth('ab'));
     expect(sent.length).toBeGreaterThan(5);
     expect(sent.filter((s) => s.query.includes('indexScheme'))).toEqual([]);
   });

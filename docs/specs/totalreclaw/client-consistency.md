@@ -159,9 +159,10 @@ tool gives a fixed message, and only a confirmed replace pairing changes the fil
    that address may not be shown (DataEdge V1 takes a record's owner from the record).
    Under `session-key` (not shipped) the owner key is absent, so
    the address is `account.smart_account`, checked against `grant.account`.
-3. `POST /v1/register` MUST NOT be called. The vault is registered by the provisioning
-   origin, which holds the root and is the only party able to register correctly.
-   Provisioning a bundle for a never-registered vault is a provisioning-origin bug.
+3. `POST /v1/register` is called once at set-up (pairing, phrase-to-bundle migration),
+   best effort, with the auth key hash and no salt, also with sign-in; 404 or 410 is
+   fine. A bundle cannot register later, and a relay without sign-in needs the account.
+   It MUST NOT be called at any other time.
 4. Relay authentication uses `SHA-256(vault.auth_key)` exactly as in the phrase path.
 5. No value under `vault` or `signing.private_key` may be logged, printed, or included
    in an exception message.
@@ -203,11 +204,26 @@ status; MCP and the parked clients inherit this frozen contract when they implem
 
 | Endpoint | Method | Auth | Purpose |
 |----------|--------|------|---------|
-| `POST /v1/register` | POST | None | Register user |
+| `POST /v1/auth/challenge`, `/login`, `/logout` | POST | None / signature / Bearer | Sign-in (see below) |
+| `POST /v1/register` | POST | None | Register user (only where the relay has no sign-in) |
 | `POST /v1/bundler` | POST | Bearer + X-Wallet-Address | Submit UserOp (JSON-RPC proxy to Pimlico) |
 | `POST /v1/subgraph` | POST | Bearer | GraphQL query (proxy to The Graph) |
 | `GET /v1/billing/status?wallet_address=<addr>` | GET | Bearer | Billing status + feature flags |
 | `POST /v1/billing/checkout` | POST | Bearer | Create Stripe checkout |
+
+### Relay Sign-in
+
+The owner key (a bundle's signing key) signs the relay's challenge (core `signLogin`), and
+every relay call carries the access token that comes back. The token stays in memory. A
+relay that answers 404 on the challenge route gets the sign-in with the auth key, as before,
+and so does an install whose core has no `signLogin` (a release must not ship such a core).
+A write that the sign-in stops (refused, limited, or the relay not reached) is reported as
+not sent, with the reason; automatic capture keeps the facts and does not count a refusal.
+A process that had signed in and falls back registers its phrase account once first: a
+relay without sign-in knows only registered accounts.
+The shared table `tests/parity/fixtures/login-session-v1.json` is the contract: every client
+with sign-in runs it. In the code so far: the MCP server (`mcp/src/relay-login.ts`, no MCP
+imports); not released.
 
 ### Relay Read-Error Contract (#662)
 

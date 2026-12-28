@@ -6,6 +6,7 @@
  * fixture; nothing is printed.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import { KeyedTagger } from '../src/subgraph/keyed-tags';
 import { LSHHasher } from '../src/subgraph/lsh';
 import { searchSubgraph } from '../src/subgraph/search';
@@ -168,7 +169,7 @@ describe('nothing to search for', () => {
     const fetch = jest.fn();
     globalThis.fetch = fetch as unknown as typeof globalThis.fetch;
     try {
-      await expect(searchSubgraph('0x' + '11'.repeat(20), [], 10, 'https://relay.test', 'ab'.repeat(32))).resolves.toEqual([]);
+      await expect(searchSubgraph('0x' + '11'.repeat(20), [], 10, 'https://relay.test', keyAuth('ab'.repeat(32)))).resolves.toEqual([]);
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       globalThis.fetch = realFetch;
