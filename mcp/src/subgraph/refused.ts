@@ -9,7 +9,7 @@
  * bad write. The client works on, and the same payload is not sent again.
  */
 
-import { isSignInRefusal, type RelayAuth } from '../relay-login.js';
+import type { RelayAuth } from '../relay-login.js';
 import { RelayReadBlocked } from './read-block.js';
 
 export const TOO_OLD =
@@ -163,9 +163,9 @@ export function relayAnswers(inner: typeof fetch): { fetch: typeof fetch; errorF
     fetch: async (input, init) => {
       const response = await inner(input, init);
       refusal = (await note(response, String(input), init?.body)) ?? refusal;
-      if (response.status === 401 && routeOf(String(input))) {
-        const body = await response.clone().json().catch(() => null) as { error_code?: unknown; message?: unknown } | null;
-        if (isSignInRefusal(body?.error_code) && typeof body?.message === 'string') {
+      if (!response.ok && routeOf(String(input))) {
+        const body = await response.clone().json().catch(() => null) as { sign_in?: unknown; message?: unknown } | null;
+        if (body?.sign_in === true && typeof body.message === 'string') {
           refusal = new SignInRefusedWrite(body.message);
         }
       }

@@ -16,6 +16,7 @@ export function relayLoginOf(account: {
   authKeyHex: string;
   signingKeyHex: () => string;
   headers: () => Record<string, string>;
+  onFallback?: () => Promise<unknown>;
 }): RelayLogin {
   const { signLogin } = require('@totalreclaw/core') as { signLogin?: (c: string, k: string, u: string) => string };
   return new RelayLogin({
@@ -24,6 +25,7 @@ export function relayLoginOf(account: {
     authKeyHex: account.authKeyHex,
     signingKeyHex: account.signingKeyHex,
     headers: account.headers,
+    onFallback: account.onFallback,
     signLogin: typeof signLogin === 'function' ? signLogin : undefined,
     log: (line) => console.error(`TotalReclaw: ${line}`),
   });

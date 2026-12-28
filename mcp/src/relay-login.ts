@@ -18,6 +18,12 @@ export interface RelayLoginOptions {
   authKeyHex: string;
   /** The owner key (or a bundle's signing key), 64 hex characters; asked for at each sign-in. */
   signingKeyHex: () => string;
+  /**
+   * Run once when a process that had signed in goes back to the auth key (the
+   * relay went back to a version without sign-in). Such a relay knows only
+   * accounts that registered. A failure is ignored.
+   */
+  onFallback?: () => Promise<unknown>;
   /** Core `signLogin`; absent with an older core, which signs in as before. */
   signLogin?: (challengeJson: string, privateKeyHex: string, relayUrl: string) => string;
   /** Headers of the sign-in and sign-out requests (client id and so on). */
@@ -82,8 +88,9 @@ class SignInRefused extends Error {
   }
 }
 
+/** An answer this client writes itself: the sign-in stands in the way, whatever the status. */
 function errorResponse(status: number, code: string, message: string, retryAfterS?: number): Response {
-  const body: Record<string, unknown> = { success: false, error: code, error_code: code, error_message: message, message };
+  const body: Record<string, unknown> = { success: false, error: code, error_code: code, error_message: message, message, sign_in: true };
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (retryAfterS !== undefined) {
     body.retry_after = retryAfterS;
@@ -114,6 +121,7 @@ export class RelayLogin {
   private noSignerSaid = false;
   /** Why the relay or the sign-in last refused, until a sign-in works. */
   private refusal?: string;
+  private hadSession = false;
   private readonly base: string;
 
   constructor(private readonly options: RelayLoginOptions) {
@@ -227,6 +235,10 @@ export class RelayLogin {
       this.failure = undefined;
       this.failures = 0;
       this.refusal = undefined;
+      if (!credential.token && this.hadSession) {
+        this.hadSession = false;
+        await this.options.onFallback?.().catch(() => {});
+      }
       return credential;
     } catch (error) {
       // An early renewal is only an optimisation: the old token still works.
@@ -331,6 +343,7 @@ export class RelayLogin {
     // Renewed at 90 percent, spread so that processes started together do not sign in together.
     this.session = { token, renewAt: now + lifetime * (0.85 + 0.1 * random()), expiresAt: now + lifetime };
     this.legacyUntil = 0;
+    this.hadSession = true;
     return { bearer: token, token };
   }
 

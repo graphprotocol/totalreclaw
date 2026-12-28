@@ -19,6 +19,7 @@ const core = require('@totalreclaw/core') as {
 const PHRASE = `${'abandon '.repeat(11)}about`; // public BIP-39 test vector
 const TOKEN = 'tra_stg_' + 'T'.repeat(43);
 
+/** How the sign-in fails: a refusal code, the login limit, or a proxy's error page. */
 async function relay(refuse?: string) {
   const requests: Array<{ path: string; authorization?: string; body: string }> = [];
   let host = '';
@@ -33,6 +34,14 @@ async function relay(refuse?: string) {
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify(value));
       };
+      if (route === '/v1/auth/challenge' && refuse === 'rate_limited') {
+        res.statusCode = 429;
+        return json({ success: false, error_code: refuse, retry_after: 900 });
+      }
+      if (route === '/v1/auth/challenge' && refuse === 'page') {
+        res.statusCode = 502;
+        return res.end('<html>Bad gateway</html>');
+      }
       if (route === '/v1/auth/challenge') {
         return json({ success: true, nonce, domain: host, chain_id: 100, expiry: 1893456000, expires_in: 300 });
       }
@@ -105,8 +114,8 @@ test.each(['phrase', 'bundle'] as const)('a %s signs in with its own key and sig
   }
 }, 60_000);
 
-test('a refused sign-in: every tool says why, and nothing is sent with a credential', async () => {
-  const service = await relay('smart_account_mismatch');
+test.each(['smart_account_mismatch', 'rate_limited', 'page'])('a sign-in that fails (%s): no tool reports an empty vault, nothing is sent with a credential', async (how) => {
+  const service = await relay(how);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-login-'));
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'dist', 'index.js')], {
     env: { PATH: process.env.PATH ?? '', HOME: home, TOTALRECLAW_SERVER_URL: service.url, TOTALRECLAW_RECOVERY_PHRASE: PHRASE },
@@ -128,13 +137,25 @@ test('a refused sign-in: every tool says why, and nothing is sent with a credent
   };
   try {
     send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '0' } } });
+    const said: Record<string, string> = {};
     for (const [id, name, args] of [
       [2, 'totalreclaw_status', {}],
       [3, 'totalreclaw_recall', { query: 'coffee' }],
       [4, 'totalreclaw_remember', { fact: 'The user drinks green tea.' }],
+      [5, 'totalreclaw_export', {}],
+      [6, 'totalreclaw_forget', { fact_id: '00000000-0000-4000-8000-000000000001' }],
     ] as const) {
-      const said = await answer(id, name, args);
-      expect(said).toContain('works out another account. Check the relay address');
+      said[name] = await answer(id, name, args);
+      console.log(how, name, said[name]!.slice(0, 400));
+    }
+    expect(said.totalreclaw_recall).not.toContain('"memories":[]');
+    expect(said.totalreclaw_remember).not.toContain('"success":true');
+    // A write names the sign-in as the reason, whatever it failed with.
+    expect(said.totalreclaw_remember).toContain(
+      how === 'rate_limited' ? 'Too many sign-ins' : how === 'page' ? 'Sign-in failed (HTTP 502)' : 'works out another account',
+    );
+    if (how === 'smart_account_mismatch') {
+      for (const text of Object.values(said)) expect(text).toContain('works out another account');
     }
     expect(service.requests.filter((r) => r.authorization)).toEqual([]);
   } finally {

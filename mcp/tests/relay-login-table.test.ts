@@ -111,3 +111,29 @@ test.each(table.cases)('$name', async ({ steps, core_without_login }) => {
     expect(Object.entries(relay).filter(([, left]) => Array.isArray(left) && left.length > 0)).toEqual([]);
   }
 });
+
+// Such a relay knows only accounts that registered, and a sign-in does not register.
+test('a relay that goes back to no sign-in: the account is registered once, before the repeat', async () => {
+  const order: string[] = [];
+  let challenge = 0;
+  globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
+    const url = String(input);
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+    if (url.endsWith('/challenge')) {
+      return ++challenge === 1
+        ? json(200, { nonce: '0x' + 'ab'.repeat(32), domain: 'relay.test', chain_id: 100, expiry: 1893456000 })
+        : json(404, {});
+    }
+    if (url.endsWith('/login')) return json(200, { access_token: 'tra_stg_T1', expires_in: 86400 });
+    const key = (init.headers as Record<string, string>).Authorization === `Bearer ${AUTH_KEY}`;
+    order.push(key ? 'key' : 'token');
+    return order.length === 1 ? json(200, {}) : key ? json(200, {}) : json(401, { error: 'Invalid credentials' });
+  }) as typeof fetch;
+  const login = new RelayLogin({
+    relayUrl: RELAY, smartAccount: '0x' + '11'.repeat(20), authKeyHex: AUTH_KEY,
+    signingKeyHex: () => SIGNING_KEY, signLogin: () => '00',
+    onFallback: async () => void order.push('register'),
+  });
+  for (let i = 0; i < 3; i++) await login.fetch(`${RELAY}/v1/subgraph`, { method: 'POST' });
+  expect(order).toEqual(['token', 'token', 'register', 'key', 'key']);
+});

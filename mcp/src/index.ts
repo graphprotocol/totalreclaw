@@ -628,11 +628,14 @@ async function initSubgraphState(
     authKeyHex: Buffer.from(authKey).toString('hex'),
     signingKeyHex: () => ownerKeyOfPhrase(mnemonic),
     headers: buildRelayHeaders,
+    onFallback: () => registerAccount(),
   });
+  const registerAccount = () =>
+    registerWithServer(SERVER_URL, computeAuthKeyHash(authKey), Buffer.from(salt).toString('hex'), 5000);
   // A relay with sign-in makes the account at the first sign-in; only one without it is registered with.
   const register = async () => {
     if ((await login.ready()) === 'legacy') {
-      await registerWithServer(SERVER_URL, computeAuthKeyHash(authKey), Buffer.from(salt).toString('hex'), 5000);
+      await registerAccount();
     }
   };
   let registered = false;
@@ -2437,10 +2440,12 @@ async function handleForgetSubgraph(
         );
       } catch (lookupErr) {
         logWriteError('Forget existence check failed', lookupErr);
+        const signIn = state.login.problem();
         return forgetLookupFailedResponse({
           reason: 'reads_unavailable',
           complete: false,
           user_note: forgetCore().forgetUserNote(false, 'reads_unavailable'),
+          ...(signIn ? { error: 'sign_in_failed', message: signIn, user_note: `Nothing was deleted. ${signIn}` } : {}),
           ...(refusalIn(lookupErr) ? { error: 'client_unsupported', message: TOO_OLD, user_note: `Nothing was deleted. ${TOO_OLD}` } : {}),
           ...(lookupErr instanceof RelayReadBlocked && lookupErr.retryAfterS !== null
             ? { retry_after: lookupErr.retryAfterS }

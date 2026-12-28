@@ -215,7 +215,10 @@ status; MCP and the parked clients inherit this frozen contract when they implem
 
 The owner key (a bundle's signing key) signs the relay's challenge (core `signLogin`), and
 every relay call carries the access token that comes back. The token stays in memory. A
-relay that answers 404 on the challenge route gets the sign-in with the auth key, as before.
+relay that answers 404 on the challenge route gets the sign-in with the auth key, as before,
+and so does an install whose core has no `signLogin` (a release must not ship such a core).
+A process that had signed in and falls back registers its phrase account once first: a
+relay without sign-in knows only registered accounts.
 The shared table `tests/parity/fixtures/login-session-v1.json` is the contract: every client
 with sign-in runs it. In the code so far: the MCP server (`mcp/src/relay-login.ts`, no MCP
 imports); not released.

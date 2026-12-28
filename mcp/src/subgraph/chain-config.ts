@@ -9,7 +9,6 @@
  * was retired, so the local default here is 100, not 84532.
  */
 
-import { isSignInRefusal } from '../relay-login.js';
 import type { RelayAuth } from '../relay-login.js';
 import { DEFAULT_DATA_EDGE_ADDRESS, type SubgraphStoreConfig } from './store.js';
 
@@ -230,8 +229,8 @@ export async function fetchChainConfig(
       opts.onResolved?.(billing, resolved);
       return { ...resolved, billingResolved: true };
     }
-    const body = await Promise.resolve().then(() => resp.json()).catch(() => null) as { error_code?: unknown; message?: unknown } | null;
-    if (isSignInRefusal(body?.error_code) && typeof body?.message === 'string') signInRefusal = body.message;
+    const body = await Promise.resolve().then(() => resp.json()).catch(() => null) as { sign_in?: unknown; message?: unknown } | null;
+    if (body?.sign_in === true && typeof body.message === 'string') signInRefusal = body.message;
     opts.onBillingUnavailable?.(`billing responded HTTP ${resp.status}`);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
