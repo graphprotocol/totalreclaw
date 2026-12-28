@@ -25,7 +25,7 @@ async def _one(payload: bytes) -> str:
     return await userop.build_and_send_userop(
         sender=S, eoa_address="0x" + "22" * 20, eoa_private_key=KEY,
         protobuf_payload=payload, relay_url="http://relay.test",
-        auth_key_hex="ab" * 32, wallet_address=S, chain_id=100,
+        auth="ab" * 32, wallet_address=S, chain_id=100,
     )
 
 

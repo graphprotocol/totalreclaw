@@ -34,7 +34,7 @@ import random
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional, Union
 
 import httpx
 from eth_hash.auto import keccak
@@ -46,6 +46,7 @@ from .grant import (
     encode_install_signature,
     sign_digest,
 )
+from .relay_login import RelayLogin, as_login
 from .unreachable import UnusableAnswer, ask, stop_if_silent
 from .relay import (
     INDEX_SCHEME_HEADER,
@@ -889,16 +890,16 @@ def sign_user_op_hash(
 async def _relay_rpc(
     http: httpx.AsyncClient,
     relay_url: str,
-    headers: dict,
+    headers: "_RelayHeaders",
     method: str,
     params: list,
     rpc_id: int = 1,
 ) -> dict:
     """Send a JSON-RPC request to the relay bundler endpoint."""
     def post(**kw):
-        return http.post(
+        return headers.auth.send(lambda h: http.post(
             f"{relay_url}/v1/bundler",
-            headers=headers,
+            headers=h,
             json={
                 "jsonrpc": "2.0",
                 "method": method,
@@ -906,7 +907,7 @@ async def _relay_rpc(
                 "id": rpc_id,
             },
             **kw,
-        )
+        ), headers, getattr(headers, "sending", None))
 
     with bundler_route(relay_url, method) as note:
         # Only the requests before a send are bounded: a send that gets no
@@ -954,13 +955,23 @@ class Fate(NamedTuple):
     terminal: bool = False
 
 
+class _RelayHeaders(dict):
+    """The request headers without ``Authorization``, and who gives that."""
+
+    def __init__(self, auth: RelayLogin, headers: dict):
+        super().__init__(headers)
+        self.auth = auth
+        #: Set around the send of a write (see ``RelayLogin.send``).
+        self.sending: Optional[Callable[[bool], None]] = None
+
+
 @dataclass
 class _Ctx:
     """Per-call connection data (never logged)."""
 
     sender: str
     relay_url: str
-    headers: dict
+    headers: "_RelayHeaders"
     chain_id: int
     rpc_url: str
 
@@ -1349,7 +1360,7 @@ def _park(
 async def settle_pending_writes(
     sender: str,
     relay_url: str,
-    auth_key_hex: str,
+    auth: "Union[RelayLogin, str]",
     wallet_address: str,
     chain_id: int = 84532,
     client_id: str = "python-client",
@@ -1373,7 +1384,7 @@ async def settle_pending_writes(
     next write would do."""
     can_send = eoa_private_key is not None and eoa_address is not None
     relay_url = relay_url.rstrip("/")
-    ctx = _make_ctx(sender, relay_url, auth_key_hex, wallet_address, chain_id, client_id, session_id)
+    ctx = _make_ctx(sender, relay_url, auth, wallet_address, chain_id, client_id, session_id)
     deadline = _Deadline(profile, deadline_s, batch=False)
     lost: list = []
     lock = await _get_sender_lock(sender)
@@ -1391,7 +1402,7 @@ async def settle_pending_writes(
     if lost:
         await _resend_lost(lost, dict(
             sender=sender, eoa_address=eoa_address, eoa_private_key=eoa_private_key,
-            relay_url=relay_url, auth_key_hex=auth_key_hex, wallet_address=wallet_address,
+            relay_url=relay_url, auth=auth, wallet_address=wallet_address,
             chain_id=chain_id, client_id=client_id, session_id=session_id,
             data_edge_address=data_edge_address, profile=profile,
         ))
@@ -1437,7 +1448,7 @@ async def _resend_lost(lost: list, base: dict) -> None:
 async def resolve_op_fate(
     sender: str,
     relay_url: str,
-    auth_key_hex: str,
+    auth: "Union[RelayLogin, str]",
     wallet_address: str,
     hashes: list[str],
     nonce: int,
@@ -1450,7 +1461,7 @@ async def resolve_op_fate(
     :class:`UserOpAmbiguousError` (read-only; sends nothing, takes no lock).
     The drain uses it to decide whether "maybe stored" facts were stored."""
     ctx = _make_ctx(
-        sender, relay_url.rstrip("/"), auth_key_hex, wallet_address,
+        sender, relay_url.rstrip("/"), auth, wallet_address,
         chain_id, client_id, session_id,
     )
     async with httpx.AsyncClient(timeout=30.0) as http:
@@ -1460,7 +1471,7 @@ async def resolve_op_fate(
 def _make_ctx(
     sender: str,
     relay_url: str,
-    auth_key_hex: str,
+    auth: "Union[RelayLogin, str]",
     wallet_address: str,
     chain_id: int,
     client_id: str,
@@ -1468,14 +1479,14 @@ def _make_ctx(
 ) -> _Ctx:
     headers = {
         "Content-Type": "application/json",
-        "Authorization": f"Bearer {auth_key_hex}",
         "X-TotalReclaw-Client": _client_header_value(client_id),
         "X-Wallet-Address": wallet_address,
         INDEX_SCHEME_HEADER: INDEX_SCHEME_VALUE,
     }
     if session_id:
         headers["X-TotalReclaw-Session"] = session_id
-    return _Ctx(sender, relay_url, headers, chain_id, _rpc_url_for_chain(chain_id))
+    return _Ctx(sender, relay_url, _RelayHeaders(as_login(auth, relay_url), headers),
+                chain_id, _rpc_url_for_chain(chain_id))
 
 
 # ---------------------------------------------------------------------------
@@ -1609,10 +1620,14 @@ async def _build_sign_send(
     # The block the op can first land in: fate lookups scan logs from here.
     att["sent_block"] = await _eth_block_number(http, ctx.rpc_url)
 
+    # Sign in first if the token is gone: a sign-in that fails here has sent nothing.
+    await ctx.headers.auth.header()
+
     # Submit the signed UserOp to the bundler.
     if not may_send(fact_ids):  # no await between this and the send
         raise _SendBlocked("A forget stopped this write before it was sent.")
     att["sending"] = True
+    ctx.headers.sending = lambda out: att.__setitem__("sending", out)
     try:
         send_data = await _relay_rpc(
             http, ctx.relay_url, ctx.headers, "eth_sendUserOperation",
@@ -1624,6 +1639,9 @@ async def _build_sign_send(
     except asyncio.CancelledError:
         raise
     except Exception as exc:
+        if getattr(exc, "refused_before_send", False):
+            att["sending"] = False
+            raise           # turned away, and the new sign-in failed
         if _is_shutdown_error(exc):
             raise           # att["sending"] stays True: the caller tracks the attempt
         err = _jsonrpc_error_from_http(exc)
@@ -1847,7 +1865,7 @@ async def _submit_userop(**kw) -> str:
     stop_if_silent(sending=True)  # before anything is built or sent
     lost: list = []
     keys = (
-        "sender", "eoa_address", "eoa_private_key", "relay_url", "auth_key_hex",
+        "sender", "eoa_address", "eoa_private_key", "relay_url", "auth",
         "wallet_address", "chain_id", "client_id", "session_id", "data_edge_address", "profile",
     )
     try:
@@ -1874,7 +1892,7 @@ async def _submit_userop_once(
     eoa_private_key: bytes,
     payloads: list[bytes],
     relay_url: str,
-    auth_key_hex: str,
+    auth: "Union[RelayLogin, str]",
     wallet_address: str,
     chain_id: int,
     client_id: str,
@@ -1895,7 +1913,7 @@ async def _submit_userop_once(
         raise ValueError(f"confirm must be 'accept', 'receipt' or 'executed', got {confirm!r}")
     deadline = _Deadline(profile, deadline_s, batch=batch)
     relay_url = relay_url.rstrip("/")
-    ctx = _make_ctx(sender, relay_url, auth_key_hex, wallet_address, chain_id, client_id, session_id)
+    ctx = _make_ctx(sender, relay_url, auth, wallet_address, chain_id, client_id, session_id)
     facts = list(fact_ids or [])
     key = sender.lower()
     lock = await _get_sender_lock(sender)
@@ -2224,7 +2242,7 @@ async def build_and_send_userop(
     eoa_private_key: bytes,
     protobuf_payload: bytes,
     relay_url: str,
-    auth_key_hex: str,
+    auth: "Union[RelayLogin, str]",
     wallet_address: str,
     chain_id: int = 84532,
     client_id: str = "python-client",
@@ -2251,8 +2269,8 @@ async def build_and_send_userop(
         Encrypted protobuf payload to store on-chain.
     relay_url : str
         TotalReclaw relay URL (e.g. https://api.totalreclaw.xyz).
-    auth_key_hex : str
-        HKDF auth key in hex for Bearer auth.
+    auth : RelayLogin or str
+        Gives the Authorization header. A string is a recovery key.
     wallet_address : str
         Smart Account address for X-Wallet-Address header.
     chain_id : int
@@ -2294,7 +2312,7 @@ async def build_and_send_userop(
     return await _submit_userop(
         kind="single", sender=sender, eoa_address=eoa_address,
         eoa_private_key=eoa_private_key, payloads=[protobuf_payload],
-        relay_url=relay_url, auth_key_hex=auth_key_hex,
+        relay_url=relay_url, auth=auth,
         wallet_address=wallet_address, chain_id=chain_id, client_id=client_id,
         session_id=session_id, data_edge_address=data_edge_address,
         confirm=confirm, profile=profile, deadline_s=deadline_s,
@@ -2308,7 +2326,7 @@ async def build_and_send_userop_batch(
     eoa_private_key: bytes,
     protobuf_payloads: list[bytes],
     relay_url: str,
-    auth_key_hex: str,
+    auth: "Union[RelayLogin, str]",
     wallet_address: str,
     chain_id: int = 84532,
     client_id: str = "python-client",
@@ -2357,7 +2375,7 @@ async def build_and_send_userop_batch(
     return await _submit_userop(
         kind="batch", sender=sender, eoa_address=eoa_address,
         eoa_private_key=eoa_private_key, payloads=list(protobuf_payloads),
-        relay_url=relay_url, auth_key_hex=auth_key_hex,
+        relay_url=relay_url, auth=auth,
         wallet_address=wallet_address, chain_id=chain_id, client_id=client_id,
         session_id=session_id, data_edge_address=data_edge_address,
         confirm="receipt", profile=profile, deadline_s=deadline_s,

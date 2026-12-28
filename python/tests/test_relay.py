@@ -1,5 +1,7 @@
 """Tests for TotalReclaw relay client."""
 import httpx
+import asyncio
+
 import pytest
 from unittest.mock import AsyncMock, patch
 
@@ -33,7 +35,9 @@ class TestRelayClient:
 
     def test_base_headers(self, client):
         headers = client._base_headers()
-        assert headers["Authorization"] == "Bearer abc123"
+        # Added for each request by client.auth, not kept in the headers.
+        assert "Authorization" not in headers
+        assert asyncio.run(client.auth.header()) == "Bearer abc123"
         # Header now carries an observability version suffix:
         # `python-client/<version>`. The relay buckets on the part before
         # the first `/`, so we assert the prefix, not an exact match.

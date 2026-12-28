@@ -188,3 +188,4 @@ include = ["totalreclaw*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+markers = ["sign_in: run with relay sign-in on"]

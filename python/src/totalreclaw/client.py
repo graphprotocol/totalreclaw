@@ -37,6 +37,7 @@ from .crypto import (
 from . import blind_tags
 from .lsh import LSHHasher
 from .phrase_account import account_from_phrase, phrase_problem
+from .relay_login import SignInFailed
 from .relay import (
     RelayClient,
     BillingStatus,
@@ -477,7 +478,6 @@ class TotalReclaw:
         self._keys = derive_keys_from_mnemonic(self._mnemonic)
         self._lsh_seed = derive_lsh_seed(self._mnemonic, self._keys.salt)
         self._lsh_hasher: Optional[LSHHasher] = None
-        self._auth_key_hex = self._keys.auth_key.hex()
         resolved_url = server_url or relay_url or _default_relay_url()
         self._relay_url = resolved_url
 
@@ -502,10 +502,11 @@ class TotalReclaw:
         self.account_note: Optional[str] = None
         self._relay = RelayClient(
             relay_url=resolved_url,
-            auth_key_hex=self._auth_key_hex,
+            auth_key_hex=self._keys.auth_key.hex(),
             wallet_address=self._wallet_address,
             is_test=is_test,
             session_id=session_id,
+            signing_key=self._signing_priv_key,
         )
         self._registered = False
         # Chain ID is auto-detected from billing tier on first write. Pro
@@ -614,7 +615,6 @@ class TotalReclaw:
         )
         self._lsh_seed = bundle.vault.lsh_seed
         self._lsh_hasher: Optional[LSHHasher] = None
-        self._auth_key_hex = self._keys.auth_key.hex()
         resolved_url = server_url or _default_relay_url()
         self._relay_url = resolved_url
 
@@ -636,10 +636,11 @@ class TotalReclaw:
 
         self._relay = RelayClient(
             relay_url=resolved_url,
-            auth_key_hex=self._auth_key_hex,
+            auth_key_hex=self._keys.auth_key.hex(),
             wallet_address=self._wallet_address,
             is_test=is_test,
             session_id=session_id,
+            signing_key=self._signing_priv_key,
         )
         self._registered = False
 
@@ -720,18 +721,17 @@ class TotalReclaw:
         await self._ensure_address()
         sa = self._wallet_address
         headers: dict[str, str] = {
-            "Authorization": f"Bearer {self._auth_key_hex}",
             "X-TotalReclaw-Client": _client_header_value(self._relay.client_id),
         }
         if self._relay.session_id:
             headers["X-TotalReclaw-Session"] = self._relay.session_id
         try:
             async with _httpx.AsyncClient(timeout=CHAIN_ID_AUTODETECT_TIMEOUT_SECONDS) as http:
-                resp = await http.get(
+                resp = await self._relay.auth.send(lambda h: http.get(
                     f"{self._relay.relay_url.rstrip('/')}/v1/billing/status",
                     params={"wallet_address": sa},
-                    headers=headers,
-                )
+                    headers=h,
+                ), headers)
             if resp.status_code != 200:
                 return None
             new = _data_edge_from_billing(resp.json())
@@ -768,6 +768,9 @@ class TotalReclaw:
         if self._mnemonic is None:
             return
         try:
+            # A signed-in client has its account from the sign-in.
+            if await self._relay.auth.signed_in():
+                return
             await self.register()
         except Exception:
             # Best-effort — relay may be unreachable; will retry on next call.
@@ -790,9 +793,11 @@ class TotalReclaw:
           the MCP/TS client needs an equivalent ``chain_id`` upgrade.
 
         Errors from the billing endpoint (network, auth, malformed JSON)
-        are swallowed — we fall back to the free-tier chain so the client
-        is usable offline. The result is cached on the client for the
-        lifetime of the instance.
+        are swallowed — we fall back to chain 100 (a bundle: its own chain)
+        so the client is usable, and a phrase client asks again at the next
+        call. A successful
+        answer is cached for the lifetime of the instance. A refused sign-in
+        is raised.
 
         Without authoritative resolution, Pro users' Python writes were
         signed for Base Sepolia but the relay routed them to Gnosis,
@@ -824,7 +829,7 @@ class TotalReclaw:
         default whenever this fallback engages, so the risk is at least
         visible instead of silent.
         """
-        if self._chain_id_resolved:
+        if self._chain_id_resolved and not self._chain_lookup_to_repeat:
             return self._chain_id
         await self._ensure_address()
         sa = self._wallet_address
@@ -835,7 +840,6 @@ class TotalReclaw:
         relay_url = self._relay.relay_url.rstrip("/")
         billing_url = f"{relay_url}/v1/billing/status"
         headers: dict[str, str] = {
-            "Authorization": f"Bearer {self._auth_key_hex}",
             "X-TotalReclaw-Client": _client_header_value(self._relay.client_id),
         }
         session_id = self._relay.session_id
@@ -847,11 +851,11 @@ class TotalReclaw:
             async with _httpx.AsyncClient(
                 timeout=CHAIN_ID_AUTODETECT_TIMEOUT_SECONDS,
             ) as http:
-                resp = await http.get(
+                resp = await self._relay.auth.send(lambda h: http.get(
                     billing_url,
                     params={"wallet_address": sa},
-                    headers=headers,
-                )
+                    headers=h,
+                ), headers)
             if resp.status_code == 200:
                 payload = resp.json()
                 self._chain_id = _chain_id_from_billing(payload)
@@ -860,6 +864,10 @@ class TotalReclaw:
             else:
                 billing_fetch_failed = True
                 self._chain_id = self._chain_id_fallback()
+        except (SignInFailed, RelayClientTooOld) as exc:
+            # Not a billing failure: the user must see it; asked again later.
+            exc.nothing_sent = True  # so a 429 here is waited for like any other
+            raise
         except Exception:
             # Best-effort — network, timeout, or auth issues all fall back
             # to a safe default. Matches the MCP "silently default" contract
@@ -924,19 +932,23 @@ class TotalReclaw:
 
     def _chain_id_fallback(self) -> int:
         """Chain id to use when the billing lookup fails or returns a
-        non-200. Mnemonic-mode clients have no better source than
-        DEFAULT_CHAIN_ID_FREE (their __init__-seeded value, preserved here
-        rather than re-asserted, so this is a no-op for them). A
-        bundle-configured client seeds ``self._chain_id`` from
-        ``bundle.account.chain_id`` at construction and never had it
-        overwritten before this lookup ran — this returns that value
-        unchanged rather than clobbering it with the free-tier default.
+        non-200. A phrase client takes the one chain the relay writes to
+        (100): one failed request must not send a write to the retired chain.
+        A bundle-configured client keeps ``bundle.account.chain_id``.
         """
+        if self._mnemonic is not None:
+            return DEFAULT_CHAIN_ID_PRO
         return self._chain_id
+
+    @property
+    def _chain_lookup_to_repeat(self) -> bool:
+        """The last lookup of a phrase client failed, so what it has is only the
+        default and must not stick. A bundle carries its own chain."""
+        return self._billing_fetch_failed and self._mnemonic is not None
 
     async def _ensure_chain_id(self) -> int:
         """Lazily resolve chain_id if not yet done."""
-        if not self._chain_id_resolved:
+        if not self._chain_id_resolved or self._chain_lookup_to_repeat:
             await self.resolve_chain_id()
         return self._chain_id
 
@@ -1132,7 +1144,7 @@ class TotalReclaw:
         await settle_pending_writes(
             self._wallet_address,
             relay_url=self._relay.relay_url,
-            auth_key_hex=self._relay.auth_key_hex or "",
+            auth=self._relay.auth,
             wallet_address=self._wallet_address,
             chain_id=chain_id,
             client_id=self._relay.client_id,
@@ -1159,7 +1171,7 @@ class TotalReclaw:
         fate = await resolve_op_fate(
             self._wallet_address,
             relay_url=self._relay.relay_url,
-            auth_key_hex=self._relay.auth_key_hex or "",
+            auth=self._relay.auth,
             wallet_address=self._wallet_address,
             hashes=list(maybe_op.get("hashes") or []),
             nonce=int(maybe_op.get("nonce") or 0),
@@ -1421,11 +1433,14 @@ class TotalReclaw:
             if not isinstance(e, Exception) or _is_shutdown_error(e):
                 raise
             # No group was started: every fact is safe to send again.
-            raise BatchStoreError(
+            failed = BatchStoreError(
                 f"remember_batch: nothing was sent: {e}",
                 [None] * len(facts),
                 unsent=list(range(len(facts))),
-            ) from e
+            )
+            if getattr(e, "nothing_sent", False) is True:
+                failed.nothing_sent = True
+            raise failed from e
 
         # #747/#751: which input facts landed, and the first write-quota refusal.
         # The adaptive helper reduces failures to strings, and a group can be

@@ -9,12 +9,12 @@ relay expected Gnosis — producing silent AA23 signature failures.
 The MCP server implements auto-detect at ``mcp/src/index.ts`` ~line 346:
 read ``/v1/billing/status?wallet_address=<sa>`` once, and if
 ``tier === 'pro'`` use chain 100; otherwise default to 84532. Best-effort:
-any error falls back to free-tier chain so offline / misconfigured users
+a failed lookup gives chain 100 so offline / misconfigured users
 still work.
 
 Cross-implementation contract (keep these parity invariants green):
 
-* Free tier / no tier field / error -> chain 84532.
+* Free tier / no tier field -> chain 84532. A failed lookup -> chain 100.
 * ``tier == "pro"`` -> chain 100.
 * The auto-detect is triggered lazily on first write.
 * The user-facing ``TOTALRECLAW_CHAIN_ID`` override was removed in the v1
@@ -108,23 +108,23 @@ async def test_resolve_chain_id_pro_tier_returns_gnosis() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolve_chain_id_falls_back_to_free_on_network_error() -> None:
-    """Any httpx error -> default to 84532 (matches MCP 'best-effort')."""
+async def test_resolve_chain_id_falls_back_to_100_on_network_error() -> None:
+    """Any httpx error -> chain 100, the one chain the relay writes to."""
     client = _make_client()
     patch_ctx, _ = _patch_billing(None, raise_exc=httpx.ConnectError("DNS down"))
     with patch_ctx:
         chain_id = await client.resolve_chain_id()
-    assert chain_id == 84532
+    assert chain_id == 100
 
 
 @pytest.mark.asyncio
 async def test_resolve_chain_id_falls_back_on_non_200_response() -> None:
-    """HTTP 500 from billing -> default to free-tier chain."""
+    """HTTP 500 from billing -> chain 100."""
     client = _make_client()
     patch_ctx, _ = _patch_billing({"error": "internal"}, status_code=500)
     with patch_ctx:
         chain_id = await client.resolve_chain_id()
-    assert chain_id == 84532
+    assert chain_id == 100
 
 
 @pytest.mark.asyncio
@@ -399,7 +399,7 @@ async def test_mnemonic_client_billing_failure_proceeds_with_prod_default(caplog
     with patch_ctx, caplog.at_level(logging.WARNING, logger="totalreclaw.client"):
         chain_id = await client.resolve_chain_id()
 
-    assert chain_id == 84532  # DEFAULT_CHAIN_ID_FREE, unchanged fallback
+    assert chain_id == 100  # never the retired chain after a failed lookup
     assert client._data_edge_address is None  # unchanged — core default applies
 
 

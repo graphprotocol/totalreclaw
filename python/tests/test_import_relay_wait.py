@@ -236,7 +236,7 @@ def test_a_refusal_from_userop_is_waited_on(monkeypatch, stage):
             return await userop.build_and_send_userop_batch(
                 sender=SENDER_DEFAULT, eoa_address="0x" + "22" * 20, eoa_private_key=bytes([7]) * 32,
                 protobuf_payloads=[b"one", b"two"], fact_ids=["one", "two"],
-                relay_url="http://relay.test", auth_key_hex="ab" * 32,
+                relay_url="http://relay.test", auth="ab" * 32,
                 wallet_address=SENDER_DEFAULT, chain_id=100)
         except Exception as e:
             seen.append(relay_wait.refused_wait(e)[0])

@@ -410,7 +410,7 @@ class TestBatchSendRetry:
                 eoa_private_key=_TEST_EOA_PRIVATE_KEY,
                 protobuf_payloads=[b"fact1", b"fact2", b"fact3"],
                 relay_url="https://mock",
-                auth_key_hex="deadbeef",
+                auth="deadbeef",
                 wallet_address="0x2c0cf74b2b76110708ca431796367779e3738250",
                 chain_id=84532,
             )
@@ -479,7 +479,7 @@ class TestBatchSendErrorPropagation:
                     eoa_private_key=_TEST_EOA_PRIVATE_KEY,
                     protobuf_payloads=[b"fact1", b"fact2"],
                     relay_url="https://mock",
-                    auth_key_hex="deadbeef",
+                    auth="deadbeef",
                     wallet_address="0x2c0cf74b2b76110708ca431796367779e3738250",
                     chain_id=84532,
                 )
@@ -494,7 +494,7 @@ class TestBatchSendErrorPropagation:
                 eoa_private_key=_TEST_EOA_PRIVATE_KEY,
                 protobuf_payloads=[],
                 relay_url="https://mock",
-                auth_key_hex="deadbeef",
+                auth="deadbeef",
                 wallet_address="0x2c0cf74b2b76110708ca431796367779e3738250",
                 chain_id=84532,
             )

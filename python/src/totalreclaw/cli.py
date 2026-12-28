@@ -615,6 +615,15 @@ def run_extraction_model(model: Optional[str]) -> int:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    from totalreclaw.relay_login import logout_all
+
+    try:
+        return _run(argv)
+    finally:
+        logout_all()  # a one-shot command signs out
+
+
+def _run(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="totalreclaw",
         description=(

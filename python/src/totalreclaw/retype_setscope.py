@@ -543,7 +543,7 @@ async def _rewrite_with_mutation(
             eoa_private_key=eoa_private_key,
             protobuf_payloads=[tombstone_bytes, new_protobuf],
             relay_url=relay._relay_url,
-            auth_key_hex=relay._auth_key_hex or "",
+            auth=relay.auth,
             wallet_address=smart_account,
             chain_id=chain_id,
             client_id=relay._client_id,

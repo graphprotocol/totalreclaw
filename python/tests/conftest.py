@@ -424,3 +424,43 @@ def _pin_check_answers_nothing_to_drop(request, monkeypatch):
     from totalreclaw.agent import lifecycle
 
     monkeypatch.setattr(lifecycle, "_check_against_pins", lambda crystal, *a: crystal)
+
+
+@pytest.fixture(autouse=True)
+def _no_relay_sign_in(monkeypatch, request):
+    """The fake relays of most tests know only the recovery-key header, so
+    sign-in is off. Tests marked ``sign_in`` run with it, against their own
+    relay. The pairing and migration tests run signed in, against a stand-in
+    for the two sign-in requests."""
+    if request.node.get_closest_marker("sign_in"):
+        return
+    try:
+        import totalreclaw.relay_login as relay_login
+    except ImportError:
+        return
+    if request.path.name.startswith(_SIGNED_IN_FILES):
+        monkeypatch.setattr(relay_login.RelayLogin, "_post", _sign_in_stand_in)
+        return
+    monkeypatch.setattr(relay_login, "can_sign", lambda: False)
+
+
+_SIGNED_IN_FILES = (
+    "test_auto_migrate", "test_pair_", "test_migrate_vs_pairing",
+    "test_issue_191_192",
+)
+
+
+async def _sign_in_stand_in(self, path, body, headers):
+    """``RelayLogin._post`` of a relay that accepts every sign-in."""
+    from urllib.parse import urlsplit
+
+    import httpx
+
+    answer = {}
+    if path == "/v1/auth/challenge":
+        answer = {"nonce": "0x" + "ab" * 32, "domain": urlsplit(self.relay_url).netloc,
+                  "chain_id": 100, "expiry": 1893456000, "expires_in": 300}
+    elif path == "/v1/auth/login":
+        answer = {"access_token": "tra_stg_test", "expires_in": 86400}
+    return httpx.Response(
+        200, json=answer, request=httpx.Request("POST", f"{self.relay_url}{path}"))
