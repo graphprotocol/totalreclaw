@@ -297,3 +297,20 @@ test('a sign-in that cannot reach the relay at the send: the write is reported a
   loginDown = false;
   expect(texts()).toBe(before);
 });
+
+test('a refused sign-in that works again, then a send with no usable answer: perhaps stored, not "not sent"', async () => {
+  const { relayAnswers } = require('../src/subgraph/refused');
+  const { SignInFailed } = require('../src/relay-login');
+  const answers = [
+    async () => { throw new SignInFailed('Sign-in failed (HTTP 500).'); },
+    async () => new Response('{}'),
+    async () => new Response('<html>timeout</html>', { status: 524 }),
+  ];
+  const answered = relayAnswers((async () => answers.shift()!()) as typeof fetch);
+  const send = (method: string) => answered.fetch('http://relay.test/v1/bundler', { method: 'POST', body: JSON.stringify({ method }) });
+  await expect(send('pimlico_getUserOperationGasPrice')).rejects.toBeInstanceOf(SignInFailed);
+  await send('pimlico_getUserOperationGasPrice'); // viem tries again, and it works
+  await send('eth_sendUserOperation');
+  const lost = Object.assign(new Error('HTTP 524'), { userOpSent: true });
+  expect(answered.errorFor(lost)).toBe(lost);
+});

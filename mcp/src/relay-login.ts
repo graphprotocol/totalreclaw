@@ -57,6 +57,28 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const LOGOUT_TIMEOUT_MS = 1_000;
 /** After an early renewal that failed, the old token is used this long before the next try. */
 const RENEW_AGAIN_AFTER_MS = 60_000;
+const REGISTER_AGAIN_AFTER_MS = 30_000;
+
+/** Running tool calls, and the closed logins that wait for them before they sign out. */
+let holds = 0;
+const waiting = new Set<RelayLogin>();
+
+/**
+ * A login closed while `work` runs signs out when it ends, not between two of
+ * its requests: each request would otherwise sign in again.
+ */
+export async function holdingSessions<T>(work: () => Promise<T>): Promise<T> {
+  holds++;
+  try {
+    return await work();
+  } finally {
+    if (--holds === 0) {
+      const due = [...waiting];
+      waiting.clear();
+      await Promise.all(due.map((login) => login.close()));
+    }
+  }
+}
 
 interface Session {
   token: string;
@@ -135,6 +157,8 @@ export class RelayLogin {
   /** Why the relay or the sign-in last refused, until a sign-in works. */
   private refusal?: string;
   private hadSession = false;
+  private registering?: Promise<void>;
+  private registerNotBefore = 0;
   private readonly base: string;
 
   constructor(private readonly options: RelayLoginOptions) {
@@ -162,7 +186,7 @@ export class RelayLogin {
       return await work();
     } finally {
       this.inFlight--;
-      if (this.closed && this.inFlight === 0) await this.signOut();
+      if (this.closed && this.inFlight === 0) await this.close();
     }
   }
 
@@ -241,7 +265,10 @@ export class RelayLogin {
     // Calls that come while a sign-in runs wait for it: one sign-in for all.
     if (this.signingIn) return this.signingIn;
     const now = this.now();
-    if (now < this.legacyUntil) return { bearer: this.options.authKeyHex };
+    if (now < this.legacyUntil) {
+      await this.registerAfterFallback();
+      return { bearer: this.options.authKeyHex };
+    }
     const session = this.session;
     if (session && now < session.renewAt) return { bearer: session.token, token: session.token };
     if (this.failure && now < this.failure.until) {
@@ -262,11 +289,7 @@ export class RelayLogin {
       this.failure = undefined;
       this.failures = 0;
       this.refusal = undefined;
-      if (!credential.token && this.hadSession) {
-        this.hadSession = false;
-        // Best effort: without it the relay refuses the key, and says so.
-        await this.options.onFallback?.().catch(() => {});
-      }
+      if (!credential.token) await this.registerAfterFallback();
       return credential;
     } catch (error) {
       // An early renewal is only an optimisation: the old token still works.
@@ -282,6 +305,17 @@ export class RelayLogin {
       this.failure = { error, until: this.now() + (retryAfter ?? backoff) * 1000 };
       throw error;
     }
+  }
+
+  /** Until it works once, a failed one is tried again after a pause. */
+  private async registerAfterFallback(): Promise<void> {
+    const { onFallback } = this.options;
+    if (!this.hadSession || !onFallback || this.now() < this.registerNotBefore) return;
+    this.registering ??= onFallback()
+      .then(() => { this.hadSession = false; })
+      .catch(() => { this.registerNotBefore = this.now() + REGISTER_AGAIN_AFTER_MS; })
+      .finally(() => { this.registering = undefined; });
+    await this.registering;
   }
 
   private post(route: string, body?: unknown, bearer?: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
@@ -399,6 +433,10 @@ export class RelayLogin {
    */
   async close(): Promise<void> {
     this.closed = true;
+    if (holds > 0) {
+      waiting.add(this);
+      return;
+    }
     await this.signOut();
   }
 

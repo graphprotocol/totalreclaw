@@ -171,6 +171,8 @@ export function relayAnswers(inner: typeof fetch): { fetch: typeof fetch; errorF
         throw error;
       }
       if (send) sent = true;
+      // The sign-in works again: what fails from here on is not its doing.
+      signIn = undefined;
       refusal = (await note(response, String(input), init?.body)) ?? refusal;
       return response;
     },

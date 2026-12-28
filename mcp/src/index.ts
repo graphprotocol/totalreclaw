@@ -171,7 +171,7 @@ import {
 import { type MemoryTypeV1, type MemoryScope } from './v1-types.js';
 
 import { gnosis } from 'viem/chains';
-import type { RelayLogin } from './relay-login.js';
+import { holdingSessions, type RelayLogin } from './relay-login.js';
 import { ownerKeyOfPhrase, relayLoginOf } from './relay-login-account.js';
 import { deriveSmartAccountAddress, fileAddressNote, smartAccountAddressOfKey } from './smart-account-address.js';
 import crypto from 'node:crypto';
@@ -3074,7 +3074,7 @@ const callToolHandlerInner = createCallToolHandler({
 
 const callToolHandler: typeof callToolHandlerInner = (name, args) => {
   logClientOnce();
-  return callToolHandlerInner(name, args);
+  return holdingSessions(() => callToolHandlerInner(name, args));
 };
 
 // ── Main ─────────────────────────────────────────────────────────────────────

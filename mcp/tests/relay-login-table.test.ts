@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { RelayLogin } from '../src/relay-login';
+import { holdingSessions, RelayLogin } from '../src/relay-login';
 
 const core = require('@totalreclaw/core') as {
   signLogin: (challengeJson: string, privateKeyHex: string, relayUrl: string) => string;
@@ -153,4 +153,60 @@ test('a `Headers` object keeps its headers, and the caller\'s time limit ends th
   answer = false;
   await expect(make().fetch(`${RELAY}/v1/subgraph`, { signal: AbortSignal.timeout(50) }))
     .rejects.toMatchObject({ name: 'SignInFailed', userOpNotSent: true });
+});
+
+test('a failed register after the fallback is tried again, not once', async () => {
+  let clock = 0;
+  let challenge = 0;
+  let registers = 0;
+  globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
+    const url = String(input);
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+    if (url.endsWith('/challenge')) {
+      return ++challenge === 1
+        ? json(200, { nonce: '0x' + 'ab'.repeat(32), domain: 'relay.test', chain_id: 100, expiry: 1893456000 })
+        : json(404, {});
+    }
+    if (url.endsWith('/login')) return json(200, { access_token: 'tra_stg_T1', expires_in: 86400 });
+    const key = new Headers(init.headers).get('authorization') === `Bearer ${AUTH_KEY}`;
+    return !key && challenge === 1 && registers === 0 && clock === 0 ? json(200, {}) : key ? json(200, {}) : json(401, {});
+  }) as typeof fetch;
+  const login = new RelayLogin({
+    relayUrl: RELAY, smartAccount: '0x' + '11'.repeat(20), authKeyHex: AUTH_KEY,
+    signingKeyHex: () => SIGNING_KEY, signLogin: () => '00', now: () => clock,
+    onFallback: async () => { if (++registers === 1) throw new Error('503'); },
+  });
+  const call = () => login.fetch(`${RELAY}/v1/subgraph`, { method: 'POST' });
+  await call();
+  clock = 1;
+  await call(); // the token is refused, the register fails
+  await call();
+  expect(registers).toBe(1);
+  clock += 31_000;
+  await call();
+  await call();
+  expect(registers).toBe(2);
+});
+
+test('closed while a tool call runs: one session until it ends, then signed out', async () => {
+  const routes: string[] = [];
+  globalThis.fetch = (async (input: unknown) => {
+    const url = String(input);
+    routes.push(url.slice(url.lastIndexOf('/') + 1));
+    if (url.endsWith('/challenge')) {
+      return new Response(JSON.stringify({ nonce: '0x' + 'ab'.repeat(32), domain: 'relay.test', chain_id: 100, expiry: 1893456000 }));
+    }
+    return new Response(JSON.stringify(url.endsWith('/login') ? { access_token: 'tra_stg_T1', expires_in: 86400 } : {}));
+  }) as typeof fetch;
+  const login = new RelayLogin({
+    relayUrl: RELAY, smartAccount: '0x' + '11'.repeat(20), authKeyHex: AUTH_KEY,
+    signingKeyHex: () => SIGNING_KEY, signLogin: () => '00',
+  });
+  await holdingSessions(async () => {
+    await login.fetch(`${RELAY}/v1/bundler`);
+    await login.close();
+    await login.fetch(`${RELAY}/v1/bundler`);
+    await login.fetch(`${RELAY}/v1/bundler`);
+  });
+  expect(routes).toEqual(['challenge', 'login', 'bundler', 'bundler', 'bundler', 'logout']);
 });
