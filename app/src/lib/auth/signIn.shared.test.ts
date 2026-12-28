@@ -48,6 +48,7 @@ const SIGN_IN: Record<string, number> = {
   "429 on the challenge waits the same way": 2,
   "a 500 on the challenge: no fallback, and no new try for a moment": 1,
   "no network: no fallback, and no new try for a moment": 1,
+  "503 at login counts like an unreachable service: no wait, no second try at once": 1,
 };
 
 /** The last step is a request that the relay refuses, with a session or the auth key. */
@@ -81,8 +82,6 @@ const NOT_IN_A_BROWSER: Record<string, string> = {
   "a 401 without a code after the relay lost the login route: today's sign-in": "the lock, then the 404 case at unlock",
   "a core without the signing function: today's sign-in, no challenge, one log line": "the app has its own signer",
   "twenty calls at once on a relay without login ask for one challenge": "no call signs in",
-  "503 smart_account_lookup_failed: tried again after 2, 4 and 8 seconds, then said":
-    "the relay no longer sends it",
   "nothing to sign out: no token was asked for": "signIn.flows.test.tsx: Lock without a session",
   "nothing to sign out on a relay without login": "signIn.flows.test.tsx: Lock without a session",
 };
@@ -99,6 +98,7 @@ const STEPS_LEFT_OUT: Record<string, string> = {
   "smart_account_mismatch without `expected`: no retry, no fallback, nothing is sent with the auth key": NO_PAUSE,
   "a 500 on the challenge: no fallback, and no new try for a moment": NO_PAUSE,
   "no network: no fallback, and no new try for a moment": NO_PAUSE,
+  "503 at login counts like an unreachable service: no wait, no second try at once": NO_PAUSE,
 };
 
 const RELAY = "https://relay.example.test";
