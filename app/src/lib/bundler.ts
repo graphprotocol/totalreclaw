@@ -18,6 +18,7 @@ import { SessionKeys } from "./types";
 import { getServerUrl } from "./api";
 import { sessionRefusal } from "./auth/signIn";
 import { INDEX_SCHEME_HEADER, relayRefusal } from "./relay";
+import { ServiceError } from "./pageError";
 
 export interface GasPriceTier {
   maxFeePerGas: string;
@@ -83,12 +84,12 @@ export async function bundlerRpc<T>(
     throw (
       sessionRefusal(keys, res.status, body) ??
       relayRefusal("bundler", res.status, body) ??
-      new Error(`bundler ${method} → ${res.status}: ${body}`)
+      new ServiceError("E5", `bundler ${method} → ${res.status}: ${body}`)
     );
   }
   const json = (await res.json()) as { result?: T; error?: { message?: string } };
   if (json.error) {
-    throw new Error(`bundler ${method}: ${json.error.message ?? JSON.stringify(json.error)}`);
+    throw new ServiceError("E5", `bundler ${method}: ${json.error.message ?? JSON.stringify(json.error)}`);
   }
   return json.result as T;
 }

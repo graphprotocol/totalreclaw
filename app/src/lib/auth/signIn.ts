@@ -12,6 +12,7 @@
  */
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
+import { PageError } from "../pageError";
 
 export const CLIENT_TOO_OLD =
   "This version of TotalReclaw is too old for our service. Please update it.";
@@ -81,7 +82,7 @@ export function signLogin(c: LoginChallenge, privateKey: Uint8Array, relayUrl: s
 
 // ── The exchange ────────────────────────────────────────────────────────────
 
-export class SignInError extends Error {
+export class SignInError extends PageError {
   constructor(
     readonly code: string,
     message: string,
@@ -310,8 +311,8 @@ export async function endAllSessions(serverUrl: string, token: string): Promise<
   const body = await bodyOf(response);
   if (checkSession(token, response.status, body)) return "dead";
   // Its own limit: a wait here holds back no sign-in.
-  if (response.status === 429) throw new Error(`Try again ${inMinutes(retryAfter(body))}.`);
-  throw new Error("Try again in a moment.");
+  if (response.status === 429) throw new PageError(`Try again ${inMinutes(retryAfter(body))}.`);
+  throw new PageError("Try again in a moment.");
 }
 
 // ── A token the relay no longer takes ───────────────────────────────────────
@@ -366,10 +367,10 @@ export function sessionRefusal(
       lockedAsTooOld = true;
       listener?.(keys.bearer, "ended");
     }
-    return new Error(CLIENT_TOO_OLD);
+    return new PageError(CLIENT_TOO_OLD);
   }
   if (keys.signIn && checkSession(keys.bearer, status, body)) {
-    return new Error("Your session ended. Unlock your vault to sign in again.");
+    return new PageError("Your session ended. Unlock your vault to sign in again.");
   }
   return null;
 }

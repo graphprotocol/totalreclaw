@@ -22,6 +22,7 @@ import { sessionRefusal } from "./auth/signIn";
 import type { SignUserOpHash } from "./userop";
 import { memoryDate } from "./memoryDate";
 import { INDEX_SCHEME_HEADER, NotConfirmed, relayRefusal, TOO_LARGE } from "./relay";
+import { PageError, ServiceError } from "./pageError";
 export type { SignUserOpHash } from "./userop";
 
 const SERVER_URL =
@@ -61,7 +62,7 @@ async function apiFetch<T>(
     throw (
       sessionRefusal(keys, response.status, body) ??
       (subgraph ? relayRefusal("subgraph", response.status, body) : null) ??
-      new Error(`API ${path} → ${response.status}: ${body}`)
+      new ServiceError(subgraph ? "E2" : "E1", `API ${path} → ${response.status}: ${body}`)
     );
   }
   return response.json() as Promise<T>;
@@ -96,7 +97,7 @@ export async function registerSession(keys: Pick<DerivedKeys, "authKey">): Promi
   });
   if (!response.ok) {
     const body = await response.text().catch(() => "");
-    throw new Error(`register → ${response.status}: ${body}`);
+    throw new ServiceError("E3", `register → ${response.status}: ${body}`);
   }
 }
 
@@ -191,7 +192,7 @@ export async function exportAllFacts(
     );
 
     if (subgraphResponse.errors?.length) {
-      throw new Error(`subgraph: ${subgraphResponse.errors.map((e) => e.message).join("; ")}`);
+      throw new ServiceError("E2", `subgraph: ${subgraphResponse.errors.map((e) => e.message).join("; ")}`);
     }
 
     const page = subgraphResponse.data?.facts ?? [];
@@ -331,9 +332,7 @@ async function resolveWriteTarget(
   const billing = await getAccount(keys);
   const dataEdgeAddress = billing.data_edge_address;
   if (!dataEdgeAddress || !/^0x[0-9a-fA-F]{40}$/.test(dataEdgeAddress)) {
-    throw new Error(
-      "The relay did not report a DataEdge address for this wallet; cannot safely write.",
-    );
+    throw new ServiceError("E6", "no DataEdge address for this wallet; nothing was written");
   }
   return { dataEdgeAddress, chainId: billing.chain_id ?? keys.chainId };
 }
@@ -375,7 +374,7 @@ export async function batchDeleteFacts(
   const { submitTombstones } = await import("./userop");
   const res = await submitTombstones(writeIds, { keys, sign, ...target }).catch((e: unknown) => {
     if (writeIds.length > 1 && e instanceof Error && e.message === TOO_LARGE) {
-      throw new Error("Nothing was changed: these are too many memories at once. Delete fewer.");
+      throw new PageError("Nothing was changed: these are too many memories at once. Delete fewer.");
     }
     throw e;
   });
@@ -433,24 +432,24 @@ export async function fetchFactWireFields(
       variables: { ids, owner: subgraphOwner(keys) },
     }),
   });
-  if (resp.errors?.length) throw new Error(UNCONFIRMED);
+  if (resp.errors?.length) throw new PageError(UNCONFIRMED);
   let fact: WireRow | null;
   try {
     fact = selectFactRow<WireRow>(keys.walletAddress, factId, resp.data?.facts);
   } catch {
     // A row that cannot be trusted, or no answer at all.
-    throw new Error(UNCONFIRMED);
+    throw new PageError(UNCONFIRMED);
   }
   if (!fact) {
-    throw new Error(
+    throw new PageError(
       "This memory was not found in the index yet, so it was not changed. Try again in a moment.",
     );
   }
   if (!fact.isActive) {
-    throw new Error("This memory is no longer active, so it was not changed.");
+    throw new PageError("This memory is no longer active, so it was not changed.");
   }
   if (fact.indexScheme !== 1) {
-    throw new Error(!fact.indexScheme ? OLDER_FORMAT : UNCONFIRMED);
+    throw new PageError(!fact.indexScheme ? OLDER_FORMAT : UNCONFIRMED);
   }
   return { encryptedEmbedding: fact.encryptedEmbedding ?? undefined, createdAt: fact.createdAt };
 }
@@ -503,7 +502,7 @@ async function supersedeClaim(
   // Payload id of the old fact; another account's id throws before any network call.
   const oldFactId = toWriteId(keys.walletAddress, item.id);
   const { tagKeys } = keys;
-  if (!tagKeys) throw new Error(NEEDS_PHRASE);
+  if (!tagKeys) throw new PageError(NEEDS_PHRASE);
   // Before anything is derived, signed or sent.
   const wire = await fetchFactWireFields(keys, oldFactId);
   const targetChain = await resolveWriteTarget(keys);

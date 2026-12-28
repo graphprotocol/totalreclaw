@@ -330,6 +330,17 @@ describe("a failed setup keeps the phrase", () => {
     resetSignInMemory();
   });
 
+  it("shows our sentence and a code, never the text of the error", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    bootstrap.mockRejectedValueOnce(new Error('register → 500: {"trace":"at db"}'));
+    await toCheck();
+    await fillCheck();
+    await click("Continue");
+    expect(text()).toContain("please tell us and give this code: E9.");
+    expect(text()).not.toContain("trace");
+    vi.restoreAllMocks();
+  });
+
   it("offers no create button, only retry and start over", async () => {
     bootstrap.mockRejectedValueOnce(new Error("x"));
     await toCheck();

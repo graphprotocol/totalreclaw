@@ -45,6 +45,7 @@ import { NotConfirmed, relayRefusal, TOO_OLD, writeFailure } from "./relay";
 // Loaded here, one at a time: api.ts imports it together with "./wasm", and that
 // race can give it the real core instead of the mock.
 import "./userop";
+import { PageError } from "./pageError";
 
 const vectors = JSON.parse(
   readFileSync(new URL("../../../tests/parity/fixtures/keyed-blind-indices-v1.json", import.meta.url), "utf8"),
@@ -436,7 +437,7 @@ describe("a refusal by the relay", () => {
     const failed = await setPinStatus(item(), "pinned", KEYS, sign).catch((e: unknown) => e);
     expect(failed).toBeInstanceOf(NotConfirmed);
     expect(writeFailure("Couldn’t update that pin", failed)).toBe(`The update ${later}`);
-    expect(writeFailure("Couldn’t update that pin", new Error("No."))).toBe("Couldn’t update that pin: No.");
+    expect(writeFailure("Couldn’t update that pin", new PageError("No."))).toBe("Couldn’t update that pin: No.");
   }, 20_000);
 
   it("no other answer is one of these", () => {

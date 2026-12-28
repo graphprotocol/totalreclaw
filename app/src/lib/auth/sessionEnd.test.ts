@@ -74,7 +74,10 @@ describe.each(requests)("%s request", (_name, request) => {
 
   it("leaves a 401 on the auth key as it is today", async () => {
     answer(401, { error: "Invalid credentials" });
-    await expect(request(legacy)).rejects.toThrow(/401/);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(request(legacy)).rejects.toThrow(/give this code: E[15]\./);
+    expect(log.mock.calls.join()).toContain("401");
+    log.mockRestore();
     expect(ended).not.toHaveBeenCalled();
   });
 
