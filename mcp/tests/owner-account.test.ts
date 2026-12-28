@@ -69,6 +69,7 @@ globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input?.url ?? input));
   if (url.hostname !== 'relay.test') throw new TypeError('fetch failed');
   fs.appendFileSync(process.env.NETLOG, url.pathname + url.search + ' ' + (init.body ?? '') + '\\n');
+  if (url.pathname.startsWith('/v1/auth/')) return new Response('', { status: 404 });
   if (url.pathname === '/v1/billing/checkout') return json({ checkout_url: 'https://relay.test/pay' });
   if (url.pathname === '/v1/billing/status') return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100, data_edge_address: '0x' + '22'.repeat(20) });
   return json({ success: true, data: { blindIndexes: [], facts: [] } });

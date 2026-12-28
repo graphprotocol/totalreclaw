@@ -1,5 +1,6 @@
 /** No memory text in log lines: a marker word, every level, every output. */
 
+import { keyAuth } from './helpers/key-auth';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -71,7 +72,7 @@ test('a failed entity query does not name the entity', async () => {
     { t: TEXT, c: 'pref', cf: 0.9, i: 7, sa: 'x', e: [{ n: SECRET, tp: 'place' }] } as never,
     'new-id',
     'owner',
-    'auth',
+    keyAuth('auth'),
     Buffer.alloc(32),
     { searchSubgraph: async () => { throw new Error('relay down'); }, decryptFromHex: () => '', entityTag: () => 'ab'.repeat(32) },
     logger,

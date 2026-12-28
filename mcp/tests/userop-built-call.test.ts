@@ -16,6 +16,7 @@ import { RecentWrites, submitTracked } from '../src/subgraph/recent-writes';
 import { DEPLOY_WAIT, deployRefusal, resetDeployState } from '../src/subgraph/deploy-state';
 import { isQuotaExceededError, shortErrorMessage } from '../src/tools/write-errors';
 import { accountAddressOf } from '../src/smart-account-address';
+import { RelayLogin } from '../src/relay-login';
 
 // Public BIP-39 test vector.
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -672,4 +673,56 @@ describe('a forget between a refusal and the second try', () => {
   }
   test.each(['AA10', 'AA20'] as const)('%s from the sponsor step without a forget: stored once', async (code) => { const r = await run('sponsor', code, ONE, 'none'); expect(r.stored).toBe(1); expect(r.error).toBeUndefined(); });
   test.each(['AA10', 'QUEUED', 'AA20'] as const)('%s from the send, no forget: no second operation, nothing pending', async (code) => { const r = await run('send', code, ONE, 'none'); expect(r.sends).toBe(1); expect(r.stored).toBe(0); expect(r.pending).toBe(0); expect(submitOutcome(r.error)).toBe('refused'); });
+});
+
+describe('a write with sign-in: the access token stops working at the send', () => {
+  /** The fake relay with sign-in routes. It refuses the first send with `token_expired`. */
+  function signedRelay(secondLogin: 'ok' | 'refused') {
+    const relay: Relay = { deployed: true, extra: false, methods: [], sent: [] };
+    const rpc = relayFetch(relay);
+    const sends: Array<{ authorization: string; body: string }> = [];
+    let logins = 0;
+    const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status });
+    global.fetch = (async (url: unknown, init: { body: string; headers?: Record<string, string> }) => {
+      const route = String(url);
+      if (route.endsWith('/v1/auth/challenge')) return json(200, { nonce: '0x01', domain: 'relay.invalid', chain_id: 100, expiry: 1 });
+      if (route.endsWith('/v1/auth/login')) {
+        logins++;
+        if (logins > 1 && secondLogin === 'refused') return json(401, { error_code: 'bad_signature' });
+        return json(200, { access_token: `T${logins}`, expires_in: 86400 });
+      }
+      if (init.body.includes('"eth_sendUserOperation"')) {
+        sends.push({ authorization: init.headers!.Authorization!, body: init.body });
+        if (sends.length === 1) return json(401, { error_code: 'token_expired' });
+      }
+      return rpc(url, init);
+    }) as unknown as typeof fetch;
+    const login = new RelayLogin({
+      relayUrl: 'http://relay.invalid', smartAccount: SENDER, authKeyHex: 'ab', signingKeyHex: () => '11', signLogin: () => '00',
+    });
+    const save = () => submitFactOnChain(ONE[0], {
+      ...getSubgraphConfig(), relayUrl: 'http://relay.invalid', mnemonic: PHRASE, chainId: 100,
+      dataEdgeAddress: DATA_EDGE, entryPointAddress: entryPoint07Address, auth: login,
+    });
+    return { relay, sends, save, logins: () => logins };
+  }
+
+  test('one new sign-in and the same operation once more: it is stored once', async () => {
+    const r = signedRelay('ok');
+    await r.save();
+    expect(r.logins()).toBe(2);
+    expect(r.sends.map((s) => s.authorization)).toEqual(['Bearer T1', 'Bearer T2']);
+    expect(r.sends[1]!.body).toBe(r.sends[0]!.body);
+    // The refused send never reached the bundler.
+    expect(r.relay.sent).toHaveLength(1);
+  });
+
+  test('the new sign-in is refused: the write is known not to have happened', async () => {
+    const r = signedRelay('refused');
+    const error = await r.save().then(() => undefined, (e: unknown) => e);
+    expect(error).toBeDefined();
+    expect(submitOutcome(error)).toBe('refused');
+    expect(r.sends).toHaveLength(1);
+    expect(r.relay.sent).toHaveLength(0);
+  });
 });

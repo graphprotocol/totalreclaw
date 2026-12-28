@@ -19,7 +19,7 @@
     "start": "node dist/index.js",
     "setup": "node dist/cli/setup.js",
     "check-url-binding": "node scripts/check-url-binding.cjs",
-    "prepublishOnly": "node scripts/check-url-binding.cjs"
+    "prepublishOnly": "node scripts/check-url-binding.cjs && node scripts/check-core-login.cjs"
   },
   "keywords": [
     "totalreclaw",

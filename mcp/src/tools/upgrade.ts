@@ -43,7 +43,7 @@ export async function handleUpgrade(
   args: unknown,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const serverUrl = ctx.serverUrl ?? '';
-  const authKey = ctx.authKeyHex ?? '';
+  const auth = ctx.auth;
   const input = args as Record<string, unknown>;
   const walletAddress = input?.wallet_address as string;
 
@@ -62,10 +62,9 @@ export async function handleUpgrade(
     const baseUrl = serverUrl.replace(/\/+$/, '');
     const endpoint = `${baseUrl}/v1/billing/checkout`;
 
-    const response = await fetch(endpoint, {
+    const response = await (auth?.fetch ?? fetch)(endpoint, {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${authKey}`,
         'Content-Type': 'application/json',
         'X-TotalReclaw-Client': getClientId(),
       },

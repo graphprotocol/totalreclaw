@@ -11,6 +11,7 @@
  * Config can be injected directly (for MCP server state) or read from env vars.
  */
 
+import type { RelayAuth } from '../relay-login.js';
 import { createPublicClient, getAddress, http, type Hex, type Address, type Chain, type LocalAccount } from 'viem';
 import { markUserOpSent, userOpSends } from '../forget/submit-outcome.js';
 import { sponsoredOnly } from './sponsored-only.js';
@@ -64,7 +65,7 @@ export interface SubgraphStoreConfig {
   chainId: number;            // 100 for Gnosis mainnet, 10200 for Chiado testnet, 84532 for Base Sepolia
   dataEdgeAddress: string;    // EventfulDataEdge contract address
   entryPointAddress: string;  // ERC-4337 EntryPoint v0.7
-  authKeyHex?: string;        // HKDF auth key hex for relay Authorization header
+  auth?: RelayAuth;           // The account's relay sign-in
   walletAddress?: string;     // Smart Account address for X-Wallet-Address header
   /** Called right before each send of the UserOp; throws to stop it (#934). */
   beforeSend?: () => void;
@@ -244,7 +245,7 @@ async function sendFactOnce(
   const headers = buildBundlerHeaders(config);
 
   const sends = userOpSends(config.beforeSend);
-  const relay = relayAnswers(boundedFetch());
+  const relay = relayAnswers(boundedFetch(config.auth));
   const fetchFn = relay.fetch;
   const authTransport = http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest });
 
@@ -377,7 +378,7 @@ async function sendBatchOnce(
   const headers = buildBundlerHeaders(config);
 
   const sends = userOpSends(config.beforeSend);
-  const relay = relayAnswers(boundedFetch());
+  const relay = relayAnswers(boundedFetch(config.auth));
   const fetchFn = relay.fetch;
   const authTransport = http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest });
 

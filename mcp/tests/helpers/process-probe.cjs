@@ -17,6 +17,7 @@ globalThis.fetch = async (input) => {
   note(`request ${url.host}${url.pathname}`);
   // A made-up answer to a model download would stay in the model cache of this checkout.
   if (url.host !== 'relay.test') throw new Error('no network in this test');
+  if (url.pathname.startsWith('/v1/auth/')) return new Response('', { status: 404 }); // a relay without the login routes
   if (url.pathname === '/v1/billing/status') {
     return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100, data_edge_address: `0x${'22'.repeat(20)}` });
   }

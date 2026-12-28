@@ -5,6 +5,7 @@
  * Every write path must surface the standard quota response; any other write
  * failure must be a single line with no request dump (callData, signatures).
  */
+import { keyAuth } from './helpers/key-auth';
 import {
   isQuotaExceededError,
   rethrowIfQuota,
@@ -431,7 +432,7 @@ describe('forget lookup tells exists / missing / inactive / failed apart (review
   afterEach(() => { global.fetch = realFetch; clearReadBlock(OWNER); });
   const mockFetch = (impl: () => Promise<unknown>) => { global.fetch = jest.fn(impl as never) as never; };
   const ok = (body: unknown) => async () => ({ ok: true, status: 200, json: async () => body });
-  const run = () => classifyForgetTarget(() => fetchFactForForget(OWNER, 'id1', 'https://relay.invalid', 'aa'));
+  const run = () => classifyForgetTarget(() => fetchFactForForget(OWNER, 'id1', 'https://relay.invalid', keyAuth('aa')));
 
   test('(a) active fact of this owner => exists', async () => {
     mockFetch(ok({ data: { facts: [{ id: 'id1', owner: OWNER.toLowerCase(), isActive: true }] } }));

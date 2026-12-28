@@ -14,6 +14,7 @@
  *   npx jest tests/contradiction-sync.test.ts --no-cache
  */
 
+import { keyAuth } from './helpers/key-auth';
 import { makeFixtureTagger } from './helpers/keyed-fixture';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -107,7 +108,7 @@ function fakeSubgraph(byTrapdoor: Record<string, FakeRow[]>) {
     _owner: string,
     trapdoors: string[],
     maxCandidates: number,
-    _authKeyHex?: string,
+    _auth?: unknown,
   ): Promise<FakeRow[]> => {
     const seen = new Set<string>();
     const out: FakeRow[] = [];
@@ -345,7 +346,7 @@ describe('detectAndResolveContradictions (E2E)', () => {
       newClaimId: 'new-vscode',
       newEmbedding: embed([1, 0, 0, 0], 8),
       subgraphOwner: '0xowner',
-      authKeyHex: 'authKey',
+      auth: keyAuth('authKey'),
       encryptionKey: Buffer.alloc(32),
       deps: {
         searchSubgraph: search,
@@ -391,7 +392,7 @@ describe('detectAndResolveContradictions (E2E)', () => {
       newClaimId: 'new-vscode',
       newEmbedding: embed([1, 0, 0, 0], 8),
       subgraphOwner: '0xowner',
-      authKeyHex: 'authKey',
+      auth: keyAuth('authKey'),
       encryptionKey: Buffer.alloc(32),
       deps: {
         searchSubgraph: search,
@@ -431,7 +432,7 @@ describe('detectAndResolveContradictions (E2E)', () => {
       newClaimId: 'new-vscode',
       newEmbedding: embed([1, 0, 0, 0], 8),
       subgraphOwner: '0xowner',
-      authKeyHex: 'authKey',
+      auth: keyAuth('authKey'),
       encryptionKey: Buffer.alloc(32),
       deps: {
         searchSubgraph: search,
@@ -465,7 +466,7 @@ describe('detectAndResolveContradictions (E2E)', () => {
       newClaimId: 'new-1',
       newEmbedding: embed([1, 0, 0, 0], 8),
       subgraphOwner: '0xowner',
-      authKeyHex: 'authKey',
+      auth: keyAuth('authKey'),
       encryptionKey: Buffer.alloc(32),
       deps: { searchSubgraph: search, decryptFromHex: fakeDecrypt, entityTag, nowUnixSeconds: 1_777_000_000 },
       logger: silentLogger,
@@ -487,7 +488,7 @@ describe('detectAndResolveContradictions (E2E)', () => {
       newClaimId: 'new-lone',
       newEmbedding: embed([1, 0, 0, 0], 8),
       subgraphOwner: '0xowner',
-      authKeyHex: 'authKey',
+      auth: keyAuth('authKey'),
       encryptionKey: Buffer.alloc(32),
       deps: { searchSubgraph: search, decryptFromHex: fakeDecrypt, entityTag, nowUnixSeconds: 1_777_000_000 },
       logger: silentLogger,
@@ -505,7 +506,7 @@ describe('detectAndResolveContradictions (E2E)', () => {
       newClaimId: 'n1',
       newEmbedding: embed([1, 0, 0, 0], 8),
       subgraphOwner: '0xowner',
-      authKeyHex: 'authKey',
+      auth: keyAuth('authKey'),
       encryptionKey: Buffer.alloc(32),
       deps: { searchSubgraph: search, decryptFromHex: fakeDecrypt, entityTag, nowUnixSeconds: 1_777_000_000 },
       logger: silentLogger,
@@ -533,7 +534,7 @@ describe('detectAndResolveContradictions (E2E)', () => {
       newClaimId: 'n1',
       newEmbedding: embed([1, 0, 0, 0], 8),
       subgraphOwner: '0xowner',
-      authKeyHex: 'authKey',
+      auth: keyAuth('authKey'),
       encryptionKey: Buffer.alloc(32),
       deps: { searchSubgraph: search, decryptFromHex: fakeDecrypt, entityTag, nowUnixSeconds: 1_777_000_000 },
       logger: silentLogger,
@@ -561,7 +562,7 @@ describe('detectAndResolveContradictions (E2E)', () => {
       newClaimId: 'n1',
       newEmbedding: embed([1, 0, 0, 0], 8),
       subgraphOwner: '0xowner',
-      authKeyHex: 'authKey',
+      auth: keyAuth('authKey'),
       encryptionKey: Buffer.alloc(32),
       deps: { searchSubgraph: search, decryptFromHex: fakeDecrypt, entityTag, nowUnixSeconds: 1_777_000_000 },
       logger: silentLogger,

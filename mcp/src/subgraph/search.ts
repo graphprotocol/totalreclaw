@@ -29,6 +29,7 @@
  *   candidate list as before.
  */
 
+import type { RelayAuth } from '../relay-login.js';
 import { relayFetch } from './refused.js';
 import { getSubgraphConfig } from './store.js';
 import { buildSubgraphHeaders } from './headers.js';
@@ -84,19 +85,19 @@ async function gqlQuery<T>(
   query: string,
   variables: Record<string, unknown>,
   walletAddress: string,
-  authKeyHex?: string,
+  auth?: RelayAuth,
   timeoutMs = QUERY_TIMEOUT_MS,
 ): Promise<T> {
   const paused = getReadBlock(walletAddress);
   if (paused) throw paused.error;
   try {
-    const headers = buildSubgraphHeaders({ walletAddress, authKeyHex });
+    const headers = buildSubgraphHeaders({ walletAddress });
     const response = await relayFetch(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(timeoutMs),
-    });
+    }, auth);
     if (!response.ok) {
       const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
       const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);
@@ -152,7 +153,7 @@ export async function readKnownIds(
   owner: string,
   payloadIds: string[],
   relayUrl?: string,
-  authKeyHex?: string,
+  auth?: RelayAuth,
 ): Promise<Map<string, boolean>> {
   const paused = getReadBlock(owner);
   if (paused) throw paused.error;
@@ -163,7 +164,7 @@ export async function readKnownIds(
     const ids = payloadIds.slice(at, at + 100).flatMap((id) => lookupIds(owner, id));
     const response = await relayFetch(endpoint, {
       method: 'POST',
-      headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
+      headers: buildSubgraphHeaders({ walletAddress: owner }),
       body: JSON.stringify({
         query: `query KnownRows($ids: [ID!]!, $owner: Bytes!, $first: Int!) {
           facts(where: { id_in: $ids, owner: $owner }, first: $first) { id isActive }
@@ -171,7 +172,7 @@ export async function readKnownIds(
         variables: { ids, owner: owner.toLowerCase(), first: ids.length },
       }),
       signal: AbortSignal.timeout(KNOWN_READ_TIMEOUT_MS),
-    });
+    }, auth);
     if (!response.ok) {
       const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
       const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);
@@ -201,7 +202,7 @@ export async function readActiveRowsPage(
   afterId: string | null,
   pageSize: number,
   relayUrl?: string,
-  authKeyHex?: string,
+  auth?: RelayAuth,
 ): Promise<ActiveRow[]> {
   const paused = getReadBlock(owner);
   if (paused) throw paused.error;
@@ -215,13 +216,13 @@ export async function readActiveRowsPage(
   }`;
   const response = await relayFetch(endpoint, {
     method: 'POST',
-    headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
+    headers: buildSubgraphHeaders({ walletAddress: owner }),
     body: JSON.stringify({
       query,
       variables: { owner: owner.toLowerCase(), first: pageSize, ...(after ? { lastId: afterId } : {}) },
     }),
     signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS),
-  });
+  }, auth);
   if (!response.ok) {
     const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
     const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);
@@ -367,7 +368,7 @@ async function fetchFactPayloads(
   subgraphUrl: string,
   owner: string,
   ids: string[],
-  authKeyHex?: string,
+  auth?: RelayAuth,
   onPartial?: () => void,
 ): Promise<SubgraphSearchFact[]> {
   if (ids.length === 0) return [];
@@ -383,7 +384,7 @@ async function fetchFactPayloads(
         FACTS_BY_IDS_QUERY,
         { ids: batch, owner, first: batch.length },
         owner,
-        authKeyHex,
+        auth,
       ),
       failures,
     ),
@@ -431,7 +432,7 @@ export async function searchSubgraph(
   trapdoors: string[],
   maxCandidates: number,
   relayUrl?: string,
-  authKeyHex?: string,
+  auth?: RelayAuth,
   /** Called when a query failed and the rows may not be all. */
   onPartial?: () => void,
 ): Promise<SubgraphSearchFact[]> {
@@ -466,7 +467,7 @@ export async function searchSubgraph(
           SEARCH_QUERY,
           { trapdoors: chunk, owner, first: pageSize },
           owner,
-          authKeyHex,
+          auth,
         ),
         chunkFailures,
       );
@@ -499,7 +500,7 @@ export async function searchSubgraph(
         PAGINATE_QUERY,
         { trapdoors: chunk, owner, first: pageSize, lastId },
         owner,
-        authKeyHex,
+        auth,
       ), chunkFailures);
 
       const entries = pageJson?.blindIndexes ?? [];
@@ -519,7 +520,7 @@ export async function searchSubgraph(
   if (hitIds.size === 0 && chunkFailures.length > 0) {
     throw answered ? answeredInPart(chunkFailures[0]) : chunkFailures[0];
   }
-  return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial);
+  return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), auth, onPartial);
 }
 
 function answeredInPart(failure: RelayReadError): RelayReadError {
@@ -537,7 +538,7 @@ export async function searchSubgraphBroadened(
   owner: string,
   maxCandidates: number,
   relayUrl?: string,
-  authKeyHex?: string,
+  auth?: RelayAuth,
 ): Promise<SubgraphSearchFact[]> {
   const effectiveRelayUrl = relayUrl ?? getSubgraphConfig().relayUrl;
   const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${effectiveRelayUrl}/v1/subgraph`;
@@ -569,7 +570,7 @@ export async function searchSubgraphBroadened(
     query,
     { owner, first: Math.min(maxCandidates, 1000) },
     owner,
-    authKeyHex,
+    auth,
     LARGE_QUERY_TIMEOUT_MS,
   );
 
@@ -589,7 +590,7 @@ export async function searchSubgraphBroadened(
 export async function getSubgraphFactCount(
   owner: string,
   relayUrl?: string,
-  authKeyHex?: string,
+  auth?: RelayAuth,
 ): Promise<number> {
   const effectiveRelayUrl = relayUrl ?? getSubgraphConfig().relayUrl;
   const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${effectiveRelayUrl}/v1/subgraph`;
@@ -609,7 +610,7 @@ export async function getSubgraphFactCount(
     query,
     {},
     owner,
-    authKeyHex,
+    auth,
   );
 
   if (countJson?.globalStates && countJson.globalStates.length > 0) {
@@ -628,12 +629,12 @@ export async function getSubgraphFactCount(
  *
  * @param owner      - Smart Account address (hex, lowercase)
  * @param relayUrl   - Optional relay URL override
- * @param authKeyHex - Auth key for relay authorization
+ * @param auth - The account's relay sign-in
  */
 export async function getOwnerFactCount(
   owner: string,
   relayUrl?: string,
-  authKeyHex?: string,
+  auth?: RelayAuth,
 ): Promise<number> {
   const effectiveRelayUrl = relayUrl ?? getSubgraphConfig().relayUrl;
   const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${effectiveRelayUrl}/v1/subgraph`;
@@ -659,7 +660,7 @@ export async function getOwnerFactCount(
       query,
       variables,
       owner,
-      authKeyHex,
+      auth,
     );
 
     const facts = factsPageJson?.facts ?? [];
@@ -718,7 +719,7 @@ export async function lookupFactById(
   owner: string,
   factId: string,
   relayUrl?: string,
-  authKeyHex?: string,
+  auth?: RelayAuth,
 ): Promise<FactLookup> {
   const effectiveRelayUrl = relayUrl ?? getSubgraphConfig().relayUrl;
   const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${effectiveRelayUrl}/v1/subgraph`;
@@ -729,7 +730,7 @@ export async function lookupFactById(
     FACTS_BY_LOOKUP_IDS_QUERY,
     { ids, owner: owner.toLowerCase() },
     owner,
-    authKeyHex,
+    auth,
   );
   let row: FactRow | null;
   try {
@@ -793,7 +794,7 @@ export async function lookupFactIndexScheme(
   owner: string,
   factId: string,
   relayUrl?: string,
-  authKeyHex?: string,
+  auth?: RelayAuth,
 ): Promise<number | 'removed' | null> {
   const effectiveRelayUrl = relayUrl ?? getSubgraphConfig().relayUrl;
   const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${effectiveRelayUrl}/v1/subgraph`;
@@ -812,10 +813,10 @@ export async function lookupFactIndexScheme(
   try {
     const response = await relayFetch(subgraphUrl, {
       method: 'POST',
-      headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
+      headers: buildSubgraphHeaders({ walletAddress: owner }),
       body: JSON.stringify({ query: FACT_INDEX_SCHEME_QUERY, variables: { ids, owner: owner.toLowerCase() } }),
       signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
-    });
+    }, auth);
     if (!response.ok) {
       const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
       const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);
@@ -863,9 +864,9 @@ export async function fetchFactById(
   owner: string,
   factId: string,
   relayUrl?: string,
-  authKeyHex?: string,
+  auth?: RelayAuth,
 ): Promise<SubgraphSearchFact | null> {
-  const r = await lookupFactById(owner, factId, relayUrl, authKeyHex);
+  const r = await lookupFactById(owner, factId, relayUrl, auth);
   return r.state === 'active' ? r.fact : null;
 }
 
@@ -886,7 +887,7 @@ export async function fetchFactForForget(
   owner: string,
   factId: string,
   relayUrl?: string,
-  authKeyHex?: string,
+  auth?: RelayAuth,
 ): Promise<(SubgraphSearchFact & { owner?: string }) | null> {
   const effectiveRelayUrl = relayUrl ?? getSubgraphConfig().relayUrl;
   const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${effectiveRelayUrl}/v1/subgraph`;
@@ -898,13 +899,13 @@ export async function fetchFactForForget(
   `;
   const paused = getReadBlock(owner);
   if (paused) throw paused.error;
-  const headers = buildSubgraphHeaders({ walletAddress: owner, authKeyHex });
+  const headers = buildSubgraphHeaders({ walletAddress: owner });
   const response = await relayFetch(subgraphUrl, {
     method: 'POST',
     headers,
     body: JSON.stringify({ query, variables: { ids, owner: owner.toLowerCase() } }),
     signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS),
-  });
+  }, auth);
   if (!response.ok) {
     const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
     const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);

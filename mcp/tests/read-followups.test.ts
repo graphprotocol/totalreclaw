@@ -2,6 +2,7 @@
  * A large read gets more time, and two failures are said in plain words: a
  * lost relay during a write, and a search model that cannot be downloaded.
  */
+import { keyAuth } from './helpers/key-auth';
 import * as http from 'http';
 import type { AddressInfo } from 'net';
 import { HttpRequestError, TimeoutError } from 'viem';
@@ -27,10 +28,10 @@ test('the query for many rows waits 25 s, the others 12 s', async () => {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const limits = jest.spyOn(AbortSignal, 'timeout');
-  await searchSubgraph('0xAbC0000000000000000000000000000000000001', ['t1'], 100, url, 'ab'.repeat(32));
+  await searchSubgraph('0xAbC0000000000000000000000000000000000001', ['t1'], 100, url, keyAuth('ab'.repeat(32)));
   expect(limits.mock.calls.map((c) => c[0])).toEqual([12_000]);
   limits.mockClear();
-  await searchSubgraphBroadened('0xAbC0000000000000000000000000000000000001', 100, url, 'ab'.repeat(32));
+  await searchSubgraphBroadened('0xAbC0000000000000000000000000000000000001', 100, url, keyAuth('ab'.repeat(32)));
   expect(limits.mock.calls.map((c) => c[0])).toEqual([25_000]);
   await new Promise((r) => server.close(r));
 });
@@ -45,7 +46,7 @@ test('a search that got some answers says so on its failure', async () => {
     return new Response(JSON.stringify({ data: { blindIndexes: [] } }), { headers: { 'content-type': 'application/json' } });
   });
   const trapdoors = Array.from({ length: 12 }, (_, i) => `t${i}`);
-  const failure = () => searchSubgraph('0xAbC0000000000000000000000000000000000001', trapdoors, 100, 'https://relay.invalid', 'ab'.repeat(32))
+  const failure = () => searchSubgraph('0xAbC0000000000000000000000000000000000001', trapdoors, 100, 'https://relay.invalid', keyAuth('ab'.repeat(32)))
     .then(() => null, (e: { timedOut: boolean; answered: boolean }) => [e.timedOut, e.answered]);
   expect(await failure()).toEqual([true, false]);
   silentFrom = 1;

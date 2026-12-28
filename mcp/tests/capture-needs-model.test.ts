@@ -282,6 +282,10 @@ async function listen(handler: (res: http.ServerResponse) => void): Promise<{ ur
     req.resume();
     req.on('end', () => {
       res.setHeader('content-type', 'application/json');
+      if (req.url?.startsWith('/v1/auth/')) {
+        res.statusCode = 404; // a relay without the login routes
+        return res.end('{}');
+      }
       handler(res);
     });
   });

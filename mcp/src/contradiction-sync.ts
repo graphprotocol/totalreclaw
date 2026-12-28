@@ -25,6 +25,7 @@
  * so decision-log formats stay byte-for-byte compatible with the plugin.
  */
 
+import type { RelayAuth } from './relay-login.js';
 import {
   decisionsLogPath,
   sealDecisionLine,
@@ -243,7 +244,7 @@ export interface SubgraphSearchFn {
     owner: string,
     trapdoors: string[],
     maxCandidates: number,
-    authKeyHex?: string,
+    auth?: RelayAuth,
   ): Promise<Array<{
     id: string;
     encryptedBlob: string;
@@ -325,7 +326,7 @@ export async function collectCandidatesForEntities(
   newClaim: CanonicalClaim,
   newClaimId: string,
   subgraphOwner: string,
-  authKeyHex: string,
+  auth: RelayAuth,
   encryptionKey: Buffer,
   deps: {
     searchSubgraph: SubgraphSearchFn;
@@ -350,7 +351,7 @@ export async function collectCandidatesForEntities(
         subgraphOwner,
         [trapdoor],
         CONTRADICTION_CANDIDATE_CAP,
-        authKeyHex,
+        auth,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -562,7 +563,7 @@ export interface DetectAndResolveInput {
   newClaimId: string;
   newEmbedding: number[];
   subgraphOwner: string;
-  authKeyHex: string;
+  auth: RelayAuth;
   encryptionKey: Buffer;
   deps: DetectAndResolveDeps;
   logger: ContradictionLogger;
@@ -590,7 +591,7 @@ export async function detectAndResolveContradictions(
     newClaimId,
     newEmbedding,
     subgraphOwner,
-    authKeyHex,
+    auth,
     encryptionKey,
     deps,
     logger,
@@ -625,7 +626,7 @@ export async function detectAndResolveContradictions(
       newClaim,
       newClaimId,
       subgraphOwner,
-      authKeyHex,
+      auth,
       encryptionKey,
       deps,
       logger,
