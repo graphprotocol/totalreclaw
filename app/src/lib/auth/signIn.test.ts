@@ -181,7 +181,7 @@ describe("signIn", () => {
 
   const toldUs = (code: string) =>
     // No "reload": the set-up page holds the phrase, and a reload drops it.
-    `Sign-in failed. Try again. If it keeps happening, please tell us and give this code: ${code}.`;
+    `Sign-in failed. Try again in a moment. If it keeps happening, please tell us and give this code: ${code}.`;
 
   it("says S1 on bad_signature, names the service in the console only, and does not try again", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});

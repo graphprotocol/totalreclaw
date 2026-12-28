@@ -197,7 +197,7 @@ function refused(status: number, body: Body, serverUrl: string): SignInError {
     return new SignInError(
       code,
       // No "reload": the set-up page holds the phrase, and a reload drops it.
-      `Sign-in failed. Try again. If it keeps happening, please tell us and give this code: ${fault}.`,
+      `Sign-in failed. Try again in a moment. If it keeps happening, please tell us and give this code: ${fault}.`,
     );
   }
   if (code === "legacy_auth_disabled") return new SignInError(code, CLIENT_TOO_OLD);
