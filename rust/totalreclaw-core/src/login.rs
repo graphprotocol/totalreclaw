@@ -24,11 +24,15 @@
 //! **One meaning per message.** Every field is validated before it is encoded
 //! ([`LoginChallenge::validate`]): no field can hold a line break or a space.
 //!
-//! **One use per signature.** A sign-in signature is over a text that starts
-//! with the tag above and holds no zero byte. A UserOp hash is the hash of
-//! three 32-byte ABI words, which hold zero bytes, and a session-key grant is an
-//! EIP-712 digest (`0x1901…`) signed without the EIP-191 prefix. None of the
-//! three digests can stand for another.
+//! **Apart from other signatures.** The owner key signs a UserOp hash in the
+//! same form, EIP-191 over 32 bytes, so the form keeps nothing apart. The bytes
+//! do: the sign-in digest is the keccak256 of a text that starts with the tag
+//! above, a UserOp hash is the keccak256 of ABI words, and one value for both
+//! would need a keccak256 collision. A session-key signature and a session-key
+//! grant carry no EIP-191 prefix. So a client computes these digests itself and
+//! never signs 32 bytes that a server names. The relay check in [`sign_login`]
+//! guards its caller, not the key: `sign_userop` over the same digest gives the
+//! same signature.
 
 use crate::userop::{keccak256_hash, sign_userop};
 use crate::{Error, Result};
@@ -52,7 +56,8 @@ pub struct LoginChallenge {
     /// EVM chain id (Gnosis mainnet = 100).
     pub chain_id: u64,
     /// The caller's Smart Account address (`0x…`, any case; normalized to
-    /// lowercase in the message).
+    /// lowercase in the message). The caller passes its OWN account, never one
+    /// that the relay names: signing does not tie it to the key.
     pub smart_account: String,
     /// Relay-issued single-use nonce (`0x…` hex); burned by the relay on login.
     pub nonce: String,
@@ -342,6 +347,7 @@ mod tests {
             RELAY,
             "https://Relay.EXAMPLE.org/",
             "https://relay.example.org:443/v1",
+            "https://RELAY.example.org:443",
             "http://relay.example.org",
             " https://relay.example.org\n",
         ] {
@@ -355,6 +361,10 @@ mod tests {
             "https://example.org/relay.example.org",
             "https://relay.example.org:8443",
             "https://relay.example.org:80",
+            "https://relay.example.org.",
+            "https://relay.example.org\\@example.org",
+            "https://example.org\\@relay.example.org",
+            "https:\\\\relay.example.org",
             "relay.example.org",
             "ftp://relay.example.org",
             "https://",
@@ -367,6 +377,19 @@ mod tests {
         local.domain = "127.0.0.1:8080".to_string();
         assert!(sign_login(&local, &w.private_key, "http://127.0.0.1:8080").is_ok());
         assert!(sign_login(&local, &w.private_key, "http://127.0.0.1:8081").is_err());
+
+        let mut v6 = sample();
+        v6.domain = "[::1]".to_string();
+        assert!(sign_login(&v6, &w.private_key, "http://[::1]:80").is_ok());
+        assert!(sign_login(&v6, &w.private_key, "https://[::1]").is_ok());
+        assert!(sign_login(&v6, &w.private_key, "http://[::1]:8080").is_err());
+        v6.domain = "[::1]:8080".to_string();
+        assert!(sign_login(&v6, &w.private_key, "http://[::1]:8080").is_ok());
+        assert!(sign_login(&v6, &w.private_key, "http://[::1]").is_err());
+
+        let mut upper = sample();
+        upper.domain = "Relay.EXAMPLE.org".to_string();
+        assert!(sign_login(&upper, &w.private_key, RELAY).is_ok());
     }
 
     #[test]
