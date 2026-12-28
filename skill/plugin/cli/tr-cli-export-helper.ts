@@ -14,7 +14,9 @@
  * pre-derived auth-key + wallet-address + encryption-key from the caller.
  */
 
-import { noteRelayResponse, readsRefused, TOO_OLD } from '../billing/too-old.js';
+import { readsRefused, TOO_OLD } from '../billing/too-old.js';
+import { SignInFailed } from '../billing/relay-login.js';
+import { relayFetch } from '../billing/relay.js';
 import { CONFIG } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { decrypt } from '../crypto/crypto.js';
@@ -79,7 +81,8 @@ export async function exportAllFacts(
     let denied = false;
     let tooOld = false;
     try {
-      const resp = await fetch(subgraphUrl, {
+      const resp = await relayFetch({
+        url: subgraphUrl,
         method: 'POST',
         headers: buildRelayHeaders({
           'Content-Type': 'application/json',
@@ -88,7 +91,6 @@ export async function exportAllFacts(
         body: JSON.stringify({ query, variables }),
         signal: AbortSignal.timeout(30_000),
       });
-      await noteRelayResponse(resp, subgraphUrl);
       tooOld = resp.status === 426 && readsRefused();
       if (resp.ok) {
         const json = (await resp.json()) as { data?: T; errors?: unknown };
@@ -103,6 +105,8 @@ export async function exportAllFacts(
       const e = err as { name?: unknown; cause?: { code?: unknown } } | undefined;
       const code = String(e?.cause?.code ?? e?.name ?? '');
       why = /^[A-Za-z0-9_]{1,40}$/.test(code) ? `the request failed: ${code}` : 'the request failed';
+      // The sign-in's own words are ours, not the server's.
+      if (err instanceof SignInFailed) why = err.message;
     }
     // Trying again cannot help: only an update does.
     if (tooOld) throw Object.assign(new Error(TOO_OLD), { denied: true });

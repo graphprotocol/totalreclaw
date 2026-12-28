@@ -36,6 +36,8 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const salts: string[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
+  // A relay without sign-in.
+  if (url.includes('/v1/auth/')) return new Response('{}', { status: 404 });
   const body = init?.body ? JSON.parse(String(init.body)) : {};
   relay.push(`${url} ${init?.body ?? ''}`);
   if (url.includes('/v1/register')) salts.push(String(body.salt));

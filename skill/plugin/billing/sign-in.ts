@@ -1,0 +1,59 @@
+/**
+ * The sign-ins of this process: one per account and relay, so that all its work
+ * shares a session. `relayFetch` looks one up by the auth key a request carries.
+ */
+
+import { createRequire } from 'node:module';
+import { RelayLogin } from './relay-login.js';
+import { buildRelayHeaders } from './relay-headers.js';
+
+interface Core {
+  deriveEoa(mnemonic: string): { private_key: string };
+  signLogin?: (challengeJson: string, privateKeyHex: string, relayUrl: string) => string;
+}
+
+const requireCore = createRequire(import.meta.url);
+const logins = new Map<string, RelayLogin>();
+
+interface Account {
+  serverUrl: string;
+  mnemonic: string;
+  smartAccount: string;
+  authKeyHex: string;
+  /** See `RelayLogin.onFallback`. */
+  register: () => Promise<unknown>;
+  log?: (message: string) => void;
+}
+
+/** A sign-in of its own, for a command that closes it itself (pairing). */
+export function newSignIn(account: Account): RelayLogin {
+  const core = requireCore('@totalreclaw/core') as Core;
+  return new RelayLogin({
+    relayUrl: account.serverUrl,
+    smartAccount: account.smartAccount,
+    authKeyHex: account.authKeyHex,
+    signingKeyHex: () => core.deriveEoa(account.mnemonic).private_key,
+    signLogin: typeof core.signLogin === 'function' ? core.signLogin.bind(core) : undefined,
+    headers: () => buildRelayHeaders(),
+    onFallback: account.register,
+    log: account.log,
+  });
+}
+
+/** The process's sign-in of an account. `relayFetch` finds it by the auth key. */
+export function openSignIn(account: Account): RelayLogin {
+  const login = logins.get(account.authKeyHex) ?? newSignIn(account);
+  logins.set(account.authKeyHex, login);
+  return login;
+}
+
+export function loginFor(authorization: string | undefined): RelayLogin | undefined {
+  return authorization?.startsWith('Bearer ') ? logins.get(authorization.slice(7)) : undefined;
+}
+
+/** At the gateway's stop and at the end of a command. */
+export async function closeSignIns(): Promise<void> {
+  const open = [...logins.values()];
+  logins.clear();
+  await Promise.all(open.map((login) => login.close()));
+}

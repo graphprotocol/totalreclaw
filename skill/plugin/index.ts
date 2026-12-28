@@ -80,6 +80,9 @@ import {
   generateContentFingerprintV2,
 } from './crypto/crypto.js';
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
+import { SignInFailed } from './billing/relay-login.js';
+import { closeSignIns, loginFor, openSignIn } from './billing/sign-in.js';
+import { relayFetch } from './billing/relay.js';
 import {
   extractFacts,
   ExtractionFailedError,
@@ -209,7 +212,7 @@ import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-con
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
-import { isDroppedWrite, isRefusedWrite, noteRelayResponse, nothingCanBeSaved, readsRefused, relayTooOld, TOO_OLD, whyNothingIsSaved, WRITES_DOWN, writesDown } from './billing/too-old.js';
+import { isDroppedWrite, isRefusedWrite, nothingCanBeSaved, readsRefused, relayTooOld, TOO_OLD, whyNothingIsSaved, WRITES_DOWN, writesDown } from './billing/too-old.js';
 import {
   setBillingCacheAccount,
   readBillingCache,
@@ -408,6 +411,7 @@ function refusedForGood(err: unknown): boolean {
 
 /** The relay gave no answer: the time limit, or no connection. */
 function noAnswer(err: unknown): boolean {
+  if (err instanceof SignInFailed) return noAnswer(err.cause);
   return err instanceof TypeError || (err as { name?: string } | null)?.name === 'TimeoutError';
 }
 
@@ -460,6 +464,17 @@ async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> 
     const msg = err instanceof Error ? err.message : String(err);
     logger.error(`Smart Account derivation failed: ${msg}.`);
     return;
+  }
+  if (authKeyHex && apiClient && saltCache) {
+    const [client, authHash, saltHex] = [apiClient, computeAuthKeyHash(Buffer.from(authKeyHex, 'hex')), saltCache.toString('hex')];
+    openSignIn({
+      serverUrl: CONFIG.serverUrl,
+      mnemonic: config.mnemonic,
+      smartAccount: subgraphOwner,
+      authKeyHex,
+      register: () => client.register(authHash, saltHex, nextRegisterLimit()),
+      log: (line) => logger.warn(`TotalReclaw: ${line}`),
+    });
   }
   if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), subgraphOwner);
   logger.info(`Subgraph owner (Smart Account): ${subgraphOwner}`);
@@ -657,7 +672,7 @@ async function extractUnread(
           if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
           continue;
         }
-        const given = storing || nothingCanBeSaved() || isRefusedWrite(err) ? 0 : resetMark?.failed();
+        const given = storing || nothingCanBeSaved() || isRefusedWrite(err) || err instanceof SignInFailed ? 0 : resetMark?.failed();
         if (given) logger.warn(`${hook}: the model failed twice at the same place; ${given} messages given up`);
         storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
@@ -1147,6 +1162,11 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     await resolveOwner(logger);
   }
 
+  const signedIn = async (): Promise<boolean> => {
+    const login = loginFor(`Bearer ${authKeyHex}`);
+    return !!login && (await login.ready()) === 'session';
+  };
+
   if (existingUserId) {
     userId = existingUserId;
     logger.info(`Authenticated as user ${userId}`);
@@ -1157,6 +1177,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     const authHash = computeAuthKeyHash(keys.authKey);
     const saltHex = keys.salt.toString('hex');
     const register = async (): Promise<void> => {
+      // A relay with sign-in makes the account at the first sign-in; only one without it is registered with.
+      if (await signedIn()) return;
       await client.register(authHash, saltHex, nextRegisterLimit());
     };
     try {
@@ -1177,8 +1199,9 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     const register = async (): Promise<void> => {
       let registeredUserId: string | undefined;
       try {
-        const result = await client.register(authHash, saltHex, nextRegisterLimit());
-        registeredUserId = result.user_id;
+        registeredUserId = (await signedIn())
+          ? authHash.slice(0, 32)
+          : (await client.register(authHash, saltHex, nextRegisterLimit())).user_id;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes('USER_EXISTS') && isSubgraphMode()) {
@@ -1233,7 +1256,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       const walletAddr = isSubgraphMode() ? subgraphOwner : userId;
       if (walletAddr) {
         const billingUrl = CONFIG.serverUrl;
-        const resp = await fetch(`${billingUrl}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddr)}`, {
+        const resp = await relayFetch({
+          url: `${billingUrl}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddr)}`,
           method: 'GET',
           headers: buildRelayHeaders({
             'Authorization': `Bearer ${authKeyHex}`,
@@ -1866,12 +1890,12 @@ async function migrationGqlQuery<T>(
     };
     if (authKey) overrides['Authorization'] = `Bearer ${authKey}`;
     const headers = buildRelayHeaders(overrides);
-    const response = await fetch(endpoint, {
+    const response = await relayFetch({
+      url: endpoint,
       method: 'POST',
       headers,
       body: JSON.stringify({ query, variables }),
     });
-    await noteRelayResponse(response, endpoint);
     if (!response.ok) return null;
     const json = await response.json() as { data?: T; errors?: unknown[] };
     return json.data ?? null;
@@ -3779,6 +3803,7 @@ const plugin = {
       },
       stop: () => {
         poller?.stop();
+        void closeSignIns();
         const unread = [...resetLeft].reduce((sum, left) => sum + left(), 0);
         if (unread > 0) api.logger.warn(`TotalReclaw: stopped while a reset was being read: up to ${unread} messages not read`);
         api.logger.info('TotalReclaw plugin stopped');
@@ -3910,6 +3935,8 @@ const plugin = {
           // registerPairCli does — registerOnboardingCli always created it, so
           // this find() succeeds; the guard is belt-and-braces.
           const tr = program.commands.find((c: any) => c.name() === 'totalreclaw');
+          // Each command signs out when it ends.
+          (tr as any)?.hook?.('postAction', () => closeSignIns());
           if (!tr) {
             api.logger.warn(
               'TotalReclaw: `totalreclaw` CLI group not found after onboarding/pair registration — ' +
@@ -4248,7 +4275,8 @@ const plugin = {
                 }
                 const walletAddr = accountOwner();
 
-                const response = await fetch(`${CONFIG.serverUrl}/v1/billing/checkout`, {
+                const response = await relayFetch({
+                  url: `${CONFIG.serverUrl}/v1/billing/checkout`,
                   method: 'POST',
                   headers: buildRelayHeaders({
                     'Authorization': `Bearer ${authKeyHex}`,
@@ -4988,7 +5016,8 @@ const plugin = {
               // Cache is stale or missing — fetch fresh billing status.
               const billingUrl = CONFIG.serverUrl;
               const walletParam = encodeURIComponent(accountOwner());
-              const billingResp = await fetch(`${billingUrl}/v1/billing/status?wallet_address=${walletParam}`, {
+              const billingResp = await relayFetch({
+                url: `${billingUrl}/v1/billing/status?wallet_address=${walletParam}`,
                 method: 'GET',
                 headers: buildRelayHeaders({ 'Authorization': `Bearer ${authKeyHex}`, 'Accept': 'application/json' }),
                 signal: AbortSignal.timeout(BILLING_TIMEOUT_MS),
@@ -5612,7 +5641,7 @@ const plugin = {
                   return;
                 }
                 // A used-up allowance or a too old version is no failure of this part: it is read later.
-                if (quotaUsedUp() || nothingCanBeSaved() || isRefusedWrite(err) || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
+                if (quotaUsedUp() || nothingCanBeSaved() || isRefusedWrite(err) || err instanceof SignInFailed || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
                 const tries = extractionFailures.failed(session);
                 const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
                 if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {

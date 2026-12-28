@@ -5,7 +5,9 @@
  */
 let core;
 try {
-  core = require(require.resolve('@totalreclaw/core', { paths: [__dirname + '/..'] }));
+  // The package to check: this one, or the folder that is given (the OpenClaw plugin).
+  const from = require('path').resolve(process.argv[2] || __dirname + '/..');
+  core = require(require.resolve('@totalreclaw/core', { paths: [from] }));
 } catch (err) {
   console.error(`core sign-in check: @totalreclaw/core cannot be loaded (${err.message}).`);
   process.exit(1);

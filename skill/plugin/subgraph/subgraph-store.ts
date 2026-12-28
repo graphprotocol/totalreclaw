@@ -28,6 +28,7 @@ function getWasm() {
 import { CONFIG, getDataEdgeAddressOverride } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { rpcRequest, rpcWithRetry } from '../billing/relay.js';
+import { SignInFailed } from '../billing/relay-login.js';
 import { refetchDataEdgeAddress } from '../billing/dataedge-refresh.js';
 import { isDataEdgeAddress } from '../billing/routing.js';
 import { signUserOp } from '../crypto/vault-crypto.js';
@@ -548,6 +549,8 @@ const notSent = (err: unknown): never => {
 const sendFailed = (err: unknown): never => {
   // "Already being processed": the bundler has the operation, so it may land.
   const answered = !/already being processed/i.test(err instanceof Error ? err.message : '') && (
+    // The sign-in stood in the way: it never left.
+    err instanceof SignInFailed ||
     isRefusedWrite(err) ||
     typeof (err as { rpcCode?: unknown })?.rpcCode === 'number' ||
     /HTTP 4(?!08)\d\d\b/.test(err instanceof Error ? err.message : ''));

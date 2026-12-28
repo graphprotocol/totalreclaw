@@ -406,13 +406,14 @@ export class RelayLogin {
   private async refused(res: Response): Promise<SignInRefused> {
     const body = await jsonOf(res);
     const code = text(body.error_code) ?? (res.status === 429 ? 'rate_limited' : 'sign_in_failed');
-    const domain = text(body.domain);
+    // Both go into a text that a model reads: only an address and a host pass.
+    const domain = shaped(body.domain, HOST);
     const at = domain ? ` (relay ${domain})` : '';
     let message: string;
     if (code === 'bad_signature') {
       message = `Sign-in failed: the relay${at} did not accept the signature. Check the relay address and update TotalReclaw.`;
     } else if (code === 'smart_account_mismatch') {
-      const expected = text(body.expected);
+      const expected = shaped(body.expected, ADDRESS);
       message =
         `Sign-in failed: for this key the relay${at} works out another account` +
         `${expected ? ` (${expected})` : ''}. Check the relay address and your setup, and update TotalReclaw.`;
@@ -451,6 +452,11 @@ export class RelayLogin {
     }
   }
 }
+
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const HOST = /^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/;
+const shaped = (value: unknown, shape: RegExp): string | undefined =>
+  typeof value === 'string' && shape.test(value) ? value : undefined;
 
 /** `work`, unless the caller stops waiting first. The work itself goes on for the others. */
 function within<T>(work: Promise<T>, signal?: AbortSignal | null): Promise<T> {

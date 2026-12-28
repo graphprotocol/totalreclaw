@@ -62,6 +62,7 @@ import {
   generateContentFingerprintV2,
 } from '../crypto/crypto.js';
 import { createApiClient } from '../billing/api-client.js';
+import { closeSignIns, openSignIn } from '../billing/sign-in.js';
 import {
   encodeFactProtobufKeyed,
   submitFactBatchOnChain,
@@ -266,27 +267,6 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
 
   const apiClient = createApiClient(SERVER_URL);
 
-  let userId: string;
-  if (existingUserId) {
-    userId = existingUserId;
-  } else {
-    // Register to get userId (idempotent on relay) — auth key hash is the
-    // billing identity even in subgraph mode.
-    const authHash = computeAuthKeyHash(keys.authKey);
-    const saltHex = keys.salt.toString('hex');
-    try {
-      const result = await apiClient.register(authHash, saltHex);
-      userId = result.user_id;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('USER_EXISTS')) {
-        userId = authHash.slice(0, 32);
-      } else {
-        die(`Relay registration failed: ${msg}`);
-      }
-    }
-  }
-
   // Derive the Smart Account address. This is the on-chain "owner" for
   // every fact + the X-Wallet-Address header on every UserOp / subgraph
   // call. Cheap eth_call to the SimpleAccountFactory; CREATE2 deterministic.
@@ -296,6 +276,37 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     die(`Failed to derive Smart Account address: ${msg}`);
+  }
+
+  const authHash = computeAuthKeyHash(keys.authKey);
+  const saltHex = keys.salt.toString('hex');
+  const register = () => apiClient.register(authHash, saltHex);
+  const login = openSignIn({
+    serverUrl: SERVER_URL,
+    mnemonic,
+    smartAccount: walletAddress,
+    authKeyHex,
+    register,
+    log: (message) => process.stderr.write(`tr: ${message}\n`),
+  });
+
+  let userId: string;
+  if (existingUserId) {
+    userId = existingUserId;
+  } else {
+    // Register to get userId (idempotent on relay) — auth key hash is the
+    // billing identity even in subgraph mode.
+    try {
+      // A relay with sign-in makes the account at the first sign-in.
+      userId = (await login.ready()) === 'session' ? authHash.slice(0, 32) : (await register()).user_id;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('USER_EXISTS')) {
+        userId = authHash.slice(0, 32);
+      } else {
+        die(`Relay registration failed: ${msg}`);
+      }
+    }
   }
 
   // Which contract and chain to write to (#642). Fails closed. Reading
@@ -983,7 +994,7 @@ const isDirectRun = (() => {
 })();
 
 if (isDirectRun) {
-  main().catch((err) => {
+  main().finally(closeSignIns).catch((err) => {
     const msg = said(err instanceof Error ? err.message : String(err));
     process.stderr.write(`tr: fatal: ${msg}\n`);
     process.exit(2);

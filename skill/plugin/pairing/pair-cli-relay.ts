@@ -68,6 +68,7 @@ import { setRecoveryPhraseOverride } from '../config.js';
 import { encodePng, encodeUnicode } from './pair-qr.js';
 import { deriveKeys, computeAuthKeyHash } from '../crypto/crypto.js';
 import { createApiClient } from '../billing/api-client.js';
+import { newSignIn } from '../billing/sign-in.js';
 import type {
   PairCliIo,
   PairCliJsonPayload,
@@ -341,9 +342,18 @@ export async function runRelayPairCli(
             // wss://… → https://… for the REST register call. The relay
             // serves both protocols on the same host.
             const httpsBase = opts.relayBaseUrl.replace(/^ws/, 'http').replace(/\/+$/, '');
-            const apiClient = createApiClient(httpsBase);
-            const registerResult = await apiClient.register(authKeyHash, saltHex);
-            registeredUserId = registerResult.user_id;
+            const register = () => createApiClient(httpsBase).register(authKeyHash, saltHex);
+            // A relay with sign-in makes the account at the first sign-in.
+            const login = newSignIn({
+              serverUrl: httpsBase,
+              mnemonic,
+              smartAccount: await opts.deriveScopeAddress(mnemonic),
+              authKeyHex: keys.authKey.toString('hex'),
+              register,
+            });
+            const signedIn = (await login.ready().catch(() => 'legacy' as const)) === 'session';
+            await login.close();
+            registeredUserId = signedIn ? authKeyHash.slice(0, 32) : (await register()).user_id;
             opts.logger.info(
               `pair-cli (relay): registered user_id=${registeredUserId} (salt + auth-key persisted)`,
             );

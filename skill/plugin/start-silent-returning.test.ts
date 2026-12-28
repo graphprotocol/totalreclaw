@@ -40,6 +40,8 @@ const noReply = (signal?: AbortSignal | null) =>
   new Promise<Response>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason)));
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
+  // A relay without sign-in.
+  if (url.includes('/v1/auth/')) return new Response('{}', { status: 404 });
   if (url.includes('/chat/completions')) {
     prompts++;
     return json({ choices: [{ message: { content: '{"topics":[],"facts":[]}' } }] });

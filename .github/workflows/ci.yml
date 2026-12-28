@@ -59,6 +59,8 @@ jobs:
               - 'app/**'
             plugin:
               - 'skill/**'
+              - 'mcp/src/**'
+              - 'tests/parity/fixtures/login-session-v1.json'
             pair-crypto:
               - 'mcp/**'
               - 'skill/plugin/**'
@@ -235,7 +237,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.plugin == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     # Same as the client-tests job: skip onnxruntime-node's CUDA/GPU binary
     # fetch from api.nuget.org. Since onnxruntime-node 1.31.1 that fetch fails
     # outright ("Failed to find specific package versions for
@@ -246,6 +248,16 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+
+      # The sign-in functions are not in a published core yet, so core is built
+      # from this tree and put over the npm package. Remove once the plugin pins
+      # a core release that has them.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          version: 'v0.14.0'
+      - name: Build @totalreclaw/core (WASM)
+        run: cd rust/totalreclaw-core && wasm-pack build --target nodejs --out-dir pkg --features wasm
 
       - name: Set up Node.js
         uses: actions/setup-node@v5
@@ -258,7 +270,10 @@ jobs:
       # Once the lockfile is regenerated after `@totalreclaw/core@2.x` is
       # published, this can switch back to `npm ci`.
       - name: Install dependencies
-        run: cd skill/plugin && rm -f package-lock.json && npm install --legacy-peer-deps
+        run: |
+          cd skill/plugin && rm -f package-lock.json && npm install --legacy-peer-deps
+          rm -rf node_modules/@totalreclaw/core
+          cp -r ../../rust/totalreclaw-core/pkg node_modules/@totalreclaw/core
 
       # Simulate OpenClaw's `env-harvesting` scanner rule so a JSDoc comment
       # with "fetch" in a file that reads process.env never ships again.

@@ -223,7 +223,10 @@ A process that had signed in and falls back registers its phrase account once fi
 relay without sign-in knows only registered accounts.
 The shared table `tests/parity/fixtures/login-session-v1.json` is the contract: every client
 with sign-in runs it. In the code so far: the MCP server (`mcp/src/relay-login.ts`, no MCP
-imports); not released.
+imports) and the OpenClaw plugin, which holds a generated copy of that file
+(`skill/plugin/billing/relay-login.ts`, `skill/scripts/sync-forget.mjs`); not released. The
+plugin keeps one sign-in per account and process, adds it in `billing/relay.ts` (every relay
+request goes through it), and signs out at the gateway's stop and at the end of a command.
 
 ### Relay Read-Error Contract (#662)
 

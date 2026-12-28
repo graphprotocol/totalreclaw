@@ -61,6 +61,8 @@ async function child(name: string): Promise<void> {
   const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    // A relay without sign-in.
+    if (String(url).includes('/v1/auth/')) return new Response('{}', { status: 404 });
     if (url.includes('/v1/billing/status')) {
       report.billing++;
       const answer = scenario.billing ?? ANSWER;
