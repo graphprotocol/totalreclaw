@@ -251,11 +251,11 @@ mod tests {
     const TEST_MNEMONIC: &str =
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-    const RELAY: &str = "https://api-staging.totalreclaw.xyz";
+    const RELAY: &str = "https://relay.example.org";
 
     fn sample() -> LoginChallenge {
         LoginChallenge {
-            domain: "api-staging.totalreclaw.xyz".to_string(),
+            domain: "relay.example.org".to_string(),
             chain_id: 100,
             smart_account: "0x1111111111111111111111111111111111111111".to_string(),
             nonce: "0xabc123".to_string(),
@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(
             m,
             "totalreclaw-login-v1\n\
-             domain: api-staging.totalreclaw.xyz\n\
+             domain: relay.example.org\n\
              chainId: 100\n\
              account: 0x1111111111111111111111111111111111111111\n\
              nonce: 0xabc123\n\
@@ -321,7 +321,7 @@ mod tests {
         // Every field is covered: after a change to any one of the five the
         // signature no longer recovers to the owner.
         let changes: [fn(&mut LoginChallenge); 5] = [
-            |c| c.domain = "api.totalreclaw.xyz".to_string(),
+            |c| c.domain = "other.example.org".to_string(),
             |c| c.chain_id = 10,
             |c| c.smart_account = "0x2222222222222222222222222222222222222222".to_string(),
             |c| c.nonce = "0xffffffff".to_string(),
@@ -340,23 +340,23 @@ mod tests {
         let ch = sample();
         for url in [
             RELAY,
-            "https://API-Staging.TotalReclaw.xyz/",
-            "https://api-staging.totalreclaw.xyz:443/v1",
-            "http://api-staging.totalreclaw.xyz",
-            " https://api-staging.totalreclaw.xyz\n",
+            "https://Relay.EXAMPLE.org/",
+            "https://relay.example.org:443/v1",
+            "http://relay.example.org",
+            " https://relay.example.org\n",
         ] {
             assert!(sign_login(&ch, &w.private_key, url).is_ok(), "{url}");
         }
         for url in [
-            "https://api.totalreclaw.xyz",
-            "https://api-staging.totalreclaw.xyz.example.org",
-            "https://api-staging.totalreclaw.xyz@example.org",
-            "https://example.org@api-staging.totalreclaw.xyz",
-            "https://example.org/api-staging.totalreclaw.xyz",
-            "https://api-staging.totalreclaw.xyz:8443",
-            "https://api-staging.totalreclaw.xyz:80",
-            "api-staging.totalreclaw.xyz",
-            "ftp://api-staging.totalreclaw.xyz",
+            "https://other.example.org",
+            "https://relay.example.org.example.org",
+            "https://relay.example.org@example.org",
+            "https://example.org@relay.example.org",
+            "https://example.org/relay.example.org",
+            "https://relay.example.org:8443",
+            "https://relay.example.org:80",
+            "relay.example.org",
+            "ftp://relay.example.org",
             "https://",
             "",
         ] {
@@ -415,7 +415,7 @@ mod tests {
 
         // A line break in a field.
         let mut nl_domain = sample();
-        nl_domain.domain = "api-staging.totalreclaw.xyz\nnonce: evil".to_string();
+        nl_domain.domain = "relay.example.org\nnonce: evil".to_string();
         assert!(nl_domain.message().is_err());
         assert!(nl_domain.digest().is_err());
         assert!(sign_login(&nl_domain, &w.private_key, RELAY).is_err());
