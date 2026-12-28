@@ -217,6 +217,8 @@ The owner key (a bundle's signing key) signs the relay's challenge (core `signLo
 every relay call carries the access token that comes back. The token stays in memory. A
 relay that answers 404 on the challenge route gets the sign-in with the auth key, as before,
 and so does an install whose core has no `signLogin` (a release must not ship such a core).
+A write that the sign-in stops (refused, limited, or the relay not reached) is reported as
+not sent, with the reason; automatic capture keeps the facts and does not count a refusal.
 A process that had signed in and falls back registers its phrase account once first: a
 relay without sign-in knows only registered accounts.
 The shared table `tests/parity/fixtures/login-session-v1.json` is the contract: every client

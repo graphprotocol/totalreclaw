@@ -33,7 +33,6 @@ const name = (authorization: string | undefined) =>
 test.each(table.cases)('$name', async ({ steps, core_without_login }) => {
   let clock = 1000;
   const logs: string[] = [];
-  const sleeps: number[] = [];
   const signatures: string[] = [];
   let relay: Record<string, any> = {};
   let seen: Array<{ route: string; authorization: string | null }> = [];
@@ -41,7 +40,7 @@ test.each(table.cases)('$name', async ({ steps, core_without_login }) => {
   globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
     const url = String(input);
     const route = url.includes('/v1/auth/') ? url.slice(url.lastIndexOf('/') + 1) : 'call';
-    const authorization = (init.headers as Record<string, string>)?.Authorization;
+    const authorization = new Headers(init.headers).get('authorization') ?? undefined;
     seen.push({ route, authorization: name(authorization) });
     if (route === 'login') signatures.push(JSON.parse(String(init.body)).signature);
     const answer =
@@ -61,7 +60,6 @@ test.each(table.cases)('$name', async ({ steps, core_without_login }) => {
     signLogin: core_without_login ? undefined : core.signLogin,
     log: (line) => logs.push(line),
     now: () => clock,
-    sleep: async (ms) => void sleeps.push(ms / 1000),
     random: () => 0.5,
   });
 
@@ -70,7 +68,6 @@ test.each(table.cases)('$name', async ({ steps, core_without_login }) => {
     relay = structuredClone(step.relay);
     seen = [];
     logs.length = 0;
-    sleeps.length = 0;
     const expected = step.expect;
     const of = (route: string) => seen.filter((r) => r.route === route);
 
@@ -103,7 +100,6 @@ test.each(table.cases)('$name', async ({ steps, core_without_login }) => {
     expect(login.mode()).toBe(expected.mode);
     expect(seen).toHaveLength(requests);
     if (expected.log_lines !== undefined) expect(logs).toHaveLength(expected.log_lines);
-    expect(sleeps).toEqual(expected.sleeps ?? []);
     const said = [...outcomes.map((o) => o.said), ...logs].join('\n');
     for (const part of expected.text_contains ?? []) expect(said).toContain(part);
     for (const secret of ['tra_stg_', AUTH_KEY, SIGNING_KEY, ...signatures]) expect(said).not.toContain(secret);
@@ -136,4 +132,25 @@ test('a relay that goes back to no sign-in: the account is registered once, befo
   });
   for (let i = 0; i < 3; i++) await login.fetch(`${RELAY}/v1/subgraph`, { method: 'POST' });
   expect(order).toEqual(['token', 'token', 'register', 'key', 'key']);
+});
+
+test('a `Headers` object keeps its headers, and the caller\'s time limit ends the wait for a sign-in', async () => {
+  let sent: Headers | undefined;
+  let answer = true;
+  globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
+    const url = String(input);
+    if (!answer) return new Promise<Response>(() => {});
+    if (url.endsWith('/challenge')) return new Response('{}', { status: 404 });
+    sent = new Headers(init.headers);
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+  const make = () => new RelayLogin({
+    relayUrl: RELAY, smartAccount: '0x' + '11'.repeat(20), authKeyHex: AUTH_KEY,
+    signingKeyHex: () => SIGNING_KEY, signLogin: () => '00',
+  });
+  await make().fetch(`${RELAY}/v1/subgraph`, { headers: new Headers({ 'X-TotalReclaw-Client': 'mcp', Authorization: 'x' }) });
+  expect([sent!.get('x-totalreclaw-client'), sent!.get('authorization')]).toEqual(['mcp', `Bearer ${AUTH_KEY}`]);
+  answer = false;
+  await expect(make().fetch(`${RELAY}/v1/subgraph`, { signal: AbortSignal.timeout(50) }))
+    .rejects.toMatchObject({ name: 'SignInFailed', userOpNotSent: true });
 });

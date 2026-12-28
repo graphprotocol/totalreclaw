@@ -31,7 +31,6 @@ export interface RelayLoginOptions {
   log?: (line: string) => void;
   /** Monotonic milliseconds. */
   now?: () => number;
-  sleep?: (ms: number) => Promise<void>;
   random?: () => number;
 }
 
@@ -48,13 +47,12 @@ export const CLIENT_TOO_OLD = 'This version of TotalReclaw is too old for our se
 const ASK_AGAIN_AFTER_MS = 60 * 60_000;
 /** Refusals whose own words the user is shown, in place of "HTTP 401". */
 const SIGN_IN_CODES = [
-  'bad_signature', 'smart_account_mismatch', 'smart_account_lookup_failed', 'token_wrong_env',
+  'bad_signature', 'smart_account_mismatch', 'token_wrong_env',
   'legacy_auth_disabled', 'invalid_challenge', 'invalid_login_answer', 'sign_in_failed',
 ];
 export const isSignInRefusal = (code: unknown): boolean => typeof code === 'string' && SIGN_IN_CODES.includes(code);
 
 const DEAD_TOKEN_CODES = ['token_expired', 'token_revoked', 'token_unknown'];
-const LOOKUP_WAITS_S = [2, 4, 8];
 const REQUEST_TIMEOUT_MS = 10_000;
 const LOGOUT_TIMEOUT_MS = 1_000;
 /** After an early renewal that failed, the old token is used this long before the next try. */
@@ -88,10 +86,25 @@ class SignInRefused extends Error {
   }
 }
 
+/** Marks an answer that the client wrote itself because the sign-in stood in the way. */
+export const SIGN_IN_HEADER = 'x-totalreclaw-sign-in';
+
+/** The sign-in stood in the way, so the request never left this machine. */
+export class SignInFailed extends Error {
+  readonly userOpNotSent = true;
+  constructor(message: string, readonly retryAfterS?: number, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'SignInFailed';
+  }
+}
+
+export const SIGN_IN_UNREACHABLE =
+  'TotalReclaw could not sign in: the service could not be reached. Check the internet connection.';
+
 /** An answer this client writes itself: the sign-in stands in the way, whatever the status. */
 function errorResponse(status: number, code: string, message: string, retryAfterS?: number): Response {
   const body: Record<string, unknown> = { success: false, error: code, error_code: code, error_message: message, message, sign_in: true };
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', [SIGN_IN_HEADER]: '1' };
   if (retryAfterS !== undefined) {
     body.retry_after = retryAfterS;
     headers['Retry-After'] = String(retryAfterS);
@@ -174,7 +187,7 @@ export class RelayLogin {
 
   private async signed(input: string | URL | Request, init: RequestInit): Promise<Response> {
     try {
-      const first = await this.credential();
+      const first = await this.credentialFor(init.signal);
       const res = await this.send(input, init, first);
       if (!first.token || res.status !== 401) return this.explain(res);
       const code = text((await jsonOf(res)).error_code);
@@ -182,15 +195,29 @@ export class RelayLogin {
       if (code === 'token_wrong_env' && this.session?.token === first.token) this.session = undefined;
       if (code && !DEAD_TOKEN_CODES.includes(code)) return this.explain(res);
       if (this.session?.token === first.token) this.session = undefined;
-      return this.explain(await this.send(input, init, await this.credential()));
+      return this.explain(await this.send(input, init, await this.credentialFor(init.signal)));
     } catch (err) {
       if (err instanceof SignInRefused) return err.response();
       throw err;
     }
   }
 
+  /** The credential for one request, within the caller's own time limit. */
+  private async credentialFor(signal?: AbortSignal | null): Promise<Credential> {
+    try {
+      return await within(this.credential(), signal);
+    } catch (err) {
+      if (err instanceof SignInRefused) throw err;
+      throw new SignInFailed(SIGN_IN_UNREACHABLE, undefined, { cause: err });
+    }
+  }
+
   private send(input: string | URL | Request, init: RequestInit, credential: Credential): Promise<Response> {
-    const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
+    // A `Headers` object or a `Request` does not survive a spread.
+    let given: unknown = init.headers ?? (input instanceof Request ? input.headers : undefined);
+    if (given instanceof Headers || Array.isArray(given)) given = Object.fromEntries(new Headers(given as ConstructorParameters<typeof Headers>[0]));
+    const headers = { ...(given as Record<string, string> | undefined) };
+    delete headers.authorization;
     headers.Authorization = `Bearer ${credential.bearer}`;
     return fetch(input, { ...init, headers });
   }
@@ -237,6 +264,7 @@ export class RelayLogin {
       this.refusal = undefined;
       if (!credential.token && this.hadSession) {
         this.hadSession = false;
+        // Best effort: without it the relay refuses the key, and says so.
         await this.options.onFallback?.().catch(() => {});
       }
       return credential;
@@ -284,7 +312,6 @@ export class RelayLogin {
       return this.useAuthKey(why);
     }
     let challengeTries = 0;
-    let lookupTries = 0;
     for (;;) {
       const asked = await this.post('challenge');
       // Only this answer means a relay without login.
@@ -322,11 +349,6 @@ export class RelayLogin {
       if (answer.ok) return this.accept(await jsonOf(answer));
       const code = text((await jsonOf(answer)).error_code);
       if (code === 'challenge_invalid' && challengeTries++ === 0) continue;
-      if (code === 'smart_account_lookup_failed' && lookupTries < LOOKUP_WAITS_S.length) {
-        const wait = this.options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-        await wait(LOOKUP_WAITS_S[lookupTries++]! * 1000);
-        continue;
-      }
       const refusal = await this.refused(answer);
       this.options.log?.(`relay sign-in failed (${refusal.code}): ${refusal.message}`);
       throw refusal;
@@ -360,8 +382,6 @@ export class RelayLogin {
       message =
         `Sign-in failed: for this key the relay${at} works out another account` +
         `${expected ? ` (${expected})` : ''}. Check the relay address and your setup, and update TotalReclaw.`;
-    } else if (code === 'smart_account_lookup_failed') {
-      message = "We can't verify your account right now. Try again in a moment.";
     } else if (code === 'legacy_auth_disabled') {
       message = CLIENT_TOO_OLD;
     } else if (code === 'rate_limited') {
@@ -392,4 +412,15 @@ export class RelayLogin {
       // The token expires by itself.
     }
   }
+}
+
+/** `work`, unless the caller stops waiting first. The work itself goes on for the others. */
+function within<T>(work: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
 }

@@ -54,6 +54,8 @@ let token = '';
 let dies: 'send' | 'read' | undefined;
 let died = 0;
 let loginDown = false;
+/** The code the login route refuses with. */
+let refuse: string | undefined;
 
 function record(data: Buffer): { id: string; owner: string; blob: string; tags: string[]; removed: boolean } {
   let i = 0;
@@ -117,6 +119,7 @@ async function relay(input: unknown, init: any = {}): Promise<Response> {
     return json({ nonce: `0x${'ab'.repeat(32)}`, domain: 'relay.test', chain_id: 100, expiry: 1893456000 });
   }
   if (url.endsWith('/v1/auth/login')) {
+    if (refuse) return json({ error_code: refuse }, 401);
     token = `T${++logins}`;
     return json({ access_token: token, expires_in: 86400 });
   }
@@ -255,4 +258,42 @@ test('the automatic capture waits while a sign-in gets no answer, and stores onc
   await new Promise((r) => setTimeout(r, 2500)); // the pause between sign-in tries
   await mockCaptured.poller!.persistFacts(fact);
   expect(texts()).toBe(before + 1);
+});
+
+const failureOf = async (text: string) => {
+  const error = await mockCaptured.poller!.persistFacts([{ text, importance: 8, type: 'preference' }]).then(() => null, (e) => e);
+  return (error as { failure?: { why: string } } | null)?.failure?.why;
+};
+
+// The chain is already known here, so the refusal is met at the write itself.
+test.each([
+  ['bad_signature', 'did not accept the signature', 'other'],
+  ['legacy_auth_disabled', 'too old', 'too_old'],
+] as const)('refused in mid-session (%s): the reason is said, nothing is sent, capture does not count it', async (code, words, why) => {
+  const before = texts();
+  token = '';
+  refuse = code;
+  ahead += 120_000;
+  const said = await call('totalreclaw_remember', { fact: `User keeps ${code} notes` });
+  expect(JSON.stringify(said)).toContain(words);
+  expect(JSON.stringify(said)).not.toContain('unconfirmed');
+  ahead += 120_000;
+  expect(await failureOf(`User cycles to work, ${code}`)).toBe(why);
+  refuse = undefined;
+  ahead += 3_700_000;
+  await new Promise((r) => setTimeout(r, 2500));
+  expect(texts()).toBe(before);
+});
+
+test('a sign-in that cannot reach the relay at the send: the write is reported as not sent', async () => {
+  await call('totalreclaw_remember', { fact: 'User likes oat porridge' });
+  const before = texts();
+  token = '';
+  loginDown = true;
+  ahead += 120_000;
+  const said = await call('totalreclaw_remember', { fact: 'User likes barley soup' });
+  expect(JSON.stringify(said)).toContain('could not sign in');
+  expect(JSON.stringify(said)).toContain('not_stored');
+  loginDown = false;
+  expect(texts()).toBe(before);
 });
