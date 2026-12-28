@@ -9,7 +9,7 @@
  * bad write. The client works on, and the same payload is not sent again.
  */
 
-import type { RelayAuth } from '../relay-login.js';
+import { isSignInRefusal, type RelayAuth } from '../relay-login.js';
 import { RelayReadBlocked } from './read-block.js';
 
 export const TOO_OLD =
@@ -41,6 +41,24 @@ export class WriteRejected extends Error {
     super(REJECTED[code]);
     this.name = 'WriteRejected';
   }
+}
+
+/** The sign-in was refused at a write: its words, in place of viem's "HTTP 401". */
+export class SignInRefusedWrite extends Error {
+  readonly userOpNotSent = true;
+  constructor(words: string) {
+    super(words);
+    this.name = 'SignInRefusedWrite';
+  }
+}
+
+export function signInRefusalIn(error: unknown): string | undefined {
+  let cur: unknown = error;
+  for (let depth = 0; cur && typeof cur === 'object' && depth < 10; depth++) {
+    if (cur instanceof SignInRefusedWrite) return cur.message;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return undefined;
 }
 
 type Route = 'subgraph' | 'bundler';
@@ -140,11 +158,17 @@ export async function relayFetch(url: string, init: RequestInit, auth?: RelayAut
  * have left keeps viem's error.
  */
 export function relayAnswers(inner: typeof fetch): { fetch: typeof fetch; errorFor(error: unknown): unknown } {
-  let refusal: ClientTooOld | WriteRejected | undefined;
+  let refusal: ClientTooOld | WriteRejected | SignInRefusedWrite | undefined;
   return {
     fetch: async (input, init) => {
       const response = await inner(input, init);
       refusal = (await note(response, String(input), init?.body)) ?? refusal;
+      if (response.status === 401 && routeOf(String(input))) {
+        const body = await response.clone().json().catch(() => null) as { error_code?: unknown; message?: unknown } | null;
+        if (isSignInRefusal(body?.error_code) && typeof body?.message === 'string') {
+          refusal = new SignInRefusedWrite(body.message);
+        }
+      }
       return response;
     },
     errorFor: (error) =>

@@ -263,7 +263,7 @@ export async function fetchChainConfig(
 
 /** A bundle account could not start because the relay did not answer. It is tried again. */
 export class BundleLookupFailedError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly signInRefusal?: string) {
     super(message);
     this.name = 'BundleLookupFailedError';
   }
@@ -290,7 +290,7 @@ export interface AssertDataEdgeResolvableOptions {
  */
 export function assertDataEdgeResolvable(opts: AssertDataEdgeResolvableOptions): void {
   if (opts.billingResolved || opts.envDataEdgeOverride) return;
-  if (opts.signInRefusal) throw new BundleLookupFailedError(opts.signInRefusal);
+  if (opts.signInRefusal) throw new BundleLookupFailedError(opts.signInRefusal, opts.signInRefusal);
   throw new BundleLookupFailedError(
     'derived-bundle-v1: cannot resolve environment DataEdge — refusing to guess the production ' +
       `default (${DEFAULT_DATA_EDGE_ADDRESS}). The billing lookup to ` +

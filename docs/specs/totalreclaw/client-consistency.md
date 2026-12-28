@@ -159,9 +159,10 @@ tool gives a fixed message, and only a confirmed replace pairing changes the fil
    that address may not be shown (DataEdge V1 takes a record's owner from the record).
    Under `session-key` (not shipped) the owner key is absent, so
    the address is `account.smart_account`, checked against `grant.account`.
-3. `POST /v1/register` MUST NOT be called. The vault is registered by the provisioning
-   origin, which holds the root and is the only party able to register correctly.
-   Provisioning a bundle for a never-registered vault is a provisioning-origin bug.
+3. `POST /v1/register` is called once at set-up (pairing, phrase-to-bundle migration),
+   best effort, with the auth key hash and no salt, also with sign-in; 404 or 410 is
+   fine. A bundle cannot register later, and a relay without sign-in needs the account.
+   It MUST NOT be called at any other time.
 4. Relay authentication uses `SHA-256(vault.auth_key)` exactly as in the phrase path.
 5. No value under `vault` or `signing.private_key` may be logged, printed, or included
    in an exception message.

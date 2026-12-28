@@ -3029,6 +3029,8 @@ const credentialActivator = createCredentialActivator<SubgraphState>({
     if (phase === 'reload' && next) armSetupNote();
     if (hadState) resetPerAccountState();
     void subgraphState?.login.close();
+    // The host has gone: whatever this account signs in with is signed out after its use.
+    if (next && (hostGone || process.stdin.readableEnded)) void next.login.close();
     subgraphState = next;
     // Rows an older client left readable in the decision log (#1020).
     if (next) sealDecisionLog(next.encryptionKey);
@@ -3161,7 +3163,10 @@ async function main(): Promise<void> {
         hostGone = false;
         const prevClose = created.onclose;
         created.onclose = () => {
-          if (server === created) hostGone = true;
+          if (server === created) {
+            hostGone = true;
+            void subgraphState?.login.close();
+          }
           prevClose?.();
         };
         const prevInit = created.oninitialized;

@@ -23,7 +23,7 @@ import {
 } from './guard.js';
 import { submitOutcome } from './submit-outcome.js';
 import { busyIn, busyMessage } from '../subgraph/relay-busy.js';
-import { ClientTooOld, refusalIn } from '../subgraph/refused.js';
+import { ClientTooOld, refusalIn, signInRefusalIn } from '../subgraph/refused.js';
 import { isQuotaExceededError, shortErrorMessage } from '../tools/write-errors.js';
 
 export interface ForgottenCheck {
@@ -364,6 +364,8 @@ export interface WriteFailure {
 export function writeFailure(error: unknown): WriteFailure {
   const refusal = refusalIn(error);
   if (refusal) return { why: refusal instanceof ClientTooOld ? 'too_old' : 'rejected' };
+  // A refused sign-in is no refusal of these facts: they wait for a later one.
+  if (signInRefusalIn(error)) return { why: 'other' };
   if (isQuotaExceededError(error)) return { why: 'quota' };
   const busy = busyIn(error);
   if (busy) return { why: 'busy', retryAfterS: busy.retryAfterS };
