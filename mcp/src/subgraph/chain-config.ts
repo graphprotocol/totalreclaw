@@ -230,7 +230,7 @@ export async function fetchChainConfig(
       opts.onResolved?.(billing, resolved);
       return { ...resolved, billingResolved: true };
     }
-    const body = await resp.json().catch(() => null) as { error_code?: unknown; message?: unknown } | null;
+    const body = await Promise.resolve().then(() => resp.json()).catch(() => null) as { error_code?: unknown; message?: unknown } | null;
     if (isSignInRefusal(body?.error_code) && typeof body?.message === 'string') signInRefusal = body.message;
     opts.onBillingUnavailable?.(`billing responded HTTP ${resp.status}`);
   } catch (err) {

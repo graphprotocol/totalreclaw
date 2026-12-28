@@ -57,7 +57,11 @@ afterAll(() => fs.rmSync(mockHome, { recursive: true, force: true }));
 
 function okFetch(body: unknown): jest.Mock {
   const mock = jest.fn(async () => ({ ok: true, status: 200, json: async () => body, text: async () => '' }));
-  global.fetch = mock as unknown as typeof fetch;
+  // A relay without the login routes. `mock` sees the other requests only.
+  global.fetch = ((url: unknown, init?: unknown) =>
+    String(url).includes('/v1/auth/')
+      ? Promise.resolve(new Response('', { status: 404 }))
+      : (mock as (...a: unknown[]) => unknown)(url, init)) as unknown as typeof fetch;
   return mock;
 }
 

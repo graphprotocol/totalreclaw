@@ -220,16 +220,17 @@ describe('fetchChainConfig — the single billing-fetch path shared by mnemonic-
     expect(resolved.chainId).toBe(100);
   });
 
-  it('sends the auth key as a Bearer token and merges extra headers', async () => {
+  it('asks through the sign-in, which adds the credential, and merges extra headers', async () => {
     const fetchImpl = mockFetchOk({ tier: 'free', chain_id: 100 });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = fetchImpl;
     await fetchChainConfig({
       serverUrl: 'https://api-staging.totalreclaw.xyz',
       smartAccountAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
       auth: keyAuth('deadbeef'),
       headers: STAGING_HEADERS,
       fallbackChainId: 100,
-      fetchImpl,
-    });
+    }).finally(() => { globalThis.fetch = realFetch; });
     const [, requestInit] = (fetchImpl as jest.Mock).mock.calls[0];
     expect(requestInit.headers.Authorization).toBe('Bearer deadbeef');
     expect(requestInit.headers['X-TotalReclaw-Client']).toBe('test-client');
