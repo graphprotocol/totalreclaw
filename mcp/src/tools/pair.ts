@@ -516,7 +516,7 @@ export async function runPairBackgroundTask(opts: {
         // creds and let the next host restart retry register.
         let registeredUserId: string | undefined;
         try {
-          const signedIn = (await signInOnce(httpsBase, mnemonic, authKeyHex)) === 'session';
+          const signedIn = (await signInOnce(mnemonic, httpsBase, authKeyHex)) === 'session';
           if (!signedIn) registeredUserId = await registerUser(httpsBase, authKeyHash, saltHex);
           if (signedIn) {
             registeredUserId = authKeyHash.slice(0, 32);

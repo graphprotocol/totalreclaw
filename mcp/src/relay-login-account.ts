@@ -35,7 +35,7 @@ export function relayLoginOf(account: {
  * relay with sign-in makes the account at this first sign-in; `legacy` means
  * the caller registers as before.
  */
-export async function signInOnce(serverUrl: string, mnemonic: string, authKeyHex: string): Promise<'session' | 'legacy'> {
+export async function signInOnce(mnemonic: string, serverUrl: string, authKeyHex: string): Promise<'session' | 'legacy'> {
   const login = relayLoginOf({
     serverUrl,
     smartAccount: await deriveSmartAccountAddress(mnemonic),

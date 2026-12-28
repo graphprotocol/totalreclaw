@@ -332,7 +332,7 @@ export async function runSetup(
 
     let userId: string;
     try {
-      if ((await signInOnce(serverUrl, mnemonic, authKeyHex)) === 'legacy') {
+      if ((await signInOnce(mnemonic, serverUrl, authKeyHex)) === 'legacy') {
         userId = await registerWithServer(serverUrl, authKeyHash, saltHex);
       } else {
         userId = authKeyHash.slice(0, 32);
