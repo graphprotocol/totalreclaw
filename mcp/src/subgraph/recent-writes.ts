@@ -384,7 +384,11 @@ export async function sendUnblocked<T, R>(opts: {
  * `refused` is for a submit that sends a second time: call it after a clear
  * refusal of the send, so that a forget can stop the rows during the wait.
  */
-export type BeforeSend = (() => void) & { refused?: () => void };
+export type BeforeSend = (() => void) & {
+  refused?: () => void;
+  /** Runs before the same UserOp is sent again after a wait, and throws to stop it. */
+  repeat?: () => void;
+};
 
 /**
  * Send a batch that writes new rows. The rows are pending while it is sent,
@@ -443,6 +447,14 @@ export async function submitTracked<R extends { success: boolean; txHash?: strin
     left = false;
     unnote();
     cache.unmarkSent(owner, fresh.map((p) => p.id));
+  };
+  beforeSend.repeat = () => {
+    try {
+      check();
+    } catch (err) {
+      beforeSend.refused!(); // every earlier try of it was turned away
+      throw err;
+    }
   };
   const drop = () => fresh.forEach((p) => cache.dropPending(owner, p.id));
   let result: R;

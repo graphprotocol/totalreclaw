@@ -118,12 +118,14 @@ export function rankAllowed<C extends { id: string }, R extends { id: string }>(
  * Right before a memory digest is stored: it was compiled from rows read
  * earlier, so a forget made meanwhile must stop it.
  */
-export function digestStop(list: () => ForgottenList | null, claim: string): () => void {
-  return () => {
+export function digestStop(list: () => ForgottenList | null, claim: string): BeforeSend {
+  const stop: BeforeSend = () => {
     if (copiesForgotten(guardCore(), claim, words(list()?.entries() ?? []))) {
       throw new Error('the digest states a forgotten memory; not stored');
     }
   };
+  stop.repeat = stop;
+  return stop;
 }
 
 interface Queued {
@@ -351,6 +353,15 @@ export async function sendGuarded<R extends {
                 throw err;
               }
               sends++;
+            };
+            go.repeat = () => {
+              try {
+                beforeSend.repeat?.();
+              } catch (err) {
+                stopped = true;
+                sends--;
+                throw err;
+              }
             };
             // Without this a refused send stays marked as sent (#1060).
             go.refused = () => {

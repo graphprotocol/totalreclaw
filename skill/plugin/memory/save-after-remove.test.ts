@@ -257,7 +257,7 @@ const realNow = Date.now;
 let ahead = 0;
 Date.now = () => realNow() + ahead;
 const PART = process.env.SAVE_AFTER_REMOVE_PART ?? '1';
-const SECOND_PART_FROM = 'a write the relay cannot take is tried once, and an explicit save says so';
+const SECOND_PART_FROM = 'pin, unpin, retype and set scope keep every tag and the fingerprint, from the tools and tr';
 let part = '1';
 const check = async (name: string, fn: () => Promise<void>) => {
   if (name === SECOND_PART_FROM) part = '2';
@@ -812,11 +812,52 @@ await check('our own export file is imported: written, readable, and nothing twi
   assert.equal(process.exitCode ?? 0, 0);
 });
 
+await check('a repeat after "slow down" checks the forgotten list again', async () => {
+  rows = [];
+  ahead += 2 * 60 * 60_000;
+  const forget = (n: number, text: string) => (): void => { list().add({ id: row(n, text).id, text }); };
+  // An explicit save: forgotten while the relay says wait, so nothing is sent.
+  let from = sent.length;
+  busyOnce = forget(41, 'User collects glass marbles from Sintra');
+  await call('memory_save', { text: 'User collects glass marbles from Sintra' });
+  assert.equal(busyOnce, undefined, 'the relay was asked');
+  assert.equal(sent.length, from, live(from).join(' | '));
+  // Automatic extraction: the forgotten one stays out, the other one is sent.
+  from = sent.length;
+  extracted = ['User whittles spoons out of cherry wood', 'User plays the concertina on Mondays']
+    .map((text) => ({ text, type: 'preference', source: 'user', importance: 8, action: 'ADD', confidence: 0.9 }));
+  busyOnce = forget(42, 'User whittles spoons out of cherry wood');
+  history.push({ role: 'user', content: 'two things' }, { role: 'assistant', content: 'Noted.' });
+  await hooks.get('message_received')!({ content: 'two things' }, session);
+  await hooks.get('agent_end')!({ success: true, messages: history }, session);
+  await new Promise((r) => setTimeout(r, 8000));
+  const stored = live(from).join(' | ');
+  assert.ok(stored.includes('concertina'), stored);
+  assert.ok(!stored.includes('cherry wood'), stored);
+  assert.equal(sent.length - from, 1, 'stored once is sent once');
+  // tr remember, a program of its own.
+  from = sent.length;
+  busyOnce = forget(43, 'User repairs old barometers');
+  const { main } = await import('../cli/tr-cli.js');
+  const { argv, exit } = process;
+  process.argv = ['node', 'tr-cli.js', 'remember', 'User repairs old barometers'];
+  process.exit = ((code?: number) => { throw new Error(`exit ${code}`); }) as typeof process.exit;
+  try {
+    await assert.rejects(main(), /exit 1/);
+  } finally {
+    Object.assign(process, { argv, exit });
+  }
+  assert.equal(busyOnce, undefined, 'the relay was asked');
+  assert.equal(sent.length, from, live(from).join(' | '));
+});
+
 // internal#573: nothing this run wrote or searched for is an unkeyed hash.
 await check('the wire holds keyed tags only', async () => {
   const { stemTags, entityTag } = await import('../crypto/vault-crypto.js');
   rows = [];
   await capture('User deploys the billing service at Initech', [{ name: 'Initech', type: 'company' }]);
+  // A search of this case's own: each part checks what it asked for itself.
+  await call('memory_search', { query: 'oat milk' });
   const wrote = sent.map((c) => Buffer.from(c.slice(2), 'hex').toString('latin1')).join('');
   const texts = [wrote, asked.join(' ')];
   // What the unkeyed tags were: SHA-256 of a word, of "stem:" + word, of a name, of the marker.

@@ -471,14 +471,15 @@ export async function cmdRemember(rawArgs: string[]): Promise<void> {
       authKeyHex: ctx.authKeyHex,
       walletAddress: ctx.walletAddress,
     };
-    // Again right before the send: a forget may have run meanwhile.
-    const submitResult = await submitFactBatchOnChain([protobuf], config, {
-      beforeSend: () => {
-        if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
-          throw new Error('this restates something you asked to forget');
-        }
-      },
-    });
+    // Again right before the send, and before a repeat after "slow down": a
+    // forget may have run meanwhile.
+    const forgottenStop: (() => void) & { repeat?: () => void } = () => {
+      if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
+        throw new Error('this restates something you asked to forget');
+      }
+    };
+    forgottenStop.repeat = forgottenStop;
+    const submitResult = await submitFactBatchOnChain([protobuf], config, { beforeSend: forgottenStop });
 
     if (!submitResult.success) {
       die(
