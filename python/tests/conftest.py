@@ -424,3 +424,16 @@ def _pin_check_answers_nothing_to_drop(request, monkeypatch):
     from totalreclaw.agent import lifecycle
 
     monkeypatch.setattr(lifecycle, "_check_against_pins", lambda crystal, *a: crystal)
+
+
+@pytest.fixture(autouse=True)
+def _no_relay_sign_in(monkeypatch, request):
+    """The fake relays of most tests know only the recovery-key header, so
+    sign-in is off. Tests marked ``sign_in`` run with it."""
+    if request.node.get_closest_marker("sign_in"):
+        return
+    try:
+        import totalreclaw.relay_login as relay_login
+    except ImportError:
+        return
+    monkeypatch.setattr(relay_login, "can_sign", lambda: False)

@@ -60,7 +60,7 @@ async def one(payload: bytes, sender: str = S, **kw) -> str:
     kw.setdefault("fact_ids", [payload.decode(errors="replace")])
     return await userop.build_and_send_userop(
         sender=sender, eoa_address="0x" + "22" * 20, eoa_private_key=KEY,
-        protobuf_payload=payload, relay_url="http://relay.test", auth_key_hex=AUTH,
+        protobuf_payload=payload, relay_url="http://relay.test", auth=AUTH,
         wallet_address=sender, chain_id=100, **kw,
     )
 
@@ -69,7 +69,7 @@ async def many(payloads, sender: str = S, **kw) -> str:
     kw.setdefault("fact_ids", [p.decode(errors="replace") for p in payloads])
     return await userop.build_and_send_userop_batch(
         sender=sender, eoa_address="0x" + "22" * 20, eoa_private_key=KEY,
-        protobuf_payloads=list(payloads), relay_url="http://relay.test", auth_key_hex=AUTH,
+        protobuf_payloads=list(payloads), relay_url="http://relay.test", auth=AUTH,
         wallet_address=sender, chain_id=100, **kw,
     )
 
@@ -954,7 +954,7 @@ async def test_replaced_then_not_found_is_not_released_until_proof(monkeypatch):
     await one(b"pf-a", fact_ids=["a"], on_lost=lambda ids: lost.append(ids))
     w.inject_foreign(S, 5, fee_mult=1.5)               # replaces ours; nothing mines yet
     kw = dict(
-        sender=S, relay_url="http://relay.test", auth_key_hex=AUTH, wallet_address=S,
+        sender=S, relay_url="http://relay.test", auth=AUTH, wallet_address=S,
         chain_id=100, eoa_address="0x" + "22" * 20, eoa_private_key=KEY,
     )
     await userop.settle_pending_writes(**kw)           # grace, then stale: no release, no send
@@ -978,7 +978,7 @@ async def test_batch_record_gets_no_release_on_bare_not_found(monkeypatch):
         await many([b"bn-a"], fact_ids=["a"], on_lost=lambda ids: lost.append(ids), deadline_s=8)
     w.status_lies = {"*": 10**6}
     await userop.settle_pending_writes(
-        sender=S, relay_url="http://relay.test", auth_key_hex=AUTH, wallet_address=S, chain_id=100)
+        sender=S, relay_url="http://relay.test", auth=AUTH, wallet_address=S, chain_id=100)
     assert lost == [] and len(userop.pending_records(S)) == 1
 
 
@@ -1038,7 +1038,7 @@ async def test_a_lost_write_that_cannot_be_sent_again_is_released(monkeypatch):
 
     monkeypatch.setattr(userop, "_once_with_refresh", cannot)
     await userop.settle_pending_writes(
-        sender=S, relay_url="http://relay.test", auth_key_hex=AUTH, wallet_address=S,
+        sender=S, relay_url="http://relay.test", auth=AUTH, wallet_address=S,
         chain_id=100, eoa_address="0x" + "22" * 20, eoa_private_key=KEY,
     )
     assert lost == [["a"]]

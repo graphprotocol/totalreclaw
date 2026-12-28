@@ -118,7 +118,7 @@ async def _batch(payloads=(b"f1",), **kw):
     return await build_and_send_userop_batch(
         sender=_SA, eoa_address=_EOA, eoa_private_key=_KEY,
         protobuf_payloads=list(payloads), relay_url="https://mock",
-        auth_key_hex="dead", wallet_address=_SA, chain_id=100, **kw,
+        auth="dead", wallet_address=_SA, chain_id=100, **kw,
     )
 
 

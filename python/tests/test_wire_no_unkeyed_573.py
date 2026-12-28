@@ -474,7 +474,7 @@ async def test_positive_control_hex_through_userop_transport(env):
     await userop.build_and_send_userop(
         sender=SA, eoa_address="0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
         eoa_private_key=_eoa_key(), protobuf_payload=payload, relay_url=RELAY,
-        auth_key_hex="aa", wallet_address=SA, chain_id=100,
+        auth="aa", wallet_address=SA, chain_id=100,
     )
     hits = scan(_bun_calldata_bodies(world))
     for h in legacy:

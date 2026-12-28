@@ -96,7 +96,7 @@ class FakeRelay:
         self.other_queries = 0
         self.relay_url = "https://relay.example"
         self._relay_url = self.relay_url
-        self.auth_key_hex = "aa"
+        self.auth = "aa"
         self._auth_key_hex = "aa"
         self.client_id = "t"
         self._client_id = "t"

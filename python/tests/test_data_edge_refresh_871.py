@@ -231,7 +231,7 @@ async def test_tombstone_style_batch_call_via_userop_retries(stack):
     payload = b"\x01tombstone"
     h = await userop.build_and_send_userop(
         sender=SA, eoa_address=client._eoa_address, eoa_private_key=client._signing_priv_key,
-        protobuf_payload=payload, relay_url="http://relay.test", auth_key_hex="ab" * 32,
+        protobuf_payload=payload, relay_url="http://relay.test", auth="ab" * 32,
         wallet_address=SA, chain_id=100, data_edge_address=OLD, fact_ids=["t1"],
     )
     assert h
@@ -277,7 +277,7 @@ async def test_ambiguous_error_with_the_reason_in_its_text_never_retries(stack, 
     with pytest.raises(userop.UserOpAmbiguousError):
         await userop.build_and_send_userop(
             sender=SA, eoa_address=client._eoa_address, eoa_private_key=client._signing_priv_key,
-            protobuf_payload=b"x", relay_url="http://relay.test", auth_key_hex="ab" * 32,
+            protobuf_payload=b"x", relay_url="http://relay.test", auth="ab" * 32,
             wallet_address=SA, chain_id=100, data_edge_address=OLD, fact_ids=["f"],
         )
     assert calls["n"] == 1 and _Billing.calls == 0
@@ -298,7 +298,7 @@ async def test_resend_of_a_proven_lost_write_recovers_after_a_switch(stack):
 
     base = dict(
         sender=SA, eoa_address=client._eoa_address, eoa_private_key=client._signing_priv_key,
-        relay_url="http://relay.test", auth_key_hex="ab" * 32, wallet_address=SA, chain_id=100,
+        relay_url="http://relay.test", auth="ab" * 32, wallet_address=SA, chain_id=100,
         client_id="python-client", session_id=None, data_edge_address=OLD, profile="background",
     )
     await userop._resend_lost([Rec()], base)

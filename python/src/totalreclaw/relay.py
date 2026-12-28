@@ -44,6 +44,7 @@ from typing import Any, ClassVar, Optional
 import httpx
 
 from . import read_backoff
+from .relay_login import RelayLogin
 from .unreachable import ask, stop_if_silent
 from .tls_info import log_tls_notice_once
 
@@ -306,8 +307,18 @@ class RelayClientTooOld(RelayReadBlocked):
     kind: ClassVar[str] = "client_too_old"
 
     def _format_message(self) -> str:
+        return self.user_text
+
+    @property
+    def user_text(self) -> str:
+        if self.error_code == "legacy_auth_disabled":
+            return SIGN_IN_TOO_OLD_TEXT
         return CLIENT_TOO_OLD_TEXT
 
+
+SIGN_IN_TOO_OLD_TEXT = (
+    "This version of TotalReclaw is too old for our service. Please update it."
+)
 
 #: A refused client asks again after this long.
 TOO_OLD_RETRY_SECONDS = 3600.0
@@ -319,7 +330,10 @@ _refused_lock = threading.Lock()
 
 
 def is_client_too_old(resp: httpx.Response) -> bool:
-    """HTTP 426 with ``error_code`` ``client_unsupported``; no other 426."""
+    """HTTP 426 with ``error_code`` ``client_unsupported``, or a 401 that says
+    the relay takes no recovery key any more. No other 426 or 401."""
+    if resp.status_code == 401:
+        return _error_code(resp) == "legacy_auth_disabled"
     return resp.status_code == 426 and _error_code(resp) == "client_unsupported"
 
 
@@ -675,7 +689,7 @@ def raise_for_bundler_status(resp: httpx.Response) -> None:
     if resp.is_success:
         return
     if is_client_too_old(resp):
-        raise RelayClientTooOld(resp, error_code="client_unsupported")
+        raise RelayClientTooOld(resp, error_code=_error_code(resp))
     if resp.status_code == 400 and _error_code(resp) in _PAYLOAD_REFUSALS:
         raise RelayPayloadRefused(_error_code(resp))
     err = _classify_bundler_error(resp)
@@ -827,6 +841,9 @@ _SESSION_OVERRIDE: "contextvars.ContextVar[Optional[tuple]]" = contextvars.Conte
 
 
 class RelayClient:
+    #: Set for each instance; named here so that a mock of the class has it.
+    auth: "RelayLogin" = None  # type: ignore[assignment]
+
     def __init__(
         self,
         relay_url: Optional[str] = None,
@@ -834,6 +851,7 @@ class RelayClient:
         wallet_address: Optional[str] = None,
         is_test: bool = False,
         session_id: Optional[str] = None,
+        signing_key: Optional[bytes] = None,
     ):
         # Resolve the default at construction (not import) so a runtime change
         # to ``TOTALRECLAW_SERVER_URL`` after this module is imported takes
@@ -841,7 +859,6 @@ class RelayClient:
         # a stale URL.
         self._relay_url = (relay_url or _default_relay_url()).rstrip("/")
         log_tls_notice_once()  # #925: one line on a classical-TLS host
-        self._auth_key_hex = auth_key_hex
         self._wallet_address = wallet_address
         self._client_id = _detect_client_id()
         self._is_test = is_test or os.environ.get("TOTALRECLAW_TEST", "").lower() == "true"
@@ -875,6 +892,23 @@ class RelayClient:
         self._read_block_episode_counter: int = 0
         # Guards the read-modify-write in ``_set_read_block`` only.
         self._read_block_lock = threading.Lock()
+        #: Every request takes its ``Authorization`` header from here.
+        self.auth = RelayLogin(
+            self._relay_url,
+            auth_key_hex,
+            signing_key=signing_key,
+            smart_account=wallet_address,
+            headers=self._login_headers,
+            http=self._get_http,
+        )
+
+    @property
+    def _auth_key_hex(self) -> Optional[str]:
+        return self.auth.recovery_key_hex
+
+    @_auth_key_hex.setter
+    def _auth_key_hex(self, value: Optional[str]) -> None:
+        self.auth.recovery_key_hex = value
 
     async def _get_http(self) -> httpx.AsyncClient:
         """Return an ``httpx.AsyncClient`` bound to the current event loop.
@@ -979,11 +1013,6 @@ class RelayClient:
     def session_id(self) -> Optional[str]:
         """The optional Axiom session tag, or ``None`` if unset."""
         return self._session_id
-
-    @property
-    def auth_key_hex(self) -> Optional[str]:
-        """The hex-encoded auth key used for the ``Authorization`` header."""
-        return self._auth_key_hex
 
     @property
     def wallet_address(self) -> Optional[str]:
@@ -1140,11 +1169,17 @@ class RelayClient:
         }
         if self._is_test:
             headers["X-TotalReclaw-Test"] = "true"
-        if self._auth_key_hex:
-            headers["Authorization"] = f"Bearer {self._auth_key_hex}"
         # Forward QA-scoped session tag for Axiom log tracing (if set).
         # Matches the relay's expected header name and the semantic the
         # plugin used before the v1 env cleanup.
+        if self._session_id:
+            headers["X-TotalReclaw-Session"] = self._session_id
+        return headers
+
+    def _login_headers(self) -> dict[str, str]:
+        headers = {"X-TotalReclaw-Client": _client_header_value(self._client_id)}
+        if self._is_test:
+            headers["X-TotalReclaw-Test"] = "true"
         if self._session_id:
             headers["X-TotalReclaw-Session"] = self._session_id
         return headers
@@ -1208,13 +1243,17 @@ class RelayClient:
         stop_if_silent()  # not a failure to back off for
         probing = enter_route(self._relay_url, "subgraph")
         try:
-            resp = await ask(lambda **kw: http.post(
+            resp = await self.auth.send(lambda h: ask(lambda **kw: http.post(
                 f"{self._relay_url}/v1/subgraph",
-                headers=headers,
+                headers=h,
                 json={"query": query, "variables": variables},
                 params=params,
                 **kw,
-            ), "search")
+            ), "search"), headers)
+        except RelayClientTooOld as exc:  # the sign-in was refused
+            note_refused(self._relay_url, "subgraph")
+            self._set_read_block(exc)
+            raise
         except httpx.TransportError as exc:
             # Network error or timeout: the relay is unreachable. Background
             # steps back off (``read_backoff``); this call still fails as before.
@@ -1248,11 +1287,11 @@ class RelayClient:
         if self._wallet_address:
             headers["X-Wallet-Address"] = self._wallet_address
         with bundler_route(self._relay_url, str(json_rpc_body.get("method"))) as note:
-            resp = await http.post(
+            resp = await self.auth.send(lambda h: http.post(
                 f"{self._relay_url}/v1/bundler",
-                headers=headers,
+                headers=h,
                 json=json_rpc_body,
-            )
+            ), headers)
             note(resp)
         return resp.json()
 
@@ -1261,12 +1300,14 @@ class RelayClient:
         params = {}
         if self._wallet_address:
             params["wallet_address"] = self._wallet_address
-        resp = await ask(lambda **kw: http.get(
+        resp = await self.auth.send(lambda h: ask(lambda **kw: http.get(
             f"{self._relay_url}/v1/billing/status",
-            headers=self._base_headers(),
+            headers=h,
             params=params,
             **kw,
-        ))
+        )), self._base_headers())
+        if is_client_too_old(resp):
+            raise RelayClientTooOld(resp, error_code=_error_code(resp))
         resp.raise_for_status()
         data = resp.json()
         if not isinstance(data, dict) or "tier" not in data:
@@ -1297,12 +1338,12 @@ class RelayClient:
 
     async def create_checkout(self) -> CheckoutResponse:
         http = await self._get_http()
-        resp = await ask(lambda **kw: http.post(
+        resp = await self.auth.send(lambda h: ask(lambda **kw: http.post(
             f"{self._relay_url}/v1/billing/checkout",
-            headers=self._base_headers(),
+            headers=h,
             json={"wallet_address": self._wallet_address, "tier": "pro"},
             **kw,
-        ))
+        )), self._base_headers())
         resp.raise_for_status()
         data = resp.json()
         # The relay returns HTTP 200 even on its own error path, with
@@ -1325,12 +1366,12 @@ class RelayClient:
         Stripe webhook on completion.
         """
         http = await self._get_http()
-        resp = await ask(lambda **kw: http.post(
+        resp = await self.auth.send(lambda h: ask(lambda **kw: http.post(
             f"{self._relay_url}/v1/billing/topup",
-            headers=self._base_headers(),
+            headers=h,
             json={"wallet_address": self._wallet_address, "pack": pack},
             **kw,
-        ))
+        )), self._base_headers())
         resp.raise_for_status()
         data = resp.json()
         checkout_url = data.get("checkout_url")

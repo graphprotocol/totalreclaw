@@ -477,7 +477,6 @@ class TotalReclaw:
         self._keys = derive_keys_from_mnemonic(self._mnemonic)
         self._lsh_seed = derive_lsh_seed(self._mnemonic, self._keys.salt)
         self._lsh_hasher: Optional[LSHHasher] = None
-        self._auth_key_hex = self._keys.auth_key.hex()
         resolved_url = server_url or relay_url or _default_relay_url()
         self._relay_url = resolved_url
 
@@ -502,10 +501,11 @@ class TotalReclaw:
         self.account_note: Optional[str] = None
         self._relay = RelayClient(
             relay_url=resolved_url,
-            auth_key_hex=self._auth_key_hex,
+            auth_key_hex=self._keys.auth_key.hex(),
             wallet_address=self._wallet_address,
             is_test=is_test,
             session_id=session_id,
+            signing_key=self._signing_priv_key,
         )
         self._registered = False
         # Chain ID is auto-detected from billing tier on first write. Pro
@@ -614,7 +614,6 @@ class TotalReclaw:
         )
         self._lsh_seed = bundle.vault.lsh_seed
         self._lsh_hasher: Optional[LSHHasher] = None
-        self._auth_key_hex = self._keys.auth_key.hex()
         resolved_url = server_url or _default_relay_url()
         self._relay_url = resolved_url
 
@@ -636,10 +635,11 @@ class TotalReclaw:
 
         self._relay = RelayClient(
             relay_url=resolved_url,
-            auth_key_hex=self._auth_key_hex,
+            auth_key_hex=self._keys.auth_key.hex(),
             wallet_address=self._wallet_address,
             is_test=is_test,
             session_id=session_id,
+            signing_key=self._signing_priv_key,
         )
         self._registered = False
 
@@ -720,18 +720,17 @@ class TotalReclaw:
         await self._ensure_address()
         sa = self._wallet_address
         headers: dict[str, str] = {
-            "Authorization": f"Bearer {self._auth_key_hex}",
             "X-TotalReclaw-Client": _client_header_value(self._relay.client_id),
         }
         if self._relay.session_id:
             headers["X-TotalReclaw-Session"] = self._relay.session_id
         try:
             async with _httpx.AsyncClient(timeout=CHAIN_ID_AUTODETECT_TIMEOUT_SECONDS) as http:
-                resp = await http.get(
+                resp = await self._relay.auth.send(lambda h: http.get(
                     f"{self._relay.relay_url.rstrip('/')}/v1/billing/status",
                     params={"wallet_address": sa},
-                    headers=headers,
-                )
+                    headers=h,
+                ), headers)
             if resp.status_code != 200:
                 return None
             new = _data_edge_from_billing(resp.json())
@@ -835,7 +834,6 @@ class TotalReclaw:
         relay_url = self._relay.relay_url.rstrip("/")
         billing_url = f"{relay_url}/v1/billing/status"
         headers: dict[str, str] = {
-            "Authorization": f"Bearer {self._auth_key_hex}",
             "X-TotalReclaw-Client": _client_header_value(self._relay.client_id),
         }
         session_id = self._relay.session_id
@@ -847,11 +845,11 @@ class TotalReclaw:
             async with _httpx.AsyncClient(
                 timeout=CHAIN_ID_AUTODETECT_TIMEOUT_SECONDS,
             ) as http:
-                resp = await http.get(
+                resp = await self._relay.auth.send(lambda h: http.get(
                     billing_url,
                     params={"wallet_address": sa},
-                    headers=headers,
-                )
+                    headers=h,
+                ), headers)
             if resp.status_code == 200:
                 payload = resp.json()
                 self._chain_id = _chain_id_from_billing(payload)
@@ -1101,6 +1099,9 @@ class TotalReclaw:
                 "provisioning origin, which holds the root. See "
                 "derived-bundle-v1.md §4.5."
             )
+        # A signed-in client has its account from the sign-in.
+        if await self._relay.auth.signed_in():
+            return ""
         auth_hash = compute_auth_key_hash(self._keys.auth_key)
         user_id = await self._relay.register(auth_hash, self._keys.salt.hex())
         self._registered = True
@@ -1132,7 +1133,7 @@ class TotalReclaw:
         await settle_pending_writes(
             self._wallet_address,
             relay_url=self._relay.relay_url,
-            auth_key_hex=self._relay.auth_key_hex or "",
+            auth=self._relay.auth,
             wallet_address=self._wallet_address,
             chain_id=chain_id,
             client_id=self._relay.client_id,
@@ -1159,7 +1160,7 @@ class TotalReclaw:
         fate = await resolve_op_fate(
             self._wallet_address,
             relay_url=self._relay.relay_url,
-            auth_key_hex=self._relay.auth_key_hex or "",
+            auth=self._relay.auth,
             wallet_address=self._wallet_address,
             hashes=list(maybe_op.get("hashes") or []),
             nonce=int(maybe_op.get("nonce") or 0),

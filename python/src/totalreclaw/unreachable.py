@@ -47,6 +47,10 @@ def one_call() -> Iterator[None]:
         _CALL.reset(token)
 
 
+def in_tool_call() -> bool:
+    return _CALL.get() is not None
+
+
 def leave_call() -> None:
     """For work that goes on after the tool call that started it."""
     _CALL.set(None)
