@@ -13,6 +13,7 @@ and calls that find no token wait for one shared sign-in.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import concurrent.futures
 import json
 import logging
@@ -52,6 +53,7 @@ _LOOKUP_FAILED = "smart_account_lookup_failed"
 
 # The sessions this process opened and has not closed: token -> relay URL.
 _open: dict[str, str] = {}
+_at_exit = False
 _open_lock = threading.Lock()
 
 _OTHER_RELAY = "domain is not the host of the configured relay"
@@ -127,6 +129,7 @@ class RelayLogin:
         self._refresh_at = 0.0
         self._expires_at = 0.0
         self._fallback_until = 0.0
+        self._wrong_env = False
         self._failure: Optional[Exception] = None
         self._failures = 0
         self._retry_at = 0.0
@@ -142,7 +145,7 @@ class RelayLogin:
         if not self._able():
             return "recovery key"
         with self._lock:
-            if self._token:
+            if self._token or self._wrong_env:
                 return "session"
             if self._clock() < self._fallback_until:
                 return "recovery key"
@@ -175,12 +178,15 @@ class RelayLogin:
         self,
         request: Callable[[dict], Awaitable[httpx.Response]],
         headers: dict,
+        sending: Optional[Callable[[bool], Any]] = None,
     ) -> httpx.Response:
         """``request(headers)`` with the ``Authorization`` header.
 
         A 401 that ends the session gets one new sign-in and one repeat: the
         relay gives it before it does anything, so a write is safe to repeat.
-        A sign-in that fails then is raised with ``refused_before_send``."""
+        A sign-in that fails then is raised with ``refused_before_send``.
+        ``sending(False)`` says that the relay turned the request away, and
+        ``sending(True)`` that it goes out again."""
         token = await self._current_token()
         value = f"Bearer {token}" if token else self._recovery_header()
         resp = await request({**headers, "Authorization": value} if value else dict(headers))
@@ -188,15 +194,21 @@ class RelayLogin:
             return resp
         code = error_code(resp)
         if code == "token_wrong_env":
+            self.invalidate(token)
+            self._wrong_env = True  # still a relay with sign-in, not the fallback
             raise SignInFailed(resp, code, self.relay_url)
         if code is not None and code not in SESSION_ENDED:
             return resp
+        if sending is not None:
+            sending(False)
         self.invalidate(token)
         try:
             value = await self.header()
         except Exception as exc:
             exc.refused_before_send = True  # type: ignore[attr-defined]
             raise
+        if sending is not None:
+            sending(True)
         return await request({**headers, "Authorization": value} if value else dict(headers))
 
     async def _current_token(self) -> Optional[str]:
@@ -369,11 +381,13 @@ class RelayLogin:
             self._expires_at = now + life
             self._refresh_at = now + life * REFRESH_AT * random.uniform(0.95, 1.05)
             self._fallback_until = 0.0
+            self._wrong_env = False
             self._failure, self._failures, self._retry_at = None, 0, 0.0
         with _open_lock:
             if current:
                 _open.pop(current, None)
             _open[token] = self.relay_url
+            _sign_out_at_exit()
         return token
 
 
@@ -382,8 +396,17 @@ def as_login(auth: Union[RelayLogin, str], relay_url: str) -> RelayLogin:
     return auth if isinstance(auth, RelayLogin) else RelayLogin(relay_url, auth)
 
 
+def _sign_out_at_exit() -> None:
+    """For every process that signs in: the gateway and the pairing sidecar
+    too, not only the one-shot commands."""
+    global _at_exit
+    if not _at_exit:
+        _at_exit = True
+        atexit.register(logout_all)
+
+
 def logout_all(timeout: float = LOGOUT_TIMEOUT_S) -> None:
-    """Close the sessions of this process, at the end of a one-shot command.
+    """Close the sessions of this process, when it ends.
     Best effort, *timeout* seconds at most, never an error."""
     with _open_lock:
         sessions = list(_open.items())
@@ -406,6 +429,9 @@ def logout_all(timeout: float = LOGOUT_TIMEOUT_S) -> None:
             except Exception:  # noqa: BLE001 - the token ends by itself
                 pass
 
-    worker = threading.Thread(target=run, name="totalreclaw-logout", daemon=True)
-    worker.start()
-    worker.join(timeout)
+    try:
+        worker = threading.Thread(target=run, name="totalreclaw-logout", daemon=True)
+        worker.start()
+        worker.join(timeout)
+    except RuntimeError:  # the interpreter takes no new thread any more
+        pass

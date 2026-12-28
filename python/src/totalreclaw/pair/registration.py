@@ -39,7 +39,11 @@ def describe_register_error(err: BaseException) -> str:
 
 
 async def register_vault(client: Any, *, timeout_s: float = REGISTER_TIMEOUT_S) -> bool:
-    """Register ``client``'s vault with the relay. Returns ``True`` on success.
+    """Register ``client``'s vault with the relay. Returns ``True`` on success,
+    also when the relay has no registration any more (404 or 410).
+
+    Called for a set-up that ends in a key bundle, signed in or not: a bundle
+    cannot register later, and needs it where the relay has no sign-in.
 
     ``client`` must be a phrase-configured :class:`totalreclaw.client.TotalReclaw`
     (``register()`` refuses bundle-configured clients). Never raises: a
@@ -48,6 +52,8 @@ async def register_vault(client: Any, *, timeout_s: float = REGISTER_TIMEOUT_S) 
     try:
         await asyncio.wait_for(client.register(), timeout=timeout_s)
     except Exception as err:  # noqa: BLE001 — caller decides what a failure means
+        if getattr(getattr(err, "response", None), "status_code", None) in (404, 410):
+            return True
         logger.warning(
             "relay registration failed (%s)", describe_register_error(err)
         )

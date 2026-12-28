@@ -37,6 +37,7 @@ from .crypto import (
 from . import blind_tags
 from .lsh import LSHHasher
 from .phrase_account import account_from_phrase, phrase_problem
+from .relay_login import SignInFailed
 from .relay import (
     RelayClient,
     BillingStatus,
@@ -767,6 +768,9 @@ class TotalReclaw:
         if self._mnemonic is None:
             return
         try:
+            # A signed-in client has its account from the sign-in.
+            if await self._relay.auth.signed_in():
+                return
             await self.register()
         except Exception:
             # Best-effort — relay may be unreachable; will retry on next call.
@@ -790,8 +794,9 @@ class TotalReclaw:
 
         Errors from the billing endpoint (network, auth, malformed JSON)
         are swallowed — we fall back to the free-tier chain so the client
-        is usable offline. The result is cached on the client for the
-        lifetime of the instance.
+        is usable offline, and ask again at the next call. A successful
+        answer is cached for the lifetime of the instance. A refused sign-in
+        is raised.
 
         Without authoritative resolution, Pro users' Python writes were
         signed for Base Sepolia but the relay routed them to Gnosis,
@@ -823,7 +828,7 @@ class TotalReclaw:
         default whenever this fallback engages, so the risk is at least
         visible instead of silent.
         """
-        if self._chain_id_resolved:
+        if self._chain_id_resolved and not self._chain_lookup_to_repeat:
             return self._chain_id
         await self._ensure_address()
         sa = self._wallet_address
@@ -858,6 +863,8 @@ class TotalReclaw:
             else:
                 billing_fetch_failed = True
                 self._chain_id = self._chain_id_fallback()
+        except (SignInFailed, RelayClientTooOld):
+            raise  # not a billing failure: the user must see it; asked again later
         except Exception:
             # Best-effort — network, timeout, or auth issues all fall back
             # to a safe default. Matches the MCP "silently default" contract
@@ -932,9 +939,15 @@ class TotalReclaw:
         """
         return self._chain_id
 
+    @property
+    def _chain_lookup_to_repeat(self) -> bool:
+        """The last lookup of a phrase client failed, so its chain is only the
+        default and must not stick. A bundle carries its own chain."""
+        return self._billing_fetch_failed and self._mnemonic is not None
+
     async def _ensure_chain_id(self) -> int:
         """Lazily resolve chain_id if not yet done."""
-        if not self._chain_id_resolved:
+        if not self._chain_id_resolved or self._chain_lookup_to_repeat:
             await self.resolve_chain_id()
         return self._chain_id
 
@@ -1099,9 +1112,6 @@ class TotalReclaw:
                 "provisioning origin, which holds the root. See "
                 "derived-bundle-v1.md §4.5."
             )
-        # A signed-in client has its account from the sign-in.
-        if await self._relay.auth.signed_in():
-            return ""
         auth_hash = compute_auth_key_hash(self._keys.auth_key)
         user_id = await self._relay.register(auth_hash, self._keys.salt.hex())
         self._registered = True

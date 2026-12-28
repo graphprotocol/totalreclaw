@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import threading
 
 import httpx
@@ -15,7 +16,10 @@ from totalreclaw.userop import NothingSentError
 
 pytestmark = pytest.mark.sign_in
 
-if not relay_login.can_sign():  # CI builds the core of this branch
+if not relay_login.can_sign():
+    # CI builds the core of the branch: a skip there would hide the whole sign-in.
+    if os.environ.get("CI"):
+        raise RuntimeError("the core built in CI has no sign-in")
     pytest.skip("the installed core has no sign-in", allow_module_level=True)
 
 RELAY = "https://relay.example.test"
@@ -181,7 +185,6 @@ async def test_register_is_not_called_when_signed_in(monkeypatch):
     fake = _client(relay, client._signing_priv_key)
     client._relay = fake
     await client._ensure_registered()
-    assert await client.register() == ""
     assert "/v1/register" not in relay.paths
     relay_without = Relay()
     relay_without.challenge_status = 404
@@ -285,3 +288,259 @@ async def test_every_request_of_the_client_carries_the_session(monkeypatch):
     assert wanted <= set(carried)
     for path in wanted:
         assert carried[path] == {"Bearer tra_stg_1"}, path
+
+
+# ---------------------------------------------------------------------------
+# Set-ups that end in a key bundle register, signed in or not
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status,confirmed", [(200, True), (404, True), (410, True), (500, False)])
+async def test_a_set_up_registers_also_when_signed_in(monkeypatch, status, confirmed):
+    from totalreclaw.client import TotalReclaw
+    from totalreclaw.pair.registration import register_vault
+
+    relay = Relay()
+    client = TotalReclaw(
+        recovery_phrase="abandon " * 11 + "about", server_url=RELAY, suppress_welcome=True)
+    client._relay = _client(relay, client._signing_priv_key)
+    await client._relay.auth.header()
+    relay.call_status = [status]
+    assert await register_vault(client) is confirmed
+    assert relay.paths.count("/v1/register") == 1
+
+
+async def test_a_token_of_another_environment_is_dropped():
+    relay = Relay()
+    client = _client(relay)
+
+    async def wrong_env(request):
+        if request.url.path == "/v1/subgraph":
+            return httpx.Response(401, json={"error_code": "token_wrong_env"})
+        return await Relay.handle(relay, request)
+
+    relay.handle = wrong_env
+    client = _client(relay)
+    with pytest.raises(relay_login.SignInFailed):
+        await client.query_subgraph("{ x }", {})
+    assert client.auth._token is None
+    assert not relay_login._open
+
+
+async def test_a_refused_sign_in_is_not_reported_as_a_billing_failure():
+    from totalreclaw.client import TotalReclaw
+
+    relay = Relay()
+    client = TotalReclaw(
+        recovery_phrase="abandon " * 11 + "about", server_url=RELAY, suppress_welcome=True)
+
+    async def refuse(request):
+        if request.url.path == "/v1/auth/login":
+            return httpx.Response(401, json={"error_code": "bad_signature"})
+        return httpx.Response(200, json=CHALLENGE)
+
+    relay.handle = refuse
+    client._relay = _client(relay, client._signing_priv_key)
+    with pytest.raises(relay_login.SignInFailed, match="bad_signature"):
+        await client.resolve_chain_id()
+    assert client._chain_id_resolved is False
+
+
+# ---------------------------------------------------------------------------
+# The write path (build_and_send_userop) under sign-in
+# ---------------------------------------------------------------------------
+
+
+class Bundler(Relay):
+    def __init__(self) -> None:
+        super().__init__()
+        self.sends: list[str] = []
+        self.send_status: list[int] = []
+        self.on_sponsor = lambda: None
+        self.hang_challenge = False
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/auth/challenge" and self.hang_challenge:
+            await asyncio.sleep(30)
+        if request.url.path != "/v1/bundler":
+            return await super().handle(request)
+        method = json.loads(request.content)["method"]
+        if method == "pimlico_getUserOperationGasPrice":
+            result = {"fast": {"maxFeePerGas": "0x2", "maxPriorityFeePerGas": "0x1"}}
+        elif method == "pm_sponsorUserOperation":
+            self.on_sponsor()
+            result = {k: "0x100000" for k in (
+                "callGasLimit", "verificationGasLimit", "preVerificationGas",
+                "paymasterVerificationGasLimit", "paymasterPostOpGasLimit")}
+            result.update(paymaster="0x" + "44" * 20, paymasterData="0x")
+        elif method == "eth_sendUserOperation":
+            self.sends.append(request.headers["authorization"])
+            if self.send_status:
+                return httpx.Response(self.send_status.pop(0), json={"error_code": "token_expired"})
+            result = "0x" + "cd" * 32
+        else:
+            result = None
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
+
+
+@pytest.fixture
+def write(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from totalreclaw import userop
+
+    for name, value in (("get_nonce", 5), ("_eth_block_number", 1000), ("_eth_get_code", "0x60")):
+        monkeypatch.setattr(userop, name, AsyncMock(return_value=value))
+    bundler = Bundler()
+    real = httpx.AsyncClient
+    monkeypatch.setattr(userop.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(bundler.handle)))
+    login = relay_login.RelayLogin(RELAY, KEY, b"\x22" * 32, ACCOUNT)
+    sender = "0x" + os.urandom(20).hex()
+
+    async def send():
+        return await userop.build_and_send_userop(
+            sender=sender, eoa_address="0x" + "22" * 20, eoa_private_key=b"\x22" * 32,
+            protobuf_payload=b"x", relay_url=RELAY, auth=login, wallet_address=sender,
+            chain_id=100, confirm="accept", fact_ids=["f1"],
+        )
+
+    return bundler, login, send, lambda: userop.pending_records(sender)
+
+
+async def test_a_send_turned_away_for_its_token_is_repeated_once(write):
+    bundler, _login, send, _pending = write
+    bundler.send_status = [401]
+    assert await send()
+    assert bundler.sends == ["Bearer tra_stg_1", "Bearer tra_stg_2"]
+    assert bundler.paths.count("/v1/auth/login") == 2
+
+
+async def test_a_write_whose_new_sign_in_fails_was_not_sent(write):
+    bundler, _login, send, pending = write
+    bundler.send_status = [401]
+
+    def break_sign_in():
+        bundler.challenge_status = 500
+
+    bundler.on_sponsor = break_sign_in
+    with pytest.raises(relay_login.SignInFailed) as failed:
+        await send()
+    assert failed.value.nothing_sent is True
+    assert len(bundler.sends) == 1
+    assert not pending()
+
+
+async def test_a_token_that_expires_before_the_send_and_cannot_be_renewed(write):
+    bundler, login, send, pending = write
+    now = [0.0]
+    login._clock = lambda: now[0]
+
+    def expire():
+        now[0] += 100_000
+        bundler.challenge_status = 500
+
+    bundler.on_sponsor = expire
+    with pytest.raises(relay_login.SignInFailed) as failed:
+        await send()
+    assert failed.value.nothing_sent is True
+    assert bundler.sends == []
+    assert not pending()
+
+
+async def test_a_cancel_during_the_new_sign_in_parks_no_write(write):
+    bundler, _login, send, pending = write
+    bundler.send_status = [401]
+
+    def hang():
+        bundler.hang_challenge = True
+
+    bundler.on_sponsor = hang
+    task = asyncio.ensure_future(send())
+    while not bundler.sends:
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not pending()
+
+
+def test_a_process_that_only_signed_in_signs_out_when_it_ends(tmp_path):
+    """The gateway and the pairing sidecar have no one-shot command around them."""
+    import subprocess
+    import sys
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen: list = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            seen.append(self.path)
+            url = f"127.0.0.1:{self.server.server_port}"
+            body = json.dumps({**CHALLENGE, "domain": url, "access_token": "tra_stg_1",
+                               "expires_in": 86400}).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        code = (
+            "import asyncio; from totalreclaw.relay_login import RelayLogin\n"
+            f"a = RelayLogin('http://127.0.0.1:{server.server_port}', None, b'\\x22' * 32, '{ACCOUNT}')\n"
+            "asyncio.run(a.header())"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=60,
+                       env={**os.environ, "HOME": str(tmp_path), "NO_PROXY": "127.0.0.1"})
+    finally:
+        server.shutdown()
+    assert seen == ["/v1/auth/challenge", "/v1/auth/login", "/v1/auth/logout"]
+
+
+async def test_a_failed_billing_lookup_is_asked_again(monkeypatch):
+    from totalreclaw import client as client_module
+    from totalreclaw.client import TotalReclaw
+
+    relay = Relay()
+    statuses = [500, 200]
+
+    async def handle(request):
+        if request.url.path == "/v1/billing/status":
+            return httpx.Response(statuses.pop(0), json={"chain_id": 100, "tier": "free"})
+        return await Relay.handle(relay, request)
+
+    relay.handle = handle
+    client = TotalReclaw(
+        recovery_phrase="abandon " * 11 + "about", server_url=RELAY, suppress_welcome=True)
+    client._relay = _client(relay, client._signing_priv_key)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(client_module._httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handle)))
+    assert await client._ensure_chain_id() != 100
+    assert await client._ensure_chain_id() == 100
+    assert await client._ensure_chain_id() == 100
+    assert not statuses
+
+
+@pytest.mark.parametrize("status,code", [(429, "rate_limited"), (401, "bad_signature"), (200, None)])
+async def test_a_refused_sign_in_counts_as_unreachable(status, code):
+    from totalreclaw.unreachable import SENTENCE, failure
+
+    relay = Relay()
+
+    async def refuse(request):
+        if request.url.path == "/v1/auth/login":
+            return httpx.Response(status, json={"error_code": code} if code else {})
+        return httpx.Response(200, json=CHALLENGE)
+
+    relay.handle = refuse
+    with pytest.raises(relay_login.SignInFailed) as failed:
+        await _client(relay).query_subgraph("{ x }", {})
+    assert failure(failed.value)["error"] == SENTENCE

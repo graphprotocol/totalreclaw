@@ -907,7 +907,7 @@ async def _relay_rpc(
                 "id": rpc_id,
             },
             **kw,
-        ), headers)
+        ), headers, getattr(headers, "sending", None))
 
     with bundler_route(relay_url, method) as note:
         # Only the requests before a send are bounded: a send that gets no
@@ -961,6 +961,8 @@ class _RelayHeaders(dict):
     def __init__(self, auth: RelayLogin, headers: dict):
         super().__init__(headers)
         self.auth = auth
+        #: Set around the send of a write (see ``RelayLogin.send``).
+        self.sending: Optional[Callable[[bool], None]] = None
 
 
 @dataclass
@@ -1625,6 +1627,7 @@ async def _build_sign_send(
     if not may_send(fact_ids):  # no await between this and the send
         raise _SendBlocked("A forget stopped this write before it was sent.")
     att["sending"] = True
+    ctx.headers.sending = lambda out: att.__setitem__("sending", out)
     try:
         send_data = await _relay_rpc(
             http, ctx.relay_url, ctx.headers, "eth_sendUserOperation",

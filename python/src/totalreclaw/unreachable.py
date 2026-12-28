@@ -120,10 +120,12 @@ class UnusableAnswer(RuntimeError):
 
 
 def is_unreachable(exc: BaseException) -> bool:
-    """No connection, no answer in time, a server error or an unusable answer."""
+    """No connection, no answer in time, a server error, an unusable answer or a
+    sign-in the service refused (never to be read as an empty vault)."""
     from totalreclaw.relay import SubgraphQueryError
+    from totalreclaw.relay_login import SignInFailed
 
-    if isinstance(exc, (httpx.TransportError, SubgraphQueryError, UnusableAnswer)):
+    if isinstance(exc, (httpx.TransportError, SubgraphQueryError, UnusableAnswer, SignInFailed)):
         return True
     return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 
 import httpx
@@ -14,7 +15,10 @@ from totalreclaw.relay import RelayClient, reset_refusals
 
 pytestmark = pytest.mark.sign_in
 
-if not relay_login.can_sign():  # CI builds the core of this branch
+if not relay_login.can_sign():
+    # CI builds the core of the branch: a skip there would hide the whole sign-in.
+    if os.environ.get("CI"):
+        raise RuntimeError("the core built in CI has no sign-in")
     pytest.skip("the installed core has no sign-in", allow_module_level=True)
 
 TABLE = json.loads(
