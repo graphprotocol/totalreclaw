@@ -23,6 +23,7 @@
 //! - [`wallet`] — Ethereum wallet derivation (BIP-44 + Keccak256)
 //! - [`account_address`] — The Smart Account address of an owner (CREATE2)
 //! - [`userop`] — ERC-4337 v0.7 UserOp building + signing (feature: `managed`)
+//! - [`login`] — Owner-signed sign-in to the managed relay (feature: `managed`)
 //! - [`hotcache`] — Generic in-memory hot cache for semantic query dedup (no WASM binding)
 //! - [`consolidation`] — Store-time near-duplicate detection + supersede logic
 //! - [`export_file`] — Reader for TotalReclaw's own export files
@@ -84,6 +85,7 @@ pub mod wallet;
 pub mod search;
 #[cfg(feature = "managed")]
 pub mod login;
+#[cfg(feature = "managed")]
 pub mod userop;
 pub mod same_fact_judge;
 pub mod write_gate;

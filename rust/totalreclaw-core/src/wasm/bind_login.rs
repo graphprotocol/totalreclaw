@@ -1,11 +1,11 @@
-//! `bind_login` wasm-bindgen bindings — owner-signed relay login
-//! (totalreclaw-relay#66).
+//! `bind_login` wasm-bindgen bindings — owner-signed sign-in to the relay.
 //!
 //! Shared helpers (`to_js_error`, `parse_key_hex`) come from the parent module
 //! via `use super::*;`. The JS surface takes the challenge as a camelCase JSON
 //! object: `{ domain, chainId, smartAccount, nonce, expiry }`.
 
 use super::*;
+#[cfg(feature = "managed")]
 use crate::login::{self, LoginChallenge};
 
 #[cfg(feature = "managed")]
@@ -32,13 +32,19 @@ pub fn wasm_login_digest(challenge_json: &str) -> Result<String, JsError> {
 /// Sign a login challenge with the owner private key.
 ///
 /// `private_key_hex`: 64-char hex (32 bytes), with or without `0x`.
-/// Returns a 65-byte `r+s+v` signature as a hex string.
+/// `relay_url`: the relay URL the client is configured with. A challenge whose
+/// `domain` is not its host is refused.
+/// Returns a 65-byte `r+s+v` signature as a hex string (no `0x`).
 #[cfg(feature = "managed")]
 #[wasm_bindgen(js_name = "signLogin")]
-pub fn wasm_sign_login(challenge_json: &str, private_key_hex: &str) -> Result<String, JsError> {
+pub fn wasm_sign_login(
+    challenge_json: &str,
+    private_key_hex: &str,
+    relay_url: &str,
+) -> Result<String, JsError> {
     let ch = parse_challenge(challenge_json)?;
     let pk = parse_key_hex(private_key_hex.trim_start_matches("0x"), "private_key")?;
-    let sig = login::sign_login(&ch, &pk).map_err(to_js_error)?;
+    let sig = login::sign_login(&ch, &pk, relay_url).map_err(to_js_error)?;
     Ok(hex::encode(sig))
 }
 

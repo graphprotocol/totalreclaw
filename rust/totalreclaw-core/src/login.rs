@@ -1,29 +1,34 @@
-//! Owner-signed relay login (totalreclaw-relay#66 / audit authKey finding).
+//! Owner-signed sign-in to the managed relay.
 //!
-//! Managed-mode relay auth is moving off the static `authKey` bearer: a client
-//! proves control of its owner key by signing a relay-issued challenge, and the
-//! relay mints a short-lived, revocable session token. This module is the
-//! shared, cross-language core — it defines the canonical login digest so the
-//! clients that SIGN (via WASM / PyO3) and the relay that VERIFIES (via
-//! `@noble/curves`) agree byte-for-byte. The golden-vector fixture
-//! (`tests/fixtures/login_vectors.json`) locks that agreement.
+//! The relay issues a challenge; the client signs it with the owner key of its
+//! Smart Account and gets a short-lived session token. This module defines the
+//! signed message once, for the clients that sign (WASM / PyO3) and the relay
+//! that verifies. `tests/fixtures/login_vectors.json` pins it.
 //!
-//! Decisions for totalreclaw-relay#66 (§5):
-//!   - **Encoding:** EIP-191 over a keccak256 digest of a canonical UTF-8 message
-//!     (reuses the SimpleAccount owner-signing path, [`crate::userop::sign_userop`]).
-//!   - **Replay:** a relay-issued single-use `nonce` (plus `expiry`) carried in
-//!     the message; the relay burns the nonce on login.
-//!   - **Domain separation:** every message starts with `"totalreclaw-login-v1"`,
-//!     so a login signature signs a different 32-byte digest than a UserOp hash
-//!     or a session-key grant — it cannot be replayed across those contexts.
+//! **What is signed.** EIP-191 personal-sign over `keccak256(message)`, where
+//! `message` is these six lines, joined by `\n`:
 //!
-//! **Field validation:** the message is line-delimited, so every field is
-//! validated before it is encoded ([`LoginChallenge::validate`]). In particular
-//! no field may contain a control character (a stray `\n` would let one field
-//! impersonate another line), the `smartAccount` must be a 20-byte hex address,
-//! and the `nonce` must be non-empty hex. `message`/`digest`/`sign_login`/
-//! `recover_login_signer` all enforce this, so a malformed challenge can never
-//! be encoded or signed — the caller does not have to pre-validate.
+//! ```text
+//! totalreclaw-login-v1
+//! domain: <relay host>
+//! chainId: <decimal>
+//! account: <Smart Account, lower case>
+//! nonce: <0x hex, lower case>
+//! expiry: <unix seconds>
+//! ```
+//!
+//! **Only for the configured relay.** [`sign_login`] takes the URL of the relay
+//! the client is configured to use and refuses a challenge whose `domain` is
+//! not the host of that URL.
+//!
+//! **One meaning per message.** Every field is validated before it is encoded
+//! ([`LoginChallenge::validate`]): no field can hold a line break or a space.
+//!
+//! **One use per signature.** A sign-in signature is over a text that starts
+//! with the tag above and holds no zero byte. A UserOp hash is the hash of
+//! three 32-byte ABI words, which hold zero bytes, and a session-key grant is an
+//! EIP-712 digest (`0x1901…`) signed without the EIP-191 prefix. None of the
+//! three digests can stand for another.
 
 use crate::userop::{keccak256_hash, sign_userop};
 use crate::{Error, Result};
@@ -36,12 +41,13 @@ pub const LOGIN_DOMAIN_TAG: &str = "totalreclaw-login-v1";
 /// signs the canonical [`LoginChallenge::message`] built from them.
 ///
 /// Serializes as camelCase JSON (`{domain, chainId, smartAccount, nonce,
-/// expiry}`) — the shape the WASM/PyO3 bindings and the relay exchange.
+/// expiry}`), the shape the WASM/PyO3 bindings take. A field outside these five
+/// is refused: it would not be covered by the signature.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LoginChallenge {
-    /// Relay domain (e.g. `api-staging.totalreclaw.xyz`) — binds a signature to
-    /// one environment, so a staging signature can't be used against prod.
+    /// Relay host (e.g. `api-staging.totalreclaw.xyz`, with `:port` if it is
+    /// not the default): a signature for one relay is not valid at another.
     pub domain: String,
     /// EVM chain id (Gnosis mainnet = 100).
     pub chain_id: u64,
@@ -95,8 +101,13 @@ impl LoginChallenge {
     }
 }
 
-/// Validate a relay `domain`: non-empty, bounded, and free of control
-/// characters (a `\n`/`\r` would break the line-delimited message).
+/// The characters of a `host[:port]`: ASCII letters and digits, `.`, `-`, `_`,
+/// and `:` `[` `]` for ports and IPv6 addresses.
+fn is_host_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']')
+}
+
+/// Validate a relay `domain`: non-empty, bounded, and only host characters.
 fn validate_domain(domain: &str) -> Result<()> {
     if domain.is_empty() {
         return Err(Error::Crypto("login challenge: domain must not be empty".into()));
@@ -104,12 +115,31 @@ fn validate_domain(domain: &str) -> Result<()> {
     if domain.len() > 253 {
         return Err(Error::Crypto("login challenge: domain too long".into()));
     }
-    if domain.chars().any(|c| c.is_control()) {
+    if !domain.chars().all(is_host_char) {
         return Err(Error::Crypto(
-            "login challenge: domain contains a control character".into(),
+            "login challenge: domain is not a host name".into(),
         ));
     }
     Ok(())
+}
+
+/// `host[:port]` of a relay URL (`http` or `https`), lower case, without the
+/// scheme's default port. A URL with user information, or anything else that is
+/// not a plain host, is refused. The error holds no part of the URL.
+fn relay_host(relay_url: &str) -> Result<String> {
+    let refuse = || Error::Crypto("login: the relay URL must be http(s)://host[:port]".into());
+    let (scheme, rest) = relay_url.trim().split_once("://").ok_or_else(refuse)?;
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
+        "https" => ":443",
+        "http" => ":80",
+        _ => return Err(refuse()),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || !authority.chars().all(is_host_char) {
+        return Err(refuse());
+    }
+    let authority = authority.strip_suffix(default_port).unwrap_or(authority);
+    Ok(authority.to_ascii_lowercase())
 }
 
 /// Validate a `0x`-prefixed 20-byte hex address.
@@ -138,11 +168,25 @@ fn validate_hex_nonce(nonce: &str) -> Result<()> {
     }
 }
 
-/// Sign a login challenge with the owner private key. Returns a 65-byte
-/// `r ‖ s ‖ v` signature (EIP-191 over the digest, via [`sign_userop`]).
-/// Errors on a malformed challenge.
-pub fn sign_login(challenge: &LoginChallenge, private_key: &[u8; 32]) -> Result<Vec<u8>> {
-    sign_userop(&challenge.digest()?, private_key)
+/// Sign a login challenge with the owner private key, for the relay at
+/// `relay_url` (the URL the client is configured with, not one from the relay's
+/// answer). Returns a 65-byte `r ‖ s ‖ v` signature (`v` = 27 or 28, low `s`;
+/// EIP-191 over the digest, via [`sign_userop`]).
+///
+/// Errors on a malformed challenge, and when `challenge.domain` is not the host
+/// of `relay_url`.
+pub fn sign_login(
+    challenge: &LoginChallenge,
+    private_key: &[u8; 32],
+    relay_url: &str,
+) -> Result<Vec<u8>> {
+    let digest = challenge.digest()?;
+    if !challenge.domain.eq_ignore_ascii_case(&relay_host(relay_url)?) {
+        return Err(Error::Crypto(
+            "login challenge: domain is not the host of the configured relay".into(),
+        ));
+    }
+    sign_userop(&digest, private_key)
 }
 
 /// Recover the signer's EOA address (`0x…`, lowercase) from a login signature.
@@ -169,9 +213,17 @@ pub fn recover_login_signer(challenge: &LoginChallenge, signature: &[u8]) -> Res
 
     let sig = Signature::from_slice(&signature[..64])
         .map_err(|e| Error::Crypto(format!("bad signature bytes: {}", e)))?;
+    // One signature per message: `v` is 27 or 28 and `s` is in the lower half,
+    // as the account contract requires.
     let v = signature[64];
-    let rec_id = RecoveryId::from_byte(v.wrapping_sub(27))
+    if v != 27 && v != 28 {
+        return Err(Error::Crypto(format!("bad recovery id v={}", v)));
+    }
+    let rec_id = RecoveryId::from_byte(v - 27)
         .ok_or_else(|| Error::Crypto(format!("bad recovery id v={}", v)))?;
+    if sig.normalize_s().is_some() {
+        return Err(Error::Crypto("login signature: s is not in the lower half".into()));
+    }
 
     let vk = VerifyingKey::recover_from_prehash(&msg_hash, &sig, rec_id)
         .map_err(|e| Error::Crypto(format!("ecrecover failed: {}", e)))?;
@@ -198,6 +250,8 @@ mod tests {
 
     const TEST_MNEMONIC: &str =
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    const RELAY: &str = "https://api-staging.totalreclaw.xyz";
 
     fn sample() -> LoginChallenge {
         LoginChallenge {
@@ -237,7 +291,7 @@ mod tests {
     fn sign_recover_roundtrip() {
         let w = derive_eoa(TEST_MNEMONIC).unwrap();
         let ch = sample();
-        let sig = sign_login(&ch, &w.private_key).unwrap();
+        let sig = sign_login(&ch, &w.private_key, RELAY).unwrap();
         assert_eq!(sig.len(), 65);
         let recovered = recover_login_signer(&ch, &sig).unwrap();
         assert!(
@@ -251,7 +305,7 @@ mod tests {
     #[test]
     fn wrong_owner_is_rejected() {
         let w = derive_eoa(TEST_MNEMONIC).unwrap();
-        let sig = sign_login(&sample(), &w.private_key).unwrap();
+        let sig = sign_login(&sample(), &w.private_key, RELAY).unwrap();
         assert!(!verify_login(
             &sample(),
             &sig,
@@ -263,15 +317,91 @@ mod tests {
     fn tampered_challenge_breaks_verification() {
         let w = derive_eoa(TEST_MNEMONIC).unwrap();
         let ch = sample();
-        let sig = sign_login(&ch, &w.private_key).unwrap();
-        // Any field change re-hashes the digest, so the same signature no longer
-        // recovers to the owner — covers nonce reuse, cross-env, cross-account.
-        let mut tampered = ch.clone();
-        tampered.nonce = "0xffffffff".to_string();
-        assert!(!verify_login(&tampered, &sig, &w.address));
-        let mut other_env = ch.clone();
-        other_env.domain = "api.totalreclaw.xyz".to_string();
-        assert!(!verify_login(&other_env, &sig, &w.address));
+        let sig = sign_login(&ch, &w.private_key, RELAY).unwrap();
+        // Every field is covered: after a change to any one of the five the
+        // signature no longer recovers to the owner.
+        let changes: [fn(&mut LoginChallenge); 5] = [
+            |c| c.domain = "api.totalreclaw.xyz".to_string(),
+            |c| c.chain_id = 10,
+            |c| c.smart_account = "0x2222222222222222222222222222222222222222".to_string(),
+            |c| c.nonce = "0xffffffff".to_string(),
+            |c| c.expiry += 1,
+        ];
+        for change in changes {
+            let mut changed = ch.clone();
+            change(&mut changed);
+            assert!(!verify_login(&changed, &sig, &w.address), "{changed:?}");
+        }
+    }
+
+    #[test]
+    fn signs_only_for_the_configured_relay() {
+        let w = derive_eoa(TEST_MNEMONIC).unwrap();
+        let ch = sample();
+        for url in [
+            RELAY,
+            "https://API-Staging.TotalReclaw.xyz/",
+            "https://api-staging.totalreclaw.xyz:443/v1",
+            "http://api-staging.totalreclaw.xyz",
+            " https://api-staging.totalreclaw.xyz\n",
+        ] {
+            assert!(sign_login(&ch, &w.private_key, url).is_ok(), "{url}");
+        }
+        for url in [
+            "https://api.totalreclaw.xyz",
+            "https://api-staging.totalreclaw.xyz.example.org",
+            "https://api-staging.totalreclaw.xyz@example.org",
+            "https://example.org@api-staging.totalreclaw.xyz",
+            "https://example.org/api-staging.totalreclaw.xyz",
+            "https://api-staging.totalreclaw.xyz:8443",
+            "https://api-staging.totalreclaw.xyz:80",
+            "api-staging.totalreclaw.xyz",
+            "ftp://api-staging.totalreclaw.xyz",
+            "https://",
+            "",
+        ] {
+            assert!(sign_login(&ch, &w.private_key, url).is_err(), "{url}");
+        }
+
+        let mut local = sample();
+        local.domain = "127.0.0.1:8080".to_string();
+        assert!(sign_login(&local, &w.private_key, "http://127.0.0.1:8080").is_ok());
+        assert!(sign_login(&local, &w.private_key, "http://127.0.0.1:8081").is_err());
+    }
+
+    #[test]
+    fn a_field_outside_the_five_is_refused() {
+        let mut v = serde_json::to_value(sample()).unwrap();
+        v["scope"] = serde_json::json!("all");
+        assert!(serde_json::from_value::<LoginChallenge>(v).is_err());
+        assert!(serde_json::from_str::<LoginChallenge>(
+            r#"{"domain":"a","domain":"b","chainId":1,"smartAccount":"x","nonce":"y","expiry":1}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn only_one_form_of_a_signature_is_accepted() {
+        let w = derive_eoa(TEST_MNEMONIC).unwrap();
+        let ch = sample();
+        let sig = sign_login(&ch, &w.private_key, RELAY).unwrap();
+        assert!(sig[64] == 27 || sig[64] == 28);
+
+        for v in [0u8, 1, 26, 29, 30, 255] {
+            let mut other = sig.clone();
+            other[64] = v;
+            assert!(recover_login_signer(&ch, &other).is_err(), "v={v}");
+        }
+
+        // The mirrored form (n - s, other v) of the same signature.
+        let parsed = k256::ecdsa::Signature::from_slice(&sig[..64]).unwrap();
+        assert!(parsed.normalize_s().is_none(), "signing gives a low s");
+        let (r, s) = parsed.split_scalars();
+        let high = k256::ecdsa::Signature::from_scalars(r.to_bytes(), (-*s).to_bytes()).unwrap();
+        let mut other = high.to_bytes().to_vec();
+        other.push(if sig[64] == 27 { 28 } else { 27 });
+        let err = recover_login_signer(&ch, &other).unwrap_err().to_string();
+        assert!(err.contains("lower half"), "{err}");
     }
 
     #[test]
@@ -283,17 +413,24 @@ mod tests {
     fn malformed_fields_are_rejected() {
         let w = derive_eoa(TEST_MNEMONIC).unwrap();
 
-        // A control char in a field (the finding-#1 delimiter class).
+        // A line break in a field.
         let mut nl_domain = sample();
         nl_domain.domain = "api-staging.totalreclaw.xyz\nnonce: evil".to_string();
         assert!(nl_domain.message().is_err());
         assert!(nl_domain.digest().is_err());
-        assert!(sign_login(&nl_domain, &w.private_key).is_err());
+        assert!(sign_login(&nl_domain, &w.private_key, RELAY).is_err());
+
+        // Spaces, and line breaks that are not control characters.
+        for domain in ["a b", "a\u{2028}b", "a/b", "a@b"] {
+            let mut other = sample();
+            other.domain = domain.to_string();
+            assert!(other.message().is_err(), "{domain:?}");
+        }
 
         // Empty nonce.
         let mut empty_nonce = sample();
         empty_nonce.nonce = String::new();
-        assert!(sign_login(&empty_nonce, &w.private_key).is_err());
+        assert!(sign_login(&empty_nonce, &w.private_key, RELAY).is_err());
         let mut bare_prefix = sample();
         bare_prefix.nonce = "0x".to_string();
         assert!(bare_prefix.message().is_err());
@@ -343,7 +480,8 @@ mod tests {
             .unwrap()
             .try_into()
             .unwrap();
-        let sig = sign_login(&ch, &pk).unwrap();
+        let relay = format!("https://{}", ch.domain);
+        let sig = sign_login(&ch, &pk, &relay).unwrap();
         assert_eq!(
             format!("0x{}", hex::encode(&sig)),
             fx["signature"].as_str().unwrap(),

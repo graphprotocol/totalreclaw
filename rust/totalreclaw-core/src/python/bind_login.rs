@@ -1,10 +1,11 @@
-//! `bind_login` PyO3 bindings — owner-signed relay login (totalreclaw-relay#66).
+//! `bind_login` PyO3 bindings — owner-signed sign-in to the relay.
 //!
 //! Shared helpers (`bytes_to_array32`, `PyValueError`, `PyBytes`) come from the
 //! parent via `use super::*;`. The challenge is passed as a camelCase JSON
 //! string: `{ domain, chainId, smartAccount, nonce, expiry }`.
 
 use super::*;
+#[cfg(feature = "managed")]
 use crate::login::{self, LoginChallenge};
 
 #[cfg(feature = "managed")]
@@ -37,8 +38,9 @@ pub(crate) fn py_login_digest<'py>(
     Ok(PyBytes::new(py, &digest))
 }
 
-/// Sign a login challenge with the owner private key (32 bytes).
-/// Returns a 65-byte `r + s + v` signature.
+/// Sign a login challenge with the owner private key (32 bytes), for the relay
+/// at `relay_url` (the configured URL; a challenge whose `domain` is not its
+/// host is refused). Returns a 65-byte `r + s + v` signature.
 #[cfg(feature = "managed")]
 #[pyfunction]
 #[pyo3(name = "sign_login")]
@@ -46,10 +48,12 @@ pub(crate) fn py_sign_login<'py>(
     py: Python<'py>,
     challenge_json: &str,
     private_key: &[u8],
+    relay_url: &str,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let ch = parse_challenge(challenge_json)?;
     let pk = bytes_to_array32(private_key)?;
-    let sig = login::sign_login(&ch, &pk).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let sig = login::sign_login(&ch, &pk, relay_url)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyBytes::new(py, &sig))
 }
 

@@ -1,12 +1,12 @@
 /**
- * Owner-signed relay login (totalreclaw-relay#66) — WASM/TS leg.
+ * Owner-signed relay login — WASM/TS leg.
  *
  * Reads the shared fixture `rust/totalreclaw-core/tests/fixtures/login_vectors.json`
  * (the same file the Rust native test pins) and asserts the WASM binding —
  * through its camelCase-JSON parse and hex marshaling, the layer the Rust test
  * bypasses — reproduces the canonical message, digest and deterministic
- * (RFC-6979) signature byte-for-byte, recovers the owner, and rejects malformed
- * challenges (finding #2 / delimiter-injection class).
+ * (RFC-6979) signature byte-for-byte, recovers the owner, and refuses a
+ * malformed challenge and a relay URL that does not match the challenge.
  *
  * Siblings: rust/totalreclaw-core/src/login.rs `golden_vectors_match` (Rust),
  * tests/parity/test_login_parity.py (PyO3).
@@ -38,11 +38,12 @@ function check(cond: boolean, name: string): void {
 }
 
 const cj = JSON.stringify(fx.challenge);
+const relayUrl = `https://${fx.challenge.domain}`;
 
 // 1. Canonical message / digest / deterministic signature match the fixture.
 check(wasm.loginMessage(cj) === fx.message, 'loginMessage matches fixture');
 check('0x' + wasm.loginDigest(cj) === fx.digest, 'loginDigest matches fixture');
-check('0x' + wasm.signLogin(cj, fx.owner_private_key) === fx.signature, 'signLogin matches fixture (RFC-6979)');
+check('0x' + wasm.signLogin(cj, fx.owner_private_key, relayUrl) === fx.signature, 'signLogin matches fixture (RFC-6979)');
 
 // 2. recoverLoginSigner recovers the owner from the fixture signature.
 check(
@@ -54,7 +55,7 @@ check(
 function rejects(overrides: Record<string, unknown>, name: string): void {
   const ch = { ...fx.challenge, ...overrides };
   try {
-    wasm.signLogin(JSON.stringify(ch), fx.owner_private_key);
+    wasm.signLogin(JSON.stringify(ch), fx.owner_private_key, relayUrl);
     check(false, `${name} (did not throw)`);
   } catch {
     check(true, name);
@@ -64,6 +65,22 @@ rejects({ domain: 'api-staging.totalreclaw.xyz\nnonce: evil' }, 'rejects control
 rejects({ nonce: '' }, 'rejects empty nonce');
 rejects({ smartAccount: 'garbage' }, 'rejects malformed smartAccount');
 rejects({ domain: '' }, 'rejects empty domain');
+rejects({ scope: 'all' }, 'rejects a field outside the five');
+rejects({ domain: 'api.totalreclaw.xyz' }, 'rejects a domain that is not the configured relay');
+
+// 4. No error text holds the key.
+for (const [url, key] of [
+  ['https://example.org', fx.owner_private_key],
+  [relayUrl, `${fx.owner_private_key}zz`],
+]) {
+  let message = '';
+  try {
+    wasm.signLogin(cj, key, url);
+  } catch (e) {
+    message = String(e);
+  }
+  check(message !== '' && !message.includes(fx.owner_private_key.slice(2, 10)), `error without key material (${url})`);
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

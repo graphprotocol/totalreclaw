@@ -270,7 +270,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_build_batch_calldata_from_prepared, m)?)?;
     }
 
-    // Owner-signed relay login (#66) — feature-gated: managed
+    // Owner-signed sign-in to the relay — feature-gated: managed
     #[cfg(feature = "managed")]
     {
         m.add_function(wrap_pyfunction!(py_login_message, m)?)?;
