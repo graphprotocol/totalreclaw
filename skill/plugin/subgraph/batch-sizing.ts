@@ -69,6 +69,9 @@ export const EMBEDDING_FIELD_OVERHEAD = 8;
  */
 export const MAX_BATCH_BYTES = 32_000;
 
+/** The import of our own export file sends larger groups (40 measured on staging V2). */
+export const OWN_IMPORT_BATCH_BYTES = 60_000;
+
 /**
  * Belt-and-braces count ceiling alongside `MAX_BATCH_BYTES`. This is core's
  * `userop::MAX_BATCH_SIZE` (30) — the hard guard `encodeBatchCall` enforces —
@@ -222,15 +225,18 @@ export async function groupAndStoreAdaptive<T, R>(
   payloads: T[],
   storeFn: (group: T[]) => Promise<R>,
   maxCount: number,
-  maxBytes: number,
+  /** A function is asked again before each group. */
+  maxBytes: number | (() => number),
   sizeOf: (p: T) => number,
   /** Other failures that are narrowed down to the one payload, like a size revert. */
   alsoSplit?: (err: unknown) => boolean,
 ): Promise<AdaptiveStoreResult<R>> {
-  const groups = groupPayloadsBySize(payloads, maxCount, maxBytes, sizeOf);
   const results: R[] = [];
   const errors: string[] = [];
-  for (const group of groups) {
+  const cap = typeof maxBytes === 'function' ? maxBytes : () => maxBytes;
+  for (let next = 0; next < payloads.length;) {
+    const [group] = groupPayloadsBySize(payloads.slice(next), maxCount, cap(), sizeOf);
+    next += group.length;
     const r = await storeGroupAdaptive(storeFn, group, alsoSplit);
     results.push(...r.results);
     errors.push(...r.errors);

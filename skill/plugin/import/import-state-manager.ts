@@ -191,6 +191,35 @@ function createClaim(file: string, content: string): boolean {
   }
 }
 
+/** The claim of an import of our own export file. */
+const OWN_EXPORT_IMPORT = 'own-export';
+
+/** The ids of the imports that a live process runs now. */
+function liveImports(): string[] {
+  ensureStateDir();
+  return fs.readdirSync(IMPORT_STATE_DIR)
+    .filter((f) => /\.claim\.\d+$/.test(f) && claimState(path.join(IMPORT_STATE_DIR, f)) === 'live')
+    .map((f) => f.slice(0, f.lastIndexOf('.claim.')));
+}
+
+/**
+ * The claim of an own-export import, or null while any import runs. Ours first,
+ * then a look at the others: an import that starts in between sees ours.
+ */
+export function claimOwnImport(): ImportClaim | null {
+  const claim = claimImport(OWN_EXPORT_IMPORT);
+  if (claim && liveImports().some((id) => id !== OWN_EXPORT_IMPORT)) {
+    claim.release();
+    return null;
+  }
+  return claim;
+}
+
+/** True while an own-export import writes: a chat import asks after its own claim. */
+export function ownImportRuns(): boolean {
+  return liveImports().includes(OWN_EXPORT_IMPORT);
+}
+
 /** Claim an import. Null when a live copy of it already runs. */
 export function claimImport(importId: string): ImportClaim | null {
   getImportStatePath(importId); // plain ids only

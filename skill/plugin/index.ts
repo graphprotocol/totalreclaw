@@ -198,6 +198,8 @@ import { buildNativeForget } from './memory/forget-runtime.js';
 import { conversationSince } from './forget/guard.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, mayBeRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { exportAllFacts } from './cli/tr-cli-export-helper.js';
+import { guardCore } from './memory/forget-write-guard.js';
+import { importOwnExport, type OwnImportArgs, type OwnImportDeps, type OwnImportResult } from './import/import-own.js';
 import { exportWarnings, RECENT_NOTE, toFileContent } from './cli/export-format.js';
 import { exportReport, writeExportFile } from './cli/export-file.js';
 import { screenAutomatic, screenedStore } from './memory/sensitive.js';
@@ -287,7 +289,7 @@ import {
   isImportInProgress,
   getSmartImportWasm,
 } from './import/import-runtime.js';
-import { askImportConsent } from './import/import-consent.js';
+import { askImportConsent, canAskAtTerminal } from './import/import-consent.js';
 import { outsideHostWork } from './llm/host-context.js';
 import { sinceLastReset } from './extraction/reset-marks.js';
 import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
@@ -304,6 +306,7 @@ import {
   importFileGone,
   readImportState,
   claimImport,
+  claimOwnImport,
   isImportStale,
   readMostRecentActiveImport,
   type ImportState,
@@ -2637,7 +2640,7 @@ async function storeExtractedFacts(
  * be the gateway's, #642); with neither, tier is null and the gate blocks (fail closed).
  * Without a valid routing answer the import is blocked too (#642).
  */
-async function getImportPlan(): Promise<{ managed: boolean; tier: string | null; routingProblem?: string }> {
+async function getImportPlan(): Promise<{ managed: boolean; tier: string | null; limit?: number; used?: number; routingProblem?: string }> {
   if (!isSubgraphMode()) return { managed: false, tier: null };
   // One billing answer gives the tier and the contract + chain to write to
   // (#642). The cached tier is a fallback for the gate only, never for routing.
@@ -2650,10 +2653,80 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
   });
   // Nothing goes to the model that could not be saved (also: a new user not registered yet).
   if (authKeyHex && owner) await probeWrites({ ...getSubgraphConfig(), authKeyHex, walletAddress: owner });
-  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: nothingCanBeSaved() ? whyNothingIsSaved() : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
+  return { managed: true, tier: plan.tier ?? cachedPlanTier(), limit: plan.limit, used: plan.used, routingProblem: nothingCanBeSaved() ? whyNothingIsSaved() : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
+
+/** `import from totalreclaw`: our own export file, without a model. */
+async function runOwnImport(
+  args: OwnImportArgs,
+  logger: OpenClawPluginApi['logger'],
+  say: (line: string) => void,
+): Promise<OwnImportResult> {
+  const plan = await getImportPlan();
+  if (plan.routingProblem) return { success: false, imported: 0, message: plan.routingProblem };
+  const forgotten = forgottenList();
+  if (!forgotten || !encryptionKey || !dedupKey || !authKeyHex || !subgraphOwner) {
+    return { success: false, imported: 0, message: UNREACHABLE_WRITE };
+  }
+  const owner = accountOwner();
+  const [key, dedup, auth] = [encryptionKey, dedupKey, authKeyHex];
+  const noteQuota = (text: string): void => {
+    if (!text.includes('quota_exceeded')) return;
+    quotaRefusedAt = Date.now();
+    markAllowanceUsedUp();
+  };
+  const hasher = getLSHHasher(logger);
+  const large = { refused: false };
+  return importOwnExport(
+    {
+      core: guardCore() as unknown as OwnImportDeps['core'],
+      guard: guardCore(),
+      stateDir: nodePath.dirname(CREDENTIALS_PATH),
+      eoa: accountAddress(CONFIG.recoveryPhrase),
+      plan: async () => plan,
+      existing: async () => {
+        const all = await exportAllFacts(owner, auth, key, null);
+        return { facts: all.facts, unreadable: all.unreadable, changed: all.changed };
+      },
+      embed: (text) => generateEmbedding(text),
+      embeddingModelId: getEmbeddingModelId(),
+      forgotten,
+      payload: (r) => encodeFactProtobufKeyed({
+        id: r.id,
+        timestamp: r.timestamp,
+        owner,
+        encryptedBlob: encryptToHex(r.blob, key),
+        blindIndices: searchTags(r.text, hasher ? hasher.hash(r.embedding) : [], r.entityNames, key),
+        decayScore: liveDecayScore(),
+        source: 'openclaw_import',
+        contentFp: generateContentFingerprintV2(r.text, dedup),
+        agentId: 'openclaw-plugin',
+        encryptedEmbedding: encryptToHex(encodeEmbeddingPayload(r.embedding), key),
+        version: PROTOBUF_VERSION_V4,
+      }),
+      send: async (payloads, beforeSend) => {
+        const config = { ...getSubgraphConfig(), authKeyHex: auth, walletAddress: owner };
+        try {
+          const result = await submitFactBatchOnChain(payloads, config, { setAside: true, beforeSend, large });
+          noteQuota(result.errors.join(' '));
+          return result;
+        } catch (err) {
+          noteQuota(err instanceof Error ? err.message : String(err));
+          throw err;
+        }
+      },
+      cannotSave: () =>
+        nothingCanBeSaved() ? whyNothingIsSaved()
+          : quotaUsedUp() ? "This month's limit is reached. Run the same import after it resets."
+            : memoryUnreachable() ? UNREACHABLE_WRITE : undefined,
+      lock: claimOwnImport,
+      say,
+    },
+    args,
+  );
+}
 
 // ---------------------------------------------------------------------------
 // buildRecallDeps — bind the real recall pipeline into the closures the
@@ -3858,7 +3931,8 @@ const plugin = {
               'Start an import from a source tool. The command runs until the import is done; ' +
               'if it is stopped, `--resume <id>` goes on.',
             )
-            .argument('<source>', 'mem0 | mcp-memory | chatgpt | claude | gemini')
+            .argument('<source>', 'totalreclaw | mem0 | mcp-memory | chatgpt | claude | gemini')
+            .option('--include-sensitive <numbers>', 'totalreclaw only: entry numbers of sensitive memories to store, as "3,5"')
             .option('--file <path>', 'Path to the source file on disk')
             .option('--content <text>', 'Inline source content (JSON/JSONL/CSV/text)')
             .option('--api-key <key>', 'API key for the source (used once, never stored)')
@@ -3867,7 +3941,7 @@ const plugin = {
             .option('--dry-run', 'Parse + report without storing')
             .option('--resume <importId>', 'Resume a previously-started import by id')
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
-            .option('--yes', 'Start without asking. In a script or agent shell, only after the user agreed.')
+            .option('--yes', 'Start without asking. In a script or agent shell, only after the user agreed. Not for totalreclaw, which always asks.')
             .action(async (source: string, opts: {
               file?: string;
               content?: string;
@@ -3878,11 +3952,38 @@ const plugin = {
               resume?: string;
               json?: boolean;
               yes?: boolean;
+              includeSensitive?: string;
             }) => {
               try {
+                // As `export`: memory is not reachable from an agent's shell, whatever the flags.
+                if (source === 'totalreclaw' && chatGroups.inAgentShell()) {
+                  process.stderr.write('Run this command yourself in a terminal. It is not for the agent.\n');
+                  process.exitCode = 1;
+                  return;
+                }
                 // This process may point at another relay than the gateway (#642).
                 setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
+                if (source === 'totalreclaw') {
+                  const result = await runOwnImport(
+                    {
+                      path: opts.file ?? '',
+                      includeSensitive: (opts.includeSensitive ?? '').split(',').map(Number).filter((n) => n > 0),
+                      dryRun: opts.dryRun,
+                      // --yes does not answer this question: only a person at a terminal does.
+                      confirm: opts.json || !canAskAtTerminal()
+                        ? undefined
+                        : async (text) => (await askImportConsent(text)) === 'yes',
+                    },
+                    api.logger,
+                    (line) => process.stderr.write(`${line}\n`),
+                  );
+                  if (result.success === false) process.exitCode = 1;
+                  process.stdout.write(opts.json
+                    ? `${JSON.stringify(result)}\n`
+                    : `${[...(result.preview ? [...((result.summary as string[]) ?? []), ...(result.notes ?? [])] : []), result.message].join('\n')}\n`);
+                  return;
+                }
                 const request = {
                   source,
                   file_path: opts.file,

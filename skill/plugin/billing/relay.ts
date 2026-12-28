@@ -39,6 +39,7 @@
  *      contract).
  */
 
+import { markNotSent } from '../forget/submit-outcome.js';
 import { noteRelayResponse, noteWriteRefused, noteWriteSent, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
 
 // ---------------------------------------------------------------------------
@@ -140,6 +141,8 @@ export async function rpcWithRetry(opts: {
   headers: Record<string, string>;
   method: string;
   params: unknown[];
+  /** Runs before the same request is sent again after a wait, and throws to stop it. */
+  beforeRepeat?: () => void;
 }): Promise<unknown> {
   const maxRetries = 5;
   const baseDelay = 5000;   // 5 seconds
@@ -147,6 +150,15 @@ export async function rpcWithRetry(opts: {
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: opts.method, params: opts.params });
 
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    if (attempt > 1) {
+      try {
+        opts.beforeRepeat?.();
+      } catch (err) {
+        // Every earlier attempt was turned away: nothing left.
+        markNotSent(err);
+        throw err;
+      }
+    }
     const resp = await relayFetch({
       url: opts.url,
       method: 'POST',

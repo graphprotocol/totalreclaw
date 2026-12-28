@@ -26,6 +26,26 @@ Run `openclaw totalreclaw export` in your own terminal. It saves the file and te
 
 Use plugin 3.5.1 or newer: older versions do not export every memory.
 
+## Importing an export file (OpenClaw)
+
+```
+openclaw totalreclaw import from totalreclaw --file ~/Downloads/totalreclaw-memories-....json
+```
+
+Use the JSON file: the Markdown file is for reading.
+
+- Run it yourself in a terminal. In a shell that the agent runs it is refused.
+- The command first shows what it would do: how many memories are in the file, how many your account already has, how many the file marks as pinned, as directives or as said by you, what is left out, and how much of your monthly limit the import uses. Then it asks. No flag answers the question (`--yes` included). Without a terminal, or with `--json`, it only shows the numbers.
+- One import writes at a time, chat imports included.
+- It is open to every plan, within the plan's monthly limit. What does not fit waits: run the same import after the limit resets. Memories your account already has are skipped, so running it again is safe. The same means the same text and type, for a session summary the same content too, and for an episode the same day. When the file has more than the stored copy (a pin, a scope, a reason, an end date), it is still not stored twice; the answer counts it on its own. No model reads the file.
+- Of the TotalReclaw folder, only the exports in its `exports` folder can be imported.
+- The answer says the import is complete only when every memory of the file is stored and confirmed. "Finished" with memories left out says why, and importing again does not change that. Otherwise it says to keep the file and import it again; when something was already stored, wait a few minutes first. A run that starts within a minute of the last send waits until that minute is over, so that what was just sent is visible. Import the same file again: what is already there is not stored again.
+- Memories you forgot are left out and only counted. To store one of them anyway, tell your agent to remember it.
+- Memories with sensitive data are left out and named by their number, never quoted. `--include-sensitive 3,5` stores those, after a second question.
+- A memory that reads like a wish to forget something is not stored, and is counted on its own.
+- If the list of forgotten memories cannot be read, nothing is imported.
+- A file made by an older version may not hold every memory, and may have no types or pins. The preview says so.
+
 ## Web vault
 
 [app.totalreclaw.xyz](https://app.totalreclaw.xyz), Settings.

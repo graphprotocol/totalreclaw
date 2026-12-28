@@ -26,7 +26,7 @@ type Content = Pick<ExtractedFact, 'text' | 'reasoning' | 'entities'>;
 setPiiWarn(() => {});
 
 /** Every free text of a memory, each on its own and read together. */
-function fieldsOf(memory: Content, others: Record<string, unknown> = {}, entries: string[] = []): MemoryFields {
+export function fieldsOf(memory: Content, others: Record<string, unknown> = {}, entries: string[] = []): MemoryFields {
   const all: Record<string, unknown> = { ...others };
   (memory.entities ?? []).forEach((e, i) => {
     all[`entity ${i + 1} name`] = e.name;

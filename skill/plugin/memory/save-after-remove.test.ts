@@ -5,10 +5,13 @@
  * relay whose index is late. Uses the public BIP-39 test phrase.
  *
  * Run with: npx tsx memory/save-after-remove.test.ts
+ * The cases run in two parts, so that neither nears the runner's time limit;
+ * save-after-remove-2.test.ts runs the second one.
  */
+import { PassThrough } from 'node:stream';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -55,6 +58,9 @@ writeFileSync(path.join(bundle, 'manifest.json'), JSON.stringify({
   version: 'v1', model_id: 'harrier-oss-270m-q4', dimension: 640, tarball_sha256: sha(''), tarball_size_bytes: 0,
   files: Object.entries(files).map(([p, t]) => ({ path: p, sha256: sha(t), size: Buffer.byteLength(t) })),
 }));
+
+/** The next send is answered with 429, after this runs. */
+let busyOnce: (() => void) | undefined;
 
 /** The index. It never changes by itself: the plugin's writes are not in it. */
 let rows: Array<{ id: string; encryptedBlob: string; encryptedEmbedding?: string }> = [];
@@ -109,6 +115,12 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
         paymasterVerificationGasLimit: '0x1', paymasterPostOpGasLimit: '0x1',
       });
     }
+    if (body.method === 'eth_sendUserOperation' && busyOnce) {
+      const during = busyOnce;
+      busyOnce = undefined;
+      during();
+      return new Response('slow down', { status: 429 });
+    }
     if (body.method === 'eth_sendUserOperation' && lost) return new Response('bad gateway', { status: 502 });
     if (body.method === 'eth_sendUserOperation') { sends++; sent.push(body.params[0].callData); return rpc(`0x${'1'.repeat(64)}`); }
     return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
@@ -128,7 +140,8 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   if (query.includes('KnownRows')) {
     return json({ data: { facts: removedElsewhere ? ids!.map((id) => ({ id, isActive: false })) : [] } });
   }
-  return json({ data: { facts: ids ? live.filter((r) => ids.includes(r.id)) : live, globalStates: [] } });
+  const after: string = body.variables?.lastId ?? '';
+  return json({ data: { facts: ids ? live.filter((r) => ids.includes(r.id)) : live.filter((r) => r.id > after), globalStates: [] } });
 }) as typeof fetch;
 
 const { deriveKeys } = await import('../crypto/crypto.js');
@@ -144,6 +157,23 @@ const noop = () => {};
 const logs: string[] = [];
 const log = (m: string) => { logs.push(m); };
 const session = { sessionKey: 'agent:main:main' };
+const cli: Array<(ctx: { program: unknown }) => void> = [];
+/** Runs an `openclaw totalreclaw ...` command as the host does, with a stand-in for commander. */
+const command = async (path_: string, ...args: unknown[]): Promise<void> => {
+  const actions = new Map<string, (...a: unknown[]) => Promise<void>>();
+  const node = (names: string[]): unknown => new Proxy({}, {
+    get: (_t, key: string) => {
+      if (key === 'command') return (name: string) => node([...names, name.split(' ')[0]]);
+      if (key === 'commands') return names.length === 0 ? [node(['totalreclaw'])] : [];
+      if (key === 'name') return () => names[names.length - 1];
+      if (key === 'action') return (fn: (...a: unknown[]) => Promise<void>) => { actions.set(names.join(' '), fn); return node(names); };
+      return () => node(names);
+    },
+  });
+  for (const register of cli) await register({ program: node([]) });
+  assert.ok(actions.has(path_), `no such command: ${[...actions.keys()].join(', ')}`);
+  await actions.get(path_)!(...args);
+};
 plugin.register(new Proxy(
   {
     logger: { info: log, warn: log, error: log, debug: noop },
@@ -155,6 +185,7 @@ plugin.register(new Proxy(
     // The command line session: a direct chat of the owner.
     runtime: { agent: { session: { getSessionEntry: () => undefined } } },
     on: (name: string, fn: (event: unknown, ctx: unknown) => unknown) => hooks.set(name, fn),
+    registerCli: (fn: (ctx: { program: unknown }) => void) => { cli.push(fn); },
     registerTool: (t: Tool | ((ctx: unknown) => Tool)) => tools.push(typeof t === 'function' ? t(session) : t),
   } as Record<string, unknown>,
   { get: (target, key: string) => (key in target ? target[key] : key.startsWith('register') ? noop : undefined) },
@@ -225,7 +256,13 @@ let failed = 0;
 const realNow = Date.now;
 let ahead = 0;
 Date.now = () => realNow() + ahead;
+const PART = process.env.SAVE_AFTER_REMOVE_PART ?? '1';
+const SECOND_PART_FROM = 'a write the relay cannot take is tried once, and an explicit save says so';
+let part = '1';
 const check = async (name: string, fn: () => Promise<void>) => {
+  if (name === SECOND_PART_FROM) part = '2';
+  // The last case reads what its own part wrote: it runs in both.
+  if (part !== PART && name !== 'the wire holds keyed tags only') return;
   try {
     await fn();
     console.log(`ok - ${name}`);
@@ -684,6 +721,97 @@ await check('a relay that refuses every write: turns stay unread and an import c
   ahead += 2 * 60 * 60_000;
 });
 
+await check('our own export file is imported: written, readable, and nothing twice', async () => {
+  rows = [];
+  const file = path.join(mkdtempSync(path.join(os.tmpdir(), 'tr-own-')), 'own.json');
+  writeFileSync(file, JSON.stringify({
+    format: 'totalreclaw-export', version: 1, facts: [
+      { id: 'a', text: 'User rows on the Douro on Sundays', type: 'preference', importance: 7, pinned: true },
+      { id: 'b', text: 'User drinks oat milk in the morning', type: 'preference' },
+    ],
+  }));
+  rows = [row(1, 'User drinks oat milk in the morning')];
+  const from = sent.length;
+  let out = '';
+  const write = process.stdout.write.bind(process.stdout);
+  const run = async (opts: object): Promise<Record<string, unknown>> => {
+    out = '';
+    process.stdout.write = ((chunk: string) => { out += chunk; return true; }) as typeof process.stdout.write;
+    const exit = process.exit;
+    process.exit = (() => { throw new Error(`the command ended the process: ${out}`); }) as typeof process.exit;
+    try {
+      await command('totalreclaw import from', 'totalreclaw', { file, json: true, ...opts });
+    } finally {
+      process.stdout.write = write;
+      process.exit = exit;
+    }
+    return (opts as { json?: boolean }).json === undefined && 'json' in opts
+      ? {} : JSON.parse(out.trim().split('\n').pop()!) as Record<string, unknown>;
+  };
+  const preview = await run({});
+  assert.deepEqual([preview.preview, preview.to_import, preview.already_in_your_account], [true, 1, 1], out);
+  assert.equal(sent.length, from, 'nothing sent before a yes');
+  // No flag gives the yes, and the agent's shell gets nothing at all.
+  assert.equal((await run({ yes: true, json: undefined }).catch(() => ({})), sent.length), from, out);
+  assert.match(out, /their own terminal/);
+  process.env.OPENCLAW_SHELL = 'exec';
+  let told = '';
+  const warn = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string) => { told += chunk; return true; }) as typeof process.stderr.write;
+  try {
+    await run({ yes: true }).catch(() => ({}));
+  } finally {
+    process.stderr.write = warn;
+    delete process.env.OPENCLAW_SHELL;
+  }
+  assert.match(told, /Run this command yourself in a terminal/);
+  assert.equal(out, '', 'not even the preview');
+  assert.equal(sent.length, from);
+  process.exitCode = 0;
+  // A person at a terminal answers the question.
+  const terminal = Object.assign(new PassThrough(), { isTTY: true });
+  const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')!;
+  const errTTY = process.stderr.isTTY;
+  const atTerminal = async (): Promise<void> => {
+    Object.defineProperty(process, 'stdin', { configurable: true, get: () => terminal });
+    process.stderr.isTTY = true;
+    terminal.write('y\n');
+    try {
+      await run({ json: undefined }).catch(() => ({}));
+    } finally {
+      Object.defineProperty(process, 'stdin', stdin);
+      process.stderr.isTTY = errTTY;
+    }
+  };
+  await atTerminal();
+  assert.match(out, /1 memories imported\./);
+  assert.equal(sent.length, from + 1, 'one operation');
+  assert.ok(live(from).includes('User rows on the Douro on Sundays'), live(from).join(' | '));
+  // The relay says wait, and the memory is forgotten meanwhile: the same bytes are not sent again.
+  writeFileSync(file, JSON.stringify({
+    format: 'totalreclaw-export', version: 1,
+    facts: [{ id: 'c', text: 'User collects old maps of Porto', type: 'preference' },
+      { id: 'd', text: 'User swims before breakfast in June', type: 'preference' }],
+  }));
+  // The wait after the last send has its own tests; here it would only slow the run.
+  const lastSends = readdirSync(home).filter((name) => name.startsWith('import-last-send-'));
+  assert.equal(lastSends.length, 1);
+  rmSync(path.join(home, lastSends[0]!));
+  const before = sent.length;
+  let repeats = 0;
+  busyOnce = () => {
+    repeats++;
+    list().add({ id: row(9, 'User collects old maps of Porto').id, text: 'User collects old maps of Porto' });
+  };
+  await atTerminal();
+  assert.equal(repeats, 1, out);
+  const stored = live(before).join(' | ');
+  assert.ok(stored.includes('User swims before breakfast'), `${stored} ${out}`);
+  assert.ok(!stored.includes('old maps of Porto'), stored);
+  assert.match(out, /1 you forgot/);
+  assert.equal(process.exitCode ?? 0, 0);
+});
+
 // internal#573: nothing this run wrote or searched for is an unkeyed hash.
 await check('the wire holds keyed tags only', async () => {
   const { stemTags, entityTag } = await import('../crypto/vault-crypto.js');
@@ -703,4 +831,6 @@ await check('the wire holds keyed tags only', async () => {
   assert.ok(stemTags('oat milk', encryptionKey).every((t) => asked.includes(t)), 'searches ask for the keyed tags');
 });
 
+// A first case of the second part that was renamed would leave that part empty.
+assert.equal(part, '2');
 process.exit(failed ? 1 : 0);

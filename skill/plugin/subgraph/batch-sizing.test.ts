@@ -25,6 +25,7 @@ import {
   BYTES_FIXED_OVERHEAD,
   BYTES_PER_BLIND_INDEX,
   MAX_BATCH_BYTES,
+  OWN_IMPORT_BATCH_BYTES,
   MAX_BATCH_GROUP_COUNT,
   estimatePayloadBytes,
   groupPayloadsBySize,
@@ -362,6 +363,25 @@ check(
   isSimRevertError(new Error('AA25 invalid account nonce')) === false,
   'token-bounded AA25 still excluded',
 );
+
+// A cap that is asked again: after a refused large group the rest goes at the small one.
+{
+  let refused = false;
+  const sizes: number[] = [];
+  await groupAndStoreAdaptive(
+    tinyPayloads(24),
+    async (g) => {
+      sizes.push(g.length);
+      if (g.length > 3 && !refused) {
+        refused = true;
+        throw new Error('execution reverted during simulation');
+      }
+      return g.length;
+    },
+    MAX_BATCH_GROUP_COUNT, () => (refused ? MAX_BATCH_BYTES : OWN_IMPORT_BATCH_BYTES), () => 10_000,
+  );
+  check(JSON.stringify(sizes) === '[6,3,3,3,3,3,3,3,3]', `large then small groups, got ${JSON.stringify(sizes)}`);
+}
 
 // ---------------------------------------------------------------------------
 console.log(`\n# batch-sizing — ${passed} passed, ${failed} failed (of ${testNum})`);
