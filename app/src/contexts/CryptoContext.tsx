@@ -19,7 +19,7 @@ import {
   ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { SessionKeys, TagKeys } from "../lib/types";
+import { DerivedKeys, SessionKeys, TagKeys } from "../lib/types";
 import {
   deriveSessionKeys,
   deriveEoaPrivateKey,
@@ -40,8 +40,18 @@ import {
   assertNoOtherVault,
   refreshVaultRecordTtl,
 } from "../lib/vault/idb";
-import { saveSessionKeys, loadSessionKeys, clearSessionKeys } from "../lib/vault/session-storage";
+import { saveSessionKeys, loadSession, clearSessionKeys } from "../lib/vault/session-storage";
 import { registerSession } from "../lib/api";
+import {
+  signIn,
+  signLogin,
+  signInWait,
+  endSession,
+  endAllSessions,
+  onSessionEnded,
+  type SignInResult,
+} from "../lib/auth/signIn";
+import { SESSION_ENDED_COPY } from "../lib/recoveryStatusCopy";
 import { b64urlEncode, b64urlDecode } from "../lib/base64url";
 
 const SERVER_URL =
@@ -75,7 +85,11 @@ interface CryptoContextValue {
     chainId?: number;
     userName?: string;
   }) => Promise<void>;
-  /** Passkey-first unlock: prf assert → unwrap vault + auth. */
+  /** Why the session ended, for the locked screen. Null after a Lock. */
+  endedReason: string | null;
+  /** Ends every session of the account, then locks. Signed in only. */
+  signOutEverywhere: () => Promise<void>;
+  /** Passkey-first unlock: prf assert → unwrap vault → sign in. */
   unlock: () => Promise<void>;
   /** Recovery fallback: re-enter phrase → re-derive (→ optionally re-enrol a passkey here). */
   unlockWithPhrase: (
@@ -84,7 +98,7 @@ interface CryptoContextValue {
   ) => Promise<void>;
   /** A.2: transiently unwrap the master key to sign a UserOp. Throws until A.2. */
   withMasterKey: <T>(fn: (masterPriv: Uint8Array) => Promise<T>) => Promise<T>;
-  /** Zero in-RAM keys; return to the locked screen. */
+  /** Zero in-RAM keys, sign out; return to the locked screen. */
   lock: () => void;
   /** Remove every local record of this app in this browser (on-chain data untouched). */
   forgetDevice: () => Promise<void>;
@@ -96,23 +110,43 @@ function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
 }
 
-/** Build the read-capable SessionKeys from unwrapped bytes (no mnemonic/EOA). */
-function sessionKeysFromUnwrapped(
-  vaultKey: Uint8Array,
-  authKey: Uint8Array,
-  smartAccount: string,
-  chainId: number,
-  tagKeys: TagKeys | undefined,
+/** The unlocked session: the vault's keys and what requests carry. */
+function sessionKeys(
+  signedIn: SignInResult,
+  vault: {
+    encryptionKey: Uint8Array;
+    authKey: Uint8Array;
+    tagKeys?: TagKeys;
+    eoaAddress: string;
+    walletAddress: string;
+    chainId: number;
+  },
 ): SessionKeys {
+  const { encryptionKey, authKey, tagKeys, eoaAddress, walletAddress, chainId } = vault;
   return {
+    ...(signedIn.kind === "session"
+      ? { bearer: signedIn.token, signIn: { receivedAt: signedIn.receivedAt, expiresIn: signedIn.expiresIn } }
+      : { bearer: bytesToHex(authKey) }),
     ...(tagKeys ? { tagKeys } : {}),
-    authKey,
-    encryptionKey: vaultKey,
-    authKeyHex: bytesToHex(authKey),
-    eoaAddress: "",
-    walletAddress: smartAccount,
+    encryptionKey,
+    eoaAddress,
+    walletAddress,
     chainId,
   };
+}
+
+/** Sign in with the owner key that a phrase just gave. The caller wipes it. */
+function signInWith(masterPriv: Uint8Array, keys: DerivedKeys): Promise<SignInResult> {
+  return signIn({
+    serverUrl: SERVER_URL,
+    smartAccount: keys.walletAddress,
+    sign: (challenge) => signLogin(challenge, masterPriv, SERVER_URL),
+  });
+}
+
+/** A set-up that did not finish keeps no session. */
+function dropSignIn(signedIn: SignInResult | null): void {
+  if (signedIn?.kind === "session") endSession(SERVER_URL, signedIn.token);
 }
 
 /** The record fields that hold the search-tag keys, wrapped like the vault key. */
@@ -140,6 +174,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
   const [keys, setKeysState] = useState<SessionKeys | null>(null);
   const [smartAccount, setSmartAccount] = useState<string | null>(null);
   const [chainId, setChainId] = useState<number | null>(null);
+  const [endedReason, setEndedReason] = useState<string | null>(null);
   // Credential id of this device's passkey — used to scope re-assertions (A.2).
   const credIdRef = useRef<Uint8Array | null>(null);
   const queryClient = useQueryClient();
@@ -150,6 +185,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
       setSmartAccount(sa);
       setChainId(cid);
       setStatus("unlocked");
+      setEndedReason(null);
       saveSessionKeys(sk);
     },
     [],
@@ -161,10 +197,18 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
       // Stage A (#440): a same-tab refresh restores straight from
       // sessionStorage — no passkey re-prompt. Falls through to the normal
       // locked/no-vault check when absent or malformed.
-      const restored = loadSessionKeys();
-      if (restored) {
-        if (!cancelled) enterUnlocked(restored, restored.walletAddress, restored.chainId);
+      const loaded = loadSession();
+      if (loaded && "keys" in loaded) {
+        // Not enterUnlocked: saving again would restart the 8 hours.
+        setKeysState(loaded.keys);
+        setSmartAccount(loaded.keys.walletAddress);
+        setChainId(loaded.keys.chainId);
+        setStatus("unlocked");
         return;
+      }
+      if (loaded) {
+        if (loaded.token) endSession(SERVER_URL, loaded.token);
+        setEndedReason(SESSION_ENDED_COPY[loaded.ended]);
       }
       const present = await hasAnyVault();
       if (cancelled) return;
@@ -173,7 +217,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [enterUnlocked]);
+  }, []);
 
   const generatePhrase = useCallback(() => generateRecoveryPhrase(), []);
 
@@ -186,13 +230,18 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
 
       const sk = await deriveSessionKeys(mnemonic, SERVER_URL, cid);
       await assertNoOtherVault(sk.walletAddress);
+      const waiting = signInWait();
+      if (waiting) throw waiting;
       const masterPriv = await deriveEoaPrivateKey(mnemonic); // validated 32 bytes
       let prfSecret: Uint8Array | null = null;
       let masterWrapSecret: Uint8Array | null = null;
+      let signedIn: SignInResult | null = null;
+      let done = false;
       try {
-        // Register BEFORE any local persistence so a relay failure leaves no
-        // half-built vault (idempotent on retry).
-        await registerSession(sk);
+        // Sign in (or register) BEFORE any local persistence so a relay failure
+        // leaves no half-built vault (idempotent on retry).
+        signedIn = await signInWith(masterPriv, sk);
+        if (signedIn.kind === "legacy") await registerSession(sk);
 
         const userId = crypto.getRandomValues(new Uint8Array(16));
         const { credentialId } = await enrolPasskey({
@@ -216,10 +265,13 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
         });
         credIdRef.current = credentialId;
 
-        // `sk` carries no mnemonic (see SessionKeys) — safe to hold unlocked.
-        enterUnlocked(sk, sk.walletAddress, cid);
+        // The session carries no mnemonic (see SessionKeys) — safe to hold unlocked.
+        enterUnlocked(sessionKeys(signedIn, sk), sk.walletAddress, cid);
+        done = true;
       } finally {
+        if (!done) dropSignIn(signedIn);
         // Best-effort zero of every transient secret, even on error.
+        sk.authKey.fill(0);
         masterPriv.fill(0);
         prfSecret?.fill(0);
         masterWrapSecret?.fill(0);
@@ -229,30 +281,52 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
   );
 
   const unlock = useCallback<CryptoContextValue["unlock"]>(async () => {
+    // Before the prompt: a passkey step that cannot sign in is wasted.
+    const waiting = signInWait();
+    if (waiting) throw waiting;
     const rec = await loadVaultRecord();
     if (!rec) throw new Error("No vault on this device. Restore with your recovery phrase.");
     const credId = b64urlDecode(rec.credential_id);
     const { prfSecret } = await getPrfSecret({ credentialId: credId });
     let sk: SessionKeys;
+    let signedIn: SignInResult | null = null;
+    let authKey: Uint8Array | null = null;
     try {
-      const vaultKey = unwrapKey(rec.wrapped_vault_key, prfSecret);
-      const authKey = unwrapKey(rec.wrapped_auth_key, prfSecret);
-      sk = sessionKeysFromUnwrapped(
-        vaultKey,
+      let vaultKey: Uint8Array;
+      let tagKeys: TagKeys | undefined;
+      try {
+        vaultKey = unwrapKey(rec.wrapped_vault_key, prfSecret);
+        authKey = unwrapKey(rec.wrapped_auth_key, prfSecret);
+        tagKeys = unwrapTagKeys(rec, prfSecret);
+      } catch {
+        // AEAD failure (wrong/foreign record, tamper) — nudge to recovery.
+        throw new Error("Couldn’t unlock on this device. Try your recovery phrase.");
+      }
+      // The same passkey step signs in: the owner key is unwrapped for the
+      // signature only, and wiped.
+      signedIn = await signIn({
+        serverUrl: SERVER_URL,
+        smartAccount: rec.smart_account,
+        sign: (challenge) =>
+          runWithMasterKey(rec.wrapped_master_key, prfSecret, async (masterPriv) =>
+            signLogin(challenge, masterPriv, SERVER_URL),
+          ),
+      });
+      // Idempotent: ensures the relay user row exists (cheap; needed on fresh relay state).
+      if (signedIn.kind === "legacy") await registerSession({ authKey }).catch(() => {});
+      sk = sessionKeys(signedIn, {
+        encryptionKey: vaultKey,
         authKey,
-        rec.smart_account,
-        rec.chain_id,
-        unwrapTagKeys(rec, prfSecret),
-      );
-    } catch {
-      // AEAD failure (wrong/foreign record, tamper) — nudge to recovery.
-      throw new Error("Couldn’t unlock on this device. Try your recovery phrase.");
+        tagKeys,
+        eoaAddress: "",
+        walletAddress: rec.smart_account,
+        chainId: rec.chain_id,
+      });
     } finally {
       prfSecret.fill(0);
+      authKey?.fill(0);
     }
     credIdRef.current = credId;
-    // Idempotent: ensures the relay user row exists (cheap; needed on fresh relay state).
-    await registerSession(sk).catch(() => {});
     // Sliding TTL (#440): a successful unlock re-news created_at so an active
     // vault never ages out. Best-effort — a write failure must not block unlock
     // (the worst case is the record eventually expiring into re-bootstrap).
@@ -265,14 +339,19 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
       const cid = opts?.chainId ?? DEFAULT_CHAIN_ID;
       const sk = await deriveSessionKeys(mnemonic, SERVER_URL, cid);
       await assertNoOtherVault(sk.walletAddress);
-      await registerSession(sk);
+      const waiting = signInWait();
+      if (waiting) throw waiting;
+      const masterPriv = await deriveEoaPrivateKey(mnemonic);
+      let prfSecret: Uint8Array | null = null;
+      let masterWrapSecret: Uint8Array | null = null;
+      let signedIn: SignInResult | null = null;
+      let done = false;
+      try {
+        signedIn = await signInWith(masterPriv, sk);
+        if (signedIn.kind === "legacy") await registerSession(sk);
 
-      if (opts?.reEnrol) {
-        if ((await assessPasskeySupport()) === "blocked") throw new PrfUnsupportedError();
-        const masterPriv = await deriveEoaPrivateKey(mnemonic);
-        let prfSecret: Uint8Array | null = null;
-        let masterWrapSecret: Uint8Array | null = null;
-        try {
+        if (opts?.reEnrol) {
+          if ((await assessPasskeySupport()) === "blocked") throw new PrfUnsupportedError();
           const userId = crypto.getRandomValues(new Uint8Array(16));
           const { credentialId } = await enrolPasskey({
             userId,
@@ -293,14 +372,17 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
             created_at: nowSeconds(),
           });
           credIdRef.current = credentialId;
-        } finally {
-          masterPriv.fill(0);
-          prfSecret?.fill(0);
-          masterWrapSecret?.fill(0);
         }
-      }
 
-      enterUnlocked(sk, sk.walletAddress, cid);
+        enterUnlocked(sessionKeys(signedIn, sk), sk.walletAddress, cid);
+        done = true;
+      } finally {
+        if (!done) dropSignIn(signedIn);
+        sk.authKey.fill(0);
+        masterPriv.fill(0);
+        prfSecret?.fill(0);
+        masterWrapSecret?.fill(0);
+      }
     },
     [enterUnlocked],
   );
@@ -335,9 +417,9 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     }
   }, [keys, smartAccount]);
 
-  const lock = useCallback(() => {
+  /** Back to the locked screen, with why if the session ended by itself. */
+  const close = useCallback((why: string | null) => {
     if (keys) {
-      keys.authKey.fill(0);
       keys.encryptionKey.fill(0);
       keys.tagKeys?.lshSeed.fill(0);
       keys.tagKeys?.dedupKey.fill(0);
@@ -349,7 +431,33 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     // Drop decrypted plaintext (VaultItem[]) from the react-query cache.
     queryClient.clear();
     setStatus("locked");
+    setEndedReason(why);
   }, [keys, queryClient]);
+
+  /** Lock and end the session at the relay. */
+  const signOut = useCallback(
+    (why: string | null) => {
+      if (keys?.signIn) endSession(SERVER_URL, keys.bearer);
+      close(why);
+    },
+    [keys, close],
+  );
+
+  const lock = useCallback(() => signOut(null), [signOut]);
+
+  // A request that the relay no longer takes: there is no owner key here to
+  // sign in again with. Only the token in use counts.
+  useEffect(() => {
+    if (!keys?.signIn) return;
+    return onSessionEnded((token, why) => {
+      if (token === keys.bearer) close(SESSION_ENDED_COPY[why]);
+    });
+  }, [keys, close]);
+
+  const signOutEverywhere = useCallback(async () => {
+    if (!keys?.signIn) return;
+    if (await endAllSessions(SERVER_URL, keys.bearer)) close(SESSION_ENDED_COPY.everywhere);
+  }, [keys, close]);
 
   const forgetDevice = useCallback<CryptoContextValue["forgetDevice"]>(async () => {
     // First, so a failure leaves the state as it was instead of claiming success.
@@ -371,7 +479,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     let timer: ReturnType<typeof setTimeout>;
     const reset = () => {
       clearTimeout(timer);
-      timer = setTimeout(lock, IDLE_LOCK_MS);
+      timer = setTimeout(() => signOut(SESSION_ENDED_COPY.idle), IDLE_LOCK_MS);
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible") reset();
@@ -386,7 +494,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("keydown", reset);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [status, lock]);
+  }, [status, signOut]);
 
   return (
     <CryptoContext.Provider
@@ -395,6 +503,8 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
         smartAccount,
         chainId,
         keys,
+        endedReason,
+        signOutEverywhere,
         generatePhrase,
         bootstrap,
         unlock,

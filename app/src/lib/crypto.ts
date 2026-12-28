@@ -12,7 +12,7 @@ import { HDKey } from "@scure/bip32";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { xchacha20poly1305 } from "@noble/ciphers/chacha";
-import { SessionKeys } from "./types";
+import { DerivedKeys } from "./types";
 
 const BIP44_PATH = "m/44'/60'/0'/0/0";
 const DEFAULT_CHAIN_ID = 100; // Gnosis mainnet — both tiers since ops-1
@@ -170,7 +170,7 @@ export async function deriveSessionKeys(
   mnemonic: string,
   serverUrl: string,
   chainId: number = DEFAULT_CHAIN_ID,
-): Promise<SessionKeys> {
+): Promise<DerivedKeys> {
   const normalized = mnemonic.trim().toLowerCase();
   if (!isMnemonicValid(normalized)) {
     throw new Error("Invalid 12-word recovery phrase");

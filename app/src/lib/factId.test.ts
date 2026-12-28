@@ -115,9 +115,8 @@ describe("browse rows carry payload ids", () => {
 });
 
 const KEYS: SessionKeys = {
-  authKey: new Uint8Array(),
+  bearer: "",
   encryptionKey: new Uint8Array(32),
-  authKeyHex: "",
   eoaAddress: "0x0",
   walletAddress: OWNER,
   chainId: 100,

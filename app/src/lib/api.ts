@@ -15,7 +15,8 @@ import { decryptBlob, encryptBlob } from "./crypto";
 import type { PinStatus } from "./types";
 import type { FactRow } from "./factId";
 import { lookupIds, selectFactRow, toPayloadId, toWriteId } from "./factId";
-import { SessionKeys } from "./types";
+import { DerivedKeys, SessionKeys } from "./types";
+import { sessionRefusal } from "./auth/signIn";
 // Type-only: erased at compile time, so it does NOT pull the userop/wasm write
 // chunk into the read bundle. The runtime import is dynamic (see deleteFact).
 import type { SignUserOpHash } from "./userop";
@@ -33,7 +34,7 @@ export function getServerUrl(): string {
 
 function authHeaders(keys: SessionKeys): HeadersInit {
   return {
-    Authorization: `Bearer ${keys.authKeyHex}`,
+    Authorization: `Bearer ${keys.bearer}`,
     "Content-Type": "application/json",
     Accept: "application/json",
     "X-Wallet-Address": keys.walletAddress,
@@ -58,6 +59,7 @@ async function apiFetch<T>(
   if (!response.ok) {
     const body = await response.text().catch(() => "");
     throw (
+      sessionRefusal(keys, response.status, body) ??
       (subgraph ? relayRefusal("subgraph", response.status, body) : null) ??
       new Error(`API ${path} → ${response.status}: ${body}`)
     );
@@ -66,11 +68,11 @@ async function apiFetch<T>(
 }
 
 /**
- * Idempotent vault registration. Required before any authenticated relay call
- * succeeds — the relay looks up the user by sha256(authKey), and 401s if no
- * row exists. Re-registering is a no-op.
+ * Idempotent vault registration, for a relay without sign-in only: it looks up
+ * the user by sha256(authKey), and 401s if no row exists. With sign-in, the
+ * first sign-in makes the account. Re-registering is a no-op.
  */
-export async function registerSession(keys: SessionKeys): Promise<void> {
+export async function registerSession(keys: Pick<DerivedKeys, "authKey">): Promise<void> {
   const authKeyHashHex = await sha256Hex(keys.authKey);
   // salt is the first 32 bytes of the BIP-39 seed, but the SPA already exposes
   // a stable salt via the relay's persisted record. Per the auth design,

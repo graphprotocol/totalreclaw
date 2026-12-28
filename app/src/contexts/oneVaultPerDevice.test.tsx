@@ -75,6 +75,8 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", async (url: string) => {
     const u = new URL(String(url));
     if (u.pathname === "/v1/register") registered++;
+    // A relay without sign-in (signIn.flows.test.tsx covers one with it).
+    if (u.pathname === "/v1/auth/challenge") return new Response("{}", { status: 404 });
     const sa = u.searchParams.get("eoa")?.toLowerCase() === EOA_A ? SA.A : SA.B;
     return new Response(JSON.stringify({ success: true, smart_account: sa, address: sa, user_id: "u" }), {
       status: 200,
@@ -215,7 +217,7 @@ describe("Forget this device removes every local record", () => {
 
   it("while locked after a cold load", async () => {
     await dirty();
-    sessionStorage.removeItem("totalreclaw-spa:session:v1");
+    sessionStorage.removeItem("totalreclaw-spa:session:v2");
     await mount();
     expect(ctx.status).toBe("locked");
     await run(() => ctx.forgetDevice());
@@ -238,9 +240,9 @@ describe("Forget this device removes every local record", () => {
 
   it("zeroes the keys that were in memory", async () => {
     await run(() => ctx.bootstrap({ mnemonic: A }));
-    const { authKey, encryptionKey } = ctx.keys!;
+    const { encryptionKey, tagKeys } = ctx.keys!;
     await run(() => ctx.forgetDevice());
-    for (const k of [authKey, encryptionKey]) expect(k.every((b) => b === 0)).toBe(true);
+    for (const k of [encryptionKey, tagKeys!.lshSeed, tagKeys!.dedupKey]) expect(k.every((b) => b === 0)).toBe(true);
   });
 
   it("a failure is reported, and the app does not claim the device is forgotten", async () => {
@@ -270,7 +272,7 @@ describe("a write needs a known open vault", () => {
 
   it("withMasterKey fails closed when a restored session names no vault", async () => {
     await run(() => ctx.bootstrap({ mnemonic: A }));
-    const k = "totalreclaw-spa:session:v1";
+    const k = "totalreclaw-spa:session:v2";
     sessionStorage.setItem(k, JSON.stringify({ ...JSON.parse(sessionStorage.getItem(k)!), walletAddress: "" }));
     await mount();
     expect(ctx.keys).not.toBeNull();

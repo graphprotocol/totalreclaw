@@ -1,0 +1,304 @@
+/**
+ * Sign-in to the managed relay: the owner key signs a challenge and the relay
+ * answers with an access token. The app holds the owner key only during a
+ * passkey or phrase step, so that is when it signs in, and nowhere else: a
+ * token that is no longer taken locks the vault.
+ *
+ * `signLogin` is this app's own copy of the signer in core
+ * (`rust/totalreclaw-core/src/login.rs`), pinned by its `login_vectors.json`.
+ * It uses the curve and hash code that the app already loads.
+ *
+ * Never log a token, a key or a signature.
+ */
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { keccak_256 } from "@noble/hashes/sha3";
+
+export const CLIENT_TOO_OLD =
+  "This version of TotalReclaw is too old for our service. Please update it.";
+const UNREACHABLE = "We can’t reach TotalReclaw right now.";
+const REQUEST_TIMEOUT_MS = 10_000;
+const CLIENT = { "X-TotalReclaw-Client": "ts-spa-vault" };
+
+// ── The signature ───────────────────────────────────────────────────────────
+
+export interface LoginChallenge {
+  domain: string;
+  chainId: number;
+  smartAccount: string;
+  nonce: string;
+  expiry: number;
+}
+
+const HOST_CHARS = /^[A-Za-z0-9._:[\]-]+$/;
+const ADDRESS = /^0[xX][0-9a-fA-F]{40}$/;
+const HEX = /^0[xX][0-9a-fA-F]+$/;
+
+/** `host[:port]` of an http(s) URL, lower case, without the default port. */
+function relayHost(relayUrl: string): string {
+  const match = /^(https?):\/\/([^/?#]*)/i.exec(relayUrl.trim());
+  const authority = match?.[2] ?? "";
+  if (!match || !HOST_CHARS.test(authority)) throw new Error("The relay URL must be http(s)://host[:port].");
+  const defaultPort = match[1].toLowerCase() === "https" ? ":443" : ":80";
+  const host = authority.endsWith(defaultPort) ? authority.slice(0, -defaultPort.length) : authority;
+  return host.toLowerCase();
+}
+
+const positive = (n: unknown): boolean => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+
+/** The six signed lines. No field can hold a line break or a space. */
+function loginMessage(c: LoginChallenge): string {
+  const good =
+    typeof c.domain === "string" && c.domain.length <= 253 && HOST_CHARS.test(c.domain) &&
+    positive(c.chainId) && positive(c.expiry) &&
+    typeof c.smartAccount === "string" && ADDRESS.test(c.smartAccount) &&
+    typeof c.nonce === "string" && HEX.test(c.nonce);
+  if (!good) throw new Error("The sign-in challenge is malformed.");
+  return [
+    "totalreclaw-login-v1",
+    `domain: ${c.domain}`,
+    `chainId: ${c.chainId}`,
+    `account: ${c.smartAccount.toLowerCase()}`,
+    `nonce: ${c.nonce.toLowerCase()}`,
+    `expiry: ${c.expiry}`,
+  ].join("\n");
+}
+
+const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const EIP191 = new TextEncoder().encode("\x19Ethereum Signed Message:\n32");
+
+/** `0x` + r, s and v of the EIP-191 signature over the message's keccak256. */
+export function signLogin(c: LoginChallenge, privateKey: Uint8Array, relayUrl: string): string {
+  const digest = keccak_256(new TextEncoder().encode(loginMessage(c)));
+  if (c.domain.toLowerCase() !== relayHost(relayUrl)) {
+    throw new Error("The sign-in challenge is not for the configured relay.");
+  }
+  const prefixed = new Uint8Array(EIP191.length + digest.length);
+  prefixed.set(EIP191);
+  prefixed.set(digest, EIP191.length);
+  const signature = secp256k1.sign(keccak_256(prefixed), privateKey, { lowS: true });
+  return `0x${toHex(signature.toCompactRawBytes())}${(27 + signature.recovery).toString(16)}`;
+}
+
+// ── The exchange ────────────────────────────────────────────────────────────
+
+export class SignInError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "SignInError";
+  }
+}
+
+/** `legacy`: a relay without sign-in, so requests carry the auth key as before. */
+export type SignInResult =
+  | { kind: "session"; token: string; receivedAt: number; expiresIn: number }
+  | { kind: "legacy" };
+
+type Body = Record<string, unknown>;
+
+/** Set by a 429: no sign-in request leaves before this time (ms). */
+let waitUntil = 0;
+
+/** A 429 answer's own wait; a minute if it names none. */
+const retryAfter = (body: Body): number => (Number(body.retry_after) > 0 ? Number(body.retry_after) : 60);
+
+const inMinutes = (seconds: number) => {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return minutes === 1 ? "in a minute" : `in ${minutes} minutes`;
+};
+
+/** The refusal that still stands after a 429, or null. */
+export function signInWait(): SignInError | null {
+  const seconds = (waitUntil - Date.now()) / 1000;
+  return seconds > 0
+    ? new SignInError("rate_limited", `Too many sign-ins. Try again ${inMinutes(seconds)}.`)
+    : null;
+}
+
+export function resetSignInWait(): void {
+  waitUntil = 0;
+}
+
+async function post(url: string, init: RequestInit = {}): Promise<Response> {
+  try {
+    return await fetch(url, {
+      method: "POST",
+      headers: CLIENT,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      ...init,
+    });
+  } catch {
+    throw new SignInError("unreachable", UNREACHABLE);
+  }
+}
+
+async function bodyOf(response: Response): Promise<Body> {
+  const body: unknown = await response.json().catch(() => null);
+  return body && typeof body === "object" ? (body as Body) : {};
+}
+
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/** The sentence for an answer that refuses a sign-in or a sign-out. */
+function refused(status: number, body: Body, serverUrl: string): SignInError {
+  const code = text(body.error_code) || (status === 429 ? "rate_limited" : "sign_in_failed");
+  const service = `the service (${relayHost(serverUrl)})`;
+  const retry = "Reload the page. If this message comes back, try again later.";
+  if (code === "rate_limited") {
+    return new SignInError(code, `Too many sign-ins. Try again ${inMinutes(retryAfter(body))}.`);
+  }
+  if (code === "bad_signature") {
+    return new SignInError(code, `Sign-in failed: ${service} did not accept the signature. ${retry}`);
+  }
+  if (code === "smart_account_mismatch") {
+    const expected = text(body.expected) ? ` (${text(body.expected)})` : "";
+    return new SignInError(code, `Sign-in failed: for this key ${service} works out another account${expected}. ${retry}`);
+  }
+  if (code === "legacy_auth_disabled") return new SignInError(code, CLIENT_TOO_OLD);
+  return new SignInError(code, "Sign-in failed. Try again in a moment.");
+}
+
+/** A refused sign-in. After a 429 nothing is sent until `retry_after` is over. */
+function refusedSignIn(status: number, body: Body, serverUrl: string): SignInError {
+  const error = refused(status, body, serverUrl);
+  if (error.code === "rate_limited") waitUntil = Date.now() + retryAfter(body) * 1000;
+  return error;
+}
+
+/**
+ * One sign-in. `sign` is called with the challenge and may be called a second
+ * time; it unwraps the owner key, signs and wipes it.
+ */
+export async function signIn(args: {
+  serverUrl: string;
+  smartAccount: string;
+  sign: (challenge: LoginChallenge) => string | Promise<string>;
+}): Promise<SignInResult> {
+  const { serverUrl } = args;
+  const account = args.smartAccount.toLowerCase();
+  const waiting = signInWait();
+  if (waiting) throw waiting;
+
+  for (let attempt = 1; ; attempt++) {
+    const asked = await post(`${serverUrl}/v1/auth/challenge`);
+    // Only this answer means a relay without sign-in.
+    if (asked.status === 404) return { kind: "legacy" };
+    const offered = await bodyOf(asked);
+    if (!asked.ok) throw refusedSignIn(asked.status, offered, serverUrl);
+
+    const challenge = {
+      domain: offered.domain,
+      chainId: offered.chain_id,
+      smartAccount: account,
+      nonce: offered.nonce,
+      expiry: offered.expiry,
+    } as LoginChallenge;
+    try {
+      loginMessage(challenge);
+    } catch {
+      throw new SignInError("invalid_challenge", "Sign-in failed. Try again in a moment.");
+    }
+    if (challenge.domain.toLowerCase() !== relayHost(serverUrl)) {
+      console.warn("TotalReclaw: the relay names another host than the configured address; using the auth key.");
+      return { kind: "legacy" };
+    }
+    const signature = await args.sign(challenge);
+
+    const answer = await post(`${serverUrl}/v1/auth/login`, {
+      headers: { ...CLIENT, "Content-Type": "application/json" },
+      body: JSON.stringify({ v: 1, nonce: challenge.nonce, smart_account: account, signature }),
+    });
+    const body = await bodyOf(answer);
+    if (answer.ok) {
+      const token = text(body.access_token);
+      if (!token) throw new SignInError("sign_in_failed", "Sign-in failed. Try again in a moment.");
+      const lifetime = Number(body.expires_in);
+      return {
+        kind: "session",
+        token,
+        receivedAt: Math.floor(Date.now() / 1000),
+        expiresIn: lifetime > 0 ? lifetime : 86_400,
+      };
+    }
+    if (body.error_code === "challenge_invalid" && attempt === 1) continue;
+    throw refusedSignIn(answer.status, body, serverUrl);
+  }
+}
+
+// ── Sign-out ────────────────────────────────────────────────────────────────
+
+/** Best effort and never awaited: a lock must not wait for the network. */
+export function endSession(serverUrl: string, token: string): void {
+  void fetch(`${serverUrl}/v1/auth/logout`, {
+    method: "POST",
+    headers: { ...CLIENT, Authorization: `Bearer ${token}` },
+    keepalive: true,
+  }).catch(() => {});
+}
+
+/** Ends every session of the account. Throws when the relay did not do it;
+ *  false when this token was already no longer taken. */
+export async function endAllSessions(serverUrl: string, token: string): Promise<boolean> {
+  const response = await post(`${serverUrl}/v1/auth/logout-all`, {
+    headers: { ...CLIENT, Authorization: `Bearer ${token}` },
+  });
+  if (response.ok) return true;
+  const body = await bodyOf(response);
+  if (checkSession(token, response.status, body)) return false;
+  // Its own limit: a wait here holds back no sign-in.
+  if (response.status === 429) throw new Error(`Try again ${inMinutes(retryAfter(body))}.`);
+  throw refused(response.status, body, serverUrl);
+}
+
+// ── A token the relay no longer takes ───────────────────────────────────────
+
+export type SessionEnd = "expired" | "ended" | "environment";
+
+const ENDED_CODES: Record<string, SessionEnd> = {
+  token_expired: "expired",
+  token_revoked: "ended",
+  token_unknown: "ended",
+  token_wrong_env: "environment",
+};
+
+let listener: ((token: string, why: SessionEnd) => void) | null = null;
+
+export function onSessionEnded(fn: (token: string, why: SessionEnd) => void): () => void {
+  listener = fn;
+  return () => {
+    if (listener === fn) listener = null;
+  };
+}
+
+/** Says whether an answer ended the session of `token`, and tells the listener. */
+export function checkSession(token: string, status: number, body: Body): boolean {
+  if (status !== 401) return false;
+  const code = text(body.error_code);
+  // A 401 without a code, while signed in: the token is no longer taken either.
+  const why = code ? ENDED_CODES[code] : "ended";
+  if (!why) return false;
+  listener?.(token, why);
+  return true;
+}
+
+/** The error for a request that was refused for its credential, or null. */
+export function sessionRefusal(
+  keys: { bearer: string; signIn?: unknown },
+  status: number,
+  answer: string,
+): Error | null {
+  if (status !== 401) return null;
+  let body: Body = {};
+  try {
+    body = (JSON.parse(answer) as Body | null) ?? {};
+  } catch {
+    // Not JSON: a 401 without a code.
+  }
+  if (body.error_code === "legacy_auth_disabled") return new Error(CLIENT_TOO_OLD);
+  if (keys.signIn && checkSession(keys.bearer, status, body)) {
+    return new Error("Your session ended. Unlock your vault to sign in again.");
+  }
+  return null;
+}

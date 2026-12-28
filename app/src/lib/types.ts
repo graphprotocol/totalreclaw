@@ -143,16 +143,20 @@ export interface TagKeys {
   dedupKey: Uint8Array;
 }
 
-/** Keys derived from the 12-word mnemonic — held in CryptoContext only.
- *  walletAddress is the deterministic ERC-4337 Smart Account address that owns
- *  the on-chain vault (returned by the relay's /v1/smart-account endpoint). */
+/** What an unlocked vault holds in memory. walletAddress is the deterministic
+ *  ERC-4337 Smart Account address that owns the on-chain vault (returned by the
+ *  relay's /v1/smart-account endpoint).
+ *
+ *  NOTE: the mnemonic is intentionally NOT held here. It touches RAM only as a
+ *  transient local during bootstrap/recovery, then is dropped — never persisted
+ *  in app-wide state (phrase-safety invariant). See CryptoContext. */
 export interface SessionKeys {
-  // NOTE: the mnemonic is intentionally NOT held here. It touches RAM only as a
-  // transient local during bootstrap/recovery, then is dropped — never persisted
-  // in app-wide state (phrase-safety invariant). See CryptoContext.
-  authKey: Uint8Array;
+  /** What relay requests carry: the sign-in token, or the auth key on a relay
+   *  without sign-in. */
+  bearer: string;
+  /** Set when signed in: `bearer` is then a token with this lifetime. */
+  signIn?: { receivedAt: number; expiresIn: number };
   encryptionKey: Uint8Array;
-  authKeyHex: string;
   /** Absent on a device that was set up by a build that did not keep them:
    *  reading, export and forget work; changing a memory needs the phrase once. */
   tagKeys?: TagKeys;
@@ -162,6 +166,17 @@ export interface SessionKeys {
   walletAddress: string;
   /** Chain ID for subgraph routing (100 for both tiers since ops-1). Pro detection
    *  happens after billing/status returns — defaults to free at derivation. */
+  chainId: number;
+}
+
+/** What the recovery phrase gives: the keys that are wrapped on the device. */
+export interface DerivedKeys {
+  authKey: Uint8Array;
+  authKeyHex: string;
+  encryptionKey: Uint8Array;
+  tagKeys: TagKeys;
+  eoaAddress: string;
+  walletAddress: string;
   chainId: number;
 }
 

@@ -30,3 +30,19 @@ export const FORGET_DEVICE_FAILED =
  * is deleted the next time it is read. Browsers may clear it earlier.
  */
 export const DEVICE_FORGETS_COPY = `If you don’t unlock your vault here for ${VAULT_RECORD_TTL_SECONDS / 86400} days, this device forgets it. Your browser may clear it sooner. You then need your recovery phrase.`;
+
+/** The locked screen says why a session ended. */
+export const SESSION_ENDED_COPY = {
+  idle: "Locked after 30 minutes without use.",
+  "max-age": "Your session ended after 8 hours. Unlock your vault to continue.",
+  expired: "Your sign-in ran out. Unlock your vault to sign in again.",
+  ended: "Your session was ended. Unlock your vault to sign in again.",
+  environment: "Your sign-in belongs to another TotalReclaw environment. Unlock your vault to sign in again.",
+  updated: "The app was updated. Unlock your vault once more to continue.",
+  everywhere: "Every session was ended. Unlock your vault to sign in again.",
+} as const;
+
+export const SIGN_OUT_EVERYWHERE_COPY =
+  "This ends every open session. It does not disconnect a device that holds your keys: that device signs in again.";
+
+export const SIGN_OUT_EVERYWHERE_FAILED = "Couldn’t sign out everywhere.";

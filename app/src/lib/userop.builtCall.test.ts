@@ -84,7 +84,7 @@ async function write(payloads: Uint8Array[], opts: Opts = {}) {
   });
   vi.useFakeTimers();
   const done = submitUserOp(payloads, {
-    keys: { walletAddress: SENDER, authKeyHex: "ab".repeat(32) } as never,
+    keys: { walletAddress: SENDER, bearer: "ab".repeat(32) } as never,
     dataEdgeAddress: DATA_EDGE,
     chainId: 100,
     sign: async (hash) => {
