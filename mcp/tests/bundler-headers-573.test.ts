@@ -23,6 +23,7 @@ jest.mock('viem', () => {
   };
 });
 
+import { keyAuth } from './helpers/key-auth';
 import { buildBundlerHeaders, INDEX_SCHEME_HEADER, INDEX_SCHEME_VALUE } from '../src/subgraph/headers';
 import { submitFactOnChain, submitFactBatchOnChain, type SubgraphStoreConfig } from '../src/subgraph/store';
 import { fx } from './helpers/keyed-fixture';
@@ -38,7 +39,7 @@ function config(): SubgraphStoreConfig {
     chainId: 100,
     dataEdgeAddress: '0xC445af1D4EB9fce4e1E61fE96ea7B8feBF03c5ca',
     entryPointAddress: '0x0000000071727De22E5E9d8BAf0edAc6f37da032',
-    authKeyHex: AUTH,
+    auth: keyAuth(AUTH),
     walletAddress: SA,
   };
 }
@@ -47,7 +48,7 @@ beforeEach(() => { httpCalls.length = 0; });
 
 describe('buildBundlerHeaders', () => {
   test('has the scheme header, the client id, the wallet and the auth key', () => {
-    const h = buildBundlerHeaders({ walletAddress: SA, authKeyHex: AUTH });
+    const h = buildBundlerHeaders({ walletAddress: SA, auth: keyAuth(AUTH) });
     expect(h[INDEX_SCHEME_HEADER]).toBe(INDEX_SCHEME_VALUE);
     expect(h['X-TotalReclaw-Client']).toBeTruthy();
     expect(h['X-Wallet-Address']).toBe(SA);

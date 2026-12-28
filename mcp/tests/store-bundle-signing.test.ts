@@ -7,6 +7,7 @@
  * now decides mnemonic-derivation vs bundle private-key directly.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { resolveOwnerAccount, getSubgraphConfig, type SubgraphStoreConfig } from '../src/subgraph/store.js';
@@ -85,7 +86,7 @@ describe('getSubgraphConfig — mnemonic remains optional in the type (bundle mo
     const cfg = getSubgraphConfig({
       relayUrl: baseConfig.relayUrl,
       ownerPrivateKeyHex: hex,
-      authKeyHex: 'aa',
+      auth: keyAuth('aa'),
       walletAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
       chainId: 100,
       dataEdgeAddress: baseConfig.dataEdgeAddress,

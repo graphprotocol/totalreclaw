@@ -203,11 +203,21 @@ status; MCP and the parked clients inherit this frozen contract when they implem
 
 | Endpoint | Method | Auth | Purpose |
 |----------|--------|------|---------|
-| `POST /v1/register` | POST | None | Register user |
+| `POST /v1/auth/challenge`, `/login`, `/logout` | POST | None / signature / Bearer | Sign-in (see below) |
+| `POST /v1/register` | POST | None | Register user (only where the relay has no sign-in) |
 | `POST /v1/bundler` | POST | Bearer + X-Wallet-Address | Submit UserOp (JSON-RPC proxy to Pimlico) |
 | `POST /v1/subgraph` | POST | Bearer | GraphQL query (proxy to The Graph) |
 | `GET /v1/billing/status?wallet_address=<addr>` | GET | Bearer | Billing status + feature flags |
 | `POST /v1/billing/checkout` | POST | Bearer | Create Stripe checkout |
+
+### Relay Sign-in
+
+The owner key (a bundle's signing key) signs the relay's challenge (core `signLogin`), and
+every relay call carries the access token that comes back. The token stays in memory. A
+relay that answers 404 on the challenge route gets the sign-in with the auth key, as before.
+The shared table `tests/parity/fixtures/login-session-v1.json` is the contract: every client
+with sign-in runs it. In the code so far: the MCP server (`mcp/src/relay-login.ts`, no MCP
+imports); not released.
 
 ### Relay Read-Error Contract (#662)
 

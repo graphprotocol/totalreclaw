@@ -80,8 +80,9 @@ const call = async (server: Server, name: string, args: unknown) =>
 const ledgerFile = () => fs.readdirSync(home).find((f) => /^forget-ledger-0x[0-9a-f]{40}\.sealed$/.test(f));
 
 beforeAll(() => {
+  // These mocks are a relay without the login routes.
   globalThis.fetch = (async (input: unknown) =>
-    new Response(
+    String(input).includes('/v1/auth/') ? new Response('', { status: 404 }) : new Response(
       JSON.stringify(
         String(input).includes('/v1/billing/status')
           ? { tier: 'free', chain_id: 100, data_edge_address: '0x2222222222222222222222222222222222222222' }

@@ -12,6 +12,7 @@
  * the phrase; the credential status is a constant picked by kind.
  */
 
+import type { RelayAuth } from '../relay-login.js';
 import type { ToolContext } from './types.js';
 import { ACCOUNT_TOOL_DESCRIPTION } from '../prompts.js';
 import { getClientId } from '../client-id.js';
@@ -38,6 +39,7 @@ export interface AccountStateView {
   credentialKind: 'mnemonic' | 'bundle';
   smartAccountAddress: string;
   authKey: Uint8Array;
+  login?: RelayAuth;
   accountNote?: string;
 }
 
@@ -74,7 +76,7 @@ export function accountContextFromState(
 ): ToolContext {
   return {
     serverUrl: opts.serverUrl,
-    authKeyHex: Buffer.from(state.authKey).toString('hex'),
+    auth: state.login,
     walletAddress: state.smartAccountAddress,
     credentialStatus: credentialStatus(state.credentialKind),
     getFactCount: opts.getFactCount,
@@ -109,7 +111,7 @@ export async function handleAccount(
   _args?: unknown,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const serverUrl = ctx.serverUrl ?? '';
-  const authKeyHex = ctx.authKeyHex ?? '';
+  const auth = ctx.auth;
   const walletAddress = ctx.walletAddress ?? '';
   // Constant per credential kind (see credentialStatus()). Never derived
   // from the phrase (#670).
@@ -118,7 +120,7 @@ export async function handleAccount(
 
   // Fetch billing status and fact count in parallel
   const [billingResult, factCount] = await Promise.all([
-    fetchBillingStatus(serverUrl, authKeyHex, walletAddress),
+    fetchBillingStatus(serverUrl, auth, walletAddress),
     getFactCount().catch(() => null),
   ]);
 
@@ -172,17 +174,16 @@ export async function handleAccount(
  */
 async function fetchBillingStatus(
   serverUrl: string,
-  authKeyHex: string,
+  auth: RelayAuth | undefined,
   walletAddress: string,
 ): Promise<{ data?: BillingStatusResponse; error?: string; details?: string }> {
   try {
     const url = `${serverUrl.replace(/\/+$/, '')}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddress)}`;
 
-    const response = await fetch(url, {
+    const response = await (auth?.fetch ?? fetch)(url, {
       method: 'GET',
       signal: AbortSignal.timeout(10_000),
       headers: {
-        'Authorization': `Bearer ${authKeyHex}`,
         'Content-Type': 'application/json',
         'X-TotalReclaw-Client': getClientId(),
       },

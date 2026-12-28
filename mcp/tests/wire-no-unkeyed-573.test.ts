@@ -20,6 +20,7 @@
  * `@totalreclaw/client` and is a documented carve-out.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import { createHash, createHmac } from 'node:crypto';
 import { KeyedTagger } from '../src/subgraph/keyed-tags';
 import { LSHHasher } from '../src/subgraph/lsh';
@@ -172,7 +173,7 @@ function factPayload(tagger: KeyedTagger, text: string, tags: string[]): FactPay
 async function driveRemember(tagger: KeyedTagger, text: string, sink: Buffer[]) {
   const embedding = embeddingFor(text);
   const tags = tagger.factTags(text, embedding, []);
-  await searchSubgraph(SA, tagger.queryTrapdoors(text, embedding, []), 10, RELAY, AUTH); // write-gate candidate query
+  await searchSubgraph(SA, tagger.queryTrapdoors(text, embedding, []), 10, RELAY, keyAuth(AUTH)); // write-gate candidate query
   const payload = factPayload(tagger, text, tags);
   sink.push(encodeRecordKeyed(payload));
   return payload;
@@ -196,7 +197,7 @@ function pinHarness(tagger: KeyedTagger, cache: RecentWrites, pinned: boolean) {
     fetchIndexScheme: async () => 1,
     fetchFactById: createRewriteLookup({
       owner: SA, cache, retry: { totalMs: 0 }, log: () => {},
-      lookupSubgraph: (id) => lookupFactById(SA, id, RELAY, AUTH),
+      lookupSubgraph: (id) => lookupFactById(SA, id, RELAY, keyAuth(AUTH)),
     }),
     decryptBlob: (h) => decrypt(Buffer.from(h, 'hex').toString('base64'), keyed.encryptionKey),
     encryptBlob: (p) => Buffer.from(encrypt(p, keyed.encryptionKey), 'base64').toString('hex'),
@@ -267,16 +268,16 @@ describe('test 6: managed-mode wire has no unkeyed hash', () => {
     answer = () => ({ data: { blindIndexes: [], facts: [] } });
     await runOp('recall', 1, 0, async () => {
       for (const q of TEXTS) {
-        await searchSubgraph(SA, phrase.queryTrapdoors(q, embeddingFor(q), []), 50, RELAY, AUTH);
+        await searchSubgraph(SA, phrase.queryTrapdoors(q, embeddingFor(q), []), 50, RELAY, keyAuth(AUTH));
       }
-      await searchSubgraphBroadened(SA, 50, RELAY, AUTH);
+      await searchSubgraphBroadened(SA, 50, RELAY, keyAuth(AUTH));
     });
 
     // Contradiction lookup.
     await runOp('contradiction lookup', 1, 0, async () => {
       await collectCandidatesForEntities(
         { t: 'x', c: 'fact', cf: 1, i: 5, sa: 'a', ea: '2026-01-01T00:00:00Z', e: NAMES.map((n) => ({ n, tp: 'tool' })) } as never,
-        'new-id', SA, AUTH, keyed.encryptionKey,
+        'new-id', SA, keyAuth(AUTH), keyed.encryptionKey,
         {
           searchSubgraph: (o, t, m, a) => searchSubgraph(o, t, m, RELAY, a),
           decryptFromHex: () => '',
@@ -289,7 +290,7 @@ describe('test 6: managed-mode wire has no unkeyed hash', () => {
     // Forget: lookup (#901 row shape), then the keyed tombstone.
     answer = () => ({ data: { facts: [{ id: OWN_ID, owner: SA, isActive: true, encryptedBlob: claimHex() }] } });
     await runOp('forget', 1, 1, async () => {
-      await fetchFactForForget(SA, OWN_ID, RELAY, AUTH);
+      await fetchFactForForget(SA, OWN_ID, RELAY, keyAuth(AUTH));
       writeCaps.push(tombstone(OWN_ID, SA));
     });
     // Dedup / contradiction supersede tombstones.
@@ -377,7 +378,7 @@ describe('positive controls (separate captures, same pipeline, same scan helper)
   test('raw form: a legacy value sent as a trapdoor through the real read path is reported as raw', async () => {
     answer = () => ({ data: { blindIndexes: [], facts: [] } });
     installFetch(() => controlSubs);
-    await searchSubgraph(SA, [legacyTag], 10, RELAY, AUTH);
+    await searchSubgraph(SA, [legacyTag], 10, RELAY, keyAuth(AUTH));
     expect(controlSubs.length).toBeGreaterThan(0);
     const hits = controlSubs.flatMap((c) => scan(c.body));
     expect(hits).toContainEqual([legacyTag, 'raw']);

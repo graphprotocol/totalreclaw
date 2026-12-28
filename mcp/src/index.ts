@@ -171,6 +171,8 @@ import {
 import { type MemoryTypeV1, type MemoryScope } from './v1-types.js';
 
 import { gnosis } from 'viem/chains';
+import type { RelayLogin } from './relay-login.js';
+import { ownerKeyOfPhrase, relayLoginOf } from './relay-login-account.js';
 import { deriveSmartAccountAddress, fileAddressNote, smartAccountAddressOfKey } from './smart-account-address.js';
 import crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -359,13 +361,10 @@ function proactiveBillingFetch(state: SubgraphState): void {
   if (billingFetchInProgress) return;
   billingFetchInProgress = true;
   const generation = accountGeneration;
-  const authKeyHex = Buffer.from(state.authKey).toString('hex');
   const url = `${state.serverUrl.replace(/\/+$/, '')}/v1/billing/status?wallet_address=${encodeURIComponent(state.smartAccountAddress)}`;
-  fetch(url, {
+  state.login.fetch(url, {
     method: 'GET',
-    headers: buildRelayHeaders({
-      'Authorization': `Bearer ${authKeyHex}`,
-    }),
+    headers: buildRelayHeaders(),
   })
     .then(async (resp) => {
       if (resp.ok) {
@@ -427,6 +426,8 @@ interface SubgraphState {
   /** Bundle-mode signing key — `bundle.signing.private_key`, hex, no `0x`. */
   ownerPrivateKeyHex?: string;
   authKey: Buffer;
+  /** The account's relay sign-in; every relay call takes its credential from it. */
+  login: RelayLogin;
   encryptionKey: Buffer;
   dedupKey: Buffer;
   /**
@@ -470,7 +471,7 @@ function stateWriteOverrides(state: SubgraphState): Partial<SubgraphStoreConfig>
     relayUrl: state.serverUrl,
     mnemonic: state.mnemonic,
     ownerPrivateKeyHex: state.ownerPrivateKeyHex,
-    authKeyHex: Buffer.from(state.authKey).toString('hex'),
+    auth: state.login,
     walletAddress: state.smartAccountAddress,
     chainId: state.chainId,
     dataEdgeAddress: state.dataEdgeAddress,
@@ -480,7 +481,7 @@ function stateWriteOverrides(state: SubgraphState): Partial<SubgraphStoreConfig>
 
 /** Billing lookup for a state, with retries; shared by init and the lazy write path. */
 function lookupChainConfig(
-  state: Pick<SubgraphState, 'serverUrl' | 'smartAccountAddress' | 'authKey' | 'chainId'>,
+  state: Pick<SubgraphState, 'serverUrl' | 'smartAccountAddress' | 'login' | 'chainId'>,
   label: string,
   retry = WRITE_BILLING_RETRY,
 ): Promise<FetchedChainConfig> {
@@ -488,7 +489,7 @@ function lookupChainConfig(
     {
       serverUrl: state.serverUrl,
       smartAccountAddress: state.smartAccountAddress,
-      authKeyHex: Buffer.from(state.authKey).toString('hex'),
+      auth: state.login,
       headers: buildRelayHeaders(),
       fallbackChainId: state.chainId,
       onResolved: (billing, resolved) => {
@@ -621,8 +622,19 @@ async function initSubgraphState(
   // client calling register() would be attempting to register with no salt
   // of its own (bundle mode carries none — see the `SubgraphState.salt` doc
   // comment) and would violate the spec even if it somehow succeeded.
-  const register = () =>
-    registerWithServer(SERVER_URL, computeAuthKeyHash(authKey), Buffer.from(salt).toString('hex'), 5000);
+  const login = relayLoginOf({
+    serverUrl: SERVER_URL,
+    smartAccount: smartAccountAddress,
+    authKeyHex: Buffer.from(authKey).toString('hex'),
+    signingKeyHex: () => ownerKeyOfPhrase(mnemonic),
+    headers: buildRelayHeaders,
+  });
+  // A relay with sign-in makes the account at the first sign-in; only one without it is registered with.
+  const register = async () => {
+    if ((await login.ready()) === 'legacy') {
+      await registerWithServer(SERVER_URL, computeAuthKeyHash(authKey), Buffer.from(salt).toString('hex'), 5000);
+    }
+  };
   let registered = false;
   try {
     await register();
@@ -630,7 +642,7 @@ async function initSubgraphState(
   } catch {
     // Best-effort — if the relay is unreachable, the billing lookup below may fail too.
     // The server returns 200 for already-registered users, so this only fails on network errors.
-    console.error('TotalReclaw: Registration with relay failed (best-effort, will retry with the next save).');
+    console.error('TotalReclaw: Sign-in or registration with relay failed (best-effort, will retry with the next save).');
   }
 
   // #689: registration runs first (above) so a just-created account's billing
@@ -641,7 +653,7 @@ async function initSubgraphState(
   // wrote to production for its whole lifetime.
   const envDataEdge = process.env.TOTALRECLAW_DATA_EDGE_ADDRESS;
   const { chainId, dataEdgeAddress, billingResolved } = await lookupChainConfig(
-    { serverUrl: SERVER_URL, smartAccountAddress, authKey, chainId: 100 }, // Gnosis default until billing answers
+    { serverUrl: SERVER_URL, smartAccountAddress, login, chainId: 100 }, // Gnosis default until billing answers
     '',
     STARTUP_BILLING_RETRY,
   );
@@ -660,6 +672,7 @@ async function initSubgraphState(
     mnemonic,
     phraseWarnings: phraseWarning ? [phraseWarning] : [],
     authKey,
+    login,
     encryptionKey,
     dedupKey,
     salt,
@@ -748,8 +761,16 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
   // See the docstring above, point 4 — the load-bearing fix. #689: retried
   // with backoff like mnemonic mode; bundle mode still fails closed below if
   // every attempt fails (it has no other source for the DataEdge).
+  // A bundle signs in with its signing key.
+  const login = relayLoginOf({
+    serverUrl: SERVER_URL,
+    smartAccount: smartAccountAddress,
+    authKeyHex: Buffer.from(vault.authKey).toString('hex'),
+    signingKeyHex: () => bundle.signing.private_key,
+    headers: buildRelayHeaders,
+  });
   const { chainId, dataEdgeAddress, billingResolved } = await lookupChainConfig(
-    { serverUrl: SERVER_URL, smartAccountAddress, authKey: vault.authKey, chainId: bundle.account.chain_id },
+    { serverUrl: SERVER_URL, smartAccountAddress, login, chainId: bundle.account.chain_id },
     'bundle-mode, ',
     STARTUP_BILLING_RETRY,
   );
@@ -790,6 +811,7 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
     // allowance does for property-assignment shape).
     ownerPrivateKeyHex: bundle.signing.private_key,
     authKey: vault.authKey,
+    login,
     encryptionKey: vault.encryptionKey,
     dedupKey: vault.dedupKey,
     // Bundle mode carries no salt — see the SubgraphState.salt doc comment.
@@ -868,7 +890,7 @@ async function keptFromAutoReplace(
   if (!hit && item.autoSource && item.autoSource !== 'user') {
     try {
       const row = await fetchFactForForget(
-        state.smartAccountAddress, targetId, state.serverUrl, Buffer.from(state.authKey).toString('hex'),
+        state.smartAccountAddress, targetId, state.serverUrl, state.login,
       );
       if (row && row.isActive !== false) {
         const hex = row.encryptedBlob.replace(/^0x/i, '');
@@ -904,7 +926,7 @@ async function loadDedupCandidates(
     allIndices,
     STORE_DEDUP_MAX_CANDIDATES,
     state.serverUrl,
-    Buffer.from(state.authKey).toString('hex'),
+    state.login,
     onPartial,
   ).catch((error): Awaited<ReturnType<typeof searchSubgraph>> => {
     if (!(error instanceof RelayReadError)) throw error;
@@ -916,7 +938,7 @@ async function loadDedupCandidates(
     payloadId: (id) => toPayloadId(state.smartAccountAddress, id),
     forgotten: forgottenOf(state).list.entries().map((e) => e.id),
     known: (ids) => readKnownIds(
-      state.smartAccountAddress, ids, state.serverUrl, Buffer.from(state.authKey).toString('hex'),
+      state.smartAccountAddress, ids, state.serverUrl, state.login,
     ),
     failed: (error) => {
       onPartial?.();
@@ -1237,7 +1259,7 @@ async function rememberSubgraph(
         state.smartAccountAddress,
         id,
         state.serverUrl,
-        Buffer.from(state.authKey).toString('hex'),
+        state.login,
       ),
     }),
     decryptBlob: (hex) => decrypt(Buffer.from(hex, 'hex').toString('base64'), state.encryptionKey),
@@ -1408,18 +1430,17 @@ async function rememberSubgraph(
       const groupStart = pendingPayloads.length;
       try {
         const newClaimObj = JSON.parse(blobPlaintext) as Record<string, unknown>;
-        const authKeyHex = Buffer.from(state.authKey).toString('hex');
         const decisions: ResolutionDecision[] = await detectAndResolveContradictions({
           newClaim: newClaimObj,
           newClaimId: factId,
           newEmbedding: embedding,
           subgraphOwner: state.smartAccountAddress,
-          authKeyHex,
+          auth: state.login,
           encryptionKey: state.encryptionKey,
           deps: {
             entityTag: (name) => state.tagger.entityTag(name),
-            searchSubgraph: (owner, trapdoors, maxCandidates, authKey) =>
-              searchSubgraph(owner, trapdoors, maxCandidates, state.serverUrl, authKey).then((rows) =>
+            searchSubgraph: (owner, trapdoors, maxCandidates, auth) =>
+              searchSubgraph(owner, trapdoors, maxCandidates, state.serverUrl, auth).then((rows) =>
                 rows.filter((r) => !mayBeRemoved(state, r.id)).map((r) => ({
                   id: r.id,
                   encryptedBlob: r.encryptedBlob,
@@ -1997,7 +2018,7 @@ async function handleRecallSubgraph(
         allTrapdoors,
         maxCandidates,
         state.serverUrl,
-        Buffer.from(state.authKey).toString('hex'),
+        state.login,
         () => { incomplete = true; },
       );
     } catch (searchErr) {
@@ -2019,7 +2040,7 @@ async function handleRecallSubgraph(
         state.smartAccountAddress,
         maxCandidates,
         state.serverUrl,
-        Buffer.from(state.authKey).toString('hex'),
+        state.login,
       );
       // Merge broadened results with existing candidates (deduplicate by ID)
       const existingIds = new Set(candidates.map(c => c.id));
@@ -2201,15 +2222,15 @@ async function handleRecallSubgraph(
 /** Export on the managed service: every active memory, or an error. */
 function exportDepsFor(state: SubgraphState): ExportDeps {
   const owner = state.smartAccountAddress;
-  const authKeyHex = Buffer.from(state.authKey).toString('hex');
+  const auth = state.login;
   return {
     owner,
     stateDir: stateDirPath(),
-    readPage: (after, size) => readActiveRowsPage(owner, after, size, state.serverUrl, authKeyHex),
-    readNewest: (size) => searchSubgraphBroadened(owner, size, state.serverUrl, authKeyHex),
+    readPage: (after, size) => readActiveRowsPage(owner, after, size, state.serverUrl, auth),
+    readNewest: (size) => searchSubgraphBroadened(owner, size, state.serverUrl, auth),
     ownRows: () => recentWrites.entriesFor(owner),
     pendingRows: () => recentWrites.pendingFor(owner),
-    knownIds: (ids) => readKnownIds(owner, ids, state.serverUrl, authKeyHex),
+    knownIds: (ids) => readKnownIds(owner, ids, state.serverUrl, auth),
     // Not `removals`: a change with no known outcome leaves the old row active.
     removed: () => {
       const listed = new Set(forgottenOf(state).list.entries().map((e) => toPayloadId(owner, e.id)));
@@ -2240,10 +2261,10 @@ function storedIn(
 
 async function readPlanNow(state: SubgraphState): Promise<Plan | null> {
   try {
-    const response = await fetch(
+    const response = await state.login.fetch(
       `${state.serverUrl.replace(/\/+$/, '')}/v1/billing/status?wallet_address=${encodeURIComponent(state.smartAccountAddress)}`,
       {
-        headers: buildRelayHeaders({ 'Authorization': `Bearer ${Buffer.from(state.authKey).toString('hex')}` }),
+        headers: buildRelayHeaders(),
         signal: AbortSignal.timeout(10_000),
       },
     );
@@ -2328,7 +2349,7 @@ async function handleImportSubgraph(state: SubgraphState, args: unknown): Promis
 
 async function handleExportSubgraph(state: SubgraphState, args: unknown): Promise<ToolResponse> {
   const owner = state.smartAccountAddress;
-  const authKeyHex = Buffer.from(state.authKey).toString('hex');
+  const auth = state.login;
   try {
     return await exportMemories(
       exportDepsFor(state),
@@ -2387,7 +2408,7 @@ async function handleForgetSubgraph(
     };
   }
   const factId = own.id;
-  const authKeyHex = Buffer.from(state.authKey).toString('hex');
+  const auth = state.login;
   const decryptHex = (hex: string): string =>
     decrypt(Buffer.from(hex.startsWith('0x') ? hex.slice(2) : hex, 'hex').toString('base64'), state.encryptionKey);
   const respond = (body: Record<string, unknown>) => ({
@@ -2404,7 +2425,7 @@ async function handleForgetSubgraph(
       const forgetLookup = createForgetLookup({
         owner: state.smartAccountAddress,
         cache: recentWrites,
-        fetchForForget: (id) => fetchFactForForget(state.smartAccountAddress, id, state.serverUrl, authKeyHex),
+        fetchForForget: (id) => fetchFactForForget(state.smartAccountAddress, id, state.serverUrl, auth),
       });
       try {
         lookup = await classifyForgetTarget(
@@ -2454,11 +2475,11 @@ async function handleForgetSubgraph(
             cosine: cosineSimilarity,
             newId: () => crypto.randomUUID(),
           },
-          readPage: (after, size) => readActiveRowsPage(state.smartAccountAddress, after, size, state.serverUrl, authKeyHex),
+          readPage: (after, size) => readActiveRowsPage(state.smartAccountAddress, after, size, state.serverUrl, auth),
           recentRows: () => recentWrites.entriesFor(state.smartAccountAddress),
           isRemoved: (id) => recentWrites.hides(state.smartAccountAddress, id),
           removedElsewhere: async (id) => {
-            const row = await fetchFactForForget(state.smartAccountAddress, id, state.serverUrl, authKeyHex);
+            const row = await fetchFactForForget(state.smartAccountAddress, id, state.serverUrl, auth);
             const gone = row?.isActive === false;
             if (gone) recentWrites.recordTombstone(state.smartAccountAddress, id);
             return gone;
@@ -2495,7 +2516,7 @@ async function handleForgetSubgraph(
         try {
           const r = await confirmIndexed(factId, {
             subgraphUrl,
-            authKeyHex,
+            auth,
             walletAddress: state.smartAccountAddress,
             expect: 'inactive',
           });
@@ -2546,7 +2567,7 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
         state.smartAccountAddress,
         factId,
         state.serverUrl,
-        Buffer.from(state.authKey).toString('hex'),
+        state.login,
       ),
     }),
     recordWrites: (records) => recordSubmittedPayloads(recentWrites, state.smartAccountAddress, records, { success: true }),
@@ -2559,7 +2580,7 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
         state.smartAccountAddress,
         factId,
         state.serverUrl,
-        Buffer.from(state.authKey).toString('hex'),
+        state.login,
       ),
     }),
     decryptBlob: (hexEncryptedBlob: string) => {
@@ -2603,7 +2624,7 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
       const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${state.serverUrl}/v1/subgraph`;
       const confirmation = await confirmIndexed(factId, {
         subgraphUrl,
-        authKeyHex: Buffer.from(state.authKey).toString('hex'),
+        auth: state.login,
         walletAddress: state.smartAccountAddress,
         expect,
       });
@@ -2766,13 +2787,10 @@ function withOwnAccount(args: unknown): Record<string, unknown> {
 
 async function statusHandler(args: unknown): Promise<ToolResponse> {
   const generation = accountGeneration;
-  const authKeyHex = subgraphState
-    ? Buffer.from(subgraphState.authKey).toString('hex')
-    : '';
   const statusResult = await handleStatus(
     {
       serverUrl: SERVER_URL,
-      authKeyHex,
+      auth: subgraphState?.login,
       phraseWarnings: subgraphState?.phraseWarnings,
       accountNote: subgraphState?.accountNote,
     },
@@ -2927,20 +2945,17 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
 }
 
 async function upgradeHandler(args: unknown): Promise<ToolResponse> {
-  const authKeyHex = subgraphState
-    ? Buffer.from(subgraphState.authKey).toString('hex')
-    : '';
-  return handleUpgrade({ serverUrl: SERVER_URL, authKeyHex }, withOwnAccount(args));
+  return handleUpgrade({ serverUrl: SERVER_URL, auth: subgraphState?.login }, withOwnAccount(args));
 }
 
 async function accountHandler(args: unknown): Promise<ToolResponse> {
   if (!subgraphState) return accountUnavailableResponse();
   const state = subgraphState;
-  const authKeyHex = Buffer.from(state.authKey).toString('hex');
+  const auth = state.login;
   return handleAccount(
     accountContextFromState(state, {
       serverUrl: SERVER_URL,
-      getFactCount: () => getOwnerFactCount(state.smartAccountAddress, state.serverUrl, authKeyHex),
+      getFactCount: () => getOwnerFactCount(state.smartAccountAddress, state.serverUrl, auth),
     }),
     args,
   );
@@ -3012,6 +3027,7 @@ const credentialActivator = createCredentialActivator<SubgraphState>({
   commit: (next, { phase, hadState }) => {
     if (phase === 'reload' && next) armSetupNote();
     if (hadState) resetPerAccountState();
+    void subgraphState?.login.close();
     subgraphState = next;
     // Rows an older client left readable in the decision log (#1020).
     if (next) sealDecisionLog(next.encryptionKey);
@@ -3124,6 +3140,9 @@ async function main(): Promise<void> {
   // `server/discover` / per-request `_meta` → 2026-07-28) and builds the
   // server from this factory. Started here (not at module load) so importing
   // this file in tests does not stand up a server or connect a transport.
+  // The host closes stdin when it is done with the server: sign out (1 s at most).
+  process.stdin.once('end', () => void subgraphState?.login.close());
+
   serveTotalReclawStdio(
     {
       callTool: async (name, args) => {
@@ -3292,9 +3311,8 @@ function startPollerSafely(): void {
       },
       isStored: async (factId) => {
         if (!subgraphState) throw new Error('the vault is not set up yet');
-        const authKeyHex = Buffer.from(subgraphState.authKey).toString('hex');
         // By its own id, also when it was superseded since. Throws when the read fails.
-        return (await fetchFactForForget(subgraphState.smartAccountAddress, factId, subgraphState.serverUrl, authKeyHex)) !== null;
+        return (await fetchFactForForget(subgraphState.smartAccountAddress, factId, subgraphState.serverUrl, subgraphState.login)) !== null;
       },
       // ── persistFacts: route through handleRememberSubgraph ──
       // Encryption + protobuf v4 + on-chain submit + store-time dedup all

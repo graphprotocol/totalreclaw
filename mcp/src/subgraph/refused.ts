@@ -9,6 +9,7 @@
  * bad write. The client works on, and the same payload is not sent again.
  */
 
+import type { RelayAuth } from '../relay-login.js';
 import { RelayReadBlocked } from './read-block.js';
 
 export const TOO_OLD =
@@ -120,11 +121,11 @@ async function note(response: Response, url: string, sent: unknown): Promise<Cli
 }
 
 /** `fetch` for a search: throws while, and when, the client is refused. */
-export async function relayFetch(url: string, init: RequestInit): Promise<Response> {
+export async function relayFetch(url: string, init: RequestInit, auth?: RelayAuth): Promise<Response> {
   const route = routeOf(url);
   const done = route ? await admit(route) : undefined;
   try {
-    const response = await fetch(url, init);
+    const response = await (auth ? auth.fetch(url, init) : fetch(url, init));
     const refusal = await note(response, url, init.body);
     if (refusal instanceof ClientTooOld) throw refusal;
     return response;

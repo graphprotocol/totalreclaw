@@ -17,6 +17,7 @@
  * the relay's authoritative values verbatim.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import {
   resolveChainConfig,
   buildSubgraphOverrides,
@@ -74,7 +75,7 @@ describe('buildSubgraphOverrides — threads chain + DataEdge into the write con
   const base = {
     relayUrl: 'https://api-staging.totalreclaw.xyz',
     mnemonic: 'test test test',
-    authKeyHex: 'aa',
+    auth: keyAuth('aa'),
     walletAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
     chainId: 100,
     dataEdgeAddress: STAGING_DATA_EDGE,
@@ -95,7 +96,7 @@ describe('buildSubgraphOverrides — threads chain + DataEdge into the write con
     // Sanity: the passthrough keys survive.
     expect(cfg.relayUrl).toBe(base.relayUrl);
     expect(cfg.walletAddress).toBe(base.walletAddress);
-    expect(cfg.authKeyHex).toBe(base.authKeyHex);
+    expect(cfg.auth).toBe(base.auth);
   });
 
   it('env TOTALRECLAW_DATA_EDGE_ADDRESS wins over the billing-derived DataEdge', () => {
@@ -123,7 +124,7 @@ describe('buildSubgraphOverrides — bundle-mode signing (Option E Phase 2 / #58
     const overrides = buildSubgraphOverrides({
       relayUrl: 'https://api-staging.totalreclaw.xyz',
       ownerPrivateKeyHex: bundlePrivateKeyHex,
-      authKeyHex: 'aa',
+      auth: keyAuth('aa'),
       walletAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
       chainId: 100,
       dataEdgeAddress: STAGING_DATA_EDGE,
@@ -140,7 +141,7 @@ describe('buildSubgraphOverrides — bundle-mode signing (Option E Phase 2 / #58
     const overrides = buildSubgraphOverrides({
       relayUrl: 'https://api-staging.totalreclaw.xyz',
       mnemonic: 'test test test',
-      authKeyHex: 'aa',
+      auth: keyAuth('aa'),
       walletAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
       chainId: 100,
       dataEdgeAddress: STAGING_DATA_EDGE,
@@ -177,7 +178,7 @@ describe('fetchChainConfig — the single billing-fetch path shared by mnemonic-
       const resolved = await fetchChainConfig({
         serverUrl: 'https://api-staging.totalreclaw.xyz',
         smartAccountAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
-        authKeyHex: 'aa',
+        auth: keyAuth('aa'),
         headers: STAGING_HEADERS,
         // Bundle-mode's fallback would be bundle.account.chain_id (also 100
         // under the single-chain policy) — the point of this test is that
@@ -199,7 +200,7 @@ describe('fetchChainConfig — the single billing-fetch path shared by mnemonic-
     const resolved = await fetchChainConfig({
       serverUrl: 'https://api-staging.totalreclaw.xyz',
       smartAccountAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
-      authKeyHex: 'aa',
+      auth: keyAuth('aa'),
       fallbackChainId: 100,
       fetchImpl: mockFetchUnreachable(),
     });
@@ -212,7 +213,7 @@ describe('fetchChainConfig — the single billing-fetch path shared by mnemonic-
     const resolved = await fetchChainConfig({
       serverUrl: 'https://api-staging.totalreclaw.xyz',
       smartAccountAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
-      authKeyHex: 'aa',
+      auth: keyAuth('aa'),
       fallbackChainId: 100,
       fetchImpl,
     });
@@ -224,7 +225,7 @@ describe('fetchChainConfig — the single billing-fetch path shared by mnemonic-
     await fetchChainConfig({
       serverUrl: 'https://api-staging.totalreclaw.xyz',
       smartAccountAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
-      authKeyHex: 'deadbeef',
+      auth: keyAuth('deadbeef'),
       headers: STAGING_HEADERS,
       fallbackChainId: 100,
       fetchImpl,
@@ -239,7 +240,7 @@ describe('fetchChainConfig — the single billing-fetch path shared by mnemonic-
     await fetchChainConfig({
       serverUrl: 'https://api-staging.totalreclaw.xyz',
       smartAccountAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
-      authKeyHex: 'aa',
+      auth: keyAuth('aa'),
       fallbackChainId: 100,
       fetchImpl: mockFetchUnreachable(),
       onBillingUnavailable,
@@ -254,7 +255,7 @@ describe('fetchChainConfig — the single billing-fetch path shared by mnemonic-
     await fetchChainConfig({
       serverUrl: 'https://api-staging.totalreclaw.xyz',
       smartAccountAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
-      authKeyHex: 'aa',
+      auth: keyAuth('aa'),
       fallbackChainId: 100,
       fetchImpl,
       onBillingUnavailable,
@@ -266,7 +267,7 @@ describe('fetchChainConfig — the single billing-fetch path shared by mnemonic-
     const ok = await fetchChainConfig({
       serverUrl: 'https://api-staging.totalreclaw.xyz',
       smartAccountAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
-      authKeyHex: 'aa',
+      auth: keyAuth('aa'),
       fallbackChainId: 100,
       fetchImpl: mockFetchOk({ tier: 'free', chain_id: 100 }),
     });
@@ -275,7 +276,7 @@ describe('fetchChainConfig — the single billing-fetch path shared by mnemonic-
     const networkFail = await fetchChainConfig({
       serverUrl: 'https://api-staging.totalreclaw.xyz',
       smartAccountAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
-      authKeyHex: 'aa',
+      auth: keyAuth('aa'),
       fallbackChainId: 100,
       fetchImpl: mockFetchUnreachable(),
     });
@@ -284,7 +285,7 @@ describe('fetchChainConfig — the single billing-fetch path shared by mnemonic-
     const nonOk = await fetchChainConfig({
       serverUrl: 'https://api-staging.totalreclaw.xyz',
       smartAccountAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
-      authKeyHex: 'aa',
+      auth: keyAuth('aa'),
       fallbackChainId: 100,
       fetchImpl: jest.fn().mockResolvedValue({ ok: false, status: 500 }) as unknown as typeof fetch,
     });
@@ -322,7 +323,7 @@ describe('resolveChainConfig — malformed data_edge_address logs loudly instead
       await fetchChainConfig({
         serverUrl: 'https://api-staging.totalreclaw.xyz',
         smartAccountAddress: '0x2c0CF74B2b76110708CA431796367779e3738250',
-        authKeyHex: 'aa',
+        auth: keyAuth('aa'),
         fallbackChainId: 100,
         fetchImpl,
       });

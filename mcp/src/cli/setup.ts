@@ -26,6 +26,7 @@
  * this phase.
  */
 
+import { signInOnce } from '../relay-login-account.js';
 import '../platform-guard-first.js';
 import * as readline from 'node:readline';
 import * as fs from 'node:fs';
@@ -331,7 +332,11 @@ export async function runSetup(
 
     let userId: string;
     try {
-      userId = await registerWithServer(serverUrl, authKeyHash, saltHex);
+      if ((await signInOnce(serverUrl, mnemonic, authKeyHex)) === 'legacy') {
+        userId = await registerWithServer(serverUrl, authKeyHash, saltHex);
+      } else {
+        userId = authKeyHash.slice(0, 32);
+      }
       console.log(`Registered successfully. User ID: ${userId}`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

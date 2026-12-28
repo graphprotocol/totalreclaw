@@ -11,6 +11,7 @@
  * `phraseStatus`, and `npm run build` for the process test.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import { spawn } from 'child_process';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
@@ -67,7 +68,7 @@ describe('totalreclaw_status', () => {
   const status = async (phraseWarnings?: Array<'non_canonical_whitespace'>) => {
     okFetch(billing);
     const res = await handleStatus(
-      { serverUrl: 'http://relay.test', authKeyHex: 'aa', phraseWarnings },
+      { serverUrl: 'http://relay.test', auth: keyAuth('aa'), phraseWarnings },
       { wallet_address: '0xabc' },
     );
     return JSON.parse(res.content[0].text);

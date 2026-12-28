@@ -330,20 +330,31 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.mcp == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     # Same onnxruntime-node CUDA-fetch skip as client-tests (mcp depends on
     # @huggingface/transformers → onnxruntime-node).
     env:
       ONNXRUNTIME_NODE_INSTALL_CUDA: skip
     steps:
       - uses: actions/checkout@v5
-      # `mcp` depends on `@totalreclaw/core@^2.5.x` from npm — `npm install`
-      # resolves it from the registry, so no local WASM build is needed here.
+      # The sign-in functions are not in a published core yet, so core is built
+      # from this tree and put over the npm package. Remove once `mcp` pins a
+      # core release that has them.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          version: 'v0.14.0'
+      - name: Build @totalreclaw/core (WASM)
+        run: cd rust/totalreclaw-core && wasm-pack build --target nodejs --out-dir pkg --features wasm
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: Install, build, and test
-        run: cd mcp && rm -f package-lock.json && npm install --legacy-peer-deps && npm run build && npm test
+        run: |
+          cd mcp && rm -f package-lock.json && npm install --legacy-peer-deps
+          rm -rf node_modules/@totalreclaw/core
+          cp -r ../rust/totalreclaw-core/pkg node_modules/@totalreclaw/core
+          npm run build && npm test
 
       - name: Call test on the lowest allowed viem
         working-directory: mcp

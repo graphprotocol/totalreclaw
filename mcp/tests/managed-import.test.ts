@@ -13,6 +13,7 @@ import { clearImportTokens, importOwnExport, type ImportDeps, type Plan } from '
 import { importProgress } from '../src/subgraph/import-run';
 import { RelayBusyError } from '../src/subgraph/relay-busy';
 import type { FactPayload } from '../src/subgraph/protobuf';
+import { keyAuth } from './helpers/key-auth';
 import { indexHandlers } from './helpers/index-handlers';
 import { ClientTooOld, WriteRejected } from '../src/subgraph/refused';
 
@@ -603,6 +604,7 @@ describe('the tool of index.ts', () => {
     process.env.TOTALRECLAW_STATE_DIR = path.join(dir, 'state');
     const asked: string[] = [];
     globalThis.fetch = (async (url: unknown) => {
+      if (String(url).includes('/v1/auth/')) return new Response('', { status: 404 }); // These mocks are a relay without the login routes.
       asked.push(String(url));
       return String(url).includes('/v1/billing/status')
         ? new Response(JSON.stringify(billing), { status })
@@ -612,6 +614,7 @@ describe('the tool of index.ts', () => {
       smartAccountAddress: OWNER,
       ownerAddress: OWNER,
       authKey: Buffer.alloc(32, 1),
+      login: keyAuth('01'.repeat(32)),
       encryptionKey: KEY,
       serverUrl: 'http://127.0.0.1:9',
     };

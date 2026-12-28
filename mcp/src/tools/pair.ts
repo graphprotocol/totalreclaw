@@ -61,6 +61,7 @@
  * verbatim port of the plugin equivalents.
  */
 
+import { signInOnce } from '../relay-login-account.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -515,8 +516,12 @@ export async function runPairBackgroundTask(opts: {
         // creds and let the next host restart retry register.
         let registeredUserId: string | undefined;
         try {
-          registeredUserId = await registerUser(httpsBase, authKeyHash, saltHex);
-          if (registeredUserId) {
+          const signedIn = (await signInOnce(httpsBase, mnemonic, authKeyHex)) === 'session';
+          if (!signedIn) registeredUserId = await registerUser(httpsBase, authKeyHash, saltHex);
+          if (signedIn) {
+            registeredUserId = authKeyHash.slice(0, 32);
+            log('info', 'pair: signed in');
+          } else if (registeredUserId) {
             log('info', `pair: registered user_id=${registeredUserId.slice(0, 8)}…`);
           } else {
             registeredUserId = authKeyHash.slice(0, 32);

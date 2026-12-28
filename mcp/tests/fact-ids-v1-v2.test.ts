@@ -8,6 +8,7 @@
  * an inactive row.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -79,21 +80,21 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('fact ids on DataEdge %s', (version
   test('searchSubgraph returns payload ids', async () => {
     sg.add({ payloadId: ID, owner: OWNER, hashes: ['t1'] });
     sg.add({ payloadId: 'other', owner: OTHER, hashes: ['t1'] });
-    const rows = await searchSubgraph(OWNER, ['t1'], 10, RELAY, AUTH);
+    const rows = await searchSubgraph(OWNER, ['t1'], 10, RELAY, keyAuth(AUTH));
     expect(rows.map((r) => r.id)).toEqual([ID]);
   });
 
   test('searchSubgraphBroadened returns payload ids', async () => {
     sg.add({ payloadId: ID, owner: OWNER });
-    expect((await searchSubgraphBroadened(OWNER, 10, RELAY, AUTH)).map((r) => r.id)).toEqual([ID]);
+    expect((await searchSubgraphBroadened(OWNER, 10, RELAY, keyAuth(AUTH))).map((r) => r.id)).toEqual([ID]);
   });
 
   test.each(forms(ID))('lookupFactById(%s) finds the fact and returns the payload id', async (given) => {
     sg.add({ payloadId: ID, owner: OWNER, encryptedBlob: claim() });
-    const r = await lookupFactById(OWNER, given, RELAY, AUTH);
+    const r = await lookupFactById(OWNER, given, RELAY, keyAuth(AUTH));
     expect(r.state).toBe('active');
     if (r.state === 'active') expect(r.fact.id).toBe(ID);
-    expect((await fetchFactById(OWNER, given, RELAY, AUTH))?.id).toBe(ID);
+    expect((await fetchFactById(OWNER, given, RELAY, keyAuth(AUTH)))?.id).toBe(ID);
     // The query is scoped by owner and carries the ids core derives.
     const q = sg.requests.at(-1)!;
     expect(q.query).toMatch(/\bcreatedAt\b/); // #954: a rewrite publishes it
@@ -102,32 +103,32 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('fact ids on DataEdge %s', (version
   });
 
   test('lookupFactById: missing is absent, forgotten is inactive, another owner is absent', async () => {
-    expect(await lookupFactById(OWNER, ID, RELAY, AUTH)).toEqual({ state: 'absent' });
+    expect(await lookupFactById(OWNER, ID, RELAY, keyAuth(AUTH))).toEqual({ state: 'absent' });
     sg.add({ payloadId: ID, owner: OWNER, isActive: false });
-    expect(await lookupFactById(OWNER, ID, RELAY, AUTH)).toEqual({ state: 'inactive' });
+    expect(await lookupFactById(OWNER, ID, RELAY, keyAuth(AUTH))).toEqual({ state: 'inactive' });
     sg.add({ payloadId: 'theirs', owner: OTHER });
-    expect(await lookupFactById(OWNER, 'theirs', RELAY, AUTH)).toEqual({ state: 'absent' });
+    expect(await lookupFactById(OWNER, 'theirs', RELAY, keyAuth(AUTH))).toEqual({ state: 'absent' });
   });
 
   test('lookupFactById: another account\'s id throws before any request', async () => {
     const before = sg.requests.length;
-    await expect(lookupFactById(OWNER, `${OTHER}:${ID}`, RELAY, AUTH)).rejects.toThrow(FactIdError);
+    await expect(lookupFactById(OWNER, `${OTHER}:${ID}`, RELAY, keyAuth(AUTH))).rejects.toThrow(FactIdError);
     expect(sg.requests.length).toBe(before);
   });
 
   test.each(forms(ID))('fetchFactForForget(%s): row, payload id; null when no row', async (given) => {
-    expect(await fetchFactForForget(OWNER, given, RELAY, AUTH)).toBeNull();
+    expect(await fetchFactForForget(OWNER, given, RELAY, keyAuth(AUTH))).toBeNull();
     sg.add({ payloadId: ID, owner: OWNER, encryptedBlob: claim() });
-    const row = await fetchFactForForget(OWNER, given, RELAY, AUTH);
+    const row = await fetchFactForForget(OWNER, given, RELAY, keyAuth(AUTH));
     expect(row?.id).toBe(ID);
     expect(row?.isActive).toBe(true);
   });
 
   test('fetchFactForForget: an unreadable answer throws, it is not "missing"', async () => {
     sg.override = () => ({ facts: [{ id: ID }] }); // row without owner / isActive
-    await expect(fetchFactForForget(OWNER, ID, RELAY, AUTH)).rejects.toThrow(/lookup failed/);
+    await expect(fetchFactForForget(OWNER, ID, RELAY, keyAuth(AUTH))).rejects.toThrow(/lookup failed/);
     sg.override = () => ({ nope: [] });
-    await expect(fetchFactForForget(OWNER, ID, RELAY, AUTH)).rejects.toThrow(/lookup failed/);
+    await expect(fetchFactForForget(OWNER, ID, RELAY, keyAuth(AUTH))).rejects.toThrow(/lookup failed/);
   });
 
   // ── confirmation ───────────────────────────────────────────────────────────
@@ -173,7 +174,7 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('fact ids on DataEdge %s', (version
       contentFingerprint: () => 'ab'.repeat(32),
       fetchFactById: createRewriteLookup({
         owner: OWNER, cache, retry: { totalMs: 0 }, log: () => {},
-        lookupSubgraph: (id) => lookupFactById(OWNER, id, RELAY, AUTH),
+        lookupSubgraph: (id) => lookupFactById(OWNER, id, RELAY, keyAuth(AUTH)),
       }),
       decryptBlob: unhex,
       encryptBlob: hex,
@@ -252,7 +253,7 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('fact ids on DataEdge %s', (version
     const lookup = (cache = new RecentWrites()) =>
       createForgetLookup({
         owner: OWNER, cache, retry: { totalMs: 0 }, log: () => {},
-        fetchForForget: (id) => fetchFactForForget(OWNER, id, RELAY, AUTH),
+        fetchForForget: (id) => fetchFactForForget(OWNER, id, RELAY, keyAuth(AUTH)),
       });
     const decrypt = unhex;
 
@@ -289,7 +290,7 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('fact ids on DataEdge %s', (version
     function lookup() {
       return createForgetLookup({
         owner: OWNER, cache: new RecentWrites(), retry: { totalMs: 0 }, log: () => {},
-        fetchForForget: (id) => fetchFactForForget(OWNER, id, RELAY, AUTH),
+        fetchForForget: (id) => fetchFactForForget(OWNER, id, RELAY, keyAuth(AUTH)),
       });
     }
     const out = await gateExplicitItem(deps as any, { text: 'drives a red car', embedding: [], force: false, replaces: ID }, undefined, 0.85);
@@ -337,9 +338,9 @@ describe('V1 corner: a composite id written on V1', () => {
     try {
       sg.add({ payloadId: ID, owner: OWNER, encryptedBlob: 'bb', hashes: ['t'] });
       sg.add({ payloadId: `${LOWER}:${ID}`, owner: OWNER, encryptedBlob: 'cc', hashes: ['t'] });
-      const rows = await searchSubgraph(OWNER, ['t'], 10, RELAY, AUTH);
+      const rows = await searchSubgraph(OWNER, ['t'], 10, RELAY, keyAuth(AUTH));
       expect(rows.map((r) => [r.id, r.encryptedBlob])).toEqual([[ID, 'bb']]);
-      const r = await lookupFactById(OWNER, ID, RELAY, AUTH);
+      const r = await lookupFactById(OWNER, ID, RELAY, keyAuth(AUTH));
       expect(r.state === 'active' && r.fact.encryptedBlob).toBe('bb');
     } finally {
       sg.restore();

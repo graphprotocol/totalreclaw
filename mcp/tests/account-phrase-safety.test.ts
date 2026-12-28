@@ -22,6 +22,7 @@
  *      split-then-index slicing of a phrase/mnemonic value.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { generateMnemonic } from '@scure/bip39';
@@ -176,7 +177,7 @@ describe('#670 totalreclaw_account never exposes recovery-phrase material', () =
 describe('#670 totalreclaw_status never exposes recovery-phrase material', () => {
   test('status output carries no phrase word', async () => {
     const res = await handleStatus(
-      { serverUrl: 'http://relay.invalid', authKeyHex: Buffer.from(AUTH_KEY).toString('hex') },
+      { serverUrl: 'http://relay.invalid', auth: keyAuth(Buffer.from(AUTH_KEY)).toString('hex') },
       { wallet_address: WALLET },
     );
     const out = JSON.stringify(res);

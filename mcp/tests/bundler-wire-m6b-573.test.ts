@@ -10,6 +10,7 @@
  * write the relay rejected and the retry after the re-read are both captured.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import { submitFactBatchOnChain, encodeRecordKeyed, type SubgraphStoreConfig } from '../src/subgraph/store';
 import { submitWithDataEdgeRefresh } from '../src/subgraph/dataedge-refresh';
 import type { FetchedChainConfig } from '../src/subgraph/chain-config';
@@ -36,7 +37,7 @@ function config(): SubgraphStoreConfig {
     relayUrl: 'https://relay.test', mnemonic: fx.meta.mnemonic, cachePath: '/nonexistent', chainId: 100,
     dataEdgeAddress: OLD_EDGE,
     entryPointAddress: '0x0000000071727De22E5E9d8BAf0edAc6f37da032',
-    authKeyHex: AUTH, walletAddress: SA,
+    auth: keyAuth(AUTH), walletAddress: SA,
   };
 }
 

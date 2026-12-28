@@ -9,6 +9,7 @@
  * itself, and cutting it short reports a stored memory as not confirmed.
  */
 
+import type { RelayAuth } from '../relay-login.js';
 import { HttpRequestError } from 'viem';
 import { relayTooOld, TOO_OLD } from './refused.js';
 
@@ -51,12 +52,12 @@ function retryAfterSeconds(value: string | null): number | null {
  * `fetch` for the transports of one write. Make a new one for each write.
  * Once it has answered "busy" it sends nothing more, whatever the caller does.
  */
-export function boundedFetch(): typeof fetch {
+export function boundedFetch(auth?: RelayAuth): typeof fetch {
   let left = MAX_RETRY_WAIT_S;
   let busy: RelayBusyError | undefined;
   return async (input, init) => {
     if (busy) throw new RelayBusyError(busy.retryAfterS, String(input), busy.httpStatus, busy.answer);
-    const res = await fetch(input, init);
+    const res = await (auth ? auth.fetch(input, init) : fetch(input, init));
     if (res.status === 429 || res.status === 503) {
       const wait = retryAfterSeconds(res.headers.get('Retry-After'));
       if (wait !== null) {

@@ -16,6 +16,7 @@
  * `writeConfigFor`.
  */
 
+import { keyAuth } from './helpers/key-auth';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -47,7 +48,7 @@ function fetchOpts(fetchImpl: jest.Mock, onBillingUnavailable?: (r: string) => v
   return {
     serverUrl: STAGING_URL,
     smartAccountAddress: WALLET,
-    authKeyHex: 'ab'.repeat(32),
+    auth: keyAuth('ab'.repeat(32)),
     fallbackChainId: 100,
     fetchImpl: fetchImpl as unknown as typeof fetch,
     onBillingUnavailable,
@@ -65,7 +66,7 @@ async function writeLikeServer(
     buildSubgraphOverrides({
       relayUrl: STAGING_URL,
       ownerPrivateKeyHex: FIXTURE_KEY_HEX,
-      authKeyHex: 'ab'.repeat(32),
+      auth: keyAuth('ab'.repeat(32)),
       walletAddress: WALLET,
       chainId: state.chainId,
       dataEdgeAddress: state.dataEdgeAddress,
@@ -207,7 +208,7 @@ describe('write path with an unresolved DataEdge (#689)', () => {
       buildSubgraphOverrides({
         relayUrl: STAGING_URL,
         ownerPrivateKeyHex: FIXTURE_KEY_HEX,
-        authKeyHex: 'ab'.repeat(32),
+        auth: keyAuth('ab'.repeat(32)),
         walletAddress: WALLET,
         chainId: 100,
         chainResolved: false,

@@ -7,6 +7,7 @@
  * Authorization).
  */
 
+import { keyAuth } from './helpers/key-auth';
 import {
   searchSubgraph,
   searchSubgraphBroadened,
@@ -70,7 +71,7 @@ describe('X-Wallet-Address on every subgraph read (#513)', () => {
   it('searchSubgraph (blind-index + payload fetch)', async () => {
     process.env.TOTALRECLAW_SUBGRAPH_PAGE_SIZE = '1'; // saturated page -> paginate request
     try {
-      await searchSubgraph(SA, ['t1'], 10, RELAY, AUTH);
+      await searchSubgraph(SA, ['t1'], 10, RELAY, keyAuth(AUTH));
     } finally {
       delete process.env.TOTALRECLAW_SUBGRAPH_PAGE_SIZE;
     }
@@ -81,30 +82,30 @@ describe('X-Wallet-Address on every subgraph read (#513)', () => {
     expectAllHaveWallet();
   });
   it('searchSubgraphBroadened', async () => {
-    await searchSubgraphBroadened(SA, 10, RELAY, AUTH);
+    await searchSubgraphBroadened(SA, 10, RELAY, keyAuth(AUTH));
     expectAllHaveWallet();
   });
   it('getSubgraphFactCount', async () => {
-    await getSubgraphFactCount(SA, RELAY, AUTH);
+    await getSubgraphFactCount(SA, RELAY, keyAuth(AUTH));
     expectAllHaveWallet();
   });
   it('getOwnerFactCount', async () => {
-    await getOwnerFactCount(SA, RELAY, AUTH);
+    await getOwnerFactCount(SA, RELAY, keyAuth(AUTH));
     expectAllHaveWallet();
   });
   it('lookupFactById and fetchFactById', async () => {
-    await lookupFactById(SA, 'id-1', RELAY, AUTH);
-    await fetchFactById(SA, 'id-1', RELAY, AUTH);
+    await lookupFactById(SA, 'id-1', RELAY, keyAuth(AUTH));
+    await fetchFactById(SA, 'id-1', RELAY, keyAuth(AUTH));
     expect(seen.length).toBe(2);
     expectAllHaveWallet();
   });
   it('fetchFactForForget (separate fetch path)', async () => {
-    await fetchFactForForget(SA, 'id-1', RELAY, AUTH);
+    await fetchFactForForget(SA, 'id-1', RELAY, keyAuth(AUTH));
     expectAllHaveWallet();
   });
   it('searchSubgraph with a self-hosted TOTALRECLAW_SUBGRAPH_URL override sends it too (shared path)', async () => {
     process.env.TOTALRECLAW_SUBGRAPH_URL = 'https://own.test/graph';
-    await searchSubgraph(SA, ['t1'], 10, RELAY, AUTH);
+    await searchSubgraph(SA, ['t1'], 10, RELAY, keyAuth(AUTH));
     expect(seen.every((s) => s.url === 'https://own.test/graph')).toBe(true);
     expectAllHaveWallet();
   });
@@ -115,7 +116,7 @@ describe('X-Wallet-Address on every subgraph read (#513)', () => {
     }) as typeof fetch;
     await confirmIndexed('id-1', {
       subgraphUrl: `${RELAY}/v1/subgraph`,
-      authKeyHex: AUTH,
+      auth: keyAuth(AUTH),
       walletAddress: SA,
       timeoutMs: 50,
       pollIntervalMs: 10,
