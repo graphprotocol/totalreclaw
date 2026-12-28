@@ -584,3 +584,44 @@ async def test_a_429_at_the_first_sign_in_is_waited_for(batch):
         else:
             await client.remember("a fact")
     assert refused_wait(failed.value) == (True, 7.0)
+
+
+async def test_a_relay_that_loses_its_sign_in_costs_one_failed_call_at_most():
+    """The sign-in made the account without a recovery key. After a rollback the
+    client registers it at the next call, without a restart."""
+    from totalreclaw.client import TotalReclaw
+
+    state = {"rolled_back": False, "registered": False}
+
+    async def handle(request):
+        path, sent = request.url.path, request.headers.get("authorization", "")
+        if path == "/v1/register":
+            state["registered"] = True
+            return httpx.Response(200, json={"user_id": "u"})
+        if path.startswith("/v1/auth/"):
+            if state["rolled_back"]:
+                return httpx.Response(404, json={})
+            if path == "/v1/auth/challenge":
+                return httpx.Response(200, json=CHALLENGE)
+            return httpx.Response(200, json={"access_token": "tra_stg_1", "expires_in": 86400})
+        if state["rolled_back"] and (sent.startswith("Bearer tra_") or not state["registered"]):
+            return httpx.Response(401, json={"error": "unauthorized"})
+        return httpx.Response(200, json={"data": {}})
+
+    relay = Relay()
+    relay.handle = handle
+    client = TotalReclaw(
+        recovery_phrase="abandon " * 11 + "about", server_url=RELAY, suppress_welcome=True)
+    client._relay = _client(relay, client._signing_priv_key)
+
+    async def call():
+        await client._ensure_registered()
+        return await client._relay.query_subgraph("{ x }", {})
+
+    await call()
+    assert not state["registered"]
+    state["rolled_back"] = True
+    with pytest.raises(Exception):
+        await call()
+    await call()
+    assert state["registered"]

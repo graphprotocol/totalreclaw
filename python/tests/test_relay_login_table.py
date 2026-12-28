@@ -80,6 +80,8 @@ def _result(exc: BaseException):
 async def test_case(case, monkeypatch, caplog):
     reset_refusals()
     relay_login._open.clear()
+    if case.get("core_without_login"):
+        monkeypatch.setattr(relay_login, "can_sign", lambda: False)
     now = [1000.0]
     slept: list[float] = []
 
