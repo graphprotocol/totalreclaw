@@ -260,6 +260,11 @@ describe("signIn", () => {
     expect((await import("./signIn")).signInWait()).toBeNull();
   });
 
+  it("says nothing about a sign-in when the sign-out of every session fails", async () => {
+    fetchMock.mockResolvedValueOnce(refusal(500, "internal_error"));
+    await expect(endAllSessions(RELAY, "tra_stg_T1")).rejects.toThrow(/^Try again in a moment\.$/);
+  });
+
   it("copes with a mismatch that names no account", async () => {
     fetchMock.mockResolvedValueOnce(challenge()).mockResolvedValueOnce(refusal(401, "smart_account_mismatch"));
     expect((await failure()).message).not.toContain("undefined");

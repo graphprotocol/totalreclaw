@@ -303,7 +303,7 @@ export async function endAllSessions(serverUrl: string, token: string): Promise<
   if (checkSession(token, response.status, body)) return "dead";
   // Its own limit: a wait here holds back no sign-in.
   if (response.status === 429) throw new Error(`Try again ${inMinutes(retryAfter(body))}.`);
-  throw refused(response.status, body, serverUrl);
+  throw new Error("Try again in a moment.");
 }
 
 // ── A token the relay no longer takes ───────────────────────────────────────
