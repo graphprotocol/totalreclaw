@@ -262,6 +262,37 @@ found = await call('memory_search', { query: 'bicycle' });
 assert.equal(found.incomplete, true, JSON.stringify(found));
 assert.match(JSON.stringify(found.results), /in the shed/);
 textsSilent = false;
+// The date shown is the one stored inside the memory, not the record's (an
+// imported memory keeps its first date).
+digest = null;
+const dated = (id: string, createdAt: string) => ({
+  id,
+  encryptedBlob: blob(JSON.stringify({ id, text: 'The bicycle frame is steel', type: 'claim', source: 'user', schema_version: '1.0', created_at: createdAt })),
+});
+facts = [dated('d1', '2025-03-02T10:00:00.000Z')];
+block = await ask(later);
+assert.match(block, /2025/, block);
+assert.doesNotMatch(block, /2023/, block);
+// One that cannot be believed falls back to the record's date.
+for (const bad of ['', 'last spring', '1999-12-31T23:59:59Z', '2999-01-01T00:00:00Z']) {
+  facts = [dated('d2', bad)];
+  block = await ask(later);
+  assert.match(block, /2023/, `${bad}: ${block}`);
+  assert.doesNotMatch(block, /1999|2999/, block);
+}
+
+const { memoryDate } = await import('../extraction/claims-helper.js');
+const record = { createdAt: '1700000000', timestamp: '1800000000' };
+const at = (s: string) => Date.parse(s) / 1000;
+assert.equal(memoryDate(JSON.stringify({ t: 'x', c: 'fact', ea: '2025-03-02T10:00:00' }), record), at('2025-03-02T10:00:00Z'));
+assert.equal(memoryDate(JSON.stringify({ text: 'x', metadata: { created_at: '2024-05-06' } }), record), at('2024-05-06T00:00:00Z'));
+assert.equal(memoryDate(JSON.stringify({ t: 'x', c: 'fact', ea: '2025-03-02 10:00' }), record), at('2025-03-02T10:00:00Z'));
+assert.equal(memoryDate(JSON.stringify({ t: 'x', c: 'fact', ea: 'March 2, 2025' }), record), 1700000000);
+assert.equal(memoryDate('not json', record), 1700000000);
+assert.equal(memoryDate('{}', { timestamp: '1800000000' }), 1800000000);
+assert.equal(memoryDate('{}', {}), undefined);
+console.log('ok - recall shows the date stored with a memory');
+
 clearInterval(alive);
 
 console.log('ok - auto-recall');

@@ -1,0 +1,1 @@
+- Recall shows the date stored with a memory, so an imported memory keeps its first date. Ranking uses the same date.
