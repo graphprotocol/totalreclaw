@@ -523,7 +523,8 @@ async def test_a_failed_billing_lookup_is_asked_again(monkeypatch):
     real = httpx.AsyncClient
     monkeypatch.setattr(client_module._httpx, "AsyncClient",
                         lambda **kw: real(transport=httpx.MockTransport(handle)))
-    assert await client._ensure_chain_id() != 100
+    assert await client._ensure_chain_id() == 100  # never the retired chain
+    assert client._billing_fetch_failed
     assert await client._ensure_chain_id() == 100
     assert await client._ensure_chain_id() == 100
     assert not statuses

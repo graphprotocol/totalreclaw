@@ -129,7 +129,6 @@ class RelayLogin:
         self._refresh_at = 0.0
         self._expires_at = 0.0
         self._fallback_until = 0.0
-        self._wrong_env = False
         self._failure: Optional[Exception] = None
         self._failures = 0
         self._retry_at = 0.0
@@ -145,7 +144,7 @@ class RelayLogin:
         if not self._able():
             return "recovery key"
         with self._lock:
-            if self._token or self._wrong_env:
+            if self._token:
                 return "session"
             if self._clock() < self._fallback_until:
                 return "recovery key"
@@ -195,7 +194,6 @@ class RelayLogin:
         code = error_code(resp)
         if code == "token_wrong_env":
             self.invalidate(token)
-            self._wrong_env = True  # still a relay with sign-in, not the fallback
             raise SignInFailed(resp, code, self.relay_url)
         if code is not None and code not in SESSION_ENDED:
             return resp
@@ -342,7 +340,7 @@ class RelayLogin:
                     "expiry": body["expiry"],
                 })
                 signature = bytes(totalreclaw_core.sign_login(challenge, self._signing_key, self.relay_url))
-            except (KeyError, TypeError, ValueError) as exc:
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
                 if _OTHER_RELAY in str(exc) or _BAD_RELAY_URL in str(exc):
                     self._use_recovery_key("the relay signs in for another address than the configured one")
                     return None
@@ -373,7 +371,7 @@ class RelayLogin:
             life = float(body["expires_in"])
             if not isinstance(token, str) or not token or not life > 0:
                 raise ValueError
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             raise SignInFailed(resp, "unusable_answer", self.relay_url) from None
         now = self._clock()
         with self._lock:
@@ -381,7 +379,6 @@ class RelayLogin:
             self._expires_at = now + life
             self._refresh_at = now + life * REFRESH_AT * random.uniform(0.95, 1.05)
             self._fallback_until = 0.0
-            self._wrong_env = False
             self._failure, self._failures, self._retry_at = None, 0, 0.0
         with _open_lock:
             if current:

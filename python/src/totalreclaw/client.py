@@ -793,8 +793,9 @@ class TotalReclaw:
           the MCP/TS client needs an equivalent ``chain_id`` upgrade.
 
         Errors from the billing endpoint (network, auth, malformed JSON)
-        are swallowed — we fall back to the free-tier chain so the client
-        is usable offline, and ask again at the next call. A successful
+        are swallowed — we fall back to chain 100 (a bundle: its own chain)
+        so the client is usable, and a phrase client asks again at the next
+        call. A successful
         answer is cached for the lifetime of the instance. A refused sign-in
         is raised.
 
@@ -929,19 +930,17 @@ class TotalReclaw:
 
     def _chain_id_fallback(self) -> int:
         """Chain id to use when the billing lookup fails or returns a
-        non-200. Mnemonic-mode clients have no better source than
-        DEFAULT_CHAIN_ID_FREE (their __init__-seeded value, preserved here
-        rather than re-asserted, so this is a no-op for them). A
-        bundle-configured client seeds ``self._chain_id`` from
-        ``bundle.account.chain_id`` at construction and never had it
-        overwritten before this lookup ran — this returns that value
-        unchanged rather than clobbering it with the free-tier default.
+        non-200. A phrase client takes the one chain the relay writes to
+        (100): one failed request must not send a write to the retired chain.
+        A bundle-configured client keeps ``bundle.account.chain_id``.
         """
+        if self._mnemonic is not None:
+            return DEFAULT_CHAIN_ID_PRO
         return self._chain_id
 
     @property
     def _chain_lookup_to_repeat(self) -> bool:
-        """The last lookup of a phrase client failed, so its chain is only the
+        """The last lookup of a phrase client failed, so what it has is only the
         default and must not stick. A bundle carries its own chain."""
         return self._billing_fetch_failed and self._mnemonic is not None
 
