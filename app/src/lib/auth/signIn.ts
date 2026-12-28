@@ -98,8 +98,14 @@ export type SignInResult =
 
 type Body = Record<string, unknown>;
 
-/** Set by a 429: no sign-in request leaves before this time (ms). */
-let waitUntil = 0;
+// After a failed sign-in no request leaves for a moment, so that no passkey
+// prompt is spent on a try that will fail the same way.
+/** Set by a 429: its end (ms). Also kept in the tab, so that a reload keeps it. */
+let limitedUntil = 0;
+const LIMIT_KEY = "totalreclaw-spa:signin-wait";
+/** After any other failure: 1, 2, 4 … 60 seconds, ended by a sign-in that works. */
+let failures = 0;
+let paused: { until: number; error: SignInError } | null = null;
 
 /** Set once a tab on the auth key has been locked because that is no longer taken. */
 let lockedAsTooOld = false;
@@ -113,17 +119,39 @@ const inMinutes = (seconds: number) => {
   return minutes === 1 ? "in a minute" : `in ${minutes} minutes`;
 };
 
-/** The refusal that still stands after a 429, or null. */
+/** The end of a 429's wait as this tab kept it; nothing over an hour is taken. */
+function keptLimit(): number {
+  try {
+    const until = Number(sessionStorage.getItem(LIMIT_KEY));
+    return until <= Date.now() + 3600_000 ? until : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function keepLimit(until: number): void {
+  limitedUntil = until;
+  try {
+    sessionStorage.setItem(LIMIT_KEY, String(until));
+  } catch {
+    // Without storage the wait holds until a reload.
+  }
+}
+
+/** The failure that still stands, or null. */
 export function signInWait(): SignInError | null {
-  const seconds = (waitUntil - Date.now()) / 1000;
-  return seconds > 0
-    ? new SignInError("rate_limited", `Too many sign-ins. Try again ${inMinutes(seconds)}.`)
-    : null;
+  const seconds = (Math.max(limitedUntil, keptLimit()) - Date.now()) / 1000;
+  if (seconds > 0) {
+    return new SignInError("rate_limited", `Too many sign-ins. Try again ${inMinutes(seconds)}.`);
+  }
+  return paused && Date.now() < paused.until ? paused.error : null;
 }
 
 /** For tests: forget what this page has been told. */
 export function resetSignInMemory(): void {
-  waitUntil = 0;
+  keepLimit(0);
+  failures = 0;
+  paused = null;
   lockedAsTooOld = false;
 }
 
@@ -170,23 +198,40 @@ function refused(status: number, body: Body, serverUrl: string): SignInError {
 /** A refused sign-in. After a 429 nothing is sent until `retry_after` is over. */
 function refusedSignIn(status: number, body: Body, serverUrl: string): SignInError {
   const error = refused(status, body, serverUrl);
-  if (error.code === "rate_limited") waitUntil = Date.now() + retryAfter(body) * 1000;
+  if (error.code === "rate_limited") keepLimit(Date.now() + retryAfter(body) * 1000);
   return error;
+}
+
+interface SignInArgs {
+  serverUrl: string;
+  smartAccount: string;
+  sign: (challenge: LoginChallenge) => string | Promise<string>;
 }
 
 /**
  * One sign-in. `sign` is called with the challenge and may be called a second
  * time; it unwraps the owner key, signs and wipes it.
  */
-export async function signIn(args: {
-  serverUrl: string;
-  smartAccount: string;
-  sign: (challenge: LoginChallenge) => string | Promise<string>;
-}): Promise<SignInResult> {
-  const { serverUrl } = args;
-  const account = args.smartAccount.toLowerCase();
+export async function signIn(args: SignInArgs): Promise<SignInResult> {
   const waiting = signInWait();
   if (waiting) throw waiting;
+  try {
+    const result = await exchange(args);
+    failures = 0;
+    paused = null;
+    return result;
+  } catch (error) {
+    // A cancelled passkey step is not a failed sign-in.
+    if (error instanceof SignInError) {
+      paused = { until: Date.now() + Math.min(60, 2 ** failures++) * 1000, error };
+    }
+    throw error;
+  }
+}
+
+async function exchange(args: SignInArgs): Promise<SignInResult> {
+  const { serverUrl } = args;
+  const account = args.smartAccount.toLowerCase();
 
   for (let attempt = 1; ; attempt++) {
     const asked = await post(`${serverUrl}/v1/auth/challenge`);

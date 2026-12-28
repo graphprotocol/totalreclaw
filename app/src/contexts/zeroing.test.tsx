@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { clear } from "idb-keyval";
+import { resetSignInMemory } from "../lib/auth/signIn";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -93,6 +94,7 @@ beforeEach(async () => {
   held.failAt = "";
   held.hasSignIn = false;
   reset();
+  resetSignInMemory();
   sessionStorage.clear();
   await clear();
   vi.stubGlobal("fetch", async (url: string) => {

@@ -210,6 +210,56 @@ describe("signIn", () => {
     expect(signInWait()).toBeNull();
   });
 
+  it("waits longer after each failed sign-in, a minute at most, and says the same", async () => {
+    vi.useFakeTimers({ now: 0 });
+    for (const seconds of [1, 2, 4, 8, 16, 32, 60, 60]) {
+      fetchMock.mockReset().mockResolvedValueOnce(refusal(500, "internal_error"));
+      const said = (await failure()).message;
+      vi.advanceTimersByTime(seconds * 1000 - 1);
+      expect((await failure()).message).toBe(said);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      expect(signInWait()).toBeNull();
+    }
+  });
+
+  it("a sign-in that works ends the waits", async () => {
+    vi.useFakeTimers({ now: 0 });
+    for (let i = 0; i < 3; i++) {
+      fetchMock.mockResolvedValueOnce(refusal(500, "internal_error"));
+      await failure();
+      vi.advanceTimersByTime(60_000);
+    }
+    fetchMock.mockResolvedValueOnce(json(404, {}));
+    await run();
+    fetchMock.mockResolvedValueOnce(refusal(500, "internal_error"));
+    await failure();
+    vi.advanceTimersByTime(1000);
+    expect(signInWait()).toBeNull();
+  });
+
+  it("keeps the wait of a 429 over a reload, and no other", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const tab = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (k: string) => tab.get(k) ?? null,
+      setItem: (k: string, v: string) => void tab.set(k, v),
+    });
+    fetchMock.mockResolvedValueOnce(refusal(429, "rate_limited", { retry_after: 300 }));
+    await failure();
+    vi.resetModules();
+    const reloaded = await import("./signIn");
+    expect(reloaded.signInWait()?.message).toBe("Too many sign-ins. Try again in 5 minutes.");
+    vi.setSystemTime(300_000);
+    expect(reloaded.signInWait()).toBeNull();
+
+    resetSignInMemory();
+    fetchMock.mockResolvedValueOnce(refusal(500, "internal_error"));
+    await failure();
+    vi.resetModules();
+    expect((await import("./signIn")).signInWait()).toBeNull();
+  });
+
   it("copes with a mismatch that names no account", async () => {
     fetchMock.mockResolvedValueOnce(challenge()).mockResolvedValueOnce(refusal(401, "smart_account_mismatch"));
     expect((await failure()).message).not.toContain("undefined");
