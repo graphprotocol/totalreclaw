@@ -625,3 +625,18 @@ async def test_a_relay_that_loses_its_sign_in_costs_one_failed_call_at_most():
         await call()
     await call()
     assert state["registered"]
+
+
+async def test_a_sign_in_with_no_answer_before_a_write_means_not_sent(write):
+    bundler, _login, send, pending = write
+
+    async def unreachable(request):
+        if request.url.path.startswith("/v1/auth/"):
+            raise httpx.ConnectError("no route", request=request)
+        return await Bundler.handle(bundler, request)
+
+    bundler.handle = unreachable
+    with pytest.raises(httpx.ConnectError) as failed:
+        await send()
+    assert getattr(failed.value, "nothing_sent", False) is True
+    assert bundler.sends == [] and not pending()
