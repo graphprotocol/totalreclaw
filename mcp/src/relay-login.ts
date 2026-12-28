@@ -18,8 +18,8 @@ export interface RelayLoginOptions {
   authKeyHex: string;
   /** The owner key (or a bundle's signing key), 64 hex characters; asked for at each sign-in. */
   signingKeyHex: () => string;
-  /** Core `signLogin`. */
-  signLogin: (challengeJson: string, privateKeyHex: string, relayUrl: string) => string;
+  /** Core `signLogin`; absent with an older core, which signs in as before. */
+  signLogin?: (challengeJson: string, privateKeyHex: string, relayUrl: string) => string;
   /** Headers of the sign-in and sign-out requests (client id and so on). */
   headers?: () => Record<string, string>;
   log?: (line: string) => void;
@@ -109,6 +109,11 @@ export class RelayLogin {
   private legacyUntil = 0;
   private failure?: { error: unknown; until: number };
   private failures = 0;
+  private closed = false;
+  private inFlight = 0;
+  private noSignerSaid = false;
+  /** Why the relay or the sign-in last refused, until a sign-in works. */
+  private refusal?: string;
   private readonly base: string;
 
   constructor(private readonly options: RelayLoginOptions) {
@@ -121,7 +126,23 @@ export class RelayLogin {
 
   /** Signs in if that is due; throws the reason when no sign-in can be had. */
   async ready(): Promise<'session' | 'legacy'> {
-    return (await this.credential()).token ? 'session' : 'legacy';
+    return this.used(async () => ((await this.credential()).token ? 'session' : 'legacy'));
+  }
+
+  /** The words of a refused sign-in that still stands. */
+  problem(): string | undefined {
+    return this.refusal;
+  }
+
+  /** After `close`, a session lives only as long as the calls that are using it. */
+  private async used<T>(work: () => Promise<T>): Promise<T> {
+    this.inFlight++;
+    try {
+      return await work();
+    } finally {
+      this.inFlight--;
+      if (this.closed && this.inFlight === 0) await this.signOut();
+    }
   }
 
   /** What the next request would carry, without signing in. */
@@ -140,6 +161,10 @@ export class RelayLogin {
     // The credential goes to the configured relay only.
     const url = input instanceof Request ? input.url : String(input);
     if (!url.startsWith(`${this.base}/`)) return fetch(input, init);
+    return this.used(() => this.signed(input, init));
+  };
+
+  private async signed(input: string | URL | Request, init: RequestInit): Promise<Response> {
     try {
       const first = await this.credential();
       const res = await this.send(input, init, first);
@@ -154,7 +179,7 @@ export class RelayLogin {
       if (err instanceof SignInRefused) return err.response();
       throw err;
     }
-  };
+  }
 
   private send(input: string | URL | Request, init: RequestInit, credential: Credential): Promise<Response> {
     const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
@@ -167,6 +192,7 @@ export class RelayLogin {
     if (res.status !== 401) return res;
     const body = await jsonOf(res);
     if (body.error_code === 'legacy_auth_disabled') {
+      this.refusal = CLIENT_TOO_OLD;
       return errorResponse(401, 'legacy_auth_disabled', CLIENT_TOO_OLD);
     }
     if (body.error_code === 'token_wrong_env') {
@@ -200,6 +226,7 @@ export class RelayLogin {
       const credential = await this.signIn(valid ? current.token : undefined);
       this.failure = undefined;
       this.failures = 0;
+      this.refusal = undefined;
       return credential;
     } catch (error) {
       // An early renewal is only an optimisation: the old token still works.
@@ -207,6 +234,7 @@ export class RelayLogin {
         current.renewAt = this.now() + RENEW_AGAIN_AFTER_MS;
         return { bearer: current.token, token: current.token };
       }
+      if (error instanceof SignInRefused) this.refusal = error.message;
       const retryAfter = error instanceof SignInRefused ? error.retryAfterS : undefined;
       const random = this.options.random ?? Math.random;
       const backoff = Math.min(60, 2 ** this.failures) * (1 + 0.2 * random());
@@ -237,6 +265,12 @@ export class RelayLogin {
   /** One sign-in. `rotate` is the still valid token that the new one replaces. */
   private async signIn(rotate?: string): Promise<Credential> {
     const account = this.options.smartAccount.toLowerCase();
+    const { signLogin } = this.options;
+    if (!signLogin) {
+      const why = this.noSignerSaid ? undefined : 'relay sign-in: this install cannot sign in; using the auth key.';
+      this.noSignerSaid = true;
+      return this.useAuthKey(why);
+    }
     let challengeTries = 0;
     let lookupTries = 0;
     for (;;) {
@@ -248,7 +282,7 @@ export class RelayLogin {
       const nonce = text(challenge.nonce);
       let signature: string;
       try {
-        signature = this.options.signLogin(
+        signature = signLogin(
           JSON.stringify({
             domain: challenge.domain,
             chainId: challenge.chain_id,
@@ -326,8 +360,16 @@ export class RelayLogin {
     return new SignInRefused(res.status, code, message, Number.isFinite(retry) && retry > 0 ? retry : undefined);
   }
 
-  /** Ends the session at the relay. Waits at most one second and never fails. */
+  /**
+   * Ends the session at the relay. Waits at most one second and never fails.
+   * A sign-in that finishes after this is signed out when its caller is done.
+   */
   async close(): Promise<void> {
+    this.closed = true;
+    await this.signOut();
+  }
+
+  private async signOut(): Promise<void> {
     const session = this.session;
     this.session = undefined;
     if (!session) return;

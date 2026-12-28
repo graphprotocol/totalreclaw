@@ -17,15 +17,14 @@ export function relayLoginOf(account: {
   signingKeyHex: () => string;
   headers: () => Record<string, string>;
 }): RelayLogin {
+  const { signLogin } = require('@totalreclaw/core') as { signLogin?: (c: string, k: string, u: string) => string };
   return new RelayLogin({
     relayUrl: account.serverUrl,
     smartAccount: account.smartAccount,
     authKeyHex: account.authKeyHex,
     signingKeyHex: account.signingKeyHex,
     headers: account.headers,
-    signLogin: (challenge, key, url) =>
-      (require('@totalreclaw/core') as { signLogin: (c: string, k: string, u: string) => string })
-        .signLogin(challenge, key, url),
+    signLogin: typeof signLogin === 'function' ? signLogin : undefined,
     log: (line) => console.error(`TotalReclaw: ${line}`),
   });
 }

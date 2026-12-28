@@ -12,7 +12,7 @@ const core = require('@totalreclaw/core') as {
 
 const table = JSON.parse(
   readFileSync(path.join(__dirname, '../../tests/parity/fixtures/login-session-v1.json'), 'utf8'),
-) as { cases: Array<{ name: string; steps: any[] }> };
+) as { cases: Array<{ name: string; core_without_login?: boolean; steps: any[] }> };
 
 const RELAY = 'https://relay.example.test';
 const AUTH_KEY = 'cd'.repeat(32);
@@ -30,7 +30,7 @@ const name = (authorization: string | undefined) =>
       ? 'key'
       : authorization.replace('Bearer tra_stg_', '');
 
-test.each(table.cases)('$name', async ({ steps }) => {
+test.each(table.cases)('$name', async ({ steps, core_without_login }) => {
   let clock = 1000;
   const logs: string[] = [];
   const sleeps: number[] = [];
@@ -58,7 +58,7 @@ test.each(table.cases)('$name', async ({ steps }) => {
     smartAccount: '0x' + '11'.repeat(20),
     authKeyHex: AUTH_KEY,
     signingKeyHex: () => SIGNING_KEY,
-    signLogin: core.signLogin,
+    signLogin: core_without_login ? undefined : core.signLogin,
     log: (line) => logs.push(line),
     now: () => clock,
     sleep: async (ms) => void sleeps.push(ms / 1000),
