@@ -48,8 +48,6 @@ FLIGHT_LOST_S = 90.0
 LOGOUT_TIMEOUT_S = 1.0
 #: Pauses before the relay is asked again when it cannot verify the account.
 #: Not made inside a tool call, which they would make longer.
-LOOKUP_RETRY_S = (2.0, 4.0, 8.0)
-_LOOKUP_FAILED = "smart_account_lookup_failed"
 
 # The sessions this process opened and has not closed: token -> relay URL.
 _open: dict[str, str] = {}
@@ -78,8 +76,6 @@ class SignInFailed(httpx.HTTPStatusError):
                 hint += f" The relay expects the account {expected}."
         elif code == "token_wrong_env":
             hint = f" The session is for another environment than the relay at {host}."
-        elif code == _LOOKUP_FAILED:
-            hint = " The service can't verify your account right now."
         super().__init__(
             f"TotalReclaw sign-in failed (HTTP {resp.status_code}"
             f"{' ' + code if code else ''}).{hint}",
@@ -123,9 +119,9 @@ class RelayLogin:
         self._headers = headers or (lambda: {})
         self._http = http
         self._clock: Callable[[], float] = time.monotonic
-        self._sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep
         self._lock = threading.Lock()
         self._token: Optional[str] = None
+        self._said_old_core = False
         self._refresh_at = 0.0
         self._expires_at = 0.0
         self._fallback_until = 0.0
@@ -211,6 +207,10 @@ class RelayLogin:
 
     async def _current_token(self) -> Optional[str]:
         if not self._able():
+            if self._signing_key and self._smart_account and not self._said_old_core:
+                self._said_old_core = True
+                logger.info("TotalReclaw: this version has no sign-in; "
+                            "the recovery key is used")
             return None
         while True:
             with self._lock:
@@ -318,7 +318,6 @@ class RelayLogin:
     async def _sign_in(self, current: Optional[str]) -> Optional[str]:
         """A new token, or ``None`` for the recovery key. *current* is the token
         being renewed early: the relay ends it when it gives the new one."""
-        pauses = list(LOOKUP_RETRY_S)
         challenges_left = 2
         while True:
             headers = {"Content-Type": "application/json", **self._headers()}
@@ -361,9 +360,6 @@ class RelayLogin:
                 challenges_left -= 1
                 if challenges_left:
                     continue
-            if code == _LOOKUP_FAILED and pauses and not in_tool_call():
-                await self._sleep(pauses.pop(0))
-                continue
             raise SignInFailed(resp, code, self.relay_url)
         try:
             body = resp.json()

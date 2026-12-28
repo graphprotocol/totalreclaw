@@ -20,9 +20,8 @@ function hexToBytes(hex: string): Uint8Array {
 const ENC_KEY = hexToBytes(GOLDEN_ENC_KEY_HEX);
 
 const KEYS: SessionKeys = {
-  authKey: new Uint8Array(),
+  bearer: "",
   encryptionKey: ENC_KEY,
-  authKeyHex: "",
   eoaAddress: "0x0",
   walletAddress: "0x0",
   chainId: 84532,

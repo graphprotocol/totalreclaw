@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import { saveSessionKeys, loadSessionKeys, clearSessionKeys, SESSION_MAX_AGE_SECONDS } from "./session-storage";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { saveSessionKeys, loadSession, clearSessionKeys, SESSION_MAX_AGE_SECONDS, markSessionUsed } from "./session-storage";
 import type { SessionKeys } from "../types";
 
 // vitest.config.ts runs this suite under environment: "node" (no jsdom), so
@@ -25,105 +25,135 @@ beforeEach(() => {
   (globalThis as { sessionStorage?: unknown }).sessionStorage = new MemoryStorage();
 });
 
+const KEY = "totalreclaw-spa:session:v2";
+const OLD_KEY = "totalreclaw-spa:session:v1";
+
+function nowSeconds(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+/** A signed-in session. */
 function keys(overrides: Partial<SessionKeys> = {}): SessionKeys {
   return {
-    authKey: new Uint8Array(32).fill(0x11),
+    bearer: "tra_stg_T1",
+    signIn: { receivedAt: nowSeconds(), expiresIn: 86400 },
     encryptionKey: new Uint8Array(32).fill(0x22),
-    authKeyHex: "11".repeat(32),
     eoaAddress: "0xEoaAddress",
     walletAddress: "0xWalletAddress",
     chainId: 100,
     ...overrides,
   };
 }
+/** A session on a relay without sign-in: the auth key is the bearer. */
+const legacy = () => keys({ bearer: "11".repeat(32), signIn: undefined });
 
-describe("session-storage (Stage A, #440)", () => {
+const stored = () => JSON.parse(sessionStorage.getItem(KEY)!);
+const rewrite = (change: (rec: Record<string, unknown>) => void) => {
+  const rec = stored();
+  change(rec);
+  sessionStorage.setItem(KEY, JSON.stringify(rec));
+};
+const restored = () => {
+  const got = loadSession();
+  return got && "keys" in got ? got.keys : null;
+};
+
+describe("session-storage (version 2)", () => {
   it("returns null when nothing is persisted", () => {
-    expect(loadSessionKeys()).toBeNull();
+    expect(loadSession()).toBeNull();
   });
 
-  it("round-trips a full SessionKeys through sessionStorage", () => {
+  it("round-trips a signed-in session", () => {
     const sk = keys();
     saveSessionKeys(sk);
-    const restored = loadSessionKeys();
-    expect(restored).not.toBeNull();
-    expect(restored!.authKey).toEqual(sk.authKey);
-    expect(restored!.encryptionKey).toEqual(sk.encryptionKey);
-    expect(restored!.authKeyHex).toBe(sk.authKeyHex);
-    expect(restored!.eoaAddress).toBe(sk.eoaAddress);
-    expect(restored!.walletAddress).toBe(sk.walletAddress);
-    expect(restored!.chainId).toBe(sk.chainId);
+    expect(restored()).toEqual(sk);
   });
 
-  it("never persists anything resembling a mnemonic — only the two 32-byte derived keys", () => {
-    const sk = keys();
-    saveSessionKeys(sk);
-    const raw = sessionStorage.getItem("totalreclaw-spa:session:v1")!;
-    const parsed = JSON.parse(raw);
-    // Exactly the derived-key fields SessionKeys carries, plus `unlocked_at`
-    // (§7 absolute max-age) — no mnemonic field, ever.
-    expect(Object.keys(parsed).sort()).toEqual(
-      ["authKey", "authKeyHex", "chainId", "eoaAddress", "encryptionKey", "unlocked_at", "v", "walletAddress"].sort(),
-    );
-  });
-
-  it("with the search-tag keys it holds exactly two more fields, still no phrase", () => {
-    saveSessionKeys(keys({ tagKeys: { lshSeed: new Uint8Array(32), dedupKey: new Uint8Array(32) } }));
-    const parsed = JSON.parse(sessionStorage.getItem("totalreclaw-spa:session:v1")!);
-    expect(Object.keys(parsed).sort()).toEqual(
+  it("signed in, it holds the token and no auth key", () => {
+    saveSessionKeys(keys());
+    expect(Object.keys(stored()).sort()).toEqual(
       [
-        "authKey", "authKeyHex", "chainId", "dedupKey", "eoaAddress", "encryptionKey", "lshSeed",
-        "unlocked_at", "v", "walletAddress",
+        "access_token", "chainId", "encryptionKey", "eoaAddress", "expires_in", "token_received_at",
+        "unlocked_at", "used_at", "v", "walletAddress",
       ].sort(),
     );
+    expect(stored()).toMatchObject({ v: 2, access_token: "tra_stg_T1", expires_in: 86400 });
   });
 
-  it("round-trips the search-tag keys, and refuses one of the wrong size", () => {
+  it("on a relay without sign-in it holds the auth key, as today", () => {
+    saveSessionKeys(legacy());
+    expect(Object.keys(stored()).sort()).toEqual(
+      ["auth_key", "chainId", "encryptionKey", "eoaAddress", "unlocked_at", "used_at", "v", "walletAddress"].sort(),
+    );
+    expect(restored()).toEqual(legacy());
+  });
+
+  it("with the search-tag keys it holds two more fields, still no phrase", () => {
     const tagKeys = { lshSeed: new Uint8Array(32).fill(0x33), dedupKey: new Uint8Array(32).fill(0x44) };
     saveSessionKeys(keys({ tagKeys }));
-    expect(loadSessionKeys()!.tagKeys).toEqual(tagKeys);
+    expect(Object.keys(stored())).toEqual(expect.arrayContaining(["lshSeed", "dedupKey"]));
+    expect(Object.keys(stored())).toHaveLength(12);
+    expect(restored()!.tagKeys).toEqual(tagKeys);
     saveSessionKeys(keys({ tagKeys: { ...tagKeys, dedupKey: new Uint8Array(16) } }));
-    expect(loadSessionKeys()).toBeNull();
+    expect(loadSession()).toBeNull();
   });
 
-  it("a session saved by an earlier build restores without search-tag keys", () => {
+  it("drops a version 1 session and says that the app changed", () => {
+    sessionStorage.setItem(OLD_KEY, JSON.stringify({ v: 1, authKey: "x", authKeyHex: "11".repeat(32) }));
+    expect(loadSession()).toEqual({ ended: "updated" });
+    expect(sessionStorage.getItem(OLD_KEY)).toBeNull();
+    expect(loadSession()).toBeNull();
+  });
+
+  it("drops both versions when both are there, and hands back the token", () => {
     saveSessionKeys(keys());
-    expect(loadSessionKeys()!.tagKeys).toBeUndefined();
+    sessionStorage.setItem(OLD_KEY, "{}");
+    expect(loadSession()).toEqual({ ended: "updated", token: "tra_stg_T1" });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+    expect(loadSession()).toBeNull();
+  });
+
+  it("ends a session not used for 30 minutes, and hands back the token", () => {
+    saveSessionKeys(keys());
+    const rec = stored();
+    sessionStorage.setItem(KEY, JSON.stringify({ ...rec, used_at: rec.used_at - 30 * 60 - 1 }));
+    expect(loadSession()).toEqual({ ended: "idle", token: "tra_stg_T1" });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("counts the 30 minutes from the last use", () => {
+    vi.useFakeTimers({ now: 0 });
+    saveSessionKeys(keys({ signIn: { receivedAt: 0, expiresIn: 86_400 } }));
+    vi.setSystemTime(20 * 60_000);
+    markSessionUsed();
+    vi.setSystemTime(45 * 60_000);
+    expect(loadSession()).toHaveProperty("keys");
+    vi.useRealTimers();
+  });
+
+  it("says when the tab was unlocked", () => {
+    saveSessionKeys(keys());
+    expect(loadSession()).toMatchObject({ unlockedAt: stored().unlocked_at });
   });
 
   it("clearSessionKeys removes the persisted session", () => {
     saveSessionKeys(keys());
-    expect(loadSessionKeys()).not.toBeNull();
+    sessionStorage.setItem(OLD_KEY, "{}");
     clearSessionKeys();
-    expect(loadSessionKeys()).toBeNull();
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+    expect(sessionStorage.getItem(OLD_KEY)).toBeNull();
   });
 
-  it("falls back to null on malformed JSON instead of throwing", () => {
-    sessionStorage.setItem("totalreclaw-spa:session:v1", "{not json");
-    expect(() => loadSessionKeys()).not.toThrow();
-    expect(loadSessionKeys()).toBeNull();
-  });
-
-  it("falls back to null on a wrong schema version", () => {
-    sessionStorage.setItem(
-      "totalreclaw-spa:session:v1",
-      JSON.stringify({ v: 2, authKey: "x", encryptionKey: "x", authKeyHex: "x", walletAddress: "0x0", chainId: 100 }),
-    );
-    expect(loadSessionKeys()).toBeNull();
-  });
-
-  it("falls back to null when required fields are missing", () => {
-    sessionStorage.setItem("totalreclaw-spa:session:v1", JSON.stringify({ v: 1, authKey: "x" }));
-    expect(loadSessionKeys()).toBeNull();
-  });
-
-  it("falls back to null when a key doesn't decode to 32 bytes", () => {
-    const sk = keys();
-    saveSessionKeys(sk);
-    const rec = JSON.parse(sessionStorage.getItem("totalreclaw-spa:session:v1")!);
-    rec.authKey = btoa("too-short");
-    sessionStorage.setItem("totalreclaw-spa:session:v1", JSON.stringify(rec));
-    expect(loadSessionKeys()).toBeNull();
+  it.each([
+    ["malformed JSON", () => sessionStorage.setItem(KEY, "{not json")],
+    ["another version", () => rewrite((r) => (r.v = 3))],
+    ["no bearer", () => rewrite((r) => delete r.access_token)],
+    ["a token without its lifetime", () => rewrite((r) => delete r.expires_in)],
+    ["a key of the wrong size", () => rewrite((r) => (r.encryptionKey = btoa("too-short")))],
+  ])("reads %s as absent", (_name, damage) => {
+    saveSessionKeys(keys());
+    damage();
+    expect(loadSession()).toBeNull();
   });
 
   it("saveSessionKeys does not throw when sessionStorage is unavailable", () => {
@@ -135,50 +165,41 @@ describe("session-storage (Stage A, #440)", () => {
     expect(() => saveSessionKeys(keys())).not.toThrow();
   });
 
-  it("loadSessionKeys returns null when sessionStorage.getItem throws", () => {
+  it("loadSession returns null when sessionStorage.getItem throws", () => {
     (globalThis as { sessionStorage?: unknown }).sessionStorage = {
       getItem: () => {
         throw new Error("SecurityError");
       },
     };
-    expect(loadSessionKeys()).toBeNull();
+    expect(loadSession()).toBeNull();
   });
 });
 
-describe("absolute session max-age (§7)", () => {
-  function nowSeconds(): number {
-    return Math.floor(Date.now() / 1000);
-  }
-
+describe("how long a session lasts in a tab", () => {
   it("saveSessionKeys stamps unlocked_at to ~now", () => {
     saveSessionKeys(keys());
-    const rec = JSON.parse(sessionStorage.getItem("totalreclaw-spa:session:v1")!);
-    expect(rec.unlocked_at).toBeGreaterThanOrEqual(nowSeconds() - 2);
-    expect(rec.unlocked_at).toBeLessThanOrEqual(nowSeconds());
+    expect(stored().unlocked_at).toBeGreaterThanOrEqual(nowSeconds() - 2);
+    expect(stored().unlocked_at).toBeLessThanOrEqual(nowSeconds());
   });
 
-  it("a session exactly at the max-age boundary is still live", () => {
+  it("is still live exactly at 8 hours, and a reload does not move the clock", () => {
     saveSessionKeys(keys());
-    const rec = JSON.parse(sessionStorage.getItem("totalreclaw-spa:session:v1")!);
-    rec.unlocked_at = nowSeconds() - SESSION_MAX_AGE_SECONDS;
-    sessionStorage.setItem("totalreclaw-spa:session:v1", JSON.stringify(rec));
-    expect(loadSessionKeys()).not.toBeNull();
+    rewrite((r) => (r.unlocked_at = nowSeconds() - SESSION_MAX_AGE_SECONDS));
+    const before = stored().unlocked_at;
+    expect(restored()).not.toBeNull();
+    expect(restored()).not.toBeNull();
+    expect(stored().unlocked_at).toBe(before);
   });
 
-  it("a session older than the max-age is discarded on load — reads as absent, not an error", () => {
+  it("ends after 8 hours, and hands back the token so that it can be ended", () => {
     saveSessionKeys(keys());
-    const rec = JSON.parse(sessionStorage.getItem("totalreclaw-spa:session:v1")!);
-    rec.unlocked_at = nowSeconds() - SESSION_MAX_AGE_SECONDS - 1;
-    sessionStorage.setItem("totalreclaw-spa:session:v1", JSON.stringify(rec));
-    expect(loadSessionKeys()).toBeNull();
+    rewrite((r) => (r.unlocked_at = nowSeconds() - SESSION_MAX_AGE_SECONDS - 1));
+    expect(loadSession()).toEqual({ ended: "max-age", token: "tra_stg_T1" });
+    expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 
-  it("a refresh (repeated loadSessionKeys calls) does NOT slide unlocked_at forward", () => {
-    saveSessionKeys(keys());
-    const before = JSON.parse(sessionStorage.getItem("totalreclaw-spa:session:v1")!).unlocked_at;
-    loadSessionKeys();
-    loadSessionKeys();
-    const after = JSON.parse(sessionStorage.getItem("totalreclaw-spa:session:v1")!).unlocked_at;
-    expect(after).toBe(before);
+  it("ends when the token's own lifetime is over", () => {
+    saveSessionKeys(keys({ signIn: { receivedAt: nowSeconds() - 3600, expiresIn: 3600 } }));
+    expect(loadSession()).toEqual({ ended: "expired" });
   });
 });

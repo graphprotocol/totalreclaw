@@ -264,9 +264,8 @@ const ENC_KEY = new Uint8Array(
   GOLDEN_ENC_KEY_HEX.match(/../g)!.map((b) => parseInt(b, 16)),
 );
 const KEYS: SessionKeys = {
-  authKey: new Uint8Array(),
+  bearer: "",
   encryptionKey: ENC_KEY,
-  authKeyHex: "",
   eoaAddress: "0x0",
   walletAddress: "0x0",
   chainId: 100,

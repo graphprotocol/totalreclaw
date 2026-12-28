@@ -17,6 +17,8 @@ import {
   NO_RECOVERY_COPY,
   PASSKEY_NOT_BACKUP_COPY,
   PHRASE_NOT_STORED_COPY,
+  SIGN_OUT_EVERYWHERE_COPY,
+  SIGN_OUT_EVERYWHERE_FAILED,
 } from "../lib/recoveryStatusCopy";
 
 /** Sensitive-action gate (#323): the file is unencrypted plaintext. */
@@ -33,6 +35,36 @@ function confirmThenExport(items: VaultItem[], format: "json" | "md") {
   } else {
     download(exportFilename("md"), toExportMarkdown(items), "text/markdown");
   }
+}
+
+/** Ends the sessions of every browser and agent, this one included. */
+function SignOutEverywhere() {
+  const { signOutEverywhere } = useCrypto();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await signOutEverywhere(); // locks the vault, so this page goes away
+    } catch (e) {
+      setError(`${SIGN_OUT_EVERYWHERE_FAILED} ${e instanceof Error ? e.message : String(e)}`);
+    }
+    setBusy(false);
+  };
+  return (
+    <Section title="Sessions">
+      <p>{SIGN_OUT_EVERYWHERE_COPY}</p>
+      {error && <p className="mt-2 text-clay-deep">{error}</p>}
+      <button
+        onClick={() => void run()}
+        disabled={busy}
+        className="mt-3 rounded-control bg-surface px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline hover:ring-clay disabled:opacity-40"
+      >
+        Sign out everywhere
+      </button>
+    </Section>
+  );
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -109,6 +141,8 @@ export function SettingsPage() {
           <p className="mt-2 font-semibold text-ink">{NO_RECOVERY_COPY}</p>
         </Section>
 
+        {keys?.signIn && <SignOutEverywhere />}
+
         <Section title="Export">
           <p>
             Download your decrypted memories. The exported file is{" "}
@@ -134,6 +168,9 @@ export function SettingsPage() {
           <LoadError error={error} />
         </Section>
 
+        {/* Pairing comes here. Before a key bundle is handed out, call registerSession
+            once (best effort, auth key from the vault record), also when signed in:
+            a bundle cannot register later. */}
         <Section title="Paired agents">
           <p>Pairing an agent (Hermes and others) from the web app is coming soon.</p>
         </Section>

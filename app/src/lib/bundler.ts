@@ -16,6 +16,7 @@
  */
 import { SessionKeys } from "./types";
 import { getServerUrl } from "./api";
+import { sessionRefusal } from "./auth/signIn";
 import { INDEX_SCHEME_HEADER, relayRefusal } from "./relay";
 
 export interface GasPriceTier {
@@ -59,7 +60,7 @@ function bundlerHeaders(keys: SessionKeys): HeadersInit {
   return {
     "Content-Type": "application/json",
     Accept: "application/json",
-    Authorization: `Bearer ${keys.authKeyHex}`,
+    Authorization: `Bearer ${keys.bearer}`,
     "X-Wallet-Address": keys.walletAddress,
     "X-TotalReclaw-Client": "ts-spa-vault",
     ...INDEX_SCHEME_HEADER,
@@ -79,7 +80,11 @@ export async function bundlerRpc<T>(
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    throw relayRefusal("bundler", res.status, body) ?? new Error(`bundler ${method} → ${res.status}: ${body}`);
+    throw (
+      sessionRefusal(keys, res.status, body) ??
+      relayRefusal("bundler", res.status, body) ??
+      new Error(`bundler ${method} → ${res.status}: ${body}`)
+    );
   }
   const json = (await res.json()) as { result?: T; error?: { message?: string } };
   if (json.error) {
