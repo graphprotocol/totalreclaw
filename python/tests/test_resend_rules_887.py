@@ -116,7 +116,7 @@ async def test_settle_that_fails_releases_what_it_had_queued(monkeypatch):
     monkeypatch.setattr(userop, "_settle_pending", _queues_then_fails)
     with pytest.raises(RuntimeError):
         await userop.settle_pending_writes(
-            sender=S, relay_url="http://relay.test", auth_key_hex=AUTH, wallet_address=S,
+            sender=S, relay_url="http://relay.test", auth=AUTH, wallet_address=S,
             chain_id=100, eoa_address="0x" + "22" * 20, eoa_private_key=KEY,
         )
     assert lost == [["a"]]
@@ -132,7 +132,7 @@ def test_a_cancelled_submit_releases_what_it_had_queued(monkeypatch, error):
 
     monkeypatch.setattr(userop, "_once_with_refresh", _queues_then_stops)
     kw = dict.fromkeys((
-        "sender", "eoa_address", "eoa_private_key", "relay_url", "auth_key_hex",
+        "sender", "eoa_address", "eoa_private_key", "relay_url", "auth",
         "wallet_address", "chain_id", "client_id", "session_id", "data_edge_address",
         "profile",
     ))

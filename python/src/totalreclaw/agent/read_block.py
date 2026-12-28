@@ -18,7 +18,6 @@ import time
 from typing import TYPE_CHECKING, Optional
 
 from ..relay import (
-    CLIENT_TOO_OLD_TEXT,
     RelayClientTooOld,
     RelayRateLimited,
     RelayReadQuotaExceeded,
@@ -60,7 +59,7 @@ def format_read_block_notice(blk: "ReadBlockState", *, compact: bool = False) ->
     if isinstance(blk.error, RelayClientTooOld):
         # Once per session: nothing on the turns after the first.
         return "" if compact else (
-            f"[totalreclaw] {CLIENT_TOO_OLD_TEXT} Tell the user this. Saved "
+            f"[totalreclaw] {blk.error.user_text} Tell the user this. Saved "
             "memories are safe. Do NOT say the user has no memories."
         )
 
@@ -118,7 +117,7 @@ def read_block_tool_payload(
     """
     if isinstance(err, RelayClientTooOld):
         return {
-            "error": CLIENT_TOO_OLD_TEXT,
+            "error": err.user_text,
             "error_code": "client_too_old",
             "instruction": "Tell the user this. Do NOT say they have no memories.",
         }

@@ -101,13 +101,17 @@ class TestBundlerClassification:
     @pytest.mark.asyncio
     async def test_userop_relay_rpc_quota_403_raises_typed_write_error(self):
         from totalreclaw.relay import RelayWriteQuotaExceeded
-        from totalreclaw.userop import _relay_rpc
+        from totalreclaw.relay_login import RelayLogin
+        from totalreclaw.userop import _RelayHeaders, _relay_rpc
 
         http = httpx.AsyncClient(
             transport=httpx.MockTransport(lambda req: httpx.Response(403, json=_QUOTA_BODY))
         )
         with pytest.raises(RelayWriteQuotaExceeded):
-            await _relay_rpc(http, "https://relay.invalid", {}, "eth_sendUserOperation", [])
+            await _relay_rpc(
+                http, "https://relay.invalid", _RelayHeaders(RelayLogin("https://relay.invalid"), {}),
+                "eth_sendUserOperation", [],
+            )
 
     @pytest.mark.parametrize(
         "resp",
@@ -196,7 +200,7 @@ class TestBundlerClassification:
                     eoa_private_key=key,
                     protobuf_payloads=[b"fact1", b"fact2"],
                     relay_url="https://mock",
-                    auth_key_hex="deadbeef",
+                    auth="deadbeef",
                     wallet_address="0x2c0cf74b2b76110708ca431796367779e3738250",
                     chain_id=100,
                 )

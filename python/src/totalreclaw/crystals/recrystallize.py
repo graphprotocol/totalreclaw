@@ -1468,6 +1468,15 @@ async def _main_async(args: Any) -> int:
 
 
 def main() -> int:
+    from ..relay_login import logout_all
+
+    try:
+        return _run()
+    finally:
+        logout_all()  # a one-shot command signs out
+
+
+def _run() -> int:
     parser = build_arg_parser()
     args = parser.parse_args()
     import asyncio

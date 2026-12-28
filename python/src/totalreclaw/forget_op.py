@@ -54,7 +54,6 @@ from .protobuf import (
     encode_tombstone_protobuf_keyed,
 )
 from .relay import (
-    CLIENT_TOO_OLD_TEXT,
     RelayClientTooOld,
     RelayPayloadRefused,
     RelayWriteQuotaExceeded,
@@ -438,7 +437,7 @@ async def _send(client: Any, payloads: list[bytes], why: list) -> Optional[str]:
             eoa_private_key=client._signing_priv_key,
             protobuf_payloads=payloads,
             relay_url=client._relay.relay_url,
-            auth_key_hex=client._relay.auth_key_hex or "",
+            auth=client._relay.auth,
             wallet_address=client._wallet_address,
             chain_id=await client._ensure_chain_id(),
             client_id=client._relay.client_id,
@@ -456,7 +455,7 @@ async def _send(client: Any, payloads: list[bytes], why: list) -> Optional[str]:
     except Exception as e:
         logger.warning("forget: batch of %d calls failed (%s)", len(payloads), type(e).__name__)
         if isinstance(e, RelayClientTooOld):
-            why.append(CLIENT_TOO_OLD_TEXT)
+            why.append(e.user_text)
         elif isinstance(e, RelayPayloadRefused):
             why.append(f"The service refused the request: {e.why}.")
         # The writer says when it gave up before any send. Anything else

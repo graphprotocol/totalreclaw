@@ -154,7 +154,7 @@ async def test_nonce_positive_skips_getcode_and_never_attaches_factory(monkeypat
     result = await userop.build_and_send_userop_batch(
         sender=_SA, eoa_address=_EOA, eoa_private_key=_KEY,
         protobuf_payloads=[b"f1", b"f2"], relay_url="https://mock",
-        auth_key_hex="dead", wallet_address=_SA, chain_id=100,
+        auth="dead", wallet_address=_SA, chain_id=100,
     )
     # The client tracks the LOCALLY computed v0.7 hash, not the bundler's string.
     assert result.startswith("0x") and len(result) == 66
@@ -209,7 +209,7 @@ async def test_deployed_cache_marks_and_persists_across_calls(monkeypatch):
     await userop.build_and_send_userop_batch(
         sender=_SA, eoa_address=_EOA, eoa_private_key=_KEY,
         protobuf_payloads=[b"f1"], relay_url="https://mock",
-        auth_key_hex="dead", wallet_address=_SA, chain_id=100,
+        auth="dead", wallet_address=_SA, chain_id=100,
     )
     assert "factory" in record["send_userops"][0]
     assert _SA.lower() in userop._sender_deployed
@@ -218,7 +218,7 @@ async def test_deployed_cache_marks_and_persists_across_calls(monkeypatch):
     await userop.build_and_send_userop_batch(
         sender=_SA, eoa_address=_EOA, eoa_private_key=_KEY,
         protobuf_payloads=[b"f2"], relay_url="https://mock",
-        auth_key_hex="dead", wallet_address=_SA, chain_id=100,
+        auth="dead", wallet_address=_SA, chain_id=100,
     )
     assert "factory" not in record["send_userops"][1]
     assert getcode_calls["n"] == 1  # only the first (uncached) call hit getCode
@@ -239,7 +239,7 @@ async def test_sponsor_32500_marks_deployed_and_retries_without_factory(monkeypa
     result = await userop.build_and_send_userop_batch(
         sender=_SA, eoa_address=_EOA, eoa_private_key=_KEY,
         protobuf_payloads=[b"f1", b"f2", b"f3"], relay_url="https://mock",
-        auth_key_hex="dead", wallet_address=_SA, chain_id=100,
+        auth="dead", wallet_address=_SA, chain_id=100,
     )
     assert result.startswith("0x") and len(result) == 66
     # First sponsor attempt carried the factory; the retry did NOT.
@@ -269,7 +269,7 @@ async def test_fresh_account_non_redeploy_32500_keeps_factory_not_latched(monkey
         await userop.build_and_send_userop_batch(
             sender=_SA, eoa_address=_EOA, eoa_private_key=_KEY,
             protobuf_payloads=[b"f1", b"f2"], relay_url="https://mock",
-            auth_key_hex="dead", wallet_address=_SA, chain_id=100,
+            auth="dead", wallet_address=_SA, chain_id=100,
         )
 
     # NOT falsely latched deployed — a re-import can still deploy this account.
@@ -290,7 +290,7 @@ async def test_batch_receipt_success_returns(monkeypatch):
     result = await userop.build_and_send_userop_batch(
         sender=_SA, eoa_address=_EOA, eoa_private_key=_KEY,
         protobuf_payloads=[b"f1"], relay_url="https://mock",
-        auth_key_hex="dead", wallet_address=_SA, chain_id=100,
+        auth="dead", wallet_address=_SA, chain_id=100,
     )
     assert result.startswith("0x")
 
@@ -304,7 +304,7 @@ async def test_batch_receipt_failure_raises(monkeypatch):
         await userop.build_and_send_userop_batch(
             sender=_SA, eoa_address=_EOA, eoa_private_key=_KEY,
             protobuf_payloads=[b"f1"], relay_url="https://mock",
-            auth_key_hex="dead", wallet_address=_SA, chain_id=100,
+            auth="dead", wallet_address=_SA, chain_id=100,
         )
 
 
@@ -322,7 +322,7 @@ async def test_batch_send_awaits_receipt_before_returning(monkeypatch):
         await userop.build_and_send_userop_batch(
             sender=_SA, eoa_address=_EOA, eoa_private_key=_KEY,
             protobuf_payloads=[b"f1"], relay_url="https://mock",
-            auth_key_hex="dead", wallet_address=_SA, chain_id=100,
+            auth="dead", wallet_address=_SA, chain_id=100,
             deadline_s=0.05,
         )
     assert len(record["send_userops"]) == 1, "never re-sent while its fate is open"
