@@ -5,11 +5,14 @@ on:
     branches:
       - main
       - v1-keyed
+      - v1-login
   pull_request:
     branches:
       - main
       # Integration branch of the keyed-search-tags release (internal#573).
       - v1-keyed
+      # Integration branch of the relay login.
+      - v1-login
 
 jobs:
   # Path filter — lets the heavy JS workspace jobs (client, mcp, app) run ONLY
@@ -452,6 +455,8 @@ jobs:
           git diff --exit-code -- tests/parity/fixtures/recall-block-v1.json
       - name: Run tests
         run: cd rust/totalreclaw-core && cargo test
+      - name: Core builds without default features
+        run: cd rust/totalreclaw-core && cargo check --no-default-features --lib
       - name: Run the unit tests of the Python bindings
         run: cd rust/totalreclaw-core && cargo test --features python --lib
 
@@ -516,6 +521,8 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_recall_block_parity.py -v -p no:cacheprovider
       - name: Conversation date note — PyO3 parity
         run: cd python && python -m pytest ../tests/parity/test_conversation_date_note_parity.py -v -p no:cacheprovider
+      - name: Login signer vectors — PyO3 parity
+        run: cd python && python -m pytest ../tests/parity/test_login_parity.py -v -p no:cacheprovider
       # Hermes runs its own bundled Python 3.14. Install the client there with
       # --only-binary :all:, reusing the abi3 core wheel built above, so any
       # dependency (core included) that would need a compiler on 3.14 fails
@@ -639,6 +646,8 @@ jobs:
         run: cd tests/parity && npx tsx fact-ids-parity.test.ts
       - name: Smart Account address — WASM parity
         run: cd tests/parity && npx tsx account-address-parity.test.ts
+      - name: Login signer vectors — WASM parity
+        run: cd tests/parity && npx tsx login-parity.test.ts
 
   # NOTE: Relay unit tests run in the private totalreclaw-relay repo CI.
   # This job runs the E2E smoke test against a real relay + PostgreSQL
