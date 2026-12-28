@@ -25,7 +25,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 use totalreclaw_core::protobuf::{
-    encode_fact_protobuf, encode_fact_protobuf_keyed, encode_tombstone_protobuf_keyed_at, FactPayload,
+    encode_fact_protobuf_keyed, encode_tombstone_protobuf_keyed_at, FactPayload,
 };
 
 const TS: &str = "2026-01-02T03:04:05Z";
@@ -33,21 +33,28 @@ const OWNER: &str = "0x1111111111111111111111111111111111111111";
 const TAG_A: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
 const TAG_B: &str = "00000000000000000000000000000000000000000000000000000000000000bb";
 
-fn fact(id: &str, decay: f64, version: u32) -> FactPayload {
+fn fact(id: &str, decay: f64) -> FactPayload {
     FactPayload {
         id: id.into(),
         timestamp: TS.into(),
         owner: OWNER.into(),
         encrypted_blob_hex: "deadbeef".into(),
-        // Unsorted on purpose: the keyed encoder sorts, the legacy one does not.
+        // Unsorted on purpose: the encoder sorts.
         blind_indices: vec![TAG_B.into(), TAG_A.into()],
         decay_score: decay,
         source: "test".into(),
         content_fp: "fp-0001".into(),
         agent_id: "test".into(),
         encrypted_embedding: Some("abcd".into()),
-        version,
     }
+}
+
+/// A record without field 14: the encoder's bytes minus the last two. Core has
+/// no function that writes one any more.
+fn unmarked(mut bytes: Vec<u8>) -> Vec<u8> {
+    assert!(bytes.ends_with(&[0x70, 0x01]), "field 14 varint is the last field");
+    bytes.truncate(bytes.len() - 2);
+    bytes
 }
 
 fn full(p: &FactPayload, tags: &[&str], scheme: u32) -> Value {
@@ -58,7 +65,7 @@ fn full(p: &FactPayload, tags: &[&str], scheme: u32) -> Value {
         "encryptedBlobHex": p.encrypted_blob_hex,
         "blindIndices": tags,
         "decayScore": p.decay_score,
-        "version": if p.version == 0 { 3 } else { p.version },
+        "version": 4,
         "contentFp": p.content_fp,
         "encryptedEmbedding": p.encrypted_embedding.clone().unwrap_or_default(),
         "indexScheme": scheme,
@@ -90,7 +97,7 @@ fn build() -> Value {
     let mut v: Vec<Value> = Vec::new();
 
     // 1. Marked fact (scheme 1). Field 14 is the last field written.
-    let p = fact("fact-marked", 1.0, 4);
+    let p = fact("fact-marked", 1.0);
     let marked = encode_fact_protobuf_keyed(&p).expect("valid tags");
     v.push(vector(
         "marked_fact",
@@ -111,38 +118,32 @@ fn build() -> Value {
     ));
 
     // 3. Legacy unmarked fact (pre-cutover layout, byte for byte).
-    let lp = fact("fact-legacy", 1.0, 4);
-    let legacy = encode_fact_protobuf(&lp);
+    let lp = fact("fact-legacy", 1.0);
+    let legacy = unmarked(encode_fact_protobuf_keyed(&lp).expect("valid tags"));
     v.push(vector(
         "legacy_unmarked_fact",
         "Legacy fact, version 4, no field 14. Must never count.",
         &legacy,
-        full(&lp, &[TAG_B, TAG_A], 0),
+        full(&lp, &[TAG_A, TAG_B], 0),
         false,
     ));
 
     // 3b. Legacy low-liveness fact: guards against any liveness shortcut.
-    let ll = fact("fact-legacy-low", 0.2, 4);
+    let ll = fact("fact-legacy-low", 0.2);
     v.push(vector(
         "legacy_unmarked_low_decay_fact",
         "Legacy fact with decay 0.2, no field 14. Must never count.",
-        &encode_fact_protobuf(&ll),
-        full(&ll, &[TAG_B, TAG_A], 0),
+        &unmarked(encode_fact_protobuf_keyed(&ll).expect("valid tags")),
+        full(&ll, &[TAG_A, TAG_B], 0),
         false,
     ));
 
     // 4. Legacy tombstone.
-    // The legacy encoder stamps wall-clock time; pin it by taking the
-    // fixed-timestamp keyed tombstone minus field 14 (its last two bytes).
-    let lt_fixed = {
-        let mut b = encode_tombstone_protobuf_keyed_at("fact-legacy", OWNER, TS);
-        b.truncate(b.len() - 2);
-        b
-    };
+    let lt = unmarked(encode_tombstone_protobuf_keyed_at("fact-legacy", OWNER, TS));
     v.push(vector(
         "legacy_unmarked_tombstone",
         "Legacy tombstone, version 4, no field 14. Must have no effect.",
-        &lt_fixed,
+        &lt,
         tombstone_fields("fact-legacy", 4, 0),
         true,
     ));

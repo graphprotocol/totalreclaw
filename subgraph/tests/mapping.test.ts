@@ -2,7 +2,7 @@ import { assert, beforeEach, clearStore, describe, newMockEvent, test } from "ma
 import { Address, Bytes, ethereum, BigInt } from "@graphprotocol/graph-ts";
 import { Log } from "../generated/EventfulDataEdgeV2/EventfulDataEdgeV2";
 import { handleLog } from "../src/mapping";
-import { vectors, Vector } from "./vectors.generated";
+import { grammar, vectors, Vector } from "./vectors.generated";
 
 // Mapping behaviour under the total index_scheme rule (internal#573, design v2.1
 // section 6): only payloads with field 14 = 1 count. Payloads come from the
@@ -133,5 +133,22 @@ describe("handleLog: index_scheme gate", () => {
     assert.fieldEquals("Fact", MARKED_ID, "isActive", "false");
     assert.entityCount("Fact", 1);
     assert.fieldEquals("GlobalState", "global", "totalFacts", "1");
+  });
+});
+
+describe("handleLog: shared parse cases that do not count", () => {
+  beforeEach(() => {
+    clearStore();
+    nextLogIndex = 0;
+  });
+
+  test("none of them stores anything", () => {
+    let all = grammar();
+    for (let i = 0; i < all.length; i++) {
+      if (!all[i].counts && all[i].hex.length > 0) send(all[i].hex);
+    }
+    assert.entityCount("Fact", 0);
+    assert.entityCount("BlindIndex", 0);
+    assert.entityCount("GlobalState", 0);
   });
 });

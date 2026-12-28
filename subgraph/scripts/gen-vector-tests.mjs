@@ -60,5 +60,19 @@ for (const v of data.vectors) {
   ts += `    all.push(v);\n  }\n`;
 }
 ts += `  return all;\n}\n`;
+
+const grammar = JSON.parse(readFileSync(join(here, "../../tests/parity/fixtures/payload-grammar-v1.json"), "utf8"));
+ts += `
+export class GrammarCase {
+  constructor(public name: string, public hex: string, public parses: boolean, public counts: boolean) {}
+}
+
+export function grammar(): GrammarCase[] {
+  let all: GrammarCase[] = [];
+`;
+for (const c of grammar.cases) {
+  ts += `  all.push(new GrammarCase(${q(c.name)}, ${q(c.payload_hex)}, ${c.parses}, ${c.counts}));\n`;
+}
+ts += `  return all;\n}\n`;
 writeFileSync(out, ts);
 console.log(`wrote ${out} (${data.vectors.length} vectors)`);

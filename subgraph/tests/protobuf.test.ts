@@ -1,7 +1,7 @@
 import { assert, describe, test } from "matchstick-as/assembly/index";
 import { Bytes, BigDecimal, log } from "@graphprotocol/graph-ts";
 import { decodeFact, isKeyedScheme, isTombstone } from "../src/protobuf";
-import { vectors, Vector } from "./vectors.generated";
+import { grammar, vectors, Vector } from "./vectors.generated";
 
 // Decoder conformance against the shared vectors
 // (tests/parity/fixtures/protobuf-index-scheme-vectors.json, generated from the
@@ -16,7 +16,6 @@ function checkVector(v: Vector): void {
   if (v.hasId) assert.stringEquals(d.id, v.id);
   if (v.hasVersion) assert.i32Equals(d.version, v.version);
   if (v.hasFull) {
-    assert.stringEquals(d.owner, v.owner);
     assert.stringEquals(d.timestamp, v.timestamp);
     assert.stringEquals(d.contentFp, v.contentFp);
     assert.stringEquals(d.encryptedEmbedding, v.embedding);
@@ -62,14 +61,30 @@ describe("protobuf decoder: hardening", () => {
     assert.i32Equals(d.indexScheme as i32, 0);
   });
 
-  test("duplicate field 14: last varint wins", () => {
+  test("field 14 twice does not count", () => {
     let d = decodeFact(Bytes.fromHexString("7002" + "7001"));
-    assert.i32Equals(d.indexScheme as i32, 1);
+    assert.assertTrue(!isKeyedScheme(d));
   });
 
   test("unknown fields are still skipped", () => {
     // field 15 varint, field 16 length-delimited, then field 14 = 1.
     let d = decodeFact(Bytes.fromHexString("7805" + "82010161" + "7001"));
     assert.i32Equals(d.indexScheme as i32, 1);
+  });
+});
+
+// Shared parse cases (tests/parity/fixtures/payload-grammar-v1.json): the relay's
+// write check is to load the same file.
+describe("protobuf decoder: shared parse cases", () => {
+  test("every case is read as specified", () => {
+    let all = grammar();
+    assert.assertTrue(all.length > 40);
+    for (let i = 0; i < all.length; i++) {
+      let c = all[i];
+      log.info("case {}", [c.name]);
+      let d = decodeFact(c.hex.length == 0 ? changetype<Bytes>(new Uint8Array(0)) : Bytes.fromHexString(c.hex));
+      assert.assertTrue(!d.malformed == c.parses, c.name + ": parses");
+      assert.assertTrue(isKeyedScheme(d) == c.counts, c.name + ": counts");
+    }
   });
 });

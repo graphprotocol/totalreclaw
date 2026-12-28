@@ -32,8 +32,9 @@
  * namespace (`attacker:victim:uuid`).
  *
  * Index scheme gate (internal#573, design v2.1 section 6): the rule is total.
- * A payload counts only if outer protobuf field 14 (index_scheme) == 1. Anything
- * else (no field 14, wrong wire type, any other value, truncated) creates no
+ * A payload counts only if the whole of it reads as fields and it has outer
+ * protobuf field 14 (index_scheme) == 1, once. Anything else (no field 14, wrong
+ * wire type, any other value, a second field 14, cut or left-over bytes) creates no
  * Fact, no BlindIndex rows and has no tombstone effect. There is no liveness
  * exception. A marked tombstone for an id this subgraph has never seen is
  * ignored too (it no longer creates an empty Fact row).
@@ -50,12 +51,9 @@ import { decodeFact, isKeyedScheme, isTombstone } from "./protobuf";
 const GLOBAL_STATE_ID = "global";
 const INACTIVE_THRESHOLD = BigDecimal.fromString("0.3");
 
-// Entity `id` and the indexed `hash` are Postgres btree keys; a value near the
-// ~2700-byte row limit fails the insert and halts indexing for every user.
-// Honest ids are ~79 chars (composite) and hashes are 64 hex chars, so these
-// caps reject only abuse while leaving generous headroom under the limit.
-const MAX_FACT_ID_LEN = 256;
-const MAX_BLIND_INDEX_LEN = 256;
+// Honest composite ids are about 79 characters. The other size limits are in
+// protobuf.ts.
+const MAX_FACT_ID_LEN = 128;
 
 /**
  * Parse a subset of ISO 8601 timestamps into Unix seconds (BigInt).
@@ -147,6 +145,10 @@ export function handleLog(event: Log): void {
   let senderHex = sender.toHexString();
 
   let decoded = decodeFact(data);
+  if (decoded.unexpected) {
+    log.warning("V2: skipping a record outside the expected format (tx {})", [event.transaction.hash.toHexString()]);
+    return;
+  }
 
   // Total rule: no field 14 = 1, no effect at all. Checked before anything
   // else, including the liveness (decayScore) logic below.
@@ -166,22 +168,15 @@ export function handleLog(event: Log): void {
 
   let factId = compositeId(senderHex, payloadId);
 
-  let fact = Fact.load(factId);
-  let isNew = fact == null;
-
-  // Reject an oversized id — storing it would overflow the Postgres btree key
-  // and fail the insert. Honest ids are tens of chars. Placed after the load (a
-  // safe read; the overflow is on insert, not lookup) so the fact-id key-rule
-  // snippet stays contiguous for the parity drift-check
-  // (tests/parity/fact-ids-parity.test.ts + fact_ids_parity.rs).
+  // Honest ids are tens of characters. An id outside the expected format is not
+  // looked up or stored.
   if (factId.length > MAX_FACT_ID_LEN) {
-    log.warning("V2: skipping oversized fact id ({} chars) from {} (tx {})", [
-      factId.length.toString(),
-      senderHex,
-      event.transaction.hash.toHexString(),
-    ]);
+    log.warning("V2: skipping a fact id outside the expected format (tx {})", [event.transaction.hash.toHexString()]);
     return;
   }
+
+  let fact = Fact.load(factId);
+  let isNew = fact == null;
 
   // Defense in depth. The composite key already embeds the caller, so an entity
   // under this key can only have been created by this sender; a mismatch would
@@ -244,28 +239,19 @@ export function handleLog(event: Log): void {
 
   // Inverted BlindIndex entities for hash_in search, keyed off the composite id.
   let indices = decoded.blindIndices;
+  let seen = new Set<string>();
   for (let i = 0; i < indices.length; i++) {
     let hash = indices[i];
 
-    // Skip an oversized hash (btree limit) rather than crash the subgraph.
-    if (hash.length > MAX_BLIND_INDEX_LEN) {
-      log.warning("V2: skipping oversized blind index ({} chars) on {} (tx {})", [
-        hash.length.toString(),
-        factId,
-        event.transaction.hash.toHexString(),
-      ]);
-      continue;
-    }
-
     let indexId = factId + "-" + hash;
 
-    // BlindIndex is immutable, so re-saving an existing id throws and halts
-    // indexing. Two cases hit this: (a) a re-write (forget / pin / retype)
-    // re-emits the same indices under the same factId, and (b) a crafted
-    // id-vs-tag delimiter collision — `a-b` + `c` and `a` + `b-c` both yield
-    // `…:a-b-c`. Create each id at most once; a duplicate is a harmless no-op
-    // (the fact's own isActive gates search, so a dropped duplicate tag is safe).
-    if (BlindIndex.load(indexId) != null) {
+    // BlindIndex is immutable, so each id is created once. A re-write (forget,
+    // pin, retype) sends the same tags under the same fact id; the fact's own
+    // isActive gates search.
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    // A new row always gets a new id.
+    if (!isNew && BlindIndex.load(indexId) != null) {
       continue;
     }
 
