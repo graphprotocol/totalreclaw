@@ -5,6 +5,7 @@ import { isMnemonicValid } from "../lib/crypto";
 import { mapUnlockError } from "../lib/errorTaxonomy";
 import { FORGET_DEVICE_CONFIRM, FORGET_DEVICE_DONE, FORGET_DEVICE_FAILED } from "../lib/recoveryStatusCopy";
 import type { BootstrapIntent } from "./BootstrapPage";
+import { useSignInPause } from "../hooks/useSignInPause";
 
 /**
  * Shown before starting a new vault ONLY after a recovery attempt on this
@@ -61,6 +62,7 @@ export function UnlockPage() {
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const wait = useSignInPause();
   const [showPhrase, setShowPhrase] = useState(false);
   const [phrase, setPhrase] = useState("");
   // No-vault branch only: front door first, phrase entry behind "I already have one".
@@ -164,11 +166,11 @@ export function UnlockPage() {
         className="w-full rounded-card bg-surface px-4 py-3 font-mono text-sm text-ink ring-1 ring-hairline focus:outline-none focus:ring-2 focus:ring-clay"
       />
       <button
-        disabled={busy || !isMnemonicValid(phrase)}
+        disabled={busy || wait !== null || !isMnemonicValid(phrase)}
         onClick={handlePhrase}
         className="mt-4 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep disabled:cursor-not-allowed disabled:opacity-40"
       >
-        {busy ? "Restoring…" : "Restore & enrol passkey"}
+        {busy ? "Restoring…" : (wait ?? "Restore & enrol passkey")}
       </button>
       <button
         disabled={busy}
@@ -235,11 +237,11 @@ export function UnlockPage() {
       {!showPhrase ? (
         <div className="mt-8 space-y-3">
           <button
-            disabled={busy}
+            disabled={busy || wait !== null}
             onClick={handlePasskey}
             className="w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep disabled:opacity-50"
           >
-            {busy ? "Unlocking…" : "Unlock with passkey"}
+            {busy ? "Unlocking…" : (wait ?? "Unlock with passkey")}
           </button>
           <button
             disabled={busy}

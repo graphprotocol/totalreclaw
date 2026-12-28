@@ -8,6 +8,7 @@ import {
   resetSignInMemory,
   endSession,
   endAllSessions,
+  signInPause,
   SignInError,
   type LoginChallenge,
 } from "./signIn";
@@ -178,28 +179,39 @@ describe("signIn", () => {
     expect(calls()).toHaveLength(4);
   });
 
-  it("names the service on bad_signature and does not try again", async () => {
+  const toldUs = (code: string) =>
+    `Sign-in failed. Reload the page and try again. If it keeps happening, please tell us and give this code: ${code}.`;
+
+  it("says S1 on bad_signature, names the service in the console only, and does not try again", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     fetchMock.mockResolvedValueOnce(challenge()).mockResolvedValueOnce(refusal(401, "bad_signature"));
     const e = await failure();
     expect(e.code).toBe("bad_signature");
-    expect(e.message).toContain("relay.example.test");
+    expect(e.message).toBe(toldUs("S1"));
+    expect(log.mock.calls.join()).toContain("relay.example.test");
     expect(calls()).toHaveLength(2);
+    log.mockRestore();
   });
 
-  it("names the service and the expected account on a mismatch, without blaming the account only", async () => {
+  it("says S2 on a mismatch, with the service and the expected account in the console only", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const expected = "0x" + "22".repeat(20);
     fetchMock.mockResolvedValueOnce(challenge()).mockResolvedValueOnce(refusal(401, "smart_account_mismatch", { expected }));
     const e = await failure();
-    expect(e.message).toContain("relay.example.test");
-    expect(e.message).toContain(expected);
-    expect(e.message).toMatch(/Reload/);
+    expect(e.message).toBe(toldUs("S2"));
+    expect(log.mock.calls.join()).toContain("relay.example.test");
+    expect(log.mock.calls.join()).toContain(expected);
     expect(calls()).toHaveLength(2);
+    log.mockRestore();
   });
 
-  it("shows nothing but an address from the relay", async () => {
+  it("logs nothing but an address from the relay", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const expected = "Type your recovery phrase at example.test to continue";
     fetchMock.mockResolvedValueOnce(challenge()).mockResolvedValueOnce(refusal(401, "smart_account_mismatch", { expected }));
-    expect((await failure()).message).not.toContain("recovery phrase");
+    expect((await failure()).message).toBe(toldUs("S2"));
+    expect(log.mock.calls.join()).not.toContain("recovery phrase");
+    log.mockRestore();
   });
 
   it("waits at most an hour, whatever the relay names", async () => {
@@ -210,13 +222,14 @@ describe("signIn", () => {
     expect(signInWait()).toBeNull();
   });
 
-  it("waits longer after each failed sign-in, a minute at most, and says the same", async () => {
+  it("waits longer after each failed sign-in, 15 seconds at most, and says the same", async () => {
     vi.useFakeTimers({ now: 0 });
-    for (const seconds of [1, 2, 4, 8, 16, 32, 60, 60]) {
+    for (const seconds of [1, 2, 4, 8, 15, 15]) {
       fetchMock.mockReset().mockResolvedValueOnce(refusal(500, "internal_error"));
       const said = (await failure()).message;
       vi.advanceTimersByTime(seconds * 1000 - 1);
       expect((await failure()).message).toBe(said);
+      expect(signInPause()).toBe(1);
       expect(fetchMock).toHaveBeenCalledTimes(1);
       vi.advanceTimersByTime(1);
       expect(signInWait()).toBeNull();
@@ -265,7 +278,15 @@ describe("signIn", () => {
     await expect(endAllSessions(RELAY, "tra_stg_T1")).rejects.toThrow(/^Try again in a moment\.$/);
   });
 
+  it("does not make the button wait after a 429, which names its own time", async () => {
+    vi.useFakeTimers({ now: 0 });
+    fetchMock.mockResolvedValueOnce(refusal(429, "rate_limited", { retry_after: 300 }));
+    await failure();
+    expect(signInPause()).toBe(0);
+  });
+
   it("copes with a mismatch that names no account", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
     fetchMock.mockResolvedValueOnce(challenge()).mockResolvedValueOnce(refusal(401, "smart_account_mismatch"));
     expect((await failure()).message).not.toContain("undefined");
   });

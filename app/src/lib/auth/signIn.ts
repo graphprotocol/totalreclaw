@@ -103,7 +103,7 @@ type Body = Record<string, unknown>;
 /** Set by a 429: its end (ms). Also kept in the tab, so that a reload keeps it. */
 let limitedUntil = 0;
 const LIMIT_KEY = "totalreclaw-spa:signin-wait";
-/** After any other failure: 1, 2, 4 … 60 seconds, ended by a sign-in that works. */
+/** After any other failure: 1, 2, 4, 8, then 15 seconds, ended by a sign-in that works. */
 let failures = 0;
 let paused: { until: number; error: SignInError } | null = null;
 
@@ -147,6 +147,11 @@ export function signInWait(): SignInError | null {
   return paused && Date.now() < paused.until ? paused.error : null;
 }
 
+/** Seconds left of the short wait after a failed sign-in; 0 for a 429's wait. */
+export function signInPause(): number {
+  return paused ? Math.max(0, Math.ceil((paused.until - Date.now()) / 1000)) : 0;
+}
+
 /** For tests: forget what this page has been told. */
 export function resetSignInMemory(): void {
   keepLimit(0);
@@ -178,18 +183,20 @@ const text = (value: unknown): string => (typeof value === "string" ? value : ""
 /** The sentence for an answer that refuses a sign-in or a sign-out. */
 function refused(status: number, body: Body, serverUrl: string): SignInError {
   const code = text(body.error_code) || (status === 429 ? "rate_limited" : "sign_in_failed");
-  const service = `the service (${relayHost(serverUrl)})`;
-  const retry = "Reload the page. If this message comes back, try again later.";
   if (code === "rate_limited") {
     return new SignInError(code, `Too many sign-ins. Try again ${inMinutes(retryAfter(body))}.`);
   }
-  if (code === "bad_signature") {
-    return new SignInError(code, `Sign-in failed: ${service} did not accept the signature. ${retry}`);
-  }
-  if (code === "smart_account_mismatch") {
-    // Only an address: no other text of the relay goes on the screen.
-    const expected = ADDRESS.test(text(body.expected)) ? ` (${text(body.expected)})` : "";
-    return new SignInError(code, `Sign-in failed: for this key ${service} works out another account${expected}. ${retry}`);
+  // Faults that the user cannot mend: a code to give us on the page, the
+  // service and the account (only if it is an address) in the console.
+  const faults: Record<string, string> = { bad_signature: "S1", smart_account_mismatch: "S2" };
+  const fault = faults[code];
+  if (fault) {
+    const expected = ADDRESS.test(text(body.expected)) ? `, expected account ${text(body.expected)}` : "";
+    console.error(`TotalReclaw: sign-in ${fault}: ${code} from ${relayHost(serverUrl)}${expected}`);
+    return new SignInError(
+      code,
+      `Sign-in failed. Reload the page and try again. If it keeps happening, please tell us and give this code: ${fault}.`,
+    );
   }
   if (code === "legacy_auth_disabled") return new SignInError(code, CLIENT_TOO_OLD);
   return new SignInError(code, "Sign-in failed. Try again in a moment.");
@@ -221,9 +228,10 @@ export async function signIn(args: SignInArgs): Promise<SignInResult> {
     paused = null;
     return result;
   } catch (error) {
-    // A cancelled passkey step is not a failed sign-in.
-    if (error instanceof SignInError) {
-      paused = { until: Date.now() + Math.min(60, 2 ** failures++) * 1000, error };
+    // A cancelled passkey step is not a failed sign-in, and a 429 names its
+    // own wait.
+    if (error instanceof SignInError && error.code !== "rate_limited") {
+      paused = { until: Date.now() + Math.min(15, 2 ** failures++) * 1000, error };
     }
     throw error;
   }
@@ -333,6 +341,7 @@ export function checkSession(token: string, status: number, body: Body): boolean
   // A 401 without a code, while signed in: the token is no longer taken either.
   const why = code ? ENDED_CODES[code] : "ended";
   if (!why) return false;
+  if (why === "environment") console.warn("TotalReclaw: the session token is for another environment.");
   listener?.(token, why);
   return true;
 }

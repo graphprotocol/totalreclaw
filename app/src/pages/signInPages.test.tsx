@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import { SignInError } from "../lib/auth/signIn";
+import { SignInError, signIn, resetSignInMemory } from "../lib/auth/signIn";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -26,7 +26,14 @@ const show = (page: React.ReactNode, value: Record<string, unknown>) => {
   return act(async () => root.render(<MemoryRouter>{page}</MemoryRouter>));
 };
 
+/** A real failed sign-in, which starts the short wait. */
+const failedSignIn = async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
+  await signIn({ serverUrl: "https://relay.example.test", smartAccount: "0x" + "11".repeat(20), sign: () => "" });
+};
+
 beforeEach(() => {
+  resetSignInMemory();
   signOutEverywhere.mockReset().mockResolvedValue(undefined);
   unlock.mockReset();
   host = document.createElement("div");
@@ -52,6 +59,36 @@ describe("the locked screen", () => {
     await show(<UnlockPage />, { status: "locked", endedReason: null });
     await act(async () => button("Unlock with passkey")!.click());
     expect(text()).toContain("Too many sign-ins. Try again in 5 minutes.");
+  });
+});
+
+describe("right after a failed sign-in", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("the passkey button counts the wait down, and then works again", async () => {
+    vi.useFakeTimers();
+    unlock.mockImplementation(failedSignIn);
+    await show(<UnlockPage />, { status: "locked", endedReason: null });
+    await act(async () => button("Unlock with passkey")!.click());
+    expect(button("Try again in 1 second")!.disabled).toBe(true);
+    await act(async () => void vi.advanceTimersByTime(1000));
+    expect(button("Unlock with passkey")!.disabled).toBe(false);
+    // The second failure in a row waits two seconds.
+    await act(async () => button("Unlock with passkey")!.click());
+    expect(button("Try again in 2 seconds")!.disabled).toBe(true);
+    await act(async () => void vi.advanceTimersByTime(1000));
+    expect(button("Try again in 1 second")!.disabled).toBe(true);
+  });
+
+  it("the recovery phrase button waits too", async () => {
+    vi.useFakeTimers();
+    await failedSignIn().catch(() => {});
+    await show(<UnlockPage />, { status: "locked", endedReason: null });
+    await act(async () => button("Use recovery phrase instead")!.click());
+    expect(button("Try again in 1 second")!.disabled).toBe(true);
   });
 });
 

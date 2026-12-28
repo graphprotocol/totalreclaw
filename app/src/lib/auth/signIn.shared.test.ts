@@ -133,10 +133,12 @@ it("every step that is left out has its reason", () => {
 describe.each(Object.entries(SIGN_IN))("sign-in: %s", (name, count) => {
   it("behaves as the table says", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
     for (const step of steps(name).slice(0, count)) {
       vi.advanceTimersByTime(step.after_seconds * 1000);
       serve(step.relay);
       warn.mockClear();
+      error.mockClear();
       const sign = () =>
         signIn({ serverUrl: RELAY, smartAccount: "0x" + "11".repeat(20), sign: (c) => signLogin(c, KEY, RELAY) });
       // While a 429 stands, the app does not even start the passkey step.
@@ -150,7 +152,9 @@ describe.each(Object.entries(SIGN_IN))("sign-in: %s", (name, count) => {
       } else {
         expect(outcome).toBeInstanceOf(SignInError);
         expect((outcome as SignInError).code).toBe(want.result!.error_code);
-        for (const part of want.text_contains ?? []) expect((outcome as SignInError).message).toContain(part);
+        // The service's name and an account address are for the console, not the page.
+        const said = [(outcome as SignInError).message, ...warn.mock.calls, ...error.mock.calls].join(" ");
+        for (const part of want.text_contains ?? []) expect(said).toContain(part);
       }
       expect(sent("/auth/challenge")).toHaveLength(want.challenges!);
       expect(sent("/auth/login")).toHaveLength(want.logins!);
@@ -172,6 +176,7 @@ describe.each(Object.entries(REQUEST))("request: %s", (name, { signedIn, locks }
     };
     const ended = vi.fn();
     const stop = onSessionEnded(ended);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     serve({ call: [step.relay.call![0]] });
     const error = await getAccount(keys).then(
       () => null,
@@ -182,9 +187,10 @@ describe.each(Object.entries(REQUEST))("request: %s", (name, { signedIn, locks }
     expect(error).toBeInstanceOf(Error);
     if (locks) {
       expect(ended).toHaveBeenCalledWith(keys.bearer, locks);
-      // What the user reads is the request's error or the locked screen.
+      // What the user reads is the request's error or the locked screen; the
+      // environment is named in the console only.
       for (const part of step.expect.text_contains ?? []) {
-        expect(`${error!.message} ${SESSION_ENDED_COPY[locks]}`).toContain(part);
+        expect(`${error!.message} ${SESSION_ENDED_COPY[locks]} ${warn.mock.calls.join(" ")}`).toContain(part);
       }
     } else {
       expect(ended).not.toHaveBeenCalled();
