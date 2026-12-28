@@ -54,6 +54,7 @@ const relay = {
   tokens: 0,
   loginAnswer: null as null | { status: number; body: unknown },
   dataStatus: 200,
+  dataBody: { error_code: "token_revoked" } as Record<string, string>,
   log: [] as { path: string; authorization?: string; body?: Record<string, unknown>; url: string }[],
 };
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
@@ -81,11 +82,11 @@ const relayFetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     case "/v1/auth/logout":
       return reply(200, { success: true });
     case "/v1/auth/logout-all":
-      return reply(200, { success: true, revoked: 1 });
+      return relay.hasSignIn ? reply(200, { success: true, revoked: 1 }) : reply(404, { error: "Not found" });
     default:
       return relay.dataStatus === 200
         ? reply(200, { tier: "free" })
-        : reply(relay.dataStatus, { error_code: "token_revoked" });
+        : reply(relay.dataStatus, relay.dataBody);
   }
 };
 const sent = (path: string) => relay.log.filter((r) => r.path === path);
@@ -133,7 +134,7 @@ async function lockedDevice() {
 }
 
 beforeEach(async () => {
-  Object.assign(relay, { hasSignIn: true, tokens: 0, loginAnswer: null, dataStatus: 200, log: [] });
+  Object.assign(relay, { hasSignIn: true, tokens: 0, loginAnswer: null, dataStatus: 200, dataBody: { error_code: "token_revoked" }, log: [] });
   passkey.ownerKeys.length = 0;
   passkey.enrolPasskey.mockReset().mockResolvedValue({ credentialId: new Uint8Array(16).fill(9) });
   passkey.getPrfSecret.mockReset().mockImplementation(async () => ({ prfSecret: new Uint8Array(32).fill(7) }));
@@ -389,6 +390,36 @@ describe("a relay without sign-in (404)", () => {
     expect(sent("/v1/register")).toHaveLength(1);
     await run(async () => ctx.lock());
     expect(sent("/v1/auth/logout")).toHaveLength(0);
+  });
+
+  it("a relay that went back while signed in: locked once, then the auth key", async () => {
+    relay.hasSignIn = true;
+    await lockedDevice();
+    await run(() => ctx.unlock());
+    // The older relay takes no token: 401 without a code, and no sign-in routes.
+    Object.assign(relay, { hasSignIn: false, dataStatus: 401, dataBody: { error: "Invalid auth key format" } });
+    await run(() => getAccount(ctx.keys!));
+    expect(ctx.status).toBe("locked");
+    expect(ctx.endedReason).toMatch(/session was ended/);
+
+    relay.dataStatus = 200;
+    relay.log.length = 0;
+    passkey.getPrfSecret.mockClear();
+    expect(await run(() => ctx.unlock())).toBeUndefined();
+    expect(passkey.getPrfSecret).toHaveBeenCalledTimes(1);
+    await run(() => getAccount(ctx.keys!));
+    expect(ctx.status).toBe("unlocked");
+    expect(authKey()).toMatch(/^Bearer [0-9a-f]{64}$/);
+  });
+
+  it("Sign out everywhere on such a relay locks and says that it did not happen", async () => {
+    relay.hasSignIn = true;
+    await lockedDevice();
+    await run(() => ctx.unlock());
+    relay.hasSignIn = false;
+    expect(await run(() => ctx.signOutEverywhere())).toBeUndefined();
+    expect(ctx.status).toBe("locked");
+    expect(ctx.endedReason).toMatch(/Couldn’t sign out everywhere/);
   });
 
   it("asks again at the next unlock, so a relay that gained sign-in is used", async () => {

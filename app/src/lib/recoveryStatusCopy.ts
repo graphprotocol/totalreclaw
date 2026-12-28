@@ -40,6 +40,7 @@ export const SESSION_ENDED_COPY = {
   environment: "Your sign-in belongs to another TotalReclaw environment. Unlock your vault to sign in again.",
   updated: "The app was updated. Unlock your vault once more to continue.",
   everywhere: "Every session was ended. Unlock your vault to sign in again.",
+  noSignIn: "Couldn’t sign out everywhere: the service has no sign-in right now. Unlock your vault to continue.",
 } as const;
 
 export const SIGN_OUT_EVERYWHERE_COPY =

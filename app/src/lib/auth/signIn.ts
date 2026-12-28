@@ -238,15 +238,17 @@ export function endSession(serverUrl: string, token: string): void {
   }).catch(() => {});
 }
 
-/** Ends every session of the account. Throws when the relay did not do it;
- *  false when this token was already no longer taken. */
-export async function endAllSessions(serverUrl: string, token: string): Promise<boolean> {
+/** Ends every session of the account. Throws when the relay did not do it.
+ *  `dead`: this token was already no longer taken. `no-sign-in`: the relay has
+ *  no sign-in (any more), so nothing was ended there. */
+export async function endAllSessions(serverUrl: string, token: string): Promise<"ended" | "dead" | "no-sign-in"> {
   const response = await post(`${serverUrl}/v1/auth/logout-all`, {
     headers: { ...CLIENT, Authorization: `Bearer ${token}` },
   });
-  if (response.ok) return true;
+  if (response.ok) return "ended";
+  if (response.status === 404) return "no-sign-in";
   const body = await bodyOf(response);
-  if (checkSession(token, response.status, body)) return false;
+  if (checkSession(token, response.status, body)) return "dead";
   // Its own limit: a wait here holds back no sign-in.
   if (response.status === 429) throw new Error(`Try again ${inMinutes(retryAfter(body))}.`);
   throw refused(response.status, body, serverUrl);

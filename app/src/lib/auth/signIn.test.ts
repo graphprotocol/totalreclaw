@@ -255,9 +255,14 @@ describe("sign-out", () => {
     await new Promise((r) => setTimeout(r, 0));
   });
 
+  it("says when the relay has no sign-in (any more)", async () => {
+    fetchMock.mockResolvedValueOnce(json(404, { error: "Not found" }));
+    expect(await endAllSessions(RELAY, "tra_stg_T1")).toBe("no-sign-in");
+  });
+
   it("ends every session on request, and says when that failed", async () => {
     fetchMock.mockResolvedValueOnce(json(200, { success: true, revoked: 2 }));
-    await endAllSessions(RELAY, "tra_stg_T1");
+    expect(await endAllSessions(RELAY, "tra_stg_T1")).toBe("ended");
     expect(calls()[0].url).toBe(`${RELAY}/v1/auth/logout-all`);
     fetchMock.mockResolvedValueOnce(refusal(429, "rate_limited", { retry_after: 120 }));
     await expect(endAllSessions(RELAY, "tra_stg_T1")).rejects.toThrow("Try again in 2 minutes.");

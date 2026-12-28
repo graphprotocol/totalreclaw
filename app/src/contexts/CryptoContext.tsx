@@ -456,7 +456,11 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
 
   const signOutEverywhere = useCallback(async () => {
     if (!keys?.signIn) return;
-    if (await endAllSessions(SERVER_URL, keys.bearer)) close(SESSION_ENDED_COPY.everywhere);
+    const result = await endAllSessions(SERVER_URL, keys.bearer);
+    // "dead": the listener has locked already, with its own reason. A relay
+    // without sign-in: lock, so that the next unlock takes the auth key.
+    if (result === "ended") close(SESSION_ENDED_COPY.everywhere);
+    if (result === "no-sign-in") close(SESSION_ENDED_COPY.noSignIn);
   }, [keys, close]);
 
   const forgetDevice = useCallback<CryptoContextValue["forgetDevice"]>(async () => {

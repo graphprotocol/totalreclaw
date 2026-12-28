@@ -168,6 +168,9 @@ export function SettingsPage() {
           <LoadError error={error} />
         </Section>
 
+        {/* Pairing comes here. Before a key bundle is handed out, call registerSession
+            once (best effort, auth key from the vault record), also when signed in:
+            a bundle cannot register later. */}
         <Section title="Paired agents">
           <p>Pairing an agent (Hermes and others) from the web app is coming soon.</p>
         </Section>
