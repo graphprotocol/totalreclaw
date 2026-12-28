@@ -57,7 +57,7 @@ function ErrorBanner({ message }: { message: string | null }) {
 }
 
 export function UnlockPage() {
-  const { status, unlock, unlockWithPhrase, forgetDevice } = useCrypto();
+  const { status, unlock, unlockWithPhrase, forgetDevice, endedReason } = useCrypto();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -128,6 +128,12 @@ export function UnlockPage() {
     }
   }, [forgetDevice]);
 
+  const why = endedReason && (
+    <p role="status" className="mt-4 rounded-control bg-surface px-3 py-2 text-sm text-ink ring-1 ring-hairline">
+      {endedReason}
+    </p>
+  );
+
   // On every view: leftovers (an expired or unreadable record) can exist even
   // when this device has no vault to unlock.
   const forget = (
@@ -184,6 +190,7 @@ export function UnlockPage() {
     return (
       <Shell>
         <NoVaultFrontDoor onCreate={handleCreateNew} onHaveOne={() => setNoVaultView("recover")} />
+        {why}
         <ErrorBanner message={error} />
         {forget}
       </Shell>
@@ -198,6 +205,7 @@ export function UnlockPage() {
           Enter your recovery phrase to open your vault on this device. This device will enrol its own
           passkey.
         </p>
+        {why}
         <ErrorBanner message={error} />
         {phraseEntry}
         <div className="flex justify-center pt-2">
@@ -219,6 +227,8 @@ export function UnlockPage() {
     <Shell>
       <h1 className="font-display text-3xl font-semibold text-ink">Welcome back.</h1>
       <p className="mt-3 text-ink-muted">Unlock your vault with your passkey.</p>
+
+      {why}
 
       <ErrorBanner message={error} />
 

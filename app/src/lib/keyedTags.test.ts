@@ -67,9 +67,8 @@ const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const tagKeys: TagKeys = { lshSeed: bytes(vectors.meta.lsh_seed_hex), dedupKey: bytes(vectors.meta.dedup_key_hex) };
 const OWNER = "0x2c0cf74b2b76110708ca431796367779e3738250";
 const KEYS: SessionKeys & { tagKeys: TagKeys } = {
-  authKey: new Uint8Array(32),
+  bearer: "ab".repeat(32),
   encryptionKey: bytes(vectors.meta.encryption_key_hex),
-  authKeyHex: "ab".repeat(32),
   eoaAddress: "",
   walletAddress: OWNER,
   chainId: 100,

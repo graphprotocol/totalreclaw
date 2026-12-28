@@ -10,7 +10,7 @@ import { clear } from "idb-keyval";
 
 const A = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 // Every transient secret handed to CryptoContext, by reference.
-const held = vi.hoisted(() => ({ master: [] as Uint8Array[], prf: [] as Uint8Array[], wrap: [] as Uint8Array[], failAt: "" }));
+const held = vi.hoisted(() => ({ master: [] as Uint8Array[], prf: [] as Uint8Array[], wrap: [] as Uint8Array[], signed: [] as Uint8Array[], vault: [] as Uint8Array[], failAt: "", hasSignIn: false }));
 const boom = (at: string) => {
   if (held.failAt === at) throw new Error(`fail:${at}`);
 };
@@ -23,6 +23,21 @@ vi.mock("../lib/crypto", async (orig) => {
       const k = await real.deriveEoaPrivateKey(m);
       held.master.push(k);
       return k;
+    },
+    deriveSessionKeys: async (...a: Parameters<typeof real.deriveSessionKeys>) => {
+      const k = await real.deriveSessionKeys(...a);
+      held.vault.push(k.encryptionKey, k.tagKeys.lshSeed, k.tagKeys.dedupKey);
+      return k;
+    },
+  };
+});
+vi.mock("../lib/auth/signIn", async (orig) => {
+  const real = await orig<typeof import("../lib/auth/signIn")>();
+  return {
+    ...real,
+    signLogin: (...a: Parameters<typeof real.signLogin>) => {
+      held.signed.push(a[1]);
+      return real.signLogin(...a);
     },
   };
 });
@@ -45,6 +60,11 @@ vi.mock("../lib/auth/wrap", async (orig) => {
       return w;
     },
     wrapKey: (...a: Parameters<typeof real.wrapKey>) => (boom("wrap"), real.wrapKey(...a)),
+    unwrapKey: (...a: Parameters<typeof real.unwrapKey>) => {
+      const k = real.unwrapKey(...a);
+      held.vault.push(k);
+      return k;
+    },
   };
 });
 vi.mock("../lib/vault/idb", async (orig) => {
@@ -61,7 +81,7 @@ let ctx: ReturnType<typeof useCrypto>;
 const Grab = () => ((ctx = useCrypto()), null);
 let root: Root;
 const reset = () => {
-  held.master.length = held.prf.length = held.wrap.length = 0;
+  held.master.length = held.prf.length = held.wrap.length = held.signed.length = held.vault.length = 0;
 };
 const attempt = (fn: () => Promise<unknown>) => act(async () => void (await fn().catch(() => {})));
 const zero = (list: Uint8Array[], n: number) => {
@@ -71,11 +91,22 @@ const zero = (list: Uint8Array[], n: number) => {
 
 beforeEach(async () => {
   held.failAt = "";
+  held.hasSignIn = false;
   reset();
   sessionStorage.clear();
   await clear();
   vi.stubGlobal("fetch", async (url: string) => {
-    if (held.failAt === "register" && String(url).includes("/v1/register")) return new Response("no", { status: 500 });
+    const u = new URL(String(url));
+    if (held.failAt === "register" && u.pathname === "/v1/register") return new Response("no", { status: 500 });
+    if (u.pathname === "/v1/auth/challenge") {
+      if (!held.hasSignIn) return new Response("{}", { status: 404 });
+      const challenge = { nonce: "0xab", domain: u.host, chain_id: 100, expiry: 1893456000 };
+      return new Response(JSON.stringify(challenge), { status: 200 });
+    }
+    if (u.pathname === "/v1/auth/login") {
+      if (held.failAt === "sign-in") return new Response("{}", { status: 500 });
+      return new Response(JSON.stringify({ access_token: "tra_stg_T1", expires_in: 86400 }), { status: 200 });
+    }
     const sa = "0x" + "12".repeat(20);
     return new Response(JSON.stringify({ success: true, smart_account: sa, address: sa }), {
       status: 200,
@@ -93,11 +124,11 @@ afterEach(async () => {
 describe.each([
   ["bootstrap", () => ctx.bootstrap({ mnemonic: A })],
   ["phrase recovery", () => ctx.unlockWithPhrase(A, { reEnrol: true })],
-] as const)("%s zeroes masterPriv, prfSecret and the wrap secret", (name, enter) => {
+] as const)("%s zeroes masterPriv, prfSecret and the wrap secret", (_name, enter) => {
   it.each([
     // [fails at, masterPriv made, prf + wrap secrets made]
     ["", 1, 1],
-    ["register", name === "bootstrap" ? 1 : 0, 0],
+    ["register", 1, 1],
     ["enrol", 1, 0],
     ["wrap", 1, 1],
     ["save", 1, 1],
@@ -109,6 +140,55 @@ describe.each([
     zero(held.prf, secrets);
     zero(held.wrap, secrets);
   });
+
+  it.each([
+    ["", 1, 1],
+    ["sign-in", 1, 1],
+    ["enrol", 0, 0],
+  ] as const)("wipes the owner key with sign-in too, failing at: %s", async (failAt, signed, secrets) => {
+    held.hasSignIn = true;
+    held.failAt = failAt;
+    await attempt(enter);
+    expect(ctx.status).toBe(failAt ? "no-vault" : "unlocked");
+    zero(held.signed, signed);
+    zero(held.master, 1);
+    zero(held.prf, secrets);
+    zero(held.wrap, secrets);
+  });
+});
+
+it.each([
+  ["bootstrap", () => ctx.bootstrap({ mnemonic: A })],
+  ["phrase recovery", () => ctx.unlockWithPhrase(A, { reEnrol: true })],
+] as const)("%s wipes the vault and tag keys when the sign-in fails", async (_name, enter) => {
+  held.hasSignIn = true;
+  held.failAt = "sign-in";
+  await attempt(enter);
+  zero(held.vault, 3);
+});
+
+it("passkey unlock wipes the vault and tag keys when the sign-in fails", async () => {
+  held.hasSignIn = true;
+  await attempt(() => ctx.bootstrap({ mnemonic: A }));
+  await act(async () => ctx.lock());
+  reset();
+  held.failAt = "sign-in";
+  await attempt(() => ctx.unlock());
+  // vault, lsh, dedup and the owner key that signed; no auth key was unwrapped
+  zero(held.vault, 4);
+});
+
+it.each(["", "sign-in"])("passkey unlock wipes the owner key it signs in with (failing at: %s)", async (failAt) => {
+  held.hasSignIn = true;
+  await attempt(() => ctx.bootstrap({ mnemonic: A }));
+  await act(async () => ctx.lock());
+  reset();
+  held.failAt = failAt;
+  await attempt(() => ctx.unlock());
+  expect(ctx.status).toBe(failAt ? "locked" : "unlocked");
+  zero(held.signed, 1);
+  zero(held.prf, 1);
+  zero(held.wrap, 1);
 });
 
 it("passkey unlock zeroes prfSecret, also when the record does not open", async () => {

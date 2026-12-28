@@ -41,6 +41,14 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     requests.push(`${init?.method ?? "GET"} ${new URL(String(url)).pathname}`);
     if (init?.body) bodies.push(String(init.body));
+    const u = new URL(String(url));
+    if (u.pathname === "/v1/auth/challenge") {
+      const challenge = { nonce: "0xab", domain: u.host, chain_id: 100, expiry: 1893456000 };
+      return new Response(JSON.stringify(challenge), { status: 200 });
+    }
+    if (u.pathname === "/v1/auth/login") {
+      return new Response(JSON.stringify({ access_token: "tra_stg_T1", expires_in: 86400 }), { status: 200 });
+    }
     return new Response(
       JSON.stringify({ success: true, smart_account: "0x" + "12".repeat(20), address: "0x" + "12".repeat(20), user_id: "u" }),
       { status: 200, headers: { "Content-Type": "application/json" } },

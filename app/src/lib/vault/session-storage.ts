@@ -6,8 +6,10 @@
  * semantics) or explicitly on lock/forget-device.
  *
  * PHRASE-SAFETY: this persists exactly the `SessionKeys` shape CryptoContext
- * already holds unlocked in RAM — the derived vault key (`encryptionKey`)
- * and derived auth key (`authKey`), plus public routing metadata. It NEVER
+ * already holds unlocked in RAM — the derived vault key (`encryptionKey`),
+ * the search-tag keys and the relay credential, plus public routing metadata.
+ * The credential is the sign-in token; the auth key is stored only when the
+ * relay has no sign-in, because a reload then needs it. It NEVER
  * touches the mnemonic; `SessionKeys` structurally cannot carry one (see
  * lib/types.ts). Origin-readable, tab-lifetime exposure is the deliberate
  * Stage A tradeoff.
@@ -23,17 +25,23 @@
  * it shipped; this text describes the model as it actually stands, per G-7
  * of the same spec.)
  *
+ * The two limits of a session (§7) are 30 minutes without use and 8 hours in
+ * all. CryptoContext holds them in an open tab; `loadSession()` holds them at a
+ * reload.
+ *
  * Absolute session max-age (§7): `unlocked_at` is stamped once, at the
  * moment of a real passkey assertion (`saveSessionKeys` is only called from
  * `enterUnlocked`, never on a mere same-tab restore), and is NOT bumped by
- * a refresh. `loadSessionKeys()` itself enforces `SESSION_MAX_AGE_SECONDS` —
- * a session older than that reads as absent, forcing a fresh assertion on
+ * a refresh. `loadSession()` itself enforces `SESSION_MAX_AGE_SECONDS` —
+ * a session older than that reads as over, forcing a fresh assertion on
  * next boot. This bounds a tab kept "active" by background activity well
  * past a human forgetting about it.
  */
 import type { SessionKeys } from "../types";
 
-const STORAGE_KEY = "totalreclaw-spa:session:v1";
+const STORAGE_KEY = "totalreclaw-spa:session:v2";
+/** Held the auth key. Dropped on sight; that tab unlocks once more. */
+const OLD_STORAGE_KEY = "totalreclaw-spa:session:v1";
 const KEY_LEN = 32;
 
 /**
@@ -44,11 +52,18 @@ const KEY_LEN = 32;
  */
 export const SESSION_MAX_AGE_SECONDS = 8 * 60 * 60; // 8 hours
 
+/** Idle auto-lock (§7): this long without a use ends the session. */
+export const IDLE_LOCK_MS = 30 * 60 * 1000; // 30 minutes
+
 interface StoredSession {
-  v: 1;
-  authKey: string; // base64
+  v: 2;
+  /** Signed in: the token, when it came (Unix seconds) and its lifetime. */
+  access_token?: string;
+  token_received_at?: number;
+  expires_in?: number;
+  /** A relay without sign-in only. */
+  auth_key?: string;
   encryptionKey: string; // base64
-  authKeyHex: string;
   eoaAddress: string;
   walletAddress: string;
   chainId: number;
@@ -56,7 +71,15 @@ interface StoredSession {
   dedupKey?: string; // base64
   /** Unix seconds — set once per real passkey assertion, not on refresh. */
   unlocked_at: number;
+  /** Unix seconds of the last use. */
+  used_at: number;
 }
+
+export type LoadedSession =
+  | { keys: SessionKeys; unlockedAt: number }
+  /** There was a session and it is over. `token` is to be ended at the relay. */
+  | { ended: "max-age" | "idle" | "expired" | "updated"; token?: string }
+  | null;
 
 function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
@@ -84,14 +107,16 @@ function b64ToBytes(s: string): Uint8Array {
  */
 export function saveSessionKeys(keys: SessionKeys): void {
   const rec: StoredSession = {
-    v: 1,
-    authKey: bytesToB64(keys.authKey),
+    v: 2,
+    ...(keys.signIn
+      ? { access_token: keys.bearer, token_received_at: keys.signIn.receivedAt, expires_in: keys.signIn.expiresIn }
+      : { auth_key: keys.bearer }),
     encryptionKey: bytesToB64(keys.encryptionKey),
-    authKeyHex: keys.authKeyHex,
     eoaAddress: keys.eoaAddress,
     walletAddress: keys.walletAddress,
     chainId: keys.chainId,
     unlocked_at: nowSeconds(),
+    used_at: nowSeconds(),
     ...(keys.tagKeys
       ? { lshSeed: bytesToB64(keys.tagKeys.lshSeed), dedupKey: bytesToB64(keys.tagKeys.dedupKey) }
       : {}),
@@ -104,43 +129,63 @@ export function saveSessionKeys(keys: SessionKeys): void {
   }
 }
 
-/**
- * Restore a persisted session, or null if absent, malformed, corrupt, OR
- * past `SESSION_MAX_AGE_SECONDS` (§7) — an expired session reads as though
- * it were never persisted, so the caller's existing "no session" fallback
- * (passkey re-auth) handles it with no extra branch.
- */
-export function loadSessionKeys(): SessionKeys | null {
-  let raw: string | null;
+/** Note a use, so that a reload counts the 30 minutes from it. */
+export function markSessionUsed(): void {
   try {
-    raw = sessionStorage.getItem(STORAGE_KEY);
+    const raw = sessionStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const rec = JSON.parse(raw) as StoredSession;
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...rec, used_at: nowSeconds() }));
   } catch {
-    return null;
+    // As in saveSessionKeys: without storage there is nothing to restore.
   }
-  if (!raw) return null;
+}
 
+/**
+ * The session of this tab: restored, over (and why), or none. Malformed or
+ * corrupt records read as none.
+ */
+export function loadSession(): LoadedSession {
   try {
+    if (sessionStorage.getItem(OLD_STORAGE_KEY) !== null) {
+      // Both can be there, after the app went back a version and forward again.
+      const current = sessionStorage.getItem(STORAGE_KEY);
+      clearSessionKeys();
+      const token: unknown = current ? (JSON.parse(current) as Partial<StoredSession>).access_token : undefined;
+      return typeof token === "string" ? { ended: "updated", token } : { ended: "updated" };
+    }
+    const raw = sessionStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
     const rec = JSON.parse(raw) as Partial<StoredSession>;
+    const signedIn = typeof rec.access_token === "string";
+    const bearer = signedIn ? rec.access_token : rec.auth_key;
     if (
-      rec.v !== 1 ||
-      typeof rec.authKey !== "string" ||
+      rec.v !== 2 ||
+      typeof bearer !== "string" ||
+      (signedIn && (typeof rec.token_received_at !== "number" || typeof rec.expires_in !== "number")) ||
       typeof rec.encryptionKey !== "string" ||
-      typeof rec.authKeyHex !== "string" ||
       typeof rec.walletAddress !== "string" ||
       typeof rec.chainId !== "number" ||
-      typeof rec.unlocked_at !== "number"
+      typeof rec.unlocked_at !== "number" ||
+      typeof rec.used_at !== "number"
     ) {
       return null;
     }
-    // Absolute session max-age (§7): a session older than this reads as
-    // absent, same as any other invalid record — the caller's existing
-    // "no session → normal locked/no-vault flow" handles it unchanged.
-    if (nowSeconds() - rec.unlocked_at > SESSION_MAX_AGE_SECONDS) {
-      return null;
+    const over =
+      nowSeconds() - rec.unlocked_at > SESSION_MAX_AGE_SECONDS
+        ? "max-age"
+        : nowSeconds() - rec.used_at > IDLE_LOCK_MS / 1000
+          ? "idle"
+          : signedIn && nowSeconds() - rec.token_received_at! >= rec.expires_in!
+          ? "expired"
+          : null;
+    if (over) {
+      sessionStorage.removeItem(STORAGE_KEY);
+      // A token past its lifetime needs no sign-out.
+      return over !== "expired" && signedIn ? { ended: over, token: bearer } : { ended: over };
     }
-    const authKey = b64ToBytes(rec.authKey);
     const encryptionKey = b64ToBytes(rec.encryptionKey);
-    if (authKey.length !== KEY_LEN || encryptionKey.length !== KEY_LEN) return null;
+    if (encryptionKey.length !== KEY_LEN) return null;
     let tagKeys: SessionKeys["tagKeys"];
     if (typeof rec.lshSeed === "string" && typeof rec.dedupKey === "string") {
       const lshSeed = b64ToBytes(rec.lshSeed);
@@ -149,16 +194,22 @@ export function loadSessionKeys(): SessionKeys | null {
       tagKeys = { lshSeed, dedupKey };
     }
     return {
-      authKey,
-      encryptionKey,
-      ...(tagKeys ? { tagKeys } : {}),
-      authKeyHex: rec.authKeyHex,
-      eoaAddress: rec.eoaAddress ?? "",
-      walletAddress: rec.walletAddress,
-      chainId: rec.chainId,
+      unlockedAt: rec.unlocked_at,
+      keys: {
+        bearer,
+        ...(signedIn
+          ? { signIn: { receivedAt: rec.token_received_at!, expiresIn: rec.expires_in! } }
+          : {}),
+        encryptionKey,
+        ...(tagKeys ? { tagKeys } : {}),
+        eoaAddress: rec.eoaAddress ?? "",
+        walletAddress: rec.walletAddress,
+        chainId: rec.chainId,
+      },
     };
   } catch {
-    // Malformed JSON / bad base64 — never crash the app over a stale record.
+    // Storage unavailable, malformed JSON or bad base64 — never crash the app
+    // over a stale record.
     return null;
   }
 }
@@ -167,6 +218,7 @@ export function loadSessionKeys(): SessionKeys | null {
 export function clearSessionKeys(): void {
   try {
     sessionStorage.removeItem(STORAGE_KEY);
+    sessionStorage.removeItem(OLD_STORAGE_KEY);
   } catch {
     // ignore
   }
