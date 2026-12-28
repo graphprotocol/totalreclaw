@@ -769,7 +769,7 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
     signingKeyHex: () => bundle.signing.private_key,
     headers: buildRelayHeaders,
   });
-  const { chainId, dataEdgeAddress, billingResolved } = await lookupChainConfig(
+  const { chainId, dataEdgeAddress, billingResolved, signInRefusal } = await lookupChainConfig(
     { serverUrl: SERVER_URL, smartAccountAddress, login, chainId: bundle.account.chain_id },
     'bundle-mode, ',
     STARTUP_BILLING_RETRY,
@@ -788,6 +788,7 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
   // it in mcp/tests/chain-config.test.ts.
   assertDataEdgeResolvable({
     billingResolved,
+    signInRefusal,
     envDataEdgeOverride: process.env.TOTALRECLAW_DATA_EDGE_ADDRESS,
     serverUrl: SERVER_URL,
   });

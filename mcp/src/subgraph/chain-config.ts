@@ -276,6 +276,8 @@ export interface AssertDataEdgeResolvableOptions {
   envDataEdgeOverride: string | undefined;
   /** Relay base URL, for the error message only. */
   serverUrl: string;
+  /** From `fetchChainConfig`'s result: shown in place of the billing message. */
+  signInRefusal?: string;
 }
 
 /**
@@ -288,6 +290,7 @@ export interface AssertDataEdgeResolvableOptions {
  */
 export function assertDataEdgeResolvable(opts: AssertDataEdgeResolvableOptions): void {
   if (opts.billingResolved || opts.envDataEdgeOverride) return;
+  if (opts.signInRefusal) throw new BundleLookupFailedError(opts.signInRefusal);
   throw new BundleLookupFailedError(
     'derived-bundle-v1: cannot resolve environment DataEdge — refusing to guess the production ' +
       `default (${DEFAULT_DATA_EDGE_ADDRESS}). The billing lookup to ` +
