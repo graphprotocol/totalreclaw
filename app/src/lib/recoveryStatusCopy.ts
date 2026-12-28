@@ -37,7 +37,7 @@ export const SESSION_ENDED_COPY = {
   "max-age": "Your session ended after 8 hours. Unlock your vault to continue.",
   expired: "Your sign-in ran out. Unlock your vault to sign in again.",
   ended: "Your session was ended. Unlock your vault to sign in again.",
-  environment: "Your sign-in belongs to another TotalReclaw environment. Unlock your vault to sign in again.",
+  environment: "Your session ended. Unlock your vault to sign in again.",
   updated: "The app was updated. Unlock your vault once more to continue.",
   everywhere: "Every session was ended. Unlock your vault to sign in again.",
   noSignIn: "Couldn’t sign out everywhere: the service has no sign-in right now. Unlock your vault to continue.",

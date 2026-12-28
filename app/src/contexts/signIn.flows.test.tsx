@@ -373,6 +373,24 @@ describe("a sign-in that does not work", () => {
   });
 });
 
+describe("right after a failed sign-in", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("a second try shows the same sentence and asks for no passkey", async () => {
+    await lockedDevice();
+    relay.loginAnswer = { status: 500, body: {} };
+    const first = await run(() => ctx.unlock());
+    const prompts = passkey.getPrfSecret.mock.calls.length;
+    expect((await run(() => ctx.unlock()))?.message).toBe(first?.message);
+    expect(passkey.getPrfSecret).toHaveBeenCalledTimes(prompts);
+
+    relay.loginAnswer = null;
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2000);
+    expect(await run(() => ctx.unlock())).toBeUndefined();
+    expect(ctx.status).toBe("unlocked");
+  });
+});
+
 // Safari wants the passkey prompt right after the click, so no sign-in request
 // goes before it. (At set-up and phrase sign-in the account address is asked
 // first, as it was before.)

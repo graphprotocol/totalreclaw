@@ -1,7 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { NO_RECOVERY_COPY, PASSKEY_NOT_BACKUP_COPY, FORGET_DEVICE_CONFIRM, FORGET_DEVICE_SUMMARY, DEVICE_FORGETS_COPY } from "./recoveryStatusCopy";
+import { NO_RECOVERY_COPY, PASSKEY_NOT_BACKUP_COPY, FORGET_DEVICE_CONFIRM, FORGET_DEVICE_SUMMARY, DEVICE_FORGETS_COPY, SESSION_ENDED_COPY } from "./recoveryStatusCopy";
 
 describe("recovery copy", () => {
+  it("does not speak of environments to the user", () => {
+    expect(SESSION_ENDED_COPY.environment).toBe("Your session ended. Unlock your vault to sign in again.");
+  });
+
   it("says when this device forgets the vault, and that the phrase is then needed", () => {
     expect(DEVICE_FORGETS_COPY).toMatch(/for 30 days, this device forgets it/);
     expect(DEVICE_FORGETS_COPY).toMatch(/need your recovery phrase/);
