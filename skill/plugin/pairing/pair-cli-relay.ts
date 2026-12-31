@@ -68,6 +68,7 @@ import { setRecoveryPhraseOverride } from '../config.js';
 import { encodePng, encodeUnicode } from './pair-qr.js';
 import { deriveKeys, computeAuthKeyHash } from '../crypto/crypto.js';
 import { createApiClient } from '../billing/api-client.js';
+import { newSignIn, ownerKeyOf, readyWithin } from '../billing/sign-in.js';
 import type {
   PairCliIo,
   PairCliJsonPayload,
@@ -336,14 +337,37 @@ export async function runRelayPairCli(
           const saltHex = keys.salt.toString('hex');
           const saltB64 = keys.salt.toString('base64');
 
+          // Once: the sign-in needs it, and it is saved with the credentials.
+          let scopeAddress: string | undefined;
+          try {
+            scopeAddress = await opts.deriveScopeAddress(mnemonic);
+          } catch (deriveErr) {
+            opts.logger.warn(
+              `pair-cli (relay): scope_address derivation failed (will retry lazily): ${
+                deriveErr instanceof Error ? deriveErr.message : String(deriveErr)
+              }`,
+            );
+          }
+
           let registeredUserId: string | undefined;
           try {
             // wss://… → https://… for the REST register call. The relay
             // serves both protocols on the same host.
             const httpsBase = opts.relayBaseUrl.replace(/^ws/, 'http').replace(/\/+$/, '');
-            const apiClient = createApiClient(httpsBase);
-            const registerResult = await apiClient.register(authKeyHash, saltHex);
-            registeredUserId = registerResult.user_id;
+            const register = () => createApiClient(httpsBase).register(authKeyHash, saltHex);
+            // A relay with sign-in makes the account at the first sign-in; only one
+            // without it is registered with. A sign-in that is refused or gets no
+            // answer registers nothing: the plugin's next start signs in.
+            if (!scopeAddress) throw new Error('no account address');
+            const login = newSignIn({
+              serverUrl: httpsBase,
+              signingKeyHex: ownerKeyOf(mnemonic),
+              smartAccount: scopeAddress,
+              authKeyHex: keys.authKey.toString('hex'),
+              register,
+            });
+            const mode = await readyWithin(login).finally(() => login.close());
+            registeredUserId = mode === 'session' ? authKeyHash.slice(0, 32) : (await register()).user_id;
             opts.logger.info(
               `pair-cli (relay): registered user_id=${registeredUserId} (salt + auth-key persisted)`,
             );
@@ -360,20 +384,9 @@ export async function runRelayPairCli(
               );
             } else {
               opts.logger.warn(
-                `pair-cli (relay): /v1/register failed (best-effort, will retry on plugin load): ${msg}`,
+                `pair-cli (relay): sign-in or registration failed (best-effort, will retry on plugin load): ${msg}`,
               );
             }
-          }
-
-          let scopeAddress: string | undefined;
-          try {
-            scopeAddress = await opts.deriveScopeAddress(mnemonic);
-          } catch (deriveErr) {
-            opts.logger.warn(
-              `pair-cli (relay): scope_address derivation failed (will retry lazily): ${
-                deriveErr instanceof Error ? deriveErr.message : String(deriveErr)
-              }`,
-            );
           }
           // Re-check at completion: an account may have appeared since the
           // session opened. A non-replace pairing never overwrites one.

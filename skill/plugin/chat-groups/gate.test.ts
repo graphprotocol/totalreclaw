@@ -37,6 +37,8 @@ let reply = '{"topics":[],"facts":[]}';
 let during: (() => void) | undefined;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
+  // A relay without sign-in.
+  if (url.includes('/v1/auth/')) return new Response('{}', { status: 404 });
   const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
   calls.push(url);
   const body = init?.body ? JSON.parse(String(init.body)) : {};

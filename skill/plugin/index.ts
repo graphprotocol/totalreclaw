@@ -80,6 +80,10 @@ import {
   generateContentFingerprintV2,
 } from './crypto/crypto.js';
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
+import { SignInFailed } from './billing/relay-login.js';
+import { isNoService, isServiceAway, noteServiceAway, noteServiceBack, serviceAway } from './billing/reach.js';
+import { closeSignIns, holdingSessions, loginFor, openSignIn, ownerKeyOf, readyWithin, startSignIns } from './billing/sign-in.js';
+import { relayFetch } from './billing/relay.js';
 import {
   extractFacts,
   ExtractionFailedError,
@@ -209,7 +213,7 @@ import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-con
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
-import { isDroppedWrite, isRefusedWrite, noteRelayResponse, nothingCanBeSaved, readsRefused, relayTooOld, TOO_OLD, whyNothingIsSaved, WRITES_DOWN, writesDown } from './billing/too-old.js';
+import { isDroppedWrite, isRefusedWrite, nothingCanBeSaved, readsRefused, relayTooOld, TOO_OLD, whyNothingIsSaved, WRITES_DOWN, writesDown } from './billing/too-old.js';
 import {
   setBillingCacheAccount,
   readBillingCache,
@@ -395,6 +399,13 @@ function memoryUnreachable(): boolean {
   return (isSubgraphMode() && !subgraphOwner) || (pendingRegistration !== null && !userId);
 }
 
+/** True: nothing could be stored now, so automatic capture asks no model. */
+async function serviceDown(): Promise<boolean> {
+  const down = !needsSetup && !!authKeyHex && !!subgraphOwner && (await serviceAway(CONFIG.serverUrl, subgraphOwner, authKeyHex));
+  if (down) tellReaders();
+  return down;
+}
+
 // A slow relay gets more time with each try; all stay inside a tool's minute.
 const REGISTER_LIMITS_MS = [5_000, 15_000, 30_000];
 let registrationTries = 0;
@@ -408,6 +419,7 @@ function refusedForGood(err: unknown): boolean {
 
 /** The relay gave no answer: the time limit, or no connection. */
 function noAnswer(err: unknown): boolean {
+  if (err instanceof SignInFailed) return noAnswer(err.cause);
   return err instanceof TypeError || (err as { name?: string } | null)?.name === 'TimeoutError';
 }
 
@@ -461,6 +473,17 @@ async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> 
     logger.error(`Smart Account derivation failed: ${msg}.`);
     return;
   }
+  if (authKeyHex && apiClient && saltCache) {
+    const [client, authHash, saltHex] = [apiClient, computeAuthKeyHash(Buffer.from(authKeyHex, 'hex')), saltCache.toString('hex')];
+    openSignIn({
+      serverUrl: CONFIG.serverUrl,
+      signingKeyHex: ownerKeyOf(config.mnemonic),
+      smartAccount: subgraphOwner,
+      authKeyHex,
+      register: () => client.register(authHash, saltHex, nextRegisterLimit()),
+      log: (line) => logger.warn(`TotalReclaw: ${line}`),
+    });
+  }
   if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), subgraphOwner);
   logger.info(`Subgraph owner (Smart Account): ${subgraphOwner}`);
   resumeWaitingImport(logger);
@@ -493,7 +516,18 @@ const hookWord = hookSays();
 /** The hook cannot store now; what it was given stays for a reader. */
 /** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
 const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
-const hookStuck = () => hookWord.holds(quotaUsedUp(), nothingCanBeSaved() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
+const hookStuck = () => hookWord.holds(quotaUsedUp(), nothingCanBeSaved() || memoryUnreachable() || isServiceAway() || !resolveLLMConfig() || extractionFailures.any());
+/**
+ * The service is away: the readers of the session files are told at once, and
+ * the word stays until a store works, so that they leave these turns in place.
+ */
+function tellReaders(): void {
+  if (agentEndCaptures) hookWord.say(hookStuck());
+}
+function sayServiceAway(): void {
+  noteServiceAway();
+  tellReaders();
+}
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate(
   (err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`),
@@ -607,6 +641,10 @@ async function extractUnread(
         logger.info(`${hook}: no model for extraction now; ${unread.length - at} messages not read`);
         return false;
       }
+      if (await serviceDown()) {
+        logger.info(`${hook}: ${UNREACHABLE}; ${unread.length - at} messages not read`);
+        return false;
+      }
       if (nothingCanBeSaved()) {
         logger.info(`${hook}: ${whyNothingIsSaved()} ${unread.length - at} messages not read`);
         return false;
@@ -657,7 +695,7 @@ async function extractUnread(
           if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
           continue;
         }
-        const given = storing || nothingCanBeSaved() || isRefusedWrite(err) ? 0 : resetMark?.failed();
+        const given = storing || nothingCanBeSaved() || isRefusedWrite(err) || isNoService(err) ? 0 : resetMark?.failed();
         if (given) logger.warn(`${hook}: the model failed twice at the same place; ${given} messages given up`);
         storing = 0;
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
@@ -1147,6 +1185,11 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     await resolveOwner(logger);
   }
 
+  const signedIn = async (): Promise<boolean> => {
+    const login = loginFor(`Bearer ${authKeyHex}`);
+    return !!login && (await readyWithin(login)) === 'session';
+  };
+
   if (existingUserId) {
     userId = existingUserId;
     logger.info(`Authenticated as user ${userId}`);
@@ -1157,6 +1200,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     const authHash = computeAuthKeyHash(keys.authKey);
     const saltHex = keys.salt.toString('hex');
     const register = async (): Promise<void> => {
+      // A relay with sign-in makes the account at the first sign-in; only one without it is registered with.
+      if (await signedIn()) return;
       await client.register(authHash, saltHex, nextRegisterLimit());
     };
     try {
@@ -1177,8 +1222,9 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     const register = async (): Promise<void> => {
       let registeredUserId: string | undefined;
       try {
-        const result = await client.register(authHash, saltHex, nextRegisterLimit());
-        registeredUserId = result.user_id;
+        registeredUserId = (await signedIn())
+          ? authHash.slice(0, 32)
+          : (await client.register(authHash, saltHex, nextRegisterLimit())).user_id;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes('USER_EXISTS') && isSubgraphMode()) {
@@ -1233,7 +1279,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       const walletAddr = isSubgraphMode() ? subgraphOwner : userId;
       if (walletAddr) {
         const billingUrl = CONFIG.serverUrl;
-        const resp = await fetch(`${billingUrl}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddr)}`, {
+        const resp = await relayFetch({
+          url: `${billingUrl}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddr)}`,
           method: 'GET',
           headers: buildRelayHeaders({
             'Authorization': `Bearer ${authKeyHex}`,
@@ -1866,12 +1913,12 @@ async function migrationGqlQuery<T>(
     };
     if (authKey) overrides['Authorization'] = `Bearer ${authKey}`;
     const headers = buildRelayHeaders(overrides);
-    const response = await fetch(endpoint, {
+    const response = await relayFetch({
+      url: endpoint,
       method: 'POST',
       headers,
       body: JSON.stringify({ query, variables }),
     });
-    await noteRelayResponse(response, endpoint);
     if (!response.ok) return null;
     const json = await response.json() as { data?: T; errors?: unknown[] };
     return json.data ?? null;
@@ -2088,7 +2135,12 @@ const conversationStart = (messages: unknown[]): number =>
     return typeof at === 'number' && at > 0 ? [at / 1000] : [];
   }));
 
-async function storeExtractedFacts(
+/** One sign-in for all the requests of a store, also after the gateway's stop. */
+function storeExtractedFacts(...args: Parameters<typeof storeFacts>): ReturnType<typeof storeFacts> {
+  return holdingSessions(() => storeFacts(...args));
+}
+
+async function storeFacts(
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
   sourceOverride?: string,
@@ -2522,6 +2574,7 @@ async function storeExtractedFacts(
   // stored total (never the input length), so a partially failed batch
   // reports only what landed on-chain.
   let batchError: string | undefined;
+  let batchCause: unknown;
   let oldRemains = false; // a replacement landed and the removal of the old fact did not
   guard.recheck(pendingPayloads, payloadKinds, written); // forgotten while we worked
   if (pendingPayloads.length > 0 && isSubgraphMode()) {
@@ -2563,6 +2616,8 @@ async function storeExtractedFacts(
         }
         // A refused write beside another failure is tried again with it: only then is it given up.
         const passing = submitResult.errors.filter((e) => !isRefusedWrite(e));
+        batchCause = (submitResult as { cause?: unknown }).cause;
+        if (isNoService(batchCause)) sayServiceAway();
         batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${(passing.length ? passing : submitResult.errors).join('; ')}`;
         logger.warn(batchError);
         // A mid-batch 403/quota (earlier groups landed, a later one hit the
@@ -2576,6 +2631,8 @@ async function storeExtractedFacts(
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      batchCause = err;
+      if (isNoService(err)) sayServiceAway();
       if (isRefusedWrite(err)) failedFacts += payloadKinds.filter((k) => k === 'fact').length;
       if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
@@ -2610,7 +2667,8 @@ async function storeExtractedFacts(
   // call will fetch the same on-chain nonce and hit AA25 ("invalid account nonce").
   // Throwing forces all callers (import loops, chunk handlers) to stop submitting.
   if (batchError) {
-    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`), { stored, oldRemains });
+    // The cause stays: a caller tells an unreachable service from a failed extraction.
+    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`, { cause: batchCause }), { stored, oldRemains });
   }
   if (stored === 0 && failedFacts > 0) {
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
@@ -2618,6 +2676,7 @@ async function storeExtractedFacts(
 
   // A write that worked ends a hold, on every path, unless a part of this one
   // was refused. All of it there already is no write: the allowance stays.
+  if (stored > 0) noteServiceBack();
   if (stored > 0 && quotaRefusedAt === refusedBefore) {
     quotaRefusedAt = 0;
     hookWord.stored();
@@ -3217,6 +3276,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       const owner = subgraphOwner!;
       return guardCuration({
         owner,
+        authKeyHex: authKeyHex ?? undefined,
         sourceAgent: 'openclaw-plugin-curated',
         fetchFactById: async (factId: string): Promise<SubgraphSearchFact | null> => {
           const row = await fetchFactByIdAnyState(owner, factId, authKeyHex!);
@@ -3290,11 +3350,14 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       throw err;
     }
   };
+  /** One sign-in for all the requests of a tool call, also after the gateway's stop. */
+  const held = <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
+    (...args: A): Promise<R> => holdingSessions(async () => run(...args));
   return {
-    recall,
-    getById,
+    recall: held(recall),
+    getById: held(getById),
     store: (input) =>
-      unlessTooOld(
+      holdingSessions(() => unlessTooOld(
         async () => {
           if (await unreachable()) return { ok: false, stored: 0, error: UNREACHABLE_WRITE };
           const result = await store(input);
@@ -3304,23 +3367,23 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           return refused && writesDown() ? { ...result, error: WRITES_DOWN } : result;
         },
         () => ({ ok: false, stored: 0, error: TOO_OLD }),
-      ),
+      )),
     curate: (input) =>
-      unlessTooOld(
+      holdingSessions(() => unlessTooOld(
         async () =>
           (await unreachable())
             ? { ok: false, op: input.op, fact_id: input.factId, error: UNREACHABLE_WRITE }
             : curate(input),
         () => ({ ok: false, op: input.op, fact_id: input.factId, error: TOO_OLD }),
-      ),
+      )),
     forget: (memoryId, confirmToken) =>
-      unlessTooOld(
+      holdingSessions(() => unlessTooOld(
         async () =>
           (await unreachable())
             ? { deleted: false, error: UNREACHABLE_WRITE }
             : forget(memoryId, confirmToken).finally(dropDecoded), // no forgotten text is kept
         () => ({ deleted: false, error: TOO_OLD }),
-      ),
+      )),
     quota,
     pinned,
   };
@@ -3717,6 +3780,7 @@ const plugin = {
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        startSignIns();
         // Before anything is read: without the list of sessions without memory
         // (a first start), what waits from before is not read.
         chatGate.start();
@@ -3754,7 +3818,7 @@ const plugin = {
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup,
-          isUnreachable: () => nothingCanBeSaved() || memoryUnreachable(),
+          isUnreachable: async () => nothingCanBeSaved() || memoryUnreachable() || serviceDown(),
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
           offSwitch,
@@ -3779,6 +3843,7 @@ const plugin = {
       },
       stop: () => {
         poller?.stop();
+        void closeSignIns();
         const unread = [...resetLeft].reduce((sum, left) => sum + left(), 0);
         if (unread > 0) api.logger.warn(`TotalReclaw: stopped while a reset was being read: up to ${unread} messages not read`);
         api.logger.info('TotalReclaw plugin stopped');
@@ -3910,6 +3975,8 @@ const plugin = {
           // registerPairCli does — registerOnboardingCli always created it, so
           // this find() succeeds; the guard is belt-and-braces.
           const tr = program.commands.find((c: any) => c.name() === 'totalreclaw');
+          // Each command signs out when it ends.
+          (tr as any)?.hook?.('postAction', () => closeSignIns());
           if (!tr) {
             api.logger.warn(
               'TotalReclaw: `totalreclaw` CLI group not found after onboarding/pair registration — ' +
@@ -4085,6 +4152,7 @@ const plugin = {
                 } else {
                   process.stderr.write(`import failed: ${message}\n`);
                 }
+                await closeSignIns();
                 process.exit(1);
               }
             });
@@ -4130,6 +4198,7 @@ const plugin = {
                 } else {
                   process.stderr.write(`import status failed: ${message}\n`);
                 }
+                await closeSignIns();
                 process.exit(1);
               }
             });
@@ -4166,6 +4235,7 @@ const plugin = {
                 } else {
                   process.stderr.write(`import abort failed: ${message}\n`);
                 }
+                await closeSignIns();
                 process.exit(1);
               }
             });
@@ -4248,7 +4318,8 @@ const plugin = {
                 }
                 const walletAddr = accountOwner();
 
-                const response = await fetch(`${CONFIG.serverUrl}/v1/billing/checkout`, {
+                const response = await relayFetch({
+                  url: `${CONFIG.serverUrl}/v1/billing/checkout`,
                   method: 'POST',
                   headers: buildRelayHeaders({
                     'Authorization': `Bearer ${authKeyHex}`,
@@ -4280,6 +4351,7 @@ const plugin = {
                 } else {
                   process.stderr.write(`upgrade failed: ${humanizeError(message)}\n`);
                 }
+                await closeSignIns();
                 process.exit(1);
               }
             });
@@ -4988,7 +5060,8 @@ const plugin = {
               // Cache is stale or missing — fetch fresh billing status.
               const billingUrl = CONFIG.serverUrl;
               const walletParam = encodeURIComponent(accountOwner());
-              const billingResp = await fetch(`${billingUrl}/v1/billing/status?wallet_address=${walletParam}`, {
+              const billingResp = await relayFetch({
+                url: `${billingUrl}/v1/billing/status?wallet_address=${walletParam}`,
                 method: 'GET',
                 headers: buildRelayHeaders({ 'Authorization': `Bearer ${authKeyHex}`, 'Accept': 'application/json' }),
                 signal: AbortSignal.timeout(BILLING_TIMEOUT_MS),
@@ -5515,7 +5588,7 @@ const plugin = {
                 cycleDone();
                 return;
               }
-              if (nothingCanBeSaved() || memoryUnreachable()) {
+              if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
                 api.logger.info(`agent_end: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; not read`);
                 cycleDone();
                 return;
@@ -5612,7 +5685,7 @@ const plugin = {
                   return;
                 }
                 // A used-up allowance or a too old version is no failure of this part: it is read later.
-                if (quotaUsedUp() || nothingCanBeSaved() || isRefusedWrite(err) || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
+                if (quotaUsedUp() || nothingCanBeSaved() || isRefusedWrite(err) || isNoService(err) || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
                 const tries = extractionFailures.failed(session);
                 const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
                 if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {
@@ -5659,7 +5732,7 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
-          if (nothingCanBeSaved() || memoryUnreachable()) {
+          if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
             api.logger.info(`before_compaction: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
@@ -5750,7 +5823,7 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
-          if (nothingCanBeSaved() || memoryUnreachable()) {
+          if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
             api.logger.info(`before_reset: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; nothing read, no session summary`);
             return;
           }

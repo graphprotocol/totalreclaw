@@ -34,6 +34,8 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 let asked = 0; // model calls
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
+  // A relay without sign-in.
+  if (url.includes('/v1/auth/')) return new Response('{}', { status: 404 });
   if (url.startsWith('http://llm.test')) {
     asked++;
     return json({ choices: [{ message: { content: '{"topics":[],"facts":[]}' } }] });

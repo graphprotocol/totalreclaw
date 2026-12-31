@@ -61,6 +61,8 @@ const row = (factId: string) => ({
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
+  // A relay without sign-in.
+  if (String(url).includes('/v1/auth/')) return new Response('{}', { status: 404 });
   if (url.includes('/v1/billing/status')) {
     return json({ tier: 'free', chain_id: 100, data_edge_address: '0x' + '22'.repeat(20) });
   }

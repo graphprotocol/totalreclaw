@@ -33,6 +33,7 @@ import { getSubgraphConfig } from './subgraph-store.js';
 import { CONFIG } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { relayFetch } from '../billing/relay.js';
+import { SignInFailed } from '../billing/relay-login.js';
 import { byPayloadId, lookupIds, selectFactRow, toPayloadId } from './fact-ids.js';
 
 export interface SubgraphSearchFact {
@@ -132,6 +133,7 @@ async function gqlQuery<T>(
   } catch (err) {
     if (err instanceof VaultReadError) throw err;
     console.error(`[TotalReclaw] Subgraph query exception: ${err instanceof Error ? err.message : String(err)}`);
+    if (err instanceof SignInFailed) throw new VaultReadError(err.message);
     throw new VaultReadError(
       err instanceof Error && err.name === 'TimeoutError' ? 'no answer in time' : 'the request failed',
     );

@@ -54,6 +54,8 @@ let rows: Array<{ id: string; encryptedBlob: string }> = [];
 console.error = () => {};
 globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
+  // A relay without sign-in.
+  if (String(url).includes('/v1/auth/')) return new Response('{}', { status: 404 });
   const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
   if (url.host === 'rpc.test') return json({ jsonrpc: '2.0', id: 1, result: `0x${'0'.repeat(24)}${'a'.repeat(40)}` });
   if (url.host !== 'relay.test') throw new Error('no network in this test');

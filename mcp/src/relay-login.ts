@@ -145,6 +145,14 @@ async function jsonOf(res: Response): Promise<Record<string, unknown>> {
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
 
+export interface LoginRequest extends RequestInit {
+  /**
+   * Runs before the request is sent a second time, after a new sign-in, and
+   * throws to stop it: what it carries can have been forgotten meanwhile.
+   */
+  beforeRepeat?: () => void;
+}
+
 export class RelayLogin {
   private session?: Session;
   private signingIn?: Promise<Credential>;
@@ -202,24 +210,38 @@ export class RelayLogin {
    * before it does anything, so this is safe for writes too. A sign-in the
    * relay refuses is answered with that refusal, in place of the request.
    */
-  readonly fetch = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+  readonly fetch = async (input: string | URL | Request, init: LoginRequest = {}): Promise<Response> => {
     // The credential goes to the configured relay only.
     const url = input instanceof Request ? input.url : String(input);
     if (!url.startsWith(`${this.base}/`)) return fetch(input, init);
     return this.used(() => this.signed(input, init));
   };
 
-  private async signed(input: string | URL | Request, init: RequestInit): Promise<Response> {
+  private async signed(input: string | URL | Request, init: LoginRequest): Promise<Response> {
     try {
+      // A fallback that this request itself causes is not asked about again.
+      const fellBackEarlier = this.now() < this.legacyUntil;
       const first = await this.credentialFor(init.signal);
       const res = await this.send(input, init, first);
-      if (!first.token || res.status !== 401) return this.explain(res);
+      if (res.status !== 401) return this.explain(res);
       const code = text((await jsonOf(res)).error_code);
+      if (!first.token) {
+        // The relay had no sign-in when it was asked, and now takes nothing
+        // else: ask once more without waiting for the hour.
+        if (code !== 'legacy_auth_disabled' || !fellBackEarlier) return this.explain(res);
+        this.legacyUntil = 0;
+        const next = await this.credentialFor(init.signal);
+        if (!next.token) return this.explain(res);
+        init.beforeRepeat?.();
+        return this.explain(await this.send(input, init, next));
+      }
       // A token of the other environment is of no use: the next call signs in again.
       if (code === 'token_wrong_env' && this.session?.token === first.token) this.session = undefined;
       if (code && !DEAD_TOKEN_CODES.includes(code)) return this.explain(res);
       if (this.session?.token === first.token) this.session = undefined;
-      return this.explain(await this.send(input, init, await this.credentialFor(init.signal)));
+      const next = await this.credentialFor(init.signal);
+      init.beforeRepeat?.();
+      return this.explain(await this.send(input, init, next));
     } catch (err) {
       if (err instanceof SignInRefused) return err.response();
       throw err;
@@ -255,8 +277,7 @@ export class RelayLogin {
       return errorResponse(401, 'legacy_auth_disabled', CLIENT_TOO_OLD);
     }
     if (body.error_code === 'token_wrong_env') {
-      return errorResponse(401, 'token_wrong_env',
-        `The access token belongs to another environment of the service. ${text(body.error_message) ?? ''}`.trim());
+      return errorResponse(401, 'token_wrong_env', 'The access token belongs to another environment of the service.');
     }
     return res;
   }
@@ -406,13 +427,14 @@ export class RelayLogin {
   private async refused(res: Response): Promise<SignInRefused> {
     const body = await jsonOf(res);
     const code = text(body.error_code) ?? (res.status === 429 ? 'rate_limited' : 'sign_in_failed');
-    const domain = text(body.domain);
+    // Both go into a text that a model reads: only an address and a host pass.
+    const domain = shaped(body.domain, HOST);
     const at = domain ? ` (relay ${domain})` : '';
     let message: string;
     if (code === 'bad_signature') {
       message = `Sign-in failed: the relay${at} did not accept the signature. Check the relay address and update TotalReclaw.`;
     } else if (code === 'smart_account_mismatch') {
-      const expected = text(body.expected);
+      const expected = shaped(body.expected, ADDRESS);
       message =
         `Sign-in failed: for this key the relay${at} works out another account` +
         `${expected ? ` (${expected})` : ''}. Check the relay address and your setup, and update TotalReclaw.`;
@@ -451,6 +473,11 @@ export class RelayLogin {
     }
   }
 }
+
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const HOST = /^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/;
+const shaped = (value: unknown, shape: RegExp): string | undefined =>
+  typeof value === 'string' && shape.test(value) ? value : undefined;
 
 /** `work`, unless the caller stops waiting first. The work itself goes on for the others. */
 function within<T>(work: Promise<T>, signal?: AbortSignal | null): Promise<T> {

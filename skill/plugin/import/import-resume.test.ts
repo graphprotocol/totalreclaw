@@ -49,6 +49,8 @@ async function pluginChild(mode: string): Promise<void> {
     realTimeout(fn, ms && ms >= 1000 && ms <= 30_000 ? 10 : ms, ...a)) as typeof setTimeout;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    // A relay without sign-in.
+    if (String(url).includes('/v1/auth/')) return new Response('{}', { status: 404 });
     if (url.includes('/v1/billing/status')) {
       return json({ tier: process.env.TEST_PLAN ?? 'pro', chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
     }

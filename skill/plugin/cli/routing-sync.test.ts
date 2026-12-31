@@ -87,6 +87,8 @@ async function run(argv: string[], billing: Billing, opts: { refuse?: string } =
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    // A relay without sign-in.
+    if (String(url).includes('/v1/auth/')) return new Response('{}', { status: 404 });
     if (url.includes('/v1/billing/status')) {
       r.billing.push({ url, auth: (init?.headers as Record<string, string>)?.Authorization });
       const answer: Answer = Array.isArray(billing) ? billing[Math.min(r.billing.length, billing.length) - 1] : billing;

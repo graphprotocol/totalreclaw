@@ -217,13 +217,23 @@ The owner key (a bundle's signing key) signs the relay's challenge (core `signLo
 every relay call carries the access token that comes back. The token stays in memory. A
 relay that answers 404 on the challenge route gets the sign-in with the auth key, as before,
 and so does an install whose core has no `signLogin` (a release must not ship such a core).
+A 404 is asked again after an hour, or at once when the relay answers `legacy_auth_disabled`
+to a later request: one new sign-in, and the request is repeated once. Without a sign-in the
+user is told to update.
 A write that the sign-in stops (refused, limited, or the relay not reached) is reported as
 not sent, with the reason; automatic capture keeps the facts and does not count a refusal.
 A process that had signed in and falls back registers its phrase account once first: a
 relay without sign-in knows only registered accounts.
 The shared table `tests/parity/fixtures/login-session-v1.json` is the contract: every client
 with sign-in runs it. In the code so far: the MCP server (`mcp/src/relay-login.ts`, no MCP
-imports); not released.
+imports) and the OpenClaw plugin, which holds a generated copy of that file
+(`skill/plugin/billing/relay-login.ts`, `skill/scripts/sync-forget.mjs`); not released. The
+plugin keeps one sign-in per account and process, adds it in `billing/relay.ts` (every relay
+request goes through it), and signs out at the gateway's stop and at the end of a command.
+While its sign-in is refused or the relay gives no answer, automatic capture asks no model
+and counts no failed try; it asks the relay again with pauses from 30 s to 30 min. The turns
+that wait are held as when no model can be used: in the gateway's memory, so a restart before
+the service is back loses what only the hooks had seen.
 
 ### Relay Read-Error Contract (#662)
 

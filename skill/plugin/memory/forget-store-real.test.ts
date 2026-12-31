@@ -23,6 +23,8 @@ let sends = 0;
 
 globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
+  // A relay without sign-in.
+  if (String(url).includes('/v1/auth/')) return new Response('{}', { status: 404 });
   const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
   const rpc = (result: unknown) => json({ jsonrpc: '2.0', id: 1, result });
   const word = `0x${'0'.repeat(24)}${'a'.repeat(40)}`;
