@@ -2673,6 +2673,7 @@ async function runOwnImport(
   }
   const owner = accountOwner();
   const [key, dedup, auth] = [encryptionKey, dedupKey, authKeyHex];
+  let first: typeof plan | undefined = plan;
   const noteQuota = (text: string): void => {
     if (!text.includes('quota_exceeded')) return;
     quotaRefusedAt = Date.now();
@@ -2686,7 +2687,12 @@ async function runOwnImport(
       guard: guardCore(),
       stateDir: nodePath.dirname(CREDENTIALS_PATH),
       eoa: accountAddress(CONFIG.recoveryPhrase),
-      plan: async () => plan,
+      // Read again after the question: the plan may have changed while the user read it.
+      plan: async () => {
+        const read = first ?? await getImportPlan();
+        first = undefined;
+        return read;
+      },
       existing: async () => {
         const all = await exportAllFacts(owner, auth, key, null);
         return { facts: all.facts, unreadable: all.unreadable, changed: all.changed };

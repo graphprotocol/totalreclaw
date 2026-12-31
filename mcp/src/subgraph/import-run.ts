@@ -18,7 +18,7 @@ import { liveDecayScore } from './decay.js';
 import type { FileMemory, ImportDeps, ImportResult, Item } from './import-own.js';
 import { encodeRecordKeyed, type FactPayload } from './protobuf.js';
 import { ClientTooOld, WriteRejected, refusalIn } from './refused.js';
-import { noteSend } from './import-last-send.js';
+import { watchSends } from './import-last-send.js';
 import { addsTo, formOf, Known, type Form, type StoredMemory } from './import-same.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { busyIn } from './relay-busy.js';
@@ -75,6 +75,8 @@ export interface ImportJob {
   waiting?: boolean;
   /** Waiting for the last import to show, before the account is read. */
   settling?: boolean;
+  /** Who else sends, from the moment the wait ended. */
+  sends?: ReturnType<typeof watchSends>;
   /** Ends a pause at once. */
   wake?: () => void;
   /** The last answer, once it has ended. */
@@ -274,6 +276,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     stored: 0, forgottenMeanwhile: 0, notStored: 0, cannotStore: 0, unconfirmed: 0, left: 0,
     forgotten: [], alreadyThere: 0, otherDetails: 0, notConfirmed: 0, promoted: [], leftOut: [],
   };
+  const sends = job.sends ?? watchSends(deps.stateDir, deps.eoa, deps.log);
   const queue = [...items];
   /** A first copy that is left out: the next one is looked at on its own. */
   const drop = (item: Item): void => {
@@ -342,7 +345,8 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
       break;
     }
     const entries = deps.forgotten.entries();
-    const cannotGoOn = !holdsLock() ? 'lock_lost' : deps.forgottenCannotRead() ? 'list_unreadable' : undefined;
+    const cannotGoOn = !holdsLock() ? 'lock_lost' : sends.others() ? 'other_sending'
+      : deps.forgottenCannotRead() ? 'list_unreadable' : undefined;
     if (cannotGoOn) {
       out.stopped = cannotGoOn;
       giveBack();
@@ -419,12 +423,15 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
         },
         // Noted before and after: the process can be killed while it waits.
         send: async (keep, blocked) => {
-          const note = (): void => noteSend(deps.stateDir, deps.eoa, (deps.now ?? Date.now)(), deps.log);
+          const note = (): void => sends.note((deps.now ?? Date.now)());
           note();
+          // Directly before the send. Nothing left: it is not an unconfirmed write.
+          if (sends.others()) throw Object.assign(new Error('Another import is sending.'), { userOpNotSent: true });
           // And while it goes on: a send can take minutes.
           const again = setInterval(note, NOTE_EVERY_MS);
           try {
-            return await deps.send(records.filter((_r, i) => keep(i)), payloads.filter((_p, i) => keep(i)), blocked);
+            return await deps.send(records.filter((_r, i) => keep(i)), payloads.filter((_p, i) => keep(i)),
+              blocked);
           } finally {
             clearInterval(again);
             note();
@@ -454,6 +461,11 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
       // Nothing of this chunk left the machine.
       again = groups.map((g) => g.item);
       error = err;
+    }
+    // Another program began to send: what did not leave goes back, and the run stops above.
+    if (error !== undefined && sends.others() && again.length > 0) {
+      queue.unshift(...again);
+      continue;
     }
     // A failed send is answered first; the model is tried again with what is left.
     if (noModel !== undefined && error === undefined) {

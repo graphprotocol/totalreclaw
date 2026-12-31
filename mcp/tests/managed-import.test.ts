@@ -1206,6 +1206,67 @@ describe('a new run soon after a send', () => {
     expect(sends).toBe(0);
   });
 
+  // Any other program (this server, Hermes, the OpenClaw plugin) shows itself by the same file.
+  const many = () =>
+    file(Array.from({ length: 30 }, (_v, i) => fact(i, { text: `Fact number ${i}. ${'zzz '.repeat(400)}` })));
+  const AGAIN = 'another program goes on sending an import';
+
+  test('another program that begins to send between two writes stops the run', async () => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    const base = timed();
+    const given: ImportDeps = {
+      ...base,
+      send: async (...args) => {
+        const result = await base.send(...args);
+        clock += 1;
+        note(String(clock)); // while or after the first write
+        clock += 1;
+        return result;
+      },
+    };
+    const { out } = await confirm(given, many());
+    expect(out).toMatchObject({ stopped: 'other_sending', complete: false, not_stored: 0, unconfirmed: 0 });
+    expect(out.message).toContain(AGAIN);
+    expect(sends).toBe(1);
+    expect(out.imported).toBe(sent.length);
+    expect(out.not_yet_imported).toBe(30 - sent.length);
+    // Its time stays: it is not written over.
+    expect(fs.readFileSync(lastSend(), 'utf8')).toBe(String(clock - 1));
+  });
+
+  test('one that begins before the first write leaves nothing sent', async () => {
+    const base = timed();
+    const given: ImportDeps = {
+      ...base,
+      embed: async (text) => {
+        note(String(clock));
+        return base.embed(text);
+      },
+    };
+    const { out } = await confirm(given, file([fact(1)]));
+    expect(out).toMatchObject({ stopped: 'other_sending', imported: 0, not_yet_imported: 1 });
+    expect(sends).toBe(0);
+  });
+
+  test('its own writes, one after the other, do not stop it', async () => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    const base = timed();
+    const given: ImportDeps = { ...base, send: async (...args) => ((clock += 1000), base.send(...args)) };
+    const { out } = await confirm(given, many());
+    expect(out).toMatchObject({ complete: true, imported: 30 });
+    expect(sends).toBeGreaterThan(1);
+  });
+
+  test('a finished run where everything was left out is a success with the true counts', async () => {
+    const given: ImportDeps = {
+      ...timed(),
+      writtenMeanwhile: () => ({ stored: [{ text: fact(1).text, type: 'claim' }], pending: [] }),
+    };
+    const { out } = await confirm(given, file([fact(1)]));
+    expect(out).toMatchObject({ success: true, finished: true, imported: 0, already_in_your_account: 1 });
+    expect(sends).toBe(0);
+  });
+
   test.each([['a time in the future', () => String(clock + 3_600_000)], ['no time', () => 'soon']])(
     'with %s in the file the run waits 60 seconds once',
     async (_what, text) => {
