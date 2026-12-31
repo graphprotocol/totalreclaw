@@ -185,6 +185,19 @@ function installMock(vault: Vault): MockCtl {
     ctl.maxInFlight = Math.max(ctl.maxInFlight, inFlight);
     try {
       await new Promise((r) => setTimeout(r, 1));
+      // A grouped request: one record for each alias, as if it were asked alone.
+      if (variables.t0) {
+        const data: Record<string, unknown> = {};
+        const parts: Array<Record<string, unknown>> = [];
+        for (let i = 0; variables[`t${i}`]; i++) {
+          const part = { trapdoors: variables[`t${i}`], owner: variables.owner, first: variables.first };
+          data[`c${i}`] = resolve(vault, query, part).data.blindIndexes;
+          parts.push(part);
+        }
+        const body = JSON.stringify({ data });
+        parts.forEach((part, i) => ctl.log.push({ kind: 'blind', query, variables: part, bytes: i ? 0 : Buffer.byteLength(body) }));
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
       const { kind, data } = resolve(vault, query, variables);
       if (kind === 'facts' && ctl.failFactsBatch?.(variables.ids)) {
         ctl.log.push({ kind, query, variables, bytes: 0 });
@@ -218,6 +231,9 @@ function replayOld(vault: Vault, log: Recorded[]) {
     const oldQuery = r.query.replace(/fact\s*\{[^}]*\}/, `fact { ${OLD_FACT_SELECTION} }`);
     const { data } = resolve(vault, oldQuery, r.variables);
     bytes += Buffer.byteLength(JSON.stringify({ data }));
+    // A tag asked alone whose page is full adds nothing to what its chunk gave.
+    const trapdoors = r.variables.trapdoors as string[];
+    if (trapdoors.length === 1 && data.blindIndexes.length >= (r.variables.first as number)) continue;
     for (const entry of data.blindIndexes) {
       if (entry.fact && entry.fact.isActive !== false && !results.has(entry.fact.id)) {
         results.set(entry.fact.id, entry.fact);

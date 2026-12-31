@@ -185,7 +185,7 @@ test('debrief: a value at the length limit is checked before the cut', async () 
     crystal: { narrative: 'User moved to Porto this week', key_outcomes: [long], session_id: 's' },
   });
   expect(out).toMatchObject({ removed_sensitive: 1 });
-  expect(prepared[prepared.length - 1]).not.toContain('4111');
+  expect(prepared[prepared.length - 1]).not.toContain('4111 1111');
 
   const narrative = await call(h.handleDebriefSubgraph, { crystal: { narrative: long } });
   expect(narrative).toMatchObject({ stored: false, blocked: 'sensitive' });

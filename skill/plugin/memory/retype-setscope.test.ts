@@ -278,6 +278,28 @@ function buildMockDeps(opts: {
   assert(typeof r.new_fact_id === 'string', 'cli retype success: new_fact_id set');
 }
 
+// Retype and set_scope hand the stored search vector to generateIndices.
+for (const parsed of [
+  { op: 'retype', factId: 'vec-1', newType: 'preference' },
+  { op: 'set_scope', factId: 'vec-1', newScope: 'work' },
+] as CurationParsedArgs[]) {
+  const deps = buildMockDeps({
+    existingV1Blob: buildV1ClaimBlob({
+      id: 'vec-1', text: 'My manager is Alice', type: 'claim', source: 'user',
+      createdAt: new Date().toISOString(), importance: 5, confidence: 0.9,
+    }),
+  });
+  const read = deps.fetchFactById;
+  deps.fetchFactById = async (id) => ({ ...(await read(id))!, encryptedEmbedding: 'stored-vector' });
+  let handed: string | null | undefined;
+  deps.generateIndices = async (_text, _names, stored) => {
+    handed = stored;
+    return { blindIndices: ['ab'.repeat(32)] };
+  };
+  const r = await runCurationOp(parsed, deps, FAST_CONFIRM_OPTS);
+  assert(r.ok === true && handed === 'stored-vector', `${parsed.op}: the stored vector is handed over`);
+}
+
 // CLI set_scope success → ok:true, new_scope set
 {
   const v1Blob = buildV1ClaimBlob({

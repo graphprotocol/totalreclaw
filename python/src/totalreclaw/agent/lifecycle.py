@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import functools
 import hashlib
 import logging
 import os
@@ -1133,6 +1134,21 @@ def _session_scope(relay, session_id_override: Optional[str]):
 
 
 
+def _one_store_cycle(fn: Callable) -> Callable:
+    """Run ``fn`` as one store cycle: its duplicate checks load each row once."""
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        # Not at module level: loading the plugin must not load the write stack.
+        from ..operations import sharing_payloads
+
+        with sharing_payloads():
+            return fn(*args, **kwargs)
+
+    return run
+
+
+@_one_store_cycle
 def auto_extract(
     state: "AgentState",
     mode: str = "turn",

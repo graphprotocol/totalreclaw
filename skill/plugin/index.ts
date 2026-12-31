@@ -186,7 +186,7 @@ import {
 } from './contradiction/contradiction-sync.js';
 import { isOwnerAddress, ownPayloadId, toPayloadId } from './subgraph/fact-ids.js';
 import { readKnownIds } from './subgraph/forget-read.js';
-import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, READ_FAILED_MESSAGE, PARTIAL_READ_MESSAGE, VaultReadError, fetchFactById, fetchFactByIdAnyState, assertKeyedFact, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
+import { searchSubgraph, searchSubgraphBroadened, sharingPayloads, getSubgraphFactCount, READ_FAILED_MESSAGE, PARTIAL_READ_MESSAGE, VaultReadError, fetchFactById, fetchFactByIdAnyState, assertKeyedFact, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
   validatePinArgs,
@@ -523,12 +523,12 @@ let turnsSinceLastExtraction = 0;
 let agentEndCaptures = false;
 /** What the hook tells the readers of the session files. */
 const hookWord = hookSays();
-/** The hook cannot store now; what it was given stays for a reader. */
 /** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
 const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
 // The first word is 'hold', which the other readers obey too: an outage, and a used-up allowance.
 /** Away also for a new user who cannot be registered yet. */
 const serviceGone = () => isServiceAway() || memoryUnreachable();
+/** The hook cannot store now; what it was given stays for a reader. */
 const hookStuck = () => hookWord.holds(quotaUsedUp() || isServiceAway(), nothingCanBeSaved() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any(isServiceAway()));
 /**
  * The service is away: the readers of the session files are told at once, and
@@ -2153,12 +2153,15 @@ const conversationStart = (messages: unknown[]): number =>
     return typeof at === 'number' && at > 0 ? [at / 1000] : [];
   }));
 
-/** One sign-in for all the requests of a store, also after the gateway's stop. */
-function storeExtractedFacts(...args: Parameters<typeof storeFacts>): ReturnType<typeof storeFacts> {
-  return holdingSessions(() => storeFacts(...args));
+/**
+ * One store cycle: one sign-in for all its requests, also after the gateway's
+ * stop, and the duplicate checks of its facts load each row once.
+ */
+function storeExtractedFacts(...args: Parameters<typeof storeFactBatch>): ReturnType<typeof storeFactBatch> {
+  return holdingSessions(() => sharingPayloads(() => storeFactBatch(...args)));
 }
 
-async function storeFacts(
+async function storeFactBatch(
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
   sourceOverride?: string,
