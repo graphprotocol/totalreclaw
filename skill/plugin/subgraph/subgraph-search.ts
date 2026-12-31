@@ -29,6 +29,7 @@
  *   same candidate list as before.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getSubgraphConfig } from './subgraph-store.js';
 import { CONFIG } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
@@ -299,6 +300,27 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+/** Rows one store cycle keeps at most: a few tens of MB of encrypted text. */
+export const sharedPayloads = { maxRows: 5000 };
+
+/** `rows` goes when the cycle ends: work it left running shares nothing. */
+const cycle = new AsyncLocalStorage<{ rows?: Map<string, SubgraphSearchFact> }>();
+
+/**
+ * Run one store cycle: its searches load each row's payload once. The index
+ * reads are unchanged and still say which rows count. The map holds encrypted
+ * rows only, by account, and is emptied when the cycle ends.
+ */
+export async function sharingPayloads<T>(store: () => Promise<T>): Promise<T> {
+  if (cycle.getStore()?.rows) return store();
+  const held: { rows?: Map<string, SubgraphSearchFact> } = { rows: new Map() };
+  try {
+    return await cycle.run(held, store);
+  } finally {
+    delete held.rows;
+  }
+}
+
 /**
  * Load each fact's payload once, in `ids` order. Ids whose fact is missing,
  * inactive, or whose batch failed drop out. A failed batch calls `onPartial`;
@@ -313,9 +335,18 @@ async function fetchFactPayloads(
   send: ReturnType<typeof searchSender>,
 ): Promise<SubgraphSearchFact[]> {
   if (ids.length === 0) return [];
+  const shared = cycle.getStore()?.rows;
+  const key = (id: string) => `${owner.toLowerCase()}/${id}`;
+  const payloads = new Map<string, SubgraphSearchFact>();
+  const missing: string[] = [];
+  for (const id of ids) {
+    const loaded = shared?.get(key(id));
+    if (loaded) payloads.set(id, loaded);
+    else missing.push(id);
+  }
   const batches: string[][] = [];
-  for (let i = 0; i < ids.length; i += FACT_FETCH_BATCH_SIZE) {
-    batches.push(ids.slice(i, i + FACT_FETCH_BATCH_SIZE));
+  for (let i = 0; i < missing.length; i += FACT_FETCH_BATCH_SIZE) {
+    batches.push(missing.slice(i, i + FACT_FETCH_BATCH_SIZE));
   }
   const failures: unknown[] = [];
   const pages = await mapWithConcurrency(batches, SEARCH_QUERY_CONCURRENCY, (batch) =>
@@ -326,10 +357,11 @@ async function fetchFactPayloads(
       authKeyHex,
     )), failures),
   );
-  const payloads = new Map<string, SubgraphSearchFact>();
   for (const page of pages) {
     for (const fact of page?.facts ?? []) {
-      if (fact && fact.isActive !== false) payloads.set(fact.id, fact);
+      if (!fact || fact.isActive === false) continue;
+      payloads.set(fact.id, fact);
+      if (shared && shared.size < sharedPayloads.maxRows) shared.set(key(fact.id), fact);
     }
   }
   if (failures.length > 0) {

@@ -86,6 +86,8 @@ const prompts: string[] = [];
 const asked: string[] = [];
 /** The tag list of each index query. */
 const tagLists: string[][] = [];
+/** The ids whose payload was loaded. */
+const loaded: string[] = [];
 
 globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -136,6 +138,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
     return json({ data: { blindIndexes: live.map((r) => ({ id: r.id, fact: { id: r.id } })) } });
   }
   const ids: string[] | undefined = body.variables?.ids;
+  if (ids && query.includes('encryptedBlob')) loaded.push(...ids);
   // The confirm after a pin: the new row is there at once.
   if (query.includes('blockNumber') && ids && !query.includes('KnownRows')) {
     return json({ data: { facts: [{ id: ids[0], owner: body.variables?.owner, isActive: true, blockNumber: '1' }] } });
@@ -430,6 +433,19 @@ await check('a search and the automatic recall send words and similarity tags in
     assert.equal(tags.length, words.length + 20, 'and one similarity tag for each table');
     assert.deepEqual(tags, [...tags].sort());
   }
+});
+
+await check('one batch loads each row once', async () => {
+  rows = [row(21, 'User sails on lakes'), row(22, 'User paints fences')];
+  extracted = ['User bakes rye bread', 'User fixes bicycles', 'User studies Portuguese'].map((text) => ({ text, type: 'claim', source: 'user', importance: 8, action: 'ADD' }));
+  const before = loaded.length;
+  await hooks.get('before_reset')!({ messages: [
+    { role: 'user', content: 'I bake rye bread, fix bicycles and study Portuguese' },
+    { role: 'assistant', content: 'Noted.' },
+  ] }, session);
+  const ids = loaded.slice(before);
+  // Once for the extraction's context, once for all three duplicate checks.
+  assert.deepEqual(ids.sort(), rows.flatMap((r) => [r.id, r.id]).sort());
 });
 
 await check('a copy of a forgotten memory in the index is no stored memory', async () => {

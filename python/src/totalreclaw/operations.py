@@ -12,9 +12,11 @@ import json
 import logging
 import re
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 
 logger = logging.getLogger(__name__)
@@ -261,6 +263,27 @@ def _grouped_search_query(count: int) -> str:
 SEARCH_QUERY_CONCURRENCY = 6
 # Fact payloads fetched per FACTS_BY_IDS_QUERY (~3.5 KB each).
 FACT_FETCH_BATCH_SIZE = 100
+#: Rows one store cycle keeps at most: a few tens of MB of encrypted text.
+MAX_SHARED_ROWS = 5000
+_SHARED_ROWS: ContextVar[Optional[dict]] = ContextVar("totalreclaw_shared_rows", default=None)
+
+
+@contextmanager
+def sharing_payloads() -> Iterator[None]:
+    """Run one store cycle: its searches load each row's payload once. The
+    index reads are unchanged and still say which rows count. The map holds
+    encrypted rows only, by account, and goes when the cycle ends: work it
+    left running shares nothing."""
+    if (_SHARED_ROWS.get() or {}).get("rows") is not None:
+        yield
+        return
+    held: dict = {"rows": {}}
+    token = _SHARED_ROWS.set(held)
+    try:
+        yield
+    finally:
+        _SHARED_ROWS.reset(token)
+        held["rows"] = None
 
 
 @dataclass(frozen=True)
@@ -1359,6 +1382,12 @@ async def search_facts(
         logger.warning("Broadened search failed (owner=%s): %s", owner, e)
         last_error = e
 
+    # Rows with vectors, loaded earlier in this store cycle.
+    shared = (_SHARED_ROWS.get() or {}).get("rows") if include_embeddings else None
+    if shared is not None:
+        for fid in hit_ids:
+            if (owner, fid) in shared:
+                payloads.setdefault(fid, shared[owner, fid])
     missing = [fid for fid in hit_ids if fid not in payloads]
     id_batches = [
         missing[i : i + FACT_FETCH_BATCH_SIZE]
@@ -1390,6 +1419,8 @@ async def search_facts(
         for fact in rows:
             if fact and fact.get("isActive", True):
                 payloads.setdefault(fact["id"], fact)
+                if shared is not None and len(shared) < MAX_SHARED_ROWS:
+                    shared[owner, fact["id"]] = fact
 
     if last_error is not None:
         note_lost()

@@ -41,6 +41,7 @@ from .extraction import (
     extract_facts_llm,
     heuristic_fallback_facts,
 )
+from ..operations import sharing_payloads
 from .contradiction import detect_and_resolve_contradictions
 from .llm_client import detect_llm_config, _hermes_install
 from .same_fact_judge_runner import (
@@ -1133,6 +1134,7 @@ def _session_scope(relay, session_id_override: Optional[str]):
 
 
 
+@sharing_payloads()  # one store cycle: its duplicate checks load each row once
 def auto_extract(
     state: "AgentState",
     mode: str = "turn",

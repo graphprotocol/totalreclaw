@@ -79,7 +79,7 @@ import {
 } from './subgraph/credentials.js';
 import type { UnusableCredentials } from './dispatch.js';
 import { bundleVaultToBuffers, redactedBundleSummary, type DerivedBundleV1 } from './subgraph/bundle.js';
-import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, lookupFactIndexScheme, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
+import { searchSubgraph, searchSubgraphBroadened, sharingPayloads, getOwnerFactCount, lookupFactById, lookupFactIndexScheme, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
 import { createIndexSchemeLookup } from './subgraph/index-scheme-guard.js';
 import {
   RelayReadBlocked,
@@ -971,7 +971,12 @@ async function loadDedupCandidates(
 /**
  * Handle remember in subgraph mode: encrypt, generate indices, submit on-chain.
  */
-async function handleRememberSubgraph(
+/** One store cycle: the duplicate checks of its facts load each row once. */
+function handleRememberSubgraph(...args: Parameters<typeof rememberInCycle>): ReturnType<typeof rememberInCycle> {
+  return sharingPayloads(() => rememberInCycle(...args));
+}
+
+async function rememberInCycle(
   state: SubgraphState,
   args: unknown,
   opts: { internalAuto?: boolean; onWriteFailure?: (failure: WriteFailure) => void } = {},
@@ -1749,7 +1754,11 @@ function summaryDepsFor(state: SubgraphState): SummaryDeps {
  * Follows the same pipeline as handleRememberSubgraph but simpler:
  * no dedup (debrief items are high-level summaries), source 'mcp_debrief'.
  */
-async function handleDebriefSubgraph(
+function handleDebriefSubgraph(...args: Parameters<typeof debriefInCycle>): ReturnType<typeof debriefInCycle> {
+  return sharingPayloads(() => debriefInCycle(...args));
+}
+
+async function debriefInCycle(
   state: SubgraphState,
   args: unknown,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
