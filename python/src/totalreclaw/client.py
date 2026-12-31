@@ -328,6 +328,15 @@ class BatchIds(list):
         )
 
 
+def _sign_in_behind(error: Optional[BaseException]) -> Optional[SignInFailed]:
+    """The sign-in failure that *error* came from, or None."""
+    for _ in range(10):
+        if error is None or isinstance(error, SignInFailed):
+            return error
+        error = error.__cause__
+    return None
+
+
 class BatchStoreError(RuntimeError):
     """:meth:`TotalReclaw.remember_batch` could not store one or more groups,
     for a reason other than the write quota (#753).
@@ -362,12 +371,15 @@ class BatchStoreError(RuntimeError):
         not_stored: Optional[list[int]] = None,
         refused: Optional[list[int]] = None,
         too_old: Optional[RelayClientTooOld] = None,
+        sign_in: Optional[SignInFailed] = None,
         payload_refused: Optional[list[tuple[list[int], RelayPayloadRefused]]] = None,
     ):
         super().__init__(message)
         #: The relay refused this client as too old. The group errors are only
         #: text in the message, so the type is carried here.
         self.too_old = too_old
+        #: A sign-in that stood in the way, for the same reason.
+        self.sign_in = sign_in
         #: ``(positions, error)`` per send that the relay refused for its
         #: payload (400, or too large). Nothing of it was sent.
         self.payload_refused = list(payload_refused or [])
@@ -1438,6 +1450,7 @@ class TotalReclaw:
                 f"remember_batch: nothing was sent: {e}",
                 [None] * len(facts),
                 unsent=list(range(len(facts))),
+                sign_in=_sign_in_behind(e),
             )
             if getattr(e, "nothing_sent", False) is True:
                 failed.nothing_sent = True
@@ -1459,6 +1472,7 @@ class TotalReclaw:
         too_old: list[RelayClientTooOld] = []
         payload_refused: list[tuple[list[int], RelayPayloadRefused]] = []
         busy: list[BaseException] = []  # a 429 with nothing sent
+        signed_out: list[SignInFailed] = []
         from .imports.relay_wait import refused_wait
 
         if on_lost is None:
@@ -1534,6 +1548,10 @@ class TotalReclaw:
         async def _operation(group: list[dict]) -> list[str]:
             try:
                 return await _store_group(group)
+            except Exception as e:
+                if (refusal := _sign_in_behind(e)) is not None:
+                    signed_out.append(refusal)
+                raise
             finally:
                 if on_operation:  # after each one, whatever it came to
                     on_operation()
@@ -1569,6 +1587,7 @@ class TotalReclaw:
                 not_stored=sorted(set(not_stored)),
                 refused=sorted(set(refused)),
                 too_old=too_old[0] if too_old else None,
+                sign_in=signed_out[-1] if signed_out else None,
                 payload_refused=payload_refused,
             )
             failed.refusing_all = bool(max_single_refusals and single_refusals >= max_single_refusals)

@@ -16,6 +16,7 @@ import type { FactPayload } from '../src/subgraph/protobuf';
 import { keyAuth } from './helpers/key-auth';
 import { indexHandlers } from './helpers/index-handlers';
 import { ClientTooOld, WriteRejected } from '../src/subgraph/refused';
+import { SignInFailed } from '../src/relay-login';
 
 const KEY = Buffer.alloc(32, 7);
 const OWNER = '0xabc0000000000000000000000000000000000001';
@@ -337,6 +338,16 @@ describe('a long import goes on in the background', () => {
     expect(sends).toBe(3);
     expect(out).toMatchObject({ complete: false, imported: 0, stopped: 'failed', not_yet_imported: 40 });
     expect(out.message).toContain('Keep the file and import it again');
+  });
+
+  test('a refused sign-in says why the run stopped', async () => {
+    sendFails = () => new SignInFailed('TotalReclaw sign-in was refused (test).');
+    const at = file(Array.from({ length: 40 }, (_v, i) => fact(i)));
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    const out = await both(at);
+    expect(out).toMatchObject({ complete: false, imported: 0, stopped: 'failed' });
+    expect(out.message).toContain('TotalReclaw sign-in was refused (test). 0 are imported');
+    expect(out.message).not.toContain('3 failed tries');
   });
 
   test('a busy service only makes it wait', async () => {

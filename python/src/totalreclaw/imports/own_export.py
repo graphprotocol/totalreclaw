@@ -1017,6 +1017,8 @@ def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, mo
             f"The memory service refused the memories that were sent. {stored} are stored. "
             "Keep the file and try again later."
         )
+    elif getattr(error, "sign_in", None) is not None:
+        message = f"{error.sign_in} {stored} are stored."
     elif background:
         message = f"{stored} are stored; the import stopped before the end."
     elif failed:
