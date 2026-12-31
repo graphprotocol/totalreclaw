@@ -15,6 +15,7 @@ import httpx
 import pytest
 import totalreclaw_core
 
+from totalreclaw.relay_login import SignInFailed
 from totalreclaw import operations, pii
 from totalreclaw.client import TotalReclaw
 from totalreclaw.crypto import encrypt
@@ -843,6 +844,21 @@ def test_a_copy_waits_for_the_first_one_to_be_stored(env, monkeypatch):
     _, done = _import(env, _file(_OBOE, _OBOE))
     assert done["repeated_in_file"] == 0 and done["not_stored"] == 1 and done["not_yet_imported"] == 1
     assert not done["complete"] and not done["finished"]
+
+
+def test_a_refused_sign_in_says_why_the_import_stopped(env, monkeypatch):
+    refusal = SignInFailed(
+        httpx.Response(401, request=httpx.Request("POST", "https://relay.test/v1/auth/session")),
+        "bad_signature", "https://relay.test",
+    )
+
+    async def refused(**kw):
+        raise NothingSentError(str(refusal)) from refusal
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", refused)
+    _, done = _import(env, _file(_OBOE))
+    assert done["message"].startswith("TotalReclaw sign-in failed (HTTP 401 bad_signature)."), done["message"]
+    assert "0 are stored." in done["message"]
 
 
 def test_a_check_that_takes_too_long_refuses(env, monkeypatch):
