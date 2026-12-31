@@ -32,6 +32,7 @@ import asyncio
 import contextlib
 import contextvars
 import logging
+import re
 import math
 import os
 import threading
@@ -454,6 +455,15 @@ def _parse_resets_at(raw: Any) -> Optional[datetime]:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _refusal_word(data: dict) -> str:
+    """What a model may read of a refusal: a code of the usual form, never the
+    service's own text."""
+    code = data.get("error_code")
+    if isinstance(code, str) and re.fullmatch("[A-Za-z0-9_]{1,64}", code):
+        return code
+    return "no checkout page came back"
 
 
 def _retry_after_seconds(resp: httpx.Response, body: Optional[dict]) -> Optional[float]:
@@ -1352,8 +1362,7 @@ class RelayClient:
         # raise a readable error instead of a bare ``KeyError: 'checkout_url'``.
         checkout_url = data.get("checkout_url")
         if not checkout_url:
-            detail = data.get("error_message") or data.get("error_code") or "relay returned no checkout_url"
-            raise RuntimeError(f"relay checkout failed: {detail}")
+            raise RuntimeError(f"relay checkout failed: {_refusal_word(data)}")
         # ``session_id`` is optional — the relay does not send it.
         return CheckoutResponse(checkout_url=checkout_url, session_id=data.get("session_id"))
 
@@ -1376,8 +1385,7 @@ class RelayClient:
         data = resp.json()
         checkout_url = data.get("checkout_url")
         if not checkout_url:
-            detail = data.get("error_message") or data.get("error_code") or "relay returned no checkout_url"
-            raise RuntimeError(f"relay top-up failed: {detail}")
+            raise RuntimeError(f"relay top-up failed: {_refusal_word(data)}")
         return CheckoutResponse(checkout_url=checkout_url, session_id=data.get("session_id"))
 
     async def close(self):

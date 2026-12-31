@@ -46,8 +46,6 @@ WAIT_OUTSIDE_CALL_S = 60.0
 FLIGHT_LOST_S = 90.0
 #: How long signing out may take.
 LOGOUT_TIMEOUT_S = 1.0
-#: Pauses before the relay is asked again when it cannot verify the account.
-#: Not made inside a tool call, which they would make longer.
 
 # The sessions this process opened and has not closed: token -> relay URL.
 _open: dict[str, str] = {}
@@ -76,6 +74,9 @@ class SignInFailed(httpx.HTTPStatusError):
                 hint += f" The relay expects the account {expected}."
         elif code == "token_wrong_env":
             hint = f" The session is for another environment than the relay at {host}."
+        # Read by a model: of the service's words only a code of this form.
+        if code is not None and not re.fullmatch("[a-z0-9_]{1,64}", code):
+            code = None
         super().__init__(
             f"TotalReclaw sign-in failed (HTTP {resp.status_code}"
             f"{' ' + code if code else ''}).{hint}",
@@ -182,27 +183,50 @@ class RelayLogin:
         A sign-in that fails then is raised with ``refused_before_send``.
         ``sending(False)`` says that the relay turned the request away, and
         ``sending(True)`` that it goes out again."""
+        fell_back_earlier = self._clock() < self._fallback_until
         token = await self._current_token()
         value = f"Bearer {token}" if token else self._recovery_header()
         resp = await request({**headers, "Authorization": value} if value else dict(headers))
-        if token is None or resp.status_code != 401:
+        if getattr(resp, "status_code", None) != 401:
             return resp
         code = error_code(resp)
+        if token is None:
+            # The relay had no sign-in when it was asked, earlier, and now takes
+            # nothing else: ask once more, without waiting for the hour.
+            if code != "legacy_auth_disabled" or not fell_back_earlier or not self._able():
+                return resp
+            with self._lock:
+                self._fallback_until = 0.0
+            return await self._repeat(request, headers, sending, resp)
         if code == "token_wrong_env":
             self.invalidate(token)
             raise SignInFailed(resp, code, self.relay_url)
         if code is not None and code not in SESSION_ENDED:
             return resp
+        self.invalidate(token)
+        return await self._repeat(request, headers, sending, resp)
+
+    async def _repeat(
+        self,
+        request: Callable[[dict], Awaitable[httpx.Response]],
+        headers: dict,
+        sending: Optional[Callable[[bool], Any]],
+        refused: httpx.Response,
+    ) -> httpx.Response:
+        """The one repeat of a request the relay turned away. ``refused`` is
+        returned when there is no sign-in to repeat it with."""
+        wants_token = error_code(refused) == "legacy_auth_disabled"
         if sending is not None:
             sending(False)
-        self.invalidate(token)
         try:
             value = await self.header()
         except Exception as exc:
             exc.refused_before_send = True  # type: ignore[attr-defined]
             raise
+        if wants_token and self._token is None:
+            return refused
         if sending is not None:
-            sending(True)
+            sending(True)  # may refuse: what it would send is forgotten by now
         return await request({**headers, "Authorization": value} if value else dict(headers))
 
     async def _current_token(self) -> Optional[str]:

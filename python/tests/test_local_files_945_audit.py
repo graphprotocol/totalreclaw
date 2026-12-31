@@ -11,6 +11,7 @@ import stat
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import totalreclaw_core
@@ -85,14 +86,24 @@ def test_a_claimed_batch_stays_in_the_file_until_it_is_discarded(state):
 
 
 def test_an_old_claim_is_void_and_a_long_batch_stays_claimed(state, monkeypatch):
+    # The claim's age is read from a clock of this test, so that a busy machine
+    # cannot make a claim look old.
+    now = [time.time()]
+    monkeypatch.setattr(pd, "time", SimpleNamespace(
+        time=lambda: now[0], monotonic=time.monotonic,
+        strftime=time.strftime, gmtime=time.gmtime))
     add()
     (batch,) = claim()
-    monkeypatch.setattr(pd, "CLAIM_TTL_S", 0.3)
-    monkeypatch.setattr(pd, "CLAIM_REFRESH_S", 0.05)
+    monkeypatch.setattr(pd, "CLAIM_REFRESH_S", 0.01)
     with pd.holding(batch["token"], vault=VAULT):
-        time.sleep(0.6)
+        for _ in range(3):  # together far longer than a claim lasts
+            now[0] += pd.CLAIM_TTL_S * 0.9
+            give_up = time.monotonic() + 60
+            while records(state)[0]["claim"] != now[0]:
+                assert time.monotonic() < give_up, "the claim was not refreshed"
+                time.sleep(0.01)
         assert claim() == []
-    time.sleep(0.4)
+    now[0] += pd.CLAIM_TTL_S + 1
     assert [b["messages"] for b in claim()] == [msgs()]
 
 
