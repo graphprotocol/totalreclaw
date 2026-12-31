@@ -57,6 +57,7 @@ jobs:
               - '.claude-plugin/**'
             app:
               - 'app/**'
+              - 'tests/parity/fixtures/login-session-v1.json'
             plugin:
               - 'skill/**'
               - 'mcp/src/**'
