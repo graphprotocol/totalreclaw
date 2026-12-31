@@ -13,6 +13,7 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { xchacha20poly1305 } from "@noble/ciphers/chacha";
 import { DerivedKeys } from "./types";
+import { ServiceError } from "./pageError";
 
 const BIP44_PATH = "m/44'/60'/0'/0/0";
 const DEFAULT_CHAIN_ID = 100; // Gnosis mainnet — both tiers since ops-1
@@ -140,11 +141,11 @@ async function fetchSmartAccountAddress(
   const response = await fetch(url);
   if (!response.ok) {
     const body = await response.text().catch(() => "");
-    throw new Error(`smart-account derivation failed (${response.status}): ${body}`);
+    throw new ServiceError("E4", `smart-account derivation failed (${response.status}): ${body}`);
   }
   const json = (await response.json()) as { smart_account?: string };
   if (!json.smart_account || !/^0x[0-9a-fA-F]{40}$/.test(json.smart_account)) {
-    throw new Error("smart-account response missing valid address");
+    throw new ServiceError("E4", "smart-account response missing valid address");
   }
   return json.smart_account.toLowerCase();
 }

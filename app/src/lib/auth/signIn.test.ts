@@ -180,7 +180,8 @@ describe("signIn", () => {
   });
 
   const toldUs = (code: string) =>
-    `Sign-in failed. Reload the page and try again. If it keeps happening, please tell us and give this code: ${code}.`;
+    // No "reload": the set-up page holds the phrase, and a reload drops it.
+    `Sign-in failed. Try again in a moment. If it keeps happening, please tell us and give this code: ${code}.`;
 
   it("says S1 on bad_signature, names the service in the console only, and does not try again", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -283,6 +284,11 @@ describe("signIn", () => {
     fetchMock.mockResolvedValueOnce(refusal(429, "rate_limited", { retry_after: 300 }));
     await failure();
     expect(signInPause()).toBe(0);
+  });
+
+  it.each(["constructor", "__proto__", "toString"])("takes %s for an unknown error code", async (code) => {
+    fetchMock.mockResolvedValueOnce(challenge()).mockResolvedValueOnce(refusal(401, code));
+    expect((await failure()).message).toBe("Sign-in failed. Try again in a moment.");
   });
 
   it("copes with a mismatch that names no account", async () => {

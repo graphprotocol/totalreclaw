@@ -5,6 +5,7 @@
  */
 import { get, set, del, delMany, keys, createStore, promisifyRequest } from "idb-keyval";
 import type { WrappedKey } from "../auth/wrap";
+import { PageError } from "../pageError";
 
 export interface VaultRecord {
   v: 1;
@@ -129,7 +130,7 @@ export async function hasAnyVault(): Promise<boolean> {
 }
 
 /** Thrown instead of storing a second vault beside a live one. */
-export class OtherVaultOnDeviceError extends Error {
+export class OtherVaultOnDeviceError extends PageError {
   constructor() {
     super(
       "This device already has a different vault. Unlock that one, or use “Forget this device” on the unlock page first. You need its recovery phrase to open it again.",

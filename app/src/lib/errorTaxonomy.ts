@@ -9,6 +9,7 @@
 import { PrfUnsupportedError } from "./auth/passkey";
 import { SignInError } from "./auth/signIn";
 import { OtherVaultOnDeviceError } from "./vault/idb";
+import { ServiceError } from "./pageError";
 
 export type UnlockErrorKind =
   | "cancelled"
@@ -16,6 +17,7 @@ export type UnlockErrorKind =
   | "unwrap-failed"
   | "other-vault"
   | "sign-in"
+  | "service"
   | "offline"
   | "unknown";
 
@@ -41,6 +43,10 @@ export function mapUnlockError(e: unknown): MappedUnlockError {
   }
   if (e instanceof OtherVaultOnDeviceError) {
     return { kind: "other-vault", message: e.message };
+  }
+  // A request failed, so this is not about the record or the phrase.
+  if (e instanceof ServiceError) {
+    return { kind: "service", message: e.message };
   }
   // Cancellation / timeout: the DOMException the WebAuthn API throws, or the
   // existing null-credential path in passkey.ts, which raises a plain Error

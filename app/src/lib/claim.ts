@@ -24,6 +24,7 @@
  */
 import { storedCreatedAt } from "./memoryDate";
 import type { MemoryScope, MemoryTypeV1, PinStatus } from "./types";
+import { PageError } from "./pageError";
 
 /** The single core export this module needs (injected for testability). */
 export interface ClaimValidator {
@@ -81,7 +82,7 @@ export function rebuildClaimJson(
     typeof source.type !== "string" ||
     typeof source.source !== "string"
   ) {
-    throw new Error(
+    throw new PageError(
       "This memory was written in a pre-v1 format the web app can't rewrite. " +
         "Use a TotalReclaw agent to edit it.",
     );
