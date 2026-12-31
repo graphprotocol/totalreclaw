@@ -13,14 +13,16 @@ const STEP_MS = 5_000;
 export const lastSendFile = (stateDir: string, eoa: string): string =>
   path.join(stateDir, `import-last-send-${eoa.toLowerCase()}`);
 
-export function noteSend(file: string, now: number): void {
+export function noteSend(file: string, now: number): boolean {
   const temp = `${file}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(temp, String(Math.floor(now)), { mode: 0o600 });
     fs.renameSync(temp, file);
+    return true;
   } catch {
     // The import goes on; a rerun within a minute may store the last batch twice.
+    return false;
   }
 }
 
@@ -31,6 +33,23 @@ function read(file: string): string | null {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'ENOENT' ? null : '';
   }
+}
+
+/**
+ * One run's view of the file: what it held when the run's wait ended, then what
+ * the run wrote. Anything else means another program is sending an import, and
+ * the run stops before its next send. It does not write over that program's time.
+ */
+export function watchSends(file: string) {
+  let expected = read(file);
+  let seen = false;
+  const others = (): boolean => (seen ||= read(file) !== expected);
+  return {
+    others,
+    note(now: number): void {
+      if (!others() && noteSend(file, now)) expected = String(Math.floor(now));
+    },
+  };
 }
 
 /** Until when to wait. A time in the future, or a file that cannot be read: a minute from now. */

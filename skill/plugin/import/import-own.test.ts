@@ -126,6 +126,46 @@ const manyFile = write('many.json', many);
   assert.ok(!(await run(part, manyFile)).notes!.includes(line));
 }
 
+// Any other program (the MCP server, Hermes, a second gateway) shows itself by the same file.
+{
+  let now = Date.parse('2026-10-01T00:00:00Z');
+  const w = world({ now: () => ++now });
+  const file = path.join(stateDir, `import-last-send-${w.deps.eoa}`);
+  const send = w.deps.send;
+  let written = '';
+  w.deps.send = async (payloads, beforeSend) => {
+    const result = await send(payloads, beforeSend);
+    written = String(++now);
+    fs.writeFileSync(file, written); // it begins to send
+    return result;
+  };
+  const out = await run(w, manyFile);
+  assert.equal(w.sends, 1, 'nothing more is sent');
+  assert.equal(fs.readFileSync(file, 'utf8'), written, 'its time is not written over');
+  assert.deepEqual([out.imported, out.not_stored, out.unconfirmed, out.complete], [w.stored.length, 0, 0, false]);
+  assert.equal(out.not_yet_imported, 70 - w.stored.length);
+  assert.match(out.message, /Another program is sending an import\./);
+
+  // Before the first send: nothing leaves.
+  const early = world({ now: () => ++now });
+  early.deps.embed = async () => {
+    fs.writeFileSync(path.join(stateDir, `import-last-send-${early.deps.eoa}`), String(++now));
+    return [1, 0, 0];
+  };
+  const none = await run(early, manyFile);
+  assert.deepEqual([early.sends, none.imported, none.not_yet_imported], [0, 0, 70]);
+}
+
+// The plan is read again after the question; an account that cannot be written to by then stops it.
+{
+  let reads = 0;
+  const w = world({
+    plan: async () => ({ tier: 'free', limit: 250, used: 0, ...(++reads > 1 ? { routingProblem: 'No route.' } : {}) }),
+  });
+  const out = await run(w, manyFile);
+  assert.deepEqual([out.success, out.message, w.sends, reads], [false, 'No route.', 0, 2]);
+}
+
 // Nothing is written without a yes.
 {
   const w = world();
