@@ -28,6 +28,7 @@ const TAGS = ['common', 'm2', 'm3', 'aaa-rare', 'm5'];
 // Newest-first is by row id, which starts with the tag: the rare row is last.
 const ROWS = [
   ...Array.from({ length: 100 }, (_, i) => ({ id: `common:${String(i).padStart(3, '0')}`, hash: 'common', fact: `f${i}` })),
+  ...Array.from({ length: 10 }, (_, i) => ({ id: `m2:${i}`, hash: 'm2', fact: `g${i}` })),
   { id: 'aaa-rare:x', hash: 'aaa-rare', fact: 'rare' },
 ];
 
@@ -70,7 +71,7 @@ check(ids.length === 21, 'the tag whose own page is full adds nothing');
 ids = await search(TAGS, 1000);
 check(ids.includes('rare') && singles().length === 0, 'no extra query when the walk reads the whole chunk');
 
-ids = await search(['aaa-rare', 'm2'], 10);
+ids = await search(['aaa-rare', 'm3'], 10);
 check(ids.join() === 'rare' && asked.length === 1, 'no extra query when no page is full');
 
 failSingle = true;

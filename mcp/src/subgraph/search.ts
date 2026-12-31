@@ -39,6 +39,7 @@ import {
   classifySubgraphError,
   clearReadBlock,
   getReadBlock,
+  refusalsSoFar,
   setReadBlock,
 } from './read-block.js';
 import { lookupIds, rowsByPayloadId, selectFactRow, toPayloadId } from './fact-ids.js';
@@ -92,13 +93,14 @@ async function gqlQuery<T>(
   walletAddress: string,
   authKeyHex?: string,
   timeoutMs = QUERY_TIMEOUT_MS,
-  /** A grouped query: every alias must have its list, and `errors` none. */
+  /** A grouped query: every alias `c0`.. must have its list. */
   aliases = 0,
 ): Promise<T> {
   const paused = getReadBlock(walletAddress);
   if (paused) throw paused.error;
   try {
     const headers = buildSubgraphHeaders({ walletAddress, authKeyHex });
+    const sentAt = refusalsSoFar();
     const response = await relayFetch(endpoint, {
       method: 'POST',
       headers,
@@ -112,16 +114,17 @@ async function gqlQuery<T>(
       else console.error(`[search] gqlQuery HTTP ${response.status}: ${bodyText.slice(0, 200) || 'no body'}`);
       throw err;
     }
-    clearReadBlock(walletAddress);
+    clearReadBlock(walletAddress, sentAt);
     const json = await response.json() as { data?: T; errors?: unknown[] };
     if (json.errors) {
       console.error(`[search] gqlQuery GraphQL errors:`, JSON.stringify(json.errors));
     }
     // Every query asks for a list: `data` without one, or `errors` with a missing field, is a failed read.
-    const values = Object.values((json.data ?? {}) as Record<string, unknown>);
-    const whole = aliases
-      ? !json.errors && values.filter(Array.isArray).length === aliases
-      : values.some(Array.isArray) && !(json.errors && values.some((v) => v == null));
+    const data = (json.data ?? {}) as Record<string, unknown>;
+    const failed = Array.isArray(json.errors) ? json.errors.length > 0 : !!json.errors;
+    const whole = !failed && (aliases
+      ? Array.from({ length: aliases }, (_, i) => data[`c${i}`]).every(Array.isArray)
+      : Object.values(data).some(Array.isArray));
     if (!json.data || !whole) {
       console.error(`[search] gqlQuery returned no data, full response:`, JSON.stringify(json).slice(0, 500));
       throw new RelayReadFailed('TotalReclaw relay read failed: the answer had no data');
@@ -299,6 +302,37 @@ function isFinal(failure: RelayReadError): boolean {
   return [401, 403, 426, 429].includes(failure.statusCode);
 }
 
+/**
+ * The requests of one search: at most SEARCH_QUERY_CONCURRENCY at once. After a
+ * refusal nothing more is sent; after no answer in time, no more index reads
+ * (the rows already found are still loaded).
+ */
+function searchSender() {
+  let free = SEARCH_QUERY_CONCURRENCY;
+  const waiting: Array<() => void> = [];
+  let refused: RelayReadError | undefined;
+  let silent: RelayReadError | undefined;
+  return async <T>(index: boolean, read: () => Promise<T>): Promise<T> => {
+    while (free === 0) await new Promise<void>((resolve) => waiting.push(resolve));
+    const stopped = refused ?? (index ? silent : undefined);
+    if (stopped) {
+      waiting.shift()?.();
+      throw stopped;
+    }
+    free--;
+    try {
+      return await read();
+    } catch (err) {
+      if (err instanceof RelayReadError && !(err instanceof RelayReadFailed) && isFinal(err)) refused ??= err;
+      else if (err instanceof RelayReadFailed && err.timedOut) silent ??= err;
+      throw err;
+    } finally {
+      free++;
+      waiting.shift()?.();
+    }
+  };
+}
+
 /** Pagination query — cursor-based using id_gt, ascending for deterministic walk.
  *  T322: Added `fact_: { isActive: true }` to match SEARCH_QUERY filtering. Ids only. */
 const PAGINATE_QUERY = `
@@ -393,8 +427,9 @@ async function fetchFactPayloads(
   subgraphUrl: string,
   owner: string,
   ids: string[],
-  authKeyHex?: string,
-  onPartial?: () => void,
+  authKeyHex: string | undefined,
+  onPartial: (() => void) | undefined,
+  send: ReturnType<typeof searchSender>,
 ): Promise<SubgraphSearchFact[]> {
   if (ids.length === 0) return [];
   const batches: string[][] = [];
@@ -404,13 +439,13 @@ async function fetchFactPayloads(
   const failures: RelayReadError[] = [];
   const pages = await mapWithConcurrency(batches, SEARCH_QUERY_CONCURRENCY, (batch) =>
     keepFailure(
-      gqlQuery<{ facts?: SubgraphSearchFact[] }>(
+      send(false, () => gqlQuery<{ facts?: SubgraphSearchFact[] }>(
         subgraphUrl,
         FACTS_BY_IDS_QUERY,
         { ids: batch, owner, first: batch.length },
         owner,
         authKeyHex,
-      ),
+      )),
       failures,
     ),
   );
@@ -480,13 +515,13 @@ export async function searchSubgraph(
   let answered = false;
   // After one group that failed, the rest is asked one chunk at a time.
   let groupFailed = false;
-  const timedOut = () => chunkFailures.some((f) => f instanceof RelayReadFailed && f.timedOut);
+  const send = searchSender();
 
   async function ask(chunk: string[]): Promise<BlindIndexEntry[]> {
-    // A relay that did not answer in time: the chunks still waiting would only add to the wait.
-    if (timedOut()) return [];
     const json = await keepFailure(
-      gqlQuery<SearchResponse>(subgraphUrl, SEARCH_QUERY, { trapdoors: chunk, owner, first: pageSize }, owner, authKeyHex),
+      send(true, () => gqlQuery<SearchResponse>(
+        subgraphUrl, SEARCH_QUERY, { trapdoors: chunk, owner, first: pageSize }, owner, authKeyHex,
+      )),
       chunkFailures,
     );
     if (json) answered = true;
@@ -494,17 +529,18 @@ export async function searchSubgraph(
   }
 
   async function askGroup(group: string[][]): Promise<BlindIndexEntry[][]> {
-    if (group.length > 1 && !groupFailed && !timedOut()) {
+    if (group.length > 1 && !groupFailed) {
       const variables: Record<string, unknown> = { owner, first: pageSize };
       group.forEach((chunk, i) => (variables[`t${i}`] = chunk));
       try {
-        const data = await gqlQuery<Record<string, BlindIndexEntry[]>>(
+        const data = await send(true, () => gqlQuery<Record<string, BlindIndexEntry[]>>(
           subgraphUrl, groupedSearchQuery(group.length), variables, owner, authKeyHex, QUERY_TIMEOUT_MS, group.length,
-        );
+        ));
         answered = true;
         return group.map((_, i) => data[`c${i}`]);
       } catch (err) {
-        if (!(err instanceof RelayReadError)) throw err;
+        // A read denial is the answer of the whole search, not of one group.
+        if (!(err instanceof RelayReadError) || err instanceof RelayReadBlocked) throw err;
         if (isFinal(err)) {
           chunkFailures.push(err);
           return group.map(() => []);
@@ -545,13 +581,13 @@ export async function searchSubgraph(
     let finished = false;
 
     while (hitIds.size < maxCandidates) {
-      const pageJson = await keepFailure(gqlQuery<SearchResponse>(
+      const pageJson = await keepFailure(send(true, () => gqlQuery<SearchResponse>(
         subgraphUrl,
         PAGINATE_QUERY,
         { trapdoors: chunk, owner, first: pageSize, lastId },
         owner,
         authKeyHex,
-      ), chunkFailures);
+      )), chunkFailures);
 
       const entries = pageJson?.blindIndexes ?? [];
       collectIds(entries, hitIds);
@@ -578,7 +614,7 @@ export async function searchSubgraph(
   if (hitIds.size === 0 && chunkFailures.length > 0) {
     throw answered ? answeredInPart(chunkFailures[0]) : chunkFailures[0];
   }
-  return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial);
+  return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial, send);
 }
 
 function answeredInPart(failure: RelayReadError): RelayReadError {

@@ -28,6 +28,7 @@ APPLY_SOURCE_WEIGHTS_DEFAULT = False
 import json as _json
 import os
 
+import httpx
 import totalreclaw_core as _core
 
 from . import fact_ids as _fact_ids
@@ -47,7 +48,7 @@ from .lsh import LSHHasher
 from .protobuf import FactPayload, encode_fact_protobuf_keyed, encode_tombstone_protobuf_keyed
 from .subgraph_time import parse_subgraph_timestamp
 from .unreachable import follow_up, note_lost
-from .relay import RelayClient, RelayReadBlocked, SubgraphQueryError, log_rate_limited, parse_subgraph_data
+from .relay import RelayClient, RelayReadBlocked, RelayReadError, SubgraphQueryError, log_rate_limited, parse_subgraph_data
 from .reranker import RerankerCandidate, RerankerResult, default_pin_boost, rerank
 from .tuning_loop import maybe_write_feedback_for_pin
 from .userop import (
@@ -1111,9 +1112,33 @@ async def search_facts(
     # batch order, so the candidate set matches the sequential version.
     sem = asyncio.Semaphore(SEARCH_QUERY_CONCURRENCY)
 
-    async def _bounded(query_text: str, variables: dict) -> dict:
-        async with sem:
+    # After a refusal nothing more is sent; after no answer in time, no more
+    # index reads (the rows already found are still loaded).
+    refused: list[Exception] = []
+    silent: list[Exception] = []
+
+    def _is_refusal(e: Exception) -> bool:
+        return isinstance(e, RelayReadBlocked) or (
+            isinstance(e, RelayReadError) and e.status_code in (401, 403, 426, 429)
+        )
+
+    def _is_final(e: Exception) -> bool:
+        return _is_refusal(e) or isinstance(e, httpx.TimeoutException)
+
+    async def _send(query_text: str, variables: dict, index: bool) -> dict:
+        stopped = refused or (silent if index else [])
+        if stopped:
+            raise stopped[0].with_traceback(None)
+        try:
             return await relay.query_subgraph(query_text, variables)
+        except Exception as e:
+            if _is_final(e):
+                (refused if _is_refusal(e) else silent).append(e)
+            raise
+
+    async def _bounded(query_text: str, variables: dict, index: bool = True) -> dict:
+        async with sem:
+            return await _send(query_text, variables, index)
 
     def _raise_if_fatal(results: list) -> None:
         # Reads are paused (quota / rate limit): surface the denial rather
@@ -1165,8 +1190,8 @@ async def search_facts(
                 # Another group may have failed while this one waited.
                 skip = group_failed
                 if not skip:
-                    answer = await relay.query_subgraph(
-                        _grouped_search_query(len(group)), variables
+                    answer = await _send(
+                        _grouped_search_query(len(group)), variables, True
                     )
             if not skip:
                 data = parse_subgraph_data(answer)
@@ -1177,6 +1202,8 @@ async def search_facts(
         except RelayReadBlocked:
             raise
         except Exception as e:  # noqa: BLE001 - anything but a read refusal
+            if _is_final(e):
+                return [e] * len(group)  # smaller requests could not do better
             group_failed = True
             logger.info(
                 "Grouped search failed (%s); asking its %d chunks one by one",
@@ -1188,7 +1215,7 @@ async def search_facts(
                 # answer when the index queries don't. Outside ``sem``, so it
                 # does not wait behind the chunks.
                 broadened_task = asyncio.ensure_future(
-                    relay.query_subgraph(broadened_query, broadened_vars)
+                    _send(broadened_query, broadened_vars, False)
                 )
             return await _single_pages(group)
         return await _single_pages(group)
@@ -1207,13 +1234,13 @@ async def search_facts(
         errors = [_page_error(p) for p in first_pages]
         # Neither the group nor any of its chunks answered: ask no other chunk.
         # The broadened query alone may still give recent memories.
-        dead = fell_back and all(errors)
+        dead = bool(fell_back or refused or silent) and all(errors)
         other_groups = [] if dead else groups[1:]
         *group_results, broadened = await asyncio.gather(
             *map(_group_pages, other_groups),
             broadened_task
             if broadened_task is not None
-            else _bounded(broadened_query, broadened_vars),
+            else _bounded(broadened_query, broadened_vars, False),
             return_exceptions=True,
         )
     finally:
@@ -1256,7 +1283,7 @@ async def search_facts(
                 last_id = ""
                 finished = False
                 while len(hit_ids) < max_candidates:
-                    page_data = await relay.query_subgraph(
+                    page_data = await _bounded(
                         PAGINATE_QUERY,
                         {
                             "trapdoors": chunk,
@@ -1343,6 +1370,7 @@ async def search_facts(
                 _bounded(
                     FACTS_BY_IDS_QUERY if include_embeddings else FACTS_BY_IDS_QUERY_NO_EMBEDDING,
                     {"ids": ids, "owner": owner, "first": len(ids)},
+                    False,
                 )
                 for ids in id_batches
             ),

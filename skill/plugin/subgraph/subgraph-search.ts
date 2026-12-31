@@ -87,6 +87,7 @@ function answeredInPart(failure: unknown): unknown {
   return failure;
 }
 
+const NO_ANSWER = 'no answer in time';
 /** One query may take this long. A relay that never answers must not hold a tool call. */
 const QUERY_TIMEOUT_MS = 12_000;
 /** For the query that loads up to 1000 full rows at once, about 3.5 MB. */
@@ -105,7 +106,7 @@ async function gqlQuery<T>(
   variables: Record<string, unknown>,
   authKeyHex?: string,
   timeoutMs = QUERY_TIMEOUT_MS,
-  /** A grouped query: every alias must have its list, and `errors` none. */
+  /** A grouped query: every alias `c0`.. must have its list. */
   aliases = 0,
 ): Promise<T> {
   try {
@@ -136,11 +137,12 @@ async function gqlQuery<T>(
     if (json.error || json.errors) {
       console.error(`[TotalReclaw] Subgraph query error: ${json.error || json.errors?.map(e => e.message).join('; ')}`);
     }
-    // Every query asks for a list: no list, or `errors` with a missing field, is a failed read.
-    const values = Object.values((json.data ?? {}) as Record<string, unknown>);
-    const whole = aliases
-      ? !json.errors && values.filter(Array.isArray).length === aliases
-      : values.some(Array.isArray) && !(json.errors && values.some((v) => v == null));
+    // Every query asks for a list: no list, or any entry in `errors`, is a failed read.
+    const data = (json.data ?? {}) as Record<string, unknown>;
+    const failed = Array.isArray(json.errors) ? json.errors.length > 0 : !!json.errors;
+    const whole = !failed && (aliases
+      ? Array.from({ length: aliases }, (_, i) => data[`c${i}`]).every(Array.isArray)
+      : Object.values(data).some(Array.isArray));
     if (json.error || !whole) {
       throw new VaultReadError('the answer had no data');
     }
@@ -149,7 +151,7 @@ async function gqlQuery<T>(
     if (err instanceof VaultReadError) throw err;
     console.error(`[TotalReclaw] Subgraph query exception: ${err instanceof Error ? err.message : String(err)}`);
     const silent = err instanceof Error && err.name === 'TimeoutError';
-    throw new VaultReadError(silent ? 'no answer in time' : 'the request failed', silent);
+    throw new VaultReadError(silent ? NO_ANSWER : 'the request failed', silent);
   }
 }
 
@@ -186,6 +188,37 @@ function groupedSearchQuery(count: number): string {
   const params = Array.from({ length: count }, (_, i) => `$t${i}: [String!]!`).join(', ');
   const parts = Array.from({ length: count }, (_, i) => `    c${i}: ${body.replace('$trapdoors', `$t${i}`)}`).join('\n');
   return `\n  query SearchByBlindIndexGroup(${params}, $owner: Bytes!, $first: Int!) {\n${parts}\n  }\n`;
+}
+
+/**
+ * The requests of one search: at most SEARCH_QUERY_CONCURRENCY at once. After a
+ * refusal nothing more is sent; after no answer in time, no more index reads
+ * (the rows already found are still loaded).
+ */
+function searchSender() {
+  let free = SEARCH_QUERY_CONCURRENCY;
+  const waiting: Array<() => void> = [];
+  let refused: VaultReadError | undefined;
+  let silent: VaultReadError | undefined;
+  return async <T>(index: boolean, read: () => Promise<T>): Promise<T> => {
+    while (free === 0) await new Promise<void>((resolve) => waiting.push(resolve));
+    const stopped = refused ?? (index ? silent : undefined);
+    if (stopped) {
+      waiting.shift()?.();
+      throw stopped;
+    }
+    free--;
+    try {
+      return await read();
+    } catch (err) {
+      if (err instanceof VaultReadError && err.final && err.reason !== NO_ANSWER) refused ??= err;
+      else if (err instanceof VaultReadError && err.reason === NO_ANSWER) silent ??= err;
+      throw err;
+    } finally {
+      free++;
+      waiting.shift()?.();
+    }
+  };
 }
 
 /** Pagination query — cursor-based using id_gt, ascending for deterministic walk. Ids only. */
@@ -275,8 +308,9 @@ async function fetchFactPayloads(
   subgraphUrl: string,
   owner: string,
   ids: string[],
-  authKeyHex?: string,
-  onPartial?: () => void,
+  authKeyHex: string | undefined,
+  onPartial: (() => void) | undefined,
+  send: ReturnType<typeof searchSender>,
 ): Promise<SubgraphSearchFact[]> {
   if (ids.length === 0) return [];
   const batches: string[][] = [];
@@ -285,12 +319,12 @@ async function fetchFactPayloads(
   }
   const failures: unknown[] = [];
   const pages = await mapWithConcurrency(batches, SEARCH_QUERY_CONCURRENCY, (batch) =>
-    keepFailure(gqlQuery<{ facts?: SubgraphSearchFact[] }>(
+    keepFailure(send(false, () => gqlQuery<{ facts?: SubgraphSearchFact[] }>(
       subgraphUrl,
       FACTS_BY_IDS_QUERY,
       { ids: batch, owner, first: batch.length },
       authKeyHex,
-    ), failures),
+    )), failures),
   );
   const payloads = new Map<string, SubgraphSearchFact>();
   for (const page of pages) {
@@ -329,16 +363,17 @@ async function paginateChunk(
   hitIds: Set<string>,
   maxCandidates: number,
   failures: unknown[],
+  send: ReturnType<typeof searchSender>,
   authKeyHex?: string,
 ): Promise<boolean> {
   let lastId = '';
   while (hitIds.size < maxCandidates) {
-    const subgraphResponse = await keepFailure(gqlQuery<SearchResponse>(
+    const subgraphResponse = await keepFailure(send(true, () => gqlQuery<SearchResponse>(
       subgraphUrl,
       PAGINATE_QUERY,
       { trapdoors: chunk, owner, first: PAGE_SIZE, lastId },
       authKeyHex,
-    ), failures);
+    )), failures);
     const entries = subgraphResponse?.blindIndexes ?? [];
     collectIds(entries, hitIds);
     // A short page is the end of the chunk, or a failed read: nothing more to ask.
@@ -384,6 +419,7 @@ export async function searchSubgraph(
   const config = getSubgraphConfig();
   const subgraphUrl = `${config.relayUrl}/v1/subgraph`;
   const hitIds = new Set<string>();
+  const send = searchSender();
 
   // -----------------------------------------------------------------------
   // Phase 1: Single query with all trapdoors (1 query)
@@ -400,7 +436,7 @@ export async function searchSubgraph(
 
   // Not saturated — we got every hit in 1 query. Load the payloads.
   if (phase1Entries.length < PAGE_SIZE) {
-    return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial);
+    return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial, send);
   }
 
   // -----------------------------------------------------------------------
@@ -416,12 +452,12 @@ export async function searchSubgraph(
   // After one group that failed, the rest is asked one chunk at a time.
   let groupFailed = false;
   const ask = async (chunk: string[]): Promise<BlindIndexEntry[]> => {
-    const response = await keepFailure(gqlQuery<SearchResponse>(
+    const response = await keepFailure(send(true, () => gqlQuery<SearchResponse>(
       subgraphUrl,
       SEARCH_QUERY,
       { trapdoors: chunk, owner, first: PAGE_SIZE },
       authKeyHex,
-    ), failures);
+    )), failures);
     return response?.blindIndexes ?? [];
   };
   const askGroup = async (group: string[][]): Promise<BlindIndexEntry[][]> => {
@@ -429,9 +465,9 @@ export async function searchSubgraph(
       const variables: Record<string, unknown> = { owner, first: PAGE_SIZE };
       group.forEach((chunk, i) => (variables[`t${i}`] = chunk));
       try {
-        const data = await gqlQuery<Record<string, BlindIndexEntry[]>>(
+        const data = await send(true, () => gqlQuery<Record<string, BlindIndexEntry[]>>(
           subgraphUrl, groupedSearchQuery(group.length), variables, authKeyHex, QUERY_TIMEOUT_MS, group.length,
-        );
+        ));
         return group.map((_, i) => data[`c${i}`]);
       } catch (err) {
         if (!(err instanceof VaultReadError) || err.final) {
@@ -467,15 +503,13 @@ export async function searchSubgraph(
   // -----------------------------------------------------------------------
   const cutShort: string[][] = [];
   for (const chunk of saturatedChunks) {
-    const finished = await paginateChunk(subgraphUrl, chunk, owner, hitIds, maxCandidates, failures, authKeyHex);
+    const finished = await paginateChunk(subgraphUrl, chunk, owner, hitIds, maxCandidates, failures, send, authKeyHex);
     if (!finished && chunk.length > 1) cutShort.push(chunk);
   }
 
   // Phase 4: a chunk that the pool stopped may hide the rows of its rarer tags behind a common
   // one. Ask each tag alone. A tag whose own page is full adds nothing to what the chunk gave.
-  // A relay that did not answer in time: asking more would only add to the wait.
-  const silent = failures.some((f) => f instanceof VaultReadError && f.reason === 'no answer in time');
-  for (const entries of await firstPages(silent ? [] : cutShort.flat().map((tag) => [tag]))) {
+  for (const entries of await firstPages(cutShort.flat().map((tag) => [tag]))) {
     if (entries.length < PAGE_SIZE) collectIds(entries, hitIds);
   }
 
@@ -484,7 +518,7 @@ export async function searchSubgraph(
     if (hitIds.size === 0) throw answeredInPart(failures[0]);
     onPartial?.();
   }
-  return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial);
+  return fetchFactPayloads(subgraphUrl, owner, Array.from(hitIds), authKeyHex, onPartial, send);
 }
 
 /**

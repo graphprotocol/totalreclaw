@@ -14,6 +14,7 @@ const TAGS = ['common', 'm2', 'm3', 'aaa-rare', 'm5'];
 // Newest-first is by row id, which starts with the tag: the rare row is last.
 const ROWS = [
   ...Array.from({ length: 100 }, (_, i) => ({ id: `common:${String(i).padStart(3, '0')}`, hash: 'common', fact: `f${i}` })),
+  ...Array.from({ length: 10 }, (_, i) => ({ id: `m2:${i}`, hash: 'm2', fact: `g${i}` })),
   { id: 'aaa-rare:x', hash: 'aaa-rare', fact: 'rare' },
 ];
 
@@ -73,7 +74,7 @@ it('asks nothing extra when the walk reads the whole chunk', async () => {
 });
 
 it('asks nothing extra when no page is full', async () => {
-  expect(await search(['aaa-rare', 'm2'], 10)).toEqual(['rare']);
+  expect(await search(['aaa-rare', 'm3'], 10)).toEqual(['rare']);
   expect(asked).toHaveLength(1);
 });
 

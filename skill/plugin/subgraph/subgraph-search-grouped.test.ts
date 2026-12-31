@@ -43,6 +43,7 @@ type Fault = (body: { query: string; variables: Record<string, any> }) => Respon
 let rows: Row[] = [];
 let sent: Array<{ query: string; variables: Record<string, any> }> = [];
 let fault: Fault | undefined;
+let loads = 0;
 
 const page = (tags: string[], first: number, lastId?: string) => {
   const asc = lastId !== undefined;
@@ -59,6 +60,7 @@ globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
   const body = JSON.parse(String(init?.body));
   const v = body.variables;
   if (v.ids) {
+    loads++;
     return reply({ data: { facts: v.ids.map((id: string) => ({ id, encryptedBlob: '0x00', isActive: true })) } });
   }
   sent.push(body);
@@ -113,7 +115,8 @@ const allEmpty = (v: Record<string, any>) => Object.fromEntries(Array.from({ len
 const PARTIAL: Array<[string, Fault]> = [
   ['errors next to whole data', (b) => (b.variables.t0 ? reply({ data: allEmpty(b.variables), errors: [{ message: 'x' }] }) : undefined)],
   ['one alias missing', (b) => (b.variables.t0 ? reply({ data: { c0: [] } }) : undefined)],
-  ['one alias null', (b) => (b.variables.t0 ? reply({ data: { c0: null, c1: [] }, errors: [{ message: 'x' }] }) : undefined)],
+  ['one alias null', (b) => (b.variables.t0 ? reply({ data: Object.fromEntries(Array.from({ length: aliases(b.variables) }, (_, i) => [`c${i}`, i === 1 ? null : []])) }) : undefined)],
+  ['a wrong alias name', (b) => (b.variables.t0 ? reply({ data: Object.fromEntries(Array.from({ length: aliases(b.variables) }, (_, i) => [i === 1 ? 'extra' : `c${i}`, []])) }) : undefined)],
   ['HTTP 502', (b) => (b.variables.t0 ? reply({}, 502) : undefined)],
 ];
 for (const [name, broken] of PARTIAL) {
@@ -131,19 +134,52 @@ await check('a failure of every request is an error, not an empty result', async
   await assert.rejects(search(150), /HTTP 502/);
 });
 
-const FINAL: Array<[string, Fault]> = [
-  ['no answer in time', () => 'silent'],
-  ['HTTP 401', () => reply({ error_code: 'session_ended' }, 401)],
-  ['HTTP 429', () => reply({ error_code: 'rate_limited' }, 429)],
+await check('no answer in time: the group is not asked again, the rows found are loaded', async () => {
+  // The first query, with every tag, is answered.
+  fault = (b) => (b.variables.t0 ? 'silent' : undefined);
+  const got = await search(150);
+  assert.equal(got.partial, true);
+  assert.equal(sent.length, 1 + grouped().length);
+});
+
+await check('a single read with `errors` next to an empty list is a failed read', async () => {
+  fault = () => reply({ data: { blindIndexes: [] }, errors: [{ message: 'x' }] });
+  await assert.rejects(search(150));
+});
+
+await check('at most 6 at once when every group fails', async () => {
+  const inner = globalThis.fetch;
+  let now = 0;
+  let most = 0;
+  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+    most = Math.max(most, ++now);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    try {
+      return await inner(url as string, init);
+    } finally {
+      now--;
+    }
+  }) as typeof fetch;
+  fault = (b) => (b.variables.t0 ? reply({}, 502) : undefined);
+  await search(150);
+  globalThis.fetch = inner;
+  assert.ok(most <= 6, `${most} at once`);
+});
+
+const REFUSED: Array<[string, number, string]> = [
+  ['HTTP 401', 401, 'session_ended'],
+  ['HTTP 403', 403, 'forbidden'],
+  ['HTTP 429', 429, 'rate_limited'],
   // Last: the client keeps a 426 for a while.
-  ['HTTP 426', () => reply({ error_code: 'client_unsupported' }, 426)],
+  ['HTTP 426', 426, 'client_unsupported'],
 ];
-for (const [name, broken] of FINAL) {
-  await check(`${name}: the group is not asked again`, async () => {
-    // The first query, with every tag, is answered.
-    fault = (b) => (b.variables.t0 ? broken(b) : undefined);
-    const got = await search(150);
-    assert.equal(got.partial, true);
+for (const [name, status, code] of REFUSED) {
+  await check(`${name}: nothing more is sent`, async () => {
+    fault = (b) => (b.variables.t0 ? reply({ error_code: code }, status) : undefined);
+    loads = 0;
+    await assert.rejects(search(150), new RegExp(name));
+    assert.ok(grouped().length > 0);
     assert.equal(sent.length, 1 + grouped().length);
+    assert.equal(loads, 0);
   });
 }
