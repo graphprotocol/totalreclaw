@@ -213,10 +213,24 @@ assert.ok(prompts[0].includes('down0') && prompts[0].includes('back'), prompts[0
 assert.equal(sends, 1);
 console.log('ok - back: the turns that waited are read');
 
-// The word is written at the start of a turn.
+// The word is written at the start of a turn. Session a was left unread too.
+await turns('a', ['goes on']);
 await turns('c', ['next']);
 assert.equal(hookMarker(), 'capture');
 console.log('ok - a store that works gives the word back');
+
+// Two chats talk while nothing answers, and only one of them goes on after it.
+relay = 'down';
+await turns('e', ['lost-e']);
+await turns('f', ['lost-f']);
+relay = 'up';
+later();
+await turns('e', ['on', 'more']);
+assert.notEqual(hookMarker(), 'capture');
+console.log('ok - another chat stores: the turns of the quiet one are still marked unread');
+await turns('f', ['on', 'more']);
+assert.equal(hookMarker(), 'capture');
+console.log('ok - read once it goes on: the word is given back');
 
 // Two facts in one answer go out as one batch.
 relay = 'down';

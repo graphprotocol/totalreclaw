@@ -481,7 +481,16 @@ export function createFailureCounter() {
     clear(key: string): void {
       failures.delete(key);
     },
-    /** Some session's last cycle failed within the hour. One that never comes back says nothing after that. */
+    /**
+     * Its turns were left unread because the service is away. It is no failed
+     * try, but `any()` says so until this session is read: another session that
+     * stores must not let the readers pass these turns.
+     */
+    skipped(key: string): void {
+      const f = failures.get(key);
+      remember(failures, key, { tries: f?.tries ?? 0, wait: f?.wait ?? 0, at: Date.now() });
+    },
+    /** Some session's last cycle failed or was skipped within the hour. One that never comes back says nothing after that. */
     any: (): boolean => [...failures.values()].some((f) => Date.now() - f.at < 60 * 60 * 1000),
   };
 }

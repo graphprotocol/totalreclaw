@@ -698,6 +698,7 @@ async function extractUnread(
         const given = storing || nothingCanBeSaved() || isRefusedWrite(err) || isNoService(err) ? 0 : resetMark?.failed();
         if (given) logger.warn(`${hook}: the model failed twice at the same place; ${given} messages given up`);
         storing = 0;
+        if (isNoService(err)) extractionFailures.skipped(session);
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
         return false;
       }
@@ -5550,6 +5551,7 @@ const plugin = {
           // trace whatsoever in the gateway log. See the investigation report
           // in CHANGELOG for the full failure chain we uncovered.
           agentEndCaptures = true; // the trajectory poller stands back
+          if (isServiceAway()) extractionFailures.skipped(sessionOf(ctx, evt.messages));
           // So does the MCP server's reader, and it waits while the hook cannot store.
           hookWord.say(hookStuck());
           turnsSinceLastExtraction++;
@@ -5589,6 +5591,7 @@ const plugin = {
                 return;
               }
               if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
+                if (!nothingCanBeSaved()) extractionFailures.skipped(session);
                 api.logger.info(`agent_end: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; not read`);
                 cycleDone();
                 return;
@@ -5684,6 +5687,7 @@ const plugin = {
                   sessionMarks.done(session, history, upTo, start);
                   return;
                 }
+                if (isNoService(err)) extractionFailures.skipped(session);
                 // A used-up allowance or a too old version is no failure of this part: it is read later.
                 if (quotaUsedUp() || nothingCanBeSaved() || isRefusedWrite(err) || isNoService(err) || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
                 const tries = extractionFailures.failed(session);
@@ -5733,6 +5737,7 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
+            if (!nothingCanBeSaved()) extractionFailures.skipped(sessionOf(ctx, evt?.messages));
             api.logger.info(`before_compaction: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
@@ -5824,6 +5829,7 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
+            if (!nothingCanBeSaved()) extractionFailures.skipped(sessionOf(ctx, evt?.messages));
             api.logger.info(`before_reset: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
