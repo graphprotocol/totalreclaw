@@ -7,12 +7,16 @@ from pathlib import Path
 import pytest
 
 from totalreclaw.crypto import decrypt_embedding, vector_for_rewrite
+from totalreclaw.lsh import LSHHasher
 
 SHARED = json.loads(
     (Path(__file__).parents[2] / "tests/parity/fixtures/search-vector-forms-v1.json").read_text()
 )
 KEY = bytes.fromhex(SHARED["key_hex"])
 VECTOR = [((i % 7) - 3) / 8 for i in range(SHARED["dims"])]
+
+
+HASHER = LSHHasher(bytes(range(32)), SHARED["dims"])
 
 
 def _no_model():
@@ -50,6 +54,10 @@ async def test_a_change_without_the_model_keeps_the_vector(change, form, monkeyp
     result, sent = await _change(change, SHARED[form], monkeypatch)
     assert result["success"] is True
     assert SHARED[form].encode() in sent
+    # One similarity tag for each table, made from the stored vector.
+    buckets = HASHER.hash_keyed(VECTOR)
+    assert len(buckets) == 20
+    assert all(bucket.encode() in sent for bucket in buckets)
 
 
 @pytest.mark.asyncio
@@ -91,7 +99,7 @@ async def _change(change, stored, monkeypatch):
         monkeypatch.setattr(module, "get_embedding", no_model)
         monkeypatch.setattr(module, "build_and_send_userop_batch", send)
     args = dict(keys=keys, owner=OWNER, relay=relay, eoa_private_key=EOA_PRIVATE_KEY,
-                eoa_address=EOA_ADDRESS, sender=OWNER)
+                eoa_address=EOA_ADDRESS, sender=OWNER, lsh_hasher=HASHER)
     if change == "pin":
         result = await operations.pin_fact(fact_id="old", **args)
     else:

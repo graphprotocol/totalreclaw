@@ -486,12 +486,12 @@ export async function searchSubgraph(
 
   // Phase 2: Cursor-based pagination for saturated batches.
   // Only paginate if we haven't yet reached maxCandidates.
+  const cutShort: string[][] = [];
   for (const chunk of saturatedChunks) {
-    if (hitIds.size >= maxCandidates) break;
-
     // Find the last blind-index id from the initial results for this chunk.
     // We need to re-query with ascending order for deterministic cursor walk.
     let lastId = '';
+    let finished = false;
 
     while (hitIds.size < maxCandidates) {
       const pageJson = await keepFailure(gqlQuery<SearchResponse>(
@@ -503,16 +503,36 @@ export async function searchSubgraph(
       ), chunkFailures);
 
       const entries = pageJson?.blindIndexes ?? [];
-      if (entries.length === 0) break;
-
       collectIds(entries, hitIds);
 
-      // If we got fewer than PAGE_SIZE, this chunk is exhausted.
-      if (entries.length < pageSize) break;
+      // Fewer than PAGE_SIZE: the chunk is exhausted (or the read failed: ask nothing more).
+      if (entries.length < pageSize) {
+        finished = true;
+        break;
+      }
 
       lastId = entries[entries.length - 1].id;
     }
+    if (!finished && chunk.length > 1) cutShort.push(chunk);
   }
+
+  // Phase 3: a chunk that the pool stopped may hide the rows of its rarer tags behind a common
+  // one. Ask each tag alone. A tag whose own page is full adds nothing to what the chunk gave.
+  await mapWithConcurrency(cutShort.flat(), SEARCH_QUERY_CONCURRENCY, async (tag) => {
+    if (chunkFailures.some((f) => f instanceof RelayReadFailed && f.timedOut)) return;
+    const json = await keepFailure(
+      gqlQuery<SearchResponse>(
+        subgraphUrl,
+        SEARCH_QUERY,
+        { trapdoors: [tag], owner, first: pageSize },
+        owner,
+        authKeyHex,
+      ),
+      chunkFailures,
+    );
+    const entries = json?.blindIndexes ?? [];
+    if (entries.length < pageSize) collectIds(entries, hitIds);
+  });
 
   if (chunkFailures.length > 0) onPartial?.();
   // No hit and a failed query is not an empty vault.
