@@ -258,8 +258,43 @@ export function decodeEmbeddingUniversal(payload: string): number[] {
  * is the single read seam every embedding decrypt site in `index.ts` routes
  * through, so foreign-format facts decode uniformly.
  */
-export function decodeEmbeddingFromHex(hexBlob: string, encryptionKey: Buffer): number[] {
-  return decodeEmbeddingUniversal(decryptFromHex(hexBlob, encryptionKey));
+export function decodeEmbeddingFromHex(stored: string, encryptionKey: Buffer): number[] {
+  return decodeEmbeddingUniversal(decryptFromHex(vectorHex(stored), encryptionKey));
+}
+
+/**
+ * A stored vector as hex: this plugin stores hex, the MCP server and Hermes
+ * store base64. Base64 of sealed bytes is never made of hex digits only.
+ */
+export function vectorHex(stored: string): string {
+  return /^(0x)?[0-9a-f]+$/i.test(stored) ? stored : Buffer.from(stored, 'base64').toString('hex');
+}
+
+/**
+ * The vector of a memory that is written again with the same text. The stored
+ * one is kept as it is; the model is only asked when there is none, or when it
+ * cannot be read. `null`: there never was one and there is no model. Throws
+ * when a stored one would be lost.
+ */
+export async function vectorForRewrite(
+  stored: string | null | undefined,
+  encryptionKey: Buffer,
+  dims: number,
+  embed: () => Promise<number[]>,
+  seal: (embedding: number[]) => string,
+): Promise<{ embedding: number[]; encryptedEmbedding: string } | null> {
+  if (stored) {
+    try {
+      const embedding = decodeEmbeddingFromHex(stored, encryptionKey);
+      if (embedding.length === dims) return { embedding, encryptedEmbedding: stored };
+    } catch {
+      // Unreadable: the model makes a new one.
+    }
+  }
+  const embedding = await embed().catch(() => null);
+  if (embedding) return { embedding, encryptedEmbedding: seal(embedding) };
+  if (stored) throw new Error('its stored search vector cannot be read and the search model is not available');
+  return null;
 }
 
 // ---------------------------------------------------------------------------

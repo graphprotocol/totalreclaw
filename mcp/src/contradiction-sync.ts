@@ -35,7 +35,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isDigestBlob } from './claims-helper.js';
-import { decodeEmbeddingUniversal } from './embedding-codec.js';
+import { openVector } from './embedding-codec.js';
 
 // MCP uses require('@totalreclaw/core') directly (see consolidation.ts,
 // claims-helper.ts) instead of createRequire — match that pattern.
@@ -379,8 +379,8 @@ export async function collectCandidatesForEntities(
           // Universal decode (#479 Part B): read f16 / JSON / f32 — not just
           // the TS plugin's JSON array — so foreign-format facts contribute
           // their real embedding to the contradiction check.
-          embedding = decodeEmbeddingUniversal(
-            deps.decryptFromHex(row.encryptedEmbedding, encryptionKey),
+          embedding = openVector(row.encryptedEmbedding, (sealed) =>
+            deps.decryptFromHex(Buffer.from(sealed, 'base64').toString('hex'), encryptionKey),
           );
         } catch {
           embedding = [];

@@ -145,7 +145,7 @@ export interface MetadataOpDeps {
   submitBatch: (protobufPayloads: Buffer[], rewrite: Rewrite) => Promise<{ txHash: string; success: boolean }>;
   /** The v2 fingerprint of a claim's text, for its rewritten row. */
   contentFingerprint: (text: string) => string;
-  generateIndices: (text: string, entityNames: string[]) => Promise<{
+  generateIndices: (text: string, entityNames: string[], storedEmbedding?: string | null) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
   }>;
@@ -510,7 +510,7 @@ export async function executeMetadataOp<T>(
   //    new fact id so it's findable in recall).
   let trapdoors: { blindIndices: string[]; encryptedEmbedding?: string };
   try {
-    trapdoors = await deps.generateIndices(extracted.text, (extracted.entities ?? []).map((e) => e.name).filter(Boolean));
+    trapdoors = await deps.generateIndices(extracted.text, (extracted.entities ?? []).map((e) => e.name).filter(Boolean), existing.encryptedEmbedding);
   } catch (err) {
     // A row written without tags would not be found again.
     return {

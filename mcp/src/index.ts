@@ -105,7 +105,8 @@ import { confirmIndexed } from './subgraph/confirm-indexed.js';
 import { ownPayloadIdOrRefusal, toPayloadId } from './subgraph/fact-ids.js';
 import { submitWithDataEdgeRefresh } from './subgraph/dataedge-refresh.js';
 import {
-  decodeEmbeddingUniversal,
+  openVector,
+  vectorForRewrite,
   encodeEmbeddingPayload,
   LEGACY_F32_MARKER,
 } from './embedding-codec.js';
@@ -842,8 +843,7 @@ function packLegacyF32(embedding: number[]): string {
  * no longer silently degrades foreign-format facts to word-index matching.
  */
 function decryptEmbedding(encryptedEmbedding: string, encryptionKey: Buffer): number[] {
-  const decryptedPayload = decrypt(encryptedEmbedding, encryptionKey);
-  return decodeEmbeddingUniversal(decryptedPayload);
+  return openVector(encryptedEmbedding, (sealed) => decrypt(sealed, encryptionKey));
 }
 
 /** A row this process removed is no proof that a memory is stored. */
@@ -2584,19 +2584,18 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
       return { txHash: batchResult.txHash, success: batchResult.success };
     },
     contentFingerprint: (text: string) => state.tagger.contentFp(text),
-    generateIndices: async (text: string, entityNames: string[]) => {
+    generateIndices: async (text: string, entityNames: string[], storedEmbedding?: string | null) => {
       if (!text) return { blindIndices: [] };
-      let embedding: number[] | undefined;
-      let encryptedEmbedding: string | undefined;
-      try {
-        embedding = await generateEmbedding(text);
-        encryptedEmbedding = encryptEmbedding(embedding, state.encryptionKey);
-      } catch {
-        // Best-effort: if embedding fails, word trapdoors alone still surface the claim.
-      }
+      const vector = await vectorForRewrite(
+        storedEmbedding,
+        (enc) => decryptEmbedding(enc, state.encryptionKey),
+        getEmbeddingDims(),
+        () => generateEmbedding(text),
+        (embedding) => encryptEmbedding(embedding, state.encryptionKey),
+      );
       return {
-        blindIndices: state.tagger.factTags(text, embedding, entityNames),
-        encryptedEmbedding,
+        blindIndices: state.tagger.factTags(text, vector?.embedding, entityNames),
+        encryptedEmbedding: vector?.encryptedEmbedding,
       };
     },
     confirmIndexed: async (factId: string, expect?: 'active' | 'inactive') => {

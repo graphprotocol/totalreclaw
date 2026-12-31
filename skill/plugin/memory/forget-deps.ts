@@ -3,8 +3,8 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import type { ForgetOpDeps } from './forget-op.js';
-import { decrypt, searchTags, generateContentFingerprintV2 } from '../crypto/vault-crypto.js';
-import { decodeEmbeddingUniversal, encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
+import { searchTags, generateContentFingerprintV2 } from '../crypto/vault-crypto.js';
+import { decodeEmbeddingFromHex, encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
 import { generateEmbedding } from '../embedding/embedding.js';
 import { cosineSimilarity } from '../embedding/reranker.js';
 import { decryptFromHex, encryptToHex } from '../runtime/format-helpers.js';
@@ -47,11 +47,7 @@ export function buildForgetDeps(a: ForgetAccount): ForgetOpDeps {
     core: requireWasm('@totalreclaw/core') as SweepCore,
     crypto: {
       decryptBlob: (hex) => decryptFromHex(hex, a.encryptionKey),
-      // The plugin writes hex; the MCP server writes base64.
-      decryptEmbedding: (enc) =>
-        decodeEmbeddingUniversal(
-          /^(0x)?[0-9a-f]+$/i.test(enc) ? decryptFromHex(enc, a.encryptionKey) : decrypt(enc, a.encryptionKey),
-        ),
+      decryptEmbedding: (enc) => decodeEmbeddingFromHex(enc, a.encryptionKey),
       encryptBlob: (plaintext) => encryptToHex(plaintext, a.encryptionKey),
       encryptEmbedding: (embedding) => encryptToHex(encodeEmbeddingPayload(embedding), a.encryptionKey),
       embed: (text) => generateEmbedding(text),
