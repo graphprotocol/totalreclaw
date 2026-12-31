@@ -31,7 +31,7 @@ import {
   type ImportJob,
   type Written,
 } from './import-run.js';
-import { lastSend, VISIBLE_AFTER_MS } from './import-last-send.js';
+import { lastSend, VISIBLE_AFTER_MS, watchSends } from './import-last-send.js';
 import { addsTo, formOf, Known, type Form, type StoredMemory } from './import-same.js';
 import type { FactPayload } from './protobuf.js';
 import type { MemoryEntityV1 } from '../v1-types.js';
@@ -687,7 +687,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     do_not_fit: over,
   });
   const notes = fileNotes(file, existing.unreadable, badEntities);
-  const sentAt = lastSend(deps.stateDir, deps.eoa, readAt, deps.log);
+  const sentAt = lastSend(deps.stateDir, deps.eoa, now(), deps.log, true);
   if (sentAt !== undefined && sentAt + VISIBLE_AFTER_MS > readAt) {
     notes.push('Some memories of the last import may not be counted yet.');
   }
@@ -829,7 +829,8 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
 
     return answer(
       {
-        success: written.stored > 0,
+        // Also with nothing stored: a finished import where everything was left out.
+        success: written.stored > 0 || finished,
         complete,
         finished,
         ...(error ? { error } : {}),
@@ -844,7 +845,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
         notes,
         message,
       },
-      written.stored === 0 && (failed > 0 || written.cannotStore > 0),
+      written.stored === 0 && !finished && (failed > 0 || written.cannotStore > 0),
     );
   };
   /**
@@ -858,7 +859,10 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     let rounds = 0;
     while (!job.stop) {
       const at = lastSend(deps.stateDir, deps.eoa, now(), deps.log);
-      if (at === undefined || at + VISIBLE_AFTER_MS <= seenAt) break;
+      if (at === undefined || at + VISIBLE_AFTER_MS <= seenAt) {
+        job.sends = watchSends(deps.stateDir, deps.eoa, deps.log); // from here on, only this run may send
+        break;
+      }
       const behind = at + VISIBLE_AFTER_MS - now();
       if (behind > 0) {
         // Another program that goes on sending is not waited for forever.

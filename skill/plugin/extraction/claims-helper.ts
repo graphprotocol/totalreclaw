@@ -246,7 +246,7 @@ export function buildCanonicalClaimV1(input: BuildClaimV1Input): string {
     corePayload.scope = fact.scope;
   }
   if (fact.reasoning && fact.reasoning.length > 0) {
-    corePayload.reasoning = fact.reasoning.slice(0, 256);
+    corePayload.reasoning = fact.reasoning.slice(0, 256).replace(/[\uD800-\uDBFF]$/, '');
   }
   if (fact.entities && fact.entities.length > 0) {
     corePayload.entities = fact.entities.slice(0, 8).map((e) => {
@@ -482,7 +482,7 @@ export function buildV1ClaimBlob(input: BuildV1ClaimBlobInput): string {
     corePayload.scope = input.scope;
   }
   if (input.reasoning && input.reasoning.length > 0) {
-    corePayload.reasoning = input.reasoning.slice(0, 256);
+    corePayload.reasoning = input.reasoning.slice(0, 256).replace(/[\uD800-\uDBFF]$/, '');
   }
   if (input.entities && input.entities.length > 0) {
     corePayload.entities = input.entities.slice(0, 8).map((e) => {
