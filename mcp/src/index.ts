@@ -79,7 +79,7 @@ import {
 } from './subgraph/credentials.js';
 import type { UnusableCredentials } from './dispatch.js';
 import { bundleVaultToBuffers, redactedBundleSummary, type DerivedBundleV1 } from './subgraph/bundle.js';
-import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, lookupFactIndexScheme, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
+import { searchSubgraph, searchSubgraphBroadened, sharingPayloads, getOwnerFactCount, lookupFactById, lookupFactIndexScheme, fetchFactForForget, readActiveRowsPage, readKnownIds } from './subgraph/search.js';
 import { createIndexSchemeLookup } from './subgraph/index-scheme-guard.js';
 import {
   RelayReadBlocked,
@@ -2975,10 +2975,11 @@ const IMPORT_ELSEWHERE =
 
 function subgraphBundle(state: SubgraphState): HandlerBundle {
   return {
-    totalreclaw_remember: async (args) => withForgottenCheck(await handleRememberSubgraph(state, args), forgottenOf(state).list),
+    // One store cycle each: the duplicate checks of its facts load each row once.
+    totalreclaw_remember: async (args) => withForgottenCheck(await sharingPayloads(() => handleRememberSubgraph(state, args)), forgottenOf(state).list),
     totalreclaw_recall: (args) => handleRecallSubgraph(state, args),
     totalreclaw_forget: (args) => handleForgetSubgraph(state, args),
-    totalreclaw_debrief: async (args) => withForgottenCheck(await handleDebriefSubgraph(state, args), forgottenOf(state).list),
+    totalreclaw_debrief: async (args) => withForgottenCheck(await sharingPayloads(() => handleDebriefSubgraph(state, args)), forgottenOf(state).list),
     totalreclaw_pin: (args) => handlePinSubgraph(state, args),
     totalreclaw_unpin: (args) => handleUnpinSubgraph(state, args),
     totalreclaw_retype: (args) => handleRetypeWithDeps(args, buildMetadataOpDepsFromState(state)),
@@ -3319,9 +3320,12 @@ function startPollerSafely(): void {
         let res: Awaited<ReturnType<typeof handleRememberSubgraph>>;
         let failure: WriteFailure | undefined;
         try {
-          res = await handleRememberSubgraph(subgraphState, { facts: factsArray }, {
-            internalAuto: true,
-            onWriteFailure: (f) => { failure = f; },
+          res = await sharingPayloads(async () => {
+            if (!subgraphState) throw new Error('the vault is not set up yet');
+            return handleRememberSubgraph(subgraphState, { facts: factsArray }, {
+              internalAuto: true,
+              onWriteFailure: (f) => { failure = f; },
+            });
           });
         } catch (err) {
           // The whole call refused for the monthly limit.

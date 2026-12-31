@@ -95,7 +95,7 @@ export function refusalIn(error: unknown): ClientTooOld | WriteRejected | undefi
 }
 
 /** Reads the relay's answer, keeps the state, and returns the refusal it is. */
-async function note(response: Response, url: string, sent: unknown, sentAt = refusals): Promise<ClientTooOld | WriteRejected | undefined> {
+async function note(response: Response, url: string, sent: unknown, sentAt: number): Promise<ClientTooOld | WriteRejected | undefined> {
   const route = routeOf(url);
   if (!route) return undefined;
   if (response.ok) {
@@ -148,8 +148,9 @@ export function relayAnswers(inner: typeof fetch): { fetch: typeof fetch; errorF
   let refusal: ClientTooOld | WriteRejected | undefined;
   return {
     fetch: async (input, init) => {
+      const sentAt = refusals;
       const response = await inner(input, init);
-      refusal = (await note(response, String(input), init?.body)) ?? refusal;
+      refusal = (await note(response, String(input), init?.body, sentAt)) ?? refusal;
       return response;
     },
     errorFor: (error) =>

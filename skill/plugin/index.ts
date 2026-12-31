@@ -182,7 +182,7 @@ import {
 } from './contradiction/contradiction-sync.js';
 import { isOwnerAddress, ownPayloadId, toPayloadId } from './subgraph/fact-ids.js';
 import { readKnownIds } from './subgraph/forget-read.js';
-import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, READ_FAILED_MESSAGE, PARTIAL_READ_MESSAGE, VaultReadError, fetchFactById, fetchFactByIdAnyState, assertKeyedFact, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
+import { searchSubgraph, searchSubgraphBroadened, sharingPayloads, getSubgraphFactCount, READ_FAILED_MESSAGE, PARTIAL_READ_MESSAGE, VaultReadError, fetchFactById, fetchFactByIdAnyState, assertKeyedFact, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
   validatePinArgs,
@@ -2090,7 +2090,12 @@ const conversationStart = (messages: unknown[]): number =>
     return typeof at === 'number' && at > 0 ? [at / 1000] : [];
   }));
 
-async function storeExtractedFacts(
+/** One store cycle: the duplicate checks of its facts load each row once. */
+function storeExtractedFacts(...args: Parameters<typeof storeFactBatch>): Promise<number> {
+  return sharingPayloads(() => storeFactBatch(...args));
+}
+
+async function storeFactBatch(
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
   sourceOverride?: string,

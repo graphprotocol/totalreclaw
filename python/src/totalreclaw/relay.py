@@ -361,14 +361,31 @@ def leave_route(url: str, route: str) -> None:
             state[1] = False
 
 
+#: Counts refusals, so that an answer to an older request does not end a
+#: later one. Take :func:`refusals_so_far` before sending.
+_refusals = 0
+
+
+def refusals_so_far() -> int:
+    return _refusals
+
+
+def _next_refusal() -> int:
+    global _refusals
+    _refusals += 1
+    return _refusals
+
+
 def note_refused(url: str, route: str) -> None:
     with _refused_lock:
-        _refused[(url, route)] = [time.monotonic() + TOO_OLD_RETRY_SECONDS, False]
+        _refused[(url, route)] = [time.monotonic() + TOO_OLD_RETRY_SECONDS, False, _next_refusal()]
 
 
-def note_accepted(url: str, route: str) -> None:
+def note_accepted(url: str, route: str, sent_at: Optional[int] = None) -> None:
     with _refused_lock:
-        _refused.pop((url, route), None)
+        state = _refused.get((url, route))
+        if state is not None and (sent_at is None or state[2] <= sent_at):
+            del _refused[(url, route)]
 
 
 def route_refused(url: str, route: str) -> bool:
@@ -394,12 +411,14 @@ def bundler_route(url: str, method: str):
     if method in _WRITE_METHODS or method == "pimlico_getUserOperationGasPrice":
         probing = enter_route(url, "bundler", probe=method in _WRITE_METHODS)
 
+    sent_at = refusals_so_far()
+
     def note(resp: httpx.Response) -> None:
         if is_client_too_old(resp):
             note_refused(url, "bundler")
         raise_for_bundler_status(resp)
         if method in _WRITE_METHODS:
-            note_accepted(url, "bundler")
+            note_accepted(url, "bundler", sent_at)
 
     try:
         yield note
@@ -1079,6 +1098,8 @@ class RelayClient:
         pause_s = _pause_seconds(err)
         paused_until_utc = now_utc + timedelta(seconds=pause_s)
         with self._read_block_lock:
+            with _refused_lock:
+                self._read_block_seq = _next_refusal()
             prev = self._read_block
             if prev is not None:
                 # Re-block within the same episode (the prior episode was
@@ -1116,11 +1137,13 @@ class RelayClient:
                 until_s,
             )
 
-    def _clear_read_block(self) -> None:
-        """Called on any 2xx ``/v1/subgraph`` response. The next block (if
-        any) starts a new episode."""
+    def _clear_read_block(self, sent_at: Optional[int] = None) -> None:
+        """Called on any 2xx ``/v1/subgraph`` response, with
+        :func:`refusals_so_far` from before it was sent: an older request does
+        not end a later pause. The next block (if any) starts a new episode."""
         with self._read_block_lock:
-            self._read_block = None
+            if sent_at is None or getattr(self, "_read_block_seq", 0) <= sent_at:
+                self._read_block = None
 
     def set_wallet_address(self, wallet_address: Optional[str]) -> None:
         """Update the Smart Account address forwarded on writes.
@@ -1207,6 +1230,7 @@ class RelayClient:
             headers["X-Wallet-Address"] = self._wallet_address
         stop_if_silent()  # not a failure to back off for
         probing = enter_route(self._relay_url, "subgraph")
+        sent_at = refusals_so_far()
         try:
             resp = await ask(lambda **kw: http.post(
                 f"{self._relay_url}/v1/subgraph",
@@ -1224,8 +1248,8 @@ class RelayClient:
             if probing:
                 leave_route(self._relay_url, "subgraph")
         if resp.is_success:
-            note_accepted(self._relay_url, "subgraph")
-            self._clear_read_block()
+            note_accepted(self._relay_url, "subgraph", sent_at)
+            self._clear_read_block(sent_at)
             body = resp.json()
             # Only a body with data is proof the subgraph answered: a 200 with
             # ``errors`` and no data must not clear a backoff (nor set one: the

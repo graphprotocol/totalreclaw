@@ -30,6 +30,7 @@
  */
 
 import { relayFetch } from './refused.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getSubgraphConfig } from './store.js';
 import { buildSubgraphHeaders } from './headers.js';
 import {
@@ -125,7 +126,7 @@ async function gqlQuery<T>(
     const whole = !failed && (aliases
       ? Array.from({ length: aliases }, (_, i) => data[`c${i}`]).every(Array.isArray)
       : Object.values(data).some(Array.isArray));
-    if (!json.data || !whole) {
+    if (!json.data || Array.isArray(json.data) || !whole) {
       console.error(`[search] gqlQuery returned no data, full response:`, JSON.stringify(json).slice(0, 500));
       throw new RelayReadFailed('TotalReclaw relay read failed: the answer had no data');
     }
@@ -314,7 +315,7 @@ function searchSender() {
   const waiting: Array<() => void> = [];
   let refused: RelayReadError | undefined;
   let silent: RelayReadError | undefined;
-  return async <T>(index: boolean, read: () => Promise<T>): Promise<T> => {
+  const send = async <T>(index: boolean, read: () => Promise<T>): Promise<T> => {
     while (free === 0) await new Promise<void>((resolve) => waiting.push(resolve));
     const stopped = refused ?? (index ? silent : undefined);
     if (stopped) {
@@ -333,6 +334,11 @@ function searchSender() {
       waiting.shift()?.();
     }
   };
+  /** A refused search is an error, also when rows were found before or are shared. */
+  const throwIfRefused = (): void => {
+    if (refused) throw refused;
+  };
+  return Object.assign(send, { throwIfRefused });
 }
 
 /** Pagination query — cursor-based using id_gt, ascending for deterministic walk.
@@ -421,6 +427,27 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+/** Rows one store cycle keeps at most: a few tens of MB of encrypted text. */
+export const sharedPayloads = { maxRows: 5000 };
+
+/** `rows` goes when the cycle ends: work it left running shares nothing. */
+const cycle = new AsyncLocalStorage<{ rows?: Map<string, SubgraphSearchFact> }>();
+
+/**
+ * Run one store cycle: its searches load each row's payload once. The index
+ * reads are unchanged and still say which rows count. The map holds encrypted
+ * rows only, by account, and is emptied when the cycle ends.
+ */
+export async function sharingPayloads<T>(store: () => Promise<T>): Promise<T> {
+  if (cycle.getStore()?.rows) return store();
+  const held: { rows?: Map<string, SubgraphSearchFact> } = { rows: new Map() };
+  try {
+    return await cycle.run(held, store);
+  } finally {
+    delete held.rows;
+  }
+}
+
 /**
  * Load each fact's payload once, in `ids` order. Ids whose fact is missing,
  * inactive, or whose batch failed drop out (a failed batch already logged).
@@ -434,9 +461,12 @@ async function fetchFactPayloads(
   send: ReturnType<typeof searchSender>,
 ): Promise<SubgraphSearchFact[]> {
   if (ids.length === 0) return [];
+  const shared = cycle.getStore()?.rows;
+  const key = (id: string) => `${owner.toLowerCase()}/${id}`;
+  const missing = shared ? ids.filter((id) => !shared.has(key(id))) : ids;
   const batches: string[][] = [];
-  for (let i = 0; i < ids.length; i += FACT_FETCH_BATCH_SIZE) {
-    batches.push(ids.slice(i, i + FACT_FETCH_BATCH_SIZE));
+  for (let i = 0; i < missing.length; i += FACT_FETCH_BATCH_SIZE) {
+    batches.push(missing.slice(i, i + FACT_FETCH_BATCH_SIZE));
   }
   const failures: RelayReadError[] = [];
   const pages = await mapWithConcurrency(batches, SEARCH_QUERY_CONCURRENCY, (batch) =>
@@ -451,18 +481,21 @@ async function fetchFactPayloads(
       failures,
     ),
   );
+  send.throwIfRefused();
   // Some batches failing keeps the rest.
   if (failures.length > 0) onPartial?.();
   // `ids` and the rows are raw subgraph ids (V1 bare, V2 `<owner>:<id>`); callers get payload ids.
   const payloads = new Map<string, SubgraphSearchFact>();
   for (const page of pages) {
     for (const fact of page?.facts ?? []) {
-      if (fact && fact.isActive !== false) payloads.set(fact.id, fact);
+      if (!fact || fact.isActive === false) continue;
+      payloads.set(fact.id, fact);
+      if (shared && shared.size < sharedPayloads.maxRows) shared.set(key(fact.id), fact);
     }
   }
   const out: SubgraphSearchFact[] = [];
   for (const id of ids) {
-    const fact = payloads.get(id);
+    const fact = payloads.get(id) ?? shared?.get(key(id));
     if (fact) out.push(fact);
   }
   // Nothing loaded and a failed batch is an error, not "no facts".

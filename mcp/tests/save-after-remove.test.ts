@@ -14,6 +14,9 @@ type Poller = { persistFacts(facts: unknown[]): Promise<unknown> };
 const mockCaptured: { server?: Server; poller?: Poller } = {};
 let mockSends = 0;
 let mockModelDown = false;
+/** Whether each search ran inside a store cycle. */
+let mockInCycle = 0;
+const mockSearches: boolean[] = [];
 /** Another computer removed what is asked about. */
 let mockRemovedElsewhere = false;
 let mockRefuse = false;
@@ -67,7 +70,16 @@ jest.mock('../src/subgraph/search', () => {
   const { RelayReadFailed } = jest.requireActual('../src/subgraph/read-block');
   return {
   ...jest.requireActual('../src/subgraph/search'),
+  sharingPayloads: async (store: () => Promise<unknown>) => {
+    mockInCycle++;
+    try {
+      return await store();
+    } finally {
+      mockInCycle--;
+    }
+  },
   searchSubgraph: async () => {
+    mockSearches.push(mockInCycle > 0);
     if (mockSearchDown) throw new RelayReadFailed('TotalReclaw relay read failed (HTTP 502)');
     return [...mockRows.values()];
   },
@@ -263,6 +275,15 @@ test.each(['totalreclaw_pin', 'totalreclaw_retype'])('%s without the model keeps
   const written = mockSent.slice(before).map(record).find((r) => r.id !== first.id)!;
   expect(written.strings.filter(([f]) => f === 5).map(([, v]) => v)).toEqual(tags);
   expect(written.strings.map(([, v]) => v)).toContain(vector);
+});
+
+test('the duplicate checks of a batch run in one store cycle, a recall in none', async () => {
+  mockSearches.length = 0;
+  await call('totalreclaw_remember', { facts: [{ text: 'User grows figs' }, { text: 'User repairs clocks' }] });
+  expect(mockSearches).toEqual([true, true]);
+  mockSearches.length = 0;
+  await call('totalreclaw_recall', { query: 'figs' });
+  expect(mockSearches).toEqual([false]);
 });
 
 test('pinned, then removed by another computer: saving it again stores it', async () => {
