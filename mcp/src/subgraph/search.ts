@@ -175,6 +175,7 @@ export async function readKnownIds(
   const known = new Map<string, boolean>();
   for (let at = 0; at < payloadIds.length; at += 100) {
     const ids = payloadIds.slice(at, at + 100).flatMap((id) => lookupIds(owner, id));
+    const sentAt = refusalsSoFar();
     const response = await relayFetch(endpoint, {
       method: 'POST',
       headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
@@ -192,7 +193,7 @@ export async function readKnownIds(
       if (err instanceof RelayReadBlocked) setReadBlock(err, owner);
       throw err;
     }
-    clearReadBlock(owner);
+    clearReadBlock(owner, sentAt);
     const json = await response.json() as { data?: { facts?: Array<{ id: string; isActive?: boolean }> }; errors?: unknown[] };
     if (json.errors || !Array.isArray(json.data?.facts)) throw new Error('subgraph query failed');
     for (const fact of json.data.facts) {
@@ -227,6 +228,7 @@ export async function readActiveRowsPage(
       id encryptedBlob encryptedEmbedding createdAt timestamp
     }
   }`;
+  const sentAt = refusalsSoFar();
   const response = await relayFetch(endpoint, {
     method: 'POST',
     headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
@@ -242,7 +244,7 @@ export async function readActiveRowsPage(
     if (err instanceof RelayReadBlocked) setReadBlock(err, owner);
     throw err;
   }
-  clearReadBlock(owner);
+  clearReadBlock(owner, sentAt);
   const json = await response.json() as { data?: { facts?: ActiveRow[] }; errors?: unknown[] };
   if (json.errors || !Array.isArray(json.data?.facts)) {
     throw new Error('subgraph query failed');
@@ -905,6 +907,7 @@ export async function lookupFactIndexScheme(
 
   let json: { data?: { facts?: unknown }; errors?: unknown[] };
   try {
+    const sentAt = refusalsSoFar();
     const response = await relayFetch(subgraphUrl, {
       method: 'POST',
       headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
@@ -920,7 +923,7 @@ export async function lookupFactIndexScheme(
       }
       return refuse('query_error');
     }
-    clearReadBlock(owner);
+    clearReadBlock(owner, sentAt);
     json = (await response.json()) as typeof json;
   } catch (err) {
     if (err instanceof RelayReadBlocked) throw err;

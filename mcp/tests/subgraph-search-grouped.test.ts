@@ -4,9 +4,9 @@
  * request that answers in part is never an empty result.
  */
 
-import { searchGrouping, searchSubgraph } from '../src/subgraph/search';
+import { searchGrouping, searchSubgraph, readActiveRowsPage, readKnownIds } from '../src/subgraph/search';
 import { resetTooOld } from '../src/subgraph/refused';
-import { getReadBlock, resetReadBlock } from '../src/subgraph/read-block';
+import { RelayRateLimited, getReadBlock, resetReadBlock, setReadBlock } from '../src/subgraph/read-block';
 import { clearReadBlock } from '../src/subgraph/read-block';
 
 const RELAY = 'https://relay.test';
@@ -183,6 +183,24 @@ it('a good answer that was already on its way does not end the pause of a later 
   try {
     await expect(search(150)).rejects.toThrow();
     await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(getReadBlock(OWNER)).not.toBeNull();
+  } finally {
+    globalThis.fetch = inner;
+  }
+});
+
+it.each([
+  ['readKnownIds', () => readKnownIds(OWNER, ['a'], 'https://relay.test', 'key')],
+  ['readActiveRowsPage', () => readActiveRowsPage(OWNER, null, 10, 'https://relay.test', 'key')],
+] as Array<[string, () => Promise<unknown>]>)('%s: an older good answer does not end a later pause', async (_name, read) => {
+  const inner = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    // The refusal arrives while this answer is on its way.
+    setReadBlock(new RelayRateLimited(429, { retryAfterS: 60 }), OWNER);
+    return reply({ data: { facts: [] } });
+  }) as typeof fetch;
+  try {
+    await read();
     expect(getReadBlock(OWNER)).not.toBeNull();
   } finally {
     globalThis.fetch = inner;
