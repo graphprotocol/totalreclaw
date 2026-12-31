@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import functools
 import hashlib
 import logging
 import os
@@ -41,7 +42,6 @@ from .extraction import (
     extract_facts_llm,
     heuristic_fallback_facts,
 )
-from ..operations import sharing_payloads
 from .contradiction import detect_and_resolve_contradictions
 from .llm_client import detect_llm_config, _hermes_install
 from .same_fact_judge_runner import (
@@ -1134,7 +1134,21 @@ def _session_scope(relay, session_id_override: Optional[str]):
 
 
 
-@sharing_payloads()  # one store cycle: its duplicate checks load each row once
+def _one_store_cycle(fn: Callable) -> Callable:
+    """Run ``fn`` as one store cycle: its duplicate checks load each row once."""
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        # Not at module level: loading the plugin must not load the write stack.
+        from ..operations import sharing_payloads
+
+        with sharing_payloads():
+            return fn(*args, **kwargs)
+
+    return run
+
+
+@_one_store_cycle
 def auto_extract(
     state: "AgentState",
     mode: str = "turn",
