@@ -16,7 +16,7 @@ import path from 'node:path';
 
 import type { ForgottenList, GuardCore } from '../forget/guard.js';
 import { memoryDecision } from '../pii-check.js';
-import { ClientTooOld, refusalIn } from './refused.js';
+import { ClientTooOld, refusalIn, signInRefusalIn } from './refused.js';
 import { shortErrorMessage } from '../tools/write-errors.js';
 import {
   currentImport,
@@ -815,7 +815,9 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
       // Say what the service said and no more.
       message = `${shortErrorMessage(refusal)} ${written.stored} are imported.${unsure}`;
     } else if (written.stopped) {
-      message = `${STOPPED[written.stopped] ?? 'Stopped.'} ${written.stored} are imported, ${sure} are not.${unsure}`;
+      // A sign-in that stood in the way says why, as the plugin does.
+      const why = written.stopped === 'failed' ? signInRefusalIn(written.error) : undefined;
+      message = `${why ?? STOPPED[written.stopped] ?? 'Stopped.'} ${written.stored} are imported, ${sure} are not.${unsure}`;
     } else if (failed > 0) {
       message = `Not finished: ${written.stored} are stored, ${failed} failed or are unconfirmed.`;
     } else if (over > 0) {
