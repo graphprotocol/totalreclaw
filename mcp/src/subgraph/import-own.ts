@@ -687,7 +687,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     do_not_fit: over,
   });
   const notes = fileNotes(file, existing.unreadable, badEntities);
-  const sentAt = lastSend(deps.stateDir, deps.eoa, now(), deps.log);
+  const sentAt = lastSend(deps.stateDir, deps.eoa, now(), deps.log, true);
   if (sentAt !== undefined && sentAt + VISIBLE_AFTER_MS > readAt) {
     notes.push('Some memories of the last import may not be counted yet.');
   }
@@ -830,7 +830,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
     return answer(
       {
         // Also with nothing stored: a finished import where everything was left out.
-        success: written.stored > 0 || (finished && written.cannotStore === 0),
+        success: written.stored > 0 || finished,
         complete,
         finished,
         ...(error ? { error } : {}),
@@ -845,7 +845,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
         notes,
         message,
       },
-      written.stored === 0 && (failed > 0 || written.cannotStore > 0),
+      written.stored === 0 && !finished && (failed > 0 || written.cannotStore > 0),
     );
   };
   /**

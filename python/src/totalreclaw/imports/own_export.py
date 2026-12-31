@@ -552,18 +552,21 @@ def _last_send_path(client):
     return ledger.with_name("import-last-send-" + ledger.stem.removeprefix("forget-ledger-"))
 
 
-def _note_send(client, at: Optional[float] = None) -> None:
+def _note_send(client, at: Optional[float] = None) -> Optional[str]:
     """Written in one step, so that no reader sees half a number. A failure is
-    logged: the import goes on."""
+    logged: the import goes on. Returns what was written."""
     try:
         path = _last_send_path(client)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
-            handle.write(str(int((time.time() if at is None else at) * 1000)))
+            noted = str(int((time.time() if at is None else at) * 1000))
+            handle.write(noted)
         os.replace(temp, path)
+        return noted
     except OSError as e:
         logger.warning("import: could not note the time of a send (%s)", type(e).__name__)
+        return None
 
 
 def _noted(client) -> Optional[str]:
@@ -633,8 +636,9 @@ class _Sends:
 
     def note(self) -> None:
         if not self.others():
-            _note_send(self.client)
-            self.expected = _noted(self.client)
+            written = _note_send(self.client)
+            if written is not None:  # not what the file holds now: another may have written since
+                self.expected = written
 
 
 async def _noting_sends(sends: _Sends, send) -> Any:

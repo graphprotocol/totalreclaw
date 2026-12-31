@@ -757,11 +757,12 @@ async function write(
       if (listUnreadable(deps)) halt = 'unreadable';
       else if (deps.forgotten.entries().some((e) => !known.has(e.id))) halt = 'changed';
       else if (!lock.stillMine()) halt = 'lock';
-      else if (sends.others()) halt = 'other';
       else {
         lock.progress();
         note(); // before this operation, and after the one before it
-        return;
+        // Read after the note too: another program may have written meanwhile.
+        if (!sends.others()) return;
+        halt = 'other';
       }
       // The store may wrap this error: `halt` says why, not its type.
       throw new Error('The import stopped this write before it was sent.');

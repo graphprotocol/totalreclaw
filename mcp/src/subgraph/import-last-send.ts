@@ -53,9 +53,11 @@ export function watchSends(stateDir: string, eoa: string, log: (line: string) =>
 /**
  * The time of the last send, undefined with none. A time in the future, or a
  * file that cannot be read, counts as a send just now, once: the file is
- * written over with the time now.
+ * written over with the time now, unless `keep` (a preview only reads).
  */
-export function lastSend(stateDir: string, eoa: string, now: number, log: (line: string) => void): number | undefined {
+export function lastSend(
+  stateDir: string, eoa: string, now: number, log: (line: string) => void, keep = false,
+): number | undefined {
   let text: string;
   try {
     text = fs.readFileSync(fileOf(stateDir, eoa), 'utf8').trim();
@@ -65,6 +67,6 @@ export function lastSend(stateDir: string, eoa: string, now: number, log: (line:
   }
   const at = /^\d+$/.test(text) ? Number(text) : NaN;
   if (at <= now) return at;
-  noteSend(stateDir, eoa, now, log);
+  if (!keep) noteSend(stateDir, eoa, now, log);
   return now;
 }

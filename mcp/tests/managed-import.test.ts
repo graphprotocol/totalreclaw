@@ -1267,6 +1267,44 @@ describe('a new run soon after a send', () => {
     expect(sends).toBe(0);
   });
 
+  test('the read directly before a send: nothing leaves, and nothing counts as failed', async () => {
+    const given: ImportDeps = {
+      ...timed(),
+      // Asked after the run's earlier read of the file.
+      writtenMeanwhile: () => (note(String(clock)), { stored: [], pending: [] }),
+    };
+    const { out } = await confirm(given, file([fact(1), fact(2)]));
+    expect(out).toMatchObject({ stopped: 'other_sending', imported: 0, not_stored: 0, unconfirmed: 0, not_yet_imported: 2 });
+    expect(sends).toBe(0);
+  });
+
+  test.each([
+    ['forgotten meanwhile', (given: ImportDeps) => ({
+      ...given,
+      writtenMeanwhile: () => (forgotten.add({ id: fact(1).id, text: fact(1).text }), { stored: [], pending: [] }),
+    }), { forgotten_meanwhile: 1 }],
+    ['not to be stored', (given: ImportDeps) => ({
+      ...given,
+      encryptEmbedding: () => {
+        throw new Error('too large');
+      },
+    }), { cannot_be_stored: 1 }],
+  ])('a finished run with every memory %s is a success', async (_what, change, counts) => {
+    const given: ImportDeps = change(timed());
+    const preview = JSON.parse((await importOwnExport(given, { path: file([fact(1)]) })).content[0].text);
+    const result = await importOwnExport(given, { path: file([fact(1)]), confirm_token: preview.confirm_token });
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ success: true, finished: true, imported: 0, ...counts });
+    expect(result.isError).toBeFalsy();
+    expect(sends).toBe(0);
+  });
+
+  test('a preview does not write over a time in the future', async () => {
+    const later = String(clock + 3_600_000);
+    note(later);
+    expect((await ask(timed())).preview).toBe(true);
+    expect(fs.readFileSync(lastSend(), 'utf8')).toBe(later);
+  });
+
   test.each([['a time in the future', () => String(clock + 3_600_000)], ['no time', () => 'soon']])(
     'with %s in the file the run waits 60 seconds once',
     async (_what, text) => {

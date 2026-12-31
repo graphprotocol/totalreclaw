@@ -1278,6 +1278,23 @@ def test_a_memory_too_large_to_store_takes_no_place_of_the_limit(env):
     assert done["imported"] == 2 and done["cannot_be_stored"] == 2 and done["finished"]
 
 
+def test_another_program_that_begins_while_the_vectors_are_made_stops_the_first_send(env, monkeypatch):
+    """The longest time between the run's start and its first send: only the
+    check directly before the send sees it."""
+    content = _many(20)
+    preview = _run(env, content=content)
+    _answer()
+
+    def embed(text):
+        _last_send(env).write_text(str(int(time.time() * 1000) - 1))
+
+    monkeypatch.setattr(own_export, "_embed", embed)
+    done = _run(env, content=content, confirm_token=preview["confirm_token"])
+    assert env[1] == []
+    assert done["imported"] == 0 and done["not_stored"] == 0 and done["not_yet_imported"] == 20
+    assert "another program is sending an import" in done["message"]
+
+
 @pytest.mark.parametrize("when", ["after the first write", "before the first write"])
 def test_another_program_that_begins_to_send_stops_the_import(env, monkeypatch, when):
     """Any other program (the MCP server, the OpenClaw plugin, a second Hermes)
