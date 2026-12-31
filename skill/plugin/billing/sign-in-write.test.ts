@@ -25,6 +25,7 @@ let signInDown: Response | 'network' | undefined;
 let endSessionOn = '';
 let atChallenge = (): void => {};
 let atSend = (): void => {};
+let atRead = async (): Promise<void> => {};
 let sends = 0;
 const paths: string[] = [];
 const bearers = new Set<string>();
@@ -78,12 +79,14 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     if (method === 'eth_sendUserOperation') { sends++; atSend(); return rpc(`0x${'1'.repeat(64)}`); }
     return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
   }
+  await atRead();
   return json({ data: { facts: [], blindIndexes: [], globalStates: [] } });
 }) as typeof fetch;
 
 const { deriveKeys } = await import('../crypto/crypto.js');
 const { accountAddress, forgottenListFor } = await import('../memory/forget-write-guard.js');
 const { closeSignIns, startSignIns } = await import('./sign-in.js');
+const { relayFetch } = await import('./relay.js');
 const { default: plugin } = await import('../index.js');
 
 interface Tool { name: string; execute: (id: string, params: unknown) => Promise<unknown> }
@@ -209,6 +212,35 @@ await check('a stop in the middle of a save: it goes on with one sign-in, then s
   assert.match(out, /stored/, out);
   assert.equal(sends, 1, out);
   assert.equal(tokens - before, 0, `${tokens - before} new sign-ins: ${paths.join(' ')}`);
+  assert.equal(paths.filter((p) => p === '/v1/auth/logout').length, 1, paths.join(' '));
+});
+
+// A tool call holds the sessions open; a request outside one (automatic recall) does not.
+await check('a stop in the middle of a request: the sign-out waits for its answer', async () => {
+  signInDown = undefined;
+  await pause();
+  startSignIns();
+  await search.execute('c6', { query: 'ferns' }); // signed in
+  let release = () => {};
+  let arrived = () => {};
+  const under = new Promise<void>((r) => { arrived = r; });
+  atRead = () => new Promise<void>((r) => { release = r; arrived(); });
+  paths.length = 0;
+  const request = relayFetch({
+    url: 'https://relay.test/v1/subgraph',
+    method: 'POST',
+    headers: { Authorization: `Bearer ${deriveKeys(phrase()).authKey.toString('hex')}` },
+    body: '{}',
+  });
+  await under;
+  atRead = async () => {};
+  const stop = closeSignIns();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(paths, ['/v1/subgraph'], 'no sign-out while the request runs');
+  release();
+  assert.equal((await request).status, 200);
+  await stop;
+  await new Promise((r) => setTimeout(r, 50));
   assert.equal(paths.filter((p) => p === '/v1/auth/logout').length, 1, paths.join(' '));
 });
 

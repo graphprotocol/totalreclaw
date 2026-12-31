@@ -781,7 +781,7 @@ async function write(
         const { stored, unsure, refused } = (err ?? {}) as Partial<SendResult>;
         // The store lists what happened to each: that counts like an answer.
         if (stored?.length || unsure?.length || refused?.length) {
-          result = { success: false, stored, unsure, refused, errors: [err instanceof Error ? err.message : String(err)] };
+          result = { success: false, stored, unsure, refused, errors: [err instanceof Error ? err.message : String(err)], cause: (err as Error).cause } as SendResult;
         } else error = err;
       }
     }
@@ -850,8 +850,13 @@ async function write(
   return out;
 }
 
-/** A refused sign-in says why; anything else is only a failed write. */
-const whyFailed = (err: unknown) => (err instanceof SignInFailed ? err.message : 'The last write failed.');
+/** A refused sign-in says why, also inside a batch's `cause`; anything else is only a failed write. */
+function whyFailed(err: unknown): string {
+  for (let e = err, depth = 0; e instanceof Error && depth < 10; e = e.cause, depth++) {
+    if (e instanceof SignInFailed) return e.message;
+  }
+  return 'The last write failed.';
+}
 
 /** Every memory the account has, by what makes it the same; a refusal when they cannot be read. */
 async function inAccount(

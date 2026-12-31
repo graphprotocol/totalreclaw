@@ -18,6 +18,7 @@ import totalreclaw_core
 from totalreclaw.relay_login import SignInFailed
 from totalreclaw import operations, pii
 from totalreclaw.client import TotalReclaw
+from totalreclaw.userop import UserOpAmbiguousError
 from totalreclaw.crypto import encrypt
 from totalreclaw.imports import own_export
 from totalreclaw.imports.paths import own_export_refusal
@@ -859,6 +860,23 @@ def test_a_refused_sign_in_says_why_the_import_stopped(env, monkeypatch):
     _, done = _import(env, _file(_OBOE))
     assert done["message"].startswith("TotalReclaw sign-in failed (HTTP 401 bad_signature)."), done["message"]
     assert "0 are stored." in done["message"]
+
+
+def test_a_refused_sign_in_after_a_send_says_what_is_unconfirmed(env, monkeypatch):
+    refusal = SignInFailed(
+        httpx.Response(401, request=httpx.Request("POST", "https://relay.test/v1/auth/session")),
+        "bad_signature", "https://relay.test",
+    )
+
+    async def lost(**kw):
+        raise UserOpAmbiguousError(
+            "sent, no answer", nonce=1, hashes=["0x" + "2" * 64], sent_block=1,
+            fact_ids=["fact-1"],
+        ) from refusal
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", lost)
+    _, done = _import(env, _file(_OBOE))
+    assert "1 were sent and are not confirmed" in done["message"], done["message"]
 
 
 def test_a_check_that_takes_too_long_refuses(env, monkeypatch):

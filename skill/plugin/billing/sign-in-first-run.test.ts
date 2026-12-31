@@ -20,7 +20,8 @@ Object.assign(process.env, {
   TOTALRECLAW_SERVER_URL: 'https://relay.test',
   TOTALRECLAW_CREDENTIALS_PATH: path.join(dir, 'credentials.json'),
   TOTALRECLAW_DISABLE_EMBEDDER_PREFETCH: '1',
-  TOTALRECLAW_EXTRACT_INTERVAL: '1',
+  // Two turns to a read: a chat can be left with a turn that was never looked at.
+  TOTALRECLAW_EXTRACT_INTERVAL: '2',
 });
 
 let refused = true;
@@ -73,12 +74,13 @@ plugin.register(new Proxy({
 }) as never);
 
 const messages: { role: string; content: string }[] = [];
-const turn = async (tag: string) => {
+const turn = async (tag: string, sessionKey = 'agent:main:test:direct:a') => {
   messages.push({ role: 'user', content: `${tag} is what I tell you now` }, { role: 'assistant', content: 'Noted.' });
-  await hooks.get('agent_end')!({ messages: [...messages], success: true }, { sessionKey: 'agent:main:test:direct:a' });
+  await hooks.get('agent_end')!({ messages: [...messages], success: true }, { sessionKey });
 };
 
 await turn('early');
+await turn('early2');
 assert.equal(prompts.length, 0);
 assert.ok(!lines.some((l) => /agent_end.*failed|extraction failed/i.test(l)), lines.join('\n'));
 assert.ok(lines.some((l) => l.includes('Relay registration failed')), lines.join('\n'));
@@ -91,15 +93,35 @@ assert.match(answer, /sign-in/i, answer);
 assert.doesNotMatch(answer, /cannot be reached/, answer);
 console.log('ok - refused: a save says so');
 
-// Time is moved, not waited for.
+const recall = async () => JSON.stringify(await hooks.get('before_prompt_build')!(
+  { prompt: 'what do you know about kestrels?', messages: [] }, { sessionKey: 'agent:main:test:direct:b' },
+));
+const told = await recall();
+assert.match(told, /sign-in/i, told);
+assert.doesNotMatch(told, /TotalReclaw is active|cannot reach/, told);
+console.log('ok - refused: the first turn says why, without a welcome');
+
+// A second chat says one turn, too few to be read yet, and then stays quiet.
+await turn('quiet', 'agent:main:test:direct:quiet');
+
+// Time is moved, not waited for. Still refused after two hours.
 const clock = performance.now.bind(performance);
 const wall = Date.now.bind(Date);
-performance.now = () => clock() + 31 * 60_000;
-Date.now = () => wall() + 31 * 60_000;
+let moved = 0;
+performance.now = () => clock() + moved;
+Date.now = () => wall() + moved;
+moved = 121 * 60_000;
+await turn('still');
+moved = 152 * 60_000;
 refused = false;
 await turn('later');
+await turn('later2');
 assert.ok(prompts.at(-1)?.includes('early') && prompts.at(-1)?.includes('later'), lines.slice(-8).join('\n'));
 console.log('ok - signed in: the early turns are read');
+
+await turn('again');
+assert.notEqual(fs.readFileSync(path.join(dir, 'extract-hook.active'), 'utf8').trim(), '', lines.slice(-6).join('\n'));
+console.log('ok - refused for hours: a quiet chat is still marked unread');
 
 console.log('ALL TESTS PASSED');
 process.exit(0);

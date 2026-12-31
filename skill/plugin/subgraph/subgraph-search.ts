@@ -66,8 +66,8 @@ export const PARTIAL_READ_MESSAGE = 'Some memories could not be read now; this i
 /** A vault read that got no usable answer. Never the same as an empty vault. */
 export class VaultReadError extends Error {
   /** `reason`: fixed words and the status only, safe for a log line. */
-  constructor(readonly reason: string) {
-    super(`${READ_FAILED_MESSAGE} (${reason})`);
+  constructor(readonly reason: string, options?: { cause?: unknown }) {
+    super(`${READ_FAILED_MESSAGE} (${reason})`, options);
     this.name = 'VaultReadError';
   }
 
@@ -133,7 +133,7 @@ async function gqlQuery<T>(
   } catch (err) {
     if (err instanceof VaultReadError) throw err;
     console.error(`[TotalReclaw] Subgraph query exception: ${err instanceof Error ? err.message : String(err)}`);
-    if (err instanceof SignInFailed) throw new VaultReadError(err.message);
+    if (err instanceof SignInFailed) throw new VaultReadError(err.message, { cause: err });
     throw new VaultReadError(
       err instanceof Error && err.name === 'TimeoutError' ? 'no answer in time' : 'the request failed',
     );
