@@ -14,6 +14,7 @@ const TAGS = ['common', 'm2', 'm3', 'aaa-rare', 'm5'];
 // Newest-first is by row id, which starts with the tag: the rare row is last.
 const ROWS = [
   ...Array.from({ length: 100 }, (_, i) => ({ id: `common:${String(i).padStart(3, '0')}`, hash: 'common', fact: `f${i}` })),
+  ...Array.from({ length: 10 }, (_, i) => ({ id: `m2:${i}`, hash: 'm2', fact: `g${i}` })),
   { id: 'aaa-rare:x', hash: 'aaa-rare', fact: 'rare' },
 ];
 
@@ -37,13 +38,19 @@ beforeEach(() => {
     if (v.ids) {
       data = { facts: v.ids.map((id: string) => ({ id, encryptedBlob: '0x00', isActive: true })) };
     } else {
-      asked.push(v.trapdoors);
-      if (failSingle && v.trapdoors.length === 1) return new Response('down', { status: 503 });
-      const asc = v.lastId !== undefined;
-      const hit = ROWS.filter((r) => v.trapdoors.includes(r.hash) && (!asc || r.id > v.lastId))
+    const page = (tags: string[], last?: string) => {
+      asked.push(tags);
+      const asc = last !== undefined;
+      return ROWS.filter((r) => tags.includes(r.hash) && (!asc || r.id > last!))
         .sort((a, b) => (a.id < b.id ? -1 : 1) * (asc ? 1 : -1))
-        .slice(0, v.first);
-      data = { blindIndexes: hit.map((r) => ({ id: r.id, fact: { id: r.fact } })) };
+        .slice(0, v.first)
+        .map((r) => ({ id: r.id, fact: { id: r.fact } }));
+    };
+    const parts: string[][] = v.trapdoors ? [v.trapdoors] : Object.keys(v).filter((k) => /^t\d+$/.test(k)).map((k) => v[k]);
+    if (failSingle && parts.some((t) => t.length === 1)) return new Response('down', { status: 503 });
+    data = v.trapdoors
+      ? { blindIndexes: page(v.trapdoors, v.lastId) }
+      : Object.fromEntries(parts.map((t, i) => [`c${i}`, page(t)]));
     }
     return new Response(JSON.stringify({ data }), { status: 200 });
   }) as typeof fetch;
@@ -67,7 +74,7 @@ it('asks nothing extra when the walk reads the whole chunk', async () => {
 });
 
 it('asks nothing extra when no page is full', async () => {
-  expect(await search(['aaa-rare', 'm2'], 10)).toEqual(['rare']);
+  expect(await search(['aaa-rare', 'm3'], 10)).toEqual(['rare']);
   expect(asked).toHaveLength(1);
 });
 

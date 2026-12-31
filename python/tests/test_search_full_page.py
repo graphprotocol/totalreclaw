@@ -15,7 +15,7 @@ OWNER = "0x" + "ab" * 20
 PAGE = 20
 TAGS = ["common", "m2", "m3", "aaa-rare", "m5"]
 # Newest-first is by row id, which starts with the tag: the rare row is last.
-ROWS = [(f"common:{i:03d}", "common", f"f{i}") for i in range(100)] + [("aaa-rare:x", "aaa-rare", "rare")]
+ROWS = [(f"common:{i:03d}", "common", f"f{i}") for i in range(100)] + [(f"m2:{i}", "m2", f"g{i}") for i in range(10)] + [("aaa-rare:x", "aaa-rare", "rare")]
 
 
 class Relay:
@@ -77,9 +77,9 @@ def test_no_extra_query_when_the_walk_reads_the_whole_chunk(monkeypatch):
 
 
 def test_no_extra_query_when_no_page_is_full(monkeypatch):
-    relay = _search(monkeypatch, ["aaa-rare", "m2"], 10)
+    relay = _search(monkeypatch, ["aaa-rare", "m3"], 10)
     assert relay.fetched == ["rare"]
-    assert relay.asked == [["aaa-rare", "m2"]]
+    assert relay.asked == [["aaa-rare", "m3"]]
 
 
 def test_a_failed_part_keeps_the_chunk_page_and_reports_the_loss(monkeypatch):

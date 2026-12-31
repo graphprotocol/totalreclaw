@@ -46,6 +46,9 @@ type Route = 'subgraph' | 'bundler';
 /** Per route: a search can pass while every write is refused. */
 const refusedAt = new Map<Route, number>();
 const probing = new Map<Route, Promise<void>>();
+/** Per route, the order of its last refusal: an answer to an older request does not end it. */
+const refusalOf = new Map<Route, number>();
+let refusals = 0;
 let told = false;
 
 const routeOf = (url: string): Route | undefined => GUARDED.exec(url)?.[1] as Route | undefined;
@@ -92,10 +95,11 @@ export function refusalIn(error: unknown): ClientTooOld | WriteRejected | undefi
 }
 
 /** Reads the relay's answer, keeps the state, and returns the refusal it is. */
-async function note(response: Response, url: string, sent: unknown): Promise<ClientTooOld | WriteRejected | undefined> {
+async function note(response: Response, url: string, sent: unknown, sentAt = refusals): Promise<ClientTooOld | WriteRejected | undefined> {
   const route = routeOf(url);
   if (!route) return undefined;
   if (response.ok) {
+    if ((refusalOf.get(route) ?? 0) > sentAt) return undefined;
     // A gas price answer says nothing about a write: only a UserOp body does.
     if (route === 'subgraph' || (typeof sent === 'string' && sent.includes('"callData"'))) {
       refusedAt.delete(route);
@@ -108,6 +112,7 @@ async function note(response: Response, url: string, sent: unknown): Promise<Cli
   const code = body?.error_code;
   if (response.status === 426 && code === 'client_unsupported') {
     refusedAt.set(route, Date.now());
+    refusalOf.set(route, ++refusals);
     // One line per refusal, also for the automatic capture, which has no one to tell.
     if (!told) console.error(`TotalReclaw: ${TOO_OLD}`);
     told = true;
@@ -124,8 +129,9 @@ export async function relayFetch(url: string, init: RequestInit): Promise<Respon
   const route = routeOf(url);
   const done = route ? await admit(route) : undefined;
   try {
+    const sentAt = refusals;
     const response = await fetch(url, init);
-    const refusal = await note(response, url, init.body);
+    const refusal = await note(response, url, init.body, sentAt);
     if (refusal instanceof ClientTooOld) throw refusal;
     return response;
   } finally {
