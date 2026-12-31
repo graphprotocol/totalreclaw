@@ -1,0 +1,1 @@
+- After `pin`, `unpin`, `retype` and `set_scope`, the check that the change is indexed now sends the account credential. Before, the relay refused it, and each of these changes waited 30 seconds and was reported as `partial`.

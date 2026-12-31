@@ -3223,6 +3223,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       const owner = subgraphOwner!;
       return guardCuration({
         owner,
+        authKeyHex: authKeyHex ?? undefined,
         sourceAgent: 'openclaw-plugin-curated',
         fetchFactById: async (factId: string): Promise<SubgraphSearchFact | null> => {
           const row = await fetchFactByIdAnyState(owner, factId, authKeyHex!);
