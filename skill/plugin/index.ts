@@ -5165,6 +5165,12 @@ const plugin = {
 
             // 4. Query subgraph. A failed search is logged, and its block is not kept.
             let partial = false;
+            // The first to see an outage while the sign-in is still good: the
+            // readers of the session files must not pass the turns said now.
+            const noticeOutage = (err: unknown) => {
+              const gone = err instanceof VaultReadError && !err.answered && /^(no answer in time|the request failed|HTTP 5)/.test(err.reason);
+              if (gone && !isServiceAway()) sayServiceAway();
+            };
             const searchFailed = (name: string) => {
               api.logger.warn(`Automatic recall: search failed: ${name}`);
               partial = true;
@@ -5183,6 +5189,7 @@ const plugin = {
             } catch (err) {
               silent = err instanceof VaultReadError && err.reason === 'no answer in time' && !err.answered;
               newestUnread = silent;
+              noticeOutage(err);
               searchFailed(err instanceof VaultReadError ? err.reason : err instanceof Error ? err.name : typeof err);
             }
 
@@ -5201,6 +5208,7 @@ const plugin = {
               }
             } catch (err) {
               newestUnread = true;
+              noticeOutage(err);
               searchFailed(err instanceof VaultReadError ? err.reason : err instanceof Error ? err.name : typeof err);
             }
 

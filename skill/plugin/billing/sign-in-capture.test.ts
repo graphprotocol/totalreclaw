@@ -261,6 +261,20 @@ later();
 await turns('g', ['healed', 'healed2']);
 assert.ok(prompts[0] === undefined || !prompts[0].includes('gateway0'));
 
+// Silent while the sign-in is good: the recall at the start of a turn is the
+// first to notice, before any turn is due to be stored (#1035 readers).
+later();
+await turns('g', ['healed3']);
+assert.equal(hookMarker(), 'capture');
+relay = 'down';
+await hooks.get('before_prompt_build')!({ prompt: 'what do you know about my friend Ana?', messages: [] }, { sessionKey: 'i' });
+assert.equal(hookMarker(), 'hold', lines.slice(-8).join('\n'));
+console.log('ok - a recall with no answer tells the readers at once');
+relay = 'up';
+later();
+await turns('g', ['healed4', 'healed5']);
+assert.equal(hookMarker(), 'capture');
+
 // An outage that a compaction finds out: no session summary is asked for.
 relay = 'down';
 prompts = [];
