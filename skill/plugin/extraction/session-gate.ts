@@ -463,7 +463,8 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
  * cycles later (1, 2, 4, 8).
  */
 export function createFailureCounter() {
-  const failures = new Map<string, { tries: number; wait: number; at: number }>();
+  // `at` is unset for a skipped session while the service is away.
+  const failures = new Map<string, { tries: number; wait: number; at?: number; skipped?: boolean }>();
   return {
     /** One cycle is due: false while it is still waiting. */
     ready(key: string): boolean {
@@ -488,9 +489,21 @@ export function createFailureCounter() {
      */
     skipped(key: string): void {
       const f = failures.get(key);
-      remember(failures, key, { tries: f?.tries ?? 0, wait: f?.wait ?? 0, at: Date.now() });
+      remember(failures, key, { tries: f?.tries ?? 0, wait: f?.wait ?? 0, skipped: true });
     },
-    /** Some session's last cycle failed or was skipped within the hour. One that never comes back says nothing after that. */
-    any: (): boolean => [...failures.values()].some((f) => Date.now() - f.at < 60 * 60 * 1000),
+    /**
+     * Some session's last cycle failed within the hour, or was skipped: then
+     * the hour counts from the first call that finds the service back (`away`
+     * false). One that never comes back says nothing after that.
+     */
+    any(away = false): boolean {
+      const now = Date.now();
+      let found = false;
+      for (const f of failures.values()) {
+        if (f.skipped) f.at = away ? undefined : f.at ?? now;
+        if (f.at === undefined || now - f.at < 60 * 60 * 1000) found = true;
+      }
+      return found;
+    },
   };
 }

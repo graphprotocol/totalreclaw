@@ -386,6 +386,13 @@ let credentialsFileLeft = false;
 // The managed service saves and searches under the Smart Account address only.
 const UNREACHABLE = 'The memory service cannot be reached now';
 const UNREACHABLE_WRITE = `${UNREACHABLE}, so nothing was saved or changed`;
+/** Why the sign-in of a new user was refused; said instead of "cannot be reached". */
+let signInRefusal: string | null = null;
+const noteSignInRefusal = (err: unknown) => {
+  signInRefusal = err instanceof SignInFailed && !noAnswer(err) ? err.message : null;
+};
+const unreachableText = () => signInRefusal ?? UNREACHABLE;
+const unreachableWrite = () => (signInRefusal ? `${signInRefusal} Nothing was saved or changed.` : UNREACHABLE_WRITE);
 /** The gateway found an interrupted import while there was no address. */
 let importWaits = false;
 
@@ -431,11 +438,13 @@ async function registerAgain(logger: OpenClawPluginApi['logger']): Promise<void>
     registrationRun = pendingRegistration()
       .then(() => {
         pendingRegistration = null;
+        noteSignInRefusal(null);
         resumeWaitingImport(logger);
       })
       .catch((err: unknown) => {
         // A returning user works without it.
         if (userId && refusedForGood(err)) pendingRegistration = null;
+        noteSignInRefusal(err);
         logger.warn(`Relay registration failed again: ${failureLabel(err)}`);
       })
       .finally(() => {
@@ -451,7 +460,7 @@ setBillingCacheAccount(() => (isSubgraphMode() ? subgraphOwner : userId));
 /** The owner of records and queries. Never the relay's user id in managed mode. */
 function accountOwner(): string {
   const owner = isSubgraphMode() ? subgraphOwner : userId;
-  if (!owner) throw new Error(UNREACHABLE_WRITE);
+  if (!owner) throw new Error(unreachableWrite());
   return owner;
 }
 
@@ -518,7 +527,7 @@ const hookWord = hookSays();
 /** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
 const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
 // The first word is 'hold', which the other readers obey too: an outage, and a used-up allowance.
-const hookStuck = () => hookWord.holds(quotaUsedUp() || isServiceAway(), nothingCanBeSaved() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
+const hookStuck = () => hookWord.holds(quotaUsedUp() || isServiceAway(), nothingCanBeSaved() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any(isServiceAway()));
 /**
  * The service is away: the readers of the session files are told at once, and
  * the word stays until a store works, so that they leave these turns in place.
@@ -1274,6 +1283,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       if (!noAnswer(err) && !(err instanceof SignInFailed)) throw err;
       pendingRegistration = register;
       registrationTriedAt = Date.now();
+      noteSignInRefusal(err);
       logger.warn(`Relay registration failed: ${failureLabel(err)}; it is sent again with a later use.`);
     }
   }
@@ -2172,7 +2182,7 @@ async function storeFacts(
 ): Promise<number> {
   // A throw, not 0: the caller must not take these turns as read. First: a new
   // user who is not registered yet has no user id.
-  if (memoryUnreachable()) throw new Error(UNREACHABLE_WRITE);
+  if (memoryUnreachable()) throw new Error(unreachableWrite());
   if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
 
   // Nothing forgotten comes back (#934); an explicit save was asked about.
@@ -2719,7 +2729,7 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
   });
   // Nothing goes to the model that could not be saved (also: a new user not registered yet).
   if (authKeyHex && owner) await probeWrites({ ...getSubgraphConfig(), authKeyHex, walletAddress: owner });
-  return { managed: true, tier: plan.tier ?? cachedPlanTier(), limit: plan.limit, used: plan.used, routingProblem: nothingCanBeSaved() ? whyNothingIsSaved() : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
+  return { managed: true, tier: plan.tier ?? cachedPlanTier(), limit: plan.limit, used: plan.used, routingProblem: nothingCanBeSaved() ? whyNothingIsSaved() : owner && !memoryUnreachable() ? plan.routingProblem : unreachableWrite() };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
@@ -2734,7 +2744,7 @@ async function runOwnImport(
   if (plan.routingProblem) return { success: false, imported: 0, message: plan.routingProblem };
   const forgotten = forgottenList();
   if (!forgotten || !encryptionKey || !dedupKey || !authKeyHex || !subgraphOwner) {
-    return { success: false, imported: 0, message: UNREACHABLE_WRITE };
+    return { success: false, imported: 0, message: unreachableWrite() };
   }
   const owner = accountOwner();
   const [key, dedup, auth] = [encryptionKey, dedupKey, authKeyHex];
@@ -2792,7 +2802,7 @@ async function runOwnImport(
       cannotSave: () =>
         nothingCanBeSaved() ? whyNothingIsSaved()
           : quotaUsedUp() ? "This month's limit is reached. Run the same import after it resets."
-            : memoryUnreachable() ? UNREACHABLE_WRITE : undefined,
+            : memoryUnreachable() ? unreachableWrite() : undefined,
       lock: claimOwnImport,
       say,
     },
@@ -2879,7 +2889,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     // results as "no memories found").
     await ensureInitialized(logger);
     // Thrown, so that memory_search says "unavailable" and never "no results".
-    if (memoryUnreachable()) throw new Error(UNREACHABLE);
+    if (memoryUnreachable()) throw new Error(unreachableText());
 
     // Guard: if setup is incomplete OR we're missing the pipeline state,
     // return []. This is fail-soft: the user sees "no memories" rather
@@ -3088,7 +3098,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     id,
   ): Promise<{ id: string; plaintext: string } | null> => {
     await ensureInitialized(logger);
-    if (memoryUnreachable()) throw new Error(UNREACHABLE);
+    if (memoryUnreachable()) throw new Error(unreachableText());
 
     // Fail-soft on missing setup / encryption key.
     if (needsSetup || !encryptionKey || !authKeyHex) return null;
@@ -3364,7 +3374,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     store: (input) =>
       holdingSessions(() => unlessTooOld(
         async () => {
-          if (await unreachable()) return { ok: false, stored: 0, error: UNREACHABLE_WRITE };
+          if (await unreachable()) return { ok: false, stored: 0, error: unreachableWrite() };
           const result = await store(input);
           // Not "save it shorter": a relay that takes nothing is not this memory's fault.
           // Only for a refused write; any other failure (and a half-done replacement) keeps its reason.
@@ -3377,7 +3387,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       holdingSessions(() => unlessTooOld(
         async () =>
           (await unreachable())
-            ? { ok: false, op: input.op, fact_id: input.factId, error: UNREACHABLE_WRITE }
+            ? { ok: false, op: input.op, fact_id: input.factId, error: unreachableWrite() }
             : curate(input),
         () => ({ ok: false, op: input.op, fact_id: input.factId, error: TOO_OLD }),
       )),
@@ -3385,7 +3395,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       holdingSessions(() => unlessTooOld(
         async () =>
           (await unreachable())
-            ? { deleted: false, error: UNREACHABLE_WRITE }
+            ? { deleted: false, error: unreachableWrite() }
             : forget(memoryId, confirmToken).finally(dropDecoded), // no forgotten text is kept
         () => ({ deleted: false, error: TOO_OLD }),
       )),

@@ -50,9 +50,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 const { default: plugin } = await import('../index.js');
 const hooks = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
 const lines: string[] = [];
+type Tool = { name: string; execute: (id: string, params: Record<string, unknown>) => Promise<unknown> };
+const tools = new Map<string, Tool>();
 const log = (line: string) => { lines.push(line); };
 const noop = (): void => {};
-plugin.register({
+plugin.register(new Proxy({
   logger: { info: log, warn: log, error: log, debug: noop },
   config: {
     agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
@@ -60,9 +62,15 @@ plugin.register({
   },
   pluginConfig: {},
   runtime: { agent: { session: { getSessionEntry: () => undefined } } },
-  registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
+  registerTool: (tool: unknown) => {
+    for (const t of [typeof tool === 'function' ? tool({ sessionKey: 'agent:main:test:direct:a' }) : tool].flat()) {
+      if (t) tools.set((t as Tool).name, t as Tool);
+    }
+  }, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
   on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => { hooks.set(name, fn); },
-} as unknown as Parameters<typeof plugin.register>[0]);
+} as Record<string, unknown>, {
+  get: (target, key: string) => (key in target ? target[key] : key.startsWith('register') ? noop : undefined),
+}) as never);
 
 const messages: { role: string; content: string }[] = [];
 const turn = async (tag: string) => {
@@ -75,6 +83,13 @@ assert.equal(prompts.length, 0);
 assert.ok(!lines.some((l) => /agent_end.*failed|extraction failed/i.test(l)), lines.join('\n'));
 assert.ok(lines.some((l) => l.includes('Relay registration failed')), lines.join('\n'));
 console.log('ok - refused: the start does not fail, nothing is read');
+
+const save = tools.get('memory_save');
+assert.ok(save, `tools: ${[...tools.keys()].join(', ')}`);
+const answer = JSON.stringify(await save.execute('call-1', { text: 'Remember that the test word is kestrel.' }).catch((e: Error) => e.message));
+assert.match(answer, /sign-in/i, answer);
+assert.doesNotMatch(answer, /cannot be reached/, answer);
+console.log('ok - refused: a save says so');
 
 // Time is moved, not waited for.
 const clock = performance.now.bind(performance);

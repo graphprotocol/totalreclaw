@@ -726,10 +726,10 @@ export function parseCurationCliArgs(op: CurationOp, argv: string[]): CurationPa
  * Build the curation deps (PinOpDeps — structurally compatible with
  * RetypeSetScopeDeps) bound to a built CLI context. Mirrors the MCP server's
  * `buildPinDepsFromState`: same retrieve / decrypt / encrypt / submit /
- * generateIndices wiring via plugin-native helpers. `generateIndices` is
- * best-effort — if the embedder can't load it falls back to word + entity
- * trapdoors alone, same as MCP and the plugin's auto-extraction path, so a
- * curation op never fails purely because the embedding bundle is unavailable.
+ * generateIndices wiring via plugin-native helpers. `generateIndices` keeps a
+ * stored search vector, so no model is needed for it. A memory without one
+ * gets word and entity tags when the model cannot load. The change fails only
+ * when the stored vector cannot be read and the model is not available.
  *
  * Exported so the wiring is exercisable in isolation; the cmd wrapper is the
  * only production caller.

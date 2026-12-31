@@ -425,7 +425,9 @@ export interface PinOpDeps {
    * Regenerate blind indices + encrypted embedding for the pinned claim text.
    * The new fact must have its own trapdoors pointing to its content so
    * trapdoor-based recall keeps finding it after the old fact is tombstoned.
-   * Returns empty indices / undefined embedding on failure — caller tolerates.
+   * A stored vector is kept. Without one and without the model there is no
+   * embedding, which the caller accepts. It throws when the stored vector
+   * cannot be read and there is no model: the change then fails.
    */
   /** The exact-duplicate fingerprint of the claim text, as a store sends it. */
   fingerprint: (text: string) => string;

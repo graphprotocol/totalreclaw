@@ -755,17 +755,22 @@ async function runTests(): Promise<void> {
 
     {
       let down = false;
-      const r = await run('unreachable', { isUnreachable: () => down });
+      const lines: string[] = [];
+      const r = await run('unreachable', { isUnreachable: () => down, logger: { ...silentLogger, info: (m: string) => { lines.push(m); } } });
       writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
       await withPoller(r.home, r.read, async (h) => {
         await h.pollOnce();
         r.seen.length = 0;
         down = true;
+        const said = () => lines.filter((l) => l.startsWith('extractd: not reading: nothing can be saved now')).length;
+        const before = said();
         await h.pollOnce();
         // A chat of the same millisecond as the cut-off does not count as newer (#1282).
         await tick();
         writeTrajectoryFile(r.home, 'held', [['held 1', 'x']]);
         await h.pollOnce();
+        await h.pollOnce();
+        assertEq(said() - before, 1, 'the outage is logged once, not at every poll');
         down = false;
         await h.pollOnce();
         assertEq(r.seen, ['held 1'], 'unreachable: what was said meanwhile is read later');
