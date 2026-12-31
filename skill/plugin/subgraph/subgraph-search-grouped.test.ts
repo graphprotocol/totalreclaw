@@ -62,6 +62,7 @@ globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     return reply({ data: { facts: v.ids.map((id: string) => ({ id, encryptedBlob: '0x00', isActive: true })) } });
   }
   sent.push(body);
+  if (new Headers(init?.headers as Record<string, string>).get('X-TotalReclaw-Index-Scheme') !== '1') return reply({}, 426);
   const broken = fault?.(body);
   if (broken === 'silent') throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
   if (broken) return broken;

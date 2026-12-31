@@ -69,7 +69,7 @@ beforeEach(() => {
       return reply({ data: { facts: v.ids.map((id: string) => ({ id, encryptedBlob: '0x00', isActive: true })) } });
     }
     sent.push(body);
-if (new Headers(init?.headers).get('X-TotalReclaw-Index-Scheme') !== '1') return reply({}, 426);
+    if (new Headers(init?.headers).get('X-TotalReclaw-Index-Scheme') !== '1') return reply({}, 426);
     const broken = fault?.(body);
     if (broken === 'silent') throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
     if (broken) return broken;
