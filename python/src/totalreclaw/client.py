@@ -1321,6 +1321,7 @@ class TotalReclaw:
         max_batch_bytes: int = MAX_BATCH_BYTES,
         max_single_refusals: Optional[int] = None,
         on_operation: Optional[Callable[[], Any]] = None,
+        stop_if: Optional[Callable[[], bool]] = None,
     ) -> "BatchIds":
         """Store N facts via byte-capped, adaptive batched UserOperations.
 
@@ -1475,6 +1476,9 @@ class TotalReclaw:
             if max_single_refusals and single_refusals >= max_single_refusals:
                 unsent.extend(mine)
                 raise NothingSentError("not sent: the service refuses every memory")
+            if stop_if and stop_if():
+                unsent.extend(mine)
+                raise NothingSentError("not sent: stopped by the caller")
             try:
                 stored, group_ids = await store_unblocked(ledger_for(self), group, lambda g: store_fact_batch(
                     facts=g,

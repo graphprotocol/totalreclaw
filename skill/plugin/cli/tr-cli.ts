@@ -106,7 +106,7 @@ import { confirmIndexed } from '../subgraph/confirm-indexed.js';
 import { ownPayloadId } from '../subgraph/fact-ids.js';
 import { generateEmbedding, getEmbeddingDims } from '../embedding/embedding.js';
 import { LSHHasher } from '../embedding/lsh.js';
-import { encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
+import { encodeEmbeddingPayload, vectorForRewrite } from '../embedding/embedding-codec.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
 import { inAgentShell } from '../chat-groups/agent-shell.js';
 
@@ -772,23 +772,21 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
       return { txHash: result.txHash, success: result.success };
     },
     fingerprint: (text: string) => generateContentFingerprintV2(text, ctx.dedupKey),
-    generateIndices: async (text: string, entityNames: string[]) => {
+    generateIndices: async (text: string, entityNames: string[], storedEmbedding?: string | null) => {
       if (!text) return { blindIndices: [] };
+      const vector = await vectorForRewrite(storedEmbedding, ctx.encryptionKey, getEmbeddingDims(),
+        () => generateEmbedding(text),
+        (embedding) => Buffer.from(encrypt(encodeEmbeddingPayload(embedding), ctx.encryptionKey), 'base64').toString('hex'));
       let lshIndices: string[] = [];
-      let encryptedEmbedding: string | undefined;
-      // Without the model, word and entity tags still find the memory.
-      const embedding = await generateEmbedding(text).catch(() => null);
-      if (embedding) {
+      if (vector) {
         if (!lshHasher) {
           lshHasher = new LSHHasher(ctx.lshSeed, getEmbeddingDims());
         }
-        lshIndices = lshHasher.hash(embedding);
-        const encB64 = encrypt(encodeEmbeddingPayload(embedding), ctx.encryptionKey);
-        encryptedEmbedding = Buffer.from(encB64, 'base64').toString('hex');
+        lshIndices = lshHasher.hash(vector.embedding);
       }
       return {
         blindIndices: searchTags(text, lshIndices, entityNames, ctx.encryptionKey),
-        encryptedEmbedding,
+        encryptedEmbedding: vector?.encryptedEmbedding,
       };
     },
   };

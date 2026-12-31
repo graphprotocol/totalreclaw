@@ -128,6 +128,7 @@ import { LSHHasher } from './embedding/lsh.js';
 import {
   encodeEmbeddingPayload,
   decodeEmbeddingFromHex,
+  vectorForRewrite,
 } from './embedding/embedding-codec.js';
 import { rerank, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } from './embedding/reranker.js';
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
@@ -1172,6 +1173,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   authKeyHex = keys.authKey.toString('hex');
   encryptionKey = keys.encryptionKey;
   dropDecoded(); // of the account before
+  lshHasher = null; // made from the account's seed
   dedupKey = keys.dedupKey;
   // Rows an older release left readable in the decision log (#1020).
   sealDecisionLog(encryptionKey, (line) => logger.warn(line));
@@ -2736,6 +2738,7 @@ async function runOwnImport(
   }
   const owner = accountOwner();
   const [key, dedup, auth] = [encryptionKey, dedupKey, authKeyHex];
+  let first: typeof plan | undefined = plan;
   const noteQuota = (text: string): void => {
     if (!text.includes('quota_exceeded')) return;
     quotaRefusedAt = Date.now();
@@ -2749,7 +2752,12 @@ async function runOwnImport(
       guard: guardCore(),
       stateDir: nodePath.dirname(CREDENTIALS_PATH),
       eoa: accountAddress(CONFIG.recoveryPhrase),
-      plan: async () => plan,
+      // Read again after the question: the plan may have changed while the user read it.
+      plan: async () => {
+        const read = first ?? await getImportPlan();
+        first = undefined;
+        return read;
+      },
       existing: async () => {
         const all = await exportAllFacts(owner, auth, key, null);
         return { facts: all.facts, unreadable: all.unreadable, changed: all.changed };
@@ -2882,9 +2890,6 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     let incomplete = false;
     const markIncomplete = () => { incomplete = true; };
 
-    // 1. Generate word trapdoors (blind indices for the query).
-    const wordTrapdoors = stemTags(query, encryptionKey!);
-
     // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
     let queryEmbedding: number[] | null = null;
     let lshTrapdoors: string[] = [];
@@ -2899,8 +2904,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       logger.warn(`native recall: embedding/LSH generation failed (using word-only trapdoors): ${msg}`);
     }
 
-    // 3. Merge word + LSH trapdoors.
-    const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
+    // 3. Word and similarity tags in one sorted list, as every client sends them.
+    const allTrapdoors = searchTags(query, lshTrapdoors, [], encryptionKey!);
     // A query of stop words has no tags: the newest memories still answer it.
     if (allTrapdoors.length === 0 && !isSubgraphMode()) return [];
 
@@ -3302,20 +3307,16 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           return { txHash: result.txHash, success: result.success };
         },
         fingerprint: (text: string) => generateContentFingerprintV2(text, dedupKey!),
-        generateIndices: async (text: string, entityNames: string[]) => {
+        generateIndices: async (text: string, entityNames: string[], storedEmbedding?: string | null) => {
           if (!text) return { blindIndices: [] };
-          let lshIndices: string[] = [];
-          let encryptedEmbedding: string | undefined;
-          // Without the model, word and entity tags still find the memory.
-          const embedding = await generateEmbedding(text).catch(() => null);
           const hasher = getLSHHasher(logger);
-          if (hasher && embedding) {
-            lshIndices = hasher.hash(embedding);
-            encryptedEmbedding = encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!);
-          }
+          if (!hasher && storedEmbedding) throw new Error('the similarity tags cannot be made now');
+          const vector = await vectorForRewrite(storedEmbedding, encryptionKey!, getEmbeddingDims(),
+            () => generateEmbedding(text),
+            (embedding) => encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!));
           return {
-            blindIndices: searchTags(text, lshIndices, entityNames, encryptionKey!),
-            encryptedEmbedding,
+            blindIndices: searchTags(text, hasher && vector ? hasher.hash(vector.embedding) : [], entityNames, encryptionKey!),
+            encryptedEmbedding: hasher ? vector?.encryptedEmbedding : undefined,
           };
         },
       }, recentWrites, forgottenList());
@@ -5138,9 +5139,6 @@ const plugin = {
             }
 
             // Recall results always come from a new search (#1016): nothing is cached.
-            // 1. Generate word trapdoors from the user prompt.
-            const wordTrapdoors = stemTags(evt.prompt, encryptionKey!);
-
             // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
             let queryEmbedding: number[] | null = null;
             let lshTrapdoors: string[] = [];
@@ -5161,7 +5159,7 @@ const plugin = {
 
             // 3. Merge trapdoors — always include word trapdoors for small-dataset coverage.
             // LSH alone has low collision probability on <100 facts, causing 0 matches.
-            const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
+            const allTrapdoors = searchTags(evt.prompt, lshTrapdoors, [], encryptionKey!);
 
             // 4. Query subgraph. A failed search is logged, and its block is not kept.
             let partial = false;

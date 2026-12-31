@@ -74,6 +74,8 @@ jobs:
               - 'tests/parity/fixtures/payload-grammar-v1.json'
               - 'rust/totalreclaw-core/src/protobuf.rs'
               - 'rust/totalreclaw-core/examples/generate_index_scheme_vectors.rs'
+              # So that a change to the job itself runs it.
+              - '.github/workflows/ci.yml'
             # The enclave imports the in-repo Python client and core, so
             # changes there must re-run its tests too. Its settings are tested
             # against the contract deployment record.
@@ -612,13 +614,15 @@ jobs:
         run: cd enclave && python -m pytest tests/ -v
 
   # Subgraph build + matchstick tests (index_scheme gate, internal#573).
-  # matchstick runs in Docker: graph-cli 0.80 does not recognise Ubuntu 24.04
-  # runners for the native binary. `script` supplies the TTY docker run wants.
+  # The binary is run directly: `graph test -d` builds a Docker image at run
+  # time from unpinned downloads, and graph-cli 0.80 does not recognise
+  # Ubuntu 24.04 for the native binary.
   subgraph-tests:
     name: Subgraph tests
     needs: changes
     if: needs.changes.outputs.subgraph == 'true'
-    runs-on: ubuntu-latest
+    # The matchstick binary below is built for this system.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       ONNXRUNTIME_NODE_INSTALL_CUDA: skip
@@ -636,12 +640,24 @@ jobs:
           npx graph build
           npx graph build subgraph-gnosis-staging.yaml
           npx graph build subgraph-gnosis-mainnet.yaml
+      # The test runner: one fixed release, used only if its hash matches.
+      - name: Download matchstick
+        env:
+          MATCHSTICK_VERSION: '0.6.0'
+          MATCHSTICK_SHA256: e11131536716f2a6daaa242beb7c3f89784017ba2a73128fcf80027296e80c85
+        run: |
+          curl --fail --silent --show-error --location \
+            --retry 5 --retry-delay 5 --retry-all-errors \
+            --output "$RUNNER_TEMP/matchstick" \
+            "https://github.com/LimeChain/matchstick/releases/download/$MATCHSTICK_VERSION/binary-linux-22"
+          echo "$MATCHSTICK_SHA256  $RUNNER_TEMP/matchstick" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/matchstick"
       - name: Matchstick tests
         run: |
           cd subgraph
           node scripts/gen-vector-tests.mjs
           set -o pipefail
-          script -qec "npx graph test -d" /dev/null | tee /tmp/matchstick.log
+          "$RUNNER_TEMP/matchstick" 2>&1 | tee /tmp/matchstick.log
           grep -q "tests passed" /tmp/matchstick.log
           ! grep -qiE "\b[1-9][0-9]* (tests? )?failed" /tmp/matchstick.log
 
