@@ -67,6 +67,12 @@ const REQUEST: Record<string, { signedIn: boolean; locks?: keyof typeof SESSION_
   "a 500 on a write is not repeated by the sign-in and costs no login": { signedIn: true },
   "a 429 on a write is not repeated by the sign-in and costs no login": { signedIn: true },
   "a 401 without a code on the auth key is the answer, as today": { signedIn: false },
+  // The app has no owner key between passkey or phrase steps: it locks where the
+  // other apps sign in at once, and the next unlock signs in.
+  "the auth key stops being taken after a fallback: signed in at once, the request repeated once": {
+    signedIn: false,
+    locks: "ended",
+  },
 };
 
 const SIGN_OUT = ["the end of the process signs out once", "a sign-out that fails is silent"];
