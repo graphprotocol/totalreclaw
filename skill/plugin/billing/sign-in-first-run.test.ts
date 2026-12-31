@@ -1,0 +1,90 @@
+// scanner-sim: allow — test only, not shipped. It sets env vars and replaces the network.
+/**
+ * A new user whose first sign-in is refused: the start does not fail, the turns
+ * are held, and they are read once the sign-in works.
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-first-'));
+const dir = path.join(home, '.totalreclaw');
+fs.mkdirSync(dir);
+// Public BIP-39 test vector. No userId: this account was never set up here.
+fs.writeFileSync(path.join(dir, 'credentials.json'), JSON.stringify({
+  mnemonic: 'test test test test test test test test test test test junk',
+}), { mode: 0o600 });
+Object.assign(process.env, {
+  HOME: home,
+  TOTALRECLAW_SERVER_URL: 'https://relay.test',
+  TOTALRECLAW_CREDENTIALS_PATH: path.join(dir, 'credentials.json'),
+  TOTALRECLAW_DISABLE_EMBEDDER_PREFETCH: '1',
+  TOTALRECLAW_EXTRACT_INTERVAL: '1',
+});
+
+let refused = true;
+const prompts: string[] = [];
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = String(input);
+  if (url.includes('/v1/auth/')) {
+    if (refused) return json({ error_code: 'bad_signature' }, 401);
+    if (url.endsWith('/challenge')) {
+      return json({ domain: 'relay.test', chain_id: 100, nonce: `0x${'ab'.repeat(32)}`, expiry: Math.floor(Date.now() / 1000) + 300 });
+    }
+    return json({ access_token: 'token-1', expires_in: 86_400 });
+  }
+  const body = init?.body ? JSON.parse(String(init.body)) : {};
+  if (url.includes('/chat/completions')) {
+    prompts.push(String(body.messages.at(-1).content));
+    return json({ choices: [{ message: { content: '{"topics":[],"facts":[]}' } }] });
+  }
+  if (url.includes('/v1/billing/status')) {
+    return json({ tier: 'pro', free_writes_used: 1, free_writes_limit: 3000, chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
+  }
+  if (body.jsonrpc) return json({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(24) + 'a'.repeat(40) });
+  return json({ data: { facts: [] } });
+}) as typeof fetch;
+
+const { default: plugin } = await import('../index.js');
+const hooks = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+const lines: string[] = [];
+const log = (line: string) => { lines.push(line); };
+const noop = (): void => {};
+plugin.register({
+  logger: { info: log, warn: log, error: log, debug: noop },
+  config: {
+    agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
+    models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
+  },
+  pluginConfig: {},
+  runtime: { agent: { session: { getSessionEntry: () => undefined } } },
+  registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
+  on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => { hooks.set(name, fn); },
+} as unknown as Parameters<typeof plugin.register>[0]);
+
+const messages: { role: string; content: string }[] = [];
+const turn = async (tag: string) => {
+  messages.push({ role: 'user', content: `${tag} is what I tell you now` }, { role: 'assistant', content: 'Noted.' });
+  await hooks.get('agent_end')!({ messages: [...messages], success: true }, { sessionKey: 'agent:main:test:direct:a' });
+};
+
+await turn('early');
+assert.equal(prompts.length, 0);
+assert.ok(!lines.some((l) => /agent_end.*failed|extraction failed/i.test(l)), lines.join('\n'));
+assert.ok(lines.some((l) => l.includes('Relay registration failed')), lines.join('\n'));
+console.log('ok - refused: the start does not fail, nothing is read');
+
+// Time is moved, not waited for.
+const clock = performance.now.bind(performance);
+const wall = Date.now.bind(Date);
+performance.now = () => clock() + 31 * 60_000;
+Date.now = () => wall() + 31 * 60_000;
+refused = false;
+await turn('later');
+assert.ok(prompts.at(-1)?.includes('early') && prompts.at(-1)?.includes('later'), lines.slice(-8).join('\n'));
+console.log('ok - signed in: the early turns are read');
+
+console.log('ALL TESTS PASSED');
+process.exit(0);

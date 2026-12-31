@@ -1165,6 +1165,48 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // While nothing can be reached and the hook holds: the lock and a new chat's position are kept.
+  {
+    const home = path.join(TMP, 'home-hold-away');
+    writeTrajectoryFile(home, 'sess-old', [['before', 'a']]);
+    const stateDir = path.join(home, '.totalreclaw');
+    let away = false;
+    const holding = hookSays(path.join(stateDir, 'extract-state.json'));
+    await withPoller(home, {
+      isUnreachable: () => away,
+      hookHolds: () => away,
+      hookCaptures: () => !away,
+      hookSay: (now) => holding.say(now),
+      getExtractInterval: () => 1,
+    }, async (h, calls) => {
+      await h.pollOnce();
+      away = true;
+      await tick();
+      const fresh = writeTrajectoryFile(home, 'sess-new', [['said while away', 'a']]);
+      await h.pollOnce();
+      const state = JSON.parse(fs.readFileSync(path.join(stateDir, 'extract-state.json'), 'utf8'));
+      assertEq(state[fresh]?.offset, 0, 'a chat begun while away has its position at its start');
+      assertEq(fs.existsSync(path.join(stateDir, 'extract-state.lock')), true, 'the lock is kept while away');
+      assertEq(calls.extraction, 0, 'nothing is read while away');
+    });
+  }
+
+  // Found out in the middle of a poll: that poll has not read everything.
+  {
+    const home = path.join(TMP, 'home-away-mid');
+    writeTrajectoryFile(home, 'sess-mid', [['x', 'a'], ['y', 'b']]);
+    let asked = 0;
+    let caughtUp = 0;
+    await withPoller(home, {
+      isUnreachable: () => ++asked > 1,
+      hookCaughtUp: () => { caughtUp++; },
+      getExtractInterval: () => 1,
+    }, async (h) => {
+      await h.pollOnce();
+      assertEq(caughtUp, 0, 'not counted as caught up');
+    });
+  }
+
   // The hook cannot store: nobody moves the positions, and the turns are read later.
   {
     const home = path.join(TMP, 'home-hold');

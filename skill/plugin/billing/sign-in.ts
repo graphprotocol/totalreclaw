@@ -4,7 +4,7 @@
  */
 
 import { createRequire } from 'node:module';
-import { holdingSessions, RelayLogin } from './relay-login.js';
+import { holdingSessions, RelayLogin, SignInFailed } from './relay-login.js';
 
 /** Work whose requests share one session, also after the gateway's stop. */
 export { holdingSessions };
@@ -83,13 +83,22 @@ export function loginFor(authorization: string | undefined): RelayLogin | undefi
 /** A hook does not wait longer for a first sign-in than it did for a registration. */
 const READY_LIMIT_MS = 5_000;
 
-/** `login.ready()` within the limit; the sign-in itself goes on for later requests. */
+/**
+ * `login.ready()` within the limit; the sign-in itself goes on for later
+ * requests. A refusal is a `SignInFailed`, as it is for a request.
+ */
 export function readyWithin(login: RelayLogin): Promise<'session' | 'legacy'> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new DOMException('no answer in time', 'TimeoutError')), READY_LIMIT_MS);
   });
-  return Promise.race([login.ready(), limit]).finally(() => clearTimeout(timer));
+  const ready = login.ready().catch((err: unknown) => {
+    const { message, retryAfterS } = err as { message?: string; retryAfterS?: number };
+    // No answer keeps its own kind: it is told apart from a refusal.
+    if (err instanceof TypeError || (err as { name?: string } | null)?.name === 'TimeoutError') throw err;
+    throw new SignInFailed(String(message), retryAfterS, { cause: err });
+  });
+  return Promise.race([ready, limit]).finally(() => clearTimeout(timer));
 }
 
 /**

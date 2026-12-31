@@ -1265,11 +1265,13 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     try {
       await register();
     } catch (err) {
-      // Any other failure fails the start, which a later call makes again.
-      if (!noAnswer(err)) throw err;
+      // A refused sign-in waits like no answer: what is said meanwhile is kept
+      // and read once it works. Any other failure fails the start, which a
+      // later call makes again.
+      if (!noAnswer(err) && !(err instanceof SignInFailed)) throw err;
       pendingRegistration = register;
       registrationTriedAt = Date.now();
-      logger.warn('Relay registration got no answer; it is sent again with a later use.');
+      logger.warn(`Relay registration failed: ${failureLabel(err)}; it is sent again with a later use.`);
     }
   }
 
@@ -5783,7 +5785,7 @@ const plugin = {
           if (nothingCanBeSaved()) api.logger.warn(`before_compaction: no session summary is saved: ${whyNothingIsSaved()}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept || nothingCanBeSaved() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || nothingCanBeSaved() || isServiceAway() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5885,7 +5887,7 @@ const plugin = {
           if (nothingCanBeSaved()) api.logger.warn(`before_reset: no session summary is saved: ${whyNothingIsSaved()}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept || nothingCanBeSaved() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || nothingCanBeSaved() || isServiceAway() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,

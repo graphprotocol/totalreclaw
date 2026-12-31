@@ -443,7 +443,9 @@ export function startTrajectoryPoller(
         return;
       }
       // Not standing aside: the positions stay, so what is said now is read later.
-      if ((await deps.isUnreachable?.())) {
+      // While the hook holds, go on as far as that: the lock and the marker stay
+      // fresh, and new chats get their position.
+      if (deps.hookHolds?.() !== true && (await deps.isUnreachable?.())) {
         early('nothing can be saved now');
         return;
       }
@@ -618,7 +620,10 @@ export function startTrajectoryPoller(
           const turns = (lastEntry.turnsAccum ?? 0) + countTurns(messages);
           if (turns < extractInterval || messages.length < 2) break;
           // A write of this poll can have shown that nothing is taken now.
-          if ((await deps.isUnreachable?.())) break;
+          if ((await deps.isUnreachable?.())) {
+            waiting = true;
+            break;
+          }
           if (deps.isQuotaUsedUp?.()) {
             if (!quotaLogged) deps.logger.info('extractd: monthly allowance used up; not extracting');
             quotaLogged = true;
@@ -673,6 +678,7 @@ export function startTrajectoryPoller(
             // Nor is a relay that refuses this client, or cannot be reached.
             if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner') || (await deps.isUnreachable?.())) {
               deps.logger.warn(`extractd: ${failureLabel(err)}`);
+              waiting = true;
               break;
             }
             // A write the relay cannot take is tried once: these messages are done.
