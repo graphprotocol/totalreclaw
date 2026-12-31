@@ -24,6 +24,7 @@ let valid = '';
 let signInDown: Response | 'network' | undefined;
 let endSessionOn = '';
 let atChallenge = (): void => {};
+let atSend = (): void => {};
 let sends = 0;
 const paths: string[] = [];
 const bearers = new Set<string>();
@@ -74,7 +75,7 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
         paymasterVerificationGasLimit: '0x1', paymasterPostOpGasLimit: '0x1',
       });
     }
-    if (method === 'eth_sendUserOperation') { sends++; return rpc(`0x${'1'.repeat(64)}`); }
+    if (method === 'eth_sendUserOperation') { sends++; atSend(); return rpc(`0x${'1'.repeat(64)}`); }
     return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
   }
   return json({ data: { facts: [], blindIndexes: [], globalStates: [] } });
@@ -82,7 +83,7 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
 
 const { deriveKeys } = await import('../crypto/crypto.js');
 const { accountAddress, forgottenListFor } = await import('../memory/forget-write-guard.js');
-const { closeSignIns } = await import('./sign-in.js');
+const { closeSignIns, startSignIns } = await import('./sign-in.js');
 const { default: plugin } = await import('../index.js');
 
 interface Tool { name: string; execute: (id: string, params: unknown) => Promise<unknown> }
@@ -189,6 +190,25 @@ await check('after the gateway stops, one save signs in once', async () => {
   const out = await run('User waters the ferns on Fridays');
   assert.match(out, /stored/, out);
   assert.equal(tokens - before, 1, `${tokens - before} sign-ins: ${paths.join(' ')}`);
+  assert.equal(paths.filter((p) => p === '/v1/auth/logout').length, 1, paths.join(' '));
+});
+
+await check('a stop in the middle of a save: it goes on with one sign-in, then signs out', async () => {
+  signInDown = undefined;
+  await pause();
+  startSignIns();
+  await search.execute('c5', { query: 'ferns' }); // signed in again
+  const before = tokens;
+  paths.length = 0;
+  sends = 0;
+  let stop: Promise<void> | undefined;
+  atSend = () => { stop = closeSignIns(); };
+  const out = await run('User bakes rye bread on Saturdays');
+  atSend = () => {};
+  await stop;
+  assert.match(out, /stored/, out);
+  assert.equal(sends, 1, out);
+  assert.equal(tokens - before, 0, `${tokens - before} new sign-ins: ${paths.join(' ')}`);
   assert.equal(paths.filter((p) => p === '/v1/auth/logout').length, 1, paths.join(' '));
 });
 

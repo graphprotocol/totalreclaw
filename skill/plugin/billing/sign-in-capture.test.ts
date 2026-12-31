@@ -78,6 +78,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
   if (url.startsWith('https://relay.test/v1/bundler')) {
+    if (broken) return new Response('<html>bad gateway</html>', { status: 502 });
     // The monthly allowance is used up.
     if (body.method === 'pm_sponsorUserOperation') {
       sponsored++;
@@ -110,6 +111,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return json({ data: { facts: [] } });
 }) as typeof fetch;
 
+/** The relay answers every write request with a 502. */
+let broken = false;
 /** Writes the relay was asked to sponsor, and operations it got. */
 let sponsored = 0;
 let sends = 0;
@@ -176,7 +179,7 @@ console.log('ok - sign-in refused: no model call, nothing given up');
 
 // The readers of the session files leave these turns in place, also a gateway
 // that starts again during the outage.
-assert.equal(hookMarker(), undefined);
+assert.equal(hookMarker(), 'hold');
 assert.equal(hookSays().moves(), false);
 console.log('ok - the marker says that the turns are not read, also to a restarted gateway');
 
@@ -240,6 +243,33 @@ await turns('d', eight('batch'));
 assert.equal(calls, 1, lines.slice(-6).join('\n'));
 assert.deepEqual(givenUp(), []);
 console.log('ok - no answer for a batch of two: one model call, nothing given up');
+
+// A 502 with a good token is an outage too.
+perAnswer = 1;
+relay = 'up';
+later();
+await turns('d', ['recovered']);
+broken = true;
+calls = 0;
+await turns('g', eight('gateway'));
+assert.equal(calls, 1, lines.slice(-6).join('\n'));
+assert.deepEqual(givenUp(), []);
+assert.equal(hookMarker(), 'hold');
+console.log('ok - 502: one model call, nothing given up');
+broken = false;
+later();
+await turns('g', ['healed', 'healed2']);
+assert.ok(prompts[0] === undefined || !prompts[0].includes('gateway0'));
+
+// An outage that a compaction finds out: no session summary is asked for.
+relay = 'down';
+prompts = [];
+await hooks.get('before_compaction')!(
+  { messages: [{ role: 'user', content: 'compacted is what I tell you now' }, { role: 'assistant', content: 'Noted.' }, { role: 'user', content: 'and one more thing about it' }, { role: 'assistant', content: 'Noted.' }] },
+  { sessionKey: 'h' },
+);
+assert.equal(prompts.length, 1, lines.slice(-8).join('\n'));
+console.log('ok - a compaction that finds the outage asks for no summary');
 
 console.log('ALL TESTS PASSED');
 process.exit(0);

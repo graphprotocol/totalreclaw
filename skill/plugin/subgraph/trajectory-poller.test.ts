@@ -1191,6 +1191,30 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // The reader alone, an outage, a restart: what began meanwhile is read.
+  {
+    const home = path.join(TMP, 'home-away-restart');
+    writeTrajectoryFile(home, 'sess-old', [['before', 'a']]);
+    let away = false;
+    const seen: string[] = [];
+    const runExtraction = async (messages: { role: string; content: string }[]) => {
+      seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content));
+      return [];
+    };
+    await withPoller(home, { isUnreachable: () => away, getExtractInterval: () => 1, runExtraction }, async (h) => {
+      await h.pollOnce();
+      seen.length = 0;
+      away = true;
+      await tick();
+      writeTrajectoryFile(home, 'sess-new', [['said while away', 'a']]);
+      await h.pollOnce();
+      assertEq(seen, [], 'nothing is read while away');
+    });
+    await tick();
+    await withPoller(home, { getExtractInterval: () => 1, runExtraction }, async (h) => { await h.pollOnce(); });
+    assertEq(seen, ['said while away'], 'read after the restart');
+  }
+
   // Found out in the middle of a poll: that poll has not read everything.
   {
     const home = path.join(TMP, 'home-away-mid');

@@ -60,6 +60,8 @@ export function startSignIns(): void {
 
 /** The process's sign-in of an account. `relayFetch` finds it by the auth key. */
 export function openSignIn(account: Account): RelayLogin {
+  // A new one after a stop, and for the same key at another address.
+  if (stopped || accounts.get(account.authKeyHex)?.serverUrl !== account.serverUrl) logins.delete(account.authKeyHex);
   accounts.set(account.authKeyHex, account);
   return loginOf(account);
 }
@@ -107,7 +109,7 @@ export function readyWithin(login: RelayLogin): Promise<'session' | 'legacy'> {
  */
 export async function closeSignIns(): Promise<void> {
   stopped = true;
-  const open = [...logins.values()];
-  logins.clear();
-  await Promise.all(open.map((login) => login.close()));
+  // Kept: a save that runs goes on with the session it has. A closed one signs
+  // out when its last request is done.
+  await Promise.all([...logins.values()].map((login) => login.close()));
 }

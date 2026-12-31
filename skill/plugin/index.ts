@@ -516,7 +516,8 @@ const hookWord = hookSays();
 /** The hook cannot store now; what it was given stays for a reader. */
 /** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
 const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
-const hookStuck = () => hookWord.holds(quotaUsedUp(), nothingCanBeSaved() || memoryUnreachable() || isServiceAway() || !resolveLLMConfig() || extractionFailures.any());
+// The first word is 'hold', which the other readers obey too: an outage, and a used-up allowance.
+const hookStuck = () => hookWord.holds(quotaUsedUp() || isServiceAway(), nothingCanBeSaved() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
 /**
  * The service is away: the readers of the session files are told at once, and
  * the word stays until a store works, so that they leave these turns in place.
@@ -3821,7 +3822,8 @@ const plugin = {
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup,
-          isUnreachable: async () => nothingCanBeSaved() || memoryUnreachable() || serviceDown(),
+          isUnreachable: async () => memoryUnreachable() || serviceDown(),
+          isRefusedVersion: nothingCanBeSaved,
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
           offSwitch,
@@ -5785,7 +5787,7 @@ const plugin = {
           if (nothingCanBeSaved()) api.logger.warn(`before_compaction: no session summary is saved: ${whyNothingIsSaved()}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept || nothingCanBeSaved() || isServiceAway() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || nothingCanBeSaved() || isServiceAway() || quotaUsedUp() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5887,7 +5889,7 @@ const plugin = {
           if (nothingCanBeSaved()) api.logger.warn(`before_reset: no session summary is saved: ${whyNothingIsSaved()}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept || nothingCanBeSaved() || isServiceAway() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || nothingCanBeSaved() || isServiceAway() || quotaUsedUp() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,

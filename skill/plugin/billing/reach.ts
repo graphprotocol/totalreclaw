@@ -16,13 +16,21 @@ let away = false;
 let until = 0;
 let pause = 0;
 
-/** The sign-in stood in the way, or nothing answered (also inside a wrapper's `cause`). */
+/**
+ * The sign-in stood in the way, nothing answered, or the relay answered with a
+ * 5xx before a write was sent (also inside a wrapper's `cause`). After a send
+ * the outcome of a 5xx is not known: it counts as a failed try.
+ */
 export function isNoService(err: unknown): boolean {
+  let down = false;
+  let sent = false;
   for (let e = err, depth = 0; e instanceof Error && depth < 5; e = e.cause, depth++) {
     if (e instanceof SignInFailed || e.name === 'TimeoutError') return true;
     if (e instanceof TypeError && e.message === 'fetch failed') return true;
+    down ||= (e as { serverDown?: boolean }).serverDown === true;
+    sent ||= (e as { userOpSent?: boolean }).userOpSent === true;
   }
-  return false;
+  return down && !sent;
 }
 
 export function noteServiceAway(): void {
@@ -48,7 +56,7 @@ export async function serviceAway(serverUrl: string, owner: string, authKeyHex: 
       headers: buildRelayHeaders({ Authorization: authorization }),
       signal: AbortSignal.timeout(10_000),
     }).catch(() => null);
-    if (answer && answer.status < 500 && answer.status !== 401) {
+    if (answer?.ok) {
       away = false;
       return false;
     }

@@ -459,6 +459,8 @@ export class RelayLogin {
       waiting.add(this);
       return;
     }
+    // Requests under way keep the session: the last one signs out.
+    if (this.inFlight > 0) return;
     await this.signOut();
   }
 

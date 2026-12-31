@@ -110,6 +110,9 @@ export interface TrajectoryPollerDeps {
   /** True while memory cannot be reached: skip, and read what was said then later. */
   isUnreachable?: () => boolean | Promise<boolean>;
 
+  /** True while the relay takes nothing from this version: leave the lock to another program. */
+  isRefusedVersion?: () => boolean;
+
   /** True when an import is mid-flight — skip to avoid re-import loops. */
   isImportActive: () => boolean;
   /** False: nothing is read and the saved positions are not touched. */
@@ -443,9 +446,9 @@ export function startTrajectoryPoller(
         return;
       }
       // Not standing aside: the positions stay, so what is said now is read later.
-      // While the hook holds, go on as far as that: the lock and the marker stay
-      // fresh, and new chats get their position.
-      if (deps.hookHolds?.() !== true && (await deps.isUnreachable?.())) {
+      // A version that the relay refuses also leaves the lock: another program,
+      // up to date, may read.
+      if (deps.isRefusedVersion?.()) {
         early('nothing can be saved now');
         return;
       }
@@ -524,6 +527,14 @@ export function startTrajectoryPoller(
       if (files.length === 0) return;
 
       if (holds) return;
+
+      // Nothing can be reached: nothing is read. Asked only here, so that the
+      // lock is kept and a chat begun meanwhile has its position, also for the
+      // next start of the gateway.
+      if (await deps.isUnreachable?.()) {
+        early('nothing can be saved now');
+        return;
+      }
 
       // The hook reads these turns. Keep the lock, so that no other program
       // reads them either, and keep the positions at the end.
