@@ -725,6 +725,7 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
 
   return {
     owner: ctx.walletAddress,
+    authKeyHex: ctx.authKeyHex,
     // Provenance: curation done via the standalone CLI (mirrors cmdRemember's
     // 'tr-cli' agentId, distinct from the in-process agent tool path).
     sourceAgent: 'tr-cli',

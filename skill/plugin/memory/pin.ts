@@ -412,6 +412,8 @@ function projectToV1(src: V1PinBlob | V0PinBlob, defaultSourceAgent: string): V1
 /** Injected dependencies for the pin operation (transport + crypto + indexing). */
 export interface PinOpDeps {
   owner: string;
+  /** For the check after the write that it is indexed: the relay refuses a read without it. */
+  authKeyHex?: string;
   sourceAgent: string;
   fetchFactById: (factId: string) => Promise<SubgraphSearchFact | null>;
   decryptBlob: (hexEncryptedBlob: string) => string;
@@ -725,7 +727,7 @@ export async function executePinOperation(
     // fact id is indexed and active. On timeout, surface `partial: true`
     // so a follow-up recall/export that races against indexer lag can
     // surface a clear "still propagating" hint rather than apparent staleness.
-    const confirm = await confirmIndexed(newFactId, { ...confirmOpts, owner: deps.owner });
+    const confirm = await confirmIndexed(newFactId, { ...confirmOpts, owner: deps.owner, authKeyHex: deps.authKeyHex });
     return {
       success: true,
       fact_id: factId,
