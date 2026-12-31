@@ -21,7 +21,7 @@ import { checkWrite, mustDrop, type ForgottenList, type GuardCore } from '../for
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { memoryDecision, piiDecision } from '../forget/pii-check.js';
 import { fieldsOf } from '../memory/sensitive.js';
-import { lastSendFile, noteSend, sentJustNow, waitForLastSend } from './last-send.js';
+import { lastSendFile, sentJustNow, waitForLastSend, watchSends } from './last-send.js';
 import { SignInFailed } from '../billing/relay-login.js';
 
 /** One memory as core's `readExportFile` gives it. */
@@ -59,6 +59,8 @@ interface ReadFile {
 }
 
 export interface OwnImportPlan {
+  /** Why nothing can be written, when that is so. */
+  routingProblem?: string;
   tier?: string | null;
   limit?: number;
   used?: number;
@@ -667,7 +669,7 @@ interface Written {
 }
 
 /** Why the check right before a send stopped it. */
-type Halt = 'changed' | 'unreadable' | 'lock';
+type Halt = 'changed' | 'unreadable' | 'lock' | 'other';
 
 /** True when the list of forgotten memories cannot be trusted now. */
 const listUnreadable = (deps: OwnImportDeps): boolean => {
@@ -676,13 +678,15 @@ const listUnreadable = (deps: OwnImportDeps): boolean => {
 };
 
 /** Writes `items` in order until done or nothing more can be saved. */
-async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop: Sorted['drop']): Promise<Written> {
+async function write(
+  deps: OwnImportDeps, lock: ImportLock, items: Item[], drop: Sorted['drop'], sends: ReturnType<typeof watchSends>,
+): Promise<Written> {
   const out: Written = {
     stored: 0, notStored: 0, unconfirmed: 0, cannotStore: 0, forgotten: 0, left: 0, firsts: [...items], done: new Set(),
   };
   const queue = [...items];
   const lastSend = lastSendFile(deps.stateDir, deps.eoa);
-  const note = (): void => noteSend(lastSend, (deps.now ?? Date.now)());
+  const note = (): void => sends.note((deps.now ?? Date.now)());
   // This entry will not be stored: its next copy that may be is tried in its place.
   const giveUp = (item: Item): void => {
     const copies = item.copies;
@@ -757,7 +761,9 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
       else {
         lock.progress();
         note(); // before this operation, and after the one before it
-        return;
+        // Read after the note too: another program may have written meanwhile.
+        if (!sends.others()) return;
+        halt = 'other';
       }
       // The store may wrap this error: `halt` says why, not its type.
       throw new Error('The import stopped this write before it was sent.');
@@ -791,6 +797,9 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
       again = stored.size > 0 ? 0 : again + 1;
       if (halt === 'unreadable') out.stopped = LIST_GONE;
       else if (halt === 'lock') out.stopped = 'Another import took over.';
+      else if (halt === 'other') {
+        out.stopped = 'Another program is sending an import. Wait for it, then import the same file again later.';
+      }
       else if (again > 3) out.stopped = 'Your list of forgotten memories keeps changing.';
       continue;
     }
@@ -1005,6 +1014,7 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
       say: deps.say,
     });
     if (notes.includes(NOT_COUNTED_YET)) notes.splice(notes.indexOf(NOT_COUNTED_YET), 1);
+    const sends = watchSends(lastSend); // from here on, only this run may send
     // Read again under the lock: an import that ended while the user read the question counts.
     if (listUnreadable(deps)) return listRefusal(deps);
     const now = await inAccount(deps);
@@ -1013,9 +1023,11 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
     sorted = sortFor(now.have);
     if (sorted.toStore.length === 0) return nothingNew();
     ({ plan, gate, fits } = await allowance(deps, sorted.toStore.length));
+    // The account's routing is read again with the plan.
+    if (plan?.routingProblem) return { success: false, imported: 0, message: plan.routingProblem };
     if (!gate.allowed) return notAllowed();
     before = copyCounts(sorted.toStore); // the write moves copies on
-    written = await write(deps, lock, sorted.toStore.slice(0, fits), sorted.drop);
+    written = await write(deps, lock, sorted.toStore.slice(0, fits), sorted.drop, sends);
   } finally {
     lock.release();
   }

@@ -9,8 +9,10 @@ from __future__ import annotations
 import base64
 import json
 import math
+import re
 import struct
 from dataclasses import dataclass, field
+from typing import Callable, Optional
 
 import totalreclaw_core
 
@@ -104,6 +106,34 @@ def encrypt_embedding(embedding: list[float], encryption_key: bytes) -> str:
     return encrypt(base64.b64encode(buf).decode("ascii"), encryption_key)
 
 
+def vector_for_rewrite(
+    stored: Optional[str], encryption_key: bytes, embed: Callable[[], list[float]]
+) -> tuple[Optional[list[float]], Optional[str]]:
+    """The vector of a memory that is written again with the same text.
+
+    The stored one is kept as it is; the model (``embed``) is only asked when
+    there is none, or when it cannot be read. ``(None, None)``: there never was
+    one and there is no model. Raises ``ValueError`` when a stored one would be
+    lost.
+    """
+    if stored:
+        try:
+            vector = decrypt_embedding(stored, encryption_key)
+            if len(vector) == EMBEDDING_DIMS:
+                return vector, stored
+        except Exception:
+            pass  # unreadable: the model makes a new one
+    try:
+        vector = embed()
+        return vector, encrypt_embedding(vector, encryption_key)
+    except Exception:
+        if stored:
+            raise ValueError(
+                "its stored search vector cannot be read and the search model is not available"
+            ) from None
+        return None, None
+
+
 def decrypt_embedding(
     encrypted_embedding: str, encryption_key: bytes
 ) -> list[float]:
@@ -133,6 +163,11 @@ def decrypt_embedding(
 
 def _decode_embedding(encrypted_embedding: str, encryption_key: bytes) -> list[float]:
     """The stored numbers, in any of the formats above."""
+    # The OpenClaw plugin stores the sealed vector as hex, the others as
+    # base64. Base64 of sealed bytes is never made of hex digits only.
+    hex_part = encrypted_embedding.removeprefix("0x")
+    if re.fullmatch(r"[0-9a-fA-F]+", hex_part) and len(hex_part) % 2 == 0:
+        encrypted_embedding = base64.b64encode(bytes.fromhex(hex_part)).decode("ascii")
     decrypted_payload = decrypt(encrypted_embedding, encryption_key)
 
     # #479 Part B: universal decode. Prefer the core decoder when available;

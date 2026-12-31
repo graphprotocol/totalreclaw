@@ -128,6 +128,7 @@ import { LSHHasher } from './embedding/lsh.js';
 import {
   encodeEmbeddingPayload,
   decodeEmbeddingFromHex,
+  vectorForRewrite,
 } from './embedding/embedding-codec.js';
 import { rerank, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } from './embedding/reranker.js';
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
@@ -385,6 +386,13 @@ let credentialsFileLeft = false;
 // The managed service saves and searches under the Smart Account address only.
 const UNREACHABLE = 'The memory service cannot be reached now';
 const UNREACHABLE_WRITE = `${UNREACHABLE}, so nothing was saved or changed`;
+/** Why the sign-in of a new user was refused; said instead of "cannot be reached". */
+let signInRefusal: string | null = null;
+const noteSignInRefusal = (err: unknown) => {
+  signInRefusal = err instanceof SignInFailed && !noAnswer(err) ? err.message : null;
+};
+const unreachableText = () => signInRefusal ?? UNREACHABLE;
+const unreachableWrite = () => (signInRefusal ? `${signInRefusal} Nothing was saved or changed.` : UNREACHABLE_WRITE);
 /** The gateway found an interrupted import while there was no address. */
 let importWaits = false;
 
@@ -430,11 +438,13 @@ async function registerAgain(logger: OpenClawPluginApi['logger']): Promise<void>
     registrationRun = pendingRegistration()
       .then(() => {
         pendingRegistration = null;
+        noteSignInRefusal(null);
         resumeWaitingImport(logger);
       })
       .catch((err: unknown) => {
         // A returning user works without it.
         if (userId && refusedForGood(err)) pendingRegistration = null;
+        noteSignInRefusal(err);
         logger.warn(`Relay registration failed again: ${failureLabel(err)}`);
       })
       .finally(() => {
@@ -450,7 +460,7 @@ setBillingCacheAccount(() => (isSubgraphMode() ? subgraphOwner : userId));
 /** The owner of records and queries. Never the relay's user id in managed mode. */
 function accountOwner(): string {
   const owner = isSubgraphMode() ? subgraphOwner : userId;
-  if (!owner) throw new Error(UNREACHABLE_WRITE);
+  if (!owner) throw new Error(unreachableWrite());
   return owner;
 }
 
@@ -517,7 +527,7 @@ const hookWord = hookSays();
 /** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
 const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
 // The first word is 'hold', which the other readers obey too: an outage, and a used-up allowance.
-const hookStuck = () => hookWord.holds(quotaUsedUp() || isServiceAway(), nothingCanBeSaved() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
+const hookStuck = () => hookWord.holds(quotaUsedUp() || isServiceAway(), nothingCanBeSaved() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any(isServiceAway()));
 /**
  * The service is away: the readers of the session files are told at once, and
  * the word stays until a store works, so that they leave these turns in place.
@@ -1172,6 +1182,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   authKeyHex = keys.authKey.toString('hex');
   encryptionKey = keys.encryptionKey;
   dropDecoded(); // of the account before
+  lshHasher = null; // made from the account's seed
   dedupKey = keys.dedupKey;
   // Rows an older release left readable in the decision log (#1020).
   sealDecisionLog(encryptionKey, (line) => logger.warn(line));
@@ -1272,6 +1283,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       if (!noAnswer(err) && !(err instanceof SignInFailed)) throw err;
       pendingRegistration = register;
       registrationTriedAt = Date.now();
+      noteSignInRefusal(err);
       logger.warn(`Relay registration failed: ${failureLabel(err)}; it is sent again with a later use.`);
     }
   }
@@ -2170,7 +2182,7 @@ async function storeFacts(
 ): Promise<number> {
   // A throw, not 0: the caller must not take these turns as read. First: a new
   // user who is not registered yet has no user id.
-  if (memoryUnreachable()) throw new Error(UNREACHABLE_WRITE);
+  if (memoryUnreachable()) throw new Error(unreachableWrite());
   if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
 
   // Nothing forgotten comes back (#934); an explicit save was asked about.
@@ -2717,7 +2729,7 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
   });
   // Nothing goes to the model that could not be saved (also: a new user not registered yet).
   if (authKeyHex && owner) await probeWrites({ ...getSubgraphConfig(), authKeyHex, walletAddress: owner });
-  return { managed: true, tier: plan.tier ?? cachedPlanTier(), limit: plan.limit, used: plan.used, routingProblem: nothingCanBeSaved() ? whyNothingIsSaved() : owner && !memoryUnreachable() ? plan.routingProblem : UNREACHABLE_WRITE };
+  return { managed: true, tier: plan.tier ?? cachedPlanTier(), limit: plan.limit, used: plan.used, routingProblem: nothingCanBeSaved() ? whyNothingIsSaved() : owner && !memoryUnreachable() ? plan.routingProblem : unreachableWrite() };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
@@ -2732,10 +2744,11 @@ async function runOwnImport(
   if (plan.routingProblem) return { success: false, imported: 0, message: plan.routingProblem };
   const forgotten = forgottenList();
   if (!forgotten || !encryptionKey || !dedupKey || !authKeyHex || !subgraphOwner) {
-    return { success: false, imported: 0, message: UNREACHABLE_WRITE };
+    return { success: false, imported: 0, message: unreachableWrite() };
   }
   const owner = accountOwner();
   const [key, dedup, auth] = [encryptionKey, dedupKey, authKeyHex];
+  let first: typeof plan | undefined = plan;
   const noteQuota = (text: string): void => {
     if (!text.includes('quota_exceeded')) return;
     quotaRefusedAt = Date.now();
@@ -2749,7 +2762,12 @@ async function runOwnImport(
       guard: guardCore(),
       stateDir: nodePath.dirname(CREDENTIALS_PATH),
       eoa: accountAddress(CONFIG.recoveryPhrase),
-      plan: async () => plan,
+      // Read again after the question: the plan may have changed while the user read it.
+      plan: async () => {
+        const read = first ?? await getImportPlan();
+        first = undefined;
+        return read;
+      },
       existing: async () => {
         const all = await exportAllFacts(owner, auth, key, null);
         return { facts: all.facts, unreadable: all.unreadable, changed: all.changed };
@@ -2784,7 +2802,7 @@ async function runOwnImport(
       cannotSave: () =>
         nothingCanBeSaved() ? whyNothingIsSaved()
           : quotaUsedUp() ? "This month's limit is reached. Run the same import after it resets."
-            : memoryUnreachable() ? UNREACHABLE_WRITE : undefined,
+            : memoryUnreachable() ? unreachableWrite() : undefined,
       lock: claimOwnImport,
       say,
     },
@@ -2871,7 +2889,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     // results as "no memories found").
     await ensureInitialized(logger);
     // Thrown, so that memory_search says "unavailable" and never "no results".
-    if (memoryUnreachable()) throw new Error(UNREACHABLE);
+    if (memoryUnreachable()) throw new Error(unreachableText());
 
     // Guard: if setup is incomplete OR we're missing the pipeline state,
     // return []. This is fail-soft: the user sees "no memories" rather
@@ -2881,9 +2899,6 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     const k = Math.min(opts?.maxResults ?? getRecallTopK(), 20);
     let incomplete = false;
     const markIncomplete = () => { incomplete = true; };
-
-    // 1. Generate word trapdoors (blind indices for the query).
-    const wordTrapdoors = stemTags(query, encryptionKey!);
 
     // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
     let queryEmbedding: number[] | null = null;
@@ -2899,8 +2914,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       logger.warn(`native recall: embedding/LSH generation failed (using word-only trapdoors): ${msg}`);
     }
 
-    // 3. Merge word + LSH trapdoors.
-    const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
+    // 3. Word and similarity tags in one sorted list, as every client sends them.
+    const allTrapdoors = searchTags(query, lshTrapdoors, [], encryptionKey!);
     // A query of stop words has no tags: the newest memories still answer it.
     if (allTrapdoors.length === 0 && !isSubgraphMode()) return [];
 
@@ -3083,7 +3098,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     id,
   ): Promise<{ id: string; plaintext: string } | null> => {
     await ensureInitialized(logger);
-    if (memoryUnreachable()) throw new Error(UNREACHABLE);
+    if (memoryUnreachable()) throw new Error(unreachableText());
 
     // Fail-soft on missing setup / encryption key.
     if (needsSetup || !encryptionKey || !authKeyHex) return null;
@@ -3302,20 +3317,16 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           return { txHash: result.txHash, success: result.success };
         },
         fingerprint: (text: string) => generateContentFingerprintV2(text, dedupKey!),
-        generateIndices: async (text: string, entityNames: string[]) => {
+        generateIndices: async (text: string, entityNames: string[], storedEmbedding?: string | null) => {
           if (!text) return { blindIndices: [] };
-          let lshIndices: string[] = [];
-          let encryptedEmbedding: string | undefined;
-          // Without the model, word and entity tags still find the memory.
-          const embedding = await generateEmbedding(text).catch(() => null);
           const hasher = getLSHHasher(logger);
-          if (hasher && embedding) {
-            lshIndices = hasher.hash(embedding);
-            encryptedEmbedding = encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!);
-          }
+          if (!hasher && storedEmbedding) throw new Error('the similarity tags cannot be made now');
+          const vector = await vectorForRewrite(storedEmbedding, encryptionKey!, getEmbeddingDims(),
+            () => generateEmbedding(text),
+            (embedding) => encryptToHex(encodeEmbeddingPayload(embedding), encryptionKey!));
           return {
-            blindIndices: searchTags(text, lshIndices, entityNames, encryptionKey!),
-            encryptedEmbedding,
+            blindIndices: searchTags(text, hasher && vector ? hasher.hash(vector.embedding) : [], entityNames, encryptionKey!),
+            encryptedEmbedding: hasher ? vector?.encryptedEmbedding : undefined,
           };
         },
       }, recentWrites, forgottenList());
@@ -3363,7 +3374,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     store: (input) =>
       holdingSessions(() => unlessTooOld(
         async () => {
-          if (await unreachable()) return { ok: false, stored: 0, error: UNREACHABLE_WRITE };
+          if (await unreachable()) return { ok: false, stored: 0, error: unreachableWrite() };
           const result = await store(input);
           // Not "save it shorter": a relay that takes nothing is not this memory's fault.
           // Only for a refused write; any other failure (and a half-done replacement) keeps its reason.
@@ -3376,7 +3387,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       holdingSessions(() => unlessTooOld(
         async () =>
           (await unreachable())
-            ? { ok: false, op: input.op, fact_id: input.factId, error: UNREACHABLE_WRITE }
+            ? { ok: false, op: input.op, fact_id: input.factId, error: unreachableWrite() }
             : curate(input),
         () => ({ ok: false, op: input.op, fact_id: input.factId, error: TOO_OLD }),
       )),
@@ -3384,7 +3395,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       holdingSessions(() => unlessTooOld(
         async () =>
           (await unreachable())
-            ? { deleted: false, error: UNREACHABLE_WRITE }
+            ? { deleted: false, error: unreachableWrite() }
             : forget(memoryId, confirmToken).finally(dropDecoded), // no forgotten text is kept
         () => ({ deleted: false, error: TOO_OLD }),
       )),
@@ -5138,9 +5149,6 @@ const plugin = {
             }
 
             // Recall results always come from a new search (#1016): nothing is cached.
-            // 1. Generate word trapdoors from the user prompt.
-            const wordTrapdoors = stemTags(evt.prompt, encryptionKey!);
-
             // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
             let queryEmbedding: number[] | null = null;
             let lshTrapdoors: string[] = [];
@@ -5161,7 +5169,7 @@ const plugin = {
 
             // 3. Merge trapdoors — always include word trapdoors for small-dataset coverage.
             // LSH alone has low collision probability on <100 facts, causing 0 matches.
-            const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
+            const allTrapdoors = searchTags(evt.prompt, lshTrapdoors, [], encryptionKey!);
 
             // 4. Query subgraph. A failed search is logged, and its block is not kept.
             let partial = false;

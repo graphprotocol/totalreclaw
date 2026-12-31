@@ -254,3 +254,42 @@ export function encodeEmbeddingPayloadWithCore(
 export function encodeEmbeddingPayload(embedding: number[]): string {
   return encodeEmbeddingPayloadWithCore(embedding, resolveCoreCodec());
 }
+
+/**
+ * Open a stored vector. The MCP server and Hermes store it as base64, the
+ * OpenClaw plugin as hex; base64 of sealed bytes is never made of hex digits
+ * only. `decryptBase64` opens the sealed bytes.
+ */
+export function openVector(stored: string, decryptBase64: (sealed: string) => string): number[] {
+  const sealed = /^(0x)?[0-9a-f]+$/i.test(stored)
+    ? Buffer.from(stored.replace(/^0x/i, ''), 'hex').toString('base64')
+    : stored;
+  return decodeEmbeddingUniversal(decryptBase64(sealed));
+}
+
+/**
+ * The vector of a memory that is written again with the same text. The stored
+ * one is kept as it is; the model is only asked when there is none, or when it
+ * cannot be read. `null`: there never was one and there is no model. Throws
+ * when a stored one would be lost.
+ */
+export async function vectorForRewrite(
+  stored: string | null | undefined,
+  open: (stored: string) => number[],
+  dims: number,
+  embed: () => Promise<number[]>,
+  seal: (embedding: number[]) => string,
+): Promise<{ embedding: number[]; encryptedEmbedding: string } | null> {
+  if (stored) {
+    try {
+      const embedding = open(stored);
+      if (embedding.length === dims) return { embedding, encryptedEmbedding: stored };
+    } catch {
+      // Unreadable: the model makes a new one.
+    }
+  }
+  const embedding = await embed().catch(() => null);
+  if (embedding) return { embedding, encryptedEmbedding: seal(embedding) };
+  if (stored) throw new Error('its stored search vector cannot be read and the search model is not available');
+  return null;
+}

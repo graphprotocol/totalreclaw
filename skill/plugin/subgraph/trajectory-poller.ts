@@ -505,7 +505,6 @@ export function startTrajectoryPoller(
         return;
       }
       cutOff = undefined;
-      waitsFor = undefined;
       // The time it was off is closed in every chat that has a position.
       if (wasOff) {
         for (const [file, mark] of Object.entries(state)) off.set(file, closeRange(off.get(file) ?? mark.off ?? [], ...wasOff));
@@ -526,7 +525,10 @@ export function startTrajectoryPoller(
       }
       if (files.length === 0) return;
 
-      if (holds) return;
+      if (holds) {
+        waitsFor = undefined;
+        return;
+      }
 
       // Nothing can be reached: nothing is read. Asked only here, so that the
       // lock is kept and a chat begun meanwhile has its position, also for the
@@ -535,6 +537,8 @@ export function startTrajectoryPoller(
         early('nothing can be saved now');
         return;
       }
+      // Only here: a reason that is found again at every poll is logged once.
+      waitsFor = undefined;
 
       // The hook reads these turns. Keep the lock, so that no other program
       // reads them either, and keep the positions at the end.

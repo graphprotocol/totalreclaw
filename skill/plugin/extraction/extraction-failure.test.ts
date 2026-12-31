@@ -462,6 +462,24 @@ for (const content of ['{"error":"overloaded"}', '{"memories":[]}', '{"topics":[
   counter.clear('a');
   assert(counter.failed('a') === 1, 'a success starts the count again');
 }
+{
+  // A session skipped while the service is away is held until an hour after its return.
+  const counter = createFailureCounter();
+  const wall = Date.now;
+  let minutes = 0;
+  Date.now = () => wall() + minutes * 60_000;
+  counter.skipped('quiet');
+  assert(counter.any(true), 'held while away');
+  minutes = 300;
+  assert(counter.any(true), 'still held after hours away');
+  minutes = 301;
+  assert(counter.any(false), 'held when the service is back');
+  minutes = 360;
+  assert(counter.any(false), 'for an hour from then');
+  minutes = 362;
+  assert(!counter.any(false), 'and no longer');
+  Date.now = wall;
+}
 // ── One part at a time, oldest first ───────────────────────────────────────
 {
   const lines: string[] = [];

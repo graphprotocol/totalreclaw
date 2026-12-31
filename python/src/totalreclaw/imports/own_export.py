@@ -413,7 +413,7 @@ def _sort(
     listed = (words, json.dumps(words))
     out: dict = {
         "to_store": [], "already_there": 0, "unsure": 0, "repeated": 0, "forgotten": [], "sensitive": [],
-        "expired": 0, "other_marks": 0, "forget_wish": 0,
+        "expired": 0, "other_marks": 0, "forget_wish": 0, "cannot": 0,
     }
     cached: list = [entries, listed]
 
@@ -453,6 +453,9 @@ def _sort(
             status = _own_status(item, entries, yes_sensitive, found, listed)
             if status:  # left out, so the next copy is looked at on its own
                 _leave_out(out, item, status)
+                continue
+            if not _can_be_written(item):  # it takes no place of the month's limit
+                out["cannot"] += 1
                 continue
             out["to_store"].append(item)
             # What it is written as, where the file does not say: a later entry
@@ -549,18 +552,21 @@ def _last_send_path(client):
     return ledger.with_name("import-last-send-" + ledger.stem.removeprefix("forget-ledger-"))
 
 
-def _note_send(client, at: Optional[float] = None) -> None:
+def _note_send(client, at: Optional[float] = None) -> Optional[str]:
     """Written in one step, so that no reader sees half a number. A failure is
-    logged: the import goes on."""
+    logged: the import goes on. Returns what was written."""
     try:
         path = _last_send_path(client)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
-            handle.write(str(int((time.time() if at is None else at) * 1000)))
+            noted = str(int((time.time() if at is None else at) * 1000))
+            handle.write(noted)
         os.replace(temp, path)
+        return noted
     except OSError as e:
         logger.warning("import: could not note the time of a send (%s)", type(e).__name__)
+        return None
 
 
 def _noted(client) -> Optional[str]:
@@ -613,7 +619,29 @@ async def _wait_for_last_send(client, stopped=None) -> Optional[bool]:
     return None
 
 
-async def _noting_sends(client, send) -> Any:
+class _Sends:
+    """One run's view of the file: what it held when the run's wait ended, then
+    what the run wrote. Anything else means another program is sending an import,
+    and the run stops before its next send. It does not write over that
+    program's time."""
+
+    def __init__(self, client) -> None:
+        self.client = client
+        self.expected = _noted(client)
+        self.seen = False
+
+    def others(self) -> bool:
+        self.seen = self.seen or _noted(self.client) != self.expected
+        return self.seen
+
+    def note(self) -> None:
+        if not self.others():
+            written = _note_send(self.client)
+            if written is not None:  # not what the file holds now: another may have written since
+                self.expected = written
+
+
+async def _noting_sends(sends: _Sends, send) -> Any:
     """*send*, with the time of the last send kept up to date: before it, while
     it runs (the process can be stopped at any point) and after it."""
 
@@ -622,17 +650,17 @@ async def _noting_sends(client, send) -> Any:
             await asyncio.wait([ended], timeout=SEND_NOTE_EVERY_S)
             if ended.done():
                 return
-            _note_send(client)
+            sends.note()
 
     ended = asyncio.get_running_loop().create_future()
-    _note_send(client)
+    sends.note()
     ticker = asyncio.ensure_future(tick())
     try:
         return await send
     finally:
         ticker.cancel()
         ended.cancel()
-        _note_send(client)
+        sends.note()
 
 
 def _file_notes(file: dict, unreadable_now: int) -> list[str]:
@@ -745,7 +773,7 @@ def _refused_before_sending(error: BatchStoreError, n: int) -> bool:
 
 
 async def _write(
-    client, items: list[dict], status_of, run: Optional["_Run"] = None,
+    client, items: list[dict], status_of, sends: _Sends, run: Optional["_Run"] = None,
 ) -> dict:
     """Writes *items* in order until done, a failure, or the time is up. A
     background *run* has no time limit, waits out a busy relay, can be stopped
@@ -759,26 +787,27 @@ async def _write(
     started = time.monotonic()
     out: dict = {
         "stored": 0, "forgotten": [], "not_stored": 0, "cannot": 0, "unconfirmed": 0, "left": 0,
-        "error": None, "no_vector": 0, "already": 0, "unsure": 0, "also_left_out": [], "marked": 0,
+        "error": None, "other_sending": False, "no_vector": 0, "already": 0, "unsure": 0, "also_left_out": [], "marked": 0,
     }
     items = list(items)
     tags = blind_tags.tag_counter(getattr(client, "_keys", None))
     nxt = 0
+    held = 0
     cap = IMPORT_BATCH_BYTES  # back to the usual size once a batch is refused
 
     async def store(batch: list, check_again) -> Any:
         nonlocal cap
 
         def send_at(size: int) -> Any:
-            return _noting_sends(client, client.remember_batch(
+            return _noting_sends(sends, client.remember_batch(
                 batch, source="import", max_batch_bytes=size, max_single_refusals=SINGLE_REFUSALS,
-                on_operation=lambda: _note_send(client),
+                on_operation=sends.note, stop_if=sends.others,  # asked directly before each send
             ))
 
         try:
             return await send_at(cap)
         except BatchStoreError as e:
-            if (cap == MAX_BATCH_BYTES or getattr(e, "refusing_all", False)
+            if (cap == MAX_BATCH_BYTES or getattr(e, "refusing_all", False) or sends.others()
                     or not _refused_before_sending(e, len(batch))):
                 raise
             cap = MAX_BATCH_BYTES
@@ -801,6 +830,9 @@ async def _write(
 
     while nxt < len(items):
         if stopped() or (nxt and time.monotonic() - started >= budget):
+            break
+        if sends.others():
+            out["other_sending"] = True
             break
         # One full batch, cut by size as remember_batch cuts it.
         sending: list[dict] = []
@@ -904,14 +936,19 @@ async def _write(
                 out["stored"] += 1
             elif pos in unsure:
                 out["unconfirmed"] += 1
+            elif error is not None and sends.others():
+                held += 1  # not sent: another program began to send
+                out["other_sending"] = True
             else:
                 out["not_stored"] += 1
         if run is not None:
             run.progress(nxt, out["stored"])
+        if out["other_sending"]:
+            break
         if error is not None:
             out["error"] = error
             break
-    out["left"] = len(items) - nxt
+    out["left"] = len(items) - nxt + held
     # A later copy counts as repeated only now that the first one is stored.
     out["repeated"], out["more"] = _copies([i for i in items if i.get("done")])
     out["waiting"] = sum(len(i["copies"]) for i in items if not i.get("done"))
@@ -950,7 +987,8 @@ def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, mo
     found = written["forgotten"]  # by meaning: the preview compares words only
     sorted_["forgotten"] = sorted_["forgotten"] + found
     pending = sorted_["unsure"] + left + failed
-    complete, finished, ending = _ending(file, sorted_, written["cannot"], pending)
+    cannot = sorted_["cannot"] + written["cannot"]
+    complete, finished, ending = _ending(file, sorted_, cannot, pending)
     if written["no_vector"]:
         notes.append(
             f"{written['no_vector']} memories were stored without a search vector (the model gave none "
@@ -962,7 +1000,12 @@ def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, mo
         logger.warning("import: stopped (%s)", type(error).__name__)
     logger.info("import: stored %d, left %d, failed %d", stored, left, failed)
 
-    if isinstance(error, RelayWriteQuotaExceeded):
+    if written["other_sending"]:
+        message = (
+            f"Stopped: another program is sending an import. {stored} are stored. Wait for it, "
+            "then import the same file again later."
+        )
+    elif isinstance(error, RelayWriteQuotaExceeded):
         message = (
             f"Stopped: this month's limit is reached. {stored} are stored. Run the same import "
             "after the limit resets; it goes on from here."
@@ -994,13 +1037,13 @@ def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, mo
         message += f" {REMEMBER_ONE}"
 
     return {
-        "success": stored > 0 or not (failed or written["cannot"]),
+        "success": stored > 0 or not (failed or cannot or written["other_sending"]),
         "complete": complete,
         "finished": finished,
         "imported": stored,
         "not_stored": written["not_stored"],
         "unconfirmed": written["unconfirmed"],
-        "cannot_be_stored": written["cannot"],
+        "cannot_be_stored": cannot,
         "not_yet_imported": left,
         **_counts(file, sorted_),
         "monthly": monthly,
@@ -1044,7 +1087,7 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
     digest = hmac.new(
         _token_key, f"{account}\0{content}".encode("utf-8", "replace"), hashlib.sha256
     ).hexdigest()
-    if run is not None and run.digest == digest and run.mine(conversation_id, chat):
+    if run is not None and not run.told and run.digest == digest and run.mine(conversation_id, chat):
         del _runs[account]
         return _answer_of(run)
     given = args.get("confirm_token")
@@ -1078,6 +1121,7 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
 
     async def proceed(background: Optional["_Run"] = None):
         """Reads the account, and then previews or writes."""
+        sends = _Sends(client)  # from here on, only this run may send
         unreadable: list[str] = []
         existing = await client.export_all(unreadable=unreadable)
         # Also what this process wrote and the index may not show yet.
@@ -1146,12 +1190,12 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
             )
         if not to_store:
             left_out = sorted_["forgotten"] or sorted_["sensitive"]
-            complete, finished, ending = _ending(file, sorted_, 0, sorted_["unsure"])
+            complete, finished, ending = _ending(file, sorted_, sorted_["cannot"], sorted_["unsure"])
             if sorted_["forgotten"]:
                 notes.append(REMEMBER_ONE)
             return {
-                "success": True, "complete": complete, "finished": finished, "imported": 0,
-                **_counts(file, sorted_),
+                "success": not sorted_["cannot"], "complete": complete, "finished": finished,
+                "imported": 0, "cannot_be_stored": sorted_["cannot"], **_counts(file, sorted_),
                 **(token(False) if left_out else {}),
                 "notes": notes,
                 "message": f"There is nothing new to import from this file. {ending}".rstrip(),
@@ -1172,6 +1216,7 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
                 notes.append(REMEMBER_ONE)
             return {
                 "success": True, "preview": True, "imported": 0, **_counts(file, sorted_),
+                "cannot_be_stored": sorted_["cannot"],
                 "to_import": len(to_store), "monthly": monthly(fits, over), "notes": notes,
                 "confirm_token": issue(False),
                 "next_step": (
@@ -1194,15 +1239,15 @@ async def _import(client, args, conversation_id, exports_dir, chat, still_paired
             items = to_store[:fits]
             background.total = len(items)
             _save(background.import_id, total_chunks=len(items), batch_total=len(items))
-            written = await _write(client, items, sorted_["status_of"], background)
+            written = await _write(client, items, sorted_["status_of"], sends, background)
             return _report(
                 file, sorted_, written, over, notes, {**monthly(fits, over), "this_import_uses": written["stored"]},
                 background=background.halted() and written["left"] > 0,
             )
         if len(to_store[:fits]) > INLINE_MAX:
-            return _start(client, file, sorted_, to_store[:fits], over, notes, monthly(fits, over),
+            return _start(client, file, sorted_, to_store[:fits], sends, over, notes, monthly(fits, over),
                           digest, conversation_id, account, chat, still_paired, held)
-        written = await _write(client, to_store[:fits], sorted_["status_of"])
+        written = await _write(client, to_store[:fits], sorted_["status_of"], sends)
         out = _report(file, sorted_, written, over, notes, monthly(written["stored"], over))
         if out["not_yet_imported"] or written["not_stored"] or written["unconfirmed"] or written["forgotten"]:
             out["confirm_token"] = issue(True, {i["n"] for i in written["forgotten"]})
@@ -1268,6 +1313,8 @@ class _Run:
     task: Any = None
     #: Makes the confirm_token of the answer, once somebody reads it.
     token: Any = None
+    #: The end was given: the next import of the file starts again.
+    told: bool = False
 
     def mine(self, conversation_id: Optional[str], chat: Optional[tuple] = None) -> bool:
         """The chat, and the person, that said yes."""
@@ -1330,6 +1377,7 @@ def _answer_of(run: _Run) -> dict:
         return _progress_answer(run)
     if run.token and not run.stop:
         run.answer["confirm_token"], run.token = run.token(), None
+    run.told = True
     return {"import_id": run.import_id, **(run.answer or {})}
 
 
@@ -1440,14 +1488,14 @@ def _launch(run: "_Run", answer, release) -> None:
     run.task.add_done_callback(done)
 
 
-def _start(client, file, sorted_, items, over, notes, monthly, digest, conversation_id, account,
+def _start(client, file, sorted_, items, sends, over, notes, monthly, digest, conversation_id, account,
            chat, still_paired, held) -> dict:
     release, import_id = held.pop()  # the run releases it when it ends
     run = _Run(import_id, account, conversation_id, pii._asker.get(), len(items), digest=digest,
                chat=chat or ("session", conversation_id), paired=still_paired)
 
     async def write(run: "_Run") -> dict:
-        written = await _write(client, items, sorted_["status_of"], run)
+        written = await _write(client, items, sorted_["status_of"], sends, run)
         return _report(file, sorted_, written, over, notes, {**monthly, "this_import_uses": written["stored"]},
                        background=run.halted() and written["left"] > 0)
 

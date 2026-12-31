@@ -1224,7 +1224,7 @@ def test_a_token_of_a_run_that_waited_needs_a_later_message(background, monkeypa
     read = own_export.status_of(run.import_id, CONV)
     assert read["error"] == "model_not_loaded"
     monkeypatch.setattr(own_export, "get_embedding", lambda text: None)
-    assert _run(env, content=content) == read  # the finished run is answered once more
+    assert _run(env, content=content)["preview"]  # its end was given: the file is looked at anew
     soon = _run(env, content=content, confirm_token=read["confirm_token"], include_sensitive=[1])
     assert soon["error"] == "confirmation_too_soon" and env[1] == []
 
@@ -1264,5 +1264,61 @@ def test_a_memory_too_large_to_store_is_not_read(env, monkeypatch):
     seen: list = []
     real = pii.check
     monkeypatch.setattr(pii, "check", lambda t: seen.append(len(t)) or real(t))
-    preview, done = _import(env, _file({"text": "Ann keeps bees", "metadata": {"note": "zzz " * 50000}}))
-    assert not seen and done["cannot_be_stored"] == 1
+    out = _run(env, content=_file({"text": "Ann keeps bees", "metadata": {"note": "zzz " * 50000}}))
+    assert not seen and out["cannot_be_stored"] == 1 and not out["success"]
+
+
+def test_a_memory_too_large_to_store_takes_no_place_of_the_limit(env):
+    env[0].status = AsyncMock(return_value=BillingStatus("free", 248, 250))
+    large = {"text": "Ann keeps wasps", "metadata": {"note": "zzz " * 50000}}
+    content = _entries_file([large, {**large, "text": "Ann keeps ants"}, {"text": "Ann keeps bees"},
+                             {"text": "Ann keeps hens"}])
+    preview, done = _import(env, content)
+    assert preview["cannot_be_stored"] == 2 and preview["monthly"]["do_not_fit"] == 0
+    assert done["imported"] == 2 and done["cannot_be_stored"] == 2 and done["finished"]
+
+
+def test_another_program_that_begins_while_the_vectors_are_made_stops_the_first_send(env, monkeypatch):
+    """The longest time between the run's start and its first send: only the
+    check directly before the send sees it."""
+    content = _many(20)
+    preview = _run(env, content=content)
+    _answer()
+
+    def embed(text):
+        _last_send(env).write_text(str(int(time.time() * 1000) - 1))
+
+    monkeypatch.setattr(own_export, "_embed", embed)
+    done = _run(env, content=content, confirm_token=preview["confirm_token"])
+    assert env[1] == []
+    assert done["imported"] == 0 and done["not_stored"] == 0 and done["not_yet_imported"] == 20
+    assert "another program is sending an import" in done["message"]
+
+
+@pytest.mark.parametrize("when", ["after the first write", "before the first write"])
+def test_another_program_that_begins_to_send_stops_the_import(env, monkeypatch, when):
+    """Any other program (the MCP server, the OpenClaw plugin, a second Hermes)
+    shows itself by the same file."""
+    real = operations.build_and_send_userop_batch
+    theirs = str(int(time.time() * 1000) - 1)
+
+    async def send(**kw):
+        result = await real(**kw)
+        _last_send(env).write_text(theirs)
+        return result
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", send)
+    preview = _run(env, content=_many(20))
+    _answer()
+    if when == "before the first write":
+        def embed(text):
+            _last_send(env).write_text(theirs)
+
+        monkeypatch.setattr(own_export, "get_embedding", embed)
+    done = _run(env, content=_many(20), confirm_token=preview["confirm_token"])
+    assert len(env[1]) == (1 if when == "after the first write" else 0)
+    assert done["not_stored"] == 0 and done["unconfirmed"] == 0
+    assert done["imported"] + done["not_yet_imported"] == 20
+    assert done["not_yet_imported"] > 0 and not done["finished"]
+    assert "another program is sending an import" in done["message"]
+    assert _last_send(env).read_text() == theirs  # not written over
