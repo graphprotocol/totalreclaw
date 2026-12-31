@@ -2024,7 +2024,7 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.5" },
     { name = "qrcode", extras = ["pil"], specifier = ">=7.4,<9" },
-    { name = "totalreclaw-core", specifier = ">=3.0.0rc3,<4.0.0" },
+    { name = "totalreclaw-core", specifier = ">=3.0.0rc4,<4.0.0" },
     { name = "transformers", specifier = ">=4.40,<5" },
     { name = "websockets", specifier = ">=12.0" },
 ]
@@ -2032,15 +2032,15 @@ provides-extras = ["keychain", "dev"]
 
 [[package]]
 name = "totalreclaw-core"
-version = "3.0.0rc3"
+version = "3.0.0rc4"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/6e/84/d52a860b397d389620324b04e8083ab427f276b2cf4d00326470e33158ba/totalreclaw_core-3.0.0rc3.tar.gz", hash = "sha256:a9aa2db5c2d124633b032fdfff9beeaacc04879bb7d9d9556203232c763f60fd", size = 358302, upload-time = "2026-12-27T21:02:30.716Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fa/d7/0aed9ff651608736f40fa3110f79fbb1bf906c94bd05028ad31290a03738/totalreclaw_core-3.0.0rc4.tar.gz", hash = "sha256:94ea10531ce570efb35dcca20ef51e0b82cb8f9122f232060211bd1f4bdfd3f7", size = 365571, upload-time = "2026-12-31T21:11:38.212Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/58/15/06e758d383f2608a7a6b9be51c68b0b622aafce7cc59964b89998c49a0a0/totalreclaw_core-3.0.0rc3-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:5790c98e54fadb69a129dea7e3e9da96c7356642fa9154aa93d9a3c2670a213c", size = 2105819, upload-time = "2026-12-27T21:02:23.587Z" },
-    { url = "https://files.pythonhosted.org/packages/85/3b/4a0586a73764b5bafca22c5e7e66b65e7dd9b5c959be8ebb251a7c04a436/totalreclaw_core-3.0.0rc3-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:1ea99390ab42038472dfe908e3f214bbde1136746be20fa31722bd826e96bca9", size = 2007421, upload-time = "2026-12-27T21:02:25.031Z" },
-    { url = "https://files.pythonhosted.org/packages/c1/70/59c0c7638c0d260ba1837da5aa138b9705b656ebe9c727f7217ff4352b83/totalreclaw_core-3.0.0rc3-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:c79ee7019a8fd8118c700a0bf2e81befe9a17f76b58abb0d930f88305afb96ac", size = 2271662, upload-time = "2026-12-27T21:02:26.448Z" },
-    { url = "https://files.pythonhosted.org/packages/49/1c/f4228f6ab51cb53b4e3af51b8afb68a2fc7c262a36a2ad549384fa3c4adc/totalreclaw_core-3.0.0rc3-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:188852c9b049e16fc076ee4e48cda45c39f62f83d02717c98034901124f7fc74", size = 2256635, upload-time = "2026-12-27T21:02:27.876Z" },
-    { url = "https://files.pythonhosted.org/packages/55/34/8baabf4746bd719ab0ca5d96f3bc10de3d319be5427b221f216c2fe0df4c/totalreclaw_core-3.0.0rc3-cp310-abi3-win_amd64.whl", hash = "sha256:415db06b67cd1e923e693b80c25f14265fa50c4a2c6969413aa70763e70882de", size = 1961332, upload-time = "2026-12-27T21:02:29.232Z" },
+    { url = "https://files.pythonhosted.org/packages/78/17/832954b993c6fe61ab83e6563ca74da4c88d4f762e86dcefe4ecd9a27af8/totalreclaw_core-3.0.0rc4-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:0ec824ee6a77a6a77b43d34a9246b3c1dfa1b212f9774bbf6c6ea4ef33e8fd97", size = 2127673, upload-time = "2026-12-31T21:11:30.664Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/af/b5f759cd9a722adf1cfb053d3d8be0c9378e98a737eb712d4cefa3a629d4/totalreclaw_core-3.0.0rc4-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:a4360baa24f9eb6745cda2da33b0668e5b35ba9a9653c84bfa106c545cd01a24", size = 2032136, upload-time = "2026-12-31T21:11:32.14Z" },
+    { url = "https://files.pythonhosted.org/packages/81/54/9481ac10ff9265a87876cb1f01eba32336555937ca53247ce7bab8d34671/totalreclaw_core-3.0.0rc4-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:4e2bc189cc8652fbb1978589165f4248c4c52219245385508e7831d6be1d6f9a", size = 2288863, upload-time = "2026-12-31T21:11:33.656Z" },
+    { url = "https://files.pythonhosted.org/packages/fc/9e/eebf5ee1d3bd6018b0bbf4bf582ad1a5c54fee65a570649a92fda85ce842/totalreclaw_core-3.0.0rc4-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:3d6301530f98d3d18e105cf9808b94751529eede182e009b8edb8eef37df7755", size = 2291695, upload-time = "2026-12-31T21:11:35.23Z" },
+    { url = "https://files.pythonhosted.org/packages/00/0a/e1b6c14366659a9db509d453a6789ba2f4d0c6b9aa8dc947522a7543099d/totalreclaw_core-3.0.0rc4-cp310-abi3-win_amd64.whl", hash = "sha256:d4bab970782f1eb03899e066ef0efd08c680b8a489664c733e8134f6d90df848", size = 1992049, upload-time = "2026-12-31T21:11:36.615Z" },
 ]
 
 [[package]]
