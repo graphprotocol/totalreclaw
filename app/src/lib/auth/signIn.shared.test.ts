@@ -67,6 +67,12 @@ const REQUEST: Record<string, { signedIn: boolean; locks?: keyof typeof SESSION_
   "a 500 on a write is not repeated by the sign-in and costs no login": { signedIn: true },
   "a 429 on a write is not repeated by the sign-in and costs no login": { signedIn: true },
   "a 401 without a code on the auth key is the answer, as today": { signedIn: false },
+  // The app has no owner key between passkey or phrase steps: it locks where the
+  // other apps sign in at once, and the next unlock signs in.
+  "the auth key stops being taken after a fallback: signed in at once, the request repeated once": {
+    signedIn: false,
+    locks: "ended",
+  },
 };
 
 const SIGN_OUT = ["the end of the process signs out once", "a sign-out that fails is silent"];
@@ -85,8 +91,6 @@ const NOT_IN_A_BROWSER: Record<string, string> = {
   "a write refused for its token is repeated once": "the first 401 locks",
   "twenty calls on a dead token make one login and twenty repeats": "the first 401 locks",
   "a 401 without a code after the relay lost the login route: today's sign-in": "the lock, then the 404 case at unlock",
-  "the auth key stops being taken after a fallback: signed in at once, the request repeated once":
-    "the refusal locks, and the next unlock signs in",
   "a core without the signing function: today's sign-in, no challenge, one log line": "the app has its own signer",
   "twenty calls at once on a relay without login ask for one challenge": "no call signs in",
   "nothing to sign out: no token was asked for": "signIn.flows.test.tsx: Lock without a session",
