@@ -9,6 +9,7 @@ import path from 'node:path';
 
 import { TOO_LARGE } from '../billing/too-old.js';
 import { toExportedFact, toFileContent, type ExportedFact } from '../cli/export-format.js';
+import { SignInFailed } from '../billing/relay-login.js';
 import { guardCore } from '../memory/forget-write-guard.js';
 import { importOwnExport, type NewRecord, type OwnImportDeps, type SendResult } from './import-own.js';
 
@@ -271,6 +272,21 @@ for (const send of [
   assert.deepEqual([res.imported, res.unconfirmed, res.complete, res.finished], [0, 30, false, false]);
   assert.match(res.message, /not confirmed/);
   assert.match(res.message, /Keep the file.*import it again\./);
+}
+
+// A sign-in that fails on a batch says why, though the store wraps it.
+{
+  const refusal = new SignInFailed('TotalReclaw sign-in was refused (test).');
+  for (const lists of [{}, { stored: [], unsure: [], refused: [] as Buffer[] }]) {
+    const w = world({
+      send: async (payloads) => {
+        const listed = 'refused' in lists ? { ...lists, unsure: [], stored: payloads.slice(0, 1) } : {};
+        throw Object.assign(new Error('batch failed', { cause: refusal }), listed);
+      },
+    });
+    const res = await run(w, manyFile);
+    assert.match(res.message, /sign-in was refused \(test\)/, res.message);
+  }
 }
 
 // One memory the relay refuses does not cost its batch or the rest of the file.

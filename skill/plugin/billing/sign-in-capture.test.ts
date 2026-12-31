@@ -73,6 +73,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     answer.facts = Array.from({ length: perAnswer }, () => ({ ...answer.facts[0], text: `My friend Ana lives in Faro, note ${++facts}` }));
     return json({ choices: [{ message: { content: JSON.stringify(answer) } }] });
   }
+  if (revoked && url.includes('/v1/subgraph')) return json({ error_code: 'token_revoked' }, 401);
   if (url.includes('/v1/billing/status')) {
     return json({ tier: 'pro', free_writes_used: 1, free_writes_limit: 3000, chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
   }
@@ -111,6 +112,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return json({ data: { facts: [] } });
 }) as typeof fetch;
 
+/** The relay no longer takes the session. */
+let revoked = false;
 /** The relay answers every write request with a 502. */
 let broken = false;
 /** Writes the relay was asked to sponsor, and operations it got. */
@@ -258,7 +261,8 @@ assert.equal(hookMarker(), 'hold');
 console.log('ok - 502: one model call, nothing given up');
 broken = false;
 later();
-await turns('g', ['healed', 'healed2']);
+assert.ok((await turn('g', 'healed'))[0]?.includes('gateway0'), 'the turns of the outage are read');
+await turns('g', ['healed2']);
 assert.ok(prompts[0] === undefined || !prompts[0].includes('gateway0'));
 
 // Silent while the sign-in is good: the recall at the start of a turn is the
@@ -275,6 +279,17 @@ later();
 await turns('g', ['healed4', 'healed5']);
 assert.equal(hookMarker(), 'capture');
 
+revoked = true;
+relay = 'refused';
+await hooks.get('before_prompt_build')!({ prompt: 'where does my friend Ana live now?', messages: [] }, { sessionKey: 'j' });
+assert.equal(hookMarker(), 'hold', lines.slice(-8).join('\n'));
+console.log('ok - a recall that cannot sign in again tells the readers at once');
+revoked = false;
+relay = 'up';
+later();
+await turns('g', ['healed6', 'healed7']);
+assert.equal(hookMarker(), 'capture');
+
 // An outage that a compaction finds out: no session summary is asked for.
 relay = 'down';
 prompts = [];
@@ -285,6 +300,13 @@ await hooks.get('before_compaction')!(
 );
 assert.equal(prompts.length, 1, lines.slice(-8).join('\n'));
 console.log('ok - a compaction that finds the outage asks for no summary');
+
+const { isNoService } = await import('./reach.js');
+const late = Object.assign(new Error('no answer'), { name: 'TimeoutError' });
+assert.equal(isNoService(late), true);
+assert.equal(isNoService(Object.assign(new Error('sent'), { userOpSent: true, cause: late })), false);
+assert.equal(isNoService(Object.assign(new TypeError('fetch failed'), { userOpSent: true })), false);
+console.log('ok - no answer after a send is a failed try, not an outage');
 
 console.log('ALL TESTS PASSED');
 process.exit(0);

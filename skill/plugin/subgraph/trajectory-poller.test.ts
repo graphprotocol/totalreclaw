@@ -1214,6 +1214,8 @@ async function runTests(): Promise<void> {
       writeTrajectoryFile(home, 'sess-new', [['said while away', 'a']]);
       await h.pollOnce();
       assertEq(seen, [], 'nothing is read while away');
+      const state = JSON.parse(fs.readFileSync(path.join(home, '.totalreclaw', 'extract-state.json'), 'utf8'));
+      assertEq(Object.keys(state).filter((f) => f.includes('sess-new')).length, 1, 'its position is saved before any stop');
     });
     await tick();
     await withPoller(home, { getExtractInterval: () => 1, runExtraction }, async (h) => { await h.pollOnce(); });

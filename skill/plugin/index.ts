@@ -527,6 +527,8 @@ const hookWord = hookSays();
 /** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
 const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
 // The first word is 'hold', which the other readers obey too: an outage, and a used-up allowance.
+/** Away also for a new user who cannot be registered yet. */
+const serviceGone = () => isServiceAway() || memoryUnreachable();
 const hookStuck = () => hookWord.holds(quotaUsedUp() || isServiceAway(), nothingCanBeSaved() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any(isServiceAway()));
 /**
  * The service is away: the readers of the session files are told at once, and
@@ -4922,6 +4924,12 @@ const plugin = {
             return `\n\nTotalReclaw is active. I will automatically remember important things from our conversations and recall relevant context at the start of each session.${tierInfo}`;
           };
 
+          // A refused sign-in says why, and the welcome waits for a memory that works.
+          if (memoryUnreachable() && signInRefusal) {
+            api.logger.warn(`Automatic recall: ${signInRefusal}`);
+            dontKeep();
+            return { prependContext: `${signInRefusal} Do not say that there are no memories.` };
+          }
           if (startLate || memoryUnreachable()) {
             api.logger.warn(`Automatic recall: ${UNREACHABLE}`);
             // Not kept, so that a later build reads again; with the welcome it
@@ -5176,7 +5184,8 @@ const plugin = {
             // The first to see an outage while the sign-in is still good: the
             // readers of the session files must not pass the turns said now.
             const noticeOutage = (err: unknown) => {
-              const gone = err instanceof VaultReadError && !err.answered && /^(no answer in time|the request failed|HTTP 5)/.test(err.reason);
+              const gone = err instanceof VaultReadError && !err.answered
+                && (isNoService(err.cause) || /^(no answer in time|the request failed|HTTP 5)/.test(err.reason));
               if (gone && !isServiceAway()) sayServiceAway();
             };
             const searchFailed = (name: string) => {
@@ -5571,7 +5580,7 @@ const plugin = {
           // trace whatsoever in the gateway log. See the investigation report
           // in CHANGELOG for the full failure chain we uncovered.
           agentEndCaptures = true; // the trajectory poller stands back
-          if (isServiceAway()) extractionFailures.skipped(sessionOf(ctx, evt.messages));
+          if (serviceGone()) extractionFailures.skipped(sessionOf(ctx, evt.messages));
           // So does the MCP server's reader, and it waits while the hook cannot store.
           hookWord.say(hookStuck());
           turnsSinceLastExtraction++;
