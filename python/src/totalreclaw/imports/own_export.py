@@ -1019,6 +1019,8 @@ def _report(file: dict, sorted_: dict, written: dict, over: int, notes: list, mo
         )
     elif getattr(error, "sign_in", None) is not None:
         message = f"{error.sign_in} {stored} are stored."
+        if written["unconfirmed"]:
+            message += f" {written['unconfirmed']} were sent and are not confirmed: they may be stored."
     elif background:
         message = f"{stored} are stored; the import stopped before the end."
     elif failed:
