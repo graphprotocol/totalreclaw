@@ -144,7 +144,7 @@ async function gqlQuery<T>(
     const whole = !failed && (aliases
       ? Array.from({ length: aliases }, (_, i) => data[`c${i}`]).every(Array.isArray)
       : Object.values(data).some(Array.isArray));
-    if (json.error || !whole) {
+    if (json.error || Array.isArray(json.data) || !whole) {
       throw new VaultReadError('the answer had no data');
     }
     return json.data as T;
@@ -201,7 +201,7 @@ function searchSender() {
   const waiting: Array<() => void> = [];
   let refused: VaultReadError | undefined;
   let silent: VaultReadError | undefined;
-  return async <T>(index: boolean, read: () => Promise<T>): Promise<T> => {
+  const send = async <T>(index: boolean, read: () => Promise<T>): Promise<T> => {
     while (free === 0) await new Promise<void>((resolve) => waiting.push(resolve));
     const stopped = refused ?? (index ? silent : undefined);
     if (stopped) {
@@ -220,6 +220,11 @@ function searchSender() {
       waiting.shift()?.();
     }
   };
+  /** A refused search is an error, also when rows were found before or are shared. */
+  const throwIfRefused = (): void => {
+    if (refused) throw refused;
+  };
+  return Object.assign(send, { throwIfRefused });
 }
 
 /** Pagination query — cursor-based using id_gt, ascending for deterministic walk. Ids only. */
@@ -357,6 +362,7 @@ async function fetchFactPayloads(
       authKeyHex,
     )), failures),
   );
+  send.throwIfRefused();
   for (const page of pages) {
     for (const fact of page?.facts ?? []) {
       if (!fact || fact.isActive === false) continue;

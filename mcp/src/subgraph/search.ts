@@ -126,7 +126,7 @@ async function gqlQuery<T>(
     const whole = !failed && (aliases
       ? Array.from({ length: aliases }, (_, i) => data[`c${i}`]).every(Array.isArray)
       : Object.values(data).some(Array.isArray));
-    if (!json.data || !whole) {
+    if (!json.data || Array.isArray(json.data) || !whole) {
       console.error(`[search] gqlQuery returned no data, full response:`, JSON.stringify(json).slice(0, 500));
       throw new RelayReadFailed('TotalReclaw relay read failed: the answer had no data');
     }
@@ -315,7 +315,7 @@ function searchSender() {
   const waiting: Array<() => void> = [];
   let refused: RelayReadError | undefined;
   let silent: RelayReadError | undefined;
-  return async <T>(index: boolean, read: () => Promise<T>): Promise<T> => {
+  const send = async <T>(index: boolean, read: () => Promise<T>): Promise<T> => {
     while (free === 0) await new Promise<void>((resolve) => waiting.push(resolve));
     const stopped = refused ?? (index ? silent : undefined);
     if (stopped) {
@@ -334,6 +334,11 @@ function searchSender() {
       waiting.shift()?.();
     }
   };
+  /** A refused search is an error, also when rows were found before or are shared. */
+  const throwIfRefused = (): void => {
+    if (refused) throw refused;
+  };
+  return Object.assign(send, { throwIfRefused });
 }
 
 /** Pagination query — cursor-based using id_gt, ascending for deterministic walk.
@@ -476,6 +481,7 @@ async function fetchFactPayloads(
       failures,
     ),
   );
+  send.throwIfRefused();
   // Some batches failing keeps the rest.
   if (failures.length > 0) onPartial?.();
   // `ids` and the rows are raw subgraph ids (V1 bare, V2 `<owner>:<id>`); callers get payload ids.

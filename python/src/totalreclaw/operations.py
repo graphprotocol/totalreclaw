@@ -1406,6 +1406,9 @@ async def search_facts(
             return_exceptions=True,
         )
     _raise_if_fatal(list(fetched))
+    if refused:
+        # A refused search is an error, also when rows were found before or are shared.
+        raise refused[0].with_traceback(None)
     for data in fetched:
         if isinstance(data, Exception):
             # Those candidates drop out; the rest still rank.
