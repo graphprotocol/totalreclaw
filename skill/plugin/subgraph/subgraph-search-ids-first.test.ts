@@ -218,6 +218,9 @@ function replayOld(vault: Vault, log: Recorded[]) {
     const oldQuery = r.query.replace(/fact\s*\{[^}]*\}/, `fact { ${OLD_FACT_SELECTION} }`);
     const { data } = resolve(vault, oldQuery, r.variables);
     bytes += Buffer.byteLength(JSON.stringify({ data }));
+    // A tag asked alone whose page is full adds nothing to what its chunk gave.
+    const trapdoors = r.variables.trapdoors as string[];
+    if (trapdoors.length === 1 && data.blindIndexes.length >= (r.variables.first as number)) continue;
     for (const entry of data.blindIndexes) {
       if (entry.fact && entry.fact.isActive !== false && !results.has(entry.fact.id)) {
         results.set(entry.fact.id, entry.fact);

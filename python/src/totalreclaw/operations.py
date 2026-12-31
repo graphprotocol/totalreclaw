@@ -1239,6 +1239,7 @@ async def search_facts(
             if fact.get("encryptedBlob") and fact.get("isActive", True):
                 payloads.setdefault(fact["id"], fact)
 
+    cut_short: list[list[str]] = []
     for chunk, data in zip(chunks, first_pages):
         try:
             if isinstance(data, Exception):
@@ -1253,6 +1254,7 @@ async def search_facts(
             # Pagination for saturated batches
             if len(entries) >= DEFAULT_PAGE_SIZE:
                 last_id = ""
+                finished = False
                 while len(hit_ids) < max_candidates:
                     page_data = await relay.query_subgraph(
                         PAGINATE_QUERY,
@@ -1266,14 +1268,16 @@ async def search_facts(
                     page_entries, row_err = _recall_rows(page_data, "blindIndexes")
                     if row_err is not None:
                         last_error = row_err
-                        break
-                    if not page_entries:
+                        finished = True  # ask nothing more about this chunk
                         break
                     for entry in page_entries:
                         _note_hit(entry.get("fact"))
                     if len(page_entries) < DEFAULT_PAGE_SIZE:
+                        finished = True
                         break
                     last_id = page_entries[-1]["id"]
+                if not finished and len(chunk) > 1:
+                    cut_short.append(chunk)
             ok_queries += 1
         except RelayReadBlocked:
             raise
@@ -1281,6 +1285,30 @@ async def search_facts(
             logger.warning("Trapdoor batch query failed (owner=%s): %s", owner, e)
             last_error = e
             continue
+
+    # A chunk that the pool stopped may hide the rows of its rarer tags behind a
+    # common one. Ask each tag alone (grouped, like the chunks). A tag whose own
+    # page is full adds nothing to what the chunk gave.
+    parts = [[tag] for chunk in cut_short for tag in chunk]
+    part_pages = await asyncio.gather(
+        *(
+            _group_pages(parts[i : i + SEARCH_SUBQUERIES_PER_REQUEST])
+            for i in range(0, len(parts), SEARCH_SUBQUERIES_PER_REQUEST)
+        ),
+        return_exceptions=True,
+    )
+    _raise_if_fatal(list(part_pages))
+    for pages in part_pages:
+        for page in [pages] if isinstance(pages, Exception) else pages:
+            _raise_if_fatal([page])
+            entries, row_err = (
+                ([], page) if isinstance(page, Exception) else _recall_rows(page, "blindIndexes")
+            )
+            if row_err is not None:
+                last_error = row_err
+            elif len(entries) < DEFAULT_PAGE_SIZE:
+                for entry in entries:
+                    _note_hit(entry.get("fact"))
 
     # Always run broadened search and merge — ensures vocabulary mismatches
     # (e.g., "preferences" vs "prefer") don't cause recall failures.

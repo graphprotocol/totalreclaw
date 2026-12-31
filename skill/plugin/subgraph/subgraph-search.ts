@@ -307,7 +307,7 @@ async function paginateChunk(
   maxCandidates: number,
   failures: unknown[],
   authKeyHex?: string,
-): Promise<void> {
+): Promise<boolean> {
   let lastId = '';
   while (hitIds.size < maxCandidates) {
     const subgraphResponse = await keepFailure(gqlQuery<SearchResponse>(
@@ -317,11 +317,12 @@ async function paginateChunk(
       authKeyHex,
     ), failures);
     const entries = subgraphResponse?.blindIndexes ?? [];
-    if (entries.length === 0) break;
     collectIds(entries, hitIds);
-    if (entries.length < PAGE_SIZE) break;
+    // A short page is the end of the chunk, or a failed read: nothing more to ask.
+    if (entries.length < PAGE_SIZE) return true;
     lastId = entries[entries.length - 1].id;
   }
+  return false;
 }
 
 /**
@@ -339,6 +340,9 @@ async function paginateChunk(
  *
  *   Phase 3: Cursor-based pagination for any saturated batch.
  *     - Only for power users with very large datasets.
+ *
+ *   Phase 4: A saturated batch that the candidate pool stopped is asked again,
+ *     one trapdoor per query.
  *
  *   The phases collect fact ids only; payloads are loaded once at the end.
  *
@@ -411,10 +415,26 @@ export async function searchSubgraph(
   // -----------------------------------------------------------------------
   // Phase 3: Cursor-based pagination for saturated batches (power users).
   // -----------------------------------------------------------------------
+  const cutShort: string[][] = [];
   for (const chunk of saturatedChunks) {
-    if (hitIds.size >= maxCandidates) break;
-    await paginateChunk(subgraphUrl, chunk, owner, hitIds, maxCandidates, failures, authKeyHex);
+    const finished = await paginateChunk(subgraphUrl, chunk, owner, hitIds, maxCandidates, failures, authKeyHex);
+    if (!finished && chunk.length > 1) cutShort.push(chunk);
   }
+
+  // Phase 4: a chunk that the pool stopped may hide the rows of its rarer tags behind a common
+  // one. Ask each tag alone. A tag whose own page is full adds nothing to what the chunk gave.
+  await mapWithConcurrency(cutShort.flat(), SEARCH_QUERY_CONCURRENCY, async (tag) => {
+    // A relay that did not answer in time: the parts still waiting would only add to the wait.
+    if (failures.some((f) => f instanceof VaultReadError && f.reason === 'no answer in time')) return;
+    const response = await keepFailure(gqlQuery<SearchResponse>(
+      subgraphUrl,
+      SEARCH_QUERY,
+      { trapdoors: [tag], owner, first: PAGE_SIZE },
+      authKeyHex,
+    ), failures);
+    const entries = response?.blindIndexes ?? [];
+    if (entries.length < PAGE_SIZE) collectIds(entries, hitIds);
+  });
 
   if (failures.length > 0) {
     // Only a saturated first query gets here, so it was answered.

@@ -36,7 +36,4 @@ for (const [stored, dims] of [['00ff', shared.dims], [shared.hex, 1024]] as cons
   await assert.rejects(vectorForRewrite(stored, key, dims, noModel, seal), /search vector cannot be read/);
 }
 
-// Both search paths send one sorted tag list, as every client does.
-const index = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-assert.equal(index.match(/const allTrapdoors = searchTags\(/g)?.length, 2);
 console.log('# vector forms: ok');

@@ -84,6 +84,8 @@ let promptsAtRefusal: number | undefined;
 const prompts: string[] = [];
 /** The search tags of every search. */
 const asked: string[] = [];
+/** The tag list of each index query. */
+const tagLists: string[][] = [];
 
 globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -126,6 +128,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
     return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
   }
   asked.push(...(body.variables?.trapdoors ?? []));
+  if (body.variables?.trapdoors) tagLists.push(body.variables.trapdoors);
   const query = String(body.query ?? '');
   const live = rows.map((r) => ({ ...r, owner: body.variables?.owner, encryptedEmbedding: r.encryptedEmbedding ?? null, decayScore: '1', timestamp: '1780000000', createdAt: '1780000000', isActive: true, indexScheme: 1 }));
   if (searchDown && query.includes('blindIndexes')) return new Response('bad gateway', { status: 502 });
@@ -410,6 +413,23 @@ await check('a pin with no answer, and nothing landed: search still finds the me
   lost = false;
   const out = (await call('memory_search', { query: 'User keeps bees' })).text as string;
   assert.match(out, /User keeps bees/);
+});
+
+await check('a search and the automatic recall send words and similarity tags in one sorted list', async () => {
+  rows = [row(13, 'User keeps bees')];
+  const query = 'where does the user keep the bees';
+  for (const search of [
+    () => call('memory_search', { query }),
+    async () => hooks.get('before_prompt_build')!({ prompt: query, messages: [] }, { sessionKey: 'agent:main:main', sessionId: 's1', runId: 's1' }),
+  ]) {
+    tagLists.length = 0;
+    await search();
+    const tags = tagLists.find((list) => list.length > 1)!; // not the digest's own query
+    const words = (await import('../crypto/vault-crypto.js')).stemTags(query, encryptionKey);
+    assert.ok(words.every((t) => tags.includes(t)), 'the word tags, as they are written');
+    assert.equal(tags.length, words.length + 20, 'and one similarity tag for each table');
+    assert.deepEqual(tags, [...tags].sort());
+  }
 });
 
 await check('a copy of a forgotten memory in the index is no stored memory', async () => {

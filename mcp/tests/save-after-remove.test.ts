@@ -13,6 +13,7 @@ type Server = { callTool: (name: string, args: unknown) => Promise<{ content: Ar
 type Poller = { persistFacts(facts: unknown[]): Promise<unknown> };
 const mockCaptured: { server?: Server; poller?: Poller } = {};
 let mockSends = 0;
+let mockModelDown = false;
 /** Another computer removed what is asked about. */
 let mockRemovedElsewhere = false;
 let mockRefuse = false;
@@ -53,6 +54,7 @@ jest.mock('../src/subgraph/store', () => ({
 jest.mock('../src/subgraph/embedding', () => ({
   ...jest.requireActual('../src/subgraph/embedding'),
   generateEmbedding: async (text: string) => {
+    if (mockModelDown) throw new Error('no model');
     const data = new Array(640).fill(0);
     let n = 2166136261;
     for (const c of text) n = Math.imul(n ^ c.codePointAt(0)!, 16777619) >>> 0;
@@ -110,16 +112,17 @@ function index(n: number, text: string): string {
 }
 
 /** The id and the encrypted blob (hex) of one protobuf record. */
-function record(data: Buffer): { id: string; blob: string } {
+function record(data: Buffer): { id: string; blob: string; strings: Array<[number, string]> } {
   let i = 0;
   const varint = () => { let n = 0; let by = 1; let b: number; do { b = data[i++]; n += (b & 127) * by; by *= 128; } while (b & 128); return n; };
-  const out = { id: '', blob: '' };
+  const out = { id: '', blob: '', strings: [] as Array<[number, string]> };
   while (i < data.length) {
     const tag = varint();
     if ((tag & 7) === 0) { varint(); continue; }
     const length = (tag & 7) === 1 ? 8 : varint();
     if (tag >> 3 === 1) out.id = data.subarray(i, i + length).toString();
     if (tag >> 3 === 4) out.blob = data.subarray(i, i + length).toString('hex');
+    if ((tag & 7) === 2) out.strings.push([tag >> 3, data.subarray(i, i + length).toString('latin1')]);
     i += length;
   }
   return out;
@@ -235,6 +238,31 @@ test('pinned, then the same text saved or captured while the index is late: no s
   const out = await call('totalreclaw_remember', { fact: 'User prefers aisle seats on planes' });
   await mockCaptured.poller!.persistFacts([{ text: 'User prefers aisle seats on planes', importance: 8, type: 'preference' }]);
   expect([mockSends - before, out]).toEqual([0, expect.anything()]);
+});
+
+test.each(['totalreclaw_pin', 'totalreclaw_retype'])('%s without the model keeps the stored vector and its search tags', async (tool) => {
+  const from = mockSent.length;
+  await call('totalreclaw_remember', { fact: `User rows on the river on ${tool} days` });
+  const first = record(mockSent[from]);
+  const tags = first.strings.filter(([f]) => f === 5).map(([, v]) => v);
+  // The stored vector is the long base64 string that is not a tag.
+  const vector = first.strings.filter(([f]) => f !== 4).map(([, v]) => v).find((v) => v.length > 1000)!;
+  // Word tags and one similarity tag for each of the 20 tables.
+  expect(tags.length).toBeGreaterThan(20);
+  mockRows.set(first.id, {
+    id: first.id, encryptedBlob: first.blob, encryptedEmbedding: vector,
+    createdAt: '1780000000', timestamp: '1780000000', isActive: true,
+  });
+  const before = mockSent.length;
+  mockModelDown = true;
+  try {
+    expect(await call(tool, { fact_id: first.id, new_type: 'directive' })).toMatchObject({ success: true });
+  } finally {
+    mockModelDown = false;
+  }
+  const written = mockSent.slice(before).map(record).find((r) => r.id !== first.id)!;
+  expect(written.strings.filter(([f]) => f === 5).map(([, v]) => v)).toEqual(tags);
+  expect(written.strings.map(([, v]) => v)).toContain(vector);
 });
 
 test('pinned, then removed by another computer: saving it again stores it', async () => {
