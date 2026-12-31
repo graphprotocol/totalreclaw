@@ -265,7 +265,8 @@ assert.ok(prompts[0] === undefined || !prompts[0].includes('gateway0'));
 relay = 'down';
 prompts = [];
 await hooks.get('before_compaction')!(
-  { messages: [{ role: 'user', content: 'compacted is what I tell you now' }, { role: 'assistant', content: 'Noted.' }, { role: 'user', content: 'and one more thing about it' }, { role: 'assistant', content: 'Noted.' }] },
+  // A session summary needs eight messages.
+  { messages: Array.from({ length: 5 }, (_, i) => [{ role: 'user', content: `compacted ${i} is what I tell you now` }, { role: 'assistant', content: 'Noted.' }]).flat() },
   { sessionKey: 'h' },
 );
 assert.equal(prompts.length, 1, lines.slice(-8).join('\n'));
