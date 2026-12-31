@@ -41,14 +41,14 @@ const SIGN_IN: Record<string, number> = {
   "a challenge for another host is not signed: today's sign-in, one log line, asked again after an hour": 1,
   "challenge_invalid: a new challenge, one more try": 1,
   "challenge_invalid twice is the answer": 1,
-  "bad_signature: no retry, no fallback, nothing is sent with the auth key": 1,
-  "smart_account_mismatch: no retry, no fallback, nothing is sent with the auth key": 1,
-  "smart_account_mismatch without `expected`: no retry, no fallback, nothing is sent with the auth key": 1,
+  "bad_signature: no retry, no fallback, nothing is sent with the auth key": 3,
+  "smart_account_mismatch: no retry, no fallback, nothing is sent with the auth key": 3,
+  "smart_account_mismatch without `expected`: no retry, no fallback, nothing is sent with the auth key": 3,
   "429 at login: wait for retry_after from the body": 3,
   "429 on the challenge waits the same way": 2,
-  "a 500 on the challenge: no fallback, and no new try for a moment": 1,
-  "no network: no fallback, and no new try for a moment": 1,
-  "503 at login counts like an unreachable service: no wait, no second try at once": 1,
+  "a 500 on the challenge: no fallback, and no new try for a moment": 3,
+  "no network: no fallback, and no new try for a moment": 3,
+  "503 at login counts like an unreachable service: no wait, no second try at once": 2,
 };
 
 /** The last step is a request that the relay refuses, with a session or the auth key. */
@@ -71,7 +71,12 @@ const REQUEST: Record<string, { signedIn: boolean; locks?: keyof typeof SESSION_
 
 const SIGN_OUT = ["the end of the process signs out once", "a sign-out that fails is silent"];
 
+/** Whole cases, or for a case in SIGN_IN its later steps, with the reason. */
+const NO_HOUR = "later steps: every passkey or phrase step asks again, no hour is kept";
 const NOT_IN_A_BROWSER: Record<string, string> = {
+  "the first call signs in, the next one reuses the token": "later step: requests carry the session's token (api.test.ts)",
+  "no login route: today's sign-in, asked again after an hour": NO_HOUR,
+  "a challenge for another host is not signed: today's sign-in, one log line, asked again after an hour": NO_HOUR,
   "twenty calls at once make one login": "no call signs in: only a passkey or phrase step",
   "renewed early: not at 80 percent of the lifetime, but at 96 percent, sending the old token":
     "no owner key between prompts; a tab session ends after 8 hours, the token after 24",
@@ -84,21 +89,6 @@ const NOT_IN_A_BROWSER: Record<string, string> = {
   "twenty calls at once on a relay without login ask for one challenge": "no call signs in",
   "nothing to sign out: no token was asked for": "signIn.flows.test.tsx: Lock without a session",
   "nothing to sign out on a relay without login": "signIn.flows.test.tsx: Lock without a session",
-};
-
-/** Why the later steps of a case in SIGN_IN are not run here. */
-const NO_HOUR = "every passkey or phrase step asks again: no hour is kept";
-const NO_PAUSE = "each new try is a click and a passkey prompt: only a 429 makes the app wait";
-const STEPS_LEFT_OUT: Record<string, string> = {
-  "the first call signs in, the next one reuses the token": "requests carry the session's token: api.test.ts",
-  "no login route: today's sign-in, asked again after an hour": NO_HOUR,
-  "a challenge for another host is not signed: today's sign-in, one log line, asked again after an hour": NO_HOUR,
-  "bad_signature: no retry, no fallback, nothing is sent with the auth key": NO_PAUSE,
-  "smart_account_mismatch: no retry, no fallback, nothing is sent with the auth key": NO_PAUSE,
-  "smart_account_mismatch without `expected`: no retry, no fallback, nothing is sent with the auth key": NO_PAUSE,
-  "a 500 on the challenge: no fallback, and no new try for a moment": NO_PAUSE,
-  "no network: no fallback, and no new try for a moment": NO_PAUSE,
-  "503 at login counts like an unreachable service: no wait, no second try at once": NO_PAUSE,
 };
 
 const RELAY = "https://relay.example.test";
@@ -137,16 +127,18 @@ it("every shared case is run here or named as not fitting a browser", () => {
 
 it("every step that is left out has its reason", () => {
   const cut = Object.entries(SIGN_IN).filter(([name, count]) => steps(name).length > count);
-  expect(cut.map(([name]) => name).filter((name) => !STEPS_LEFT_OUT[name])).toEqual([]);
+  expect(cut.map(([name]) => name).filter((name) => !NOT_IN_A_BROWSER[name])).toEqual([]);
 });
 
 describe.each(Object.entries(SIGN_IN))("sign-in: %s", (name, count) => {
   it("behaves as the table says", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
     for (const step of steps(name).slice(0, count)) {
       vi.advanceTimersByTime(step.after_seconds * 1000);
       serve(step.relay);
       warn.mockClear();
+      error.mockClear();
       const sign = () =>
         signIn({ serverUrl: RELAY, smartAccount: "0x" + "11".repeat(20), sign: (c) => signLogin(c, KEY, RELAY) });
       // While a 429 stands, the app does not even start the passkey step.
@@ -160,7 +152,9 @@ describe.each(Object.entries(SIGN_IN))("sign-in: %s", (name, count) => {
       } else {
         expect(outcome).toBeInstanceOf(SignInError);
         expect((outcome as SignInError).code).toBe(want.result!.error_code);
-        for (const part of want.text_contains ?? []) expect((outcome as SignInError).message).toContain(part);
+        // The service's name and an account address are for the console, not the page.
+        const said = [(outcome as SignInError).message, ...warn.mock.calls, ...error.mock.calls].join(" ");
+        for (const part of want.text_contains ?? []) expect(said).toContain(part);
       }
       expect(sent("/auth/challenge")).toHaveLength(want.challenges!);
       expect(sent("/auth/login")).toHaveLength(want.logins!);
@@ -182,6 +176,7 @@ describe.each(Object.entries(REQUEST))("request: %s", (name, { signedIn, locks }
     };
     const ended = vi.fn();
     const stop = onSessionEnded(ended);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     serve({ call: [step.relay.call![0]] });
     const error = await getAccount(keys).then(
       () => null,
@@ -192,9 +187,10 @@ describe.each(Object.entries(REQUEST))("request: %s", (name, { signedIn, locks }
     expect(error).toBeInstanceOf(Error);
     if (locks) {
       expect(ended).toHaveBeenCalledWith(keys.bearer, locks);
-      // What the user reads is the request's error or the locked screen.
+      // What the user reads is the request's error or the locked screen; the
+      // environment is named in the console only.
       for (const part of step.expect.text_contains ?? []) {
-        expect(`${error!.message} ${SESSION_ENDED_COPY[locks]}`).toContain(part);
+        expect(`${error!.message} ${SESSION_ENDED_COPY[locks]} ${warn.mock.calls.join(" ")}`).toContain(part);
       }
     } else {
       expect(ended).not.toHaveBeenCalled();

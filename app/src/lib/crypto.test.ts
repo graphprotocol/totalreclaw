@@ -124,13 +124,16 @@ describe("deriveSessionKeys", () => {
     ).rejects.toThrow("Invalid 12-word recovery phrase");
   });
 
-  it("surfaces relay errors with status code", async () => {
+  it("puts a relay error's status in the console, not on the page", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.mocked(fetch).mockResolvedValueOnce(
       new Response("rate-limited", { status: 429 }),
     );
     await expect(
       deriveSessionKeys(TEST_MNEMONIC, SERVER_URL),
-    ).rejects.toThrow(/smart-account derivation failed \(429\)/);
+    ).rejects.toThrow(/give this code: E4\./);
+    expect(log.mock.calls.join()).toMatch(/smart-account derivation failed \(429\)/);
+    log.mockRestore();
   });
 });
 

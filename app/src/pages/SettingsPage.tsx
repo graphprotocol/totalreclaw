@@ -20,6 +20,7 @@ import {
   SIGN_OUT_EVERYWHERE_COPY,
   SIGN_OUT_EVERYWHERE_FAILED,
 } from "../lib/recoveryStatusCopy";
+import { shownText } from "../lib/pageError";
 
 /** Sensitive-action gate (#323): the file is unencrypted plaintext. */
 function confirmThenExport(items: VaultItem[], format: "json" | "md") {
@@ -48,7 +49,7 @@ function SignOutEverywhere() {
     try {
       await signOutEverywhere(); // locks the vault, so this page goes away
     } catch (e) {
-      setError(`${SIGN_OUT_EVERYWHERE_FAILED} ${e instanceof Error ? e.message : String(e)}`);
+      setError(`${SIGN_OUT_EVERYWHERE_FAILED} ${shownText(e)}`);
     }
     setBusy(false);
   };

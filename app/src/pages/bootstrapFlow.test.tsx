@@ -312,6 +312,35 @@ describe("a failed setup keeps the phrase", () => {
     });
   }
 
+  it("after a failed sign-in, Try again waits and says so", async () => {
+    const { signIn, resetSignInMemory } = await import("../lib/auth/signIn");
+    resetSignInMemory();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
+    bootstrap.mockImplementationOnce(async () => {
+      await signIn({ serverUrl: "https://relay.example.test", smartAccount: "0x" + "11".repeat(20), sign: () => "" });
+    });
+    await toCheck();
+    await fillCheck();
+    await click("Continue");
+    expect(button("Try again in 1 second").disabled).toBe(true);
+    await act(async () => void vi.advanceTimersByTime(1000));
+    expect(button("Try again").disabled).toBe(false);
+    vi.useRealTimers();
+    resetSignInMemory();
+  });
+
+  it("shows our sentence and a code, never the text of the error", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    bootstrap.mockRejectedValueOnce(new Error('register → 500: {"trace":"at db"}'));
+    await toCheck();
+    await fillCheck();
+    await click("Continue");
+    expect(text()).toContain("please tell us and give this code: E9.");
+    expect(text()).not.toContain("trace");
+    vi.restoreAllMocks();
+  });
+
   it("offers no create button, only retry and start over", async () => {
     bootstrap.mockRejectedValueOnce(new Error("x"));
     await toCheck();

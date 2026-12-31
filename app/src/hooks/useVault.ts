@@ -19,6 +19,7 @@ import {
 import { toPayloadId } from "../lib/factId";
 import { useCrypto } from "../contexts/CryptoContext";
 import { bytesToHex } from "../lib/crypto";
+import { PageError } from "../lib/pageError";
 
 /**
  * Build the master-key signer for a write. Returns a `(userOpHashHex) =>
@@ -80,7 +81,7 @@ export function useDeleteFact(keys: SessionKeys | null) {
   const sign = useUserOpSigner();
   return useMutation({
     mutationFn: (factId: string) => {
-      if (!keys) throw new Error("Vault is locked.");
+      if (!keys) throw new PageError("Vault is locked.");
       return deleteFact(factId, keys, sign);
     },
     onSuccess: (_data, factId) => {
@@ -102,7 +103,7 @@ export function useBatchDelete(keys: SessionKeys | null) {
   const sign = useUserOpSigner();
   return useMutation({
     mutationFn: (ids: string[]) => {
-      if (!keys) throw new Error("Vault is locked.");
+      if (!keys) throw new PageError("Vault is locked.");
       return batchDeleteFacts(ids, keys, sign);
     },
     onSuccess: (_data, ids) => {
@@ -131,7 +132,7 @@ export function usePinFact(keys: SessionKeys | null) {
   const sign = useUserOpSigner();
   return useMutation({
     mutationFn: ({ item, target }: { item: VaultItem; target: PinStatus }) => {
-      if (!keys) throw new Error("Vault is locked.");
+      if (!keys) throw new PageError("Vault is locked.");
       return setPinStatus(item, target, keys, sign);
     },
     onSuccess: (result, { item }) => {
@@ -184,7 +185,7 @@ export function useRetypeFact(keys: SessionKeys | null) {
   const sign = useUserOpSigner();
   return useMutation({
     mutationFn: ({ item, newType }: { item: VaultItem; newType: MemoryTypeV1 }) => {
-      if (!keys) throw new Error("Vault is locked.");
+      if (!keys) throw new PageError("Vault is locked.");
       return retypeFact(item, newType, keys, sign);
     },
     onSuccess: (result, { item }) => {
@@ -203,7 +204,7 @@ export function useSetFactScope(keys: SessionKeys | null) {
   const sign = useUserOpSigner();
   return useMutation({
     mutationFn: ({ item, newScope }: { item: VaultItem; newScope: MemoryScope }) => {
-      if (!keys) throw new Error("Vault is locked.");
+      if (!keys) throw new PageError("Vault is locked.");
       return setFactScope(item, newScope, keys, sign);
     },
     onSuccess: (result, { item }) => {

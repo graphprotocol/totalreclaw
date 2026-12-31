@@ -6,11 +6,13 @@ import { assessPasskeySupport, currentPasskeyPlatform, type PasskeySupport } fro
 import { PrfUnsupportedError } from "../lib/auth/passkey";
 import { pickPositions } from "../lib/pickPositions";
 import { NO_RECOVERY_COPY, PASSKEY_NOT_BACKUP_COPY } from "../lib/recoveryStatusCopy";
+import { useSignInPause } from "../hooks/useSignInPause";
 import {
   PasskeyAdvisoryNotice,
   PasskeyEnrolFailedNotice,
   PasskeyUnsupportedNotice,
 } from "../components/PasskeySupportNotice";
+import { shownText } from "../lib/pageError";
 
 type Step =
   | "checking"
@@ -88,6 +90,7 @@ export function BootstrapPage() {
   const wantsCreate = (location.state as BootstrapIntent | null)?.intent === "create";
   const platform = currentPasskeyPlatform();
   const [step, setStep] = useState<Step>("checking");
+  const wait = useSignInPause();
   const [phrase, setPhrase] = useState("");
   const [positions, setPositions] = useState<number[]>([]);
   const [answers, setAnswers] = useState<Record<number, string>>({}); // by position
@@ -120,7 +123,7 @@ export function BootstrapPage() {
         goVault();
       } catch (e) {
         const next = stepAfterBootstrapError(e);
-        if (next === "setup-failed") setError(e instanceof Error ? e.message : String(e));
+        if (next === "setup-failed") setError(shownText(e));
         setStep(next);
       }
     },
@@ -224,10 +227,11 @@ export function BootstrapPage() {
           Don’t close or reload this page.
         </p>
         <button
+          disabled={wait !== null}
           onClick={() => void doBootstrap(phrase)}
-          className="mt-6 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep"
+          className="mt-6 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep disabled:cursor-not-allowed disabled:opacity-40"
         >
-          Try again
+          {wait ?? "Try again"}
         </button>
         <button
           onClick={() => {

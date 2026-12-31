@@ -12,6 +12,7 @@ import { SidePanel, type PanelView } from "../components/memory/SidePanel";
 import { sourceShort, cap } from "../lib/presentation";
 import { count, relativeDate } from "../lib/format";
 import type { VaultItem, MemoryScope, MemorySource } from "../lib/types";
+import { shownText } from "../lib/pageError";
 
 // Canvas + d3-force stay out of the Memory landing bundle until the Map opens.
 const MindMap = lazy(() =>
@@ -200,7 +201,7 @@ export function MemoryPage() {
         {isLoading && <p className="mt-8 text-sm text-ink-muted">Decrypting your vault…</p>}
         {isError && (
           <p className="mt-8 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">
-            Couldn’t load your vault: {error instanceof Error ? error.message : String(error)}
+            Couldn’t load your vault: {shownText(error)}
           </p>
         )}
 

@@ -173,7 +173,8 @@ class TestCreateCheckoutContract:
         )
         with pytest.raises(RuntimeError) as ei:
             await client.create_checkout()
-        assert "Stripe not configured" in str(ei.value)
+        assert "CONFIG_ERROR" in str(ei.value)
+        assert "Stripe not configured" not in str(ei.value)  # a model reads this
 
     @pytest.mark.asyncio
     async def test_upgrade_tool_end_to_end_without_session_id(self) -> None:

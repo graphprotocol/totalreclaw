@@ -1627,7 +1627,15 @@ async def _build_sign_send(
     if not may_send(fact_ids):  # no await between this and the send
         raise _SendBlocked("A forget stopped this write before it was sent.")
     att["sending"] = True
-    ctx.headers.sending = lambda out: att.__setitem__("sending", out)
+    def sending(out: bool) -> None:
+        # ``True``: the repeat after a new sign-in. A forget may have come in.
+        if out and not may_send(fact_ids):
+            blocked = _SendBlocked("A forget stopped this write before it was sent.")
+            blocked.refused_before_send = True  # type: ignore[attr-defined]
+            raise blocked
+        att["sending"] = out
+
+    ctx.headers.sending = sending
     try:
         send_data = await _relay_rpc(
             http, ctx.relay_url, ctx.headers, "eth_sendUserOperation",

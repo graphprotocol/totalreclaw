@@ -60,6 +60,7 @@ import {
 } from "../lib/auth/signIn";
 import { SESSION_ENDED_COPY } from "../lib/recoveryStatusCopy";
 import { b64urlEncode, b64urlDecode } from "../lib/base64url";
+import { PageError } from "../lib/pageError";
 
 const SERVER_URL =
   import.meta.env.VITE_SERVER_URL?.replace(/\/$/, "") ?? "https://api.totalreclaw.xyz";
@@ -311,7 +312,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     const waiting = signInWait();
     if (waiting) throw waiting;
     const rec = await loadVaultRecord();
-    if (!rec) throw new Error("No vault on this device. Restore with your recovery phrase.");
+    if (!rec) throw new PageError("No vault on this device. Restore with your recovery phrase.");
     const credId = b64urlDecode(rec.credential_id);
     const { prfSecret } = await getPrfSecret({ credentialId: credId });
     let sk: SessionKeys;
@@ -326,7 +327,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
         tagKeys = unwrapTagKeys(rec, prfSecret);
       } catch {
         // AEAD failure (wrong/foreign record, tamper) — nudge to recovery.
-        throw new Error("Couldn’t unlock on this device. Try your recovery phrase.");
+        throw new PageError("Couldn’t unlock on this device. Try your recovery phrase.");
       }
       // The same passkey step signs in: the owner key is unwrapped for the
       // signature only, and wiped.
@@ -436,10 +437,10 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     // the master key is NEVER derived from the seed here.
     // Fail closed: without a known open vault there is no record to pick, and
     // "the first one on the device" could be another vault's key.
-    if (!keys || !smartAccount) throw new Error("Unlock your vault first.");
+    if (!keys || !smartAccount) throw new PageError("Unlock your vault first.");
     const rec = await loadVaultRecord(smartAccount);
     if (!rec) {
-      throw new Error("No vault on this device. Restore with your recovery phrase.");
+      throw new PageError("No vault on this device. Restore with your recovery phrase.");
     }
     const credId = credIdRef.current ?? b64urlDecode(rec.credential_id);
     const { prfSecret } = await getPrfSecret({ credentialId: credId });
