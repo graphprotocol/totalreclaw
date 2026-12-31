@@ -10,6 +10,7 @@ import { withListState } from '../forget/ledger.js';
 import { copiesForgotten, ForgottenList, mayForget, type GuardCore } from '../forget/guard.js';
 import { RecentWrites, recordSubmittedPayloads, submitTracked, TOMBSTONE_BLOB_HEX } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
+import { SignInFailed } from '../billing/relay-login.js';
 import { completeForget, createSerial, type SweepCore, type SweepCrypto, type VaultRow } from '../forget/sweep.js';
 import { pinConfirmations } from './pin-confirm.js';
 import { forgetNotFoundResponse, RelayReadBlocked } from '../forget/shims.js';
@@ -135,6 +136,7 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites) {
       // A fact saved seconds ago may not be in the subgraph yet.
       found = (await deps.lookup(factId)) ?? writes.get(deps.owner, factId);
     } catch (err) {
+      if (err instanceof SignInFailed) return { ...notRemoved('reads_unavailable', err.retryAfterS), user_note: err.message };
       return notRemoved('reads_unavailable', err instanceof RelayReadBlocked ? err.retryAfterS : null);
     }
     const lookup = !found ? 'missing' : found.isActive === false ? 'inactive' : 'exists';

@@ -78,6 +78,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
   if (url.startsWith('https://relay.test/v1/bundler')) {
+    if (broken) return new Response('<html>bad gateway</html>', { status: 502 });
     // The monthly allowance is used up.
     if (body.method === 'pm_sponsorUserOperation') {
       sponsored++;
@@ -110,6 +111,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return json({ data: { facts: [] } });
 }) as typeof fetch;
 
+/** The relay answers every write request with a 502. */
+let broken = false;
 /** Writes the relay was asked to sponsor, and operations it got. */
 let sponsored = 0;
 let sends = 0;
@@ -176,7 +179,7 @@ console.log('ok - sign-in refused: no model call, nothing given up');
 
 // The readers of the session files leave these turns in place, also a gateway
 // that starts again during the outage.
-assert.equal(hookMarker(), undefined);
+assert.equal(hookMarker(), 'hold');
 assert.equal(hookSays().moves(), false);
 console.log('ok - the marker says that the turns are not read, also to a restarted gateway');
 
@@ -213,10 +216,24 @@ assert.ok(prompts[0].includes('down0') && prompts[0].includes('back'), prompts[0
 assert.equal(sends, 1);
 console.log('ok - back: the turns that waited are read');
 
-// The word is written at the start of a turn.
+// The word is written at the start of a turn. Session a was left unread too.
+await turns('a', ['goes on']);
 await turns('c', ['next']);
 assert.equal(hookMarker(), 'capture');
 console.log('ok - a store that works gives the word back');
+
+// Two chats talk while nothing answers, and only one of them goes on after it.
+relay = 'down';
+await turns('e', ['lost-e']);
+await turns('f', ['lost-f']);
+relay = 'up';
+later();
+await turns('e', ['on', 'more']);
+assert.notEqual(hookMarker(), 'capture');
+console.log('ok - another chat stores: the turns of the quiet one are still marked unread');
+await turns('f', ['on', 'more']);
+assert.equal(hookMarker(), 'capture');
+console.log('ok - read once it goes on: the word is given back');
 
 // Two facts in one answer go out as one batch.
 relay = 'down';
@@ -226,6 +243,48 @@ await turns('d', eight('batch'));
 assert.equal(calls, 1, lines.slice(-6).join('\n'));
 assert.deepEqual(givenUp(), []);
 console.log('ok - no answer for a batch of two: one model call, nothing given up');
+
+// A 502 with a good token is an outage too.
+perAnswer = 1;
+relay = 'up';
+later();
+await turns('d', ['recovered']);
+broken = true;
+calls = 0;
+await turns('g', eight('gateway'));
+assert.equal(calls, 1, lines.slice(-6).join('\n'));
+assert.deepEqual(givenUp(), []);
+assert.equal(hookMarker(), 'hold');
+console.log('ok - 502: one model call, nothing given up');
+broken = false;
+later();
+await turns('g', ['healed', 'healed2']);
+assert.ok(prompts[0] === undefined || !prompts[0].includes('gateway0'));
+
+// Silent while the sign-in is good: the recall at the start of a turn is the
+// first to notice, before any turn is due to be stored (#1035 readers).
+later();
+await turns('g', ['healed3']);
+assert.equal(hookMarker(), 'capture');
+relay = 'down';
+await hooks.get('before_prompt_build')!({ prompt: 'what do you know about my friend Ana?', messages: [] }, { sessionKey: 'i' });
+assert.equal(hookMarker(), 'hold', lines.slice(-8).join('\n'));
+console.log('ok - a recall with no answer tells the readers at once');
+relay = 'up';
+later();
+await turns('g', ['healed4', 'healed5']);
+assert.equal(hookMarker(), 'capture');
+
+// An outage that a compaction finds out: no session summary is asked for.
+relay = 'down';
+prompts = [];
+await hooks.get('before_compaction')!(
+  // A session summary needs eight messages.
+  { messages: Array.from({ length: 5 }, (_, i) => [{ role: 'user', content: `compacted ${i} is what I tell you now` }, { role: 'assistant', content: 'Noted.' }]).flat() },
+  { sessionKey: 'h' },
+);
+assert.equal(prompts.length, 1, lines.slice(-8).join('\n'));
+console.log('ok - a compaction that finds the outage asks for no summary');
 
 console.log('ALL TESTS PASSED');
 process.exit(0);

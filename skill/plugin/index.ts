@@ -516,7 +516,8 @@ const hookWord = hookSays();
 /** The hook cannot store now; what it was given stays for a reader. */
 /** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
 const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
-const hookStuck = () => hookWord.holds(quotaUsedUp(), nothingCanBeSaved() || memoryUnreachable() || isServiceAway() || !resolveLLMConfig() || extractionFailures.any());
+// The first word is 'hold', which the other readers obey too: an outage, and a used-up allowance.
+const hookStuck = () => hookWord.holds(quotaUsedUp() || isServiceAway(), nothingCanBeSaved() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
 /**
  * The service is away: the readers of the session files are told at once, and
  * the word stays until a store works, so that they leave these turns in place.
@@ -698,6 +699,7 @@ async function extractUnread(
         const given = storing || nothingCanBeSaved() || isRefusedWrite(err) || isNoService(err) ? 0 : resetMark?.failed();
         if (given) logger.warn(`${hook}: the model failed twice at the same place; ${given} messages given up`);
         storing = 0;
+        if (isNoService(err)) extractionFailures.skipped(session);
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
         return false;
       }
@@ -1264,11 +1266,13 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     try {
       await register();
     } catch (err) {
-      // Any other failure fails the start, which a later call makes again.
-      if (!noAnswer(err)) throw err;
+      // A refused sign-in waits like no answer: what is said meanwhile is kept
+      // and read once it works. Any other failure fails the start, which a
+      // later call makes again.
+      if (!noAnswer(err) && !(err instanceof SignInFailed)) throw err;
       pendingRegistration = register;
       registrationTriedAt = Date.now();
-      logger.warn('Relay registration got no answer; it is sent again with a later use.');
+      logger.warn(`Relay registration failed: ${failureLabel(err)}; it is sent again with a later use.`);
     }
   }
 
@@ -3818,7 +3822,8 @@ const plugin = {
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup,
-          isUnreachable: async () => nothingCanBeSaved() || memoryUnreachable() || serviceDown(),
+          isUnreachable: async () => memoryUnreachable() || serviceDown(),
+          isRefusedVersion: nothingCanBeSaved,
           isImportActive: () => isImportInProgress(),
           hasModel: () => resolveLLMConfig() !== null,
           offSwitch,
@@ -5160,6 +5165,12 @@ const plugin = {
 
             // 4. Query subgraph. A failed search is logged, and its block is not kept.
             let partial = false;
+            // The first to see an outage while the sign-in is still good: the
+            // readers of the session files must not pass the turns said now.
+            const noticeOutage = (err: unknown) => {
+              const gone = err instanceof VaultReadError && !err.answered && /^(no answer in time|the request failed|HTTP 5)/.test(err.reason);
+              if (gone && !isServiceAway()) sayServiceAway();
+            };
             const searchFailed = (name: string) => {
               api.logger.warn(`Automatic recall: search failed: ${name}`);
               partial = true;
@@ -5178,6 +5189,7 @@ const plugin = {
             } catch (err) {
               silent = err instanceof VaultReadError && err.reason === 'no answer in time' && !err.answered;
               newestUnread = silent;
+              noticeOutage(err);
               searchFailed(err instanceof VaultReadError ? err.reason : err instanceof Error ? err.name : typeof err);
             }
 
@@ -5196,6 +5208,7 @@ const plugin = {
               }
             } catch (err) {
               newestUnread = true;
+              noticeOutage(err);
               searchFailed(err instanceof VaultReadError ? err.reason : err instanceof Error ? err.name : typeof err);
             }
 
@@ -5550,6 +5563,7 @@ const plugin = {
           // trace whatsoever in the gateway log. See the investigation report
           // in CHANGELOG for the full failure chain we uncovered.
           agentEndCaptures = true; // the trajectory poller stands back
+          if (isServiceAway()) extractionFailures.skipped(sessionOf(ctx, evt.messages));
           // So does the MCP server's reader, and it waits while the hook cannot store.
           hookWord.say(hookStuck());
           turnsSinceLastExtraction++;
@@ -5589,6 +5603,7 @@ const plugin = {
                 return;
               }
               if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
+                if (!nothingCanBeSaved()) extractionFailures.skipped(session);
                 api.logger.info(`agent_end: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; not read`);
                 cycleDone();
                 return;
@@ -5684,6 +5699,7 @@ const plugin = {
                   sessionMarks.done(session, history, upTo, start);
                   return;
                 }
+                if (isNoService(err)) extractionFailures.skipped(session);
                 // A used-up allowance or a too old version is no failure of this part: it is read later.
                 if (quotaUsedUp() || nothingCanBeSaved() || isRefusedWrite(err) || isNoService(err) || (err instanceof ExtractionFailedError && err.reason === 'no_owner')) throw err;
                 const tries = extractionFailures.failed(session);
@@ -5733,6 +5749,7 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
+            if (!nothingCanBeSaved()) extractionFailures.skipped(sessionOf(ctx, evt?.messages));
             api.logger.info(`before_compaction: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
@@ -5778,7 +5795,7 @@ const plugin = {
           if (nothingCanBeSaved()) api.logger.warn(`before_compaction: no session summary is saved: ${whyNothingIsSaved()}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept || nothingCanBeSaved() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || nothingCanBeSaved() || isServiceAway() || quotaUsedUp() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -5824,6 +5841,7 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           if (nothingCanBeSaved() || memoryUnreachable() || (await serviceDown())) {
+            if (!nothingCanBeSaved()) extractionFailures.skipped(sessionOf(ctx, evt?.messages));
             api.logger.info(`before_reset: ${nothingCanBeSaved() ? whyNothingIsSaved() : UNREACHABLE}; nothing read, no session summary`);
             return;
           }
@@ -5879,7 +5897,7 @@ const plugin = {
           if (nothingCanBeSaved()) api.logger.warn(`before_reset: no session summary is saved: ${whyNothingIsSaved()}`);
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept || nothingCanBeSaved() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
+            const crystal = messages === kept || nothingCanBeSaved() || isServiceAway() || quotaUsedUp() ? null : await extractCrystal(readable(messages), storedTexts, 'coding', api.logger);
             if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,

@@ -108,6 +108,10 @@ export interface RpcEnvelope {
   error?: { message: string; code?: number; data?: unknown };
 }
 
+/** A 5xx: `isNoService` counts it as the service being away. */
+const serverDown = (status: number, method: string) =>
+  Object.assign(new Error(`Relay returned HTTP ${status} for ${method}`), { serverDown: true });
+
 /**
  * Perform a single JSON-RPC 2.0 call. Returns the raw envelope so the
  * caller can apply endpoint-specific validation (empty-result checks,
@@ -131,7 +135,9 @@ export async function rpcRequest(opts: {
   });
   // The chain/bundler RPCs historically did NOT throw on HTTP non-2xx
   // here — they parsed the JSON body and let the caller decide. Preserve
-  // that: only parse what the server sent, envelope-or-not.
+  // that: only parse what the server sent, envelope-or-not. A 5xx is no
+  // answer about the request.
+  if (res.status >= 500) throw serverDown(res.status, opts.method);
   return (await res.json()) as RpcEnvelope;
 }
 
@@ -231,6 +237,7 @@ export async function rpcWithRetry(opts: {
       ? ((await resp.json().catch(() => null)) as { error?: string; error_code?: string } | null)
       : null;
     const quota = QUOTA_TEXT.test(JSON.stringify(refusal ?? '')) ? ' quota_exceeded' : '';
+    if (resp.status >= 500) throw serverDown(resp.status, opts.method);
     throw new Error(`Relay returned HTTP ${resp.status}${quota} for ${opts.method}`);
   }
 

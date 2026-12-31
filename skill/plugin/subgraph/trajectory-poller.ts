@@ -110,6 +110,9 @@ export interface TrajectoryPollerDeps {
   /** True while memory cannot be reached: skip, and read what was said then later. */
   isUnreachable?: () => boolean | Promise<boolean>;
 
+  /** True while the relay takes nothing from this version: leave the lock to another program. */
+  isRefusedVersion?: () => boolean;
+
   /** True when an import is mid-flight — skip to avoid re-import loops. */
   isImportActive: () => boolean;
   /** False: nothing is read and the saved positions are not touched. */
@@ -443,7 +446,9 @@ export function startTrajectoryPoller(
         return;
       }
       // Not standing aside: the positions stay, so what is said now is read later.
-      if ((await deps.isUnreachable?.())) {
+      // A version that the relay refuses also leaves the lock: another program,
+      // up to date, may read.
+      if (deps.isRefusedVersion?.()) {
         early('nothing can be saved now');
         return;
       }
@@ -522,6 +527,14 @@ export function startTrajectoryPoller(
       if (files.length === 0) return;
 
       if (holds) return;
+
+      // Nothing can be reached: nothing is read. Asked only here, so that the
+      // lock is kept and a chat begun meanwhile has its position, also for the
+      // next start of the gateway.
+      if (await deps.isUnreachable?.()) {
+        early('nothing can be saved now');
+        return;
+      }
 
       // The hook reads these turns. Keep the lock, so that no other program
       // reads them either, and keep the positions at the end.
@@ -618,7 +631,10 @@ export function startTrajectoryPoller(
           const turns = (lastEntry.turnsAccum ?? 0) + countTurns(messages);
           if (turns < extractInterval || messages.length < 2) break;
           // A write of this poll can have shown that nothing is taken now.
-          if ((await deps.isUnreachable?.())) break;
+          if ((await deps.isUnreachable?.())) {
+            waiting = true;
+            break;
+          }
           if (deps.isQuotaUsedUp?.()) {
             if (!quotaLogged) deps.logger.info('extractd: monthly allowance used up; not extracting');
             quotaLogged = true;
@@ -673,6 +689,7 @@ export function startTrajectoryPoller(
             // Nor is a relay that refuses this client, or cannot be reached.
             if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner') || (await deps.isUnreachable?.())) {
               deps.logger.warn(`extractd: ${failureLabel(err)}`);
+              waiting = true;
               break;
             }
             // A write the relay cannot take is tried once: these messages are done.

@@ -22,6 +22,7 @@ import { submitOutcome } from '../forget/submit-outcome.js';
 import { memoryDecision, piiDecision } from '../forget/pii-check.js';
 import { fieldsOf } from '../memory/sensitive.js';
 import { lastSendFile, noteSend, sentJustNow, waitForLastSend } from './last-send.js';
+import { SignInFailed } from '../billing/relay-login.js';
 
 /** One memory as core's `readExportFile` gives it. */
 export interface FileMemory {
@@ -806,7 +807,7 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
         out.stopped = 'The service did not confirm the last write.';
       } else {
         out.notStored += payloads.length;
-        out.stopped = why ?? 'The last write failed.';
+        out.stopped = why ?? whyFailed(error);
       }
     } else if (result) {
       if (result.success) {
@@ -829,7 +830,7 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
         sending.forEach((item, i) => { if (refused.has(payloads[i])) giveUp(item); });
         if (rest > 0 || unsure > 0) {
           out.notStored += rest;
-          out.stopped = why ?? 'The last write failed.';
+          out.stopped = why ?? whyFailed((result as { cause?: unknown }).cause);
         }
       }
     }
@@ -839,6 +840,9 @@ async function write(deps: OwnImportDeps, lock: ImportLock, items: Item[], drop:
   out.left = queue.length;
   return out;
 }
+
+/** A refused sign-in says why; anything else is only a failed write. */
+const whyFailed = (err: unknown) => (err instanceof SignInFailed ? err.message : 'The last write failed.');
 
 /** Every memory the account has, by what makes it the same; a refusal when they cannot be read. */
 async function inAccount(
