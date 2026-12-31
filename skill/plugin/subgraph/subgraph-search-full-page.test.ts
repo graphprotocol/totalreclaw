@@ -52,7 +52,7 @@ globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
 
 async function search(tags: string[], pool: number, onPartial?: () => void): Promise<string[]> {
   asked = [];
-  return (await searchSubgraph(OWNER, tags, pool, undefined, 'key', onPartial)).map((f) => f.id);
+  return (await searchSubgraph(OWNER, tags, pool, 'key', onPartial)).map((f) => f.id);
 }
 const singles = () => asked.filter((t) => t.length === 1).map((t) => t[0]);
 
