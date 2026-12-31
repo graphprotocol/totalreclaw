@@ -12,6 +12,7 @@
  */
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
+import { PageError } from "../pageError";
 
 export const CLIENT_TOO_OLD =
   "This version of TotalReclaw is too old for our service. Please update it.";
@@ -81,7 +82,7 @@ export function signLogin(c: LoginChallenge, privateKey: Uint8Array, relayUrl: s
 
 // ── The exchange ────────────────────────────────────────────────────────────
 
-export class SignInError extends Error {
+export class SignInError extends PageError {
   constructor(
     readonly code: string,
     message: string,
@@ -189,13 +190,14 @@ function refused(status: number, body: Body, serverUrl: string): SignInError {
   // Faults that the user cannot mend: a code to give us on the page, the
   // service and the account (only if it is an address) in the console.
   const faults: Record<string, string> = { bad_signature: "S1", smart_account_mismatch: "S2" };
-  const fault = faults[code];
+  const fault = Object.hasOwn(faults, code) ? faults[code] : undefined;
   if (fault) {
     const expected = ADDRESS.test(text(body.expected)) ? `, expected account ${text(body.expected)}` : "";
     console.error(`TotalReclaw: sign-in ${fault}: ${code} from ${relayHost(serverUrl)}${expected}`);
     return new SignInError(
       code,
-      `Sign-in failed. Reload the page and try again. If it keeps happening, please tell us and give this code: ${fault}.`,
+      // No "reload": the set-up page holds the phrase, and a reload drops it.
+      `Sign-in failed. Try again in a moment. If it keeps happening, please tell us and give this code: ${fault}.`,
     );
   }
   if (code === "legacy_auth_disabled") return new SignInError(code, CLIENT_TOO_OLD);
@@ -310,8 +312,8 @@ export async function endAllSessions(serverUrl: string, token: string): Promise<
   const body = await bodyOf(response);
   if (checkSession(token, response.status, body)) return "dead";
   // Its own limit: a wait here holds back no sign-in.
-  if (response.status === 429) throw new Error(`Try again ${inMinutes(retryAfter(body))}.`);
-  throw new Error("Try again in a moment.");
+  if (response.status === 429) throw new PageError(`Try again ${inMinutes(retryAfter(body))}.`);
+  throw new PageError("Try again in a moment.");
 }
 
 // ── A token the relay no longer takes ───────────────────────────────────────
@@ -339,7 +341,7 @@ export function checkSession(token: string, status: number, body: Body): boolean
   if (status !== 401) return false;
   const code = text(body.error_code);
   // A 401 without a code, while signed in: the token is no longer taken either.
-  const why = code ? ENDED_CODES[code] : "ended";
+  const why = !code ? "ended" : Object.hasOwn(ENDED_CODES, code) ? ENDED_CODES[code] : undefined;
   if (!why) return false;
   if (why === "environment") console.warn("TotalReclaw: the session token is for another environment.");
   listener?.(token, why);
@@ -366,10 +368,10 @@ export function sessionRefusal(
       lockedAsTooOld = true;
       listener?.(keys.bearer, "ended");
     }
-    return new Error(CLIENT_TOO_OLD);
+    return new PageError(CLIENT_TOO_OLD);
   }
   if (keys.signIn && checkSession(keys.bearer, status, body)) {
-    return new Error("Your session ended. Unlock your vault to sign in again.");
+    return new PageError("Your session ended. Unlock your vault to sign in again.");
   }
   return null;
 }

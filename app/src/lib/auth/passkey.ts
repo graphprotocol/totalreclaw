@@ -9,13 +9,15 @@
  * required") gates every assertion behind biometric/PIN.
  */
 
+import { PageError } from "../pageError";
+
 /** Fixed PRF salt — see spa-phase1.md §3.1 + auth-flow note. Do not change
  *  (changing it invalidates every wrapped vault). */
 const PRF_SALT = new TextEncoder().encode("tr-vault-wrap-v1");
 const RP_NAME = "TotalReclaw";
 
 /** Thrown when the platform/browser lacks usable `prf` output → hard-gate. */
-export class PrfUnsupportedError extends Error {
+export class PrfUnsupportedError extends PageError {
   constructor() {
     super("This browser does not support the passkey PRF extension required by TotalReclaw.");
     this.name = "PrfUnsupportedError";
@@ -64,7 +66,7 @@ export async function enrolPasskey(opts: {
       extensions: { prf: {} } as AuthenticationExtensionsClientInputs,
     },
   })) as PublicKeyCredential | null;
-  if (!cred) throw new Error("Passkey enrolment was cancelled.");
+  if (!cred) throw new PageError("Passkey enrolment was cancelled.");
   const ext = cred.getClientExtensionResults() as { prf?: { enabled?: boolean } };
   if (!ext.prf?.enabled) throw new PrfUnsupportedError();
   return { credentialId: new Uint8Array(cred.rawId) };
@@ -91,7 +93,7 @@ export async function getPrfSecret(opts?: {
       } as AuthenticationExtensionsClientInputs,
     },
   })) as PublicKeyCredential | null;
-  if (!assertion) throw new Error("Passkey unlock was cancelled.");
+  if (!assertion) throw new PageError("Passkey unlock was cancelled.");
   const ext = assertion.getClientExtensionResults() as {
     prf?: { results?: { first?: ArrayBuffer } };
   };

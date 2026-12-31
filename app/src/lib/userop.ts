@@ -25,6 +25,7 @@ import {
   getNonce,
   getCode,
 } from "./bundler";
+import { PageError } from "./pageError";
 
 /**
  * Signs a 32-byte UserOp hash (hex, no 0x) and returns the 65-byte ECDSA
@@ -84,7 +85,7 @@ const NOT_SPONSORED = "The relay did not sponsor this write. Nothing was signed.
 function checkedNonce(answer: unknown): string {
   const nonce = !answer || answer === "0x" ? "0x0" : answer;
   if (typeof nonce !== "string" || !/^0x[0-9a-fA-F]{1,64}$/.test(nonce) || BigInt(nonce) >= 1n << 64n) {
-    throw new Error("The account nonce is not usable. Nothing was signed.");
+    throw new PageError("The account nonce is not usable. Nothing was signed.");
   }
   return nonce;
 }
@@ -129,7 +130,7 @@ export async function submitUserOp(
   // 3. Require a deployed Smart Account (see doc comment). Node read via relay.
   const code = await getCode(ctx.keys, sender);
   if (!code || code === "0x" || code === "0x0") {
-    throw new Error(
+    throw new PageError(
       "This vault has no on-chain memories yet, so there is nothing to modify.",
     );
   }
@@ -172,7 +173,7 @@ export async function submitUserOp(
     if (value != null) unsignedOp[field] = value;
   }
   if (typeof unsignedOp.paymaster !== "string" || !PAYMASTER_ADDRESS.test(unsignedOp.paymaster)) {
-    throw new Error(NOT_SPONSORED);
+    throw new PageError(NOT_SPONSORED);
   }
   // The finished operation is checked: a gas price or estimate value stays in it
   // when the sponsor answer does not set that field.
@@ -181,10 +182,10 @@ export async function submitUserOp(
     // The two paymaster limits are absent until a sponsor answer sets them.
     if (value === undefined && field.startsWith("paymaster")) continue;
     // EntryPoint v0.7 packs gas and fee values in 128 bits.
-    if (typeof value !== "string" || !HEX_NUMBER.test(value) || BigInt(value) >= 1n << 128n) throw new Error(NOT_SPONSORED);
+    if (typeof value !== "string" || !HEX_NUMBER.test(value) || BigInt(value) >= 1n << 128n) throw new PageError(NOT_SPONSORED);
   }
   const data = unsignedOp.paymasterData;
-  if (data !== undefined && (typeof data !== "string" || !HEX_BYTES.test(data))) throw new Error(NOT_SPONSORED);
+  if (data !== undefined && (typeof data !== "string" || !HEX_BYTES.test(data))) throw new PageError(NOT_SPONSORED);
 
   // 8. Hash (WASM) → sign (withMasterKey → WASM signUserOp) → attach.
   const hashHex = core.hashUserOp(JSON.stringify(unsignedOp), entryPoint, BigInt(ctx.chainId));

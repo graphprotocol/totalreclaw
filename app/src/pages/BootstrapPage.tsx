@@ -12,6 +12,7 @@ import {
   PasskeyEnrolFailedNotice,
   PasskeyUnsupportedNotice,
 } from "../components/PasskeySupportNotice";
+import { shownText } from "../lib/pageError";
 
 type Step =
   | "checking"
@@ -122,7 +123,7 @@ export function BootstrapPage() {
         goVault();
       } catch (e) {
         const next = stepAfterBootstrapError(e);
-        if (next === "setup-failed") setError(e instanceof Error ? e.message : String(e));
+        if (next === "setup-failed") setError(shownText(e));
         setStep(next);
       }
     },

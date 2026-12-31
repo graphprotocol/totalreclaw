@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { saveSessionKeys, loadSession, clearSessionKeys, SESSION_MAX_AGE_SECONDS, markSessionUsed } from "./session-storage";
 import type { SessionKeys } from "../types";
 
@@ -23,6 +23,11 @@ class MemoryStorage {
 
 beforeEach(() => {
   (globalThis as { sessionStorage?: unknown }).sessionStorage = new MemoryStorage();
+  // The clock stands still: several tests sit exactly on a limit.
+  vi.useFakeTimers({ now: new Date("2026-01-15T12:00:00Z"), toFake: ["Date"] });
+});
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 const KEY = "totalreclaw-spa:session:v2";
@@ -128,7 +133,6 @@ describe("session-storage (version 2)", () => {
     markSessionUsed();
     vi.setSystemTime(45 * 60_000);
     expect(loadSession()).toHaveProperty("keys");
-    vi.useRealTimers();
   });
 
   it("says when the tab was unlocked", () => {
@@ -176,10 +180,9 @@ describe("session-storage (version 2)", () => {
 });
 
 describe("how long a session lasts in a tab", () => {
-  it("saveSessionKeys stamps unlocked_at to ~now", () => {
+  it("saveSessionKeys stamps unlocked_at to now", () => {
     saveSessionKeys(keys());
-    expect(stored().unlocked_at).toBeGreaterThanOrEqual(nowSeconds() - 2);
-    expect(stored().unlocked_at).toBeLessThanOrEqual(nowSeconds());
+    expect(stored().unlocked_at).toBe(nowSeconds());
   });
 
   it("is still live exactly at 8 hours, and a reload does not move the clock", () => {

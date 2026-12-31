@@ -9,6 +9,7 @@
 import type { SessionKeys, TagKeys } from "./types";
 import { bytesToHex, decryptBlob } from "./crypto";
 import type { Core } from "./wasm";
+import { PageError } from "./pageError";
 
 /** Dimensions of the one embedding model that clients write. */
 export const EMBEDDING_DIMS = 640;
@@ -23,9 +24,9 @@ function storedEmbedding(core: Core, encrypted: string | undefined, key: Uint8Ar
   try {
     vector = core.decodeEmbeddingUniversal(decryptBlob(encrypted, key));
   } catch {
-    throw new Error(UNREADABLE_EMBEDDING);
+    throw new PageError(UNREADABLE_EMBEDDING);
   }
-  if (vector.length !== EMBEDDING_DIMS) throw new Error(UNREADABLE_EMBEDDING);
+  if (vector.length !== EMBEDDING_DIMS) throw new PageError(UNREADABLE_EMBEDDING);
   return Float64Array.from(vector);
 }
 
