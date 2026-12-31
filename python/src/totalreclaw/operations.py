@@ -39,6 +39,7 @@ from .crypto import (
     decrypt,
     encrypt_embedding,
     decrypt_embedding,
+    vector_for_rewrite,
 )
 from . import blind_tags
 from .embedding import get_embedding, get_embedding_dims
@@ -2395,11 +2396,17 @@ async def _change_claim_status(
     new_encrypted_emb: Optional[str] = None
     if new_claim_text:
         try:
-            new_embedding = get_embedding(new_claim_text)
-            new_encrypted_emb = encrypt_embedding(new_embedding, keys.encryption_key)
-        except Exception:
-            # Best-effort: if embedding fails, stem + entity tags still surface the claim.
-            pass
+            new_embedding, new_encrypted_emb = vector_for_rewrite(
+                fact.get("encryptedEmbedding"),
+                keys.encryption_key,
+                lambda: get_embedding(new_claim_text),
+            )
+        except ValueError as exc:
+            return {
+                "success": False,
+                "fact_id": fact_id,
+                "error": f"Nothing was changed: {exc}.",
+            }
     new_blind_indices = blind_tags.fact_tags(
         keys,
         new_claim_text or "",

@@ -592,7 +592,7 @@ export interface PinOpDeps {
    * The embedding is absent when the model fails. When the tags cannot be made it
    * throws, and the caller changes nothing.
    */
-  generateIndices: (text: string, entityNames: string[]) => Promise<{
+  generateIndices: (text: string, entityNames: string[], storedEmbedding?: string | null) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
   }>;
@@ -849,7 +849,7 @@ export async function executePinOperation(
     : [];
   let regenerated: { blindIndices: string[]; encryptedEmbedding?: string };
   try {
-    regenerated = await deps.generateIndices(v1View.text, entityNames);
+    regenerated = await deps.generateIndices(v1View.text, entityNames, existing.encryptedEmbedding);
   } catch (err) {
     // A row written without tags would not be found again.
     return {

@@ -101,7 +101,7 @@ export interface RetypeSetScopeDeps {
   sending?: (rows: FactPayload[]) => void;
   /** The exact-duplicate fingerprint of the claim text, as a store sends it. */
   fingerprint: (text: string) => string;
-  generateIndices: (text: string, entityNames: string[]) => Promise<{
+  generateIndices: (text: string, entityNames: string[], storedEmbedding?: string | null) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
   }>;
@@ -343,7 +343,7 @@ async function rewriteWithMutation(
   let regenerated: { blindIndices: string[]; encryptedEmbedding?: string };
   let contentFp: string;
   try {
-    regenerated = await deps.generateIndices(next.text, entityNames);
+    regenerated = await deps.generateIndices(next.text, entityNames, existing.encryptedEmbedding);
     // Without it the same sentence would be stored again by a later save or import.
     contentFp = deps.fingerprint(next.text);
   } catch (err) {

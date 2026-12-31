@@ -17,7 +17,7 @@
 
 import { entityTag } from '../crypto/vault-crypto.js';
 import { createRequire } from 'node:module';
-import { decodeEmbeddingUniversal } from '../embedding/embedding-codec.js';
+import { decodeEmbeddingUniversal, vectorHex } from '../embedding/embedding-codec.js';
 import { isOwnerAddress, lookupIds, toPayloadId } from '../subgraph/fact-ids.js';
 import { encrypt } from '../crypto/vault-crypto.js';
 import fs from 'node:fs';
@@ -584,7 +584,7 @@ export async function collectCandidatesForEntities(
           // foreign formats and the catch silently zeroed the cosine signal
           // for Phase 2 contradiction detection in mixed-client vaults.
           embedding = decodeEmbeddingUniversal(
-            deps.decryptFromHex(row.encryptedEmbedding, encryptionKey),
+            deps.decryptFromHex(vectorHex(row.encryptedEmbedding), encryptionKey),
           );
         } catch {
           embedding = [];

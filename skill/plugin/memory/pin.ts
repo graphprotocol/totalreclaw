@@ -429,7 +429,7 @@ export interface PinOpDeps {
    */
   /** The exact-duplicate fingerprint of the claim text, as a store sends it. */
   fingerprint: (text: string) => string;
-  generateIndices: (text: string, entityNames: string[]) => Promise<{
+  generateIndices: (text: string, entityNames: string[], storedEmbedding?: string | null) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
   }>;
@@ -639,7 +639,7 @@ export async function executePinOperation(
   let regenerated: { blindIndices: string[]; encryptedEmbedding?: string };
   let contentFp: string;
   try {
-    regenerated = await deps.generateIndices(v1View.text, entityNames);
+    regenerated = await deps.generateIndices(v1View.text, entityNames, existing.encryptedEmbedding);
     // Without it the same sentence would be stored again by a later save or import.
     contentFp = deps.fingerprint(v1View.text);
   } catch (err) {
