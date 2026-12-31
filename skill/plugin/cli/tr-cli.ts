@@ -62,7 +62,7 @@ import {
   generateContentFingerprintV2,
 } from '../crypto/crypto.js';
 import { createApiClient } from '../billing/api-client.js';
-import { closeSignIns, openSignIn, ownerKeyOf } from '../billing/sign-in.js';
+import { closeSignIns, openSignIn, ownerKeyOf, readyWithin } from '../billing/sign-in.js';
 import {
   encodeFactProtobufKeyed,
   submitFactBatchOnChain,
@@ -304,7 +304,7 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
     // billing identity even in subgraph mode.
     try {
       // A relay with sign-in makes the account at the first sign-in.
-      userId = (await login.ready()) === 'session' ? authHash.slice(0, 32) : (await register()).user_id;
+      userId = (await readyWithin(login)) === 'session' ? authHash.slice(0, 32) : (await register()).user_id;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('USER_EXISTS')) {

@@ -32,6 +32,8 @@ let refusal: 'http' | 'rpc' | 'none' = 'none';
 /** What the relay does. */
 let relay: 'up' | 'refused' | 'down' = 'refused';
 let model: 'empty' | 'fact' | 'down' | 'cut' | 'unfinished' = 'fact';
+/** How many facts an answer of the model holds. */
+let perAnswer = 1;
 let prompts: string[] = [];
 /** Set to hold the next model call until it is called. */
 let hold: ((release: () => void) => void) | null = null;
@@ -66,7 +68,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (model === 'down') return json({}, 401);
     if (model === 'unfinished') return json({ choices: [{ message: { content: '{"topics":["a}"],"facts":[' } }] });
     if (model === 'cut') return json({ choices: [{ message: { content: '{"topics":[' }, finish_reason: 'length' }] });
-    return json({ choices: [{ message: { content: model === 'fact' ? FACT.replace('Faro', `Faro, note ${++facts}`) : '{"topics":[],"facts":[]}' } }] });
+    if (model !== 'fact') return json({ choices: [{ message: { content: '{"topics":[],"facts":[]}' } }] });
+    const answer = JSON.parse(FACT);
+    answer.facts = Array.from({ length: perAnswer }, () => ({ ...answer.facts[0], text: `My friend Ana lives in Faro, note ${++facts}` }));
+    return json({ choices: [{ message: { content: JSON.stringify(answer) } }] });
   }
   if (url.includes('/v1/billing/status')) {
     return json({ tier: 'pro', free_writes_used: 1, free_writes_limit: 3000, chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
@@ -111,6 +116,7 @@ let sends = 0;
 /** Holds the receipt of a sent operation until it resolves. */
 let receipt: Promise<void> | null = null;
 
+const { hookMarker, hookSays } = await import('../forget/capture-state.js');
 const { default: plugin } = await import('../index.js');
 const hooks = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
 /** The handlers as registered, for a session that is not a direct chat. */
@@ -168,6 +174,12 @@ assert.equal(calls, 0, lines.slice(-5).join('\n'));
 assert.deepEqual(givenUp(), []);
 console.log('ok - sign-in refused: no model call, nothing given up');
 
+// The readers of the session files leave these turns in place, also a gateway
+// that starts again during the outage.
+assert.equal(hookMarker(), undefined);
+assert.equal(hookSays().moves(), false);
+console.log('ok - the marker says that the turns are not read, also to a restarted gateway');
+
 await hooks.get('before_reset')!({ messages: history.get('a'), reason: 'new' }, { sessionKey: 'a' });
 assert.equal(prompts.length, 0);
 console.log('ok - sign-in refused: a reset asks no model either');
@@ -187,6 +199,7 @@ await turns('c', eight('down'));
 assert.equal(calls, 1, lines.slice(-5).join('\n'));
 assert.deepEqual(givenUp(), []);
 console.log('ok - no answer: one model call, then none, nothing given up');
+assert.notEqual(hookMarker(), 'capture');
 
 // Still down after the pause: asked without a model, and the pause grows.
 later();
@@ -199,6 +212,20 @@ await turns('c', ['back']);
 assert.ok(prompts[0].includes('down0') && prompts[0].includes('back'), prompts[0].slice(0, 400));
 assert.equal(sends, 1);
 console.log('ok - back: the turns that waited are read');
+
+// The word is written at the start of a turn.
+await turns('c', ['next']);
+assert.equal(hookMarker(), 'capture');
+console.log('ok - a store that works gives the word back');
+
+// Two facts in one answer go out as one batch.
+relay = 'down';
+perAnswer = 2;
+calls = 0;
+await turns('d', eight('batch'));
+assert.equal(calls, 1, lines.slice(-6).join('\n'));
+assert.deepEqual(givenUp(), []);
+console.log('ok - no answer for a batch of two: one model call, nothing given up');
 
 console.log('ALL TESTS PASSED');
 process.exit(0);

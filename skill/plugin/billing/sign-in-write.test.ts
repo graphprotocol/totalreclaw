@@ -82,6 +82,7 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
 
 const { deriveKeys } = await import('../crypto/crypto.js');
 const { accountAddress, forgottenListFor } = await import('../memory/forget-write-guard.js');
+const { closeSignIns } = await import('./sign-in.js');
 const { default: plugin } = await import('../index.js');
 
 interface Tool { name: string; execute: (id: string, params: unknown) => Promise<unknown> }
@@ -177,6 +178,18 @@ await check('a forget during the new sign-in stops the second send', async () =>
   atChallenge = () => {};
   assert.equal(list.size, 1);
   assert.equal(sends, 0, out);
+});
+
+await check('after the gateway stops, one save signs in once', async () => {
+  signInDown = undefined;
+  await pause();
+  await closeSignIns();
+  const before = tokens;
+  paths.length = 0;
+  const out = await run('User waters the ferns on Fridays');
+  assert.match(out, /stored/, out);
+  assert.equal(tokens - before, 1, `${tokens - before} sign-ins: ${paths.join(' ')}`);
+  assert.equal(paths.filter((p) => p === '/v1/auth/logout').length, 1, paths.join(' '));
 });
 
 process.exit(failed ? 1 : 0);

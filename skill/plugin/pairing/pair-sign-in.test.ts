@@ -60,6 +60,7 @@ Object.assign(process.env, {
 });
 
 let signIn = true;
+let refused = false;
 let paths: string[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = new URL(String(input));
@@ -67,6 +68,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (url.pathname.startsWith('/v1/auth/')) {
     if (!signIn) return json({}, 404);
+    if (refused) return json({ error_code: 'rate_limited' }, 429);
     if (url.pathname.endsWith('/challenge')) {
       return json({ domain: url.host, chain_id: 100, nonce: `0x${'ab'.repeat(32)}`, expiry: Math.floor(Date.now() / 1000) + 300 });
     }
@@ -91,6 +93,14 @@ for (const offered of [true, false]) {
   assert.ok(saved.scope_address, 'the address is saved');
   console.log(`ok - tr pair, relay ${offered ? 'with sign-in: no registration' : 'without sign-in: registers'}; user id saved`);
 }
+signIn = refused = true;
+paths = [];
+fs.rmSync(credentials, { force: true });
+process.argv = ['node', 'tr-cli.js', 'pair', '--json'];
+await main();
+assert.equal(paths.includes('/v1/register'), false, paths.join(' '));
+assert.equal(JSON.parse(fs.readFileSync(credentials, 'utf8')).userId, undefined);
+console.log('ok - tr pair, sign-in refused: nothing is registered');
 relay.close();
 console.log('ALL TESTS PASSED');
 process.exit(0);

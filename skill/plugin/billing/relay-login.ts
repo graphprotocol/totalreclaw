@@ -220,10 +220,22 @@ export class RelayLogin {
 
   private async signed(input: string | URL | Request, init: LoginRequest): Promise<Response> {
     try {
+      // A fallback that this request itself causes is not asked about again.
+      const fellBackEarlier = this.now() < this.legacyUntil;
       const first = await this.credentialFor(init.signal);
       const res = await this.send(input, init, first);
-      if (!first.token || res.status !== 401) return this.explain(res);
+      if (res.status !== 401) return this.explain(res);
       const code = text((await jsonOf(res)).error_code);
+      if (!first.token) {
+        // The relay had no sign-in when it was asked, and now takes nothing
+        // else: ask once more without waiting for the hour.
+        if (code !== 'legacy_auth_disabled' || !fellBackEarlier) return this.explain(res);
+        this.legacyUntil = 0;
+        const next = await this.credentialFor(init.signal);
+        if (!next.token) return this.explain(res);
+        init.beforeRepeat?.();
+        return this.explain(await this.send(input, init, next));
+      }
       // A token of the other environment is of no use: the next call signs in again.
       if (code === 'token_wrong_env' && this.session?.token === first.token) this.session = undefined;
       if (code && !DEAD_TOKEN_CODES.includes(code)) return this.explain(res);

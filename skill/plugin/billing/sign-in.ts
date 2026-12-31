@@ -4,7 +4,10 @@
  */
 
 import { createRequire } from 'node:module';
-import { RelayLogin } from './relay-login.js';
+import { holdingSessions, RelayLogin } from './relay-login.js';
+
+/** Work whose requests share one session, also after the gateway's stop. */
+export { holdingSessions };
 import { buildRelayHeaders } from './relay-headers.js';
 
 interface Core {
@@ -75,6 +78,18 @@ function loginOf(account: Account): RelayLogin {
 export function loginFor(authorization: string | undefined): RelayLogin | undefined {
   const account = authorization?.startsWith('Bearer ') ? accounts.get(authorization.slice(7)) : undefined;
   return account && loginOf(account);
+}
+
+/** A hook does not wait longer for a first sign-in than it did for a registration. */
+const READY_LIMIT_MS = 5_000;
+
+/** `login.ready()` within the limit; the sign-in itself goes on for later requests. */
+export function readyWithin(login: RelayLogin): Promise<'session' | 'legacy'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DOMException('no answer in time', 'TimeoutError')), READY_LIMIT_MS);
+  });
+  return Promise.race([login.ready(), limit]).finally(() => clearTimeout(timer));
 }
 
 /**

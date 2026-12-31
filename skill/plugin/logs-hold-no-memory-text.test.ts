@@ -248,7 +248,7 @@ const ALLOWED = new Set([
   "index.ts: TotalReclaw: skill auto-register failed (non-fatal): *",
   "index.ts: TotalReclaw: register() threw: *",
   "pairing/onboarding-cli.ts: onboarding wizard crashed: *",
-  "pairing/pair-cli-relay.ts: pair-cli (relay): /v1/register failed (best-effort, will retry on plugin load): *",
+  "pairing/pair-cli-relay.ts: pair-cli (relay): sign-in or registration failed (best-effort, will retry on plugin load): *",
   "pairing/pair-cli-relay.ts: pair-cli (relay): completePairing failed: *",
   "pairing/pair-cli.ts: pair-cli crashed: *",
   "pairing/pair-http.ts: pair-http: session * decrypt failed: *",

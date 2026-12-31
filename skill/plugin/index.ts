@@ -81,8 +81,8 @@ import {
 } from './crypto/crypto.js';
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
 import { SignInFailed } from './billing/relay-login.js';
-import { isNoService, noteServiceAway, noteServiceBack, serviceAway } from './billing/reach.js';
-import { closeSignIns, loginFor, openSignIn, ownerKeyOf, startSignIns } from './billing/sign-in.js';
+import { isNoService, isServiceAway, noteServiceAway, noteServiceBack, serviceAway } from './billing/reach.js';
+import { closeSignIns, holdingSessions, loginFor, openSignIn, ownerKeyOf, readyWithin, startSignIns } from './billing/sign-in.js';
 import { relayFetch } from './billing/relay.js';
 import {
   extractFacts,
@@ -401,7 +401,9 @@ function memoryUnreachable(): boolean {
 
 /** True: nothing could be stored now, so automatic capture asks no model. */
 async function serviceDown(): Promise<boolean> {
-  return !needsSetup && !!authKeyHex && !!subgraphOwner && (await serviceAway(CONFIG.serverUrl, subgraphOwner, authKeyHex));
+  const down = !needsSetup && !!authKeyHex && !!subgraphOwner && (await serviceAway(CONFIG.serverUrl, subgraphOwner, authKeyHex));
+  if (down) tellReaders();
+  return down;
 }
 
 // A slow relay gets more time with each try; all stay inside a tool's minute.
@@ -514,7 +516,18 @@ const hookWord = hookSays();
 /** The hook cannot store now; what it was given stays for a reader. */
 /** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
 const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
-const hookStuck = () => hookWord.holds(quotaUsedUp(), nothingCanBeSaved() || memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
+const hookStuck = () => hookWord.holds(quotaUsedUp(), nothingCanBeSaved() || memoryUnreachable() || isServiceAway() || !resolveLLMConfig() || extractionFailures.any());
+/**
+ * The service is away: the readers of the session files are told at once, and
+ * the word stays until a store works, so that they leave these turns in place.
+ */
+function tellReaders(): void {
+  if (agentEndCaptures) hookWord.say(hookStuck());
+}
+function sayServiceAway(): void {
+  noteServiceAway();
+  tellReaders();
+}
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate(
   (err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`),
@@ -1174,7 +1187,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 
   const signedIn = async (): Promise<boolean> => {
     const login = loginFor(`Bearer ${authKeyHex}`);
-    return !!login && (await login.ready()) === 'session';
+    return !!login && (await readyWithin(login)) === 'session';
   };
 
   if (existingUserId) {
@@ -2122,7 +2135,12 @@ const conversationStart = (messages: unknown[]): number =>
     return typeof at === 'number' && at > 0 ? [at / 1000] : [];
   }));
 
-async function storeExtractedFacts(
+/** One sign-in for all the requests of a store, also after the gateway's stop. */
+function storeExtractedFacts(...args: Parameters<typeof storeFacts>): ReturnType<typeof storeFacts> {
+  return holdingSessions(() => storeFacts(...args));
+}
+
+async function storeFacts(
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
   sourceOverride?: string,
@@ -2598,6 +2616,8 @@ async function storeExtractedFacts(
         }
         // A refused write beside another failure is tried again with it: only then is it given up.
         const passing = submitResult.errors.filter((e) => !isRefusedWrite(e));
+        batchCause = (submitResult as { cause?: unknown }).cause;
+        if (isNoService(batchCause)) sayServiceAway();
         batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${(passing.length ? passing : submitResult.errors).join('; ')}`;
         logger.warn(batchError);
         // A mid-batch 403/quota (earlier groups landed, a later one hit the
@@ -2612,7 +2632,7 @@ async function storeExtractedFacts(
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
       batchCause = err;
-      if (isNoService(err)) noteServiceAway();
+      if (isNoService(err)) sayServiceAway();
       if (isRefusedWrite(err)) failedFacts += payloadKinds.filter((k) => k === 'fact').length;
       if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
@@ -3330,11 +3350,14 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       throw err;
     }
   };
+  /** One sign-in for all the requests of a tool call, also after the gateway's stop. */
+  const held = <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
+    (...args: A): Promise<R> => holdingSessions(async () => run(...args));
   return {
-    recall,
-    getById,
+    recall: held(recall),
+    getById: held(getById),
     store: (input) =>
-      unlessTooOld(
+      holdingSessions(() => unlessTooOld(
         async () => {
           if (await unreachable()) return { ok: false, stored: 0, error: UNREACHABLE_WRITE };
           const result = await store(input);
@@ -3344,23 +3367,23 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           return refused && writesDown() ? { ...result, error: WRITES_DOWN } : result;
         },
         () => ({ ok: false, stored: 0, error: TOO_OLD }),
-      ),
+      )),
     curate: (input) =>
-      unlessTooOld(
+      holdingSessions(() => unlessTooOld(
         async () =>
           (await unreachable())
             ? { ok: false, op: input.op, fact_id: input.factId, error: UNREACHABLE_WRITE }
             : curate(input),
         () => ({ ok: false, op: input.op, fact_id: input.factId, error: TOO_OLD }),
-      ),
+      )),
     forget: (memoryId, confirmToken) =>
-      unlessTooOld(
+      holdingSessions(() => unlessTooOld(
         async () =>
           (await unreachable())
             ? { deleted: false, error: UNREACHABLE_WRITE }
             : forget(memoryId, confirmToken).finally(dropDecoded), // no forgotten text is kept
         () => ({ deleted: false, error: TOO_OLD }),
-      ),
+      )),
     quota,
     pinned,
   };

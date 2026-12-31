@@ -217,6 +217,9 @@ The owner key (a bundle's signing key) signs the relay's challenge (core `signLo
 every relay call carries the access token that comes back. The token stays in memory. A
 relay that answers 404 on the challenge route gets the sign-in with the auth key, as before,
 and so does an install whose core has no `signLogin` (a release must not ship such a core).
+A 404 is asked again after an hour, or at once when the relay answers `legacy_auth_disabled`
+to a later request: one new sign-in, and the request is repeated once. Without a sign-in the
+user is told to update.
 A write that the sign-in stops (refused, limited, or the relay not reached) is reported as
 not sent, with the reason; automatic capture keeps the facts and does not count a refusal.
 A process that had signed in and falls back registers its phrase account once first: a

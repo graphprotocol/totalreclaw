@@ -891,6 +891,8 @@ export interface BatchSubmitResult {
   batchSize: number;
   /** Surfaced per-group errors (empty on full success). */
   errors: string[];
+  /** The last error itself: a caller tells an unreachable service by it. */
+  cause?: unknown;
   /** One entry per successfully stored group/half (the AA10/AA25 receipt result). */
   groupResults: Array<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }>;
 }
@@ -988,6 +990,7 @@ export async function submitFactBatchOnChain(
     const refusal = (group: Buffer[], err: unknown): void => {
       if (group.length === 1 && isRefusedWrite(err)) refused.push(group[0]!);
     };
+    let lastError: unknown;
     const storeFn = async (group: Buffer[]) => {
       let sent = false; // a group that never left is not unsure
       const beforeSend = opts.beforeSend
@@ -1001,6 +1004,7 @@ export async function submitFactBatchOnChain(
       const r = await runWithDataEdgeRetry(
         holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender, beforeSend),
       ).catch((err: unknown) => {
+        lastError = err;
         if (sent && submitOutcome(err) === 'unknown') unsure.push(...group);
         else {
           if (opts.large && (isSimRevertError(err) || isRefusedWrite(err))) opts.large.refused = true;
@@ -1033,7 +1037,7 @@ export async function submitFactBatchOnChain(
     // multi-payload caller can see which groups landed on-chain.
     if (errors.length > 0 && results.length === 0) {
       // A group sent without an answer may still land: the caller must know which.
-      const error = Object.assign(new Error(errors.join('; ')), { stored, unsure, refused });
+      const error = Object.assign(new Error(errors.join('; '), { cause: lastError }), { stored, unsure, refused });
       // What was sent is followed only with `beforeSend`: then nothing can land.
       if (opts.beforeSend && stored.length === 0 && unsure.length === 0) markNotSent(error);
       throw error;
@@ -1047,6 +1051,7 @@ export async function submitFactBatchOnChain(
       errors,
       groupResults: results,
       stored,
+      cause: lastError,
       unsure,
       refused,
     };

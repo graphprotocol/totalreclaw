@@ -5,7 +5,7 @@
  */
 
 import { SignInFailed } from './relay-login.js';
-import { loginFor } from './sign-in.js';
+import { loginFor, readyWithin } from './sign-in.js';
 import { relayFetch } from './relay.js';
 import { buildRelayHeaders } from './relay-headers.js';
 
@@ -36,6 +36,8 @@ export function noteServiceBack(): void {
   pause = 0;
 }
 
+export const isServiceAway = (): boolean => away;
+
 /** True: nothing could be stored now, so the model is not asked. */
 export async function serviceAway(serverUrl: string, owner: string, authKeyHex: string): Promise<boolean> {
   const authorization = `Bearer ${authKeyHex}`;
@@ -52,7 +54,8 @@ export async function serviceAway(serverUrl: string, owner: string, authKeyHex: 
     }
   } else {
     // Costs no request while the session is good.
-    const ready = await loginFor(authorization)?.ready().then(() => true, () => false);
+    const login = loginFor(authorization);
+    const ready = login && (await readyWithin(login).then(() => true, () => false));
     if (ready !== false) return false;
   }
   noteServiceAway();
