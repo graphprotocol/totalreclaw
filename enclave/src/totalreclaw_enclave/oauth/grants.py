@@ -43,6 +43,14 @@ def live_grants(
     ]
 
 
+# The vaults whose user is signing in now: their keys are not deleted yet.
+SIGNING_IN: Final = (
+    "SELECT vault_id FROM auth_codes WHERE used = 0 AND expires_at > :now"
+    " UNION SELECT vault_id FROM connect_sessions"
+    " WHERE vault_id IS NOT NULL AND status = 'completed' AND expires_at > :now"
+)
+
+
 def end_connection(
     conn: sqlite3.Connection,
     rows: SignedRows,
@@ -52,9 +60,12 @@ def end_connection(
     reason: str,
     now: int,
     max_age_s: int,
-) -> int | None:
-    """End one connection of a vault; with the last one the keys go. Returns how
-    many are left, ``None`` if there is no such live connection."""
+    *,
+    keep_for_sign_in: bool = False,
+) -> bool | None:
+    """End one connection of a vault; with the last one the keys go. Returns
+    whether they went, ``None`` if there is no such live connection.
+    ``keep_for_sign_in``: they stay while a sign-in of the vault is under way."""
     live = live_grants(conn, rows, vault_id, now, max_age_s)
     grant = next((one for one in live if one["grant_id"] == grant_id), None)
     if grant is None:
@@ -62,10 +73,18 @@ def end_connection(
     rows.update(conn, GRANTS, grant, ended_at=now)
     connection_keys.remove(conn, grant_id)
     audit.write(conn, "oauth.grant.ended", vault_id=vault_id, details={"reason": reason})
-    if len(live) == 1:
-        remove_vault(conn, rows, vault_id)
-        audit.write(conn, "vault.keys.deleted", vault_id=vault_id, details={"count": 1})
-    return len(live) - 1
+    if len(live) > 1 or (keep_for_sign_in and _sign_in_open(conn, vault_id, now)):
+        return False
+    remove_vault(conn, rows, vault_id)
+    audit.write(conn, "vault.keys.deleted", vault_id=vault_id, details={"count": 1})
+    return True
+
+
+def _sign_in_open(conn: sqlite3.Connection, vault_id: str, now: int) -> bool:
+    found = conn.execute(
+        f"SELECT :vault_id IN ({SIGNING_IN}) AS open", {"vault_id": vault_id, "now": now}
+    ).fetchone()
+    return bool(found["open"])
 
 
 def remove_vault(conn: sqlite3.Connection, rows: SignedRows, vault_id: str) -> None:

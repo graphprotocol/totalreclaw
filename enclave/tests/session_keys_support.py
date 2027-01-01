@@ -118,7 +118,9 @@ class KeyWorld:
     def turn_off(self, address: str) -> None:
         self.keys[address.lower()]["revoked"] = True
 
-    async def active(self, http: Any, account: str, key: str, chain_id: int, data_edge: str) -> bool:
+    async def active(
+        self, http: Any, account: str, key: str, chain_id: int, data_edge: str, **_: Any
+    ) -> bool:
         """``session_key_active`` for the server's own checks."""
         if self.broken:
             raise RuntimeError("no answer")

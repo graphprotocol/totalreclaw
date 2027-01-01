@@ -55,7 +55,7 @@ from totalreclaw_enclave.oauth.credentials import (
     refresh_grant_id,
     sha256_hex,
 )
-from totalreclaw_enclave.oauth.grants import GRANTS, TOKENS, grant_problem, remove_vault
+from totalreclaw_enclave.oauth.grants import GRANTS, SIGNING_IN, TOKENS, grant_problem, remove_vault
 from totalreclaw_enclave.oauth.policy import (
     ACCESS_TOKEN_TTL_S,
     MAX_CONNECTIONS_PER_VAULT,
@@ -392,9 +392,7 @@ class TokenService:
             "sealed_bundle <> x''"
             " AND vault_id NOT IN (SELECT vault_id FROM grants WHERE ended_at IS NULL"
             " AND expires_at > :now AND started_at + :max_age > :now)"
-            " AND vault_id NOT IN (SELECT vault_id FROM auth_codes WHERE used = 0 AND expires_at > :now)"
-            " AND vault_id NOT IN (SELECT vault_id FROM connect_sessions"
-            " WHERE vault_id IS NOT NULL AND status = 'completed' AND expires_at > :now)"
+            f" AND vault_id NOT IN ({SIGNING_IN})"
         )
         params = {"now": self._clock.now(), "max_age": self._max_age_s}
 

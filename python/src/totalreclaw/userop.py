@@ -934,20 +934,43 @@ def use_session_key(sender: str, key_address: str) -> None:
     _session_counters[key] = key_address
 
 
+async def _fresh_block(http: httpx.AsyncClient, rpc_url: str, max_age_s: int) -> str:
+    """The number of the node's newest block. Raises if that block is old."""
+    resp = await http.post(
+        rpc_url,
+        json={"jsonrpc": "2.0", "method": "eth_getBlockByNumber", "params": ["latest", False], "id": 1},
+    )
+    try:
+        head = resp.json()["result"]
+        number, taken = head["number"], int(head["timestamp"], 16)
+        int(number, 16)
+    except (ValueError, KeyError, TypeError):
+        raise RuntimeError("the node gave no block that can be read") from None
+    if time.time() - taken > max_age_s:
+        raise RuntimeError("the node's newest block is old")
+    return number
+
+
 async def session_key_active(
     http: httpx.AsyncClient,
     account: str,
     key_address: str,
     chain_id: int,
     data_edge_address: str,
+    *,
+    max_block_age_s: Optional[int] = None,
 ) -> bool:
     """Whether the account takes writes of this key to this contract, as the chain
     says now. An account without the key list answers ``False``; a failed read
-    raises."""
+    raises. ``max_block_age_s``: a node whose newest block is older than this has
+    failed too."""
     data = "0x" + bytes(totalreclaw_core.encode_get_session_key(key_address)).hex()
+    block = "latest"
+    if max_block_age_s is not None:
+        block = await _fresh_block(http, _rpc_url_for_chain(chain_id), max_block_age_s)
     resp = await http.post(
         _rpc_url_for_chain(chain_id),
-        json={"jsonrpc": "2.0", "method": "eth_call", "params": [{"to": account, "data": data}, "latest"], "id": 1},
+        json={"jsonrpc": "2.0", "method": "eth_call", "params": [{"to": account, "data": data}, block], "id": 1},
     )
     try:
         body = resp.json()

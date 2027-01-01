@@ -90,6 +90,8 @@ MAX_QUOTES_WAITING: Final = 32
 MAX_PROOFS_KEPT: Final = 256
 PROOF_TTL_S: Final = 600
 CHAIN_TIMEOUT_S: Final = 10.0
+# A node that answers from an older block than this gives no usable answer.
+MAX_BLOCK_AGE_S: Final = 90
 # The public node also serves every write: few reads at once, and above the second number 503.
 MAX_CHAIN_READS_AT_ONCE: Final = 4
 MAX_CHAIN_READS_WAITING: Final = 16
@@ -796,7 +798,9 @@ def _key_check(settings: Settings) -> Callable[[str, str], Awaitable[bool]]:
 
     async def active(account: str, address: str) -> bool:
         async with httpx.AsyncClient(timeout=CHAIN_TIMEOUT_S) as http:
-            return await session_key_active(http, account, address, settings.chain_id, settings.data_edge)
+            return await session_key_active(
+                http, account, address, settings.chain_id, settings.data_edge, max_block_age_s=MAX_BLOCK_AGE_S
+            )
 
     return active
 
