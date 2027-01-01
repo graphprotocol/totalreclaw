@@ -17,6 +17,8 @@ export interface Connection {
   assistant: string | null;
   /** Unix seconds. */
   connectedAt: number;
+  /** Unix seconds; null when the server does not say. */
+  lastUsedAt: number | null;
 }
 
 /** `expired`: the token is not accepted any more. */
@@ -108,18 +110,20 @@ export async function openConnections(base: string, server: string, withOwnerKey
   return opaque((await answerOf(await post(`${base}/connections/session`, proof), "failed")).token);
 }
 
+/** A time in seconds, not in milliseconds. */
+const isSeconds = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < 1e11;
+
 export async function listConnections(base: string, token: string): Promise<Connection[]> {
   const res = await request(`${base}/connections`, { method: "GET", headers: bearer(token) });
   const body = await answerOf(res, "expired");
   if (!Array.isArray(body.connections)) throw new ConnectionsError("failed");
   const ids = new Set<string>();
   return body.connections.map((entry) => {
-    const { id, assistant, connected_at: at } = (entry ?? {}) as Record<string, unknown>;
-    // Seconds, not milliseconds.
-    const seconds = typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at < 1e11;
-    if (typeof id !== "string" || !ID.test(id) || ids.has(id) || !seconds) throw new ConnectionsError("failed");
+    const { id, assistant, connected_at: at, last_used_at: used } = (entry ?? {}) as Record<string, unknown>;
+    if (typeof id !== "string" || !ID.test(id) || ids.has(id) || !isSeconds(at)) throw new ConnectionsError("failed");
     ids.add(id);
-    return { id, assistant: assistantName(assistant), connectedAt: at as number };
+    return { id, assistant: assistantName(assistant), connectedAt: at, lastUsedAt: isSeconds(used) ? used : null };
   });
 }
 

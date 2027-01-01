@@ -125,6 +125,8 @@ export function stubEnclaveFetch(
     /** Raw 200 body of /complete. */
     completeBody?: string;
     attestation?: () => Response;
+    /** One answer per /complete, in order; null or past the end: as usual. */
+    completes?: (Response | null)[];
     rest?: (url: string, init?: RequestInit) => Response | Promise<Response>;
   } = {},
 ): MockServer {
@@ -150,6 +152,8 @@ export function stubEnclaveFetch(
             ciphertextB64: sent.ciphertext,
           }).toString("utf8"),
         );
+        const scripted = opts.completes?.[server.received.length - 1];
+        if (scripted) return scripted.clone();
         const status = opts.completeStatus ?? 200;
         if (status !== 200) return new Response(null, { status });
         return new Response(opts.completeBody ?? JSON.stringify({ v: 1, continue_token: MOCK_CONTINUE_TOKEN }), {

@@ -49,7 +49,9 @@ describe("the requests", () => {
     const server = mockConnections([{ id: "c1", assistant: "grok", connected_at: 1_800_000_000 }]);
     const token = await openConnections(BASE, HOST, withKey);
     expect(token).toBe(TOKEN);
-    expect(await listConnections(BASE, token)).toEqual([{ id: "c1", assistant: "Grok", connectedAt: 1_800_000_000 }]);
+    expect(await listConnections(BASE, token)).toEqual([
+      { id: "c1", assistant: "Grok", connectedAt: 1_800_000_000, lastUsedAt: null },
+    ]);
     expect(server.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       `POST ${BASE}/connections/challenge`,
       `POST ${BASE}/connections/session`,
@@ -66,7 +68,19 @@ describe("the requests", () => {
 
   it("keeps a connection of an assistant it does not know, without its name", async () => {
     mockConnections([{ id: "c9", assistant: "Somebody", connected_at: 5 }]);
-    expect(await listConnections(BASE, TOKEN)).toEqual([{ id: "c9", assistant: null, connectedAt: 5 }]);
+    expect(await listConnections(BASE, TOKEN)).toEqual([{ id: "c9", assistant: null, connectedAt: 5, lastUsedAt: null }]);
+  });
+
+  // A server without the field, or an odd value, loses the date only.
+  it.each([
+    [1_800_000_500, 1_800_000_500],
+    [undefined, null],
+    ["1800000500", null],
+    [1_800_000_500_000, null],
+    [-1, null],
+  ])("reads the time of last use %j as %j", async (sent, lastUsedAt) => {
+    mockConnections([{ id: "c1", assistant: "grok", connected_at: 1_800_000_000, last_used_at: sent }]);
+    expect(await listConnections(BASE, TOKEN)).toMatchObject([{ lastUsedAt }]);
   });
 
   it.each([
