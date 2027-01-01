@@ -174,29 +174,48 @@ export function drop(handover: Handover): void {
   handover.authKey.fill(0);
 }
 
+/** True when the server wants an invitation code: the same handover is sent again with it. */
+const waitsForCode = (outcome: SendOutcome, invitation: string | undefined): boolean =>
+  !outcome.ok &&
+  (outcome.failure === "invitation-needed" ||
+    outcome.failure === "invitation-refused" ||
+    (outcome.failure === "unreachable" && invitation !== undefined));
+
 /**
  * Register the account with the relay (once, best effort: the server's first
- * request needs it) and send the bundle. CONSUMES the handover. An account that
- * is not in `ownerKeyAccounts` is refused before any request.
+ * request needs it) and send the bundle. CONSUMES the handover, except while
+ * the server waits for an invitation code (`waits`). An account that is
+ * not in `ownerKeyAccounts` is refused before any request.
  */
 export async function hand(
   enclave: VerifiedEnclave,
   handover: Handover,
   ownerKeyAccounts: readonly string[] | null,
-): Promise<SendOutcome> {
+  invitation?: string,
+): Promise<SendOutcome & { waits?: boolean }> {
   if (!mayReceiveOwnerKey(ownerKeyAccounts, handover.smartAccount)) {
     drop(handover);
     return { ok: false, failure: "not-a-test-account" };
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      registerSession(handover).catch(() => {}),
-      new Promise<void>((resolve) => (timer = setTimeout(resolve, REGISTER_WAIT_MS))),
-    ]);
-  } finally {
-    clearTimeout(timer);
-    handover.authKey.fill(0);
+  // A send with a code follows one without: the account is registered already.
+  if (invitation === undefined) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        registerSession(handover).catch(() => {}),
+        new Promise<void>((resolve) => (timer = setTimeout(resolve, REGISTER_WAIT_MS))),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      handover.authKey.fill(0);
+    }
   }
-  return sendBundle(enclave, handover.bundle);
+  let waits = false;
+  try {
+    const outcome = await sendBundle(enclave, handover.bundle.slice(), invitation);
+    waits = waitsForCode(outcome, invitation);
+    return { ...outcome, waits };
+  } finally {
+    if (!waits) handover.bundle.fill(0);
+  }
 }

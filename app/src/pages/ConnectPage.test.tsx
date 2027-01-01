@@ -624,6 +624,94 @@ describe("without a vault", () => {
   });
 });
 
+describe("an invitation code", () => {
+  const refusal = (status: number, error: string) => new Response(JSON.stringify({ error }), { status });
+  const NEEDED = () => refusal(403, "invitation_needed");
+  const NOT_VALID = () => refusal(403, "invitation_not_valid");
+  const codeBox = () => host.querySelector<HTMLInputElement>("#connect-invitation");
+  const sent = () => requests("/complete").map((c) => JSON.parse(c.body) as Record<string, unknown>);
+
+  async function typeCode(value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(codeBox(), value);
+      codeBox()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  async function toTheCode(completes: (Response | null)[]) {
+    await open({ server: { completes } });
+    await until(T.PHRASE_LABEL);
+    await type(PHRASE);
+    await press(T.CONNECT);
+    await until(T.INVITATION_NEEDED);
+  }
+
+  it("is asked for only when the server does, and the keys are sent again with it", async () => {
+    await toTheCode([NEEDED()]);
+    expect(button(T.CONNECT)!.disabled).toBe(true);
+    await typeCode(" abcd-efgh-jkmn-pqrs ");
+    await press(T.CONNECT);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    expect(sent()[0]).not.toHaveProperty("invitation");
+    expect(sent()[1].invitation).toBe("abcd-efgh-jkmn-pqrs");
+    expect(server.received[1]).toBe(server.received[0]);
+    expect(requests("/v1/register")).toHaveLength(1);
+  });
+
+  it("a code that is not accepted can be corrected", async () => {
+    await toTheCode([NEEDED(), NOT_VALID()]);
+    await typeCode("wrong");
+    await press(T.CONNECT);
+    await until(T.INVITATION_NOT_VALID);
+    await typeCode("right");
+    await press(T.CONNECT);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    expect(server.received[2]).toBe(server.received[0]);
+  });
+
+  it.each([
+    [429, "too_many_tries", T.tooManyTries("Grok")],
+    [503, "full", T.FULL],
+    [500, "broken", T.connectFailed("Grok")],
+  ])("a %i %s after a code ends with its sentence", async (status, error, sentence) => {
+    await toTheCode([NEEDED(), refusal(status, error)]);
+    await typeCode("abcd");
+    await press(T.CONNECT);
+    await until(sentence);
+    expect(codeBox()).toBeNull();
+    expect(goTo).not.toHaveBeenCalled();
+  });
+
+  it("stays when the server cannot be reached, and keeps the keys for another try", async () => {
+    await toTheCode([NEEDED()]);
+    const answer = globalThis.fetch;
+    let drop = true;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      drop && String(input).endsWith("/complete") ? Promise.reject(new TypeError("Failed to fetch")) : answer(input, init),
+    );
+    await typeCode("abcd");
+    await press(T.CONNECT);
+    await until(T.UNREACHABLE);
+    expect(codeBox()!.value).toBe("abcd");
+    drop = false;
+    await press(T.CONNECT);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    expect(server.received[1]).toBe(server.received[0]);
+  });
+
+  it("drops the waiting keys when the page is closed", async () => {
+    const handover = await import("../lib/connect/handover");
+    const dropped = vi.spyOn(handover, "drop");
+    await toTheCode([NEEDED()]);
+    await act(async () => root.render(<></>));
+    expect(dropped).toHaveBeenCalledTimes(1);
+    expect(dropped.mock.calls[0][0].bundle.every((b) => b === 0)).toBe(true);
+    dropped.mockRestore();
+  });
+});
+
 describe("when sending goes wrong", () => {
   async function connect() {
     await until(T.PHRASE_LABEL);

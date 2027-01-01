@@ -32,6 +32,8 @@ type View =
   /** Only sending is left for the new vault; `notSaved` when no passkey holds it. */
   | { step: "new-ready"; notSaved?: boolean }
   | { step: "question"; sentences: string[] }
+  /** The server takes a new vault with a code only; `back` is where the send came from. */
+  | { step: "invitation"; back: View }
   | { step: "connecting" };
 
 interface Props {
@@ -68,6 +70,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [phrase, setPhrase] = useState("");
+  const [code, setCode] = useState("");
   const [saved, setSaved] = useState<SavedVault | null>(null);
   const [positions, setPositions] = useState<number[]>([]);
   /** Saving the new vault failed: connecting without it is offered. */
@@ -114,16 +117,25 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
   }, [profile]);
 
   const send = useCallback(
-    async (handover: Handover, back: View) => {
+    async (handover: Handover, back: View, invitation?: string) => {
       const { enclave, target, ownerKeyAccounts } = checked.current!;
       setView({ step: "connecting" });
-      const outcome = await hand(enclave, handover, ownerKeyAccounts).catch((e) => {
+      const outcome = await hand(enclave, handover, ownerKeyAccounts, invitation).catch((e) => {
         console.error(`TotalReclaw: C2: ${String(e).slice(0, 200)}`);
-        return { ok: false as const, failure: "rejected" as const, status: undefined };
+        return { ok: false as const, failure: "rejected" as const, status: undefined, waits: false };
       });
       if (outcome.ok) { setPhrase(""); return goTo(continueUrl(target, outcome.continueToken)); }
+      if (outcome.failure === "unreachable") lostAnswer.current = true;
+      if (outcome.waits) {
+        // The keys wait for the code; the phrase is not needed any more.
+        waiting.current = handover;
+        setPhrase("");
+        setView({ step: "invitation", back });
+        if (outcome.failure === "invitation-refused") setError(T.INVITATION_NOT_VALID);
+        if (outcome.failure === "unreachable") setError(T.UNREACHABLE);
+        return;
+      }
       if (outcome.failure === "unreachable") {
-        lostAnswer.current = true;
         setView(back);
         setError(T.UNREACHABLE);
         return;
@@ -135,6 +147,8 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       if (outcome.failure === "not-a-test-account") sentence = T.TEST_PAGE;
       else if (outcome.failure === "already" && !lostAnswer.current) sentence = T.alreadyConnected(name);
       else if (outcome.failure === "gone") sentence = T.tookTooLong(name);
+      else if (outcome.failure === "too-many-tries") sentence = T.tooManyTries(name);
+      else if (outcome.failure === "full") sentence = T.FULL;
       else console.error(`TotalReclaw: C2: the server answered ${outcome.status}`);
       setPhrase("");
       // After a new vault, whatever went wrong: the phrase is still the way back.
@@ -229,6 +243,13 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       const handover = waiting.current;
       waiting.current = null;
       if (handover) await send(handover, { step: "phrase" });
+    });
+
+  const withCode = (back: View) =>
+    guarded(async () => {
+      const handover = waiting.current;
+      waiting.current = null;
+      if (handover) await send(handover, back, code.trim());
     });
 
   const changePhrase = () => {
@@ -344,6 +365,29 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
         <div className="mt-8">
           {view.notSaved && <p className="mb-3 text-sm text-ink">{T.NOT_SAVED}</p>}
           <button disabled={busy} onClick={() => void guarded(() => sendNew(view.notSaved))} className={primary}>
+            {T.CONNECT}
+          </button>
+        </div>
+      )}
+
+      {view.step === "invitation" && (
+        <div className="mt-8">
+          <p className="text-ink">{T.INVITATION_NEEDED}</p>
+          <label className="mt-4 block text-sm font-semibold text-ink" htmlFor="connect-invitation">
+            {T.INVITATION_LABEL}
+          </label>
+          <input
+            id="connect-invitation"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            maxLength={64}
+            autoComplete="off"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellCheck={false}
+            className="mt-2 w-full rounded-card bg-surface px-4 py-3 font-mono text-sm text-ink ring-1 ring-hairline focus:outline-none focus:ring-2 focus:ring-clay"
+          />
+          <button disabled={busy || code.trim() === ""} onClick={() => void withCode(view.back)} className={`mt-4 ${primary}`}>
             {T.CONNECT}
           </button>
         </div>

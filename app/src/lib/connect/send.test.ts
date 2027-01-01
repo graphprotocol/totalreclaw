@@ -70,6 +70,31 @@ describe("sendBundle", () => {
     expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure, status });
   });
 
+  const refusal = (status: number, error: unknown) => new Response(JSON.stringify({ error }), { status });
+
+  it("sends an invitation code beside the sealed keys, only when one is given", async () => {
+    const { enclave, server } = await checked();
+    await sendBundle(enclave, bytes("x"), "ABCD-EFGH-JKMN-PQRS");
+    await sendBundle(enclave, bytes("x"));
+    const [first, second] = server.calls.filter((c) => c.url.endsWith("/complete")).map((c) => JSON.parse(c.body));
+    expect(first.invitation).toBe("ABCD-EFGH-JKMN-PQRS");
+    expect(second).not.toHaveProperty("invitation");
+  });
+
+  it.each([
+    [403, "invitation_needed", "invitation-needed"],
+    [403, "invitation_not_valid", "invitation-refused"],
+    [429, "too_many_tries", "too-many-tries"],
+    [503, "full", "full"],
+    [503, "busy", "rejected"],
+    [403, "account_not_accepted", "rejected"],
+    [403, undefined, "rejected"],
+    [400, "invitation_needed", "rejected"],
+  ])("reads a %i %s as %s", async (status, error, failure) => {
+    const { enclave } = await checked({ completes: [refusal(status, error)] });
+    expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure, status });
+  });
+
   it("refuses a 200 without a well-formed token", async () => {
     const { enclave } = await checked({ completeBody: '{"v":1}' });
     expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure: "rejected", status: 200 });
