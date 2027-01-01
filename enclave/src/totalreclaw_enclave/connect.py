@@ -3,7 +3,7 @@
 Contract: ``docs/specs/totalreclaw/hosted-connect.md``.
 
 * ``GET /connect/{cs}/attestation``: a quote over the one-time key of this
-  session. The key is made at the first call and stays the same after it.
+  session and the assistant that connects, which comes from its callback address. The key is made at the first call and stays the same after it.
 * ``GET /connect/{cs}/collateral``: what the page needs to check the quote.
 * ``POST /connect/{cs}/complete``: the vault's keys as a ``derived-bundle-v1``,
   encrypted to the one-time key (``totalreclaw-pair-v2``). Stores them sealed and
@@ -53,6 +53,7 @@ from totalreclaw_enclave.oauth.http import (
     read_body,
 )
 from totalreclaw_enclave.oauth.metadata import AUTHORIZE_CONTINUE_PATH, issuer
+from totalreclaw_enclave.oauth.policy import assistant_of
 from totalreclaw_enclave.oauth.sessions import SESSION_PENDING, SESSIONS, ConnectSessions
 from totalreclaw_enclave.rows import Row, SignedRows
 from totalreclaw_enclave.sealing import aad_for
@@ -65,7 +66,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-REPORT_DATA_DOMAIN: Final = b"tr-connect-v1"
+REPORT_DATA_DOMAIN: Final = b"tr-connect-v2"
 PAYLOAD_TYPE: Final = "derived-bundle-v1"
 MAX_COMPLETE_BYTES: Final = 16 * 1024
 # A quote takes the machine some time; more requests wait, and above the second get 503.
@@ -73,6 +74,8 @@ MAX_QUOTES_AT_ONCE: Final = 4
 MAX_QUOTES_WAITING: Final = 32
 MAX_PROOFS_KEPT: Final = 256
 PROOF_TTL_S: Final = 600
+# A quote or collateral that takes longer counts as failed, and gives its place back.
+PROOF_TIMEOUT_S: float = 30
 _B64URL_32: Final = re.compile(r"[A-Za-z0-9_-]{43}")
 _B64URL_12: Final = re.compile(r"[A-Za-z0-9_-]{16}")
 _B64URL: Final = re.compile(r"[A-Za-z0-9_-]+")
@@ -92,6 +95,7 @@ class Refused(Exception):
 class Offer:
     eph_pub: bytes
     nonce: bytes
+    assistant: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +113,9 @@ def _b64url(raw: bytes) -> str:
 
 def report_data(session_id: str, offer: Offer) -> bytes:
     """The 64 bytes that the quote covers."""
-    bound = hashlib.sha256(REPORT_DATA_DOMAIN + session_id.encode("ascii") + offer.eph_pub).digest()
+    bound = hashlib.sha256(
+        REPORT_DATA_DOMAIN + session_id.encode("ascii") + offer.eph_pub + offer.assistant.encode("ascii")
+    ).digest()
     return bound + offer.nonce
 
 
@@ -178,10 +184,13 @@ class ConnectFlow:
                 return exc  # not raised here: the report of an altered row is kept
             if row["status"] != SESSION_PENDING:
                 return Refused(410, "session_used")
+            assistant = assistant_of((row["redirect_uri"],))
+            if assistant is None:  # a callback that is not allowed any more
+                return Refused(404, "no_such_session")
             if row["eph_pub"] is not None:
-                return Offer(row["eph_pub"], row["nonce"])
+                return Offer(row["eph_pub"], row["nonce"], assistant)
             pair = generate_gateway_keypair()
-            offer = Offer(_from_b64url(pair.pk_b64), secrets.token_bytes(32))
+            offer = Offer(_from_b64url(pair.pk_b64), secrets.token_bytes(32), assistant)
             sealed = self._sealer.seal_for_instance(pair.sk_b64.encode("ascii"), aad=_key_aad(session_id))
             self._rows.update(
                 conn, SESSIONS, row, eph_pub=offer.eph_pub, nonce=offer.nonce, sealed_eph_priv=sealed
@@ -294,7 +303,7 @@ class Proofs:
 
     async def _make(self, make: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
         async with self._at_once:
-            return await make()
+            return await asyncio.wait_for(make(), PROOF_TIMEOUT_S)
 
 
 def _from_b64url(text: str) -> bytes:
@@ -373,6 +382,7 @@ def _routes(
                 "os_image_hash": settings.os_image_hash,
                 "eph_pub": _b64url(offer.eph_pub),
                 "nonce": _b64url(offer.nonce),
+                "assistant": offer.assistant,
             }
         )
 

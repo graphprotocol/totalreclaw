@@ -10,8 +10,10 @@
   days from now. The next tokens are calculated from the presented one
   (``credentials.next_tokens``).
 * **Repeat**: a host that did not get the answer sends the same refresh token
-  again. Within ``REFRESH_REPEAT_S`` it gets the same tokens once more, if it is
-  the same client and the next refresh token was not used yet.
+  again. Within ``REFRESH_REPEAT_S`` of the first refresh it gets the same tokens,
+  up to ``MAX_REPEATS`` times and then ``429``, if it is the same client and the
+  next refresh token was not used yet. Repeats in ``REPEATED_OFTEN`` refreshes
+  in a row are recorded once.
 * **Reuse**: any other refresh token of the connection ends it. So do a refresh
   token from another client, an authorization code that is presented a second
   time, and the revocation of the refresh token.
@@ -53,8 +55,10 @@ from totalreclaw_enclave.oauth.policy import (
     ACCESS_TOKEN_TTL_S,
     MAX_CONNECTIONS_PER_VAULT,
     MAX_REFRESHES_PER_HOUR,
+    MAX_REPEATS,
     REFRESH_REPEAT_S,
     REFRESH_TOKEN_IDLE_TTL_S,
+    REPEATED_OFTEN,
     format_scopes,
 )
 from totalreclaw_enclave.rows import Row, SignedRows
@@ -223,6 +227,8 @@ class TokenService:
                 "refreshed_at": now,
                 "hour_started_at": now,
                 "hour_count": 0,
+                "repeat_count": 0,
+                "repeat_streak": 0,
                 "expires_at": self._refresh_expires_at(now, now),
                 "ended_at": None,
             }
@@ -267,6 +273,11 @@ class TokenService:
             following = next_tokens(self._sealer, refresh_token, grant_id)
             if token_hash != grant["refresh_hash"]:
                 return self._repeat(conn, grant, following, scopes) or end("refresh_reuse")
+            # The next tokens exist already: this row is an older one that is back.
+            if conn.execute(
+                "SELECT 1 FROM tokens WHERE token_hash = ?", (sha256_hex(following[0]),)
+            ).fetchone():
+                return end("refresh_reuse")
             granted = frozenset(grant["scopes"].split())
             wanted = granted if scopes is None else scopes
             if not wanted <= granted:
@@ -288,7 +299,8 @@ class TokenService:
                 refresh_hash=sha256_hex(following[1]),
                 previous_hash=token_hash,
                 refreshed_at=now,
-                repeated_at=None,
+                repeat_count=0,
+                repeat_streak=grant["repeat_streak"] if grant["repeat_count"] else 0,
                 expires_at=self._refresh_expires_at(grant["started_at"], now),
                 **hour,
             )
@@ -298,18 +310,26 @@ class TokenService:
 
     def _repeat(
         self, conn: sqlite3.Connection, grant: Row, following: tuple[str, str], scopes: frozenset[str] | None
-    ) -> IssuedTokens | None:
-        """The tokens that the previous refresh token already gave, once more, or ``None``."""
+    ) -> IssuedTokens | TokenGrantError | None:
+        """The tokens that the previous refresh token already gave, once more; ``None``
+        when this is no repeat."""
         now = self._clock.now()
-        if grant["repeated_at"] is not None or now - grant["refreshed_at"] > REFRESH_REPEAT_S:
+        if now - grant["refreshed_at"] > REFRESH_REPEAT_S:
             return None
         if scopes is not None and format_scopes(scopes) != grant["scopes"]:
             return None
         access = self._rows.read_one(conn, TOKENS, sha256_hex(following[0]))
         if access is None or access["revoked_at"] is not None:
             return None
-        self._rows.update(conn, GRANTS, grant, repeated_at=now)
-        self._audit.write(conn, "oauth.refresh.repeated", vault_id=grant["vault_id"])
+        if grant["repeat_count"] >= MAX_REPEATS:
+            return TokenGrantError("temporarily_unavailable", "too_many_repeats", retry_after=1)
+        streak = grant["repeat_streak"]
+        if not grant["repeat_count"]:
+            streak += 1
+            self._audit.write(conn, "oauth.refresh.repeated", vault_id=grant["vault_id"])
+            if streak == REPEATED_OFTEN:
+                self._audit.write(conn, "oauth.refresh.repeated_often", vault_id=grant["vault_id"])
+        self._rows.update(conn, GRANTS, grant, repeat_count=grant["repeat_count"] + 1, repeat_streak=streak)
         return IssuedTokens(*following, access["expires_at"] - now, grant["scopes"])
 
     async def revoke(self, *, token: str, client_id: str) -> Revocation | None:

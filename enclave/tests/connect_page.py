@@ -45,7 +45,8 @@ def check_offer(session_id: str, offer: dict[str, str], *, prefix: bytes) -> Non
     def raw(name: str) -> bytes:
         return urlsafe_b64decode(offer[name] + "=")
 
-    bound = hashlib.sha256(b"tr-connect-v1" + session_id.encode() + raw("eph_pub")).digest()
+    named = offer["assistant"]
+    bound = hashlib.sha256(b"tr-connect-v2" + session_id.encode() + raw("eph_pub") + named.encode()).digest()
     assert bytes.fromhex(offer["quote"]) == prefix + bound + raw("nonce")
 
 

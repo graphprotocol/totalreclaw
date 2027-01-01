@@ -11,7 +11,14 @@ from tests.support import VAULT_A, VAULT_B
 from totalreclaw_enclave.audit import AuditLogger
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.db import Database
-from totalreclaw_enclave.rows import SIGNED_COLUMNS, TOKEN_EPOCH, Row, SignedRows, row_message
+from totalreclaw_enclave.rows import (
+    SIGNED_COLUMNS,
+    TOKEN_EPOCH,
+    Row,
+    RowNotWritten,
+    SignedRows,
+    row_message,
+)
 from totalreclaw_enclave.sealing import EnclaveSealer, SealingNotReady
 
 
@@ -25,8 +32,8 @@ async def test_every_column_is_signed_and_every_such_table_is_listed(db: Databas
     for table in tables:
         columns = [row["name"] for row in await db.fetchall(f"PRAGMA table_info({table})")]
         if "row_mac" in columns:
-            signed[table] = tuple(columns)
-    assert signed == {table: (*columns, "row_mac") for table, columns in SIGNED_COLUMNS.items()}
+            signed[table] = sorted(columns)
+    assert signed == {table: sorted((*columns, "row_mac")) for table, columns in SIGNED_COLUMNS.items()}
 
 
 def test_two_different_rows_never_give_the_same_bytes() -> None:
@@ -53,6 +60,20 @@ async def test_a_written_row_reads_back_and_can_be_updated(db: Database, clock: 
     changed = await read(db, rows)
     assert changed is not None and changed["stopped_at"] == 5
     assert await events(db) == []
+
+
+async def test_a_write_that_changes_no_row_raises(db: Database, clock: FixedClock) -> None:
+    await insert_vault(db, VAULT_A, clock.now())
+    rows = signed_rows(db, clock)
+    row = await read(db, rows)
+    assert row is not None
+    await db.run(
+        lambda conn: conn.execute(
+            "CREATE TRIGGER ignore_it BEFORE UPDATE ON vaults BEGIN SELECT RAISE(IGNORE); END"
+        )
+    )
+    with pytest.raises(RowNotWritten):
+        await db.run(lambda conn: rows.update(conn, "vaults", row, stopped_at=5))
 
 
 @pytest.mark.parametrize(

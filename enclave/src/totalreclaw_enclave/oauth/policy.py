@@ -43,12 +43,16 @@ ACCESS_TOKEN_TTL_S: Final = 3600
 REFRESH_TOKEN_IDLE_TTL_S: Final = 90 * 86400
 # A host that did not get our answer may send the same refresh token again.
 REFRESH_REPEAT_S: Final = 60
+# This often within that time; after it, 429 until the time is over.
+MAX_REPEATS: Final = 10
+# Repeats in this many refreshes in a row are recorded in the audit log.
+REPEATED_OFTEN: Final = 5
 # A host refreshes about once an hour. More than this in an hour gets 429.
 MAX_REFRESHES_PER_HOUR: Final = 30
 # A new connection of a vault above this ends the one that was unused longest.
 MAX_CONNECTIONS_PER_VAULT: Final = 20
 AUTH_CODE_TTL_S: Final = 60
-CONNECT_SESSION_TTL_S: Final = 600
+CONNECT_SESSION_TTL_S: Final = 1800
 DCR_CLIENT_IDLE_TTL_S: Final = 90 * 86400
 
 # Stored rows that anybody can cause. When a cap is reached the oldest unused

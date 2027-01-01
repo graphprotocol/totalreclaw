@@ -62,7 +62,7 @@ All configuration comes from environment variables, parsed once at boot into a f
 | `ENCLAVE_COMPOSE_HASH` / `ENCLAVE_OS_IMAGE_HASH` | default 64 zeros | required; 64 hex chars |
 | `ENCLAVE_INFERENCE_POLICY_VERSION` | default `dev` | required |
 | `ENCLAVE_SPA_ORIGIN` | default `http://127.0.0.1:5173`; loopback only | staging: required, a preview of the vault app; prod: `https://app.totalreclaw.xyz` |
-| `ENCLAVE_GRANT_MAX_AGE_DAYS` | default `365`; 1 to 365 | same default |
+| `ENCLAVE_GRANT_MAX_AGE_DAYS` | default `90`; 1 to 90 | same default |
 | `ENCLAVE_MAX_VAULTS` | default `25`; 0 to 1000. A new vault above it is refused | staging: same default; prod: default `0`, no new vault |
 | `ENCLAVE_OPERATOR_ADDRESS` | optional: the address whose key can stop a vault. Unset: nobody can | same |
 | `ENCLAVE_TRANSPARENCY_URL` | default `https://totalreclaw.xyz/enclave` | same default |
@@ -84,7 +84,7 @@ The process also refuses to start while any `TOTALRECLAW_*` variable is set. Tho
 
 ## Signed rows
 
-Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`, a code over every other column, with a key of the root (`rows.py`). Write these tables through `SignedRows` only. A row with a wrong code is treated as unknown, and noted once in the audit log.
+Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants` and `tokens` carry `row_mac`, a code over every other column, with a key of the root (`rows.py`). Write these tables through `SignedRows` only. A row with a wrong code is treated as unknown, and noted once in the audit log. The code does not tell a row from an older copy of the same row: whoever can write the file can put one back.
 
 ## MCP endpoint
 
@@ -112,8 +112,8 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 `oauth/` is the OAuth 2.1 server for hosts that connect to `/mcp`: authorization code with PKCE (S256), public clients only.
 
 - **Clients.** `POST /oauth/register`, or the known client `grok`. Every callback is on an exact list (`oauth/policy.py`). A `client_id` is looked up as a string; the server fetches nothing.
-- **Flow.** `GET /oauth/authorize` opens a session of 10 minutes and sends the browser to the connect page (`ENCLAVE_SPA_ORIGIN`). Code issue needs the cookie of the browser that started and the one-time token of the connect page, both. Every answer to the host names this server (`iss`, RFC 9207).
-- **Tokens.** An access token lives 1 hour. A refresh token lives 90 days and is replaced at each use. A host that did not get the answer can repeat a refresh once within 60 seconds and gets the same tokens. Any other use of an old refresh token ends the connection.
+- **Flow.** `GET /oauth/authorize` opens a session of 30 minutes and sends the browser to the connect page (`ENCLAVE_SPA_ORIGIN`). Code issue needs the cookie of the browser that started and the one-time token of the connect page, both. Every answer to the host names this server (`iss`, RFC 9207).
+- **Tokens.** An access token lives 1 hour. A refresh token lives 90 days and is replaced at each use. A host that did not get the answer can repeat a refresh within 60 seconds of the first one, up to 10 times, and gets the same tokens. Any other use of an old refresh token ends the connection.
 - **End.** A connection ends at the latest after `ENCLAVE_GRANT_MAX_AGE_DAYS`. `POST /oauth/revoke` with a refresh token ends it at once.
 - **Limits.** 30 refreshes per connection and hour (then `429`), 20 connections per vault (then the one unused longest ends).
 - **Storage.** Tokens and codes are stored as SHA-256, in signed rows.
@@ -125,7 +125,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 
 - `GET /connect/{cs}/attestation` gives a quote over the one-time key of the session, `POST /connect/{cs}/complete` takes the vault's keys encrypted to that key. Only `ENCLAVE_SPA_ORIGIN` may read the answers.
 - The vault is calculated from the signing key. The chain must be the one of the environment. A bundle with the owner key needs `ENCLAVE_ALLOW_OWNER_EOA=1`.
-- The keys are stored sealed, and deleted within about 20 minutes when no connection and no open sign-in uses them.
+- The keys are stored sealed, and deleted within about 40 minutes when no connection and no open sign-in uses them.
 - A new vault is refused with `503` when `ENCLAVE_MAX_VAULTS` vaults have keys here.
 - `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Another environment does not start yet, because the quote of the machine is not built.
 

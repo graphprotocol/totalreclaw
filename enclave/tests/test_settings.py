@@ -510,9 +510,9 @@ def test_connect_page_defaults(tmp_path: Path) -> None:
         load_settings(staging)
 
 
-@pytest.mark.parametrize("value", ["0", "366", "-1", "1.5", "a year", "\u0661"])
-def test_the_age_of_a_connection_is_1_to_365_days(value: str) -> None:
-    assert load_settings({"ENCLAVE_ENV": "dev"}).grant_max_age_days == 365
+@pytest.mark.parametrize("value", ["0", "91", "365", "-1", "1.5", "a year", "\u0661"])
+def test_the_age_of_a_connection_is_1_to_90_days(value: str) -> None:
+    assert load_settings({"ENCLAVE_ENV": "dev"}).grant_max_age_days == 90
     assert load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_GRANT_MAX_AGE_DAYS": "30"}).grant_max_age_days == 30
     with pytest.raises(SettingsError, match="ENCLAVE_GRANT_MAX_AGE_DAYS"):
         load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_GRANT_MAX_AGE_DAYS": value})
