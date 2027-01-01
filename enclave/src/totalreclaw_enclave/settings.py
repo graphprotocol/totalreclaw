@@ -59,6 +59,9 @@ _MEASUREMENT_ID = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,63}")
 _LOG_LEVELS: Final = ("DEBUG", "INFO", "WARNING", "ERROR")
 # http:// public URLs are allowed on these hosts only, and only when
 # ENCLAVE_ENV=dev (see _https_origin).
+# A DNS name with a dot whose last label has a letter: no IP address, no "localhost".
+_PUBLIC_NAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
+_RELAY_HOSTS = frozenset({urlsplit(url).hostname for url in (STAGING_RELAY_URL, PROD_RELAY_URL)})
 _LOOPBACK_HOSTS: Final = ("localhost", "127.0.0.1", "::1")
 
 
@@ -165,6 +168,28 @@ def _assert_one_environment(s: Settings) -> None:
     if s.derivation_root != DERIVATION_ROOTS[s.env]:
         raise SettingsError("the derivation root is not the one fixed for ENCLAVE_ENV")
     _assert_near_contract(s.env, s.near_contract)
+    if s.env != "dev":
+        _assert_deployed(s)
+
+
+def _assert_deployed(s: Settings) -> None:
+    """Outside dev: no development value, and a public address that hosts can reach."""
+    for name, value, placeholder in (
+        ("ENCLAVE_MEASUREMENT_ID", s.measurement_id, "dev"),
+        ("ENCLAVE_COMPOSE_HASH", s.compose_hash, DEV_PLACEHOLDER_HASH),
+        ("ENCLAVE_OS_IMAGE_HASH", s.os_image_hash, DEV_PLACEHOLDER_HASH),
+        ("ENCLAVE_INFERENCE_POLICY_VERSION", s.inference_policy_version, "dev"),
+    ):
+        if value == placeholder:
+            raise SettingsError(f"{name} holds the development value, which only ENCLAVE_ENV=dev may use")
+    if s.env == "prod" and s.log_level == "DEBUG":
+        raise SettingsError("ENCLAVE_LOG_LEVEL=DEBUG is refused when ENCLAVE_ENV=prod")
+    # TODO(ENC-13): one fixed address per environment, once the names are decided.
+    if _https_origin("ENCLAVE_PUBLIC_URL", s.public_url) != s.public_url:
+        raise SettingsError("ENCLAVE_PUBLIC_URL must be a plain https origin")
+    host = _host("ENCLAVE_PUBLIC_URL", s.public_url)
+    if not _PUBLIC_NAME.fullmatch(host) or host in _RELAY_HOSTS:
+        raise SettingsError("ENCLAVE_PUBLIC_URL must be the public name of this service")
 
 
 def _assert_near_contract(env: Env, account: str | None) -> None:
@@ -301,8 +326,6 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     log_level = (_get(environ, "ENCLAVE_LOG_LEVEL") or "INFO").upper()
     if log_level not in _LOG_LEVELS:
         raise SettingsError("ENCLAVE_LOG_LEVEL must be DEBUG, INFO, WARNING or ERROR")
-    if env == "prod" and log_level == "DEBUG":
-        raise SettingsError("ENCLAVE_LOG_LEVEL=DEBUG is refused when ENCLAVE_ENV=prod")
 
     port_raw = _get(environ, "ENCLAVE_PORT") or "8080"
     if not port_raw.isdigit() or not 1 <= int(port_raw) <= 65535:
