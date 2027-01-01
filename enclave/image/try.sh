@@ -60,7 +60,7 @@ test ! -e /var/lib/docker/old'
 start_script
 sudo PYTHONPATH="$PWD" "$(command -v python3)" -m tests.fake_machine /var/run/dstack.sock &
 compose=(docker compose --project-name enclave-try --file "$work/docker-compose.yaml" --file image/try.compose.yaml)
-trap '"${compose[@]}" logs; "${compose[@]}" down --volumes; sudo pkill -f tests.fake_machine' EXIT
+trap 'sudo ss -tanp "sport = :443"; "${compose[@]}" logs; "${compose[@]}" down --volumes; sudo pkill -f tests.fake_machine' EXIT
 until [ -S /var/run/dstack.sock ]; do sleep 1; done
 healthy() {
   for _ in $(seq 60); do
