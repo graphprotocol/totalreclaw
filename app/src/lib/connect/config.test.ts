@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
-  ASSISTANT_NAME,
+  assistantName,
+  ASSISTANTS,
   connectProfileFor,
   enclaveBaseUrl,
   hasConnectPage,
@@ -32,8 +33,12 @@ describe("the staging profile", () => {
     expect(STAGING_PROFILE.chainId).toBe(100);
   });
 
-  it("names the assistant in one setting", () => {
-    expect(ASSISTANT_NAME).toBe("Grok");
+  it("knows the assistants by a list of its own", () => {
+    expect(ASSISTANTS).toEqual({ grok: "Grok", muse: "Muse" });
+    expect(assistantName("muse")).toBe("Muse");
+    for (const other of ["Grok", "claude", "toString", "__proto__", "", 5, undefined]) {
+      expect(assistantName(other)).toBeNull();
+    }
   });
 });
 

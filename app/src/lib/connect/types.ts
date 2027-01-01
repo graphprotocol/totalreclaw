@@ -72,6 +72,8 @@ export interface AttestationResp {
   eph_pub: string;
   /** Per-session report_data nonce, base64url without padding, 32 bytes. */
   nonce: string;
+  /** Which assistant connects: an id from the page's own list (config.ts). */
+  assistant: string;
 }
 
 /** One entry of a dstack TDX event log. */
@@ -154,4 +156,6 @@ export type VerifiedEnclave = {
   readonly ephPub: Uint8Array;
   readonly verified: Verified;
   readonly measurementId: string;
+  /** The name the page shows, from its own list. */
+  readonly assistant: string;
 } & { readonly [verifiedEnclaveBrand]: true };

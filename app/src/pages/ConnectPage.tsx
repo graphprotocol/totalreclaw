@@ -44,11 +44,11 @@ const primary =
   "w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep disabled:cursor-not-allowed disabled:opacity-40";
 const quiet = "w-full rounded-control px-5 py-2 text-sm font-semibold text-ink-muted hover:text-ink";
 
-function Shell({ children }: { children: ReactNode }) {
+function Shell({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="min-h-screen bg-warm-white px-5 py-12">
       <div className="mx-auto w-full max-w-md animate-page-in">
-        <h1 className="font-display text-3xl font-semibold text-ink">{T.TITLE}</h1>
+        <h1 className="font-display text-3xl font-semibold text-ink">{title}</h1>
         {children}
       </div>
     </div>
@@ -116,12 +116,13 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
         setError(T.UNREACHABLE);
         return;
       }
-      let sentence = T.CONNECT_FAILED;
+      const name = enclave.assistant;
+      let sentence = T.connectFailed(name);
       // After a lost answer the browser never went back to the server, so
       // "already connected" would not be true: the user has to start again.
       if (outcome.failure === "not-a-test-account") sentence = T.TEST_PAGE;
-      else if (outcome.failure === "already") sentence = lostAnswer.current ? T.CONNECT_FAILED : T.ALREADY_CONNECTED;
-      else if (outcome.failure === "gone") sentence = T.TOOK_TOO_LONG;
+      else if (outcome.failure === "already" && !lostAnswer.current) sentence = T.alreadyConnected(name);
+      else if (outcome.failure === "gone") sentence = T.tookTooLong(name);
       else console.error(`TotalReclaw: C2: the server answered ${outcome.status}`);
       setPhrase("");
       setView({ step: "stopped", sentence });
@@ -197,21 +198,25 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
     setView({ step });
   };
 
-  if (view.step === "checking" || view.step === "stopped") {
+  // Known once the server is checked.
+  const name = checked.current?.enclave.assistant;
+  const heading = name ? T.title(name) : T.TITLE_BEFORE_CHECK;
+
+  if (view.step === "checking" || view.step === "stopped" || !name) {
     return (
-      <Shell>
+      <Shell title={heading}>
         <p role="status" className="mt-4 text-ink">
-          {view.step === "checking" ? T.CHECKING : view.sentence}
+          {view.step === "stopped" ? view.sentence : T.CHECKING}
         </p>
       </Shell>
     );
   }
 
   return (
-    <Shell>
-      <p className="mt-4 text-ink">{T.WHAT_IT_CAN_DO}</p>
-      <p className="mt-3 text-ink">{T.NOT_END_TO_END}</p>
-      <p className="mt-3 font-semibold text-ink">{T.ONLY_IF_YOU_STARTED}</p>
+    <Shell title={heading}>
+      <p className="mt-4 text-ink">{T.whatItCanDo(name)}</p>
+      <p className="mt-3 text-ink">{T.notEndToEnd(name)}</p>
+      <p className="mt-3 font-semibold text-ink">{T.onlyIfYouStarted(name)}</p>
 
       {error && <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">{error}</p>}
 

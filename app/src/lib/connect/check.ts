@@ -11,6 +11,7 @@
 import { findApproved } from "./approved";
 import { fetchAttestation, verifyEnclaveAttestation } from "./attestation";
 import { b64urlToBytesStrict, hexToBytesStrict } from "./bytes";
+import { assistantName } from "./config";
 import { fetchCollateral } from "./dcap";
 import {
   err,
@@ -66,6 +67,7 @@ export async function runAttestationCheck(
     ephPub,
     verified: verified.value,
     measurementId: approved.id,
+    assistant: assistantName(att.value.assistant)!,
   }) as unknown as VerifiedEnclave;
   VERIFIED_ENCLAVES.add(enclave);
   return ok(enclave);

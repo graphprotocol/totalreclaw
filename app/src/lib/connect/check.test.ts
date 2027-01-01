@@ -69,6 +69,7 @@ describe("runAttestationCheck", () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.value.measurementId).toBe("test");
+    expect(r.value.assistant).toBe("Grok");
     expect(() => assertVerified(r.value)).not.toThrow();
     // A copy is not the checked server.
     expect(() => assertVerified({ ...r.value } as VerifiedEnclave)).toThrow();

@@ -75,7 +75,7 @@ export interface MockEnclave {
 const hexOf = (text: string) => Buffer.from(text).toString("hex");
 
 export function buildMockEnclave(
-  opts: { composeHashInEvents?: string; bindCs?: string; storageEncrypted?: string | null } = {},
+  opts: { composeHashInEvents?: string; bindCs?: string; storageEncrypted?: string | null; assistant?: string } = {},
 ): MockEnclave {
   const ephPub = x25519.getPublicKey(MOCK_ENCLAVE_SECRET);
   const storage = opts.storageEncrypted === undefined ? "1" : opts.storageEncrypted;
@@ -96,6 +96,7 @@ export function buildMockEnclave(
     os_image_hash: MOCK_OS_IMAGE_HASH,
     eph_pub: Buffer.from(ephPub).toString("base64url"),
     nonce: Buffer.from(MOCK_NONCE).toString("base64url"),
+    assistant: opts.assistant ?? "grok",
   };
   const quoteCheck: QuoteCheck = {
     tcb: "UpToDate",

@@ -9,7 +9,7 @@
  * Whether that version is approved is checked in check.ts. All fail closed.
  */
 import { sha256 } from "@noble/hashes/sha256";
-import { enclaveBaseUrl } from "./config";
+import { assistantName, enclaveBaseUrl } from "./config";
 import { verifyQuote, type Collateral } from "./dcap";
 import { parseEventLog, replayRtmr3 } from "./rtmr3";
 import { b64urlToBytesStrict, bytesEqual, concatBytes, hexToBytesStrict, toHex } from "./bytes";
@@ -60,7 +60,10 @@ export function parseAttestationResp(json: unknown): Result<AttestationResp, Ver
   const nonce = str("nonce") ?? "";
   if (!b64urlToBytesStrict(nonce, 32)) return bad("nonce");
 
-  return ok({ quote, event_log, compose_hash, os_image_hash, eph_pub, nonce });
+  const assistant = str("assistant") ?? "";
+  if (!assistantName(assistant)) return bad("assistant");
+
+  return ok({ quote, event_log, compose_hash, os_image_hash, eph_pub, nonce, assistant });
 }
 
 /** `GET https://{host}/connect/{cs}/attestation`. */

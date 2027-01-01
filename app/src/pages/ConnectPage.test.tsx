@@ -181,6 +181,7 @@ describe("before anything is asked", () => {
     await act(async () => root.render(<ConnectPage profile={MOCK_PROFILE} goTo={goTo} />));
     expect(window.location.hash).toBe("");
     expect(host.textContent).toContain(T.CHECKING);
+    expect(host.textContent).toContain(T.TITLE_BEFORE_CHECK);
     expect(host.querySelector("textarea")).toBeNull();
     expect(host.querySelector("button")).toBeNull();
     await act(async () => answer(new Response("down", { status: 502 })));
@@ -190,7 +191,7 @@ describe("before anything is asked", () => {
   it("shows what the assistant will be able to do, always", async () => {
     await open();
     await until(T.CONNECT);
-    for (const s of [T.TITLE, T.WHAT_IT_CAN_DO, T.NOT_END_TO_END, T.ONLY_IF_YOU_STARTED]) {
+    for (const s of [T.title("Grok"), T.whatItCanDo("Grok"), T.notEndToEnd("Grok"), T.onlyIfYouStarted("Grok")]) {
       expect(host.textContent).toContain(s);
     }
     expect(h.getPrfSecret).not.toHaveBeenCalled();
@@ -377,9 +378,9 @@ describe("with a typed phrase", () => {
   });
 
   it.each([
-    [409, T.ALREADY_CONNECTED],
-    [410, T.TOOK_TOO_LONG],
-    [400, T.CONNECT_FAILED],
+    [409, T.alreadyConnected("Grok")],
+    [410, T.tookTooLong("Grok")],
+    [400, T.connectFailed("Grok")],
   ])("the server's %s ends with its sentence", async (completeStatus, sentence) => {
     await open({ server: { completeStatus } });
     await submit();
@@ -437,8 +438,8 @@ describe("when sending goes wrong", () => {
     await until(T.UNREACHABLE);
     drop = false;
     await press(T.CONNECT);
-    await until(T.CONNECT_FAILED);
-    expect(host.textContent).not.toContain(T.ALREADY_CONNECTED);
+    await until(T.connectFailed("Grok"));
+    expect(host.textContent).not.toContain(T.alreadyConnected("Grok"));
   });
 
   it("an error while encrypting ends in a sentence, not in 'Connecting…'", async () => {
@@ -448,7 +449,7 @@ describe("when sending goes wrong", () => {
     });
     await open();
     await connect();
-    await until(T.CONNECT_FAILED);
+    await until(T.connectFailed("Grok"));
     expect(host.textContent).not.toContain(T.CONNECTING);
     seal.mockRestore();
   });
@@ -469,9 +470,24 @@ describe("when sending goes wrong", () => {
 });
 
 describe("the assistant's name", () => {
-  it("is in one setting, not in the texts or the page", () => {
+  it("is the one the server says, from the page's list", async () => {
+    const muse = buildMockEnclave({ assistant: "muse" });
+    await open({ server: { attestation: () => new Response(JSON.stringify(muse.att)) } });
+    await until(T.title("Muse"));
+    expect(host.textContent).toContain(T.notEndToEnd("Muse"));
+    expect(host.textContent).not.toContain("Grok");
+  });
+
+  it("a server that names another assistant is refused", async () => {
+    const other = buildMockEnclave({ assistant: "Somebody" });
+    await open({ server: { attestation: () => new Response(JSON.stringify(other.att)) } });
+    await until(T.CHECK_FAILED);
+    expect(host.textContent).not.toContain("Somebody");
+  });
+
+  it("is in the list, not in the texts or the page", () => {
     for (const file of ["src/lib/connect/texts.ts", "src/pages/ConnectPage.tsx"]) {
-      expect(readFileSync(resolve(__dirname, "../..", file), "utf8")).not.toMatch(/grok/i);
+      expect(readFileSync(resolve(__dirname, "../..", file), "utf8")).not.toMatch(/grok|muse/i);
     }
   });
 });

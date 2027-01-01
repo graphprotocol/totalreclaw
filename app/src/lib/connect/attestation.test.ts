@@ -67,6 +67,8 @@ describe("parseAttestationResp", () => {
     ["compose_hash", "zz"],
     ["quote", "xyz"],
     ["event_log", 5],
+    ["assistant", "claude"],
+    ["assistant", undefined],
   ])("rejects a bad %s", (field, value) => {
     const { att } = buildMockEnclave();
     const r = parseAttestationResp({ ...att, [field]: value });
