@@ -178,7 +178,9 @@ def _client_from_row(client_id: str, row: sqlite3.Row) -> OAuthClient | None:
     try:
         uris = json.loads(row["redirect_uris"])
         metadata = json.loads(row["metadata"])
-    except ValueError:
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(uris, list) or not isinstance(metadata, dict):
         return None
     allowed = tuple(uri for uri in uris if isinstance(uri, str) and redirect_uri_allowed(uri))
     if not allowed:

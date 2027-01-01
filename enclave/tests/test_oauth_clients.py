@@ -230,3 +230,13 @@ async def test_a_full_store_drops_the_oldest_unused_client_and_never_a_connected
     others = [await register() for _ in range(5)]
     kept = {client_id for client_id in (connected, *others) if await clients.get(client_id) is not None}
     assert kept == {connected, *others[-3:]}
+
+
+@pytest.mark.parametrize("change", ["redirect_uris = '7'", "metadata = '[]'", "metadata = 'x'"])
+async def test_a_client_row_that_is_not_ours_is_an_unknown_client(
+    db: Database, clock: FixedClock, change: str
+) -> None:
+    clients = registry(db, clock)
+    client_id = (await clients.register(validate_registration(registration())))["client_id"]
+    await db.execute(f"UPDATE oauth_clients SET {change}")
+    assert await clients.get(client_id) is None

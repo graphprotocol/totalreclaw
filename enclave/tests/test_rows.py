@@ -6,11 +6,13 @@ from typing import Any
 
 import pytest
 
-from tests.oauth_support import events, insert_vault, signed_rows
+from tests.oauth_support import FixedRoot, events, insert_vault, signed_rows
 from tests.support import VAULT_A, VAULT_B
+from totalreclaw_enclave.audit import AuditLogger
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.db import Database
 from totalreclaw_enclave.rows import SIGNED_COLUMNS, TOKEN_EPOCH, Row, SignedRows, row_message
+from totalreclaw_enclave.sealing import EnclaveSealer, SealingNotReady
 
 
 async def read(db: Database, rows: SignedRows, vault_id: str = VAULT_A) -> Row | None:
@@ -101,3 +103,23 @@ async def test_no_way_to_write_an_unknown_column(db: Database, clock: FixedClock
         await db.run(lambda conn: rows.insert(conn, "vaults", {"note": "x"}))
     with pytest.raises(ValueError, match="unknown column"):
         await db.run(lambda conn: rows.update(conn, "vaults", row, vault_id=VAULT_B))
+
+
+async def test_without_the_root_an_unknown_row_is_not_reported_as_missing(
+    db: Database, clock: FixedClock
+) -> None:
+    rows = SignedRows(EnclaveSealer(FixedRoot()), AuditLogger(db, clock))
+    with pytest.raises(SealingNotReady):
+        await read(db, rows)
+
+
+async def test_the_database_does_not_decide_which_row_answers(db: Database, clock: FixedClock) -> None:
+    """A genuine row that the database gives for another key is not an answer."""
+    await insert_vault(db, VAULT_A, clock.now())
+    columns = ", ".join((*SIGNED_COLUMNS["vaults"][1:], "row_mac"))
+    await db.execute("ALTER TABLE vaults RENAME TO kept")
+    await db.execute(f"CREATE TABLE vaults (vault_id TEXT COLLATE NOCASE, {columns})")
+    await db.execute("INSERT INTO vaults SELECT * FROM kept")
+    rows, other = signed_rows(db, clock), VAULT_A.upper()
+    assert await db.fetchone("SELECT 1 FROM vaults WHERE vault_id = ?", (other,)) is not None
+    assert await read(db, rows) is not None and await read(db, rows, other) is None

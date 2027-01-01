@@ -22,6 +22,7 @@ import logging
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from totalreclaw_enclave.audit import AuditLogger
@@ -155,20 +156,38 @@ class SignedRows:
         )
         return changed
 
-    def read(self, conn: sqlite3.Connection, table: str, where: str, params: tuple[Value, ...]) -> list[Row]:
-        """The rows that match ``where`` (a constant) and that this server wrote."""
+    def read(
+        self,
+        conn: sqlite3.Connection,
+        table: str,
+        match: Mapping[str, Value],
+        also: str = "1",
+        params: Mapping[str, Value] = MappingProxyType({}),
+    ) -> list[Row]:
+        """The rows that this server wrote and whose columns equal ``match``.
+
+        ``match`` is compared again after the code is checked: the database only
+        finds rows, it does not decide which row answers the question. ``also``
+        (a constant, with named ``params``) leaves rows out and decides nothing.
+        """
+        self._sealer.row_mac(b"")  # without the root "no such row" would be a guess
         names = ", ".join((*SIGNED_COLUMNS[table], "row_mac"))
+        where = " AND ".join((*(f"{name} = :{name}" for name in match), f"({also})"))
         good: list[Row] = []
-        for found in conn.execute(f"SELECT {names} FROM {table} WHERE {where}", params).fetchall():
+        for found in conn.execute(
+            f"SELECT {names} FROM {table} WHERE {where}", {**params, **match}
+        ).fetchall():
             row = {name: found[name] for name in SIGNED_COLUMNS[table]}
-            if hmac.compare_digest(self._mac(table, row), found["row_mac"]):
+            if hmac.compare_digest(self._mac(table, row), found["row_mac"]) and all(
+                row[name] == value for name, value in match.items()
+            ):
                 good.append(row)
             else:
                 self._report(conn, table, str(row[_KEY_COLUMN[table]]))
         return good
 
     def read_one(self, conn: sqlite3.Connection, table: str, key: str) -> Row | None:
-        rows = self.read(conn, table, f"{_KEY_COLUMN[table]} = ?", (key,))
+        rows = self.read(conn, table, {_KEY_COLUMN[table]: key})
         return rows[0] if rows else None
 
     def _report(self, conn: sqlite3.Connection, table: str, key: str) -> None:
