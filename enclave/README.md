@@ -105,7 +105,15 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 - **Storage.** Tokens and codes are stored as SHA-256, in signed rows.
 - **503.** While the root is not loaded, `/mcp` and the sign-in endpoints that need it answer `503`, never `401`.
 
-The connect page and the endpoints that it calls are not built yet.
+## Connect page
+
+`connect.py` has the routes that the connect page of the vault app calls. The contract is `docs/specs/totalreclaw/hosted-connect.md`.
+
+- `GET /connect/{cs}/attestation` gives a quote over the one-time key of the session, `POST /connect/{cs}/complete` takes the vault's keys encrypted to that key. Only `ENCLAVE_SPA_ORIGIN` may read the answers.
+- The vault is calculated from the signing key. The chain must be the one of the environment. A bundle with the owner key needs `ENCLAVE_ALLOW_OWNER_EOA=1`.
+- The keys are stored sealed, and deleted within about 10 minutes when no connection and no open sign-in uses them.
+- `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Another environment does not start yet, because the quote of the machine is not built.
+- `tests/connect_page.py` does what the page does, for tests and local runs.
 
 ## Invariants every change must keep
 

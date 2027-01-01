@@ -17,6 +17,7 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from tests.support import VAULT_A
+from totalreclaw_enclave.attestation import Quote
 from totalreclaw_enclave.audit import AuditLogger
 from totalreclaw_enclave.clock import FixedClock, SystemClock
 from totalreclaw_enclave.db import Database
@@ -44,6 +45,18 @@ class FixedRoot:
 
     async def get_root(self) -> bytearray:
         return bytearray(range(32))
+
+
+class FixedAttestor:
+    """Repeats the report data, and is accepted in every environment."""
+
+    kind = "tdx"
+
+    async def quote(self, report_data: bytes) -> Quote:
+        return Quote(b"test" + report_data, "[]")
+
+    async def collateral(self) -> dict[str, str]:
+        return {"tcb_info": "{}"}
 
 
 SEALER = EnclaveSealer(FixedRoot())
@@ -90,7 +103,7 @@ def registration(**overrides: Any) -> dict[str, Any]:
 
 def build_oauth_app(settings: Settings, clock: FixedClock) -> Starlette:
     """The complete service over the test root."""
-    return service_app(settings, FixedRoot(), clock=clock)
+    return service_app(settings, FixedRoot(), FixedAttestor(), clock=clock)
 
 
 def app_deps(app: Starlette) -> Deps:

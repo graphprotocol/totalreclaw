@@ -155,7 +155,9 @@ class SignedRows:
         )
         return changed
 
-    def read(self, conn: sqlite3.Connection, table: str, where: str, params: tuple[Value, ...]) -> list[Row]:
+    def read(
+        self, conn: sqlite3.Connection, table: str, where: str, params: tuple[Value, ...] | dict[str, Value]
+    ) -> list[Row]:
         """The rows that match ``where`` (a constant) and that this server wrote."""
         names = ", ".join((*SIGNED_COLUMNS[table], "row_mac"))
         good: list[Row] = []

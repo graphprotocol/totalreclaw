@@ -325,6 +325,34 @@ class TokenService:
 
         return await self._db.run(tx)
 
+    async def sweep_vaults(self) -> int:
+        """Delete the keys of every vault that no connection and no open sign-in uses. Returns the count.
+
+        The row of a stopped vault stays, without its keys: the stop must hold.
+        """
+        now = self._clock.now()
+        unused = (
+            "vault_id NOT IN (SELECT vault_id FROM tokens WHERE revoked_at IS NULL AND expires_at > :now)"
+            " AND vault_id NOT IN (SELECT vault_id FROM auth_codes WHERE used = 0 AND expires_at > :now)"
+            " AND vault_id NOT IN (SELECT vault_id FROM connect_sessions"
+            " WHERE vault_id IS NOT NULL AND status = 'completed' AND expires_at > :now)"
+        )
+
+        def tx(conn: sqlite3.Connection) -> int:
+            gone = conn.execute(
+                f"DELETE FROM vaults WHERE stopped_at IS NULL AND {unused}", {"now": now}
+            ).rowcount
+            kept = self._rows.read(
+                conn, "vaults", f"stopped_at IS NOT NULL AND sealed_bundle <> x'' AND {unused}", {"now": now}
+            )
+            for row in kept:
+                self._rows.update(conn, "vaults", row, sealed_bundle=b"")
+            if gone or kept:
+                self._audit.write(conn, "vault.keys.deleted", details={"count": gone + len(kept)})
+            return int(gone) + len(kept)
+
+        return await self._db.run(tx)
+
     async def sweep(self) -> int:
         """Delete tokens expired, replaced or revoked more than ``TOKEN_ROW_RETENTION_S`` ago."""
         cutoff = self._clock.now() - TOKEN_ROW_RETENTION_S

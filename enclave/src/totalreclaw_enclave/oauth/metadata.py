@@ -27,7 +27,7 @@ from totalreclaw_enclave.settings import Settings
 AUTHORIZATION_SERVER_METADATA_PATH: Final = "/.well-known/oauth-authorization-server"
 PROTECTED_RESOURCE_METADATA_MCP_PATH: Final = PROTECTED_RESOURCE_METADATA_PATH + MCP_PATH
 AUTHORIZE_PATH: Final = "/oauth/authorize"
-AUTHORIZE_CONTINUE_PATH: Final = "/oauth/authorize/continue"  # served by ENC-12
+AUTHORIZE_CONTINUE_PATH: Final = "/oauth/authorize/continue"  # connect.py
 TOKEN_PATH: Final = "/oauth/token"
 REGISTER_PATH: Final = "/oauth/register"
 REVOKE_PATH: Final = "/oauth/revoke"
