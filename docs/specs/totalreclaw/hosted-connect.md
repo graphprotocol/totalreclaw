@@ -163,7 +163,7 @@ the `Authorization` header and `DELETE`.
 |---|---|
 | `POST /connections/challenge` `{}` | 200 `{"v":1,"nonce":"<base64url, 22 to 64 characters, one use, 5 minutes>"}` |
 | `POST /connections/session` `{"v":1,"owner":"0x…","nonce":"…","signature":"0x…"}` | 200 `{"v":1,"token":"<base64url>","expires_in":300}`, else 401; 503 `{"error":"busy"}`: try again in a moment |
-| `GET /connections` with `Authorization: Bearer <token>` | 200 `{"connections":[{"id":"…","assistant":"grok","connected_at":<unix seconds>,"last_used_at":<unix seconds>}]}`, newest first, else 401 |
+| `GET /connections` with `Authorization: Bearer <token>` | 200 `{"connections":[{"id":"…","assistant":"grok","connected_at":<unix seconds>,"last_used_at":<unix seconds>}]}`, newest first, else 401. `last_used_at` is the last refresh of its token, up to an hour old |
 | `DELETE /connections/<id>` with the same header | 204; 404 if it is gone; else 401 |
 
 When a nonce was used for a vault, every older one is void for it.
@@ -214,7 +214,13 @@ read their answers.
    Answers: `{"stopped":true,"ended":<number>}` and `{"stopped":false}`.
 
 A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
-`not_signed_by_the_operator`. 503 `busy`: try again in a moment.
+`not_signed_by_the_operator`. The checks of these orders have their own line, so
+the owners' requests never make them wait. 429, 502, 503 and 504 can come from the
+proxy in front: ask for a new nonce and try again.
+
+After a stop, and after the last connection ended, a call that runs gives no answer
+with memories, and a change that waits is not made. Only a save that is being sent
+at that moment can still land.
 
 An invitation code is ordered with a nonce from the same challenge:
 `POST /operator/invitation` with `{"v":1,"nonce","signature"}` answers

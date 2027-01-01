@@ -48,7 +48,8 @@ CLOSE_WAIT_S: Final = 15.0
 END_WAIT_S: Final = 75.0
 # A call goes on when its host hangs up, so the limit of the endpoint does not count it any more.
 MAX_CALLS: Final = 24
-# Sessions whose keys are deleted and that wait for their last call. Above it no new one starts.
+# Sessions whose keys are deleted and that wait for their last call. Above it a new one starts only
+# while fewer sessions are open than there may be vaults, and these.
 MAX_ENDING: Final = 4
 
 NOT_CONNECTED: Final = "This vault is not connected any more. The user can connect TotalReclaw again in the settings of this app."
@@ -88,6 +89,8 @@ class VaultSession:
         except TimeoutError:
             raise ToolError(BUSY) from None
         try:
+            if self.ending:  # it waited while the keys were deleted
+                raise ToolError(NOT_CONNECTED)
             yield
         finally:
             self._writing.release()
@@ -164,7 +167,8 @@ class Sessions:
         return await self._deps.db.run(read) or None
 
     async def _start(self, vault_id: str) -> VaultSession:
-        if sum(session.ending for session in self._open.values()) >= MAX_ENDING:
+        ending = sum(session.ending for session in self._open.values())
+        if ending >= MAX_ENDING and len(self._open) >= self._settings.max_vaults + MAX_ENDING:
             raise ToolError(TOO_MANY)
         sealed = await self._sealed(vault_id)
         if sealed is None:
