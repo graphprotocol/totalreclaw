@@ -177,11 +177,14 @@ class PendingStoreQueue:
         self._unreleased: set[tuple[str, str]] = set()
 
     @classmethod
-    def for_owner(cls, owner: str, encryption_key: bytes) -> "PendingStoreQueue":
+    def for_owner(
+        cls, owner: str, encryption_key: bytes, state_dir: Optional[Path] = None
+    ) -> "PendingStoreQueue":
         name = re.sub(r"[^0-9a-z]", "", (owner or "default").lower()) or "default"
+        directory = state_dir or _state_dir()
         return cls(
-            _state_dir() / f"pending-store-{name}.sealed", encryption_key, owner,
-            legacy_path=_state_dir() / f"pending-store-{name}.enc",
+            directory / f"pending-store-{name}.sealed", encryption_key, owner,
+            legacy_path=directory / f"pending-store-{name}.enc",
         )
 
     @property

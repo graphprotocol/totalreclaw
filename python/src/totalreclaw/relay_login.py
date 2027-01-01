@@ -13,6 +13,7 @@ and calls that find no token wait for one shared sign-in.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import atexit
 import concurrent.futures
 import json
@@ -98,6 +99,10 @@ def error_code(resp: Any) -> Optional[str]:
     return code if isinstance(code, str) else None
 
 
+class SignInClosed(RuntimeError):
+    """The client that held this sign-in is closed."""
+
+
 def can_sign() -> bool:
     """False with a core from before sign-in."""
     return callable(getattr(totalreclaw_core, "sign_login", None))
@@ -112,7 +117,13 @@ class RelayLogin:
         smart_account: Optional[str] = None,
         headers: Optional[Callable[[], dict]] = None,
         http: Optional[Callable[[], Awaitable[httpx.AsyncClient]]] = None,
+        strict: bool = False,
     ):
+        #: Never the recovery key: no sign-in is an error.
+        self._strict = strict
+        self._closed = False
+        #: The token of this login that is in ``_open``.
+        self._held: Optional[str] = None
         self.relay_url = relay_url.rstrip("/")
         self.recovery_key_hex = recovery_key_hex
         self._signing_key = signing_key
@@ -131,6 +142,10 @@ class RelayLogin:
         self._retry_at = 0.0
         # The sign-in under way: (future, start time).
         self._flight: Optional[tuple] = None
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     def __repr__(self) -> str:
         return f"<RelayLogin {self.kind}>"
@@ -169,6 +184,25 @@ class RelayLogin:
                 self._token = None
         with _open_lock:
             _open.pop(token, None)
+
+    async def close(self) -> None:
+        """Sign out. This login does not sign in again. A sign-in under way is
+        waited for, and signs its token out."""
+        with self._lock:
+            self._closed = True
+            self._token = None
+            flight = self._flight
+        if flight is not None and not flight[0].done():
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.shield(asyncio.wrap_future(flight[0])), REQUEST_TIMEOUT_S)
+        # Taken only now: a cancelled close() can be repeated.
+        with self._lock:
+            held, self._held = self._held, None
+        if held:
+            with _open_lock:
+                _open.pop(held, None)
+            await asyncio.to_thread(_log_out, held, self.relay_url, LOGOUT_TIMEOUT_S)
 
     async def send(
         self,
@@ -229,7 +263,12 @@ class RelayLogin:
             sending(True)  # may refuse: what it would send is forgotten by now
         return await request({**headers, "Authorization": value} if value else dict(headers))
 
+    def _stop_if_closed(self) -> None:
+        if self._closed:
+            raise SignInClosed("TotalReclaw: this client is closed")
+
     async def _current_token(self) -> Optional[str]:
+        self._stop_if_closed()
         if not self._able():
             if self._signing_key and self._smart_account and not self._said_old_core:
                 self._said_old_core = True
@@ -238,6 +277,7 @@ class RelayLogin:
             return None
         while True:
             with self._lock:
+                self._stop_if_closed()  # also for a caller that waited
                 now = self._clock()
                 token = self._token if now < self._expires_at else None
                 if token and now < self._refresh_at:
@@ -257,9 +297,10 @@ class RelayLogin:
             await self._wait(flight[0])
         try:
             return await self._sign_in(token)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, SignInClosed):
             raise
         except Exception as exc:
+            self._stop_if_closed()  # never the token being renewed
             if not isinstance(exc, MemoryServiceSilent):  # nothing was asked
                 self._note_failure(exc)
             if token:
@@ -347,6 +388,8 @@ class RelayLogin:
             headers = {"Content-Type": "application/json", **self._headers()}
             resp = await self._post("/v1/auth/challenge", None, headers)
             if resp.status_code == 404:
+                if self._strict:
+                    raise SignInFailed(resp, "no_sign_in", self.relay_url)
                 self._use_recovery_key("this relay has no sign-in")
                 return None
             self._stop_if_too_old(resp)
@@ -365,9 +408,12 @@ class RelayLogin:
                 signature = bytes(totalreclaw_core.sign_login(challenge, self._signing_key, self.relay_url))
             except (KeyError, TypeError, ValueError, OverflowError) as exc:
                 if _OTHER_RELAY in str(exc) or _BAD_RELAY_URL in str(exc):
+                    if self._strict:
+                        raise SignInFailed(resp, "other_relay_address", self.relay_url) from None
                     self._use_recovery_key("the relay signs in for another address than the configured one")
                     return None
                 raise SignInFailed(resp, "unusable_challenge", self.relay_url) from None
+            self._stop_if_closed()
             if current:
                 headers["Authorization"] = f"Bearer {current}"
             resp = await self._post(
@@ -395,16 +441,24 @@ class RelayLogin:
             raise SignInFailed(resp, "unusable_answer", self.relay_url) from None
         now = self._clock()
         with self._lock:
-            self._token = token
+            if self._closed:
+                closed = True
+            else:
+                closed = False
+                with _open_lock:
+                    if self._held:
+                        _open.pop(self._held, None)
+                    _open[token] = self.relay_url
+                    _sign_out_at_exit()
+                self._held = token
+            self._token = None if closed else token
             self._expires_at = now + life
             self._refresh_at = now + life * REFRESH_AT * random.uniform(0.95, 1.05)
             self._fallback_until = 0.0
             self._failure, self._failures, self._retry_at = None, 0, 0.0
-        with _open_lock:
-            if current:
-                _open.pop(current, None)
-            _open[token] = self.relay_url
-            _sign_out_at_exit()
+        if closed:
+            await asyncio.to_thread(_log_out, token, self.relay_url, LOGOUT_TIMEOUT_S)
+            self._stop_if_closed()
         return token
 
 
@@ -422,6 +476,17 @@ def _sign_out_at_exit() -> None:
         atexit.register(logout_all)
 
 
+def _log_out(token: str, url: str, timeout: float) -> None:
+    try:
+        httpx.post(
+            f"{url}/v1/auth/logout",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=timeout,
+        )
+    except Exception:  # noqa: BLE001 - the token ends by itself
+        pass
+
+
 def logout_all(timeout: float = LOGOUT_TIMEOUT_S) -> None:
     """Close the sessions of this process, when it ends.
     Best effort, *timeout* seconds at most, never an error."""
@@ -437,14 +502,7 @@ def logout_all(timeout: float = LOGOUT_TIMEOUT_S) -> None:
             left = end - time.monotonic()
             if left <= 0:
                 return
-            try:
-                httpx.post(
-                    f"{url}/v1/auth/logout",
-                    headers={"Authorization": f"Bearer {token}"},
-                    timeout=left,
-                )
-            except Exception:  # noqa: BLE001 - the token ends by itself
-                pass
+            _log_out(token, url, left)
 
     try:
         worker = threading.Thread(target=run, name="totalreclaw-logout", daemon=True)
