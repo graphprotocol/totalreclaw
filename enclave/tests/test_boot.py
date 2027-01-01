@@ -77,11 +77,9 @@ def test_main_wires_the_sealer_and_keys_the_audit_hash(
 
 
 def test_the_start_switches_the_reports_of_onnxruntime_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    from totalreclaw_enclave.__main__ import main
-
     monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "0")
     monkeypatch.setenv("ENCLAVE_ENV", "nowhere")
-    assert main() == 2 and os.environ["ORT_DISABLE_TELEMETRY"] == "1"
+    assert entry.main() == 2 and os.environ["ORT_DISABLE_TELEMETRY"] == "1"
 
 
 def test_onnxruntime_is_not_loaded_before_the_start() -> None:
