@@ -80,7 +80,7 @@ Case, spaces and hyphens do not matter; at most 64 characters.
 | 204 | held for this sign-in (also where the server asks for no codes) |
 | 403 `{"error":"invitation_not_valid"}` | the code is wrong, used, run out or held by another sign-in |
 | 429 `{"error":"too_many_tries"}` | 5 wrong codes in this session: start again in the assistant |
-| 503 `{"error":"full"}` | the server takes no more vaults now |
+| 503 `{"error":"full"}` | the server takes no more new vaults now; `/complete` without a code still takes a vault that the server has |
 | 404, 409 | as for `/complete` |
 
 A sign-in holds one code; a second valid one replaces it. A code is used up when a

@@ -86,4 +86,6 @@ def reserve(
 
 
 def use_up(conn: sqlite3.Connection, used: str) -> None:
-    conn.execute("DELETE FROM invitations WHERE code_hash = ?", (used,))
+    """Raises if the code is gone: the caller's transaction then stores nothing."""
+    if conn.execute("DELETE FROM invitations WHERE code_hash = ?", (used,)).rowcount != 1:
+        raise RuntimeError("the invitation to use up is gone")
