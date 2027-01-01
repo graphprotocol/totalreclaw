@@ -559,7 +559,27 @@ describe("phrase recovery on a device with no vault", () => {
     await click("Restore & enrol passkey");
     expect(host.querySelector("textarea")!.value).toBe(A);
     await click("Restore & enrol passkey");
-    expect(unlockWithPhrase.mock.calls).toEqual([[A, { reEnrol: true }], [A, { reEnrol: true }]]);
+    const restored = [A, { reEnrol: true, ask: expect.any(Function) }];
+    expect(unlockWithPhrase.mock.calls).toEqual([restored, restored]);
+  });
+
+  // The restore also reads the account's address from the relay first.
+  it("a refused passkey question is asked again in a press, without restoring anew", async () => {
+    const { UnlockPage } = await import("./UnlockPage");
+    const question = vi.fn().mockRejectedValueOnce(new DOMException("no", "NotAllowedError")).mockResolvedValue(undefined);
+    unlockWithPhrase.mockReset().mockImplementation(async (_phrase, { ask }) => ask(question));
+    await act(async () => root.render(<MemoryRouter key="unlock"><UnlockPage /></MemoryRouter>));
+    await click("I already have one");
+    await type(host.querySelector("textarea")!, A);
+    await click("Restore & enrol passkey");
+    // What goes on is the phrase that was sent: the box cannot say otherwise.
+    expect(host.querySelector("textarea")!.disabled).toBe(true);
+    await act(async () => {
+      button("Continue with passkey").click();
+      expect(question).toHaveBeenCalledTimes(2);
+    });
+    expect(unlockWithPhrase).toHaveBeenCalledTimes(1);
+    expect(text()).not.toContain("Continue with passkey");
   });
 
   for (const view of ["front", "recover"] as const) {

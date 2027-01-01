@@ -104,7 +104,7 @@ interface CryptoContextValue {
   /** Recovery fallback: re-enter phrase → re-derive (→ optionally re-enrol a passkey here). */
   unlockWithPhrase: (
     mnemonic: string,
-    opts?: { reEnrol?: boolean; chainId?: number; userName?: string },
+    opts?: { reEnrol?: boolean; chainId?: number; userName?: string; ask?: AskPasskey },
   ) => Promise<void>;
   /** A.2: transiently unwrap the master key to sign a UserOp. Throws until A.2. */
   withMasterKey: <T>(fn: (masterPriv: Uint8Array) => Promise<T>) => Promise<T>;
@@ -370,6 +370,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
   const unlockWithPhrase = useCallback<CryptoContextValue["unlockWithPhrase"]>(
     async (mnemonic, opts) => {
       const cid = opts?.chainId ?? DEFAULT_CHAIN_ID;
+      const ask: AskPasskey = opts?.ask ?? ((question) => question());
       const sk = await deriveSessionKeys(mnemonic, SERVER_URL, cid);
       let masterPriv: Uint8Array | null = null;
       let prfSecret: Uint8Array | null = null;
@@ -387,11 +388,11 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
         if (opts?.reEnrol) {
           if ((await assessPasskeySupport()) === "blocked") throw new PrfUnsupportedError();
           const userId = crypto.getRandomValues(new Uint8Array(16));
-          ({ credentialId } = await enrolPasskey({
-            userId,
-            userName: opts?.userName ?? passkeyUserName(sk.walletAddress),
-          }));
-          prfSecret = (await getPrfSecret({ credentialId })).prfSecret;
+          const made = await ask(() =>
+            enrolPasskey({ userId, userName: opts?.userName ?? passkeyUserName(sk.walletAddress) }),
+          );
+          credentialId = made.credentialId;
+          prfSecret = (await ask(() => getPrfSecret({ credentialId: made.credentialId }))).prfSecret;
           masterWrapSecret = deriveMasterWrapSecret(prfSecret);
         }
 

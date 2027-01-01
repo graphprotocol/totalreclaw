@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { entries, clear, set } from "idb-keyval";
+import type { AskPasskey } from "../lib/auth/passkey";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -26,8 +27,8 @@ const Grab = () => ((ctx = useCrypto()), null);
 
 // The two ways a phrase enters the app; both must leave nothing behind.
 describe.each([
-  ["bootstrap", () => ctx.bootstrap({ mnemonic: MNEMONIC })],
-  ["phrase recovery", () => ctx.unlockWithPhrase(MNEMONIC, { reEnrol: true })],
+  ["bootstrap", (ask?: AskPasskey) => ctx.bootstrap({ mnemonic: MNEMONIC, ask })],
+  ["phrase recovery", (ask?: AskPasskey) => ctx.unlockWithPhrase(MNEMONIC, { reEnrol: true, ask })],
 ] as const)("%s", (_name, enter) => {
 let root: Root;
 const requests: string[] = [];
@@ -106,11 +107,10 @@ it("no /v1/escrow request and no phrase in any request", () => {
   expect(bodies.join("\n")).not.toContain(MNEMONIC);
 });
 
-it.runIf(_name === "bootstrap")("runs both passkey questions through the page's `ask`", async () => {
+it("runs both passkey questions through the page's `ask`", async () => {
   await act(async () => ctx.forgetDevice());
   const asked = vi.fn();
-  const ask = <T,>(question: () => Promise<T>) => (asked(), question());
-  await act(async () => ctx.bootstrap({ mnemonic: MNEMONIC, ask }));
+  await act(async () => enter(<T,>(question: () => Promise<T>) => (asked(), question())));
   expect(asked).toHaveBeenCalledTimes(2);
 });
 
