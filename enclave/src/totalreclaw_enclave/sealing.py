@@ -92,6 +92,10 @@ class RootProviderError(SealingError):
     """No usable root provider (wrong environment, or an invalid root)."""
 
 
+class OtherRootError(RootProviderError):
+    """The database was sealed with another root."""
+
+
 _CODES: Final[dict[str, tuple[type[SealingError], str]]] = {
     "invalid_root": (RootProviderError, "the root provider returned an invalid root"),
     "invalid_vault_id": (SealingError, "vault_id must be 0x followed by 40 lowercase hex characters"),
@@ -303,7 +307,7 @@ async def _claim_database(db: Database, root_id: str) -> None:
         return bool(conn.execute("SELECT root_id FROM enclave_root").fetchone()[0] == root_id)
 
     if not await db.run(tx):
-        raise RootProviderError("this database belongs to another sealing root")
+        raise OtherRootError("this database belongs to another sealing root")
 
 
 def sealing_subsystem(sealer: EnclaveSealer) -> Subsystem:

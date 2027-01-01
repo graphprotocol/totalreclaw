@@ -48,9 +48,15 @@ def test_main_refuses_to_boot_without_the_machine(
     for name in ("ENCLAVE_COMPOSE_HASH", "ENCLAVE_OS_IMAGE_HASH"):
         monkeypatch.delenv(name)
     monkeypatch.setattr(machine, "SOCKET", tmp_path / "no.sock")
+    said: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(entry, "say_why", lambda *what: said.append(what))
     monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: pytest.fail("uvicorn must not start"))
     assert entry.main() == 2
     assert "dstack socket" in capsys.readouterr().err
+    for port in ("x", "0", "65536", "9" * 5000):
+        monkeypatch.setenv("ENCLAVE_PORT", port)
+        assert entry.main() == 2
+    assert said == [("machine", "127.0.0.1", 8080)] * 5
     assert not (tmp_path / "staging.sqlite3").exists()
 
 

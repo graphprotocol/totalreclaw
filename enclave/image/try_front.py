@@ -1,6 +1,6 @@
 """Use the front door as its clients do, and as somebody who wants to block it.
 
-python image/try_front.py <port of the front container> <host name>
+python image/try_front.py <port of the front container> <host name> [certificate | word <word>]
 """
 
 from __future__ import annotations
@@ -28,6 +28,11 @@ def tls(raw: socket.socket, name: str = HOST) -> ssl.SSLSocket:
 
 
 def ask(line: str, address: str = "192.0.2.1", headers: str = "", body: bytes = b"") -> tuple[int, str]:
+    head = whole_answer(line, address, headers, body).split(b"\r\n\r\n")[0].decode()
+    return int(head.split()[1]), head
+
+
+def whole_answer(line: str, address: str = "192.0.2.1", headers: str = "", body: bytes = b"") -> bytes:
     with tls(connect(address)) as s:
         length = f"Content-Length: {len(body)}\r\n" if body else ""
         s.sendall(
@@ -37,8 +42,7 @@ def ask(line: str, address: str = "192.0.2.1", headers: str = "", body: bytes = 
         with contextlib.suppress(OSError):
             while part := s.recv(65536):
                 answer += part
-    head = answer.split(b"\r\n\r\n")[0].decode()
-    return int(head.split()[1]), head
+    return answer
 
 
 def refused(raw: socket.socket, name: str = HOST) -> bool:
@@ -63,7 +67,25 @@ def wait_for_certificate() -> None:
     raise SystemExit("no certificate, or no service behind the front door")
 
 
+def wait_for_word(word: str) -> None:
+    """A service that cannot start says why, and nothing more."""
+    answer = b""
+    for _ in range(60):
+        with contextlib.suppress(OSError):
+            answer = whole_answer("GET /healthz")
+            if answer.startswith(b"HTTP/1.1 503 ") and answer.endswith(f'{{"status":"{word}"}}'.encode()):
+                break
+        time.sleep(1)
+    else:
+        raise SystemExit(f"not the word {word}: {answer!r}")
+    status, head = ask("POST /mcp")
+    assert status == 503 and "content-length: 0" in head.lower(), head
+
+
 def main() -> None:
+    if sys.argv[3:4] == ["word"]:
+        wait_for_word(sys.argv[4])
+        return
     wait_for_certificate()
     if sys.argv[3:] == ["certificate"]:
         print(ssl.DER_cert_to_PEM_cert(certificate()))

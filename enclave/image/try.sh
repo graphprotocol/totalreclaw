@@ -107,6 +107,19 @@ if "${compose[@]}" logs front | grep -E "connect/x|192\.0\.2"; then
   exit 1
 fi
 
+echo "== the word of a service that cannot start"
+data=/dstack/persistent/enclave
+"${compose[@]}" stop enclave
+sudo cp -a "$data" "$work/kept"
+sudo sh -c "rm -f $data/enclave.sqlite3-*; yes damaged | head -c 8192 > $data/enclave.sqlite3"
+"${compose[@]}" start enclave
+"${front[@]}" word storage
+"${compose[@]}" stop enclave
+sudo rm -rf "$data"
+sudo mv "$work/kept" "$data"
+"${compose[@]}" start enclave
+healthy
+
 echo "== two users and the operator, through the front door"
 # The container with the users is also the memory service and the chain, under their
 # real names. The service trusts no other certificate from here on.

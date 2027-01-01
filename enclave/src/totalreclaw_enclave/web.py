@@ -26,6 +26,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from totalreclaw_enclave import __version__
 from totalreclaw_enclave.deps import Deps, NotConfiguredError, build_deps
 from totalreclaw_enclave.settings import Settings
+from totalreclaw_enclave.start_failure import word_for
 from totalreclaw_enclave.subsystems import Subsystem
 
 # Named ``logger`` (not ``_log``): ruff's G/LOG rules only check logging calls
@@ -209,21 +210,29 @@ def create_app(
             routes.append(route)
 
     @asynccontextmanager
-    async def lifespan(_app: Starlette) -> AsyncIterator[dict[str, Any]]:
-        applied = await deps.db.open(now=deps.clock.now())
+    async def lifespan(app: Starlette) -> AsyncIterator[dict[str, Any]]:
+        started = False
         try:
-            await deps.audit.record(
-                "enclave.boot",
-                details={"env": settings.env, "version": __version__, "migrations_applied": len(applied)},
-            )
-            async with AsyncExitStack() as stack:
-                for subsystem in chosen:
-                    if subsystem.lifespan is not None:
-                        await stack.enter_async_context(subsystem.lifespan(settings, deps))
-                logger.info("enclave.started", extra={"env": settings.env, "subsystems": len(chosen)})
-                yield {}
-        finally:
-            await deps.db.close()
+            applied = await deps.db.open(now=deps.clock.now())
+            try:
+                await deps.audit.record(
+                    "enclave.boot",
+                    details={"env": settings.env, "version": __version__, "migrations_applied": len(applied)},
+                )
+                async with AsyncExitStack() as stack:
+                    for subsystem in chosen:
+                        if subsystem.lifespan is not None:
+                            await stack.enter_async_context(subsystem.lifespan(settings, deps))
+                    logger.info("enclave.started", extra={"env": settings.env, "subsystems": len(chosen)})
+                    started = True
+                    yield {}
+            finally:
+                await deps.db.close()
+        except Exception as exc:
+            if not started:
+                # The word only: the error holds on to everything that was in memory.
+                app.state.start_failure = word_for(exc)
+            raise
 
     app = Starlette(
         debug=False,
@@ -235,4 +244,5 @@ def create_app(
     app.router.redirect_slashes = False
     app.state.settings = settings
     app.state.deps = deps
+    app.state.start_failure = None
     return app
