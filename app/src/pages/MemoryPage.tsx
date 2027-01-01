@@ -6,6 +6,7 @@ import { useVault, useDeleteFact, usePinFact, useRetypeFact, useSetFactScope } f
 import { buildTimeline, importSourceOf, type SessionGroup } from "../lib/vault/timeline";
 import { buildMindGraph, SCOPES, type Scope } from "../lib/vault/mindmap";
 import { AppHeader } from "../components/AppHeader";
+import { usePasskeyPress } from "../components/usePasskeyPress";
 import { ClaimCard } from "../components/ClaimCard";
 import { Segmented } from "../components/memory/Segmented";
 import { SidePanel, type PanelView } from "../components/memory/SidePanel";
@@ -51,11 +52,12 @@ export function MemoryPage() {
   const [mode, setMode] = useState<Mode>("list");
   const [panel, setPanel] = useState<PanelView | null>(null);
   // A.2 curation: on-chain tombstone + pin/unpin + retype/set_scope. Wired
-  // into the Facts lens.
-  const del = useDeleteFact(keys);
-  const pin = usePinFact(keys);
-  const retype = useRetypeFact(keys);
-  const rescope = useSetFactScope(keys);
+  // into the Facts lens. Each is signed after requests to the relay.
+  const { ask, prompt } = usePasskeyPress();
+  const del = useDeleteFact(keys, ask);
+  const pin = usePinFact(keys, ask);
+  const retype = useRetypeFact(keys, ask);
+  const rescope = useSetFactScope(keys, ask);
 
   const [q, setQ] = useState("");
   const [scope, setScope] = useState<MemoryScope | null>(null);
@@ -346,6 +348,13 @@ export function MemoryPage() {
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Over the page: the card that was pressed can be far down the list. */}
+      {prompt && (
+        <div role="dialog" aria-modal="true" aria-label="Passkey" className="fixed inset-0 z-[60] flex items-end justify-center bg-ink/30 p-5 sm:items-center">
+          <div className="w-full max-w-md rounded-card bg-surface p-5 shadow-overlay">{prompt}</div>
         </div>
       )}
 
