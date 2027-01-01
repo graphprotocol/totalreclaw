@@ -315,7 +315,7 @@ def drop_account(sender: str, *, give_up: bool = False) -> Optional[str]:
             if queued:
                 raise AccountNotSettledError("a queued fact of this account is not saved")
         _sender_submission_locks.pop(key, None)
-        for table in (_pending, _stale, _landed_floor, _DATA_EDGE_REFRESHERS):
+        for table in (_pending, _stale, _landed_floor, _DATA_EDGE_REFRESHERS, _session_counters):
             table.pop(key, None)
         _sender_deployed.discard(key)
         if pending_store is not None:
@@ -882,18 +882,72 @@ async def _eth_get_code(
     )
 
 
+class SessionKey(bytes):
+    """The private key of a session key, where an owner key would be passed. It
+    signs the UserOp hash as it is, on the key's own nonce counter, and never
+    creates the account."""
+
+    def __repr__(self) -> str:
+        return "SessionKey(<redacted>)"
+
+
+class SessionKeyInactiveError(RuntimeError):
+    """The account no longer takes this key: it ended or was revoked."""
+
+
+#: account -> address of the session key whose nonce counter its writes use
+_session_counters: dict[str, str] = {}
+
+
+def use_session_key(sender: str, key_address: str) -> None:
+    """Writes of *sender* use the counter of this session key from now on."""
+    key = sender.lower()
+    if _session_counters.get(key, "").lower() != key_address.lower():
+        _landed_floor.pop(key, None)  # it was a number of another counter
+    _session_counters[key] = key_address
+
+
+async def session_key_active(
+    http: httpx.AsyncClient,
+    account: str,
+    key_address: str,
+    chain_id: int,
+    data_edge_address: str,
+) -> bool:
+    """Whether the account takes writes of this key to this contract, as the chain
+    says now. An account without the key list answers ``False``; a failed read
+    raises."""
+    data = "0x" + bytes(totalreclaw_core.encode_get_session_key(key_address)).hex()
+    try:
+        answer = await _eth_call(http, _rpc_url_for_chain(chain_id), account, data)
+        return totalreclaw_core.session_key_is_valid(
+            bytes.fromhex(answer[2:]), data_edge_address, int(time.time())
+        )
+    except ValueError:
+        return False
+
+
 async def get_nonce(
     http: httpx.AsyncClient,
     sender: str,
     chain_id: int,
     block: Optional[int] = None,
+    key_of: Optional[int] = None,
 ) -> int:
     """Get the next nonce for a Smart Account from the EntryPoint.
 
     Uses ``eth_call`` to ``EntryPoint.getNonce(sender, 0)`` via a public RPC.
     ``block`` pins the read to one block number (default: ``"latest"``).
+    ``key_of`` is a nonce whose counter is read instead of the one in use.
     """
-    calldata = f"0x{GET_NONCE_SELECTOR}{_pad32(sender)}{_encode_uint256(0)}"
+    if key_of is None:
+        counter = _session_counters.get(sender.lower())
+    else:
+        counter = "0x%040x" % (key_of >> 64) if key_of >> 64 else None
+    if counter is None:
+        calldata = f"0x{GET_NONCE_SELECTOR}{_pad32(sender)}{_encode_uint256(0)}"
+    else:
+        calldata = "0x" + bytes(totalreclaw_core.encode_session_nonce_call(sender, counter)).hex()
     rpc_url = _rpc_url_for_chain(chain_id)
     if block is None:
         result = await _eth_call(http, rpc_url, ENTRYPOINT_V07, calldata)
@@ -1132,7 +1186,9 @@ async def _fate_once(
     #    fake "dead".
     try:
         block = await _eth_block_number(http, ctx.rpc_url)
-        chain_nonce = await get_nonce(http, ctx.sender, ctx.chain_id, block=block)
+        # The counter of this record's own key, which may not be the one in use now.
+        own = {"key_of": nonce} if nonce >> 64 or ctx.sender.lower() in _session_counters else {}
+        chain_nonce = await get_nonce(http, ctx.sender, ctx.chain_id, block=block, **own)
     except Exception as e:
         if _is_shutdown_error(e):
             raise
@@ -1214,7 +1270,9 @@ def _apply_executed(
     sender: str, nonce: int, carried_factory: bool, success: Optional[bool]
 ) -> None:
     """Chain evidence that an op at ``nonce`` executed."""
-    _raise_floor(sender, nonce + 1)
+    counter = _session_counters.get(sender.lower())
+    if nonce >> 64 == (int(counter, 16) if counter else 0):
+        _raise_floor(sender, nonce + 1)
     if carried_factory or nonce > 0:
         # An executed op (even one whose inner call reverted) that carried the
         # factory deployed the account; any executed op above nonce 0 implies it.
@@ -1612,6 +1670,7 @@ async def _build_sign_send(
     send_fail_msg: str,
     att: dict,
     fact_ids: Optional[list[str]] = None,
+    data_edge_address: Optional[str] = None,
 ) -> str:
     """Steps 4-8 of the write: build, gas price, sponsor, sign, send.
 
@@ -1628,6 +1687,8 @@ async def _build_sign_send(
         "signature": _STUB_SIGNATURE,
     }
 
+    if not is_deployed and isinstance(eoa_private_key, SessionKey):
+        raise SessionKeyInactiveError("The account has no code. Connect again.")
     if not is_deployed:
         user_op["factory"] = SIMPLE_ACCOUNT_FACTORY
         user_op["factoryData"] = encode_factory_data(eoa_address)
@@ -1673,7 +1734,14 @@ async def _build_sign_send(
 
     # Hash and sign with the EOA key (Rust core; EIP-191 prefix applied there).
     user_op_hash = compute_user_op_hash(user_op, ENTRYPOINT_V07, ctx.chain_id)
-    user_op["signature"] = sign_user_op_hash(user_op_hash, eoa_private_key)
+    if isinstance(eoa_private_key, SessionKey):
+        signed = totalreclaw_core.sign_session_userop(
+            json.dumps({**user_op, "signature": "0x"}), ENTRYPOINT_V07, ctx.chain_id,
+            data_edge_address, bytes(eoa_private_key),
+        )
+        user_op["signature"] = "0x" + bytes(signed).hex()
+    else:
+        user_op["signature"] = sign_user_op_hash(user_op_hash, eoa_private_key)
     local_hash = "0x" + user_op_hash.hex()
     att["hash"] = local_hash
     # The block the op can first land in: fate lookups scan logs from here.
@@ -2040,7 +2108,7 @@ async def _submit_userop_once(
                         eoa_address=eoa_address, eoa_private_key=eoa_private_key,
                         call_data=call_data, nonce=nonce, is_deployed=is_deployed,
                         sponsor_fail_msg=sponsor_fail, send_fail_msg=send_fail, att=att,
-                        fact_ids=facts,
+                        fact_ids=facts, data_edge_address=data_edge_address,
                     )
                     sends += 1
                     sent = True
@@ -2088,6 +2156,22 @@ async def _submit_userop_once(
                         stage, nonce, chain_nonce, not is_deployed, att.get("hash"),
                         builds, _MAX_BUILD_ATTEMPTS, err_str[:200],
                     )
+                    # --- the account may have stopped taking the session key -
+                    ended = False
+                    if isinstance(eoa_private_key, SessionKey) and ("AA22" in err_str or "AA24" in err_str):
+                        try:
+                            ended = not await session_key_active(
+                                http, sender, _session_counters[key], chain_id, data_edge_address
+                            )
+                        except Exception as read:  # not known: the refusal stands as it is
+                            if _is_shutdown_error(read):
+                                raise
+                            logger.warning("session key read failed (%s)", type(read).__name__)
+                    if ended:
+                        refused = "This connection has ended. Connect again."
+                        if in_flight and not gone_confirmed:
+                            raise _ambiguous(f"An earlier send may have been stored. {refused}") from e
+                        raise SessionKeyInactiveError(refused) from e
                     # --- send stage: is the conflict OUR OWN op? ------------
                     if stage == "send":
                         ours_known = _is_already_known(err_str)
