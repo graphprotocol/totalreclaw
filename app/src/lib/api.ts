@@ -12,6 +12,7 @@ import {
   SubgraphFact,
 } from "./types";
 import { decryptBlob, encryptBlob } from "./crypto";
+import { readBlob, storedObject } from "./blob";
 import type { PinStatus } from "./types";
 import type { FactRow } from "./factId";
 import { lookupIds, selectFactRow, toPayloadId, toWriteId } from "./factId";
@@ -62,10 +63,17 @@ async function apiFetch<T>(
     throw (
       sessionRefusal(keys, response.status, body) ??
       (subgraph ? relayRefusal("subgraph", response.status, body) : null) ??
-      new ServiceError(subgraph ? "E2" : "E1", `API ${path} → ${response.status}: ${body}`)
+      new ServiceError(subgraph ? "E2" : "E1", `API ${path} → ${response.status}: ${body}`, response.status)
     );
   }
   return response.json() as Promise<T>;
+}
+
+/** The service said no (sign-in, limit, app too old): asking again will not help. */
+function isRefusal(error: unknown): boolean {
+  if (error instanceof ServiceError) return error.status === 401 || error.status === 403 || error.status === 429;
+  // A sentence of its own: the answer said what is wrong.
+  return error instanceof PageError;
 }
 
 /**
@@ -127,13 +135,12 @@ const FACT_FIELDS = `
       isActive`;
 
 const PAGE_QUERY = `
-  query VaultExport($owner: Bytes!, $first: Int!, $skip: Int!) {
+  query VaultExport($owner: Bytes!, $first: Int!, $after: String!) {
     facts(
-      where: { owner: $owner, isActive: true }
+      where: { owner: $owner, isActive: true, id_gt: $after }
       first: $first
-      skip: $skip
-      orderBy: createdAt
-      orderDirection: desc
+      orderBy: id
+      orderDirection: asc
     ) {${FACT_FIELDS}
     }
   }
@@ -142,13 +149,12 @@ const PAGE_QUERY = `
 // Full history (active + tombstoned/superseded) — powers Lineage + the Review
 // "changed" feed, which need the superseded versions the active view filters out.
 const PAGE_QUERY_ALL = `
-  query VaultHistory($owner: Bytes!, $first: Int!, $skip: Int!) {
+  query VaultHistory($owner: Bytes!, $first: Int!, $after: String!) {
     facts(
-      where: { owner: $owner }
+      where: { owner: $owner, id_gt: $after }
       first: $first
-      skip: $skip
-      orderBy: createdAt
-      orderDirection: desc
+      orderBy: id
+      orderDirection: asc
     ) {${FACT_FIELDS}
     }
   }
@@ -159,53 +165,101 @@ function subgraphOwner(keys: SessionKeys): string {
   return keys.walletAddress.toLowerCase();
 }
 
+/** The newest rows by block time. */
+const newestQuery = (includeInactive: boolean) => `
+  query VaultNewest($owner: Bytes!, $first: Int!) {
+    facts(
+      where: { owner: $owner${includeInactive ? "" : ", isActive: true"} }
+      first: $first
+      orderBy: timestamp
+      orderDirection: desc
+    ) {${FACT_FIELDS}
+    }
+  }
+`;
+
 const PAGE_SIZE = 1000; // Graph Studio caps `first` at 1000
+const RETRY_PAGE_SIZE = 100;
 
 /**
- * Fetch all active facts owned by the Smart Account via the relay's
- * subgraph proxy. Pagination via skip (deterministic ordering on createdAt).
+ * Fetch all active facts owned by the Smart Account via the relay's subgraph
+ * proxy, newest first. Pages by id, so a vault of any size is read whole. A page
+ * that cannot be read is an error, never a shorter vault. `onChanged` is called
+ * when more memories changed during the read than could be read again.
  */
 export async function exportAllFacts(
   keys: SessionKeys,
   onProgress?: (loaded: number, total: number | undefined) => void,
-  opts?: { includeInactive?: boolean },
+  opts?: { includeInactive?: boolean; onChanged?: () => void },
 ): Promise<RawFact[]> {
   const all: SubgraphFact[] = [];
-  let skip = 0;
+  let after = "";
   const query = opts?.includeInactive ? PAGE_QUERY_ALL : PAGE_QUERY;
 
-  for (;;) {
+  const read = async (q: string, variables: Record<string, unknown>): Promise<SubgraphFact[]> => {
     const subgraphResponse = await apiFetch<SubgraphResponse<{ facts: SubgraphFact[] }>>(
       "/v1/subgraph",
       keys,
       {
         method: "POST",
-        body: JSON.stringify({
-          query,
-          variables: {
-            owner: subgraphOwner(keys),
-            first: PAGE_SIZE,
-            skip,
-          },
-        }),
+        body: JSON.stringify({ query: q, variables: { owner: subgraphOwner(keys), ...variables } }),
       },
     );
-
     if (subgraphResponse.errors?.length) {
       throw new ServiceError("E2", `subgraph: ${subgraphResponse.errors.map((e) => e.message).join("; ")}`);
     }
+    const page = subgraphResponse.data?.facts;
+    if (!Array.isArray(page)) throw new ServiceError("E2", "subgraph: the answer holds no facts");
+    return page;
+  };
 
-    const page = subgraphResponse.data?.facts ?? [];
-    for (const fact of page) {
-      all.push(fact);
+  /** A page the index cannot serve is asked again, smaller. A refusal is not. */
+  const readSized = async (q: string, variables: Record<string, unknown>, size: number) => {
+    try {
+      return { page: await read(q, { ...variables, first: size }), size };
+    } catch (error) {
+      if (size === RETRY_PAGE_SIZE || isRefusal(error)) throw error;
+      return { page: await read(q, { ...variables, first: RETRY_PAGE_SIZE }), size: RETRY_PAGE_SIZE };
     }
-    onProgress?.(all.length, undefined);
+  };
 
-    if (page.length < PAGE_SIZE) break;
-    skip += PAGE_SIZE;
+  let pages = 0;
+  let size = PAGE_SIZE;
+  let firstPageNewest = 0;
+  for (;;) {
+    const answer = await readSized(query, { after }, size);
+    const page = answer.page;
+    size = answer.size;
+    // Only an empty page ends the read: a short one need not be the last.
+    if (page.length === 0) break;
+    const next = page[page.length - 1].id;
+    if (next <= after) throw new ServiceError("E2", "subgraph: the pages did not advance");
+    all.push(...page);
+    // Block times are compared with each other, never with this computer's clock.
+    if (pages === 0) firstPageNewest = Math.max(...page.map((f) => Number(f.timestamp)));
+    pages++;
+    onProgress?.(all.length, undefined);
+    after = next;
   }
 
-  return subgraphFactsToRawFacts(all, keys.walletAddress);
+  // Pages are read one after another. A memory replaced in between gets a new
+  // id that can sort before the pages already read: read the newest rows again.
+  if (pages > 1 || all.length >= size) {
+    const { page: newest, size: first } = await readSized(
+      newestQuery(!!opts?.includeInactive),
+      {},
+      PAGE_SIZE,
+    );
+    const have = new Set(all.map((f) => f.id));
+    all.push(...newest.filter((f) => !have.has(f.id)));
+    if (newest.length >= first && Math.min(...newest.map((f) => Number(f.timestamp))) > firstPageNewest) {
+      opts?.onChanged?.();
+    }
+  }
+
+  return subgraphFactsToRawFacts(all, keys.walletAddress).sort((a, b) =>
+    b.created_at.localeCompare(a.created_at),
+  );
 }
 
 /**
@@ -228,8 +282,10 @@ export function subgraphFactsToRawFacts(
 }
 
 function subgraphFactToRawFact(sf: SubgraphFact, owner: string): RawFact {
-  const createdAtMs = Number(sf.createdAt || sf.timestamp) * 1000;
-  const iso = Number.isFinite(createdAtMs)
+  // Zero is no date: the block time counts then.
+  const createdAtMs = (Number(sf.createdAt) || Number(sf.timestamp)) * 1000;
+  // A date no calendar has must not make the whole vault unreadable.
+  const iso = !Number.isNaN(new Date(createdAtMs).getTime())
     ? new Date(createdAtMs).toISOString()
     : new Date().toISOString();
   return {
@@ -267,46 +323,65 @@ function resolveType(claim: MemoryClaimV1, tags: string[]): MemoryTypeV1 | strin
  * types downstream are honest rather than casting blindly.
  */
 function normalizeClaim(raw: MemoryClaimV1): MemoryClaimV1 {
-  const source: MemorySource = MEMORY_SOURCES.includes(raw.source)
-    ? raw.source
-    : "external";
+  // A row of an older format has no source; an unknown one is not trusted.
+  const source: MemorySource | undefined =
+    raw.source === undefined || MEMORY_SOURCES.includes(raw.source) ? raw.source : "external";
   const scope: MemoryScope | undefined =
     raw.scope === undefined
       ? undefined
       : MEMORY_SCOPES.includes(raw.scope)
         ? raw.scope
         : "unspecified";
-  return { ...raw, source, scope };
+  return { ...raw, ...(source ? { source } : {}), scope } as MemoryClaimV1;
 }
 
-/** Decrypt all raw facts into VaultItems. Skips items that fail decryption. */
-export function decryptFacts(
+/** The hex of the text "tombstone", which clients write over a removed row. */
+const REMOVAL_MARKER = "746f6d6273746f6e65";
+const isRemovalStub = (hex: string): boolean => /^0*$/.test(hex) || hex.toLowerCase() === REMOVAL_MARKER;
+
+/**
+ * Decrypt all raw facts into VaultItems. `unreadable` counts the rows that could
+ * not be decrypted or hold no text: they must never vanish without a word.
+ */
+export function decryptVault(
   facts: RawFact[],
   keys: SessionKeys,
-): VaultItem[] {
+): { items: VaultItem[]; unreadable: number } {
   const items: VaultItem[] = [];
+  let unreadable = 0;
   for (const fact of facts) {
+    // What a removal leaves (nothing, zeros, or the marker) is not a memory.
+    if (isRemovalStub(fact.encrypted_blob)) continue;
     try {
       const plaintext = decryptBlob(fact.encrypted_blob, keys.encryptionKey);
-      const claim = normalizeClaim(JSON.parse(plaintext) as MemoryClaimV1);
+      const read = readBlob(plaintext);
+      if (read === "digest") continue;
+      const claim = normalizeClaim(read);
       const tags: string[] = claim.tags ?? [];
       items.push({
         id: fact.id,
         claim,
+        asStored: read,
         type: resolveType(claim, tags),
         pinned: claim.pin_status === "pinned",
         createdAt: memoryDate(claim, new Date(fact.created_at)),
         writtenAt: new Date(fact.updated_at),
+        recordDate: new Date(fact.created_at),
+        stored: storedObject(plaintext),
         rawBlob: fact.encrypted_blob,
         blindIndices: fact.blind_indices,
         decayScore: fact.decay_score,
         isActive: fact.is_active ?? true,
       });
     } catch {
-      // skip undecryptable facts silently (wrong key, corrupt, etc.)
+      unreadable++;
     }
   }
-  return items;
+  return { items, unreadable };
+}
+
+export function decryptFacts(facts: RawFact[], keys: SessionKeys): VaultItem[] {
+  return decryptVault(facts, keys).items;
 }
 
 // ---------------------------------------------------------------------------

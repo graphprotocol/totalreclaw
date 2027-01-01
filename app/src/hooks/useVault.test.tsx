@@ -34,7 +34,7 @@ let qc: QueryClient;
 let invalidate: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   qc = new QueryClient();
-  qc.setQueryData<VaultData>(VAULT_QUERY_KEY, { items: [item("a"), item("b"), item("c")], fetched: 3 });
+  qc.setQueryData<VaultData>(VAULT_QUERY_KEY, { items: [item("a"), item("b"), item("c")], unreadable: 0 });
   invalidate = vi.spyOn(qc, "invalidateQueries");
 });
 

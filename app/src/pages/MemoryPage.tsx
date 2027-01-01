@@ -47,7 +47,7 @@ export function MemoryPage() {
   const { keys } = useCrypto();
   const { data, isLoading, isError, error } = useVault(keys);
   const items = data?.items ?? [];
-  const fetched = data?.fetched ?? 0;
+  const unreadable = data?.unreadable ?? 0;
 
   const [mode, setMode] = useState<Mode>("list");
   const [panel, setPanel] = useState<PanelView | null>(null);
@@ -207,17 +207,21 @@ export function MemoryPage() {
           </p>
         )}
 
-        {!isLoading && !isError && groups.length === 0 && fetched > 0 && (
+        {!isLoading && !isError && groups.length > 0 && unreadable > 0 && (
+          <p role="alert" className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">
+            {unreadable} {unreadable === 1 ? "memory" : "memories"} could not be read and {unreadable === 1 ? "is" : "are"} not shown.
+          </p>
+        )}
+        {!isLoading && !isError && groups.length === 0 && unreadable > 0 && (
           <div className="mt-10 rounded-card bg-surface p-8 text-center shadow-soft">
             <h2 className="font-display text-xl font-semibold text-ink">Couldn’t read these memories</h2>
             <p className="mx-auto mt-2 max-w-md text-ink-muted">
-              Found {fetched} encrypted {fetched === 1 ? "entry" : "entries"} on-chain, but couldn’t decrypt them with this
-              key. That usually means a different recovery phrase, or memories written in an older format or on another chain
-              than this vault (this app reads Gnosis).
+              Found {unreadable} encrypted {unreadable === 1 ? "entry" : "entries"} on-chain, but couldn’t read {unreadable === 1 ? "it" : "them"} with this
+              key. The {unreadable === 1 ? "entry may be" : "entries may be"} damaged or written with another key.
             </p>
           </div>
         )}
-        {!isLoading && !isError && groups.length === 0 && fetched === 0 && (
+        {!isLoading && !isError && groups.length === 0 && unreadable === 0 && (
           <div className="mt-10 rounded-card bg-surface p-8 text-center shadow-soft">
             <h2 className="font-display text-xl font-semibold text-ink">No memories yet</h2>
             <p className="mx-auto mt-2 max-w-md text-ink-muted">
