@@ -175,7 +175,7 @@ class SignedRows:
         also: str = "1",
         params: Mapping[str, Value] = MappingProxyType({}),
     ) -> list[Row]:
-        """The rows that this server wrote and whose columns equal ``match``.
+        """The rows that this server wrote and whose columns equal ``match``, oldest first.
 
         ``match`` is compared again after the code is checked: the database only
         finds rows, it does not decide which row answers the question. ``also``
@@ -186,7 +186,7 @@ class SignedRows:
         where = " AND ".join((*(f"{name} = :{name}" for name in match), f"({also})"))
         good: list[Row] = []
         for found in conn.execute(
-            f"SELECT {names} FROM {table} WHERE {where}", {**params, **match}
+            f"SELECT {names} FROM {table} WHERE {where} ORDER BY rowid", {**params, **match}
         ).fetchall():
             row = {name: found[name] for name in SIGNED_COLUMNS[table]}
             if hmac.compare_digest(self._mac(table, row), found["row_mac"]) and all(

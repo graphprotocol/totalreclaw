@@ -17,7 +17,8 @@ and fetch the root lazily, never at construction.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from totalreclaw_enclave.audit import AuditLogger, VaultHasher, unkeyed_vault_hash
@@ -82,6 +83,12 @@ class Deps:
     sealer: Sealer | None = None
     # Access token -> vault for POST /mcp. None: every /mcp request gets 401.
     token_resolver: TokenResolver | None = None
+    # Called with a vault whose keys were just deleted.
+    on_vault_removed: list[Callable[[str], None]] = field(default_factory=list)
+
+    def vault_removed(self, vault_id: str) -> None:
+        for tell in self.on_vault_removed:
+            tell(vault_id)
 
     def require_root_provider(self) -> RootProvider:
         if self.root_provider is None:

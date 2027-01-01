@@ -5,17 +5,18 @@ and "The operator".
 
 The owner signs a nonce of this server with the owner key and gets a token of five
 minutes that lists the connections of that vault and ends them. It opens nothing
-else. The operator signs each order on its own, with the key of
-``ENCLAVE_OPERATOR_ADDRESS``, and gets no keys and no memories by it. The orders
-are: stop a vault, lift the stop, and make an invitation code.
+else. The operator signs each order on its own, action and vault included, with the
+key of ``ENCLAVE_OPERATOR_ADDRESS``, and gets no keys and no memories by it. The
+orders are: stop a vault, lift the stop, and make an invitation code.
 
-Nothing is stored for a nonce or a token: each carries a code that only this
+Nothing is stored for a new nonce or a token: each carries a code that only this
 process can make, so a flood of requests fills nothing and a restart voids all.
 Once a nonce was used for a vault, every older one is void for it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import itertools
@@ -59,28 +60,35 @@ OPERATOR_PATH: Final = "/operator"
 OPERATOR_CHALLENGE_PATH: Final = "/operator/challenge"
 OPERATOR_ACTIONS: Final = frozenset({"stop", "resume"})
 INVITATION_PATH: Final = "/operator/invitation"
-INVITATION_CHALLENGE_PATH: Final = "/operator/invitation/challenge"
 MAX_BODY_BYTES: Final = 2 * 1024
 _ACCOUNT: Final = re.compile(r"0x[0-9a-fA-F]{40}")
 _SIGNATURE: Final = re.compile(r"0x[0-9a-fA-F]{130}")
-_NONCE: Final = re.compile(r"[A-Za-z0-9_-]{62}")  # 46 bytes
-_NONCE_HEX: Final = re.compile(r"0x[0-9a-f]{92}")
+NONCE: Final = re.compile(r"[A-Za-z0-9_-]{62}")  # 46 bytes
 _TOKEN: Final = re.compile(r"Bearer ([A-Za-z0-9_-]{62})", re.IGNORECASE)
 _TOKEN_CODE_BYTES: Final = 20
+# A check takes some milliseconds of the processor: one at a time, and above this number 503.
+MAX_CHECKS_WAITING: Final = 16
+MAX_USED_KEPT: Final = 10_000
 
 
-def signer_of(server: str, owner: str, nonce: str, signature: str) -> str | None:
-    """Who signed the four lines of the contract (EIP-191), or ``None``."""
-    text = f"totalreclaw-connections-v1\nserver: {server}\nowner: {owner}\nnonce: {nonce}"
+def owner_text(server: str, owner: str, nonce: str) -> str:
+    return f"totalreclaw-connections-v1\nserver: {server}\nowner: {owner}\nnonce: {nonce}"
+
+
+def order_text(server: str, action: str, account: str, nonce: str) -> str:
+    return f"totalreclaw-operator-v1\nserver: {server}\naction: {action}\naccount: {account}\nnonce: {nonce}"
+
+
+def invitation_order(server: str, nonce: str) -> str:
+    return f"totalreclaw-operator-v1\nserver: {server}\naction: invite\nnonce: {nonce}"
+
+
+def signer_of(text: str, signature: str) -> str | None:
+    """Who signed this text (EIP-191), or ``None``."""
     try:
         return str(Account.recover_message(encode_defunct(text=text), signature=signature)).lower()
     except Exception:  # the library has no common error for a signature that fits no key
         return None
-
-
-def invitation_order(server: str, nonce: str) -> str:
-    """The lines the operator signs (EIP-191) for one invitation code."""
-    return f"totalreclaw-invitation-v1\nserver: {server}\nnonce: {nonce}"
 
 
 class Connections:
@@ -88,51 +96,64 @@ class Connections:
         self._deps = deps
         self._rows = SignedRows(deps.require_sealer(), deps.audit)
         self._host = urlsplit(settings.public_url).netloc
-        self._chain_id = settings.chain_id
         self._operator = settings.operator_address
         self._max_age_s = settings.grant_max_age_days * 86400
         self._key = secrets.token_bytes(32)
         self._numbers = itertools.count(1)
-        # (for what, vault) -> (number of the newest nonce used, when this can be forgotten)
-        self._used: dict[tuple[str, str], tuple[int, int]] = {}
+        # For what -> vault -> (number of the newest nonce used, when this can be forgotten), oldest first.
+        self._used: dict[str, dict[str, tuple[int, int]]] = {"owner": {}, "operator": {}}
+        self._checking = asyncio.Lock()
+        self._checks = 0
 
     def _code(self, *parts: str | int) -> bytes:
         return hmac.new(self._key, "|".join(map(str, parts)).encode("ascii"), hashlib.sha256).digest()
 
-    def _new_nonce(self, purpose: str) -> tuple[bytes, int]:
+    def challenge(self, purpose: str) -> dict[str, Any]:
         number, expiry = next(self._numbers), self._deps.clock.now() + CHALLENGE_TTL_S
         made = number.to_bytes(8, "big") + expiry.to_bytes(6, "big")
-        return made + self._code("nonce", purpose, number, expiry), expiry
+        return {"v": 1, "nonce": _b64url(made + self._code("nonce", purpose, number, expiry))}
 
-    def _number_of(self, purpose: str, nonce: bytes) -> tuple[int, int] | None:
-        """Number and end of a nonce that this process made for this, and that has not run out."""
+    def _number_of(self, purpose: str, text: str) -> int | None:
+        """Number of a nonce that this process made for this, and that has not run out."""
+        nonce = _from_b64url(text)
         number, expiry = int.from_bytes(nonce[:8], "big"), int.from_bytes(nonce[8:14], "big")
         genuine = hmac.compare_digest(nonce[14:], self._code("nonce", purpose, number, expiry))
-        return (number, expiry) if genuine and expiry > self._deps.clock.now() else None
+        return number if genuine and expiry > self._deps.clock.now() else None
 
-    def _take(self, use: str, account: str, number: int) -> bool:
+    def _take(self, purpose: str, account: str, number: int) -> bool:
         """Note the nonce as used. ``False`` if it, or a newer one, was used before."""
-        now = self._deps.clock.now()
-        if number <= self._used.get((use, account), (0, 0))[0]:
+        now, used = self._deps.clock.now(), self._used[purpose]
+        if number <= used.get(account, (0, 0))[0]:
             return False
-        self._used = {name: entry for name, entry in self._used.items() if entry[1] > now}
-        self._used[use, account] = (number, now + CHALLENGE_TTL_S)
+        used.pop(account, None)
+        used[account] = (number, now + CHALLENGE_TTL_S)
+        for oldest in list(itertools.takewhile(lambda name: used[name][1] <= now, used)):
+            del used[oldest]
+        if len(used) > MAX_USED_KEPT:
+            del used[next(iter(used))]
         return True
+
+    async def _signer_of(self, text: str, signature: str) -> str | None:
+        """Raises ``Refused`` (503) when too many wait."""
+        if self._checks >= MAX_CHECKS_WAITING:
+            raise Refused(503, "busy")
+        self._checks += 1
+        try:
+            async with self._checking:
+                return await asyncio.to_thread(signer_of, text, signature)
+        finally:
+            self._checks -= 1
 
     # -- the owner ---------------------------------------------------------------------------
 
-    def challenge(self) -> dict[str, Any]:
-        return {"v": 1, "nonce": _b64url(self._new_nonce("owner")[0])}
-
     async def session(self, owner: str, nonce: str, signature: str) -> dict[str, Any]:
         """Raises ``Refused`` (401) unless the key of ``owner`` signed a fresh nonce for this server."""
-        known = self._number_of("owner", _from_b64url(nonce))
-        if known is None or signer_of(self._host, owner, nonce, signature) != owner:
+        number = self._number_of("owner", nonce)
+        if number is None or await self._signer_of(owner_text(self._host, owner, nonce), signature) != owner:
             raise Refused(401, "not_signed_by_the_owner")
         account = str(totalreclaw_core.smart_account_address(owner)).lower()
-        found = await self._deps.db.fetchone("SELECT 1 FROM vaults WHERE vault_id = ?", (account,))
-        # Anybody can sign for a vault that is not here; that is not noted, and its token shows nothing.
-        if found is not None and not self._take("owner", account, known[0]):
+        # Anybody can sign for a vault that is not here; the token then shows nothing.
+        if not self._take("owner", account, number):
             raise Refused(401, "nonce_used")
         end = self._deps.clock.now() + SESSION_TTL_S
         code = self._code("token", account, end)[:_TOKEN_CODE_BYTES]
@@ -152,6 +173,8 @@ class Connections:
     async def list(self, account: str) -> dict[str, Any]:
         def tx(conn: sqlite3.Connection) -> dict[str, Any]:
             live = live_grants(conn, self._rows, account, self._deps.clock.now(), self._max_age_s)
+            # The oldest row comes first from the table; that decides between two of one second.
+            newest_first = sorted(reversed(live), key=lambda row: row["started_at"], reverse=True)
             return {
                 "connections": [
                     {
@@ -160,7 +183,7 @@ class Connections:
                         "connected_at": grant["started_at"],
                         "last_used_at": grant["refreshed_at"],
                     }
-                    for grant in sorted(live, key=lambda row: row["started_at"], reverse=True)
+                    for grant in newest_first
                 ]
             }
 
@@ -169,73 +192,52 @@ class Connections:
     async def end(self, account: str, grant_id: str) -> None:
         """End one connection; with the last one the keys go. Raises ``Refused`` (404) if it is gone."""
 
-        def tx(conn: sqlite3.Connection) -> bool:
+        def tx(conn: sqlite3.Connection) -> int | None:
             now = self._deps.clock.now()
             live = live_grants(conn, self._rows, account, now, self._max_age_s)
             grant = next((one for one in live if one["grant_id"] == grant_id), None)
             if grant is None:
-                return False
+                return None
             self._rows.update(conn, GRANTS, grant, ended_at=now)
             self._deps.audit.write(conn, "oauth.grant.ended", vault_id=account, details={"reason": "owner"})
             if len(live) == 1:
                 remove_vault(conn, self._rows, account)
-            return True
+                self._deps.audit.write(conn, "vault.keys.deleted", vault_id=account, details={"count": 1})
+            return len(live) - 1
 
-        if not await self._deps.db.run(tx):
+        left = await self._deps.db.run(tx)
+        if left is None:
             raise Refused(404, "no_connection")
+        if left == 0:
+            self._deps.vault_removed(account)
 
     # -- the operator ------------------------------------------------------------------------
 
-    def _order(self, account: str, nonce: str, expiry: int) -> dict[str, Any]:
-        """A sign-in challenge of the client library with this server as its domain."""
-        return {
-            "domain": self._host,
-            "chainId": self._chain_id,
-            "smartAccount": account,
-            "nonce": nonce,
-            "expiry": expiry,
-        }
-
-    def operator_challenge(self, action: str, account: str) -> dict[str, Any]:
-        """The same answer whether the vault is known here or not."""
-        nonce, expiry = self._new_nonce(f"{action}|{account}")
-        return self._order(account, "0x" + nonce.hex(), expiry)
-
-    async def operate(
-        self, action: str, account: str, nonce: str, expiry: int, signature: str
-    ) -> dict[str, Any]:
-        known = self._number_of(f"{action}|{account}", bytes.fromhex(nonce[2:]))
-        if known is None or known[1] != expiry:
+    async def operate(self, action: str, account: str, nonce: str, signature: str) -> dict[str, Any]:
+        """Raises ``Refused`` (403) unless the operator signed this action, this vault and a fresh nonce."""
+        number = self._number_of("operator", nonce)
+        if number is None:
             raise Refused(403, "ask_again")
-        order = json.dumps(self._order(account, nonce, expiry))
-        try:
-            signer = totalreclaw_core.recover_login_signer(order, bytes.fromhex(signature[2:])).lower()
-        except ValueError:
-            signer = None
-        if signer is None or signer != self._operator:
+        text = order_text(self._host, action, account, nonce)
+        if self._operator is None or await self._signer_of(text, signature) != self._operator:
             raise Refused(403, "not_signed_by_the_operator")
-        if not self._take("operator", account, known[0]):
+        if not self._take("operator", account, number):
             raise Refused(403, "ask_again")
-        return await self._deps.db.run(
-            lambda conn: self._stop(conn, account) if action == "stop" else self._resume(conn, account)
-        )
-
-    def invitation_challenge(self) -> dict[str, Any]:
-        return {"nonce": _b64url(self._new_nonce("invitation")[0])}
+        if action == "resume":
+            return await self._deps.db.run(lambda conn: self._resume(conn, account))
+        stopped = await self._deps.db.run(lambda conn: self._stop(conn, account))
+        self._deps.vault_removed(account)
+        return stopped
 
     async def invite(self, nonce: str, signature: str) -> dict[str, Any]:
         """One new invitation code. Raises ``Refused``."""
-        known = self._number_of("invitation", _from_b64url(nonce))
-        if known is None:
+        number = self._number_of("operator", nonce)
+        if number is None:
             raise Refused(403, "ask_again")
-        text = encode_defunct(text=invitation_order(self._host, nonce))
-        try:
-            signer = str(Account.recover_message(text, signature=signature)).lower()
-        except Exception:  # the library has no common error for a signature that fits no key
-            signer = None
+        signer = await self._signer_of(invitation_order(self._host, nonce), signature)
         if signer is None or signer != self._operator:
             raise Refused(403, "not_signed_by_the_operator")
-        if not self._take("invitation", "", known[0]):
+        if not self._take("operator", "invite", number):
             raise Refused(403, "ask_again")
 
         def tx(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -263,7 +265,7 @@ class Connections:
         row = self._rows.read_one(conn, "vaults", account)
         if stored is not None and (row is None or row["stopped_at"] is not None):
             conn.execute("DELETE FROM vaults WHERE vault_id = ?", (account,))
-            self._deps.audit.write(conn, "vault.resumed", vault_id=account)
+        self._deps.audit.write(conn, "vault.resumed", vault_id=account)
         return {"stopped": False}
 
 
@@ -277,7 +279,13 @@ def _from_b64url(text: str) -> bytes:
 
 def _assistant_of(conn: sqlite3.Connection, client_id: str) -> str | None:
     row = conn.execute("SELECT redirect_uris FROM oauth_clients WHERE client_id = ?", (client_id,)).fetchone()
-    return assistant_of(json.loads(row["redirect_uris"])) if row is not None else None
+    try:
+        stored = json.loads(row["redirect_uris"]) if row is not None else None
+    except ValueError:
+        return None
+    if not isinstance(stored, list) or not all(isinstance(uri, str) for uri in stored):
+        return None
+    return assistant_of(stored)
 
 
 async def _body(request: Request, **rules: Callable[[Any], bool]) -> dict[str, Any]:
@@ -308,10 +316,6 @@ def _is_action(value: Any) -> bool:
     return isinstance(value, str) and value in OPERATOR_ACTIONS
 
 
-def _is_time(value: Any) -> bool:
-    return type(value) is int and 0 < value < 2**48
-
-
 def _is_version(value: Any) -> bool:
     return type(value) is int and value == 1
 
@@ -322,14 +326,14 @@ def connections_subsystem() -> Subsystem:
 
         async def challenge(request: Request) -> Response:
             await _body(request)
-            return JSONResponse(connections.challenge())
+            return JSONResponse(connections.challenge("owner"))
 
         async def session(request: Request) -> Response:
             body = await _body(
                 request,
                 v=_is_version,
                 owner=_text(_ACCOUNT),
-                nonce=_text(_NONCE),
+                nonce=_text(NONCE),
                 signature=_text(_SIGNATURE),
             )
             return JSONResponse(
@@ -347,27 +351,27 @@ def connections_subsystem() -> Subsystem:
             return Response(status_code=204)
 
         async def operator_challenge(request: Request) -> Response:
-            body = await _body(request, action=_is_action, account=_text(_ACCOUNT))
-            return JSONResponse(connections.operator_challenge(body["action"], body["account"].lower()))
+            await _body(request)
+            return JSONResponse(connections.challenge("operator"))
 
         async def operate(request: Request) -> Response:
             body = await _body(
                 request,
+                v=_is_version,
                 action=_is_action,
                 account=_text(_ACCOUNT),
-                nonce=_text(_NONCE_HEX),
-                expiry=_is_time,
+                nonce=_text(NONCE),
                 signature=_text(_SIGNATURE),
             )
-            return JSONResponse(await connections.operate(**body | {"account": body["account"].lower()}))
-
-        async def invitation_challenge(request: Request) -> Response:
-            await _body(request)
-            return JSONResponse(connections.invitation_challenge())
+            return JSONResponse(
+                await connections.operate(
+                    body["action"], body["account"].lower(), body["nonce"], body["signature"]
+                )
+            )
 
         async def invite(request: Request) -> Response:
-            body = await _body(request, nonce=_text(_NONCE), signature=_text(_SIGNATURE))
-            return JSONResponse(await connections.invite(**body))
+            body = await _body(request, v=_is_version, nonce=_text(NONCE), signature=_text(_SIGNATURE))
+            return JSONResponse(await connections.invite(body["nonce"], body["signature"]))
 
         page = settings.spa_origin
         return [
@@ -377,7 +381,6 @@ def connections_subsystem() -> Subsystem:
             page_route("/connections/{id}", end, ["DELETE"], page),
             oauth_route(OPERATOR_CHALLENGE_PATH, answers(operator_challenge), methods=["POST"]),
             oauth_route(OPERATOR_PATH, answers(operate), methods=["POST"]),
-            oauth_route(INVITATION_CHALLENGE_PATH, answers(invitation_challenge), methods=["POST"]),
             oauth_route(INVITATION_PATH, answers(invite), methods=["POST"]),
         ]
 

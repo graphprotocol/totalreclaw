@@ -19,46 +19,61 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
-import totalreclaw_core
 from eth_account import Account
 from eth_account.messages import encode_defunct
 
 from totalreclaw_enclave.connections import (
-    INVITATION_CHALLENGE_PATH,
     INVITATION_PATH,
+    NONCE,
     OPERATOR_ACTIONS,
     OPERATOR_CHALLENGE_PATH,
     OPERATOR_PATH,
     invitation_order,
+    order_text,
 )
 
 Post = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
 def send(server: str, action: str, account: str, key: bytes, post: Post) -> dict[str, Any]:
-    """Core signs only a challenge that names the host of ``server``."""
-    offered = post(OPERATOR_CHALLENGE_PATH, {"action": action, "account": account})
-    signature = totalreclaw_core.sign_login(
-        json.dumps(offered | {"smartAccount": account.lower()}), key, server
-    )
+    """Only the nonce in the signed text comes from the service."""
+    nonce = _nonce(post)
+    text = order_text(urlsplit(server).netloc, action, account.lower(), nonce)
     return post(
         OPERATOR_PATH,
         {
+            "v": 1,
             "action": action,
             "account": account,
-            "nonce": offered["nonce"],
-            "expiry": offered["expiry"],
-            "signature": "0x" + bytes(signature).hex(),
+            "nonce": nonce,
+            "signature": _signed(text, key),
         },
     )
 
 
+def _nonce(post: Post) -> str:
+    nonce = post(OPERATOR_CHALLENGE_PATH, {}).get("nonce")
+    if not isinstance(nonce, str) or NONCE.fullmatch(nonce) is None:
+        raise SystemExit("the service sent no usable nonce; nothing was signed")
+    return nonce
+
+
+def _signed(text: str, key: bytes) -> str:
+    return "0x" + bytes(Account.sign_message(encode_defunct(text=text), key).signature).hex()
+
+
 def invite(server: str, key: bytes, post: Post) -> dict[str, Any]:
-    """A new invitation code. The signed lines name the host of ``server``."""
-    nonce = post(INVITATION_CHALLENGE_PATH, {})["nonce"]
-    lines = invitation_order(urlsplit(server).netloc, nonce)
-    signature = Account.sign_message(encode_defunct(text=lines), key).signature
-    return post(INVITATION_PATH, {"nonce": nonce, "signature": "0x" + bytes(signature).hex()})
+    """A new invitation code."""
+    nonce = _nonce(post)
+    signature = _signed(invitation_order(urlsplit(server).netloc, nonce), key)
+    return post(INVITATION_PATH, {"v": 1, "nonce": nonce, "signature": signature})
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """An order goes to the address that was typed, or nowhere."""
+
+    def redirect_request(self, *_args: Any) -> None:
+        return None
 
 
 def main() -> None:
@@ -72,13 +87,14 @@ def main() -> None:
     if not args.server.startswith("https://"):
         parser.error("the address of the service must start with https://")
     server = args.server.rstrip("/")
+    opener = urllib.request.build_opener(_NoRedirect)
 
     def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
         request = urllib.request.Request(  # noqa: S310 - https only, checked above
             server + path, json.dumps(body).encode(), {"content-type": "application/json"}
         )
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
+            with opener.open(request, timeout=30) as response:
                 return dict(json.load(response))
         except urllib.error.HTTPError as exc:
             raise SystemExit(f"refused ({exc.code}): {exc.read(200).decode('utf-8', 'replace')}") from None

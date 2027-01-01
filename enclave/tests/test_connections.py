@@ -19,7 +19,7 @@ from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, send_keys
 from tests.oauth_support import refresh_form
 from tests.test_connect import ACCOUNT_A, browser, connect, post_bundle, rows, start
 from totalreclaw_enclave.clock import FixedClock
-from totalreclaw_enclave.connections import CHALLENGE_TTL_S, SESSION_TTL_S, signer_of
+from totalreclaw_enclave.connections import CHALLENGE_TTL_S, SESSION_TTL_S, owner_text, signer_of
 from totalreclaw_enclave.operator_cli import send
 from totalreclaw_enclave.settings import Settings
 
@@ -84,24 +84,23 @@ def listed(client: TestClient, header: dict[str, str]) -> list[dict[str, Any]]:
     return list(response.json()["connections"])
 
 
+def sign_order(server: str, action: str, account: str, phrase: str, nonce: str) -> str:
+    text = f"totalreclaw-operator-v1\nserver: {server}\naction: {action}\naccount: {account}\nnonce: {nonce}"
+    signer = Account.from_key(key_of(phrase))
+    return "0x" + signer.sign_message(encode_defunct(text=text)).signature.hex().removeprefix("0x")
+
+
+def order_nonce(client: TestClient) -> str:
+    return str(client.post("/operator/challenge", json={}).json()["nonce"])
+
+
 def operate(client: TestClient, action: str, phrase: str = PHRASE_OPERATOR, account: str = ACCOUNT_A) -> Any:
-    offered = client.post("/operator/challenge", json={"action": action, "account": account}).json()
-    return order(client, action, offered, sign_order(client, offered, phrase))
+    nonce = order_nonce(client)
+    return order(client, action, nonce, sign_order(HOST, action, account, phrase, nonce), account=account)
 
 
-def sign_order(client: TestClient, offered: dict[str, Any], phrase: str) -> str:
-    signature = totalreclaw_core.sign_login(json.dumps(offered), key_of(phrase), str(client.base_url))
-    return "0x" + bytes(signature).hex()
-
-
-def order(client: TestClient, action: str, offered: dict[str, Any], signature: str, /, **change: Any) -> Any:
-    body = {
-        "action": action,
-        "account": offered["smartAccount"],
-        "nonce": offered["nonce"],
-        "expiry": offered["expiry"],
-        "signature": signature,
-    }
+def order(client: TestClient, action: str, nonce: str, signature: str, /, **change: Any) -> Any:
+    body = {"v": 1, "action": action, "account": ACCOUNT_A, "nonce": nonce, "signature": signature}
     return client.post("/operator", json=body | change)
 
 
@@ -116,7 +115,7 @@ def test_the_signature_is_the_one_of_the_vault_app() -> None:
         ("0x" + "11" * 64 + "1b", None),
         ("0x" + "00" * 65, None),
     ):
-        found = signer_of(vector["server"], vector["owner"], vector["nonce"], signature)
+        found = signer_of(owner_text(vector["server"], vector["owner"], vector["nonce"]), signature)
         assert found == signer or (signer is None and found != vector["owner"])
 
 
@@ -243,30 +242,28 @@ def test_without_an_operator_key_nobody_can_stop(settings: Settings, clock: Fixe
         assert operate(client, "stop").status_code == 403
 
 
-def test_an_order_counts_once_for_one_action_one_vault_and_a_short_time(
+def test_an_order_counts_once_for_one_action_one_vault_one_server_and_a_short_time(
     client: TestClient, clock: FixedClock
 ) -> None:
-    def offer(action: str) -> dict[str, Any]:
-        return dict(client.post("/operator/challenge", json={"action": action, "account": ACCOUNT_A}).json())
+    def signed(action: str, nonce: str, server: str = HOST) -> str:
+        return sign_order(server, action, ACCOUNT_A, PHRASE_OPERATOR, nonce)
 
-    offered = offer("resume")
-    signature = sign_order(client, offered, PHRASE_OPERATOR)
-    for change in (
-        {"action": "stop"},
-        {"account": account_of(PHRASE_B)},
-        {"expiry": offered["expiry"] + 1},
-        {"nonce": "0x" + "00" * 46},
-    ):
-        response = order(client, "resume", offered, signature, **change)
-        assert (response.status_code, response.json()) == (403, {"error": "ask_again"}), change
-    assert order(client, "resume", offered, signature).status_code == 200
-    assert order(client, "resume", offered, signature).json() == {"error": "ask_again"}
-    older, newer = offer("resume"), offer("stop")
-    assert order(client, "stop", newer, sign_order(client, newer, PHRASE_OPERATOR)).status_code == 200
-    assert order(client, "resume", older, sign_order(client, older, PHRASE_OPERATOR)).status_code == 403
-    late = offer("resume")
+    nonce = order_nonce(client)
+    signature = signed("resume", nonce)
+    for change in ({"action": "stop"}, {"account": account_of(PHRASE_B)}, {"nonce": order_nonce(client)}):
+        response = order(client, "resume", nonce, signature, **change)
+        assert (response.status_code, response.json()) == (403, {"error": "not_signed_by_the_operator"})
+    assert order(client, "resume", nonce, signed("resume", nonce, "relay.example.org")).status_code == 403
+    for foreign in ("A" * len(nonce), new_nonce(client)):
+        assert order(client, "resume", foreign, signed("resume", foreign)).json() == {"error": "ask_again"}
+    assert order(client, "resume", nonce, signature).status_code == 200
+    assert order(client, "resume", nonce, signature).json() == {"error": "ask_again"}
+    older, newer = order_nonce(client), order_nonce(client)
+    assert order(client, "stop", newer, signed("stop", newer)).status_code == 200
+    assert order(client, "resume", older, signed("resume", older)).status_code == 403
+    late = order_nonce(client)
     clock.advance(CHALLENGE_TTL_S)
-    assert order(client, "resume", late, sign_order(client, late, PHRASE_OPERATOR)).status_code == 403
+    assert order(client, "resume", late, signed("resume", late)).status_code == 403
 
 
 def test_a_stop_of_a_changed_row_deletes_the_keys(client: TestClient) -> None:
@@ -313,17 +310,11 @@ def test_an_odd_proof_is_refused(client: TestClient, change: dict[str, Any]) -> 
 
 
 @pytest.mark.parametrize(
-    "body",
-    [
-        {},
-        {"action": "stop"},
-        {"action": "delete", "account": ACCOUNT_A},
-        {"action": "stop", "account": "0x1"},
-    ],
+    "change", [{"v": 2}, {"action": "delete"}, {"action": ["stop"]}, {"account": "0x1"}, {"more": 1}]
 )
-def test_an_odd_order_is_refused(client: TestClient, body: Any) -> None:
-    assert client.post("/operator/challenge", json=body).status_code == 400
-    assert client.post("/operator", json=body).status_code == 400
+def test_an_odd_order_is_refused(client: TestClient, change: dict[str, Any]) -> None:
+    response = order(client, "stop", order_nonce(client), "0x" + "11" * 65, **change)
+    assert (response.status_code, response.json()) == (400, {"error": "not_readable"})
 
 
 def test_only_the_page_of_the_app_may_read_the_answers(client: TestClient, settings: Settings) -> None:
@@ -359,3 +350,66 @@ def test_the_command_of_the_operator(client: TestClient) -> None:
     server, key = str(client.base_url), key_of(PHRASE_OPERATOR)
     assert send(server, "stop", ACCOUNT_A, key, post) == {"stopped": True, "ended": 1}
     assert send(server, "resume", ACCOUNT_A, key, post) == {"stopped": False}
+
+
+def test_the_command_signs_nothing_for_a_nonce_that_adds_a_line() -> None:
+    sent: list[str] = []
+
+    def post(path: str, _body: dict[str, Any]) -> dict[str, Any]:
+        sent.append(path)
+        return {"v": 1, "nonce": "x\naction: stop"}
+
+    with pytest.raises(SystemExit):
+        send("https://enclave.example", "resume", ACCOUNT_A, key_of(PHRASE_OPERATOR), post)
+    assert sent == ["/operator/challenge"]
+
+
+def test_each_use_is_in_the_audit_log(client: TestClient) -> None:
+    connect(client, PHRASE_A)
+    operate(client, "resume")  # there was no stop
+    header = signed_in(client, PHRASE_A)
+    [entry] = listed(client, header)
+    client.delete(f"/connections/{entry['id']}", headers=header)
+    events = [row["event"] for row in rows(client, "SELECT event FROM audit_log ORDER BY rowid")]
+    assert events.count("vault.resumed") == 1
+    assert events[-2:] == ["oauth.grant.ended", "vault.keys.deleted"]
+
+
+@pytest.mark.parametrize("stored", ["{", "5", "[5]", "[]"])
+def test_a_changed_client_row_has_no_name(client: TestClient, stored: str) -> None:
+    connect(client, PHRASE_A)
+    assert client.portal is not None
+    db = client.app.state.deps.db  # type: ignore[attr-defined]
+    client.portal.call(db.execute, "UPDATE oauth_clients SET redirect_uris = ?", (stored,))
+    assert [entry["assistant"] for entry in listed(client, signed_in(client, PHRASE_A))] == [None]
+
+
+def test_a_nonce_counts_once_also_before_the_vault_connects(client: TestClient) -> None:
+    nonce = new_nonce(client)
+    assert prove(client, PHRASE_A, nonce).status_code == 200
+    connect(client, PHRASE_A)
+    response = prove(client, PHRASE_A, nonce)
+    assert (response.status_code, response.json()) == (401, {"error": "nonce_used"})
+
+
+def test_the_used_nonces_fill_no_memory(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("totalreclaw_enclave.connections.MAX_USED_KEPT", 1)
+    nonce = new_nonce(client)
+    assert prove(client, PHRASE_A, nonce).status_code == 200
+    assert prove(client, PHRASE_A, nonce).status_code == 401
+    assert prove(client, PHRASE_B, new_nonce(client)).status_code == 200
+    assert prove(client, PHRASE_A, nonce).status_code == 200
+
+
+def test_only_a_few_signature_checks_may_wait(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("totalreclaw_enclave.connections.MAX_CHECKS_WAITING", 0)
+    response = prove(client, PHRASE_A, new_nonce(client))
+    assert (response.status_code, response.json()) == (503, {"error": "busy"})
+    assert operate(client, "stop").status_code == 503
+
+
+def test_the_newest_is_first_also_within_one_second(client: TestClient) -> None:
+    older, newer = connect(client, PHRASE_A), connect(client, PHRASE_A)
+    header = signed_in(client, PHRASE_A)
+    assert client.delete(f"/connections/{listed(client, header)[0]['id']}", headers=header).status_code == 204
+    assert (refreshed(client, older), refreshed(client, newer)) == (200, 400)

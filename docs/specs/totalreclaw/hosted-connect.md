@@ -144,7 +144,7 @@ the `Authorization` header and `DELETE`.
 | Request | Answer |
 |---|---|
 | `POST /connections/challenge` `{}` | 200 `{"v":1,"nonce":"<base64url, 22 to 64 characters, one use, 5 minutes>"}` |
-| `POST /connections/session` `{"v":1,"owner":"0x…","nonce":"…","signature":"0x…"}` | 200 `{"v":1,"token":"<base64url>","expires_in":300}`, else 401 |
+| `POST /connections/session` `{"v":1,"owner":"0x…","nonce":"…","signature":"0x…"}` | 200 `{"v":1,"token":"<base64url>","expires_in":300}`, else 401; 503 `{"error":"busy"}`: try again in a moment |
 | `GET /connections` with `Authorization: Bearer <token>` | 200 `{"connections":[{"id":"…","assistant":"grok","connected_at":<unix seconds>,"last_used_at":<unix seconds>}]}`, newest first, else 401 |
 | `DELETE /connections/<id>` with the same header | 204; 404 if it is gone; else 401 |
 
@@ -174,33 +174,39 @@ The server must:
 
 ## The operator
 
-The operator of the service can stop one vault: its connections end, its keys
+The operator of the service makes invitation codes and can stop one vault: its connections end, its keys
 are deleted and it cannot connect until the stop is lifted. The operator gets no
 keys and no memories by it. The app does not use these routes, and no page may
 read their answers.
 
-1. `POST /operator/challenge` `{"action":"stop","account":"0x…"}` (or `resume`)
-   answers `{"domain","chainId","smartAccount","nonce","expiry"}`, the same
-   whether the vault is known or not.
-2. `POST /operator` with `{"action","account","nonce","expiry","signature"}`.
-   `signature` is core's `signLogin` over that challenge (hex, 65 bytes) with the
-   operator's key. Answers: `{"stopped":true,"ended":<number>}` and
-   `{"stopped":false}`.
+1. `POST /operator/challenge` `{}` answers `{"v":1,"nonce"}`.
+2. `POST /operator` with `{"v":1,"action","account","nonce","signature"}`;
+   `action` is `stop` or `resume`. The signature (EIP-191, hex, 65 bytes, the
+   operator's key) is over these lines, joined by a newline, with the host as in
+   the link and the account in lower case:
 
-A challenge is for one action on one vault, counts once and lasts 5 minutes.
-403: `ask_again` (get a new one) or `not_signed_by_the_operator`.
+   ```
+   totalreclaw-operator-v1
+   server: <host>
+   action: <stop or resume>
+   account: <0x…>
+   nonce: <nonce>
+   ```
 
-An invitation code is ordered on its own:
+   Answers: `{"stopped":true,"ended":<number>}` and `{"stopped":false}`.
 
-1. `POST /operator/invitation/challenge` `{}` answers `{"nonce":"…"}`, good once and
-   for 5 minutes.
-2. `POST /operator/invitation` with `{"nonce","signature"}` answers
-   `{"code":"ABCD-EFGH-JKMN-PQRS","expires_at":<unix seconds>}`. `signature` is the
-   operator's EIP-191 signature of exactly these three lines, `server` being the
-   server's host name:
+A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
+`not_signed_by_the_operator`. 503 `busy`: try again in a moment.
 
-       totalreclaw-invitation-v1
-       server: <host>
-       nonce: <nonce>
+An invitation code is ordered with a nonce from the same challenge:
+`POST /operator/invitation` with `{"v":1,"nonce","signature"}` answers
+`{"code":"ABCD-EFGH-JKMN-PQRS","expires_at":<unix seconds>}`. The signed lines are:
+
+   ```
+   totalreclaw-operator-v1
+   server: <host>
+   action: invite
+   nonce: <nonce>
+   ```
 
 The server stores only a hash of the code.
