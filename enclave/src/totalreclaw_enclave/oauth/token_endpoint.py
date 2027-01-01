@@ -27,7 +27,7 @@ from starlette.responses import JSONResponse, Response
 from totalreclaw_enclave.mcp.auth import mcp_resource_url
 from totalreclaw_enclave.oauth.clients import MAX_CLIENT_ID_LENGTH
 from totalreclaw_enclave.oauth.http import Endpoint, oauth_error, read_form
-from totalreclaw_enclave.oauth.policy import parse_scope
+from totalreclaw_enclave.oauth.policy import IGNORED_SCOPES, parse_scope
 from totalreclaw_enclave.oauth.tokens import IssuedTokens, TokenGrantError, TokenService
 from totalreclaw_enclave.settings import Settings
 
@@ -73,7 +73,7 @@ async def _grant(
         raise _MissingParameter("invalid_request", "refresh_token is required.")
     raw_scope = form.get("scope")
     scopes = None
-    if raw_scope:
+    if raw_scope and raw_scope not in IGNORED_SCOPES:
         scopes = parse_scope(raw_scope)
         if scopes is None:
             raise _MissingParameter("invalid_scope", "The requested scope is not supported.")

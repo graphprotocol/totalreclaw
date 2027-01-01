@@ -159,6 +159,7 @@ class SignedRows:
         self, conn: sqlite3.Connection, table: str, where: str, params: tuple[Value, ...] | dict[str, Value]
     ) -> list[Row]:
         """The rows that match ``where`` (a constant) and that this server wrote."""
+        self._sealer.row_mac(b"")  # without the root "no such row" would be a guess
         names = ", ".join((*SIGNED_COLUMNS[table], "row_mac"))
         good: list[Row] = []
         for found in conn.execute(f"SELECT {names} FROM {table} WHERE {where}", params).fetchall():

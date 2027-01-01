@@ -94,12 +94,14 @@ class ConnectSessions:
         rows: SignedRows,
         audit: AuditLogger,
         *,
+        issuer: str,
         max_open: int = MAX_OPEN_SESSIONS,
     ) -> None:
         self._db = db
         self._clock = clock
         self._rows = rows
         self._audit = audit
+        self._issuer = issuer
         self._max_open = max_open
 
     async def create(
@@ -142,13 +144,17 @@ class ConnectSessions:
         return NewSession(session_id=session_id, browser_binding=binding, expires_at=expires_at)
 
     def _make_room(self, conn: sqlite3.Connection, now: int) -> None:
-        count = conn.execute(f"SELECT count(*) FROM {SESSIONS} WHERE expires_at > ?", (now,)).fetchone()[0]
+        count = conn.execute(f"SELECT count(*) FROM {SESSIONS}").fetchone()[0]
         if count < self._max_open:
             return
+        count -= conn.execute(f"DELETE FROM {SESSIONS} WHERE expires_at <= ?", (now,)).rowcount
+        if count < self._max_open:
+            return
+        # First the sessions whose connect page was never opened.
         surplus = count - self._max_open + max(1, self._max_open // 100)
         conn.execute(
             f"DELETE FROM {SESSIONS} WHERE id IN (SELECT id FROM {SESSIONS} WHERE status = ?"
-            " ORDER BY expires_at, rowid LIMIT ?)",
+            " ORDER BY eph_pub IS NOT NULL, expires_at, rowid LIMIT ?)",
             (SESSION_PENDING, surplus),
         )
         logger.warning("oauth.sessions.cap_reached", extra={"removed": surplus})
@@ -222,7 +228,7 @@ class ConnectSessions:
                 },
             )
             self._rows.update(conn, SESSIONS, row, status=SESSION_CODE_ISSUED, continue_token_hash=None)
-            params = {"code": code}
+            params = {"code": code, "iss": self._issuer}
             if row["state"] is not None:
                 params["state"] = row["state"]
             return ContinueResult("ok", append_query(row["redirect_uri"], params), row["vault_id"])

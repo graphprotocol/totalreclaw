@@ -430,3 +430,21 @@ class OtherRoot:
 
     async def get_root(self) -> bytearray:
         return bytearray(range(1, 33))
+
+
+async def test_a_lowered_maximum_age_ends_older_connections(db: Database, clock: FixedClock) -> None:
+    tokens = await issued_pair(db, clock, token_service(db, clock))
+    clock.advance(2 * 86400)
+    with pytest.raises(TokenGrantError) as info:
+        await refresh(token_service(db, clock, grant_max_age_s=86400), tokens.refresh_token)
+    assert info.value.reason == "refresh_expired"
+
+
+async def test_an_ended_connection_is_audited_once(db: Database, clock: FixedClock) -> None:
+    service = token_service(db, clock)
+    tokens = await issued_pair(db, clock, service)
+    await service.revoke(token=tokens.refresh_token, client_id="grok")
+    for _ in range(3):
+        with pytest.raises(TokenGrantError):
+            await refresh(service, tokens.refresh_token)
+    assert (await events(db)).count("oauth.grant.ended") == 1

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.testclient import TestClient
 
+from totalreclaw_enclave.db import DatabaseClosedError
 from totalreclaw_enclave.oauth.http import (
     MAX_FORM_BYTES,
     MAX_PARAMS,
@@ -190,3 +193,12 @@ def test_a_second_host_is_refused() -> None:
     assert_one_host(GROK_REDIRECT_URIS)
     with pytest.raises(ValueError, match="second host"):
         assert_one_host((*GROK_REDIRECT_URIS, "https://host.example/callback"))
+
+
+@pytest.mark.parametrize("problem", [DatabaseClosedError("closed"), sqlite3.OperationalError("locked")])
+def test_without_the_database_the_answer_is_503(problem: Exception) -> None:
+    async def busy(_request: Request) -> Response:
+        raise problem
+
+    with TestClient(Starlette(routes=[oauth_route("/busy", busy, methods=["GET"])])) as client:
+        assert client.get("/busy").status_code == 503

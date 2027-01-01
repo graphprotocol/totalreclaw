@@ -286,3 +286,48 @@ def test_a_body_that_does_not_end_gets_408(dev_settings: Settings) -> None:
 
     status, took = asyncio.run(run())
     assert status == 408 and took < 5
+
+
+async def test_a_late_body_gets_408_through_a_task_group_that_keeps_reading() -> None:
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        async def read() -> None:
+            await Request(scope, receive).body()
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(read())
+        finally:
+            assert await receive() == {"type": "http.disconnect"}
+
+    async def receive() -> Message:
+        await asyncio.sleep(60)
+        raise AssertionError("waited for a client that had its time")
+
+    statuses: list[int] = []
+
+    async def send(message: Message) -> None:
+        statuses.extend([message["status"]] if message["type"] == "http.response.start" else [])
+
+    scope = {"type": "http", "method": "POST", "path": "/", "headers": []}
+    await asyncio.wait_for(BodyDeadline(app, seconds=0.05)(scope, receive, send), 5)
+    assert statuses == [408]
+
+
+async def test_an_answer_that_began_is_not_cut_by_the_deadline() -> None:
+    async def app(_scope: Scope, receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        assert (await receive())["body"] == b"x"
+        await send({"type": "http.response.body", "body": b"done"})
+
+    async def receive() -> Message:
+        await asyncio.sleep(0.1)
+        return {"type": "http.request", "body": b"x", "more_body": False}
+
+    sent: list[Message] = []
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/", "headers": []}
+    await BodyDeadline(app, seconds=0.02)(scope, receive, send)
+    assert [m["type"] for m in sent] == ["http.response.start", "http.response.body"]

@@ -151,13 +151,18 @@ def test_refresh_reuse_ends_the_connection_over_http(dev_settings: Settings, clo
         assert client.post("/oauth/token", data=refresh_form(second["refresh_token"])).json()["error"] == (
             "invalid_grant"
         )
-        # Each presentation of a revoked refresh token is a reuse, and is audited.
-        assert audit_rows(client, "oauth.grant.ended") == [
-            (SEALER.vault_hash(VAULT_A), {"reason": "refresh_reuse"}),
-            (SEALER.vault_hash(VAULT_A), {"reason": "refresh_reuse"}),
-        ]
+        ended = (SEALER.vault_hash(VAULT_A), {"reason": "refresh_reuse"})
+        assert audit_rows(client, "oauth.grant.ended") == [ended]
 
 
 def test_token_endpoint_is_post_only(dev_settings: Settings, clock: FixedClock) -> None:
     with TestClient(build_oauth_app(dev_settings, clock)) as client:
         assert client.get("/oauth/token").status_code == 405
+
+
+def test_offline_access_alone_keeps_narrowed_scopes(dev_settings: Settings, clock: FixedClock) -> None:
+    with TestClient(build_oauth_app(dev_settings, clock)) as client:
+        code, verifier = connect_over_http(client, scope="memory.read")
+        first = client.post("/oauth/token", data=code_form(code, verifier)).json()
+        again = client.post("/oauth/token", data=refresh_form(first["refresh_token"], scope="offline_access"))
+        assert again.status_code == 200 and again.json()["scope"] == "memory.read"

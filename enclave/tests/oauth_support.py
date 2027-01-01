@@ -34,7 +34,8 @@ from totalreclaw_enclave.service import service_app
 from totalreclaw_enclave.settings import Settings
 
 GROK_CB, GROK_EXCHANGE = GROK_REDIRECT_URIS
-DEV_RESOURCE = "http://127.0.0.1:8080/mcp"
+ISSUER = "http://127.0.0.1:8080"
+DEV_RESOURCE = f"{ISSUER}/mcp"
 MAX_AGE_S = 365 * 86400
 
 
@@ -72,6 +73,7 @@ def registry(db: Database, clock: FixedClock, **kw: Any) -> ClientRegistry:
 
 
 def connect_sessions(db: Database, clock: FixedClock, **kw: Any) -> ConnectSessions:
+    kw.setdefault("issuer", ISSUER)
     return ConnectSessions(db, clock, signed_rows(db, clock), AuditLogger(db, clock), **kw)
 
 

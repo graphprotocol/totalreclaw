@@ -218,6 +218,7 @@ async def test_request_errors_redirect_to_the_client_with_state(
     assert f"{location.scheme}://{location.netloc}{location.path}" == GROK_CB
     query = parse_qs(location.query)
     assert query["error"] == [error] and query["state"] == ["st-1"]
+    assert query["iss"] == [dev_settings.public_url]
     assert "set-cookie" not in response.headers
     assert await rows(app, "SELECT 1 FROM connect_sessions") == []
 

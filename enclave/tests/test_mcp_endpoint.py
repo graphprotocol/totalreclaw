@@ -40,7 +40,7 @@ from tests.mcp_support import (
     modern_body,
     modern_headers,
 )
-from tests.support import FAKE_TOKEN, MEMORY_TEXT, staging_env
+from tests.support import FAKE_TOKEN, MEMORY_TEXT, VAULT_A, VAULT_B, staging_env
 from totalreclaw_enclave import __version__
 from totalreclaw_enclave.attestation import DevAttestor
 from totalreclaw_enclave.clock import FixedClock
@@ -487,7 +487,7 @@ def test_a_resolver_that_returns_no_grant_object_gives_503(dev_settings: Setting
         assert c.post("/mcp", json=initialize_body(), headers=auth()).status_code == 503
 
 
-async def test_open_requests_are_limited_per_connection_and_in_total() -> None:
+async def test_open_requests_are_limited_per_connection_per_vault_and_in_total() -> None:
     release = asyncio.Event()
 
     async def slow(_scope: Any, _receive: Any, send: Any) -> None:
@@ -495,22 +495,23 @@ async def test_open_requests_are_limited_per_connection_and_in_total() -> None:
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b""})
 
-    limited = CallLimit(slow, per_grant=2, total=3)
+    limited = CallLimit(slow, per_grant=2, per_vault=3, total=4)
 
-    async def call(grant_id: str) -> int:
+    async def call(grant_id: str, vault_id: str = VAULT_A) -> int:
         seen: list[int] = []
 
         async def send(message: Any) -> None:
             seen.extend([message["status"]] if message["type"] == "http.response.start" else [])
 
-        grant = dataclasses.replace(GRANT_A, grant_id=grant_id)
+        grant = dataclasses.replace(GRANT_A, grant_id=grant_id, vault_id=vault_id)
         await limited({"type": "http", GRANT_SCOPE_KEY: grant}, None, send)  # type: ignore[arg-type]
         return seen[0]
 
     calls = [asyncio.create_task(call(grant)) for grant in ("a", "a", "a", "b", "c")]
+    calls += [asyncio.create_task(call(grant, VAULT_B)) for grant in ("d", "d")]
     await asyncio.sleep(0)
     release.set()
-    assert await asyncio.gather(*calls) == [200, 200, 503, 200, 503]
+    assert await asyncio.gather(*calls) == [200, 200, 503, 200, 503, 200, 503]
     assert await call("a") == 200
 
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any, Final
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -29,6 +30,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, request_response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from totalreclaw_enclave.db import DatabaseClosedError
 from totalreclaw_enclave.sealing import SealingError
 
 logger = logging.getLogger(__name__)
@@ -70,14 +72,14 @@ class OAuthHeadersMiddleware:
 def oauth_route(path: str, endpoint: Endpoint, *, methods: Iterable[str]) -> Route:
     """A Starlette ``Route`` whose every response carries ``OAUTH_RESPONSE_HEADERS``.
 
-    Without the enclave root no row can be checked or written: that is ``503``,
-    because nothing is wrong with the request.
+    Without the enclave root or the database no row can be checked or written: that
+    is ``503``, because nothing is wrong with the request.
     """
 
     async def guarded(request: Request) -> Response:
         try:
             return await endpoint(request)
-        except SealingError:
+        except (SealingError, DatabaseClosedError, sqlite3.OperationalError):
             logger.exception("oauth.unavailable")
             return oauth_error(
                 "temporarily_unavailable",

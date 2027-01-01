@@ -107,6 +107,13 @@ class RequestLogMiddleware:
             )
 
 
+def _only_disconnects(exc: BaseException) -> bool:
+    """A task group wraps what its tasks raise."""
+    if isinstance(exc, BaseExceptionGroup):
+        return all(_only_disconnects(inner) for inner in exc.exceptions)
+    return isinstance(exc, ClientDisconnect)
+
+
 class BodyDeadline:
     """Answers ``408`` when a request body is not complete in time.
 
@@ -126,7 +133,9 @@ class BodyDeadline:
 
         async def timed_receive() -> Message:
             nonlocal left, complete, late
-            if complete:
+            if late:
+                return {"type": "http.disconnect"}
+            if complete or started:
                 return await receive()
             began = time.monotonic()
             try:
@@ -148,8 +157,8 @@ class BodyDeadline:
 
         try:
             await self.app(scope, timed_receive, late_send)
-        except ClientDisconnect:
-            if not late:
+        except Exception as exc:
+            if not late or not _only_disconnects(exc):
                 raise
         if late and not started:
             logger.warning("http.request.body_late", extra={"route": route_template(scope)})
