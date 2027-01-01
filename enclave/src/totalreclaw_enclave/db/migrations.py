@@ -226,7 +226,20 @@ _V1_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS audit_log_ts_idx ON audit_log (ts)",
 )
 
-MIGRATIONS: tuple[Migration, ...] = (Migration(1, "initial_schema", _V1_STATEMENTS),)
+# The repeats of a refresh are counted. The codes of the old rows do not cover
+# the new columns, so the connections go; their hosts sign in again.
+_V2_STATEMENTS: tuple[str, ...] = (
+    "DELETE FROM tokens",
+    "DELETE FROM grants",
+    "ALTER TABLE grants DROP COLUMN repeated_at",
+    "ALTER TABLE grants ADD COLUMN repeat_count INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE grants ADD COLUMN repeat_streak INTEGER NOT NULL DEFAULT 0",
+)
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "initial_schema", _V1_STATEMENTS),
+    Migration(2, "refresh_repeats", _V2_STATEMENTS),
+)
 
 
 def _check_sequence(migrations: Sequence[Migration]) -> None:

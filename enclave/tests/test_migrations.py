@@ -76,12 +76,13 @@ EXPECTED_SCHEMA: dict[str, list[tuple[str, str, int, int]]] = {
         ("refresh_hash", "TEXT", 1, 0),
         ("previous_hash", "TEXT", 0, 0),
         ("refreshed_at", "INTEGER", 1, 0),
-        ("repeated_at", "INTEGER", 0, 0),
         ("hour_started_at", "INTEGER", 1, 0),
         ("hour_count", "INTEGER", 1, 0),
         ("expires_at", "INTEGER", 1, 0),
         ("ended_at", "INTEGER", 0, 0),
         ("row_mac", "BLOB", 1, 0),
+        ("repeat_count", "INTEGER", 1, 0),
+        ("repeat_streak", "INTEGER", 1, 0),
     ],
     "tokens": [
         ("token_hash", "TEXT", 1, 1),
@@ -156,7 +157,7 @@ def _insert_vault(conn: sqlite3.Connection, vault_id: str) -> None:
 
 def test_initial_schema_is_exactly_this(tmp_path: Path) -> None:
     conn = _connect(tmp_path / "s.sqlite3")
-    assert apply_migrations(conn, now=T0) == [1]
+    assert apply_migrations(conn, now=T0) == [1, 2]
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert tables == set(EXPECTED_SCHEMA) | {"schema_migrations"}
     for table, expected in EXPECTED_SCHEMA.items():
@@ -179,7 +180,8 @@ def test_reapplying_is_a_no_op(tmp_path: Path) -> None:
     assert apply_migrations(conn, now=T0 + 60) == []
     assert _schema_sql(conn) == before
     assert list(conn.execute("SELECT version, name, applied_at FROM schema_migrations")) == [
-        (1, "initial_schema", T0)
+        (1, "initial_schema", T0),
+        (2, "refresh_repeats", T0),
     ]
 
 
@@ -187,13 +189,13 @@ def test_crash_after_ddl_before_bookkeeping_recovers(tmp_path: Path) -> None:
     conn = _connect(tmp_path / "s.sqlite3")
     for statement in MIGRATIONS[0].statements:  # DDL ran, version row never written
         conn.execute(statement)
-    assert apply_migrations(conn, now=T0) == [1]
+    assert apply_migrations(conn, now=T0) == [1, 2]
 
 
 def test_newer_database_is_refused(tmp_path: Path) -> None:
     conn = _connect(tmp_path / "s.sqlite3")
     apply_migrations(conn, now=T0)
-    conn.execute("INSERT INTO schema_migrations (version, name, applied_at) VALUES (2, 'future', ?)", (T0,))
+    conn.execute("INSERT INTO schema_migrations (version, name, applied_at) VALUES (3, 'future', ?)", (T0,))
     with pytest.raises(MigrationError, match="newer than this build"):
         apply_migrations(conn, now=T0)
 
@@ -208,12 +210,12 @@ def test_versions_must_be_contiguous(tmp_path: Path) -> None:
 def test_failed_migration_rolls_back(tmp_path: Path) -> None:
     conn = _connect(tmp_path / "s.sqlite3")
     apply_migrations(conn, now=T0)
-    broken = (*MIGRATIONS, Migration(2, "broken", ("CREATE TABLE extra (x INTEGER) STRICT", "NOT SQL")))
+    broken = (*MIGRATIONS, Migration(3, "broken", ("CREATE TABLE extra (x INTEGER) STRICT", "NOT SQL")))
     with pytest.raises(sqlite3.OperationalError):
         apply_migrations(conn, now=T0, migrations=broken)
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert "extra" not in tables
-    assert [r[0] for r in conn.execute("SELECT version FROM schema_migrations")] == [1]
+    assert [r[0] for r in conn.execute("SELECT version FROM schema_migrations")] == [1, 2]
 
 
 def test_unpair_cascades_from_vaults(tmp_path: Path) -> None:
@@ -227,8 +229,8 @@ def test_unpair_cascades_from_vaults(tmp_path: Path) -> None:
             (f"ing-{vault[-4:]}", vault, T0, T0),
         )
         conn.execute(
-            "INSERT INTO grants VALUES (?, ?, 'grok', 'memory.read', 'r', ?, ?, NULL, ?, NULL, ?, 0, ?, NULL,"
-            " zeroblob(32))",
+            "INSERT INTO grants VALUES (?, ?, 'grok', 'memory.read', 'r', ?, ?, NULL, ?, ?, 0, ?, NULL,"
+            " zeroblob(32), 0, 0)",
             (vault, vault, T0, "0" * 64, T0, T0, T0 + 3600),
         )
         conn.execute(
@@ -298,3 +300,16 @@ def test_schema_migrations_ddl_is_idempotent(tmp_path: Path) -> None:
     conn = _connect(tmp_path / "s.sqlite3")
     conn.execute(SCHEMA_MIGRATIONS_DDL)
     conn.execute(SCHEMA_MIGRATIONS_DDL)
+
+
+def test_connections_made_before_repeats_were_counted_end(tmp_path: Path) -> None:
+    conn = _connect(tmp_path / "s.sqlite3")
+    apply_migrations(conn, now=T0, migrations=MIGRATIONS[:1])
+    _insert_vault(conn, VAULT_A)
+    conn.execute(
+        "INSERT INTO grants VALUES ('g', ?, 'grok', 'memory.read', 'r', ?, ?, NULL, ?, NULL, ?, 0, ?, NULL,"
+        " zeroblob(32))",
+        (VAULT_A, T0, "0" * 64, T0, T0, T0 + 3600),
+    )
+    assert apply_migrations(conn, now=T0) == [2]
+    assert conn.execute("SELECT count(*) FROM grants").fetchone()[0] == 0
