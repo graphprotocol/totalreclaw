@@ -15,8 +15,10 @@ Every stop, resume, erase and uninvite is written first to a file on this
 computer (``--orders-file``, readable by its owner only), so that it can be given
 again if the service loses it. The line holds the account address itself: an
 order cannot be repeated from a hash. Lines older than 180 days go at the next order,
-as the audit log's rows do. After the order it looks at the service as
-``watch.py`` does, so that the newest number is known outside.
+as the audit log's rows do; a ``stop`` stays until a later ``resume`` or ``erase``
+of that account. After the order it looks at the service as ``watch.py`` does, so
+that the newest number is known outside. Run it on the computer of the watch job,
+with the same ``--watch-file``.
 """
 
 from __future__ import annotations
@@ -55,28 +57,42 @@ TRIES: Final = 40
 
 
 def note_order(path: Path, server: str, action: str, account: str, now: float) -> None:
-    """One line for each order, before it is sent. Older lines than ``KEEP_S`` go."""
+    """One line for each order, before it is sent.
+
+    Older lines than ``KEEP_S`` go, but not a stop that nothing has lifted.
+    """
     line = {"at": _date(now), "server": server, "action": action, "account": account.lower()}
-    try:
-        kept = path.read_text("utf-8").splitlines()
-    except FileNotFoundError:
-        kept = []
     oldest = _date(now - KEEP_S)
-    # A line that cannot be read stays: it is not ours to drop.
-    kept = [old for old in kept if _line_date(old) is None or str(_line_date(old)) >= oldest]
-    watch.write_private(path, "".join(old + "\n" for old in [*kept, json.dumps(line)]))
+    with watch.locked(path):
+        try:
+            texts = [*path.read_text("utf-8").splitlines(), json.dumps(line)]
+        except FileNotFoundError:
+            texts = [json.dumps(line)]
+        kept: list[str] = []
+        lifted: set[tuple[Any, Any]] = set()
+        for text in reversed(texts):  # newest first
+            order = _order(text)
+            if order is None:  # not ours to drop
+                kept.append(text)
+                continue
+            vault = (order.get("server"), order.get("account"))
+            if order.get("action") in ("resume", "erase"):
+                lifted.add(vault)
+            if order["at"] >= oldest or (order.get("action") == "stop" and vault not in lifted):
+                kept.append(text)
+        watch.write_private(path, "".join(text + "\n" for text in reversed(kept)))
 
 
 def _date(seconds: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
-def _line_date(line: str) -> str | None:
+def _order(text: str) -> dict[str, Any] | None:
     try:
-        at = json.loads(line)["at"]
+        order = json.loads(text)
+        return order if isinstance(order["at"], str) else None
     except (ValueError, KeyError, TypeError):
         return None
-    return at if isinstance(at, str) else None
 
 
 class Busy(Exception):

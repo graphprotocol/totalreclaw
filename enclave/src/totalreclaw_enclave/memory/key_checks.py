@@ -82,10 +82,11 @@ class KeyChecks:
             now = self._deps.clock.now()
             # The connect itself asked the chain when the row was made.
             good = self._good.get(grant_id, row["created_at"])
-            if not fresh and now - good < RECHECK_S:
+            # A time ahead of the clock says nothing: the clock was set back.
+            if not fresh and 0 <= now - good < RECHECK_S:
                 return Verdict.GOOD
-            last_good = Verdict.GOOD if now - good <= GRACE_S else Verdict.UNKNOWN
-            if now - self._failed.get(grant_id, -RETRY_S) < RETRY_S:
+            last_good = Verdict.GOOD if 0 <= now - good <= GRACE_S else Verdict.UNKNOWN
+            if 0 <= now - self._failed.get(grant_id, -RETRY_S) < RETRY_S:
                 return last_good
             try:
                 active = await self.ask(row["vault_id"], row["key_address"])

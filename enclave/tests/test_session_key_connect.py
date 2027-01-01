@@ -551,3 +551,15 @@ def test_a_failed_read_of_one_account_counts_for_its_connection_only(
     clock.advance(key_checks.RETRY_S)
     theirs.call("recall", query="anything")
     assert asked == [theirs.key, mine.key, theirs.key]
+
+
+def test_a_check_from_ahead_of_the_clock_is_asked_again(
+    server: TestClient, keys: KeyWorld, clock: FixedClock
+) -> None:
+    host = Assistant(server, keys, clock)
+    host.save("User lives in Lisbon")
+    clock.advance(key_checks.RECHECK_S)
+    host.save("User has a cat")  # the chain said yes now
+    keys.turn_off(host.key)
+    clock.advance(-2 * key_checks.RECHECK_S)  # the clock is set back
+    assert host.call("recall", query="Lisbon") == {"error": say.CONNECT_AGAIN}

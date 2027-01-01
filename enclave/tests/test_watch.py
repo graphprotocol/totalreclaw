@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+import http.client
 import json
+import re
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +21,8 @@ from tests.test_connect import browser
 from totalreclaw_enclave import operator_cli, watch
 from totalreclaw_enclave.audit import KEEP_S
 from totalreclaw_enclave.clock import FixedClock
+from totalreclaw_enclave.mcp.registry import ToolError
+from totalreclaw_enclave.memory.sessions import NOT_CONNECTED
 from totalreclaw_enclave.settings import Settings
 
 SERVER = "https://enclave.example.test"
@@ -127,10 +132,74 @@ def test_with_a_key_per_connection_the_owners_key_serves_nobody(
     assert len(relay.world.ops) == sent
 
 
-def test_orders_older_than_the_audit_log_go(tmp_path: Path) -> None:
+def test_a_session_is_not_started_with_the_owners_key(
+    server: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when the row of the vault passes: the key itself is refused."""
+    Host(server, PHRASE_A).save("User lives in Lisbon")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    (vault_id,) = sessions._open
+    sealed = server.portal.call(sessions._sealed, vault_id)  # type: ignore[union-attr]
+    server.portal.call(sessions.close)  # type: ignore[union-attr]
+
+    async def passes(_vault_id: str) -> bytes:
+        return bytes(sealed)
+
+    monkeypatch.setattr(sessions, "_sealed", passes)
+    monkeypatch.setattr(sessions, "_settings", dataclasses.replace(sessions._settings, session_keys=True))
+    with pytest.raises(ToolError, match=re.escape(NOT_CONNECTED)):
+        server.portal.call(sessions._start, vault_id)  # type: ignore[union-attr]
+
+
+def test_orders_older_than_the_audit_log_go_but_not_a_stop(tmp_path: Path) -> None:
     orders = tmp_path / "orders.jsonl"
-    operator_cli.note_order(orders, SERVER, "stop", "0x" + "11" * 20, 1_000)
-    operator_cli.note_order(orders, SERVER, "erase", "0x" + "22" * 20, 1_000 + KEEP_S)
-    assert len(orders.read_text().splitlines()) == 2
-    operator_cli.note_order(orders, SERVER, "uninvite", "0x" + "33" * 20, 1_001 + KEEP_S)
-    assert [json.loads(line)["action"] for line in orders.read_text().splitlines()] == ["erase", "uninvite"]
+
+    def note(action: str, who: str, at: float) -> None:
+        operator_cli.note_order(orders, SERVER, action, "0x" + who * 20, at)
+
+    def left() -> list[tuple[str, str]]:
+        lines = [json.loads(line) for line in orders.read_text().splitlines()]
+        return [(line["action"], line["account"][2:4]) for line in lines]
+
+    note("stop", "11", 1_000)
+    note("stop", "22", 1_000)
+    note("resume", "22", 1_001)
+    note("erase", "33", 1_000 + KEEP_S)
+    assert len(left()) == 4
+    note("uninvite", "44", 1_002 + KEEP_S)
+    assert left() == [("stop", "11"), ("erase", "33"), ("uninvite", "44")]
+    note("erase", "11", 1_003 + KEEP_S)
+    assert ("stop", "11") not in left()
+
+
+def test_a_second_look_waits_for_the_first(tmp_path: Path) -> None:
+    memory = tmp_path / "watch.json"
+    asked, release = threading.Event(), threading.Event()
+
+    def answer(number: int) -> tuple[int, bytes]:
+        at = {"number": 4, "mark": "m4"}
+        return 200, json.dumps({"number": number, "mark": f"m{number}", "at": at}).encode()
+
+    def slow(url: str) -> tuple[int, bytes]:
+        asked.set()
+        release.wait(5)
+        return answer(4)
+
+    first = threading.Thread(target=watch.look, args=(SERVER, memory, slow))
+    first.start()
+    assert asked.wait(5)
+    second = threading.Thread(target=watch.look, args=(SERVER, memory, lambda url: answer(5)))
+    second.start()
+    second.join(0.2)
+    assert second.is_alive()
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert json.loads(memory.read_text())[SERVER]["number"] == 5
+
+
+def test_an_answer_that_is_not_http_is_not_a_crash(tmp_path: Path) -> None:
+    def garbled(url: str) -> tuple[int, bytes]:
+        raise http.client.BadStatusLine("x")
+
+    assert watch.look(SERVER, tmp_path / "watch.json", garbled)[0] == watch.CANNOT_LOOK

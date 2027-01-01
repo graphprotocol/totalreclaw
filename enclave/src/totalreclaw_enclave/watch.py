@@ -6,7 +6,11 @@ Nothing on the disk of the service proves that it is the newest copy, so this is
 noticed from outside. The service counts up with each entry of its audit log and
 gives each number a random mark (``/.well-known/totalreclaw-state.json``). An
 older copy of the data does not know the last number seen here, or gives it
-another mark. What to do then: ``enclave/README.md``, "An older copy of the data".
+another mark.
+
+Everything that looks (the job and the operator command) must use one memory file
+on one computer: only then does the job learn what an order just added. It should
+look every minute. What to do at an alarm: ``enclave/README.md``, "An older copy of the data".
 
 It ends with 0 if all is well, 2 at an alarm and 3 if it could not look.
 """
@@ -15,12 +19,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
+import http.client
 import json
 import os
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlsplit
@@ -62,6 +68,18 @@ def write_private(path: Path, text: str) -> None:
     os.replace(new, path)
 
 
+@contextlib.contextmanager
+def locked(path: Path) -> Iterator[None]:
+    """One process at a time, from reading ``path`` to writing it."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(path.with_name(f"{path.name}.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def _entry(value: Any) -> tuple[int, str] | None:
     if isinstance(value, dict) and type(value.get("number")) is int and isinstance(value.get("mark"), str):
         return value["number"], value["mark"]
@@ -70,6 +88,11 @@ def _entry(value: Any) -> tuple[int, str] | None:
 
 def look(server: str, memory: Path, fetch: Get = get) -> tuple[int, str]:
     """One look. The memory of the last good one stays as it is after an alarm."""
+    with locked(memory):
+        return _look(server, memory, fetch)
+
+
+def _look(server: str, memory: Path, fetch: Get) -> tuple[int, str]:
     server = server.rstrip("/")
     try:
         known: dict[str, Any] = json.loads(memory.read_text("utf-8"))
@@ -79,7 +102,7 @@ def look(server: str, memory: Path, fetch: Get = get) -> tuple[int, str]:
     asked = f"?at={last[0]}" if last else ""
     try:
         status, body = fetch(server + STATE_PATH + asked)
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         return CANNOT_LOOK, f"cannot look: no answer ({type(exc).__name__})"
     if status in _NOT_NOW:
         return CANNOT_LOOK, f"cannot look: the service answers {status}"
