@@ -181,11 +181,13 @@ class Sessions:
         if session.users or self._open.get(session.vault_id) is not session:
             return
         try:
-            drop_account(session.vault_id, give_up=give_up)
+            given_up = drop_account(session.vault_id, give_up=give_up)
         except AccountNotSettledError:
             return  # the next round tries again
         del self._open[session.vault_id]
         await self._close_client(session)
+        if given_up is not None:
+            logger.warning("memory.session.gave_up_open_work")
         logger.info("memory.session.ended", extra={"open": len(self._open)})
 
     async def _close_client(self, session: VaultSession) -> None:
