@@ -55,6 +55,7 @@ Post = Callable[[str, dict[str, Any]], dict[str, Any]]
 TRY_AGAIN: Final = frozenset({429, 502, 503, 504})
 WAIT_S: Final = 3.0
 TRIES: Final = 40
+GONE: Final = "nothing is there now; an earlier try may have deleted it"
 
 
 def note_order(path: Path, server: str, action: str, account: str, now: float, *, done: bool = False) -> None:
@@ -146,7 +147,7 @@ def patiently(
             return order()
         except SystemExit as exc:
             if unanswered and "unknown_account" in str(exc):
-                raise SystemExit("nothing is there now; an earlier try may have deleted it") from None
+                raise SystemExit(GONE) from None
             raise
         except Busy as exc:
             unanswered = True
@@ -206,7 +207,13 @@ def main() -> None:
         return
     note_order(args.orders_file, server, args.action, args.account, time.time())
     try:
-        answer = patiently(lambda: send(server, args.action, args.account, key, post))
+        try:
+            answer = patiently(lambda: send(server, args.action, args.account, key, post))
+        except SystemExit as exc:
+            # An erase that finds nothing is done, also when its answer was lost.
+            if args.action == "erase" and (str(exc) == GONE or "unknown_account" in str(exc)):
+                note_order(args.orders_file, server, args.action, args.account, time.time(), done=True)
+            raise
         note_order(args.orders_file, server, args.action, args.account, time.time(), done=True)
         print(json.dumps(answer))
     finally:  # also after no answer: the order may have been done

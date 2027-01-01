@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import http.client
 import json
@@ -225,3 +226,31 @@ def test_the_fifth_miss_in_a_row_is_an_alarm(tmp_path: Path) -> None:
     assert looks(there, 1) == [watch.OK]
     assert looks(gone, 6) == row
     assert json.loads(memory.read_text())[SERVER]["number"] == 4  # the number is not lost
+
+
+@pytest.mark.parametrize(
+    "action, refusal, done",
+    [
+        ("stop", None, True),
+        ("resume", "refused (403): no", False),
+        ("erase", 'refused (404): {"error": "unknown_account"}', True),
+        ("resume", 'refused (404): {"error": "unknown_account"}', False),
+    ],
+)
+def test_the_command_notes_what_was_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, refusal: str | None, done: bool
+) -> None:
+    def send(*_args: Any) -> dict[str, Any]:
+        if refusal:
+            raise SystemExit(refusal)
+        return {}
+
+    orders = tmp_path / "orders.jsonl"
+    monkeypatch.setattr(operator_cli, "send", send)
+    monkeypatch.setattr(operator_cli.getpass, "getpass", lambda _prompt: "11" * 32)
+    monkeypatch.setattr(watch, "look", lambda *_args: (watch.OK, "ok"))
+    monkeypatch.setattr("sys.argv", ["cli", SERVER, action, "0x" + "11" * 20, "--orders-file", str(orders)])
+    with pytest.raises(SystemExit) if refusal else contextlib.nullcontext():
+        operator_cli.main()
+    lines = [json.loads(line) for line in orders.read_text().splitlines()]
+    assert [line.get("done", False) for line in lines] == ([False, True] if done else [False])

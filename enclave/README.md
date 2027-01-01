@@ -101,7 +101,9 @@ If an older copy of the disk is put back, what was ended, stopped or erased sinc
 
 It is noticed from outside: `python -m totalreclaw_enclave.watch https://<service>` (0 all well, 2 alarm, 3 could not look; any other end than 0 needs a person; the fifth "could not look" in a row is an alarm). Run it from cron every minute, on **one computer and one memory file** that the operator command uses too: only then does the job learn of an order. What users end themselves can be put back unnoticed until the next look. The service counts up with each audit entry, gives each number a random mark, and shows them at `/.well-known/totalreclaw-state.json`; anybody can read it, so the count is public. The operator command looks after each order too. It finds a mistake, a restore by the hosting company or a plain swap, not a host that answers the watcher from the current machine and others from the copy. That the host cannot answer in the machine's place rests on the CAA record that names our certificate account.
 
-**At an alarm:** stop the machine. Do not use that disk again. Start with an empty one; everybody connects again (the memories are on the chain). Then give the stops again that the operator's order file lists and no later `resume` or `erase` with `done` lifts (`orders.jsonl`; keep it). Remove `watch.json`, which still holds the old number.
+**At an alarm about the number** (not one that says "could not look"): stop the machine. Do not use that disk again. Start with an empty one; everybody connects again (the memories are on the chain). Then give the stops again that the operator's order file lists and no later `resume` or `erase` with `done` lifts (`orders.jsonl`; keep it). Remove `watch.json`, which still holds the old number.
+
+**After "could not look"** (also as an alarm, at the fifth in a row): bring the service or the network back, keep the disk and `watch.json`, and look again.
 
 ## The front door
 
