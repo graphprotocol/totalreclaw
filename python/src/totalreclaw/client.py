@@ -1704,6 +1704,8 @@ class TotalReclaw:
             max_candidates=max_candidates,
             top_k=top_k,
             include_embeddings=include_embeddings,
+            # One model run for each memory found: too much for a service with many vaults.
+            remake_vectors=not self._strict,
         )
         self._remember_recalled(results)
         return results

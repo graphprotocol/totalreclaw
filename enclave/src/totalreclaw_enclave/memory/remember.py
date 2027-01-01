@@ -265,6 +265,9 @@ async def _forgotten_meanwhile(session: VaultSession, write: _Write) -> bool:
     return bool(await asyncio.to_thread(forget_write.write_hit, write.checked(), write.vector, newer))
 
 
+WORDS_ONLY: Final = (
+    "Stored, but compared with the existing memories by words only. A similar memory may exist."
+)
 FORGOTTEN_MEANWHILE: Final = {
     "stored": False,
     "error": "Nothing was stored: the user asked to forget this while it was being saved.",
@@ -276,6 +279,8 @@ def _stored(session: VaultSession, write: _Write, fact_id: str) -> Answer:
     answer: Answer = {"stored": True, "memory_id": fact_id, "type": write.fact_type, "scope": write.scope}
     if write.unread:
         answer["note"] = explicit_save.NOT_CHECKED
+    elif write.vector is None:
+        answer["note"] = WORDS_ONLY
     return answer
 
 

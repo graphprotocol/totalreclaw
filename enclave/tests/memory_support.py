@@ -14,9 +14,9 @@ from tests.test_connect import connect
 class Host:
     """A chat app that is connected to one vault."""
 
-    def __init__(self, client: TestClient, phrase: str) -> None:
+    def __init__(self, client: TestClient, phrase: str, **request: str) -> None:
         self.http = client
-        self.token = connect(client, phrase)["access_token"]
+        self.token = connect(client, phrase, **request)["access_token"]
 
     def raw(self, tool: str, **arguments: Any) -> dict[str, Any]:
         body = legacy_body("tools/call", {"name": f"totalreclaw_{tool}", "arguments": arguments})

@@ -17,7 +17,7 @@ import contextlib
 import logging
 import shutil
 import sqlite3
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -43,6 +43,8 @@ IDLE_S: Final = 30 * 60
 PLAN_TTL_S: Final = 2 * 3600
 WRITE_WAIT_S: Final = 20.0
 CLOSE_WAIT_S: Final = 15.0
+# How long one round waits for the open writes of a vault; the next round goes on.
+END_WAIT_S: Final = 30.0
 # A call goes on when its host hangs up, so the limit of the endpoint does not count it any more.
 MAX_CALLS: Final = 24
 
@@ -158,11 +160,32 @@ class Sessions:
         return session
 
     async def sweep(self) -> None:
+        """End what has to end. Trouble with one vault does not hold the others."""
+        gone: list[VaultSession] = []
+        unused: list[VaultSession] = []
         for session in list(self._open.values()):
-            now, sealed = self._deps.clock.now(), await self._sealed(session.vault_id)
-            if sealed != session.sealed or now - session.last_used >= IDLE_S:
-                await self._end(session, give_up=sealed is None)
+            with self._one_vault():
+                sealed = await self._sealed(session.vault_id)
+                if sealed is None:
+                    gone.append(session)
+                elif sealed != session.sealed or self._deps.clock.now() - session.last_used >= IDLE_S:
+                    unused.append(session)
+        # First the ones that wait for no write.
+        await asyncio.gather(*(self._end_in_time(session, give_up=True) for session in gone))
+        await asyncio.gather(*(self._end_in_time(session, give_up=False) for session in unused))
         await self._delete_folders()
+
+    @contextlib.contextmanager
+    def _one_vault(self) -> Iterator[None]:
+        try:
+            yield
+        except Exception:
+            logger.warning("memory.session.sweep_failed", exc_info=True)
+
+    async def _end_in_time(self, session: VaultSession, *, give_up: bool) -> None:
+        with self._one_vault():
+            async with asyncio.timeout(END_WAIT_S):
+                await self._end(session, give_up=give_up)
 
     async def _end(self, session: VaultSession, *, give_up: bool = False) -> None:
         if session.users or session._writing.locked():

@@ -1095,6 +1095,7 @@ async def search_facts(
     max_candidates: int = 250,
     top_k: int = 8,
     include_embeddings: bool = True,
+    remake_vectors: bool = True,
 ) -> list[RerankerResult]:
     """Search for facts using blind indices + reranking.
 
@@ -1494,7 +1495,9 @@ async def search_facts(
                 except Exception:
                     pass
 
-            if emb and len(emb) != get_embedding_dims():
+            if emb and len(emb) != get_embedding_dims() and not remake_vectors:
+                emb = None  # words still find it
+            elif emb and len(emb) != get_embedding_dims():
                 try:
                     emb = await asyncio.to_thread(get_embedding, text)
                 except Exception as e:

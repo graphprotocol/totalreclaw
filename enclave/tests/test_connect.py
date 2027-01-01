@@ -101,9 +101,9 @@ def rows(client: TestClient, sql: str) -> list[dict[str, Any]]:
     return [dict(row) for row in found]
 
 
-def connect(client: TestClient, phrase: str) -> dict[str, Any]:
+def connect(client: TestClient, phrase: str, **request: str) -> dict[str, Any]:
     """The whole way, from the host's first request to its tokens."""
-    link, verifier = start(client)
+    link, verifier = start(client, **request)
     back = client.get(send_keys(client, link, bundle_of(phrase), prefix=b"test"))
     assert back.status_code == 302
     code = back.headers["location"].split("code=")[1].split("&")[0]

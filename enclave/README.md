@@ -99,7 +99,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 `memory/` has the ten tools of `/mcp` (`tools.py`, texts in `descriptions.py`). `tests/fixtures/tools-list.golden.json` pins the list; `UPDATE_GOLDEN=1` writes it again.
 
 - **One client per vault** (`sessions.py`). A tool gets the session of the vault that its token names; nothing in the process is "the current account". A session ends after 30 minutes without use, or when the vault has no keys, is stopped or was connected again. Then the client signs out and the client library drops what it holds for the account. That waits while a write is not settled.
-- **Local files** of a vault are in `vaults/<vault hash>` beside the database, mode 0700, and are deleted with its keys. A vault without keys does not wait for the outcome of a write.
+- **Local files** of a vault are in `vaults/<vault hash>` beside the database, mode 0700, and are deleted with its keys. A vault without keys does not wait for the outcome of a write, and a lost write of it is not sent again.
 - **No yes from a host.** What only the user may decide (sensitive data, a change of a pinned memory, a forgotten fact) is refused, never asked (`refusals.py`). The answer says what the user can do and where. The log gets the numbers by reason.
 - **`totalreclaw_remember`** (`remember.py`) makes the checks of the Hermes tool in the same order. `tests/parity/fixtures/remember-cases-v1.json` is run against both.
 - **Errors** (`answers.py`) are fixed sentences, never the text of an exception.

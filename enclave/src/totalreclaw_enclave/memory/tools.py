@@ -18,7 +18,7 @@ from totalreclaw.unreachable import one_call, watch_search
 
 from totalreclaw_enclave.mcp.registry import ToolCall, ToolError, ToolHandler, ToolSpec
 from totalreclaw_enclave.memory import descriptions as say
-from totalreclaw_enclave.memory.answers import failure, own_id
+from totalreclaw_enclave.memory.answers import failure, own_id, without_stored_text
 from totalreclaw_enclave.memory.embed import Embedder
 from totalreclaw_enclave.memory.refusals import Refusals
 from totalreclaw_enclave.memory.remember import MAX_FACTS, remember
@@ -85,7 +85,10 @@ class MemoryTools:
             with one_call():
                 async with self.sessions.use(call.grant.vault_id) as session:
                     try:
-                        return _result(await run(session, call.arguments))
+                        answer = await run(session, call.arguments)
+                        if "memory.read" not in call.grant.scopes:
+                            answer = without_stored_text(answer)
+                        return _result(answer)
                     except ToolError:
                         raise
                     except Exception as exc:

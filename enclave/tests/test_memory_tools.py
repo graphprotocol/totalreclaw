@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import re
@@ -20,7 +21,7 @@ from totalreclaw.client import BatchStoreError
 from totalreclaw.relay import RelayClientTooOld
 
 from tests.connect_page import PHRASE_A, PHRASE_B
-from tests.fake_relay import FakeRelay, account_of
+from tests.fake_relay import FakeRelay, account_of, word_vector
 from tests.memory_support import Host
 from tests.test_connect import rows
 from totalreclaw_enclave import memory
@@ -531,3 +532,91 @@ def test_calls_that_were_given_up_still_count(host: Host, server: TestClient) ->
     assert host.call("status")["error"] == TOO_MANY
     session.users = 0
     assert host.call("status")["plan"] == "free"
+
+
+def test_trouble_with_one_vault_does_not_stop_the_clean_up_of_the_others(
+    host: Host, server: TestClient, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = Host(server, PHRASE_B)
+    host.call("status")
+    other.call("status")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    sealed = sessions._sealed
+
+    async def broken_for_a(vault_id: str) -> Any:
+        if vault_id == A:
+            raise RuntimeError("no answer")
+        return await sealed(vault_id)
+
+    monkeypatch.setattr(sessions, "_sealed", broken_for_a)
+    clock.advance(IDLE_S)
+    sweep(server)
+    assert set(sessions._open) == {A}
+
+
+def test_a_slow_vault_does_not_hold_one_whose_keys_are_deleted(
+    host: Host, server: TestClient, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slow = Host(server, PHRASE_B)
+    slow.call("status")  # opened first
+    host.call("status")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    [b] = set(sessions._open) - {A}
+    userop._park(b, [userop._Attempt("0x" + "1" * 64, 1, 1, False)], ["f"], None)
+    open_then: list[set[str]] = []
+
+    async def never(**_kw: Any) -> None:
+        open_then.append(set(sessions._open))
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(sessions._open[b].client, "settle_pending_writes", never)
+    monkeypatch.setattr("totalreclaw_enclave.memory.sessions.END_WAIT_S", 0.05)
+    clock.advance(IDLE_S)
+    set_keys(server, b"")
+    try:
+        sweep(server)
+        assert open_then == [{b}], "the one without keys goes first"
+        assert set(sessions._open) == {b}, "the other one is tried again in the next round"
+        assert not sessions._open[b]._writing.locked()
+    finally:
+        userop._pending.pop(b, None)
+
+
+def test_a_search_runs_the_model_once(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    from totalreclaw import embedding, operations
+
+    for city in ("Lisbon", "Oslo", "Porto"):
+        host.save(f"User has a friend in {city}", force=True)
+    asked: list[str] = []
+
+    def model(text: str) -> list[float]:
+        asked.append(text)
+        return word_vector(text)
+
+    monkeypatch.setattr(embedding, "get_embedding", model)
+    monkeypatch.setattr(operations, "get_embedding", model)
+    monkeypatch.setattr(operations, "decrypt_embedding", lambda *_a: [0.5] * 8)  # of another model
+    assert len(host.texts("friend in Lisbon")) == 3, "words still find them"
+    assert asked == ["friend in Lisbon"]
+
+
+def test_without_the_model_the_answer_says_what_was_not_checked(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_model(_text: str) -> list[float]:
+        raise RuntimeError("no model")
+
+    monkeypatch.setattr("totalreclaw.embedding.get_embedding", no_model)
+    saved = host.save("User lives in Lisbon")
+    assert saved["stored"] is True and "words only" in saved["note"]
+
+
+def test_a_connection_that_may_only_write_sees_no_stored_text(host: Host, server: TestClient) -> None:
+    writer = Host(server, PHRASE_A, scope="memory.write")
+    first = host.save("User lives in Lisbon")
+    answer = writer.save("User lives in Lisbon")
+    assert answer["already_stored"] is True and answer["memory_id"] == first["memory_id"]
+    near = writer.save("User lives in Lisbon now")
+    assert near["possible_duplicate"] is True and "replaces=" in near["reason"]
+    assert "Lisbon" not in json.dumps([answer, near])
+    assert "Lisbon" in json.dumps(host.save("User lives in Lisbon now"))

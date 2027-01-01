@@ -88,3 +88,18 @@ def failure(exc: Exception) -> dict[str, Any]:
     if isinstance(exc, FactNotFoundError):
         return {"error": NOT_FOUND}
     return {"error": FAILED}
+
+
+def without_stored_text(answer: Any) -> Any:
+    """The answer for a connection that may change memories but not read them."""
+    if isinstance(answer, list):
+        return [without_stored_text(one) for one in answer]
+    if not isinstance(answer, dict):
+        return answer
+    stored = answer.get("existing_text")
+    kept = {name: without_stored_text(value) for name, value in answer.items()}
+    for name in ("existing_text", "text"):
+        kept.pop(name, None)
+    if stored and isinstance(kept.get("reason"), str):
+        kept["reason"] = kept["reason"].replace(f': "{stored}"', "")
+    return kept
