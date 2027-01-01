@@ -124,7 +124,9 @@ the `Authorization` header and `DELETE`.
 | `GET /connections` with `Authorization: Bearer <token>` | 200 `{"connections":[{"id":"…","assistant":"grok","connected_at":<unix seconds>}]}`, else 401 |
 | `DELETE /connections/<id>` with the same header | 204; 404 if it is gone; else 401 |
 
-`id` is 1 to 64 characters of base64url. The signature is `0x` + r, s, v of the
+`id` is 1 to 64 characters of base64url, `token` 22 to 64. Each `id` is listed
+once; `connected_at` is in seconds. A delete that worked answers 204, no other
+2xx. The signature is `0x` + r, s, v of the
 EIP-191 `personal_sign` of exactly these four lines, with `owner` in lowercase
 and `server` the server's host name:
 

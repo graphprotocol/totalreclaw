@@ -480,11 +480,14 @@ describe("without a vault", () => {
   it.each([
     ["in a browser without passkeys", () => (h.support = "blocked")],
     ["with a passkey that cannot open a vault", () => h.enrolPasskey.mockRejectedValue(new PrfUnsupportedError())],
-  ])("%s connects and saves nothing", async (_name, arrange) => {
+  ])("%s says the vault is not saved, then connects", async (_name, arrange) => {
     arrange();
     await open();
     const phrase = await backUp();
     await press("Continue");
+    await until(T.NOT_SAVED);
+    expect(completes()).toBe(0);
+    await press(T.CONNECT);
     await arrived();
     await expectBundleOf(phrase);
     expect(await hasAnyVault()).toBe(false);
@@ -500,6 +503,53 @@ describe("without a vault", () => {
     await press("Continue");
     await arrived();
     await expectBundleOf(phrase);
+  });
+
+  it("without the passkey step the user can still connect, saving nothing", async () => {
+    h.enrolPasskey.mockRejectedValue(new DOMException("no", "NotAllowedError"));
+    await open();
+    const phrase = await backUp();
+    expect(button(T.CONNECT_WITHOUT_SAVING)).toBeUndefined();
+    await press("Continue");
+    await until("The passkey step was cancelled.");
+    await press(T.CONNECT_WITHOUT_SAVING);
+    await arrived();
+    await expectBundleOf(phrase);
+    expect(await hasAnyVault()).toBe(false);
+  });
+
+  it("another vault saved meanwhile does not end the way", async () => {
+    await open();
+    const phrase = await backUp();
+    const answer = globalThis.fetch; // saveVault stubs fetch for its own use
+    await saveVault({ smart_account: OTHER_ACCOUNT });
+    vi.stubGlobal("fetch", answer);
+    await press("Continue");
+    await until(T.CONNECT_WITHOUT_SAVING);
+    await press(T.CONNECT_WITHOUT_SAVING);
+    await arrived();
+    await expectBundleOf(phrase);
+  });
+
+  it.each([410, 500])("after a %i for a new vault the sentence says to keep the phrase", async (status) => {
+    await open({ server: { completeStatus: status } });
+    await backUp();
+    await press("Continue");
+    await until(T.KEEP_NEW_PHRASE);
+    expect(host.textContent!.split(T.KEEP_NEW_PHRASE)).toHaveLength(2);
+  });
+
+  it("the words must match, and the new phrase is stored nowhere", async () => {
+    await open();
+    const phrase = await backUp();
+    const boxes = host.querySelectorAll("input");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(boxes[0], "zoo");
+      boxes[0].dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(button("Continue")!.disabled).toBe(true);
+    const stored = JSON.stringify([{ ...localStorage }, { ...sessionStorage }, window.location.href]);
+    for (const part of [phrase, phrase.split(" ").slice(0, 3).join(" ")]) expect(stored).not.toContain(part);
   });
 
   it("an unreachable server keeps the phrase for another try", async () => {

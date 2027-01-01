@@ -72,8 +72,9 @@ async function request(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
-async function answerOf(res: Response): Promise<Record<string, unknown>> {
-  if (res.status === 401) throw new ConnectionsError("expired");
+/** `refused` is what a 401 means here: a token that ran out, or a proof that was not taken. */
+async function answerOf(res: Response, refused: ConnectionsFailure): Promise<Record<string, unknown>> {
+  if (res.status === 401) throw new ConnectionsError(refused);
   const body: unknown = res.ok ? await res.json().catch(() => null) : null;
   if (typeof body !== "object" || body === null) throw new ConnectionsError("failed");
   return body as Record<string, unknown>;
@@ -89,23 +90,36 @@ const post = (url: string, body: unknown) =>
 
 const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
 
-/** Prove ownership with the owner key; returns the short-lived token. */
-export async function openConnections(base: string, server: string, ownerKey: Uint8Array): Promise<string> {
-  const nonce = opaque((await answerOf(await post(`${base}/connections/challenge`, {}))).nonce);
-  const { signature } = signConnections(ownerKey, server, nonce);
-  const session = await post(`${base}/connections/session`, { v: 1, owner: ownerAddress(ownerKey), nonce, signature });
-  return opaque((await answerOf(session)).token);
+/** Gives `fn` the owner key for as long as it runs (CryptoContext.withMasterKey). */
+export type WithOwnerKey = <T>(fn: (ownerKey: Uint8Array) => Promise<T>) => Promise<T>;
+
+/**
+ * Prove ownership and get the short-lived token. The key is held for the nonce
+ * and the signature only.
+ */
+export async function openConnections(base: string, server: string, withOwnerKey: WithOwnerKey): Promise<string> {
+  // Inside the key's scope: the passkey prompt should come right after the click.
+  const proof = await withOwnerKey(async (ownerKey) => {
+    const challenge = await post(`${base}/connections/challenge`, {});
+    const nonce = opaque((await answerOf(challenge, "failed")).nonce);
+    const { signature } = signConnections(ownerKey, server, nonce);
+    return { v: 1, owner: ownerAddress(ownerKey), nonce, signature };
+  });
+  return opaque((await answerOf(await post(`${base}/connections/session`, proof), "failed")).token);
 }
 
 export async function listConnections(base: string, token: string): Promise<Connection[]> {
-  const body = await answerOf(await request(`${base}/connections`, { method: "GET", headers: bearer(token) }));
+  const res = await request(`${base}/connections`, { method: "GET", headers: bearer(token) });
+  const body = await answerOf(res, "expired");
   if (!Array.isArray(body.connections)) throw new ConnectionsError("failed");
+  const ids = new Set<string>();
   return body.connections.map((entry) => {
     const { id, assistant, connected_at: at } = (entry ?? {}) as Record<string, unknown>;
-    if (typeof id !== "string" || !ID.test(id) || typeof at !== "number" || !Number.isSafeInteger(at)) {
-      throw new ConnectionsError("failed");
-    }
-    return { id, assistant: assistantName(assistant), connectedAt: at };
+    // Seconds, not milliseconds.
+    const seconds = typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at < 1e11;
+    if (typeof id !== "string" || !ID.test(id) || ids.has(id) || !seconds) throw new ConnectionsError("failed");
+    ids.add(id);
+    return { id, assistant: assistantName(assistant), connectedAt: at as number };
   });
 }
 
@@ -113,5 +127,5 @@ export async function listConnections(base: string, token: string): Promise<Conn
 export async function endConnection(base: string, token: string, id: string): Promise<void> {
   const res = await request(`${base}/connections/${encodeURIComponent(id)}`, { method: "DELETE", headers: bearer(token) });
   if (res.status === 401) throw new ConnectionsError("expired");
-  if (!res.ok && res.status !== 404) throw new ConnectionsError("failed");
+  if (res.status !== 204 && res.status !== 404) throw new ConnectionsError("failed");
 }

@@ -29,8 +29,8 @@ type View =
   | { step: "phrase" }
   | { step: "new-show" }
   | { step: "new-check" }
-  /** The new vault is saved or needs no saving; only sending is left. */
-  | { step: "new-ready" }
+  /** Only sending is left for the new vault; `notSaved` when no passkey holds it. */
+  | { step: "new-ready"; notSaved?: boolean }
   | { step: "question"; sentences: string[] }
   | { step: "connecting" };
 
@@ -70,6 +70,8 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
   const [phrase, setPhrase] = useState("");
   const [saved, setSaved] = useState<SavedVault | null>(null);
   const [positions, setPositions] = useState<number[]>([]);
+  /** Saving the new vault failed: connecting without it is offered. */
+  const [saveFailed, setSaveFailed] = useState(false);
   const { generatePhrase, bootstrap } = useCrypto();
   const checked = useRef<{
     enclave: VerifiedEnclave;
@@ -135,6 +137,8 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       else if (outcome.failure === "gone") sentence = T.tookTooLong(name);
       else console.error(`TotalReclaw: C2: the server answered ${outcome.status}`);
       setPhrase("");
+      // After a new vault, whatever went wrong: the phrase is still the way back.
+      if (back.step === "new-ready" && !sentence.includes(T.KEEP_NEW_PHRASE)) sentence += ` ${T.KEEP_NEW_PHRASE}`;
       setView({ step: "stopped", sentence });
     },
     [goTo],
@@ -191,6 +195,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
 
   const startNew = () => {
     setError(null);
+    setSaveFailed(false);
     setPhrase(generatePhrase());
     setView({ step: "new-show" });
   };
@@ -200,15 +205,20 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
     setView({ step: "new-check" });
   };
 
-  const sendNew = async () => send(await fromNewPhrase(phrase, checked.current!.chainId), { step: "new-ready" });
+  const sendNew = async (notSaved = false) =>
+    send(await fromNewPhrase(phrase, checked.current!.chainId), { step: "new-ready", notSaved });
 
   const createVault = () =>
     guarded(async () => {
-      // Saved here with a passkey where the browser can; connected either way.
+      // Saved here with a passkey where the browser can; connected either way,
+      // but never without saying that nothing was saved.
+      setSaveFailed(false);
       try {
         await bootstrap({ mnemonic: phrase, chainId: checked.current!.chainId });
       } catch (e) {
-        if (!(e instanceof PrfUnsupportedError)) throw e;
+        if (e instanceof PrfUnsupportedError) return setView({ step: "new-ready", notSaved: true });
+        setSaveFailed(true);
+        throw e;
       }
       setView({ step: "new-ready" });
       await sendNew();
@@ -319,6 +329,11 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
               onBack={() => setView({ step: "new-show" })}
             />
           )}
+          {saveFailed && view.step === "new-check" && (
+            <button disabled={busy} onClick={() => void guarded(() => sendNew(true))} className={`mt-2 ${quiet}`}>
+              {T.CONNECT_WITHOUT_SAVING}
+            </button>
+          )}
           <button disabled={busy} onClick={() => go("phrase")} className={`mt-2 ${quiet}`}>
             {T.HAVE_PHRASE}
           </button>
@@ -327,7 +342,8 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
 
       {view.step === "new-ready" && (
         <div className="mt-8">
-          <button disabled={busy} onClick={() => void guarded(sendNew)} className={primary}>
+          {view.notSaved && <p className="mb-3 text-sm text-ink">{T.NOT_SAVED}</p>}
+          <button disabled={busy} onClick={() => void guarded(() => sendNew(view.notSaved))} className={primary}>
             {T.CONNECT}
           </button>
         </div>

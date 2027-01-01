@@ -3,6 +3,8 @@
  * our server, and Disconnect. Only a build with the connect page has it.
  *
  * One passkey step opens the list; the owner key stays in `withMasterKey`.
+ * The list is read again before a question and after an end, so that it says
+ * what is there now.
  * The token it gets lives in this component's memory only.
  */
 import { useRef, useState } from "react";
@@ -68,19 +70,24 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
 
   const show = () =>
     run(async () => {
-      token.current = await withMasterKey((ownerKey) => openConnections(base, host, ownerKey));
+      token.current = await openConnections(base, host, withMasterKey);
       setList(await listConnections(base, token.current));
     });
 
-  const disconnect = (connection: Connection) => {
-    const name = connection.assistant ?? T.UNKNOWN_ASSISTANT;
-    if (!confirm(T.disconnectQuestion(name, list?.length === 1))) return;
-    void run(async () => {
-      await endConnection(base, token.current!, connection.id);
-      setList((current) => current?.filter((c) => c.id !== connection.id) ?? null);
+  const disconnect = (connection: Connection) =>
+    run(async () => {
+      const name = connection.assistant ?? T.UNKNOWN_ASSISTANT;
+      const now = await listConnections(base, token.current!);
+      setList(now);
+      if (now.some((c) => c.id === connection.id)) {
+        if (!confirm(T.disconnectQuestion(name, now.length === 1))) return;
+        await endConnection(base, token.current!, connection.id);
+      }
       setNote(T.disconnected(name));
+      setList(now.filter((c) => c.id !== connection.id));
+      // Best effort: the end has happened, whatever this read says.
+      await listConnections(base, token.current!).then(setList, forget);
     });
-  };
 
   return (
     <section className="mt-6 rounded-card bg-surface p-5 shadow-soft">
@@ -113,7 +120,7 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
                   {T.connectedTo(c.assistant ?? T.UNKNOWN_ASSISTANT)}{" "}
                   <span className="text-ink-muted">since {since(c.connectedAt)}</span>
                 </span>
-                <button disabled={busy} onClick={() => disconnect(c)} className={button}>
+                <button disabled={busy} onClick={() => void disconnect(c)} className={button}>
                   {T.DISCONNECT}
                 </button>
               </li>

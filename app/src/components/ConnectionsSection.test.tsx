@@ -96,6 +96,16 @@ describe("connected assistants in Settings", () => {
     expect(text()).not.toContain("Connected to Muse");
   });
 
+  it("asks with the list as it is now, and shows what is left", async () => {
+    const server = await open([GROK]);
+    await press(T.SHOW_CONNECTIONS);
+    server.add(MUSE); // connected on another device after the list was shown
+    await press(T.DISCONNECT);
+    expect(confirmed).toHaveBeenCalledWith(T.disconnectQuestion("Grok", false));
+    expect(text()).toContain("Connected to Muse");
+    expect(text()).not.toContain(T.NO_CONNECTIONS);
+  });
+
   it("an assistant it does not know can still be disconnected", async () => {
     const server = await open([{ id: "c3", assistant: "Somebody", connected_at: 1 }]);
     await press(T.SHOW_CONNECTIONS);

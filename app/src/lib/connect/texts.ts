@@ -19,6 +19,9 @@ export const CONNECT = "Connect";
 export const CONNECTING = "Connecting…";
 export const NO_VAULT_YET = "I don’t have a vault yet";
 export const HAVE_PHRASE = "I have a recovery phrase";
+export const NOT_SAVED =
+  "This browser could not save the vault with a passkey. Keep your recovery phrase: it is the only way back to this vault, and you need it to disconnect from another browser.";
+export const CONNECT_WITHOUT_SAVING = "Connect without saving on this device";
 
 export const NO_MEMORIES = "This phrase opens a vault with no memories. If you expected memories, check the phrase.";
 export const OTHER_VAULT = "This phrase opens a different vault than the one saved on this device.";
@@ -29,8 +32,8 @@ export const DEAD_LINK = "This link no longer works. Start connecting again from
 export const CHECK_FAILED =
   "We could not check the server, so nothing was sent. Try again later. If it keeps happening, please tell us and give this code: C1.";
 export const CLOCK_WRONG = "Check your device’s date and time, then start connecting again from your assistant.";
-export const tookTooLong = (name: string) =>
-  `This took too long. Start again in ${name}. If you wrote down a new recovery phrase, keep it and use it.`;
+export const KEEP_NEW_PHRASE = "If you wrote down a new recovery phrase, keep it and use it.";
+export const tookTooLong = (name: string) => `This took too long. Start again in ${name}. ${KEEP_NEW_PHRASE}`;
 export const alreadyConnected = (name: string) => `${name} is already connected. Go back to ${name}.`;
 export const connectFailed = (name: string) => `Connecting did not work. Start again in ${name}. Code: C2.`;
 

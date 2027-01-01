@@ -13,6 +13,7 @@ const vector = JSON.parse(
 const BASE = "https://enclave-staging.totalreclaw.xyz";
 const HOST = "enclave-staging.totalreclaw.xyz";
 const key = () => Uint8Array.from(Buffer.from(vector.private_key, "hex"));
+const withKey = <R>(fn: (k: Uint8Array) => Promise<R>) => fn(key());
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -46,7 +47,7 @@ describe("the signature", () => {
 describe("the requests", () => {
   it("opens a session with a one-time nonce and lists", async () => {
     const server = mockConnections([{ id: "c1", assistant: "grok", connected_at: 1_800_000_000 }]);
-    const token = await openConnections(BASE, HOST, key());
+    const token = await openConnections(BASE, HOST, withKey);
     expect(token).toBe(TOKEN);
     expect(await listConnections(BASE, token)).toEqual([{ id: "c1", assistant: "Grok", connectedAt: 1_800_000_000 }]);
     expect(server.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
@@ -57,6 +58,9 @@ describe("the requests", () => {
     const sent = JSON.parse(server.calls[1].body) as Record<string, unknown>;
     expect(Object.keys(sent).sort()).toEqual(["nonce", "owner", "signature", "v"]);
     expect(sent.nonce).toBe(MOCK_NONCE);
+    expect(sent.v).toBe(1);
+    expect(sent.owner).toBe(vector.owner);
+    expect(sent.signature).toBe(signConnections(key(), HOST, MOCK_NONCE).signature);
     expect(server.calls.map((c) => c.body).join("")).not.toContain(vector.private_key);
   });
 
@@ -70,9 +74,16 @@ describe("the requests", () => {
     [{ connections: [{ id: 5, assistant: "grok", connected_at: 1 }] }],
     [{ connections: [{ id: "a/../b", assistant: "grok", connected_at: 1 }] }],
     [{ connections: [{ id: "c1", assistant: "grok", connected_at: "1" }] }],
+    [{ connections: [{ id: "c1", assistant: "grok", connected_at: 1_800_000_000_000 }] }],
+    [{ connections: [{ id: "c1", assistant: "grok", connected_at: 1 }, { id: "c1", assistant: "muse", connected_at: 2 }] }],
   ])("refuses a list like %j", async (body) => {
     mockConnections([], { list: () => new Response(JSON.stringify(body)) });
     await expect(listConnections(BASE, TOKEN)).rejects.toMatchObject({ failure: "failed" });
+  });
+
+  it.each([200, 202])("a %i answer to a delete does not count as ended", async (status) => {
+    mockConnections([], { end: () => new Response("<html>", { status }) });
+    await expect(endConnection(BASE, TOKEN, "c1")).rejects.toMatchObject({ failure: "failed" });
   });
 
   it("ends one connection; one that is already gone counts as ended", async () => {
@@ -97,6 +108,23 @@ describe("the requests", () => {
 
   it("no answer is unreachable", async () => {
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
-    await expect(openConnections(BASE, HOST, key())).rejects.toMatchObject({ failure: "unreachable" });
+    await expect(openConnections(BASE, HOST, withKey)).rejects.toMatchObject({ failure: "unreachable" });
+  });
+
+  it("the key is held for the signature only, not while the session is opened", async () => {
+    const server = mockConnections([]);
+    let requestsWhileHeld = 0;
+    await openConnections(BASE, HOST, async (fn) => {
+      const out = await fn(key());
+      requestsWhileHeld = server.calls.length;
+      return out;
+    });
+    expect(requestsWhileHeld).toBe(1);
+    expect(server.calls).toHaveLength(2);
+  });
+
+  it("a refused proof is a failure, not an expired session", async () => {
+    mockConnections([], { session: () => new Response("{}", { status: 401 }) });
+    await expect(openConnections(BASE, HOST, withKey)).rejects.toMatchObject({ failure: "failed" });
   });
 });
