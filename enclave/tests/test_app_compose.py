@@ -135,6 +135,7 @@ def test_the_same_content_in_other_bytes_is_refused() -> None:
         {"environment": {"ENCLAVE_COMPOSE_HASH": "0" * 64}},
         {"environment": {"ENCLAVE_DB_PATH": "/tmp/x"}},
         {"environment": {"ENCLAVE_LOG_LEVEL": "DEBUG"}},
+        {"environment": {"ENCLAVE_LOG_LEVEL": " debug"}},
         {"environment": {"ENCLAVE_MAX_VAULTS": "5000"}},
         {"environment": {"ENCLAVE_MAX_VAULTS": 5}},
         {"environment": {"ENCLAVE_PUBLIC_URL": "http://enclave-staging.example.org"}},
