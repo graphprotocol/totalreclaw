@@ -149,7 +149,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens`, `invitat
 - **No yes from a host.** What only the user may decide (sensitive data, a change of a pinned memory, a forgotten fact) is refused, never asked (`refusals.py`). The answer says what the user can do and where. The log gets the numbers by reason.
 - **`totalreclaw_remember`** (`remember.py`) makes the checks of the Hermes tool in the same order. `tests/parity/fixtures/remember-cases-v1.json` is run against both.
 - **Errors** (`answers.py`) are fixed sentences, never the text of an exception.
-- **Tests** use the real client library against `tests/fake_relay.py`: sign-in, plan, bundler, chain and subgraph on this machine. `PYTHONPATH=src:../python/src python -m tests.local_run` starts the service as its own process with the real model and connects two users with the MCP SDK (about 1 minute). With `--browser` the vault app then connects to the same server in a headless Chromium (`app/e2e/connect-local.mjs`; 1 to 2 minutes in all). It needs `npm ci` in `app/` and `npx playwright install chromium` once, or `CHROMIUM_PATH`.
+- **Tests** use the real client library against `tests/fake_relay.py`: sign-in, plan, bundler, chain and subgraph on this machine. `PYTHONPATH=src:../python/src python -m tests.local_run` starts the service as its own process with the real model: two users connect with an invitation code over the MCP SDK, save, recall and disconnect, and the operator stops one (about 1 minute). `image/try.sh` runs the same against the built image behind its front door. With `--browser` the vault app then connects to the same server in a headless Chromium (`app/e2e/connect-local.mjs`; 1 to 2 minutes in all). It needs `npm ci` in `app/` and `npx playwright install chromium` once, or `CHROMIUM_PATH`.
 
 ## Sign-in
 
@@ -180,7 +180,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens`, `invitat
 
 `connections.py`, contract in `docs/specs/totalreclaw/hosted-connect.md` ("Connected assistants" and "The operator").
 
-- **The owner** signs a nonce of this server with the owner key and gets a token of 5 minutes that lists the connections of that vault and ends them one by one. It opens nothing else. With the last connection the keys, open sign-ins and everything else of the vault are deleted. The keyed hash of an invited account stays until the operator removes it. An open session of the memory tools takes no new call and closes at once, or when its running calls are done.
+- **The owner** signs a nonce of this server with the owner key and gets a token of 5 minutes that lists the connections of that vault and ends them one by one. It opens nothing else. With the last connection the keys, open sign-ins and everything else of the vault are deleted. The keyed hash of an invited account stays until the operator removes it. `operator_cli ... erase 0x<account>` deletes all of it, for a user's request. Audit rows are deleted after 180 days. An open session of the memory tools takes no new call and closes at once, or when its running calls are done.
 - **The operator** can stop one vault and lift the stop, with the key of `ENCLAVE_OPERATOR_ADDRESS`: `python -m totalreclaw_enclave.operator_cli https://<service> stop 0x<account>`. A stop ends the connections, deletes the keys and refuses new ones. It gives no access to keys or memories, and each use is in the audit log.
 - Nonces and tokens are not stored. A restart voids them.
 - `totalreclaw_status` shows when each connection began and was last used. No tool can end one.

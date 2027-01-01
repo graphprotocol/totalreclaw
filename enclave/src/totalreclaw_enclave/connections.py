@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import itertools
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -55,10 +56,12 @@ CHALLENGE_TTL_S: Final = 300
 SESSION_TTL_S: Final = 300
 OPERATOR_PATH: Final = "/operator"
 OPERATOR_CHALLENGE_PATH: Final = "/operator/challenge"
-OPERATOR_ACTIONS: Final = frozenset({"stop", "resume", "uninvite"})
+OPERATOR_ACTIONS: Final = frozenset({"stop", "resume", "uninvite", "erase"})
 INVITATION_PATH: Final = "/operator/invitation"
 MAX_BODY_BYTES: Final = 2 * 1024
 _ACCOUNT: Final = re.compile(r"0x[0-9a-fA-F]{40}")
+logger = logging.getLogger(__name__)
+
 _SIGNATURE: Final = re.compile(r"0x[0-9a-fA-F]{130}")
 NONCE: Final = re.compile(r"[A-Za-z0-9_-]{62}")  # 46 bytes
 _TOKEN: Final = re.compile(r"Bearer ([A-Za-z0-9_-]{62})", re.IGNORECASE)
@@ -217,9 +220,16 @@ class Connections:
             return await self._deps.db.run(lambda conn: self._resume(conn, account), first=True)
         if action == "uninvite":
             return await self._deps.db.run(lambda conn: self._uninvite(conn, account), first=True)
-        stopped = await self._deps.db.run(lambda conn: self._stop(conn, account), first=True)
-        self._deps.vault_removed(account)
-        return stopped
+        ending = self._erase if action == "erase" else self._stop
+        done = await self._deps.db.run(lambda conn: ending(conn, account), first=True)
+        self._deps.vault_removed(account)  # first: the clean-up waits for all the database work
+        if action == "erase":
+            try:
+                await self._deps.db.empty_journal()  # the deleted rows are still in it
+            except Exception:
+                logger.warning("operator.erase.journal_not_emptied", exc_info=True)
+                done["journal_emptied"] = False
+        return done
 
     async def invite(self, nonce: str, signature: str) -> dict[str, Any]:
         """One new invitation code. Raises ``Refused``."""
@@ -249,6 +259,34 @@ class Connections:
             self._rows.insert(conn, "vaults", stop)
         self._deps.audit.write(conn, "vault.stopped", vault_id=account, details={"count": ended})
         return {"stopped": True, "ended": ended}
+
+    def _erase(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
+        """Everything kept for one account, on its user's request; also a stop. The
+        files go at the next clean-up. The audit rows run out by themselves.
+        Says what was there; ``404`` if nothing was, so that a wrong address is
+        never told that all is gone."""
+        invited_as = self._deps.audit.vault_hash(account)
+        vault = conn.execute(
+            "SELECT sealed_bundle, stopped_at FROM vaults WHERE vault_id = ?", (account,)
+        ).fetchone()
+        invited = conn.execute(
+            "SELECT 1 FROM invited_accounts WHERE account_hash = ?", (invited_as,)
+        ).fetchone()
+        if vault is None and invited is None:
+            raise Refused(404, "unknown_account")
+        [connections] = conn.execute("SELECT count(*) FROM grants WHERE vault_id = ?", (account,)).fetchone()
+        found = {
+            "keys": vault is not None and bool(vault[0]),
+            "connections": int(connections),
+            "invited": invited is not None,
+            "stopped": vault is not None and vault[1] is not None,
+        }
+        conn.execute("DELETE FROM vaults WHERE vault_id = ?", (account,))  # the other tables follow
+        if conn.execute("SELECT 1 FROM vaults WHERE vault_id = ?", (account,)).fetchone() is not None:
+            raise RuntimeError("the account is still there")
+        invitations.forget(conn, invited_as)
+        self._deps.audit.write(conn, "vault.erased", vault_id=account)
+        return {"erased": True, "found": found}
 
     def _uninvite(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
         """The account needs a new code next time. Connections stay; ``stop`` ends them."""

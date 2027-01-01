@@ -256,30 +256,43 @@ read their answers.
 
 1. `POST /operator/challenge` `{}` answers `{"v":1,"nonce"}`.
 2. `POST /operator` with `{"v":1,"action","account","nonce","signature"}`;
-   `action` is `stop`, `resume` or `uninvite`. The signature (EIP-191, hex, 65 bytes, the
+   `action` is `stop`, `resume`, `uninvite` or `erase`. The signature (EIP-191, hex, 65 bytes, the
    operator's key) is over these lines, joined by a newline, with the host as in
    the link and the account in lower case:
 
    ```
    totalreclaw-operator-v1
    server: <host>
-   action: <stop, resume or uninvite>
+   action: <stop, resume, uninvite or erase>
    account: <0x…>
    nonce: <nonce>
    ```
 
    Answers: `{"stopped":true,"ended":<number>}`, `{"stopped":false}` and
-   `{"invited":false}`. `uninvite` means the account needs a new code the next
+   `{"invited":false}`. `ended` counts the connections that this order ended: a stop
+   that is sent again answers 0. `uninvite` means the account needs a new code the next
    time it is new here; it ends no connection.
+
+   `erase` is for a user's request. It takes the account address, not the
+   owner's, and answers what it deleted:
+   `{"erased":true,"found":{"keys":…,"connections":…,"invited":…,"stopped":…}}`.
+   `connections` also counts ended ones that are still stored.
+   `"journal_emptied": false` says that the deletion is done, but the database's
+   journal could not be cleared yet.
+   An account that it does not know is `404 {"error":"unknown_account"}`.
+   Connections, keys, open sign-ins, the invited account and a stop are deleted
+   (so it also lifts a stop), and the local files at the next clean-up. Nothing
+   on the chain is deleted, and the account at the relay (plan, usage) stays.
+   The audit log keeps its rows, with a keyed hash of the account, for 180 days.
 
 A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
 `not_signed_by_the_operator`. The checks of these orders have their own line, so
 the owners' requests never make them wait. 429, 502, 503 and 504 can come from the
 proxy in front: ask for a new nonce and try again.
 
-After a stop, and after the last connection ended, a call that runs gives no answer
-with memories, and a change that waits is not made. Only a save that is being sent
-at that moment can still land.
+After a stop, and after the last connection ended, a call that runs is cut off,
+also in the middle of a change: it gives no answer with memories, and nothing of it
+is sent any more. Only a write that is being sent at that moment can still land.
 
 An invitation code is ordered with a nonce from the same challenge:
 `POST /operator/invitation` with `{"v":1,"nonce","signature"}` answers

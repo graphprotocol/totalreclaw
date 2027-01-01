@@ -25,6 +25,12 @@ python3 - "$digest" "$work/inputs.json" <<'PY'
 import json, sys
 inputs = json.load(open("deploy/staging.example.json"))
 inputs["image"] = inputs["image"].split("@")[0] + "@" + sys.argv[1]
+# As on the staging machine: by invitation, with an operator. The key is a public test key.
+inputs["environment"] |= {
+    "ENCLAVE_ALLOW_OWNER_EOA": "1",
+    "ENCLAVE_OPERATOR_ADDRESS": "0x3061750d3df69ef7b8d4407cb7f3f879fd9d2398",
+    "ENCLAVE_REQUIRE_INVITATION": "1",
+}
 json.dump(inputs, open(sys.argv[2], "w"))
 PY
 docker run --rm --volume "$PWD/deploy:/w/deploy:ro" --volume "$work:/work" --workdir /w enclave:built \
@@ -54,7 +60,7 @@ test ! -e /var/lib/docker/old'
 start_script
 sudo PYTHONPATH="$PWD" "$(command -v python3)" -m tests.fake_machine /var/run/dstack.sock &
 compose=(docker compose --project-name enclave-try --file "$work/docker-compose.yaml" --file image/try.compose.yaml)
-trap '"${compose[@]}" logs; "${compose[@]}" down --volumes; sudo pkill -f tests.fake_machine' EXIT
+trap 'sudo ss -tanp "sport = :443"; "${compose[@]}" logs; "${compose[@]}" down --volumes; sudo pkill -f tests.fake_machine' EXIT
 until [ -S /var/run/dstack.sock ]; do sleep 1; done
 healthy() {
   for _ in $(seq 60); do
@@ -72,6 +78,11 @@ healthy
 "${compose[@]}" exec -T enclave sh -c 'test "$(id -u)" = 10001 && test -s /data/enclave.sqlite3 && ! touch /app/x 2>/dev/null'
 front=(python3 image/try_front.py 443 enclave-staging.example.org)
 before=$("${front[@]}" certificate)
+# The certificate is kept from here on, but the test certificate server makes a new root at each start.
+docker run --rm --network enclave-try_default enclave:built python -c '
+import ssl, urllib.request
+context = ssl._create_unverified_context()
+print(urllib.request.urlopen("https://pebble:15000/roots/0", context=context).read().decode())' > "$work/root.pem"
 sudo touch /dstack/persistent/enclave/from-before
 "${compose[@]}" down --volumes
 start_script
@@ -89,3 +100,33 @@ if "${compose[@]}" logs front | grep -E "connect/x|192\.0\.2"; then
   echo "the front door wrote a path or an address into its log"
   exit 1
 fi
+
+echo "== two users and the operator, through the front door"
+# The container with the users is also the memory service and the chain, under their
+# real names. The service trusts no other certificate from here on.
+steps() { "${compose[@]}" --file image/try_together.compose.yaml "$@"; }
+export TRIAL="$work"
+docker run --detach --name enclave-users --network enclave-try_default \
+  --network-alias api-staging.totalreclaw.xyz --network-alias rpc.gnosischain.com \
+  --tmpfs /tmp --volume "$PWD/..:/repo:ro" --volume "$work/pytest:/pytest:ro" --volume "$work:/work" \
+  --workdir /repo/enclave --env PYTHONPATH=/app/lib:/pytest enclave:built python -m tests.local_run --front /work
+answer() {
+  until [ -e "$work/$1.please" ]; do
+    [ "$(docker inspect --format '{{.State.Running}}' enclave-users)" = true ] || return 1
+    sleep 1
+  done
+  "${@:2}"
+  touch "$work/$1.done"
+}
+users_end() { docker logs enclave-users; docker rm --force enclave-users; }
+trap 'users_end; "${compose[@]}" logs; "${compose[@]}" down --volumes; sudo pkill -f tests.fake_machine' EXIT
+start() { steps up --detach --force-recreate --no-deps enclave front; }
+stop() {
+  steps stop enclave front
+  steps logs --no-color --no-log-prefix enclave front >> "$work/service.log"
+}
+restart() { stop && start; }
+answer start start
+answer restart restart
+answer stop stop
+test "$(docker wait enclave-users)" = 0

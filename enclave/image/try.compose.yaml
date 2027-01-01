@@ -8,12 +8,12 @@ services:
     environment: { PEBBLE_VA_NOSLEEP: "1", PEBBLE_WFE_NONCEREJECT: "0" }
   gateway:
     image: nginx:1.30.9-trixie@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652
-    # Pebble checks the name on port 5001.
+    # Pebble checks the name on port 5001. Users come on port 443.
     command:
       - sh
       - -c
       - |
-        printf 'events {} stream { resolver 127.0.0.11; server { listen 5001; set $$to front; proxy_pass $$to:8443; proxy_protocol on; } }' > /tmp/g.conf
+        printf 'events {} stream { resolver 127.0.0.11 valid=1s; server { listen 5001; listen 443; set $$to front; proxy_pass $$to:8443; proxy_protocol on; } }' > /tmp/g.conf
         exec nginx -c /tmp/g.conf -g 'daemon off;'
     networks:
       default:

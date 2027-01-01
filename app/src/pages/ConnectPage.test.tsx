@@ -16,10 +16,11 @@ import { resolve } from "node:path";
 
 const h = vi.hoisted(() => {
   vi.stubEnv("VITE_SERVER_URL", "https://api-staging.totalreclaw.xyz");
-  return { support: "ok" as string, getPrfSecret: vi.fn(), enrolPasskey: vi.fn() };
+  return { support: "ok" as string, getPrfSecret: vi.fn(), enrolPasskey: vi.fn(), addServerKey: vi.fn() };
 });
 
 vi.mock("../lib/wasm", () => import("../lib/connect/core-wasm.test-util"));
+vi.mock("../lib/connect/grantKey", () => ({ addServerKey: h.addServerKey }));
 vi.mock("../lib/connect/dcap", () => ({
   verifyQuote: vi.fn(),
   fetchCollateral: vi.fn(async () => ({ ok: true, value: {} })),
@@ -469,28 +470,29 @@ describe("an account that is not on the test list", () => {
   });
 });
 
+const words = () => [...host.querySelectorAll("ol li")].map((li) => li.querySelector("span:last-child")!.textContent!);
+/** Write the shown words down, type the asked ones, and return the phrase. */
+async function backUp(): Promise<string> {
+  await until(T.NO_VAULT_YET);
+  await press(T.NO_VAULT_YET);
+  await until("Write this down");
+  const shown = words();
+  expect(shown).toHaveLength(12);
+  await press("I’ve written it down");
+  for (const label of host.querySelectorAll("label")) {
+    const input = label.querySelector("input")!;
+    const n = Number(label.textContent!.match(/#(\d+)/)![1]);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, shown[n - 1]);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  return shown.join(" ");
+}
+
 describe("without a vault", () => {
   /** No list of accounts is in force, so a new vault can be connected. */
   const NO_LIST = { ...MOCK_PROFILE, ownerKeyAccounts: null };
-  const words = () => [...host.querySelectorAll("ol li")].map((li) => li.querySelector("span:last-child")!.textContent!);
-  /** Write the shown words down, type the asked ones, and return the phrase. */
-  async function backUp(): Promise<string> {
-    await until(T.NO_VAULT_YET);
-    await press(T.NO_VAULT_YET);
-    await until("Write this down");
-    const shown = words();
-    expect(shown).toHaveLength(12);
-    await press("I’ve written it down");
-    for (const label of host.querySelectorAll("label")) {
-      const input = label.querySelector("input")!;
-      const n = Number(label.textContent!.match(/#(\d+)/)![1]);
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, shown[n - 1]);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-    }
-    return shown.join(" ");
-  }
   async function arrived() {
     for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
     expect(goTo).toHaveBeenCalledWith(CONTINUE);
@@ -752,15 +754,27 @@ describe("an invitation code", () => {
     expect(completes()).toBe(0);
   });
 
-  it.each(["/invitation", "/complete"])("stays when %s gets no answer, and keeps the keys", async (path) => {
+  it("stays when the first call gets no answer, and keeps the keys", async () => {
     await toTheCode([]);
-    const restore = cut(path);
+    const restore = cut("/invitation");
     await typeCode(CODE);
     await press(T.CONNECT);
     await until(T.UNREACHABLE);
     expect(codeBox()!.value).toBe(CODE);
     restore();
     await press(T.CONNECT);
+    await arrived();
+    await expectReceivedBundle();
+  });
+
+  it("offers another try when the keys get no answer after the code", async () => {
+    await toTheCode([]);
+    const restore = cut("/complete");
+    await typeCode(CODE);
+    await press(T.CONNECT);
+    await until(T.UNREACHABLE);
+    restore();
+    await press(T.TRY_AGAIN);
     await arrived();
     await expectReceivedBundle();
   });
@@ -941,5 +955,140 @@ describe("the assistant's name", () => {
     for (const file of ["src/lib/connect/texts.ts", "src/pages/ConnectPage.tsx"]) {
       expect(readFileSync(resolve(__dirname, "../..", file), "utf8")).not.toMatch(/grok|muse/i);
     }
+  });
+});
+
+describe("a server with a key of its own", () => {
+  const SESSION_KEY = `0x${"5a".repeat(20)}`;
+  const IMPLEMENTATION = `0x${"12".repeat(20)}`;
+  const keyed = buildMockEnclave({ sessionKey: SESSION_KEY });
+  const refusal = (status: number, error: string) => new Response(JSON.stringify({ error }), { status });
+
+  /** The page of a build with account code. `anyAccount`: no list of test accounts. */
+  async function openKeyed(server_: Parameters<typeof stubEnclaveFetch>[1] = {}, anyAccount = false) {
+    vi.mocked(verifyQuote).mockResolvedValue({ ok: true, value: keyed.quoteCheck });
+    server = stubEnclaveFetch(keyed, { rest: relay({}), ...server_ });
+    window.history.replaceState(null, "", `/connect${LINK}`);
+    const profile = { ...MOCK_PROFILE, accountImplementation: IMPLEMENTATION };
+    const listed = anyAccount ? { ...profile, ownerKeyAccounts: null } : profile;
+    await act(async () => root.render(app(listed as typeof MOCK_PROFILE)));
+  }
+
+  async function connect(server_: Parameters<typeof stubEnclaveFetch>[1] = {}) {
+    await openKeyed(server_);
+    await until(T.PHRASE_LABEL);
+    await type(PHRASE);
+    await press(T.CONNECT);
+  }
+
+  beforeEach(() => {
+    h.addServerKey.mockReset().mockResolvedValue("on-chain");
+  });
+
+  it("is sent the vault keys after its key is on the account", async () => {
+    await connect();
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    expect(h.addServerKey).toHaveBeenCalledTimes(1);
+    expect(h.addServerKey.mock.calls[0][0]).toMatchObject({
+      sessionKey: SESSION_KEY,
+      smartAccount: ACCOUNT,
+      chainId: 100,
+      dataContract: STAGING_PROFILE.dataContract,
+      implementation: IMPLEMENTATION,
+    });
+    const envelope = JSON.parse(server.received[0]);
+    expect(envelope.owner_signature).toMatch(/^0x[0-9a-f]{130}$/);
+    const sent = JSON.parse(envelope.vault_keys);
+    expect(sent.schema).toBe("vault-keys-v1");
+    expect(sent.signing).toBeUndefined();
+    // The page's copy of the owner key is wiped by then.
+    expect(h.addServerKey.mock.calls[0][0].ownerKey.every((b: number) => b === 0)).toBe(true);
+  });
+
+  it("asks before the account contract is upgraded, in the approved words", async () => {
+    h.addServerKey.mockResolvedValueOnce("needs-consent");
+    await connect();
+    await until(T.UPGRADE_CONSENT);
+    expect(host.textContent).toContain(
+      "This upgrade stays. Our server gets a key that can save to your vault for 90 days. You can turn it off in Settings.",
+    );
+    expect(completes()).toBe(0);
+    expect(goTo).not.toHaveBeenCalled();
+    await press(T.CONNECT);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    expect(h.addServerKey.mock.calls[1][0].consented).toBe(true);
+    expect(requests("/invitation")).toHaveLength(1);
+  });
+
+  it("asks before every new key, also of an account that is upgraded already", async () => {
+    h.addServerKey.mockResolvedValueOnce("needs-key-consent");
+    await connect();
+    await until(T.KEY_CONSENT);
+    expect(T.KEY_CONSENT).toBe(
+      "Our server gets a key that can save to your vault for 90 days. You can turn it off in Settings.",
+    );
+    expect(host.textContent).not.toContain("upgrade");
+    expect(completes()).toBe(0);
+    await press(T.CONNECT);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    expect(h.addServerKey.mock.calls[1][0].consented).toBe(true);
+  });
+
+  it("adds no key when the proof names another key than the server", async () => {
+    const swapped = { ...keyed.att, session_key: `0x${"6b".repeat(20)}` };
+    await openKeyed({ attestation: () => new Response(JSON.stringify(swapped)) });
+    await until(T.CHECK_FAILED);
+    expect(h.addServerKey).not.toHaveBeenCalled();
+    expect(server.calls).toHaveLength(1);
+  });
+
+  it("keeps a new vault that gets no answer to its keys, and tries again", async () => {
+    h.addServerKey.mockResolvedValueOnce("needs-consent");
+    await openKeyed({}, true);
+    await backUp();
+    const answer = globalThis.fetch;
+    let drop = true;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      drop && String(input).endsWith("/complete") ? Promise.reject(new TypeError("Failed to fetch")) : answer(input, init),
+    );
+    await press("Continue");
+    await until(T.UPGRADE_CONSENT);
+    await press(T.CONNECT);
+    await until(T.UNREACHABLE);
+    drop = false;
+    await press(T.TRY_AGAIN);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    expect(h.addServerKey).toHaveBeenCalledTimes(3);
+  });
+
+  it("says that no keys were sent when the key could not be added, and tries again", async () => {
+    h.addServerKey.mockResolvedValueOnce("not-added");
+    await connect();
+    await until(T.KEY_NOT_ADDED);
+    expect(completes()).toBe(0);
+    await press(T.TRY_AGAIN);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+  });
+
+  it.each([
+    ["list-full", T.keyListFull("Grok")],
+    ["daily-limit", T.KEYS_DAILY_LIMIT],
+  ])("stops at %s with its own sentence", async (result, sentence) => {
+    h.addServerKey.mockResolvedValue(result);
+    await connect();
+    await until(sentence);
+    expect(completes()).toBe(0);
+    expect(button(T.TRY_AGAIN)).toBeUndefined();
+  });
+
+  it("adds no key when the server does not let the account come", async () => {
+    await connect({ admits: [refusal(403, "vault_stopped")] });
+    await until(T.VAULT_STOPPED);
+    expect(h.addServerKey).not.toHaveBeenCalled();
   });
 });

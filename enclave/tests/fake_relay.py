@@ -14,6 +14,7 @@ import json
 import math
 import re
 import secrets
+import ssl
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from urllib.parse import urlsplit
 
 import totalreclaw_core
 
@@ -51,7 +53,13 @@ def _client_fake(name: str) -> ModuleType:
 
 
 class FakeRelay:
-    def __init__(self, *, mine_delay: float = 0.0, limit: int = 250) -> None:
+    def __init__(
+        self,
+        *,
+        mine_delay: float = 0.0,
+        limit: int = 250,
+        public: tuple[str, ssl.SSLContext] | None = None,  # (address of the relay, certificate): on port 443
+    ) -> None:
         erc = _client_fake("fake_erc4337")
         self._http_fault, self._cut = erc.HttpFault, erc.TransportFault
         self.world = erc.World(
@@ -96,9 +104,15 @@ class FakeRelay:
             def log_message(self, *_args: Any) -> None:
                 pass
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = ThreadingHTTPServer(("0.0.0.0", 443) if public else ("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        if public:
+            self.url, context = public
+            # The greeting is read in the thread of its connection.
+            self._server.socket = context.wrap_socket(
+                self._server.socket, server_side=True, do_handshake_on_connect=False
+            )
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
     def close(self) -> None:
@@ -134,7 +148,7 @@ class FakeRelay:
 
     def _answer(self, method: str, target: str, body: Any, headers: Any) -> tuple[int, Any]:
         path = target.partition("?")[0]
-        if path == "/rpc":
+        if path == "/rpc" or (method, path) == ("POST", "/"):  # the public chain node has no path
             return self._rpc(self.world.public_rpc, body)
         token = (headers.get("authorization") or "").removeprefix("Bearer ")
         account = self._tokens.get(token)
@@ -144,7 +158,7 @@ class FakeRelay:
         if path == "/v1/auth/challenge":
             nonce = "0x" + secrets.token_hex(32)
             self._nonces.add(nonce)
-            domain = self.url.removeprefix("http://")
+            domain = urlsplit(self.url).netloc
             return 200, {"nonce": nonce, "domain": domain, "chain_id": 100, "expiry": int(time.time()) + 300}
         if path == "/v1/auth/login":
             if body["nonce"] not in self._nonces:

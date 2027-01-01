@@ -313,3 +313,37 @@ describe("submitCall", () => {
     expect(there.sent[0].callData).toBe("0x12345678");
   });
 });
+
+describe("waiting for the receipt", () => {
+  it("ends after a few minutes also when the relay stops answering", async () => {
+    let asked = 0;
+    const answers: Record<string, unknown> = {
+      pimlico_getUserOperationGasPrice: { fast: { maxFeePerGas: "0x1", maxPriorityFeePerGas: "0x1" } },
+      eth_getCode: "0x6001",
+      eth_call: "0x0",
+      pm_sponsorUserOperation: SPONSOR,
+      eth_sendUserOperation: `0x${"e".repeat(64)}`,
+    };
+    vi.stubGlobal("fetch", async (_url: unknown, init: { body: string }) => {
+      const { method } = JSON.parse(init.body);
+      if (method === "eth_getUserOperationReceipt") {
+        asked++;
+        // A request that runs into its time limit.
+        await new Promise((_resolve, reject) => setTimeout(reject, 30_000, new Error("timed out")));
+      }
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: answers[method] }));
+    });
+    vi.useFakeTimers();
+    const done = submitCall(
+      { callData: "0x00" },
+      {
+        keys: { walletAddress: SENDER, bearer: "ab".repeat(32) } as never,
+        chainId: 100,
+        sign: async (hash) => core.signUserOp(hash, TEST_KEY),
+      },
+    );
+    await vi.runAllTimersAsync();
+    expect(await done).toMatchObject({ success: false });
+    expect(asked).toBeLessThan(8);
+  });
+});

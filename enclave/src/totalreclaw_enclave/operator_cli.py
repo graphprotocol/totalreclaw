@@ -5,6 +5,7 @@ with the key of the operator.
     python -m totalreclaw_enclave.operator_cli https://<this service> resume 0x<account>
     python -m totalreclaw_enclave.operator_cli https://<this service> invite
     python -m totalreclaw_enclave.operator_cli https://<this service> uninvite 0x<account>
+    python -m totalreclaw_enclave.operator_cli https://<this service> erase 0x<account>
 
 When the service is busy or does not answer, it tries again for two minutes.
 It asks for the private key and keeps it nowhere. ``ENCLAVE_OPERATOR_ADDRESS`` of
@@ -43,7 +44,8 @@ TRIES: Final = 40
 
 
 class Busy(Exception):
-    """No answer now. The same order with a new nonce does no harm."""
+    """No answer now. The same order with a new nonce does no harm; an erase that
+    was done all the same then finds nothing."""
 
 
 def send(server: str, action: str, account: str, key: bytes, post: Post) -> dict[str, Any]:
@@ -83,10 +85,16 @@ def invite(server: str, key: bytes, post: Post) -> dict[str, Any]:
 def patiently(
     order: Callable[[], dict[str, Any]], sleep: Callable[[float], None] = time.sleep
 ) -> dict[str, Any]:
+    unanswered = False
     for left in reversed(range(TRIES)):
         try:
             return order()
+        except SystemExit as exc:
+            if unanswered and "unknown_account" in str(exc):
+                raise SystemExit("nothing is there now; an earlier try may have deleted it") from None
+            raise
         except Busy as exc:
+            unanswered = True
             if not left:
                 raise SystemExit(str(exc)) from None
         sleep(WAIT_S)
@@ -123,7 +131,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Stop one vault, lift the stop, or make a code.")
     parser.add_argument("server")
     parser.add_argument("action", choices=sorted({*OPERATOR_ACTIONS, "invite"}))
-    parser.add_argument("account", nargs="?", help="not with invite")
+    parser.add_argument(
+        "account",
+        nargs="?",
+        help="the account address, not the owner's; not with invite. erase also lifts a stop",
+    )
     args = parser.parse_args()
     if (args.account is None) != (args.action == "invite"):
         parser.error("only invite takes no account")

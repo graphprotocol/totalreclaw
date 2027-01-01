@@ -47,6 +47,24 @@ export const FULL = "This test has no free places at the moment.";
 export const VAULT_STOPPED =
   "We have stopped this vault, so it cannot connect. Starting again does not help. If you think this is a mistake, please tell us.";
 
+// A server with a key of its own: the account takes that key first.
+/** Approved words. */
+export const UPGRADE_CONSENT =
+  "Connecting upgrades your account contract to allow revocable access; your address does not change.";
+/** Shown before every new server key; after an upgrade, with UPGRADE_STAYS first. */
+export const KEY_CONSENT =
+  "Our server gets a key that can save to your vault for 90 days. You can turn it off in Settings.";
+export const UPGRADE_STAYS = "This upgrade stays.";
+export const ADDING_KEY = "Connecting… Your account is being updated first. This can take a minute.";
+export const KEY_NOT_ADDED =
+  "Your account could not be updated, so your keys were not sent. Try again in a moment.";
+export const KEY_NOT_SEEN = "Our server does not see the change to your account yet. Try again in a moment.";
+export const SERVER_BUSY = "Our server is busy. Try again in a moment.";
+export const TRY_AGAIN = "Try again";
+export const keyListFull = (name: string) =>
+  `Your account has 8 server keys, the most it can hold. Disconnect one in Settings, then start again in ${name}.`;
+export const KEYS_DAILY_LIMIT = "Too many changes to your account today. Try again tomorrow.";
+
 export const TEST_PAGE = "This is a test page. Use a test vault.";
 export const UNREACHABLE = "We can’t reach TotalReclaw right now.";
 export const NOT_A_PHRASE = "That isn’t a valid recovery phrase. Check each word and try again.";

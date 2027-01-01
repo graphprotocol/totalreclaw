@@ -3,7 +3,7 @@
  * from the chain and the server.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readAccountState, type SessionKeyCore } from "./accountKeys";
+import { readKeyValid, readAccountState, type SessionKeyCore } from "./accountKeys";
 import { assistantRows, type Connection, type SessionKeyEntry } from "./connections";
 
 const KEYS = { walletAddress: "0x1111111111111111111111111111111111111111", bearer: "ab".repeat(32) } as never;
@@ -109,5 +109,27 @@ describe("assistantRows", () => {
     expect(assistantRows([entry(2)], null)).toEqual([
       { id: null, key: entry(2).key, assistant: null, connectedAt: null, lastUsedAt: null, validUntil: 2_000_000_000 },
     ]);
+  });
+});
+
+describe("readKeyValid", () => {
+  const check = vi.fn((..._: unknown[]) => true);
+  const keyCore = { encodeGetSessionKey: (k: string) => new Uint8Array([k.length]), sessionKeyIsValid: check };
+
+  it("asks the account about the key and lets core judge the answer", async () => {
+    relay({ eth_call: { result: "0x0102" } });
+    expect(await readKeyValid(keyCore, KEYS, "0xab", "0xcontract", 1_800_000_000)).toBe(true);
+    expect(calls[0].params[0]).toEqual({ to: "0x1111111111111111111111111111111111111111", data: "0x04" });
+    expect(check).toHaveBeenCalledWith(new Uint8Array([1, 2]), "0xcontract", 1_800_000_000n);
+  });
+
+  it("is no for an account without a key list", async () => {
+    relay({ eth_call: { error: { message: "execution reverted" } } });
+    expect(await readKeyValid(keyCore, KEYS, "0xab", "0xcontract", 1)).toBe(false);
+  });
+
+  it("guesses nothing from another error", async () => {
+    relay({ eth_call: { error: { message: "rate limited" } } });
+    await expect(readKeyValid(keyCore, KEYS, "0xab", "0xcontract", 1)).rejects.toThrow();
   });
 });
