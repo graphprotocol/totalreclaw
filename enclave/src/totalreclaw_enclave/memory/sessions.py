@@ -83,7 +83,8 @@ class VaultSession:
         self._embedder = embedder
         self._embedding = asyncio.Lock()
         self._writing = asyncio.Lock()
-        # With a key per connection: sets the key before a write (``Sessions``).
+        self.per_connection = False  # the keys are one per connection
+        # Before a write (``Sessions``): sets the key, or refuses.
         self.take_key: Callable[[VaultSession], Awaitable[None]] | None = None
         self.key_address: str | None = None
         # call -> the key that the chain refused in its write
@@ -219,7 +220,7 @@ class Sessions:
 
     async def _note_dead_keys(self, session: VaultSession) -> None:
         """An open write of a key that the chain does not take any more can never
-        land: say so, and it is sent again with the key in use."""
+        land: say so, and it is forgotten as sent, or sent again with the key in use."""
         for address in pending_session_keys(session.vault_id) - {session.key_address}:
             try:
                 if not await self.checks.ask(session.vault_id, address):
@@ -249,6 +250,16 @@ class Sessions:
         own_keys, row = await self._deps.db.run(read)
         if not own_keys:
             return
+        # A session that was opened with the owner's key ends before it is used, if it
+        # can do so without waiting for a write.
+        session = self._open.get(vault_id)
+        if (
+            session is not None
+            and not session.per_connection
+            and not (session.ending or session.users or session._writing.locked())
+            and not pending_records(vault_id)
+        ):
+            await self._end_in_time(session)
         if row is None:
             raise ToolError(say.CONNECT_AGAIN)
         verdict = await self.checks.verdict(row)
@@ -263,6 +274,17 @@ class Sessions:
             if row["key_address"] == key_address.lower():
                 await self.checks.verdict(row, fresh=True)
         return say.TRY_AGAIN if await self._live(grant_id) is not None else say.CONNECT_AGAIN
+
+    async def _not_with_the_owners_key(self, session: VaultSession) -> None:
+        """For a session with the owner's key: no write any more once the vault has keys
+        of its connections. The next round ends the session."""
+
+        def read(conn: sqlite3.Connection) -> bool:
+            vault = self._rows.read_one(conn, "vaults", session.vault_id)
+            return vault is not None and vault["signing_kind"] == "session-key"
+
+        if await self._deps.db.run(read):
+            raise ToolError(say.TRY_LATER)
 
     async def _sealed(self, vault_id: str) -> bytes | None:
         """The sealed keys of a vault that may be used."""
@@ -295,8 +317,8 @@ class Sessions:
         if client.wallet_address.lower() != vault_id:  # the account is calculated from the signing key
             raise RuntimeError("the keys belong to another account")
         session = VaultSession(vault_id, client, sealed, self._embedder, self._deps.clock)
-        if parsed.signing.kind == "session-key":
-            session.take_key = self._take_key
+        session.per_connection = parsed.signing.kind == "session-key"
+        session.take_key = self._take_key if session.per_connection else self._not_with_the_owners_key
         self._open[vault_id] = session
         logger.info("memory.session.started", extra={"open": len(self._open)})
         return session
@@ -313,7 +335,7 @@ class Sessions:
                     gone.append(session)
                 # With a key per connection the vault's row is new after every sign-in.
                 elif (
-                    session.take_key is None and sealed != session.sealed
+                    not session.per_connection and sealed != session.sealed
                 ) or self._deps.clock.now() - session.last_used >= IDLE_S:
                     unused.append(session)
         # First the ones that wait for no write.
@@ -343,7 +365,7 @@ class Sessions:
                         session.client.forget_ledger.entries
                     )  # saves what could not be saved
                     if pending_records(session.vault_id):
-                        if session.take_key is not None:
+                        if session.per_connection and session.take_key is not None:
                             await session.take_key(session)  # what is sent again needs a live key
                         await session.client.settle_pending_writes(profile="interactive")
                 except Exception:

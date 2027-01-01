@@ -50,7 +50,9 @@ class Chain:
         self.asked = 0
         self.answer: Any = None
 
-    async def active(self, http: Any, account: str, key: str, chain_id: int, data_edge: str) -> bool:
+    async def active(
+        self, http: Any, account: str, key: str, chain_id: int, data_edge: str, **_: Any
+    ) -> bool:
         self.asked += 1
         if self.answer is not None:
             return await self.answer(http, account, key, chain_id, data_edge)
@@ -349,8 +351,8 @@ def test_a_key_turned_off_on_the_chain_stops_its_assistant_only(
     server: TestClient, keys: KeyWorld, clock: FixedClock, which: int, tool: str
 ) -> None:
     both = [Assistant(server, keys, clock), Assistant(server, keys, clock)]
-    for one in both:
-        assert "error" not in one.save(f"User has a cat called {one.key[2:8]}")
+    for one, text in zip(both, ("User has a cat", "User plays the piano"), strict=True):
+        assert "error" not in one.save(text)
     off, other = both[which], both[1 - which]
     keys.turn_off(off.key)
     clock.advance(key_checks.RECHECK_S)
@@ -359,7 +361,7 @@ def test_a_key_turned_off_on_the_chain_stops_its_assistant_only(
     assert off.call(tool, **arguments) == {"error": say.CONNECT_AGAIN}
     assert off.refused() and key_rows(server) == [other.key] and len(keys.used) == sent
     assert "error" not in other.save("User lives in Lisbon")
-    assert keys.used[-1] == other.key and len(other.texts("Lisbon cat")) == 3
+    assert keys.used[-1] == other.key and len(other.texts("Lisbon cat piano")) == 3
 
 
 def test_the_last_key_turned_off_deletes_the_keys_of_the_vault(
@@ -367,10 +369,13 @@ def test_the_last_key_turned_off_deletes_the_keys_of_the_vault(
 ) -> None:
     only = Assistant(server, keys, clock)
     only.save("User lives in Lisbon")
+    told: list[str] = []
+    server.app.state.deps.on_vault_removed.append(told.append)  # type: ignore[attr-defined]
     keys.turn_off(only.key)
     clock.advance(key_checks.RECHECK_S)
     assert only.call("recall", query="Lisbon") == {"error": say.CONNECT_AGAIN}
     assert stored(server) == [] and key_rows(server) == []
+    assert told == [account_of(PHRASE_A)]
 
 
 def test_without_an_answer_of_the_chain_a_connection_goes_on_for_a_while(
@@ -455,7 +460,7 @@ def test_one_chain_question_for_each_account(client: TestClient, chain: Chain) -
     sealed = signed(client, session, vault_keys(PHRASE_A))
     held: list[Any] = []
 
-    async def while_one_is_open(http: Any, account: str, *rest: Any) -> bool:
+    async def while_one_is_open(http: Any, account: str, *rest: Any, **_: Any) -> bool:
         held.append(await asyncio.to_thread(send, client, session, sealed, "vault-keys-v1"))
         return False
 
@@ -464,3 +469,100 @@ def test_one_chain_question_for_each_account(client: TestClient, chain: Chain) -
     assert [said(one) for one in held] == [(503, "busy")]
     chain.answer = None
     assert said(send(client, session, sealed, "vault-keys-v1")) == (409, "key_not_on_chain")
+
+
+def test_one_no_is_asked_again(
+    server: TestClient, keys: KeyWorld, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    only = Assistant(server, keys, clock)
+    only.save("User lives in Lisbon")
+    answers = [False, True]  # a node that was behind for one read
+
+    async def behind_once(*args: Any, **kw: Any) -> bool:
+        return answers.pop(0)
+
+    monkeypatch.setattr(key_checks, "session_key_active", behind_once)
+    clock.advance(key_checks.RECHECK_S)
+    assert only.texts("Lisbon") and answers == [] and key_rows(server) == [only.key]
+
+
+def test_one_failed_answer_counts_for_every_connection(
+    server: TestClient, keys: KeyWorld, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    both = [Assistant(server, keys, clock), Assistant(server, keys, clock)]
+    asked: list[Any] = []
+
+    async def broken(*args: Any, **kw: Any) -> bool:
+        asked.append(args)
+        raise userop.ChainNodeError("no answer")
+
+    monkeypatch.setattr(key_checks, "session_key_active", broken)
+    clock.advance(key_checks.RECHECK_S)
+    for one in both:
+        assert "error" not in one.call("recall", query="anything")
+    assert len(asked) == 1
+    clock.advance(key_checks.RETRY_S)
+    both[1].call("recall", query="anything")
+    assert len(asked) == 2
+
+
+def test_an_old_assistant_does_not_delete_a_new_sign_in(
+    server: TestClient, keys: KeyWorld, clock: FixedClock
+) -> None:
+    old = Assistant(server, keys, clock)
+    old.save("User lives in Lisbon")
+    keys.turn_off(old.key)
+    clock.advance(key_checks.RECHECK_S)
+    # The user connects again and has sent the keys; the assistant has no tokens yet.
+    verifier, challenge = pkce_pair()
+    link = server.get("/oauth/authorize", params=authorize_params("grok", challenge)).headers["location"]
+    session_id = session_of(link)
+    offer = offer_of(server, session_id)
+    keys.add(offer["session_key"])
+    session = (session_id, offer["eph_pub"])
+    sealed = signed(server, session, vault_keys(PHRASE_A))
+    token = send(server, session, sealed, "vault-keys-v1").json()["continue_token"]
+    assert old.call("recall", query="Lisbon") == {"error": say.CONNECT_AGAIN}
+    back = server.get("/oauth/authorize/continue", params={"cs": session_id, "ct": token})
+    code = parse_qs(urlsplit(back.headers["location"]).query)["code"][0]
+    assert server.post("/oauth/token", data=code_form(code, verifier)).status_code == 200
+    assert key_rows(server) == [offer["session_key"].lower()]
+
+
+def test_the_owners_key_signs_nothing_after_a_sign_in_with_its_own_key(
+    dev_settings: Settings, clock: FixedClock, relay: FakeRelay, keys: KeyWorld
+) -> None:
+    before = dataclasses.replace(dev_settings, allow_owner_eoa=True, relay_url=relay.url)
+    with browser(before, clock) as http:
+        old = Host(http, PHRASE_A)
+        old.save("User lives in Lisbon")
+    with browser(dataclasses.replace(before, session_keys=True), clock) as http:
+        old.http = http
+        assert old.texts("Lisbon")  # a session with the owner's key is open now
+        new = Assistant(http, keys, clock)
+        assert "error" not in new.save("User likes tea")
+        assert keys.used[-1] == new.key
+
+
+def test_a_failed_read_of_one_account_counts_for_its_connection_only(
+    server: TestClient, keys: KeyWorld, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine, theirs = Assistant(server, keys, clock), Assistant(server, keys, clock)
+    asked: list[str] = []
+
+    async def theirs_fails(http: Any, account: str, key: str, *args: Any, **kw: Any) -> bool:
+        asked.append(key)
+        if key == theirs.key:  # the code of that account answers with an error of the node
+            raise RuntimeError("eth_call failed: out of gas")
+        return True
+
+    monkeypatch.setattr(key_checks, "session_key_active", theirs_fails)
+    clock.advance(key_checks.RECHECK_S)
+    theirs.call("recall", query="anything")
+    theirs.call("recall", query="anything")
+    assert asked == [theirs.key]  # not asked again at once
+    assert "error" not in mine.call("recall", query="anything")
+    assert asked == [theirs.key, mine.key]
+    clock.advance(key_checks.RETRY_S)
+    theirs.call("recall", query="anything")
+    assert asked == [theirs.key, mine.key, theirs.key]

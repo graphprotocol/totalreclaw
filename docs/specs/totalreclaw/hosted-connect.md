@@ -186,6 +186,11 @@ assistant, for reading too, within 5 minutes, also when this server was not told
 Without a usable answer of the chain a connection goes on for at most 1 hour after
 the last good one; then its calls get "try again later" and nothing is deleted.
 After a restart the 1 hour counts from the sign-in.
+A node whose newest block is older than 90 seconds gives no usable answer. After
+the node fails so, the server asks for no connection for 60 seconds; an error in
+the read of one account counts only for that connection, for 60 seconds. While a
+sign-in of the vault is under way, the end of its last connection keeps the keys
+of the vault.
 
 A write uses the newest key of a live connection that passed this check. A write
 that finds its key refused adds `notice` to the tool answer: make the call again,

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import httpx
 import pytest
@@ -205,3 +206,42 @@ async def test_what_the_node_says_about_a_key(reply, says):
                 await asked
         else:
             assert await asked is says
+
+
+@pytest.mark.parametrize("age, fresh", [(5, True), (600, False)])
+async def test_a_node_that_stands_still_gives_no_answer(age: int, fresh: bool) -> None:
+    asked: list[tuple[str, list]] = []
+
+    def node(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        asked.append((body["method"], body["params"]))
+        head = {"number": "0x10", "timestamp": hex(int(time.time()) - age)}
+        result = head if body["method"] == "eth_getBlockByNumber" else "0x"
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(node)) as http:
+        call = userop.session_key_active(
+            http, "0x" + "11" * 20, "0x" + "22" * 20, 100, "0x" + "33" * 20, max_block_age_s=90
+        )
+        if not fresh:
+            with pytest.raises(userop.ChainNodeError, match="old"):
+                await call
+            return
+        assert await call is False
+    assert [method for method, _ in asked] == ["eth_getBlockByNumber", "eth_call"]
+    assert asked[1][1][1] == "0x10"  # the answer is read at the block that was seen
+
+
+async def test_an_error_of_the_account_read_is_not_one_of_the_node() -> None:
+    def node(request: httpx.Request) -> httpx.Response:
+        head = {"number": "0x10", "timestamp": hex(int(time.time()))}
+        if json.loads(request.content)["method"] == "eth_getBlockByNumber":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": head})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "error": {"message": "out of gas"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(node)) as http:
+        with pytest.raises(RuntimeError) as failed:
+            await userop.session_key_active(
+                http, "0x" + "11" * 20, "0x" + "22" * 20, 100, "0x" + "33" * 20, max_block_age_s=90
+            )
+    assert not isinstance(failed.value, userop.ChainNodeError)

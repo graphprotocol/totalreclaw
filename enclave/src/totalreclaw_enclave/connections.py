@@ -189,7 +189,7 @@ class Connections:
     async def end(self, account: str, grant_id: str) -> None:
         """End one connection; with the last one the keys go. Raises ``Refused`` (404) if it is gone."""
 
-        def tx(conn: sqlite3.Connection) -> int | None:
+        def tx(conn: sqlite3.Connection) -> bool | None:
             return end_connection(
                 conn,
                 self._rows,
@@ -201,10 +201,10 @@ class Connections:
                 self._max_age_s,
             )
 
-        left = await self._deps.db.run(tx)
-        if left is None:
+        keys_deleted = await self._deps.db.run(tx)
+        if keys_deleted is None:
             raise Refused(404, "no_connection")
-        if left == 0:
+        if keys_deleted:
             self._deps.vault_removed(account)
 
     # -- the operator ------------------------------------------------------------------------
