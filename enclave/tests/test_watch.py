@@ -125,3 +125,12 @@ def test_with_a_key_per_connection_the_owners_key_serves_nobody(
         body = legacy_body("tools/call", {"name": "totalreclaw_status", "arguments": {}})
         assert http.post("/mcp", json=body, headers=legacy_headers(old.token)).status_code == 401
     assert len(relay.world.ops) == sent
+
+
+def test_orders_older_than_the_audit_log_go(tmp_path: Path) -> None:
+    orders = tmp_path / "orders.jsonl"
+    operator_cli.note_order(orders, SERVER, "stop", "0x" + "11" * 20, 1_000)
+    operator_cli.note_order(orders, SERVER, "erase", "0x" + "22" * 20, 1_000 + KEEP_S)
+    assert len(orders.read_text().splitlines()) == 2
+    operator_cli.note_order(orders, SERVER, "uninvite", "0x" + "33" * 20, 1_001 + KEEP_S)
+    assert [json.loads(line)["action"] for line in orders.read_text().splitlines()] == ["erase", "uninvite"]

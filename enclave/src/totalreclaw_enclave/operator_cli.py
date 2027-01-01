@@ -14,7 +14,8 @@ the service must be the address of that key.
 Every stop, resume, erase and uninvite is written first to a file on this
 computer (``--orders-file``, readable by its owner only), so that it can be given
 again if the service loses it. The line holds the account address itself: an
-order cannot be repeated from a hash. After the order it looks at the service as
+order cannot be repeated from a hash. Lines older than 180 days go at the next order,
+as the audit log's rows do. After the order it looks at the service as
 ``watch.py`` does, so that the newest number is known outside.
 """
 
@@ -36,6 +37,7 @@ from eth_account import Account
 from eth_account.messages import encode_defunct
 
 from totalreclaw_enclave import watch
+from totalreclaw_enclave.audit import KEEP_S
 from totalreclaw_enclave.connections import (
     INVITATION_PATH,
     NONCE,
@@ -53,10 +55,28 @@ TRIES: Final = 40
 
 
 def note_order(path: Path, server: str, action: str, account: str, now: float) -> None:
-    """One line for each order, before it is sent."""
-    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-    line = {"at": at, "server": server, "action": action, "account": account.lower()}
-    watch.write_private(path, json.dumps(line) + "\n", append=True)
+    """One line for each order, before it is sent. Older lines than ``KEEP_S`` go."""
+    line = {"at": _date(now), "server": server, "action": action, "account": account.lower()}
+    try:
+        kept = path.read_text("utf-8").splitlines()
+    except FileNotFoundError:
+        kept = []
+    oldest = _date(now - KEEP_S)
+    # A line that cannot be read stays: it is not ours to drop.
+    kept = [old for old in kept if _line_date(old) is None or str(_line_date(old)) >= oldest]
+    watch.write_private(path, "".join(old + "\n" for old in [*kept, json.dumps(line)]))
+
+
+def _date(seconds: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def _line_date(line: str) -> str | None:
+    try:
+        at = json.loads(line)["at"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return at if isinstance(at, str) else None
 
 
 class Busy(Exception):

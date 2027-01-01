@@ -51,14 +51,15 @@ def get(url: str) -> tuple[int, bytes]:
         return exc.code, b""
 
 
-def write_private(path: Path, text: str, *, append: bool = False) -> None:
-    """A file that only its owner can read."""
+def write_private(path: Path, text: str) -> None:
+    """A file that only its owner can read. It takes the place of the old one at once."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
-    descriptor = os.open(path, flags, 0o600)
+    new = path.with_name(f"{path.name}.{os.getpid()}.new")
+    descriptor = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as file:
         os.fchmod(file.fileno(), 0o600)
         file.write(text)
+    os.replace(new, path)
 
 
 def _entry(value: Any) -> tuple[int, str] | None:

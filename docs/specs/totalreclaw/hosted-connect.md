@@ -343,7 +343,7 @@ read their answers.
 The operator command writes each stop, resume, erase and uninvite, with the
 account address, to a file on the operator's computer before it sends it, and then
 looks at `/.well-known/totalreclaw-state.json` (`enclave/README.md`, "An older copy
-of the data").
+of the data"). Lines older than 180 days are removed at the next such order.
 
 A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
 `not_signed_by_the_operator`. The checks of these orders have their own line, so
