@@ -9,8 +9,13 @@
  */
 import type { ConnectProfile, ConnectTarget, Result, VerifyError } from "./types";
 
-/** The one place that names the assistant in the page's texts. */
-export const ASSISTANT_NAME = "Grok";
+/** The assistants the page knows. The server says which one connects; no other name is shown. */
+export const ASSISTANTS = { grok: "Grok", muse: "Muse" } as const;
+
+/** The name for the server's id, or null for an id that is not on the list. */
+export function assistantName(id: unknown): string | null {
+  return typeof id === "string" && Object.hasOwn(ASSISTANTS, id) ? ASSISTANTS[id as keyof typeof ASSISTANTS] : null;
+}
 
 export const STAGING_SERVER_URL = "https://api-staging.totalreclaw.xyz";
 
@@ -35,7 +40,8 @@ export const STAGING_PROFILE: ConnectProfile = {
   chainId: 100,
 };
 
-export function mayReceiveOwnerKey(allowed: readonly string[], smartAccount: string): boolean {
+export function mayReceiveOwnerKey(allowed: readonly string[] | null, smartAccount: string): boolean {
+  if (allowed === null) return true;
   const account = smartAccount.toLowerCase();
   return allowed.some((entry) => entry.toLowerCase() === account);
 }

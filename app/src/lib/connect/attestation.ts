@@ -1,15 +1,15 @@
 /**
  * The server's proof for one connect session:
  *   1. the TDX quote is Intel-signed and meets our TCB policy (dcap.ts),
- *   2. its report_data binds THIS session and one-time key:
- *        report_data = SHA-256("tr-connect-v1" ‖ cs ‖ eph_pub) ‖ nonce
+ *   2. its report_data binds THIS session, one-time key and assistant:
+ *        report_data = SHA-256("tr-connect-v2" ‖ cs ‖ eph_pub ‖ assistant) ‖ nonce
  *   3. the event log replays to the quote's RTMR3 (rtmr3.ts),
  *   4. the compose hash in the response is the one measured into RTMR3, and
  *   5. the machine's disk is encrypted.
  * Whether that version is approved is checked in check.ts. All fail closed.
  */
 import { sha256 } from "@noble/hashes/sha256";
-import { enclaveBaseUrl } from "./config";
+import { assistantName, enclaveBaseUrl } from "./config";
 import { verifyQuote, type Collateral } from "./dcap";
 import { parseEventLog, replayRtmr3 } from "./rtmr3";
 import { b64urlToBytesStrict, bytesEqual, concatBytes, hexToBytesStrict, toHex } from "./bytes";
@@ -24,12 +24,14 @@ import {
   type VerifyError,
 } from "./types";
 
-export const CONNECT_REPORT_DATA_DOMAIN = "tr-connect-v1";
+export const CONNECT_REPORT_DATA_DOMAIN = "tr-connect-v2";
 
 /** The 64-byte report_data the enclave's per-session quote must carry. */
-export function expectedReportData(cs: string, ephPub: Uint8Array, nonce: Uint8Array): Uint8Array {
+export function expectedReportData(cs: string, ephPub: Uint8Array, assistant: string, nonce: Uint8Array): Uint8Array {
   const enc = new TextEncoder();
-  const binding = sha256(concatBytes(enc.encode(CONNECT_REPORT_DATA_DOMAIN), enc.encode(cs), ephPub));
+  const binding = sha256(
+    concatBytes(enc.encode(CONNECT_REPORT_DATA_DOMAIN), enc.encode(cs), ephPub, enc.encode(assistant)),
+  );
   return concatBytes(binding, nonce);
 }
 
@@ -60,7 +62,10 @@ export function parseAttestationResp(json: unknown): Result<AttestationResp, Ver
   const nonce = str("nonce") ?? "";
   if (!b64urlToBytesStrict(nonce, 32)) return bad("nonce");
 
-  return ok({ quote, event_log, compose_hash, os_image_hash, eph_pub, nonce });
+  const assistant = str("assistant") ?? "";
+  if (!assistantName(assistant)) return bad("assistant");
+
+  return ok({ quote, event_log, compose_hash, os_image_hash, eph_pub, nonce, assistant });
 }
 
 /** `GET https://{host}/connect/{cs}/attestation`. */
@@ -115,7 +120,7 @@ export async function verifyEnclaveAttestation(
   const quote = await verifyQuote(quoteBytes, collateral, nowSecs, policy);
   if (!quote.ok) return quote;
 
-  const wantReportData = expectedReportData(expect.id, ephPub, expect.nonce);
+  const wantReportData = expectedReportData(expect.id, ephPub, att.assistant, expect.nonce);
   if (!bytesEqual(quote.value.reportData, wantReportData)) {
     return err({ code: "report-data-mismatch" });
   }

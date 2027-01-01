@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useCrypto } from "../contexts/CryptoContext";
@@ -21,6 +21,9 @@ import {
   SIGN_OUT_EVERYWHERE_FAILED,
 } from "../lib/recoveryStatusCopy";
 import { shownText } from "../lib/pageError";
+
+// Only a build with the connect page has it (vite.config.ts).
+const ConnectionsSection = __CONNECT_PAGE__ ? lazy(() => import("../components/ConnectionsSection")) : null;
 
 /** Sensitive-action gate (#323): the file is unencrypted plaintext. */
 function confirmThenExport(items: VaultItem[], format: "json" | "md") {
@@ -143,6 +146,12 @@ export function SettingsPage() {
         </Section>
 
         {keys?.signIn && <SignOutEverywhere />}
+
+        {ConnectionsSection && (
+          <Suspense fallback={null}>
+            <ConnectionsSection />
+          </Suspense>
+        )}
 
         <Section title="Export">
           <p>

@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
-  ASSISTANT_NAME,
+  assistantName,
+  ASSISTANTS,
   connectProfileFor,
   enclaveBaseUrl,
   hasConnectPage,
+  mayReceiveOwnerKey,
   parseConnectFragment,
   STAGING_PROFILE,
 } from "./config";
@@ -32,8 +34,21 @@ describe("the staging profile", () => {
     expect(STAGING_PROFILE.chainId).toBe(100);
   });
 
-  it("names the assistant in one setting", () => {
-    expect(ASSISTANT_NAME).toBe("Grok");
+  it("knows the assistants by a list of its own", () => {
+    expect(ASSISTANTS).toEqual({ grok: "Grok", muse: "Muse" });
+    expect(assistantName("muse")).toBe("Muse");
+    for (const other of ["Grok", "claude", "toString", "__proto__", "", 5, undefined]) {
+      expect(assistantName(other)).toBeNull();
+    }
+  });
+});
+
+describe("the accounts that may send their owner key", () => {
+  it("are the listed ones, in any casing; without a list, all", () => {
+    expect(mayReceiveOwnerKey(["0xAbCd"], "0xabcd")).toBe(true);
+    expect(mayReceiveOwnerKey(["0xabcd"], "0x1234")).toBe(false);
+    expect(mayReceiveOwnerKey([], "0x1234")).toBe(false);
+    expect(mayReceiveOwnerKey(null, "0x1234")).toBe(true);
   });
 });
 
