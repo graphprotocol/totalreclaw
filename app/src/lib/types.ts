@@ -108,6 +108,12 @@ export interface VaultItem {
   createdAt: Date;
   /** When the stored row was written. Orders the "changed for you" list. */
   writtenAt?: Date;
+  /** The claim as stored, before the screen replaces an unknown source or scope. */
+  asStored?: MemoryClaimV1;
+  /** The whole stored object of a row that is not in the current format. */
+  stored?: Record<string, unknown>;
+  /** The record's date: when the memory was stored. The export writes it as `timestamp`. */
+  recordDate?: Date;
   /** Original hex-encoded encrypted blob from the server (for re-store) */
   rawBlob: string;
   /** Not fetched by the read path. A rewrite builds its tags again. */

@@ -59,8 +59,8 @@ export interface SupersessionOverrides {
  * `VaultItem.claim` — normalization clamps enums, which must not leak into
  * what we re-encrypt). Returns canonical JSON ready for `encryptBlob`.
  *
- * Throws when the source is not a v1-shaped claim (pre-v1 vault entries are
- * not curation-supported from the web app — same as they aren't readable here).
+ * Throws when the source is not a v1-shaped claim (older entries are shown and
+ * exported, but cannot be edited from the web app).
  */
 export function rebuildClaimJson(
   core: ClaimValidator,

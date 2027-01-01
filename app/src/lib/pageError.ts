@@ -16,7 +16,12 @@ const codeSentence = (code: string) =>
  * E5 saving a change, E6 where to save it. (E9 is anything unexpected.)
  */
 export class ServiceError extends PageError {
-  constructor(code: "E1" | "E2" | "E3" | "E4" | "E5" | "E6", detail: string) {
+  constructor(
+    code: "E1" | "E2" | "E3" | "E4" | "E5" | "E6",
+    detail: string,
+    /** The HTTP status, when there was an answer. */
+    readonly status?: number,
+  ) {
     super(codeSentence(code));
     console.error(`TotalReclaw: ${code}: ${detail.slice(0, 500)}`);
   }

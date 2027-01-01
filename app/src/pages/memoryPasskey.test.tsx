@@ -18,9 +18,12 @@ vi.mock("../contexts/CryptoContext", () => ({
 vi.mock("../lib/api", async (orig) => ({
   ...(await orig<typeof import("../lib/api")>()),
   exportAllFacts: vi.fn(async () => [{}]),
-  decryptFacts: vi.fn(() => [
-    { id: "a", claim: { id: "a", text: "Likes tea", type: "claim" }, type: "claim", pinned: false, createdAt: new Date(), writtenAt: new Date(), rawBlob: "" },
-  ]),
+  decryptVault: vi.fn(() => ({
+    items: [
+      { id: "a", claim: { id: "a", text: "Likes tea", type: "claim" }, type: "claim", pinned: false, createdAt: new Date(), writtenAt: new Date(), rawBlob: "" },
+    ],
+    unreadable: 0,
+  })),
   deleteFact: vi.fn(async (id: string, _keys: unknown, sign: (hash: string) => Promise<string>) => {
     await sign("00");
     h.sent.push(id);

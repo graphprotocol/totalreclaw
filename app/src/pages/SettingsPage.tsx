@@ -6,7 +6,15 @@ import { useVault } from "../hooks/useVault";
 import { LoadError } from "../components/LoadError";
 import { getAccount } from "../lib/api";
 import { AppHeader } from "../components/AppHeader";
-import { toExportJson, toExportMarkdown, exportFilename } from "../lib/export";
+import {
+  toExportJson,
+  toExportMarkdown,
+  exportFilename,
+  missingNotes,
+  FORGOTTEN_NOTE,
+  RECENT_NOTE,
+  type ExportGaps,
+} from "../lib/export";
 import { download } from "../lib/download";
 import type { VaultItem } from "../lib/types";
 import {
@@ -23,18 +31,19 @@ import {
 import { shownText } from "../lib/pageError";
 
 /** Sensitive-action gate (#323): the file is unencrypted plaintext. */
-function confirmThenExport(items: VaultItem[], format: "json" | "md") {
+function confirmThenExport(items: VaultItem[], gaps: ExportGaps, format: "json" | "md") {
+  const missing = missingNotes(gaps).map((n) => `${n}\n\n`).join("");
   if (
     !confirm(
-      `Export ${items.length} memories as ${format === "json" ? ".json" : ".md"}? The file is UNENCRYPTED — anyone who opens it can read your memories. Keep it somewhere safe.`,
+      `${missing}Export ${items.length} memories as ${format === "json" ? ".json" : ".md"}? The file is UNENCRYPTED — anyone who opens it can read your memories. Move it to a safe place and delete it when you no longer need it.`,
     )
   ) {
     return;
   }
   if (format === "json") {
-    download(exportFilename("json"), toExportJson(items), "application/json");
+    download(exportFilename("json"), toExportJson(items, new Date(), gaps), "application/json");
   } else {
-    download(exportFilename("md"), toExportMarkdown(items), "text/markdown");
+    download(exportFilename("md"), toExportMarkdown(items, new Date(), gaps), "text/markdown");
   }
 }
 
@@ -80,13 +89,35 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 export function SettingsPage() {
   const { keys, smartAccount, chainId, forgetDevice } = useCrypto();
   const navigate = useNavigate();
-  const { data, error } = useVault(keys);
+  const { data, error, isFetching, isError, refetch } = useVault(keys);
   const items = data?.items ?? [];
+  const gaps: ExportGaps = { unreadable: data?.unreadable ?? 0, changed: data?.changed };
+  // An older read must not become the export: it can lack the newest memories.
+  const canExport = items.length > 0 && !isFetching && !isError;
   const { data: account } = useQuery({
     queryKey: ["billing", smartAccount],
     queryFn: () => getAccount(keys!),
     enabled: !!keys,
   });
+  const [readFailed, setReadFailed] = useState(false);
+  const [emptyAtClick, setEmptyAtClick] = useState(false);
+
+  // The vault is read again at the click: a page can stay open for hours.
+  const onExport = async (format: "json" | "md") => {
+    setReadFailed(false);
+    setEmptyAtClick(false);
+    const fresh = await refetch();
+    if (fresh.isError || !fresh.data) {
+      setReadFailed(true);
+      return;
+    }
+    const { items: now, unreadable, changed } = fresh.data;
+    if (!now.length && !unreadable) {
+      setEmptyAtClick(true);
+      return;
+    }
+    confirmThenExport(now, { unreadable, changed }, format);
+  };
   const [busy, setBusy] = useState(false);
   const [forgetError, setForgetError] = useState<string | null>(null);
 
@@ -150,17 +181,48 @@ export function SettingsPage() {
             <span className="font-semibold text-clay-deep">unencrypted</span> — store it somewhere
             safe.
           </p>
+          {isFetching && <p className="mt-2">Reading your vault...</p>}
+          {isError && !isFetching && (
+            <p role="alert" className="mt-2 font-semibold text-clay-deep">
+              Your vault could not be read, so there is nothing to export yet.{" "}
+              <button onClick={() => void refetch()} className="underline">
+                Try again
+              </button>
+            </p>
+          )}
+          {readFailed && !isFetching && (
+            <p role="alert" className="mt-2 font-semibold text-clay-deep">
+              Your vault could not be read, so nothing was exported. Try again.
+            </p>
+          )}
+          {missingNotes(gaps).map((note) => (
+            <p key={note} role="alert" className="mt-2 font-semibold text-clay-deep">
+              {note}
+            </p>
+          ))}
+          {emptyAtClick ? (
+            <p role="alert" className="mt-2 font-semibold text-clay-deep">
+              There is nothing to export, so no file was made.
+            </p>
+          ) : (
+            !isFetching && !isError && items.length === 0 && !gaps.unreadable && (
+              <p className="mt-2">There are no memories to export.</p>
+            )
+          )}
+          <p className="mt-2 text-sm text-ink-muted">
+            {RECENT_NOTE} {FORGOTTEN_NOTE}
+          </p>
           <div className="mt-3 flex gap-2">
             <button
-              onClick={() => confirmThenExport(items, "json")}
-              disabled={items.length === 0}
+              onClick={() => void onExport("json")}
+              disabled={!canExport}
               className="rounded-control bg-clay px-4 py-2 text-sm font-semibold text-warm-white hover:bg-clay-deep disabled:opacity-40"
             >
               Export .json
             </button>
             <button
-              onClick={() => confirmThenExport(items, "md")}
-              disabled={items.length === 0}
+              onClick={() => void onExport("md")}
+              disabled={!canExport}
               className="rounded-control bg-surface px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline hover:ring-clay disabled:opacity-40"
             >
               Export .md
