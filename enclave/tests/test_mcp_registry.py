@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import mcp_types as types
@@ -148,3 +149,26 @@ async def test_unexpected_exception_becomes_a_constant_error() -> None:
     result = await ToolRegistry([BOOM_TOOL]).call("boom_probe", {"text": MEMORY_TEXT}, GRANT_A)
     assert result.is_error is True
     assert result.content[0].text == INTERNAL_ERROR_TEXT
+
+
+async def test_a_key_of_the_caller_is_not_repeated() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array",
+                "items": {"type": "object", "additionalProperties": {"type": "integer"}},
+            }
+        },
+    }
+    registry = ToolRegistry([dataclasses.replace(ECHO_TOOL, input_schema=schema)])
+    result = await registry.call("echo_probe", {"items": [{}, {MEMORY_TEXT: "x"}]}, GRANT_A)
+    assert result.content[0].text == "Invalid arguments: $.items[1][*]: violates 'type'"
+
+
+def test_a_schema_cannot_be_changed_after_registration() -> None:
+    schema = {"type": "object", "properties": {"text": {"type": "string"}}}
+    registry = ToolRegistry([dataclasses.replace(ECHO_TOOL, input_schema=schema)])
+    before = registry.definitions_json()
+    schema["properties"]["text"]["type"] = "integer"  # type: ignore[index]
+    assert registry.definitions_json() == before

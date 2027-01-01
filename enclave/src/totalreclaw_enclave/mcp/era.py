@@ -13,7 +13,8 @@ that missing case and passes every other request through untouched.
 A request is "modern" when its JSON body is an object with an ``id`` whose
 ``params._meta`` carries ``io.modelcontextprotocol/protocolVersion``.
 Notifications and unparsable bodies are passed through (the SDK answers them).
-The body is read here only when the header is absent; the caller must bound
+An empty header counts as missing; a repeated one is refused. The body is read
+here only when the header is absent; the caller must bound
 its size first (``RequestBodyLimitMiddleware``).
 """
 
@@ -27,6 +28,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _VERSION_HEADER = b"mcp-protocol-version"
 MISSING_HEADER_MESSAGE = "mcp-protocol-version header is required on 2026-07-28 requests"
+REPEATED_HEADER_MESSAGE = "mcp-protocol-version header must occur once"
 
 
 def _modern_request_id(body: bytes) -> tuple[bool, Any]:
@@ -47,13 +49,26 @@ def _modern_request_id(body: bytes) -> tuple[bool, Any]:
     return True, request_id
 
 
+async def _refuse(send: Send, request_id: Any, message: str) -> None:
+    error = {"code": HEADER_MISMATCH, "message": message}
+    payload = {"jsonrpc": "2.0", "id": request_id, "error": error}
+    encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    headers = [(b"content-type", b"application/json")]
+    await send({"type": "http.response.start", "status": 400, "headers": headers})
+    await send({"type": "http.response.body", "body": encoded})
+
+
 class ModernHeaderGuard:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["method"] != "POST" or any(name == _VERSION_HEADER for name, _ in scope["headers"]):
+        versions = [value.strip() for name, value in scope["headers"] if name == _VERSION_HEADER]
+        if scope["method"] != "POST" or (len(versions) == 1 and versions[0]):
             await self.app(scope, receive, send)
+            return
+        if len(versions) > 1:
+            await _refuse(send, None, REPEATED_HEADER_MESSAGE)
             return
         chunks: list[bytes] = []
         while True:
@@ -66,20 +81,7 @@ class ModernHeaderGuard:
         body = b"".join(chunks)
         is_modern, request_id = _modern_request_id(body)
         if is_modern:
-            payload = {
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "error": {"code": HEADER_MISMATCH, "message": MISSING_HEADER_MESSAGE},
-            }
-            encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-            await send(
-                {
-                    "type": "http.response.start",
-                    "status": 400,
-                    "headers": [(b"content-type", b"application/json")],
-                }
-            )
-            await send({"type": "http.response.body", "body": encoded})
+            await _refuse(send, request_id, MISSING_HEADER_MESSAGE)
             return
         replayed = False
 

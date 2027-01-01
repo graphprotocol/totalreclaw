@@ -60,6 +60,9 @@ def _safe_arg(value: object) -> object:
 
 
 def _render_message(record: logging.LogRecord) -> str:
+    if record.name.split(".", 1)[0] == "mcp":
+        # The MCP SDK writes header and body text into its messages.
+        return f"mcp.sdk {record.filename}:{record.lineno}"
     if not isinstance(record.msg, str):
         return "[redacted: non-string log message]"
     template = record.msg

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Mount, Route
 from starlette.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 
 from tests.support import MEMORY_TEXT, SENTINELS, VAULT_A, staging_env
 from totalreclaw_enclave import __version__
@@ -20,7 +23,7 @@ from totalreclaw_enclave.logs import configure_logging
 from totalreclaw_enclave.sealing import DevRootProvider, EnclaveSealer
 from totalreclaw_enclave.settings import Settings, load_settings
 from totalreclaw_enclave.subsystems import Subsystem, default_subsystems
-from totalreclaw_enclave.web import create_app
+from totalreclaw_enclave.web import BodyDeadline, create_app
 from totalreclaw_enclave.wellknown import SUBSYSTEM as WELLKNOWN
 
 SPEC_4_1_KEYS = {
@@ -251,3 +254,35 @@ def test_route_template_comes_from_route_definitions(dev_settings: Settings, dep
 def test_build_deps_uses_settings_db_path(tmp_path: Path) -> None:
     settings = load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_DB_PATH": str(tmp_path / "x" / "e.sqlite3")})
     assert build_deps(settings).db.path == tmp_path / "x" / "e.sqlite3"
+
+
+def test_a_body_that_does_not_end_gets_408(dev_settings: Settings) -> None:
+    async def run() -> tuple[int, float]:
+        async def read_all(scope: Scope, receive: Receive, send: Send) -> None:
+            await Request(scope, receive).body()
+            await JSONResponse({})(scope, receive, send)
+
+        first = True
+
+        async def receive() -> Message:
+            nonlocal first
+            if first:
+                first = False
+                return {"type": "http.request", "body": b"{", "more_body": True}
+            await asyncio.sleep(60)
+            raise AssertionError("the deadline did not stop the read")
+
+        statuses: list[int] = []
+
+        async def send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                statuses.append(message["status"])
+
+        began = time.monotonic()
+        scope = {"type": "http", "method": "POST", "path": "/", "headers": []}
+        await BodyDeadline(read_all, seconds=0.05)(scope, receive, send)
+        [status] = statuses
+        return status, time.monotonic() - began
+
+    status, took = asyncio.run(run())
+    assert status == 408 and took < 5

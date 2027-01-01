@@ -8,7 +8,9 @@ server/discover, and no Mcp-Session-Id ever issued or required.
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import dataclasses
 import io
 import json
 import os
@@ -16,12 +18,15 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
+import mcp_types as types
 import pytest
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from tests.mcp_support import (
     ACCEPT,
+    GRANT_A,
     LEGACY,
     MODERN,
     MODERN_META,
@@ -35,15 +40,23 @@ from tests.mcp_support import (
     modern_body,
     modern_headers,
 )
+from tests.support import FAKE_TOKEN, MEMORY_TEXT, staging_env
 from totalreclaw_enclave import __version__
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.deps import build_deps
 from totalreclaw_enclave.logs import configure_logging
-from totalreclaw_enclave.mcp.endpoint import MCP_MAX_REQUEST_BYTES, McpEndpoint, mcp_subsystem
+from totalreclaw_enclave.mcp.auth import GRANT_SCOPE_KEY
+from totalreclaw_enclave.mcp.endpoint import (
+    MCP_MAX_REQUEST_BYTES,
+    McpEndpoint,
+    mcp_subsystem,
+    transport_security,
+)
 from totalreclaw_enclave.mcp.instructions import INSTRUCTIONS
-from totalreclaw_enclave.mcp.registry import ToolRegistry
+from totalreclaw_enclave.mcp.limits import CallLimit
+from totalreclaw_enclave.mcp.registry import ToolCall, ToolRegistry, ToolSpec
 from totalreclaw_enclave.mcp.server import build_mcp_server
-from totalreclaw_enclave.settings import Settings
+from totalreclaw_enclave.settings import Settings, load_settings
 from totalreclaw_enclave.web import create_app
 from totalreclaw_enclave.wellknown import SUBSYSTEM as WELLKNOWN
 
@@ -361,17 +374,16 @@ def test_json_only_and_wildcard_accept_are_served_in_both_eras(client: TestClien
 
 
 @pytest.mark.parametrize("authenticated", [True, False], ids=["with-token", "without-token"])
-def test_trailing_slash_redirects_to_the_endpoint(
+def test_a_trailing_slash_is_not_found_and_never_redirected(
     dev_settings: Settings, clock: FixedClock, authenticated: bool
 ) -> None:
-    """Starlette's slash redirect runs before any /mcp code: 307 to /mcp, never a 404 or a 401."""
+    """A redirect would be made from the Host header and would send the body again."""
     app = build_mcp_app(dev_settings, clock)
     headers = legacy_headers(version=None) if authenticated else {"Accept": ACCEPT}
     with TestClient(app, base_url=dev_settings.public_url, follow_redirects=False) as client:
-        response = client.post("/mcp/", json=initialize_body(), headers=headers)
-    assert response.status_code == 307
-    assert response.headers["location"] == "http://127.0.0.1:8080/mcp"
-    assert "www-authenticate" not in response.headers
+        response = client.post("/mcp/", json=initialize_body(), headers={**headers, "Host": "evil.test"})
+    assert response.status_code == 404
+    assert "location" not in response.headers
 
 
 def test_tools_call_argument_shapes(client: TestClient) -> None:
@@ -382,10 +394,11 @@ def test_tools_call_argument_shapes(client: TestClient) -> None:
     assert missing["result"]["content"][0]["text"] == "Invalid arguments: $: missing required property 'text'"
     listed = client.post(
         "/mcp",
-        json=legacy_body("tools/call", {"name": "echo_probe", "arguments": ["a"]}),
+        json=legacy_body("tools/call", {"name": "echo_probe", "arguments": [MEMORY_TEXT]}),
         headers=legacy_headers(),
     )
     assert rpc(listed)["error"]["code"] == -32602
+    assert MEMORY_TEXT not in listed.text
     unknown = client.post(
         "/mcp",
         json=modern_body("tools/call", {"name": "nope", "arguments": {}}),
@@ -422,6 +435,104 @@ def test_foreign_host_is_421_and_foreign_origin_is_403(client: TestClient) -> No
     assert response.status_code == 403
     same_origin = {**legacy_headers(version=None), "Origin": "http://127.0.0.1:8080"}
     assert client.post("/mcp", json=initialize_body(), headers=same_origin).status_code == 200
+
+
+def test_host_and_origin_are_checked_first(client: TestClient, resolver: FakeTokenResolver) -> None:
+    foreign = client.post(
+        "/mcp", json=modern_body("tools/list"), headers={**auth(), "Origin": "https://evil.test"}
+    )
+    assert foreign.status_code == 403
+    assert client.post("/mcp", json=initialize_body(), headers={"Host": "evil.test"}).status_code == 421
+    assert resolver.seen == []
+
+
+def test_the_default_port_may_be_named(tmp_path: Path) -> None:
+    hosts = transport_security(load_settings(staging_env(tmp_path))).allowed_hosts
+    assert hosts == ["enclave-staging.totalreclaw.xyz", "enclave-staging.totalreclaw.xyz:443"]
+    assert transport_security(load_settings({"ENCLAVE_ENV": "dev"})).allowed_hosts == ["127.0.0.1:8080"]
+
+
+@pytest.mark.parametrize(
+    "header", [f"Bearer  {FAKE_TOKEN}", f"bearer {FAKE_TOKEN} ", f"BEARER   {FAKE_TOKEN}"]
+)
+def test_spaces_around_the_token_are_allowed(client: TestClient, header: str) -> None:
+    headers = {**legacy_headers(version=None), "Authorization": header}
+    assert client.post("/mcp", json=initialize_body(), headers=headers).status_code == 200
+
+
+@pytest.mark.parametrize("values", [[""], [" "], [MODERN, MODERN], ["", MODERN]])
+def test_an_empty_or_repeated_version_header_is_refused(client: TestClient, values: list[str]) -> None:
+    headers = [(k, v) for k, v in modern_headers("tools/list").items() if k != "MCP-Protocol-Version"]
+    headers += [("MCP-Protocol-Version", value) for value in values]
+    response = client.post("/mcp", json=modern_body("tools/list"), headers=headers)
+    assert response.status_code == 400 and response.json()["error"]["code"] == -32020
+
+
+def test_answers_are_never_stored(client: TestClient) -> None:
+    response = client.post("/mcp", json=legacy_body("tools/list"), headers=legacy_headers())
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+
+
+def test_a_resolver_that_returns_no_grant_object_gives_503(dev_settings: Settings, clock: FixedClock) -> None:
+    class Odd:
+        async def resolve(self, _token: str) -> Any:
+            return {"vault_id": "0x"}
+
+    with TestClient(
+        build_mcp_app(dev_settings, clock, resolver=Odd()), base_url=dev_settings.public_url
+    ) as c:
+        assert c.post("/mcp", json=initialize_body(), headers=auth()).status_code == 503
+
+
+async def test_open_requests_are_limited_per_connection_and_in_total() -> None:
+    release = asyncio.Event()
+
+    async def slow(_scope: Any, _receive: Any, send: Any) -> None:
+        await release.wait()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    limited = CallLimit(slow, per_grant=2, total=3)
+
+    async def call(grant_id: str) -> int:
+        seen: list[int] = []
+
+        async def send(message: Any) -> None:
+            seen.extend([message["status"]] if message["type"] == "http.response.start" else [])
+
+        grant = dataclasses.replace(GRANT_A, grant_id=grant_id)
+        await limited({"type": "http", GRANT_SCOPE_KEY: grant}, None, send)  # type: ignore[arg-type]
+        return seen[0]
+
+    calls = [asyncio.create_task(call(grant)) for grant in ("a", "a", "a", "b", "c")]
+    await asyncio.sleep(0)
+    release.set()
+    assert await asyncio.gather(*calls) == [200, 200, 503, 200, 503]
+    assert await call("a") == 200
+
+
+async def test_parallel_users_each_get_their_own_answer(dev_settings: Settings, clock: FixedClock) -> None:
+    async def who(call: ToolCall) -> types.CallToolResult:
+        await asyncio.sleep(call.arguments["wait"])
+        return types.CallToolResult(content=[types.TextContent(type="text", text=call.grant.vault_id)])
+
+    tool = ToolSpec("who_probe", "Test only.", {"type": "object"}, "memory.read", who)
+    vaults = {f"trat_user_{n}": "0x" + f"{n:040x}" for n in range(1, 9)}
+    grants = {token: dataclasses.replace(GRANT_A, vault_id=v, grant_id=token) for token, v in vaults.items()}
+    app = build_mcp_app(dev_settings, clock, resolver=FakeTokenResolver(grants), tools=[tool])
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=dev_settings.public_url) as http,
+    ):
+
+        async def ask(n: int, token: str) -> tuple[str, str]:
+            body = legacy_body("tools/call", {"name": "who_probe", "arguments": {"wait": (n * 7 % 5) / 200}})
+            response = await http.post("/mcp", json=body, headers=legacy_headers(token))
+            return response.json()["result"]["content"][0]["text"], vaults[token]
+
+        answers = await asyncio.gather(*(ask(n, token) for n, token in enumerate([*vaults] * 5)))
+    assert len(answers) == 40 and all(got == expected for got, expected in answers)
 
 
 def test_the_endpoint_is_the_only_route_under_mcp(dev_settings: Settings) -> None:
