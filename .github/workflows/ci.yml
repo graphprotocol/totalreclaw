@@ -6,6 +6,7 @@ on:
       - main
       - v1-keyed
       - v1-login
+      - hosted
   pull_request:
     branches:
       - main
@@ -13,6 +14,8 @@ on:
       - v1-keyed
       # Integration branch of the relay login.
       - v1-login
+      # Integration branch of the remote MCP service (enclave/).
+      - hosted
 
 jobs:
   # Path filter — lets the heavy JS workspace jobs (client, mcp, app) run ONLY

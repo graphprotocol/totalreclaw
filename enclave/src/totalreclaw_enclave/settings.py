@@ -6,9 +6,12 @@ Rules (spec §3.1, §3.3, §8, §9; enclave brief):
   There is no default: a service that silently fell back to ``dev`` (the
   deterministic test root) in production would be a key-custody failure.
 * Relay URL, DataEdge, chain and CKD derivation root are fixed per
-  environment. Only ``dev`` may point at a different relay (a local fake).
-  No environment except ``prod`` may name the production relay or DataEdge,
-  and ``prod`` may not name the staging ones.
+  environment. Only ``dev`` may point at a different relay: a fake one on this
+  machine. Every ``Settings`` construction checks the four together, so no
+  environment can hold a value of another one.
+* A ``TOTALRECLAW_*`` variable stops the start. Those settings belong to the
+  one account of a personal install of the client; this service serves many
+  accounts and passes each setting itself.
 * ``ENCLAVE_ALLOW_OWNER_EOA=1`` is refused when the environment is ``prod`` or
   the derivation root is the production root (spec §8 "Key handling"). The
   check runs on every ``Settings`` construction, so ``dataclasses.replace``
@@ -120,6 +123,37 @@ class Settings:
         if self.env not in ENVS:
             raise SettingsError("Settings.env must be one of dev, staging, prod")
         assert_owner_eoa_permitted(self, self.derivation_root)
+        _assert_one_environment(self)
+
+
+def _relay_host(relay_url: str) -> str:
+    return (urlsplit(relay_url).hostname or "").rstrip(".")
+
+
+def _assert_one_environment(s: Settings) -> None:
+    """Relay, DataEdge, chain and derivation root must all be those of ``s.env``."""
+    prod = s.env == "prod"
+    if not prod and _relay_host(s.relay_url) == _relay_host(PROD_RELAY_URL):
+        raise SettingsError("the production relay is refused unless ENCLAVE_ENV=prod")
+    if prod and s.relay_url != PROD_RELAY_URL:
+        raise SettingsError("only the production relay is allowed when ENCLAVE_ENV=prod")
+    if s.env == "staging" and s.relay_url != STAGING_RELAY_URL:
+        raise SettingsError("only the staging relay is allowed when ENCLAVE_ENV=staging")
+    if s.env == "dev" and s.relay_url != STAGING_RELAY_URL:
+        _https_origin("ENCLAVE_RELAY_URL", s.relay_url, allow_loopback_http=True)
+        if _relay_host(s.relay_url) not in _LOOPBACK_HOSTS:
+            raise SettingsError("ENCLAVE_RELAY_URL must be the staging relay or a relay on this machine")
+    # Each side is compared with both constants: a wrong constant stops the start.
+    if not prod and s.data_edge == PROD_DATA_EDGE:
+        raise SettingsError("the production DataEdge is for ENCLAVE_ENV=prod only")
+    if prod and s.data_edge == STAGING_DATA_EDGE:
+        raise SettingsError("the staging DataEdge is refused when ENCLAVE_ENV=prod")
+    if s.data_edge != (PROD_DATA_EDGE if prod else STAGING_DATA_EDGE):
+        raise SettingsError("the DataEdge is not the one fixed for ENCLAVE_ENV")
+    if s.chain_id != GNOSIS_CHAIN_ID:
+        raise SettingsError("the chain is not the one fixed for ENCLAVE_ENV")
+    if s.derivation_root != DERIVATION_ROOTS[s.env]:
+        raise SettingsError("the derivation root is not the one fixed for ENCLAVE_ENV")
 
 
 def assert_owner_eoa_permitted(settings: Settings, derivation_root: str) -> None:
@@ -213,12 +247,19 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         raise SettingsError("ENCLAVE_ENV must be one of dev, staging, prod")
     env = cast(Env, raw_env)
 
+    client_settings = sorted(name for name in environ if name.startswith("TOTALRECLAW_"))
+    if client_settings:
+        raise SettingsError(
+            f"{client_settings[0]} must be unset: TOTALRECLAW_* settings belong to a personal install of the client"
+        )
+
     derivation_root = DERIVATION_ROOTS[env]
     override_root = _get(environ, "ENCLAVE_DERIVATION_ROOT")
     if override_root is not None and override_root != derivation_root:
         raise SettingsError("ENCLAVE_DERIVATION_ROOT does not match the root fixed for ENCLAVE_ENV")
 
     # Relay + DataEdge: fixed per environment; dev may override the relay only.
+    # Settings.__post_init__ checks that they belong together.
     if env == "prod":
         relay_url, data_edge = PROD_RELAY_URL, PROD_DATA_EDGE
     else:
@@ -229,13 +270,6 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         if env != "dev" and relay_override != relay_url:
             raise SettingsError("ENCLAVE_RELAY_URL may only be overridden when ENCLAVE_ENV=dev")
         relay_url = relay_override
-    if env != "prod" and urlsplit(relay_url).netloc == urlsplit(PROD_RELAY_URL).netloc:
-        raise SettingsError("the production relay is refused unless ENCLAVE_ENV=prod")
-    if env == "prod" and urlsplit(relay_url).netloc == urlsplit(STAGING_RELAY_URL).netloc:
-        raise SettingsError("the staging relay is refused when ENCLAVE_ENV=prod")
-    # Guards against a wrong constant above: no variable sets the DataEdge.
-    if (env == "prod") != (data_edge == PROD_DATA_EDGE):
-        raise SettingsError("the production DataEdge is for ENCLAVE_ENV=prod only")
 
     log_level = (_get(environ, "ENCLAVE_LOG_LEVEL") or "INFO").upper()
     if log_level not in _LOG_LEVELS:
