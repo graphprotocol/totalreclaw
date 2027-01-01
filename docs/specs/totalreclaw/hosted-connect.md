@@ -235,8 +235,17 @@ server and sends nothing more. The signature and the token then go only sealed t
 the key of that proof, and only a sealed reply says that something happened. If
 the proof fails, Settings says that the server could not be checked; with server
 keys it still lists the keys of the chain and turns one off, which needs no server.
-The same holds for a server that refuses a token of less than 5 minutes: only an
-older token is got again with the button.
+
+With server keys, every failure of the server's part leaves that list: no answer,
+a refused or unsealed reply, and a passkey step that did not happen. A token of 5
+minutes or more that the server refuses is got again with the button, and the
+keys are listed meanwhile; a younger one that it refuses counts as a failure.
+
+**A refused passkey question** (both pages). A browser can refuse one that comes
+some seconds after the press that led to it. The page then shows "Continue with
+passkey", which asks in that press; what ran before stands: the checked proof,
+and on Settings the change that waits for its signature. The browser says the
+same for a question the user closed, so "Cancel" is there too.
 
 All routes are under `https://<host>`, with CORS for the app's origin.
 

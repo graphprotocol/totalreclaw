@@ -97,9 +97,9 @@ export function disconnectQuestion(name: string, last: boolean): string {
 export const savesUntil = (day: string) => `can save until ${day}`;
 export const serverKey = (key: string) => `Server key ${key.slice(0, 6)}…${key.slice(-4)}`;
 export const keyOff = (name: string) => `${name} can no longer save memories.`;
-export const SERVER_NOT_REACHED =
-  "Our server cannot be reached. You can still stop a server key from saving here.";
-export const SERVER_NOT_CHECKED = `${CHECK_FAILED} You can still stop a server key from saving here.`;
+export const CAN_STILL_STOP = "You can still stop a server key from saving here.";
+export const SERVER_NOT_REACHED = `Our server cannot be reached. ${CAN_STILL_STOP}`;
+export const SERVER_NOT_CHECKED = `${CHECK_FAILED} ${CAN_STILL_STOP}`;
 /** For a key that is off on the chain while our server has not ended the connection. */
 const STOPS_SOON =
   "The assistant stops within a few minutes, and up to one hour if our server cannot read the chain at that time.";
@@ -120,3 +120,8 @@ export const nothingChanged = (name: string) =>
   `Our server cannot be reached, so nothing was changed for ${name}. Try again later.`;
 export const CONNECTIONS_FAILED = "That did not work. Try again.";
 export const SHOW_AGAIN = "This took too long. Press the button to show your connections again.";
+
+// A passkey question that the browser did not take, or that the user closed.
+export const PASSKEY_ONE_MORE = "The passkey step did not open, or it was closed. Press the button to go on.";
+export const CONTINUE_WITH_PASSKEY = "Continue with passkey";
+export const CANCEL = "Cancel";
