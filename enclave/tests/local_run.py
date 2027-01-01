@@ -3,6 +3,10 @@
     PYTHONPATH=src:../python/src python -m tests.local_run             # about 1 minute
     PYTHONPATH=src:../python/src python -m tests.local_run --browser   # with the real connect page, 1 to 2 minutes
 
+Two users connect with an invitation code, save, recall, change and forget. After
+a restart one of them disconnects, and the operator stops the other one and lifts
+the stop.
+
 The server is a real process with the real embedding model. The host is the MCP
 SDK with its own sign-in client (discovery, registration, PKCE, refresh). The
 memory service and the chain are ``tests/fake_relay.py``, with a block every few
@@ -12,6 +16,11 @@ machine, except that the model is downloaded when it is not in the cache.
 ``--browser`` then runs ``app/e2e/connect-local.mjs`` against the same server: the
 vault app in a headless Chromium. It needs ``npm ci`` in ``app/`` and a Chromium
 (``npx playwright install chromium``, or ``CHROMIUM_PATH``).
+
+``--front <folder>`` is for ``image/try.sh``: the same two users against the built
+image behind its front door. This process is then the memory service and the chain
+under their real names, with a certificate of its own, and the folder is how it
+and the script wait for each other.
 """
 
 from __future__ import annotations
@@ -22,24 +31,37 @@ import json
 import os
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import totalreclaw_core
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from cryptography.x509.oid import NameOID
+from eth_account import Account
+from eth_account.messages import encode_defunct
 from mcp import Client
 from mcp.client.auth import OAuthClientProvider
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
-from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, send_keys
+from tests.connect_page import PHRASE_B, PHRASE_C, bundle_of, send_keys, session_of
 from tests.fake_relay import FakeRelay, account_of
-from tests.test_connections import sign
+from tests.oauth_support import authorize_params, pkce_pair
+from tests.test_connections import PHRASE_OPERATOR, key_of, sign
+from totalreclaw_enclave import operator_cli
 from totalreclaw_enclave.attestation import DEV_QUOTE_PREFIX
+from totalreclaw_enclave.connect import invitation_text
 from totalreclaw_enclave.oauth.policy import GROK_REDIRECT_URIS
 
 # The chain node has no setting, so that no start can move it: changed here, in the process only.
@@ -54,6 +76,10 @@ raise SystemExit(main())
 
 APP: Final = Path(__file__).resolve().parents[2] / "app"
 APP_PORT: Final = "5173"
+SECRETS: Final = ("lisbon", "oslo", "espresso", "peanuts", "cello", "4111 1111")
+# What the service asks for under its real name, for --front.
+MEMORY_SERVICE: Final = "https://api-staging.totalreclaw.xyz"
+CHAIN: Final = "https://rpc.gnosischain.com"
 
 
 class Server:
@@ -73,6 +99,8 @@ class Server:
             "ENCLAVE_DB_PATH": str(folder / "enclave.sqlite3"),
             "ENCLAVE_RELAY_URL": relay.url,
             "ENCLAVE_ALLOW_OWNER_EOA": "1",
+            "ENCLAVE_OPERATOR_ADDRESS": totalreclaw_core.derive_eoa_address(PHRASE_OPERATOR),
+            "ENCLAVE_REQUIRE_INVITATION": "1",
             "ENCLAVE_SPA_ORIGIN": f"http://localhost:{APP_PORT}",  # a passkey needs a name
         }
 
@@ -86,7 +114,7 @@ class Server:
                 stderr=log,
             )
         try:
-            self._wait(process)
+            wait_for(self.url, lambda: process.poll() is None)
             yield process
         finally:
             began = time.monotonic()
@@ -94,22 +122,55 @@ class Server:
             code = process.wait(60)
             say(f"server stopped with code {code} after {time.monotonic() - began:.1f} s")
 
-    def _wait(self, process: subprocess.Popen[bytes]) -> None:
-        for _ in range(300):
-            if process.poll() is not None:
-                raise SystemExit(self.log.read_text()[-2000:])
-            with contextlib.suppress(httpx.TransportError):
-                if httpx.get(self.url + "/healthz").status_code == 200:
-                    return
-            time.sleep(0.1)
-        raise SystemExit("the server does not answer")
+
+def wait_for(url: str, alive: Callable[[], bool] = lambda: True) -> None:
+    last = ""
+    for _ in range(1200):
+        if not alive():
+            break
+        try:
+            answer = httpx.get(url + "/healthz")
+            if answer.status_code == 200:
+                return
+            last = str(answer)
+        except httpx.TransportError as exc:
+            last = repr(exc)
+        time.sleep(0.1)
+    raise SystemExit(f"the server does not answer: {last}")
+
+
+class Operator:
+    def __init__(self, url: str) -> None:
+        self._url, self._key = url, key_of(PHRASE_OPERATOR)
+        self._post = operator_cli.poster(url)
+
+    def invite(self) -> str:
+        return str(operator_cli.invite(self._url, self._key, self._post)["code"])
+
+    def order(self, action: str, phrase: str) -> dict[str, Any]:
+        return operator_cli.send(self._url, action, account_of(phrase), self._key, self._post)
+
+
+def admit(http: httpx.Client, link: str, phrase: str, code: str | None) -> None:
+    """The page's question before it sends the keys: is this account invited? If not, with a code."""
+    session, owner = session_of(link), totalreclaw_core.derive_eoa_address(phrase).lower()
+    text = invitation_text(http.base_url.netloc.decode(), session, owner)
+    signature = Account.sign_message(encode_defunct(text=text), key_of(phrase)).signature
+    body = {"v": 1, "owner": owner, "signature": "0x" + bytes(signature).hex()}
+    first = http.post(f"/connect/{session}/invitation", json=body)
+    if code is None:
+        assert first.status_code == 204, first.text
+        return
+    assert first.json()["error"] == "invitation_needed", first.text
+    second = http.post(f"/connect/{session}/invitation", json=body | {"invitation": code})
+    assert second.status_code == 204, second.text
 
 
 class Host:
     """A chat app of one user. It keeps its tokens, as a real one does."""
 
-    def __init__(self, url: str, phrase: str) -> None:
-        self._url, self._phrase = url, phrase
+    def __init__(self, url: str, phrase: str, code: str | None, *, prefix: bytes | None) -> None:
+        self._url, self._phrase, self._code, self.prefix = url, phrase, code, prefix
         self.signed_in = 0
         self.tokens: OAuthToken | None = None
         self._registered: OAuthClientInformationFull | None = None
@@ -123,7 +184,7 @@ class Host:
             ),
             self,
             redirect_handler=self._browser,
-            callback_handler=self._code,
+            callback_handler=self._answer,
         )
 
     async def get_tokens(self) -> OAuthToken | None:
@@ -148,14 +209,14 @@ class Host:
             opened = http.get(address)
             assert opened.status_code == 302, opened.text
             cookie = opened.headers["set-cookie"].split(";", 1)[0]
-            path = send_keys(
-                http, opened.headers["location"], bundle_of(self._phrase), prefix=DEV_QUOTE_PREFIX
-            )
+            link = opened.headers["location"]
+            admit(http, link, self._phrase, self._code)
+            path = send_keys(http, link, bundle_of(self._phrase), prefix=self.prefix)
             back = http.get(path, headers={"cookie": cookie})
         assert back.status_code == 302, back.text
         self._callback = parse_qs(urlsplit(back.headers["location"]).query)
 
-    async def _code(self) -> Any:
+    async def _answer(self) -> Any:
         from mcp.client.auth import AuthorizationCodeResult
 
         found = {name: values[0] for name, values in self._callback.items()}
@@ -253,51 +314,171 @@ def memory_of(process: subprocess.Popen[bytes]) -> int:
     return int(status.split("VmRSS:")[1].split()[0]) // 1024
 
 
-async def browser(server: Server, relay: FakeRelay) -> None:
+async def stop_one(url: str, operator: Operator, phrase: str, host: Host, mode: str) -> None:
+    """The operator stops a user who is just saving something, and lifts the stop later."""
+    with contextlib.suppress(Exception):  # the open connection ends with an error of the SDK
+        async with host.open(mode) as client:
+            facts = [{"text": "User plays the cello"}]
+            running = asyncio.create_task(client.call_tool("totalreclaw_remember", {"facts": facts}))
+            await asyncio.sleep(0.5)
+            stopped = await asyncio.to_thread(operator.order, "stop", phrase)
+            cut = (await asyncio.gather(running, return_exceptions=True))[0]
+    say(f"  the save that was running: {str(cut)[:160]!r}")
+    assert stopped == {"stopped": True, "ended": 1}, stopped
+    assert isinstance(cut, Exception) or cut.is_error or "stored_count" not in str(cut), cut
+    assert host.tokens is not None
+    late = httpx.post(url + "/mcp", json={}, headers={"authorization": f"Bearer {host.tokens.access_token}"})
+    assert late.status_code == 401
+    assert refusal(url, phrase, host) == "vault_stopped"
+    assert operator.order("resume", phrase) == {"stopped": False}
+
+
+def refusal(url: str, phrase: str, host: Host) -> str:
+    """A new sign-in of a user that may not connect: the error the page gets."""
+    with httpx.Client(base_url=url) as http:
+        opened = http.get("/oauth/authorize", params=authorize_params("grok", pkce_pair()[1]))
+        try:
+            send_keys(http, opened.headers["location"], bundle_of(phrase), prefix=host.prefix)
+        except httpx.HTTPStatusError as exc:
+            return str(exc.response.json()["error"])
+    raise AssertionError("the service took the keys")
+
+
+async def browser(server: Server, relay: FakeRelay, operator: Operator) -> None:
     """The vault app itself connects, ends a connection and refuses wrong links."""
     script = await asyncio.create_subprocess_exec(
         "node",
         "e2e/connect-local.mjs",
         cwd=APP,
-        env=os.environ | {"ENCLAVE_URL": server.url, "RELAY_URL": relay.url, "APP_PORT": APP_PORT},
+        env=os.environ
+        | {
+            "ENCLAVE_URL": server.url,
+            "RELAY_URL": relay.url,
+            "APP_PORT": APP_PORT,
+            "INVITATION_CODES": f"{operator.invite()},{operator.invite()}",
+        },
     )
     if await script.wait():
         raise SystemExit("the run in the browser failed")
 
 
+class Story:
+    """What two users and the operator do, whatever the service runs in."""
+
+    def __init__(self, url: str, relay: FakeRelay, *, prefix: bytes | None) -> None:
+        self._url, self._relay, self._prefix = url, relay, prefix
+        self.operator = Operator(url)
+        self._hosts: list[tuple[Host, str, str, str]] = []
+
+    def _host(self, phrase: str, code: str | None) -> Host:
+        return Host(self._url, phrase, code, prefix=self._prefix)
+
+    async def before_the_restart(self) -> None:
+        say("first day")
+        self._hosts = [
+            (self._host(PHRASE_B, self.operator.invite()), "2026-07-28", "Lisbon", "espresso"),
+            (self._host(PHRASE_C, self.operator.invite()), "legacy", "Oslo", "green tea"),
+        ]
+        await asyncio.gather(*(first_day(*host) for host in self._hosts))
+
+    async def after_the_restart(self) -> None:
+        say("after a restart")
+        await asyncio.gather(*(next_day(*host) for host in self._hosts))
+        first, second = self._hosts
+        end_connection(self._url, PHRASE_B, first[0])
+        say("the first user has disconnected")
+        await stop_one(self._url, self.operator, PHRASE_C, second[0], second[1])
+        say("the operator has stopped the second user, and lifted the stop")
+        # Both are still invited, and their memories are still theirs.
+        for phrase, (_, mode, city, _) in ((PHRASE_B, first), (PHRASE_C, second)):
+            async with self._host(phrase, None).open(mode) as client:
+                texts = [one["text"] for one in (await call(client, "export"))["memories"]]
+                assert any(city in text for text in texts) and len(texts) <= 3, texts
+
+    def end(self, log: str) -> None:
+        accounts = {account_of(PHRASE_B), account_of(PHRASE_C)}
+        assert self._relay.mixed == [], self._relay.mixed
+        assert accounts <= set(self._relay.signed_out), "every session is signed out at the end"
+        for secret in (*SECRETS, *(account[2:] for account in accounts)):
+            assert secret not in log.lower(), secret
+        levels = [json.loads(line).get("level") for line in log.splitlines() if line.startswith("{")]
+        bad = sum(level.lower() in ("warning", "error") for level in levels)
+        say(f"log: {len(levels)} lines, {bad} warnings or errors")
+        self._relay.close()
+        say("all good")
+
+
 async def run(folder: Path, *, with_browser: bool) -> None:
     relay = FakeRelay(mine_delay=3.0)
     server = Server(folder, relay)
-    hosts = [
-        (Host(server.url, PHRASE_A), "2026-07-28", "Lisbon", "espresso"),
-        (Host(server.url, PHRASE_B), "legacy", "Oslo", "green tea"),
-    ]
-    for name, day in (("first day", first_day), ("after a restart", next_day)):
-        say(name)
-        with server.running() as process:
-            await asyncio.gather(*(day(*host) for host in hosts))
-            say(f"server memory: {memory_of(process)} MB")
-            if day is next_day:
-                end_connection(server.url, PHRASE_A, hosts[0][0])
-                say("the connection of the first user is ended")
-                if with_browser:
-                    say("the connect page in a browser")
-                    await browser(server, relay)
-    accounts = {account_of(PHRASE_A), account_of(PHRASE_B)}
-    assert relay.mixed == [], relay.mixed
-    assert accounts <= set(relay.signed_out), "every session is signed out at the end"
-    log = server.log.read_text().lower()
-    for secret in ("lisbon", "oslo", "espresso", "peanuts", "4111", *(account[2:] for account in accounts)):
-        assert secret not in log, secret
-    levels = [json.loads(line).get("level") for line in log.splitlines() if line.startswith("{")]
-    say(
-        f"log: {len(levels)} lines, {sum(level in ('warning', 'error') for level in levels)} warnings or errors"
+    story = Story(server.url, relay, prefix=DEV_QUOTE_PREFIX)
+    with server.running() as process:
+        await story.before_the_restart()
+        say(f"server memory: {memory_of(process)} MB")
+    with server.running() as process:
+        await story.after_the_restart()
+        say(f"server memory: {memory_of(process)} MB")
+        if with_browser:
+            say("the connect page in a browser")
+            await browser(server, relay, story.operator)
+    story.end(server.log.read_text())
+
+
+async def run_front(folder: Path) -> None:
+    """Behind the front door. ``image/try.sh`` starts, restarts and reads the service when this asks."""
+
+    def ask(step: str) -> None:
+        (folder / f"{step}.please").touch()
+        for _ in range(1800):
+            if (folder / f"{step}.done").exists():
+                return
+            time.sleep(0.1)
+        raise SystemExit(f"no answer to {step}")
+
+    url = json.loads((folder / "inputs.json").read_text())["environment"]["ENCLAVE_PUBLIC_URL"]
+    relay = FakeRelay(
+        mine_delay=3.0, public=(MEMORY_SERVICE, certificate(folder / "ca.pem", MEMORY_SERVICE, CHAIN))
     )
-    relay.close()
-    say("all good")
+    os.environ["SSL_CERT_FILE"] = str(folder / "root.pem")
+    ask("start")
+    wait_for(url)
+    story = Story(url, relay, prefix=None)
+    await story.before_the_restart()
+    ask("restart")
+    wait_for(url)
+    await story.after_the_restart()
+    ask("stop")
+    story.end((folder / "service.log").read_text())
+
+
+def certificate(path: Path, *addresses: str) -> ssl.SSLContext:
+    """A certificate for these addresses. It signs itself and is written to ``path`` for who must trust it."""
+    now, key = datetime.now(UTC), ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "stand-in")])
+    hosts = [x509.DNSName(str(urlsplit(address).hostname)) for address in addresses]
+    made = (
+        x509.CertificateBuilder(name, name, key.public_key(), x509.random_serial_number())
+        .not_valid_before(now - timedelta(hours=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName(hosts), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    public = made.public_bytes(Encoding.PEM)
+    path.write_bytes(public)
+    private = key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    with tempfile.NamedTemporaryFile() as both:
+        both.write(private + public)
+        both.flush()
+        context.load_cert_chain(both.name)
+    return context
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--front"]:
+        asyncio.run(run_front(Path(sys.argv[2])))
+        raise SystemExit
     with tempfile.TemporaryDirectory() as name:
         folder = Path(name)
         try:

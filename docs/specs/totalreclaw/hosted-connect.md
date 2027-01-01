@@ -263,7 +263,8 @@ read their answers.
    ```
 
    Answers: `{"stopped":true,"ended":<number>}`, `{"stopped":false}` and
-   `{"invited":false}`. `uninvite` means the account needs a new code the next
+   `{"invited":false}`. `ended` counts the connections that this order ended: a stop
+   that is sent again answers 0. `uninvite` means the account needs a new code the next
    time it is new here; it ends no connection.
 
    `erase` is for a user's request. It takes the account address, not the
@@ -283,9 +284,9 @@ A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
 the owners' requests never make them wait. 429, 502, 503 and 504 can come from the
 proxy in front: ask for a new nonce and try again.
 
-After a stop, and after the last connection ended, a call that runs gives no answer
-with memories, and a change that waits is not made. Only a save that is being sent
-at that moment can still land.
+After a stop, and after the last connection ended, a call that runs is cut off,
+also in the middle of a change: it gives no answer with memories, and nothing of it
+is sent any more. Only a write that is being sent at that moment can still land.
 
 An invitation code is ordered with a nonce from the same challenge:
 `POST /operator/invitation` with `{"v":1,"nonce","signature"}` answers
