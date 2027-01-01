@@ -152,6 +152,7 @@ class TokenService:
         if grant is None or grant["ended_at"] is not None:
             return False
         self._rows.update(conn, GRANTS, grant, ended_at=self._clock.now())
+        connection_keys.remove(conn, grant_id)
         self._audit.write(conn, "oauth.grant.ended", vault_id=grant["vault_id"], details={"reason": reason})
         return True
 
@@ -238,7 +239,7 @@ class TokenService:
             self._make_room(conn, row["vault_id"], now)
             self._rows.update(conn, CODES, row, grant_id=grant_id)
             self._rows.insert(conn, GRANTS, grant)
-            connection_keys.claim(conn, row["session_id"], grant_id)
+            connection_keys.claim(conn, self._rows, row["session_id"], grant_id)
             return self._issue(conn, grant, (new_access_token(), refresh_token), event="oauth.grant.started")
 
         return await self._run(tx)

@@ -278,8 +278,8 @@ _V6_STATEMENTS = (
         grant_id      TEXT    REFERENCES grants (grant_id) ON DELETE CASCADE,
         key_address   TEXT    NOT NULL,
         sealed_bundle BLOB    NOT NULL,
-        ended         INTEGER NOT NULL DEFAULT 0 CHECK (ended IN (0, 1)),
-        created_at    INTEGER NOT NULL
+        created_at    INTEGER NOT NULL,
+        row_mac       BLOB    NOT NULL
     ) STRICT
     """,
     "CREATE INDEX connection_keys_vault_idx ON connection_keys (vault_id)",

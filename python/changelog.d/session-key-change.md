@@ -1,0 +1,1 @@
+- Session keys: a client can take the next key of the same vault, and an open write of a key that the chain no longer takes is released once its counter is read as not moved.

@@ -114,8 +114,8 @@ EXPECTED_SCHEMA: dict[str, list[tuple[str, str, int, int]]] = {
         ("grant_id", "TEXT", 0, 0),
         ("key_address", "TEXT", 1, 0),
         ("sealed_bundle", "BLOB", 1, 0),
-        ("ended", "INTEGER", 1, 0),
         ("created_at", "INTEGER", 1, 0),
+        ("row_mac", "BLOB", 1, 0),
     ],
     "conversations": [
         ("vault_id", "TEXT", 1, 1),

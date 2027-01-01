@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Final
 
+from totalreclaw_enclave import connection_keys
+from totalreclaw_enclave.audit import AuditLogger
 from totalreclaw_enclave.rows import Row, RowNotWritten, SignedRows
 
 GRANTS: Final = "grants"
@@ -39,6 +41,31 @@ def live_grants(
         for grant in rows.read(conn, GRANTS, {"vault_id": vault_id}, "ended_at IS NULL")
         if grant_problem(conn, rows, grant, now, max_age_s) is None
     ]
+
+
+def end_connection(
+    conn: sqlite3.Connection,
+    rows: SignedRows,
+    audit: AuditLogger,
+    vault_id: str,
+    grant_id: str,
+    reason: str,
+    now: int,
+    max_age_s: int,
+) -> int | None:
+    """End one connection of a vault; with the last one the keys go. Returns how
+    many are left, ``None`` if there is no such live connection."""
+    live = live_grants(conn, rows, vault_id, now, max_age_s)
+    grant = next((one for one in live if one["grant_id"] == grant_id), None)
+    if grant is None:
+        return None
+    rows.update(conn, GRANTS, grant, ended_at=now)
+    connection_keys.remove(conn, grant_id)
+    audit.write(conn, "oauth.grant.ended", vault_id=vault_id, details={"reason": reason})
+    if len(live) == 1:
+        remove_vault(conn, rows, vault_id)
+        audit.write(conn, "vault.keys.deleted", vault_id=vault_id, details={"count": 1})
+    return len(live) - 1
 
 
 def remove_vault(conn: sqlite3.Connection, rows: SignedRows, vault_id: str) -> None:

@@ -130,7 +130,10 @@ class VaultKeys:
     vault_id: str = field(repr=False)
     signing_kind: str
     bundle: bytes = field(repr=False)
-    key_address: str | None = None  # of a key made here
+    # With session keys: the key made here, and the bundle with it. ``bundle`` is
+    # then the vault keys with a key that no account knows.
+    key_address: str | None = None
+    own_bundle: bytes | None = field(default=None, repr=False)
 
 
 def _b64url(raw: bytes) -> str:
@@ -176,7 +179,9 @@ def check_vault_keys(plaintext: bytes, key: bytes, *, chain_id: int) -> VaultKey
     owner added the key before anything is stored.
     """
     try:
-        made = totalreclaw_core.session_key_bundle(plaintext.decode("utf-8"), key)
+        text = plaintext.decode("utf-8")
+        made = totalreclaw_core.session_key_bundle(text, key)
+        unknown = totalreclaw_core.session_key_bundle(text, secrets.token_bytes(32))
         account = totalreclaw_core.parse_bundle_v1(made)["account"]
         named, chain = account["smart_account"], account["chain_id"]
     except Exception:
@@ -184,7 +189,7 @@ def check_vault_keys(plaintext: bytes, key: bytes, *, chain_id: int) -> VaultKey
     if chain != chain_id:
         raise Refused(422, "account_not_accepted")
     address = str(Account.from_key(key).address).lower()
-    return VaultKeys(named.lower(), "session-key", made.encode("utf-8"), address)
+    return VaultKeys(named.lower(), "session-key", unknown.encode("utf-8"), address, made.encode("utf-8"))
 
 
 def keys_text(
@@ -355,10 +360,14 @@ class ConnectFlow:
                 known, invited = self._may_store(conn, session_id, found)
             except Refused as exc:
                 return exc
-            sealed = self._store(conn, found, known)
-            if found.key_address is not None:
+            self._store(conn, found, known)
+            if found.key_address is not None and found.own_bundle is not None:
+                sealed = self._sealer.seal_for_vault(
+                    found.vault_id, found.own_bundle, aad=bundle_aad(found.vault_id)
+                )
                 connection_keys.add(
                     conn,
+                    self._rows,
                     session_id=session_id,
                     vault_id=found.vault_id,
                     key_address=found.key_address,
@@ -548,7 +557,7 @@ class ConnectFlow:
         [count] = conn.execute("SELECT count(*) FROM vaults WHERE sealed_bundle <> x''").fetchone()
         return int(count)
 
-    def _store(self, conn: sqlite3.Connection, keys: VaultKeys, known: Row | None) -> bytes:
+    def _store(self, conn: sqlite3.Connection, keys: VaultKeys, known: Row | None) -> None:
         now = self._clock.now()
         sealed = self._sealer.seal_for_vault(keys.vault_id, keys.bundle, aad=bundle_aad(keys.vault_id))
         values = {"sealed_bundle": sealed, "signing_kind": keys.signing_kind, "last_seen_at": now}
@@ -556,7 +565,6 @@ class ConnectFlow:
             self._rows.update(conn, "vaults", known, **values)
         else:
             self._rows.insert(conn, "vaults", {"vault_id": keys.vault_id, "created_at": now, **values})
-        return sealed
 
 
 def _raised[T](result: T | Refused) -> T:

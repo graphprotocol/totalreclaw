@@ -86,6 +86,7 @@ NOT_CHANGED: Final = "Nothing was changed. Look the memory up again with totalre
 
 # A write found that the chain no longer takes the key it used.
 TRY_AGAIN: Final = "The key of this write has ended; another one is there. Make the same call again."
+TRY_LATER: Final = "The connection cannot be checked at the moment. Try again later."
 CONNECT_AGAIN: Final = (
     "This connection has ended: the account no longer takes its key. The user can connect "
     "TotalReclaw again in the settings of this app."

@@ -15,7 +15,6 @@ from totalreclaw.agent.recall import RECALL_DATA_NOTE, RECALL_DATA_SOURCE, _fmt_
 from totalreclaw.memory_types import VALID_MEMORY_SCOPES, VALID_MEMORY_TYPES
 from totalreclaw.pin_confirm import confirm_or_notice, pinned_change_notice
 from totalreclaw.unreachable import one_call, watch_search
-from totalreclaw.userop import take_ended_session_key
 
 from totalreclaw_enclave.mcp.registry import ToolCall, ToolError, ToolHandler, ToolSpec
 from totalreclaw_enclave.memory import descriptions as say
@@ -90,6 +89,7 @@ class MemoryTools:
     def _handler(self, run: Run) -> ToolHandler:
         async def work(call: ToolCall) -> types.CallToolResult:
             with one_call():
+                await self.sessions.check_connection(call.grant.vault_id, call.grant.grant_id)
                 async with self.sessions.use(call.grant.vault_id) as session:
                     try:
                         answer = await run(session, call.arguments)
@@ -97,11 +97,11 @@ class MemoryTools:
                             raise ToolError(NOT_CONNECTED)
                         if "memory.read" not in call.grant.scopes:
                             answer = without_stored_text(answer)
-                        return _result(await self._told_of_key(session, answer))
+                        return _result(await self._told_of_key(session, call.grant.grant_id, answer))
                     except ToolError:
                         raise
                     except Exception as exc:
-                        return _result(await self._told_of_key(session, failure(exc)))
+                        return _result(await self._told_of_key(session, call.grant.grant_id, failure(exc)))
 
         async def handler(call: ToolCall) -> types.CallToolResult:
             # A host that hangs up must not stop a change half way.
@@ -112,14 +112,12 @@ class MemoryTools:
 
         return handler
 
-    async def _told_of_key(self, session: VaultSession, answer: Any) -> Any:
-        """Adds a notice when a write found that the chain no longer takes the key."""
-        ended = take_ended_session_key(session.vault_id)
-        if ended is None:
+    async def _told_of_key(self, session: VaultSession, grant_id: str, answer: Any) -> Any:
+        """Adds a notice when this call's write found that the chain refuses the key."""
+        refused = session.refused_keys.pop(asyncio.current_task(), None)
+        if refused is None:
             return answer
-        other = await self.sessions.key_ended(session.vault_id, ended)
-        logger.info("memory.key.ended", extra={"another": other})
-        notice = say.TRY_AGAIN if other else say.CONNECT_AGAIN
+        notice = await self.sessions.key_refused(session.vault_id, grant_id, refused)
         return answer | {"notice": notice} if isinstance(answer, dict) else answer
 
     def _finished(self, task: asyncio.Task[types.CallToolResult]) -> None:
@@ -234,7 +232,7 @@ class MemoryTools:
                     if notice is not None:
                         return self.refusals.answer(notice)
                 values = [args[argument]] if argument else []
-                result = await getattr(client, call)(memory_id, *values, profile="interactive")
+                result = await getattr(session.client, call)(memory_id, *values, profile="interactive")
             if result.get("success") is False:
                 logger.info("memory.change.refused", extra={"tool": action})
                 return {"error": say.NOT_CHANGED}

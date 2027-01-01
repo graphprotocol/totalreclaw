@@ -315,6 +315,7 @@ def drop_account(sender: str, *, give_up: bool = False) -> Optional[str]:
             if queued:
                 raise AccountNotSettledError("a queued fact of this account is not saved")
         _sender_submission_locks.pop(key, None)
+        _gone_session_keys.difference_update({one for one in _gone_session_keys if one[0] == key})
         for table in (_pending, _stale, _landed_floor, _DATA_EDGE_REFRESHERS, _session_counters):
             table.pop(key, None)
         _sender_deployed.discard(key)
@@ -905,6 +906,22 @@ def take_ended_session_key(sender: str) -> Optional[str]:
     return _ended_session_keys.pop(sender.lower(), None)
 
 
+#: (account, nonce key) of session keys that the chain does not take any more
+_gone_session_keys: set[tuple[str, int]] = set()
+
+
+def session_key_gone(sender: str, key_address: str) -> None:
+    """The chain does not take this key of *sender* any more: an open write of it
+    whose counter did not move can never land."""
+    _gone_session_keys.add((sender.lower(), int(key_address, 16)))
+
+
+def pending_session_keys(sender: str) -> set[str]:
+    """The session keys that have a write of *sender* open."""
+    records = [*_pending.get(sender.lower(), []), *_stale.get(sender.lower(), [])]
+    return {"0x%040x" % (rec.nonce >> 64) for rec in records if rec.nonce >> 64}
+
+
 #: account -> address of the session key whose nonce counter its writes use
 _session_counters: dict[str, str] = {}
 
@@ -1230,6 +1247,8 @@ async def _fate_once(
             if h.lower() in events:
                 return Fate("executed", events[h.lower()], h)
         return Fate("dead")
+    if (ctx.sender.lower(), nonce >> 64) in _gone_session_keys:
+        return Fate("dead")  # its key signs nothing that the chain would take now
     # 3. The nonce is still free: ask the bundler.
     kinds: list[str] = []
     all_terminal = True
