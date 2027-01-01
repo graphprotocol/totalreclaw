@@ -78,6 +78,15 @@ The process also refuses to start while any `TOTALRECLAW_*` variable is set. Tho
 
 `SealingKeyring` is newer than the `totalreclaw-core` on PyPI. Build core from `rust/totalreclaw-core`, as CI does.
 
+## MCP endpoint
+
+`POST /mcp` speaks MCP over Streamable HTTP, without sessions, in both protocol versions (2025-11-25 and 2026-07-28; `docs/specs/totalreclaw/mcp-dual-era.md` §6).
+
+- Every request needs `Authorization: Bearer <token>`, `initialize` and `server/discover` too. Without a valid token the answer is `401` with the address of the sign-in metadata. When the token cannot be checked now, the answer is `503`.
+- A `TokenResolver` (`mcp/auth.py`) turns a token into a `VaultGrant`. Until the sign-in server is merged, every token is refused.
+- Tools are `ToolSpec` values, passed to `mcp_subsystem(tools=...)`. The registry checks the scope and the arguments before a tool runs, and never repeats an argument in an error.
+- `GET` and `DELETE` get `405`; a body over 1 MiB gets `413`; another `Host` or `Origin` is refused.
+
 ## Invariants every change must keep
 
 - **No plaintext in logs.** Log through `logging.getLogger(__name__)` with constant messages and values as arguments or `extra=` fields. The single root handler (`logs.configure_logging`) redacts any argument or field that is not a short slug, drops exception messages (except `SafeMessageError`), and scrubs phrase- and key-shaped text. Ruff's `G` rules reject f-strings, `%`, `+` and `.format` inside logging calls — and module loggers must be named `logger`, because ruff only checks logging calls on loggers it recognises by name.
