@@ -27,6 +27,7 @@ export interface ServerConnection {
   id: string;
   assistant: string;
   connected_at: number;
+  last_used_at?: unknown;
 }
 
 export function mockConnections(

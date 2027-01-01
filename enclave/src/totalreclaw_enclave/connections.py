@@ -6,7 +6,8 @@ and "The operator".
 The owner signs a nonce of this server with the owner key and gets a token of five
 minutes that lists the connections of that vault and ends them. It opens nothing
 else. The operator signs each order on its own, action and vault included, with the
-key of ``ENCLAVE_OPERATOR_ADDRESS``, and gets no keys and no memories by it.
+key of ``ENCLAVE_OPERATOR_ADDRESS``, and gets no keys and no memories by it. The
+orders are: stop a vault, lift the stop, and make an invitation code.
 
 Nothing is stored for a new nonce or a token: each carries a code that only this
 process can make, so a flood of requests fills nothing and a restart voids all.
@@ -35,6 +36,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute
 
+from totalreclaw_enclave import invitations
 from totalreclaw_enclave.connect import Refused, answers, page_route
 from totalreclaw_enclave.oauth.grants import GRANTS, live_grants, remove_vault
 from totalreclaw_enclave.oauth.http import (
@@ -57,6 +59,7 @@ SESSION_TTL_S: Final = 300
 OPERATOR_PATH: Final = "/operator"
 OPERATOR_CHALLENGE_PATH: Final = "/operator/challenge"
 OPERATOR_ACTIONS: Final = frozenset({"stop", "resume"})
+INVITATION_PATH: Final = "/operator/invitation"
 MAX_BODY_BYTES: Final = 2 * 1024
 _ACCOUNT: Final = re.compile(r"0x[0-9a-fA-F]{40}")
 _SIGNATURE: Final = re.compile(r"0x[0-9a-fA-F]{130}")
@@ -74,6 +77,10 @@ def owner_text(server: str, owner: str, nonce: str) -> str:
 
 def order_text(server: str, action: str, account: str, nonce: str) -> str:
     return f"totalreclaw-operator-v1\nserver: {server}\naction: {action}\naccount: {account}\nnonce: {nonce}"
+
+
+def invitation_order(server: str, nonce: str) -> str:
+    return f"totalreclaw-operator-v1\nserver: {server}\naction: invite\nnonce: {nonce}"
 
 
 def signer_of(text: str, signature: str) -> str | None:
@@ -222,6 +229,24 @@ class Connections:
         self._deps.vault_removed(account)
         return stopped
 
+    async def invite(self, nonce: str, signature: str) -> dict[str, Any]:
+        """One new invitation code. Raises ``Refused``."""
+        number = self._number_of("operator", nonce)
+        if number is None:
+            raise Refused(403, "ask_again")
+        signer = await self._signer_of(invitation_order(self._host, nonce), signature)
+        if signer is None or signer != self._operator:
+            raise Refused(403, "not_signed_by_the_operator")
+        if not self._take("operator", "invite", number):
+            raise Refused(403, "ask_again")
+
+        def tx(conn: sqlite3.Connection) -> dict[str, Any]:
+            code, expires_at = invitations.make(conn, self._rows, self._deps.clock.now())
+            self._deps.audit.write(conn, "vault.invitation.made")
+            return {"code": code, "expires_at": expires_at}
+
+        return await self._deps.db.run(tx)
+
     def _stop(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
         now = self._deps.clock.now()
         ended = len(live_grants(conn, self._rows, account, now, self._max_age_s))
@@ -344,6 +369,10 @@ def connections_subsystem() -> Subsystem:
                 )
             )
 
+        async def invite(request: Request) -> Response:
+            body = await _body(request, v=_is_version, nonce=_text(NONCE), signature=_text(_SIGNATURE))
+            return JSONResponse(await connections.invite(body["nonce"], body["signature"]))
+
         page = settings.spa_origin
         return [
             page_route("/connections/challenge", challenge, ["POST"], page),
@@ -352,6 +381,7 @@ def connections_subsystem() -> Subsystem:
             page_route("/connections/{id}", end, ["DELETE"], page),
             oauth_route(OPERATOR_CHALLENGE_PATH, answers(operator_challenge), methods=["POST"]),
             oauth_route(OPERATOR_PATH, answers(operate), methods=["POST"]),
+            oauth_route(INVITATION_PATH, answers(invite), methods=["POST"]),
         ]
 
     return Subsystem(name="connections", routes=routes)
