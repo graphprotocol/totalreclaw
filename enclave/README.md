@@ -86,6 +86,15 @@ registry and host name are only in the inputs. `check` accepts only the exact by
 a variable from outside, a start script, public logs, a second container and an image without a digest.
 `deploy/staging.example.json` holds made-up values.
 
+## The image
+
+`image/build.sh <file>` builds the image of the staging server into a file and prints its digest. Base images, packages,
+crates and the embedding model are fixed by hash, and the image starts without a download. The workflow
+`enclave-image.yml` builds it on two machines and compares the digests, runs the tests with the packages of the image,
+and starts it from the measured file against a fake machine (`image/try.sh`). It uploads nothing.
+
+To take newer packages, run the command at the top of `image/run.lock` or `image/build.lock`.
+
 ## Sealing
 
 - **What is sealed.** Key bundles and conversation buffers are sealed with XChaCha20-Poly1305 (`sealing.py`). Every key comes from one 32-byte root that stays in Rust (`totalreclaw_core.SealingKeyring`).

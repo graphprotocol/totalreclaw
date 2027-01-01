@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Start a built image as the machine would: the measured compose file, the fake
+# machine on the real socket path, no network for the model.
+# usage: enclave/image/try.sh <image.tar> <digest>   (writes /var/run/dstack.sock: CI only)
+set -euo pipefail
+tar=$(realpath "$1") digest=$2
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+chmod 777 "$work"
+docker load --input "$tar"
+
+echo "== the model, without a network"
+docker run --rm --network none --read-only --cap-drop ALL enclave:built python -c '
+from totalreclaw.embedding import get_embedding
+assert len(get_embedding("hello")) == 640'
+
+echo "== the test suite, on the packages of the image"
+pip install --quiet --target "$work/pytest" "pytest>=8.3,<10" "pytest-asyncio>=1.0,<2"
+chmod -R go+rX "$work/pytest"
+docker run --rm --tmpfs /tmp --volume "$PWD/..:/repo:ro" --volume "$work/pytest:/pytest:ro" --workdir /repo/enclave \
+  --env PYTHONPATH=/app/lib:/pytest enclave:built python -m pytest -q -p no:cacheprovider tests
+
+echo "== the measured file"
+python3 - "$digest" "$work/inputs.json" <<'PY'
+import json, sys
+inputs = json.load(open("deploy/staging.example.json"))
+inputs["image"] = inputs["image"].split("@")[0] + "@" + sys.argv[1]
+json.dump(inputs, open(sys.argv[2], "w"))
+PY
+docker run --rm --volume "$PWD/deploy:/w/deploy:ro" --volume "$work:/work" --workdir /w enclave:built \
+  python -m deploy.app_compose make /work/inputs.json /work/app-compose.json
+# The image is not in a registry, so its name is the only thing that changes here.
+python3 - "$work" <<'PY'
+import json, sys
+inner = json.loads(json.load(open(sys.argv[1] + "/app-compose.json"))["docker_compose_file"])
+inner["services"]["enclave"]["image"] = "enclave:built"
+json.dump(inner, open(sys.argv[1] + "/docker-compose.yaml", "w"))
+PY
+
+echo "== start, and start again with the same data"
+sudo PYTHONPATH="$PWD" "$(command -v python3)" -m tests.fake_machine /var/run/dstack.sock &
+compose=(docker compose --project-name enclave-try --file "$work/docker-compose.yaml")
+trap '"${compose[@]}" logs; "${compose[@]}" down --volumes; sudo pkill -f tests.fake_machine' EXIT
+until [ -S /var/run/dstack.sock ]; do sleep 1; done
+healthy() {
+  for _ in $(seq 60); do
+    "${compose[@]}" exec -T enclave python -c '
+import json, urllib.request
+base = "http://127.0.0.1:8080"
+assert urllib.request.urlopen(base + "/healthz", timeout=5).status == 200
+print(json.load(urllib.request.urlopen(base + "/.well-known/totalreclaw-enclave.json", timeout=5)))' 2>/dev/null && return
+    sleep 1
+  done
+  return 1
+}
+"${compose[@]}" up --detach
+healthy
+"${compose[@]}" exec -T enclave sh -c 'test "$(id -u)" = 10001 && test -s /data/enclave.sqlite3 && ! touch /app/x 2>/dev/null'
+"${compose[@]}" down
+"${compose[@]}" up --detach
+healthy

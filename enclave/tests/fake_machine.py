@@ -1,10 +1,14 @@
-"""The local socket of a dstack machine, as docs/guest-api-v0.md of dstack 0.6.9 describes it."""
+"""The local socket of a dstack machine, as docs/guest-api-v0.md of dstack 0.6.9 describes it.
+
+``python -m tests.fake_machine <path>`` serves it until it is stopped.
+"""
 
 from __future__ import annotations
 
 import contextlib
 import hashlib
 import json
+import sys
 import tempfile
 import threading
 from collections.abc import Iterator
@@ -47,9 +51,9 @@ class _Server(ThreadingMixIn, UnixStreamServer):
 
 
 @contextlib.contextmanager
-def fake_machine() -> Iterator[FakeMachine]:
+def fake_machine(path: Path | None = None) -> Iterator[FakeMachine]:
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:  # noqa: S108 - a socket path has at most 107 characters
-        machine = FakeMachine(Path(folder, "dstack.sock"))
+        machine = FakeMachine(path or Path(folder, "dstack.sock"))
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
@@ -70,9 +74,15 @@ def fake_machine() -> Iterator[FakeMachine]:
                 pass
 
         server = _Server(str(machine.path), Handler)
+        machine.path.chmod(0o777)  # as on the machine
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             yield machine
         finally:
             server.shutdown()
             server.server_close()
+
+
+if __name__ == "__main__":
+    with fake_machine(Path(sys.argv[1])):
+        threading.Event().wait()

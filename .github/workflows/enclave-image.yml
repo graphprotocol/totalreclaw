@@ -1,0 +1,65 @@
+name: Enclave image
+
+# Builds the image of the remote MCP service twice and compares the digests,
+# then starts it against a fake machine. Uploads nothing.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [hosted]
+  pull_request:
+    paths:
+      - 'enclave/image/**'
+      - 'enclave/deploy/**'
+      - 'enclave/pyproject.toml'
+      - 'python/pyproject.toml'
+      - 'rust/totalreclaw-core/Cargo.*'
+      - '.github/workflows/enclave-image.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: enclave-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        copy: [first, second]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      first: ${{ steps.build.outputs.first }}
+      second: ${{ steps.build.outputs.second }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build
+        id: build
+        run: |
+          digest=$(enclave/image/build.sh image.tar)
+          echo "${{ matrix.copy }}=$digest" | tee -a "$GITHUB_OUTPUT"
+          mkdir layers && tar -xf image.tar -C layers
+          (cd layers/blobs/sha256 && wc -c *)
+      - name: Try
+        if: matrix.copy == 'first'
+        run: enclave/image/try.sh image.tar "${{ steps.build.outputs.first }}"
+
+  same-digest:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare
+        env:
+          FIRST: ${{ needs.build.outputs.first }}
+          SECOND: ${{ needs.build.outputs.second }}
+        run: |
+          echo "$FIRST"; echo "$SECOND"
+          test -n "$FIRST" && test "$FIRST" = "$SECOND"
