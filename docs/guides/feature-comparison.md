@@ -61,7 +61,7 @@ Current stable versions (2026-12-27): OpenClaw plugin `@totalreclaw/totalreclaw`
 Core 3.0.0, MCP server 3.11.0, OpenClaw plugin 3.6.0 and Hermes 2.8.0:
 
 - **Keyed search tags.** Tags of new memories are made with a key that only you hold.
-- **Memories saved before the update** are not visible to the apps after the service moves: not in a search and not in an export. Export them **before** the move and import the file afterwards: [Update to the launch release](update-to-launch-release.md).
+- **Memories saved before the move** are not visible to the apps after the service moves: not in a search and not in an export. Export them **before** the move and import the file afterwards: [Update to the launch release](update-to-launch-release.md).
 - **Sign-in.** The app signs in with your account key. There is nothing to set up.
 - **Import of export files.** OpenClaw, Hermes and MCP apps import TotalReclaw's own [export files](exporting-memories.md), on every plan within its monthly limit.
 - **Update needed.** An app that is too old says so and saves nothing until you update it.
