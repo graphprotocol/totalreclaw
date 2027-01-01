@@ -608,7 +608,7 @@ class ForgetLedger:
     def set_account(self, account: Optional[str]) -> None:
         """Smart Account of this vault: entry ids are read as payload ids."""
         if account:
-            note_account_file(account, self._file.path)
+            note_account_file(account, self._file)
         if account != self._account:
             self._account = account
             self._entries = None

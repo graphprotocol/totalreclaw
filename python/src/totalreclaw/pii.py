@@ -347,6 +347,8 @@ def refuse_all_questions() -> None:
     this."""
     global _refuse_questions
     _refuse_questions = True
+    for store in [confirmations, *_extra_stores]:
+        store.clear()
 
 
 def refuses_questions() -> bool:
@@ -399,6 +401,8 @@ class ConfirmationStore:
             return self._turns
 
     def note_turn_completed(self, conversation_id: Optional[str] = None) -> None:
+        if _refuse_questions:
+            return
         with self._lock:
             if conversation_id in self._unwritten:
                 self._unwritten.discard(conversation_id)
@@ -413,6 +417,8 @@ class ConfirmationStore:
         wrote, so neither this turn nor its end counts. ``None``: the host does
         not say; the end of the turn counts then. Otherwise the end does not
         count: it can come late, when the next turn already asks."""
+        if _refuse_questions:
+            return
         if conversation_id and message is not None:
             with self._lock:
                 new = message != "" and self._said.get(conversation_id) != message
@@ -432,6 +438,12 @@ class ConfirmationStore:
             old = self._conv_turns.popitem(last=False)[0]
             self._said.pop(old, None)
             self._unwritten.discard(old)
+
+    def clear(self) -> None:
+        """Drop every open question and carried answer."""
+        with self._lock:
+            self._tokens.clear()
+            self._carried.clear()
 
     def issue(
         self,
@@ -467,6 +479,8 @@ class ConfirmationStore:
         """Note the answers already given (:func:`approval` keys) on *token*, the
         next question about the same write. A call has one token field. They
         count for the token lifetime from *since*, when the first was given."""
+        if _refuse_questions:
+            return
         with self._lock:
             self._carried = {t: v for t, v in self._carried.items() if t in self._tokens}
             if token in self._tokens and given:
@@ -475,6 +489,8 @@ class ConfirmationStore:
 
     def spend(self, given: Iterable[bytes]) -> None:
         """A write used these answers: no token brings one of them back."""
+        if _refuse_questions:
+            return
         used = frozenset(given)
         with self._lock:
             for token, value in list(self._carried.items()):
@@ -490,6 +506,8 @@ class ConfirmationStore:
         """The answers a live *token* carries in this conversation, and since
         when. It consumes nothing: the token's own question still has to redeem
         it."""
+        if _refuse_questions:
+            return frozenset(), None
         with self._lock:
             entry = self._tokens.get(token) if isinstance(token, str) else None
             value = self._carried.get(token) if entry is not None else None
@@ -510,6 +528,8 @@ class ConfirmationStore:
         turn_seq: Optional[int] = None,
     ) -> Optional[str]:
         """Return ``None`` and consume the token if valid, else the reject reason."""
+        if _refuse_questions:
+            return "no_confirmations"
         if not isinstance(token, str) or not token:
             return "no_token"
         with self._lock:
@@ -619,6 +639,8 @@ class Answers:
         return True
 
     def carry_to(self, token: str) -> None:
+        if _refuse_questions:
+            return
         for store in [confirmations, *_extra_stores]:
             store.carry(token, self.given, self.conversation_id, self.since)
 
@@ -632,12 +654,16 @@ class Answers:
 
 def note_turn_started(conversation_id: Optional[str], message: Any) -> None:
     """Record a message of the user (called before the model runs)."""
+    if _refuse_questions:
+        return
     for store in [confirmations, *_extra_stores]:
         store.note_turn_started(conversation_id, message)
 
 
 def note_turn_completed(conversation_id: Optional[str] = None) -> None:
     """Record a completed conversation turn (called from the per-turn sync)."""
+    if _refuse_questions:
+        return
     confirmations.note_turn_completed(conversation_id)
     for store in _extra_stores:
         store.note_turn_completed(conversation_id)

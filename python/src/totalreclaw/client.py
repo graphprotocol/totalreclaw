@@ -220,11 +220,6 @@ class BundleDataEdgeUnresolvedError(RuntimeError):
     population.
     """
 
-
-class WrongDataEdgeError(BundleDataEdgeUnresolvedError):
-    """The relay names another contract or chain than the one this client was
-    given (``from_bundle(data_edge=...)``). Nothing was sent."""
-
     nothing_sent = True
 
 
@@ -470,8 +465,6 @@ class TotalReclaw:
     _state_dir: Optional[Path] = None
     _last_data_edge_refetch: Optional[float] = None
 
-    _fixed_data_edge: Optional[str] = None  # from_bundle(data_edge=...)
-
     def __init__(
         self,
         recovery_phrase: Optional[str] = None,
@@ -572,7 +565,8 @@ class TotalReclaw:
         session_id: Optional[str] = None,
         strict: bool = False,
         state_dir: Optional[Path] = None,
-        data_edge: Optional[str] = None,
+        chain_id: Optional[int] = None,
+        data_edge_address: Optional[str] = None,
     ) -> "TotalReclaw":
         """Construct a client from a ``derived-bundle-v1`` credential bundle.
 
@@ -620,11 +614,11 @@ class TotalReclaw:
         local state files) must be given, no ``TOTALRECLAW_*`` variable is
         read, and the client only signs in: when the relay or the installed
         core has no sign-in it raises instead of sending the recovery key.
-        :meth:`close` signs out.
-
-        ``data_edge`` fixes the contract and the bundle's chain: when the relay
-        names another one, or none, each write raises
-        :class:`WrongDataEdgeError` before anything is sent.
+        :meth:`close` signs out. ``chain_id`` and ``data_edge_address`` (both
+        needed, and only taken here) are the chain and contract the client
+        writes to: the billing answer must name the same two, else
+        :class:`BundleDataEdgeUnresolvedError` is raised and nothing is sent,
+        and the address never changes while the client lives.
 
         Only ``signing.kind == "owner-eoa"`` is supported — Phase 2's
         shipping configuration. ``session-key`` bundles are parsed and
@@ -633,12 +627,17 @@ class TotalReclaw:
         signing-delegation phase. Raises ``ValueError`` rather than
         guessing or silently downgrading to ``owner-eoa`` semantics.
         """
-        fixed_data_edge: Optional[str] = None
-        if data_edge is not None:
-            fixed_data_edge = (_data_edge_from_billing({"data_edge_address": data_edge}) or "").lower()
-            if not fixed_data_edge:
-                raise ValueError("TotalReclaw.from_bundle: data_edge is not a contract address")
+        if not strict and (chain_id is not None or data_edge_address is not None):
+            raise ValueError(
+                "TotalReclaw.from_bundle: chain_id and data_edge_address are for strict=True"
+            )
         if strict:
+            if type(chain_id) is not int or chain_id <= 0:
+                raise ValueError("TotalReclaw.from_bundle(strict=True) needs chain_id")
+            if not isinstance(data_edge_address, str) or not re.fullmatch(
+                r"0x[0-9a-fA-F]{40}", data_edge_address
+            ):
+                raise ValueError("TotalReclaw.from_bundle(strict=True) needs data_edge_address")
             if not server_url:
                 raise ValueError("TotalReclaw.from_bundle(strict=True) needs server_url")
             if not state_dir:
@@ -713,12 +712,11 @@ class TotalReclaw:
         # docstring above. resolve_chain_id() runs the normal billing
         # lookup lazily on first write, which is what populates
         # _data_edge_address (never known from the bundle itself).
-        self._chain_id: int = bundle.account.chain_id
+        self._chain_id: int = chain_id if strict else bundle.account.chain_id
         self._chain_id_resolved: bool = False
-        self._data_edge_address: Optional[str] = None
+        self._data_edge_address: Optional[str] = data_edge_address
         # internal#871: provenance (env override) and the in-flight re-read.
         self._data_edge_from_env: bool = False
-        self._fixed_data_edge = fixed_data_edge
         self._data_edge_refetch: Optional[asyncio.Task] = None
         # #619 — see the matching field in __init__ for the full contract.
         self._billing_fetch_failed: bool = False
@@ -757,8 +755,8 @@ class TotalReclaw:
           return it. ``None`` (original error stands): address unchanged, fetch
           failed, or the 60 s window is still open.
         """
-        if self._fixed_data_edge:
-            return None
+        if self._strict:
+            return None  # the address was given; it does not change
         cur = self._data_edge_address
         if cur and used and cur.lower() != used.lower():
             return cur
@@ -923,9 +921,10 @@ class TotalReclaw:
                     params={"wallet_address": sa},
                     headers=h,
                 ), headers)
-            if resp.status_code == 200:
+            if self._strict:
+                self._check_billing(resp)
+            elif resp.status_code == 200:
                 payload = resp.json()
-                self._stop_if_not_fixed(payload)
                 self._chain_id = _chain_id_from_billing(payload)
                 self._data_edge_address = _data_edge_from_billing(payload)
                 self._data_edge_from_env = False
@@ -936,9 +935,14 @@ class TotalReclaw:
             # Not a billing failure: the user must see it; asked again later.
             exc.nothing_sent = True  # so a 429 here is waited for like any other
             raise
-        except (SignInClosed, WrongDataEdgeError):
+        except SignInClosed:
             raise
         except Exception:
+            if self._strict:
+                raise BundleDataEdgeUnresolvedError(
+                    f"TotalReclaw: the billing answer from {billing_url} did not "
+                    "confirm the chain and contract of this client; nothing was sent"
+                ) from None
             # Best-effort — network, timeout, or auth issues all fall back
             # to a safe default. Matches the MCP "silently default" contract
             # (mcp/src/index.ts line ~371) for mnemonic-mode clients, whose
@@ -958,8 +962,7 @@ class TotalReclaw:
             if self._mnemonic is None:
                 # Bundle mode (#619): fail closed unless the operator has
                 # set an explicit escape-hatch override.
-                no_override = self._strict or self._fixed_data_edge is not None
-                env_override = None if no_override else _data_edge_address_env_override()
+                env_override = _data_edge_address_env_override()
                 if env_override is not None:
                     self._data_edge_address = env_override
                     self._data_edge_from_env = True
@@ -979,11 +982,9 @@ class TotalReclaw:
                         f"make the relay at {self._relay_url} "
                         "reachable so billing can resolve the correct "
                         "DataEdge"
-                        + ("." if no_override else (
-                            ", or set the TOTALRECLAW_DATA_EDGE_ADDRESS "
-                            "environment variable to the correct contract "
-                            "address for this environment."
-                        ))
+                        + ", or set the TOTALRECLAW_DATA_EDGE_ADDRESS "
+                        "environment variable to the correct contract "
+                        "address for this environment."
                     )
             else:
                 # Mnemonic mode (#439): behavior is UNCHANGED — proceed
@@ -1003,13 +1004,17 @@ class TotalReclaw:
         self._chain_id_resolved = True
         return self._chain_id
 
-    def _stop_if_not_fixed(self, billing: object) -> None:
-        if self._fixed_data_edge is None:
-            return
-        named = (_data_edge_from_billing(billing) or "").lower()
-        chain = billing.get("chain_id") if isinstance(billing, dict) else None
-        if named != self._fixed_data_edge or type(chain) is not int or chain != self._chain_id:
-            raise WrongDataEdgeError("the relay names another contract or chain than this client was given")
+    def _check_billing(self, resp) -> None:
+        """Strict: the answer names the client's own chain and contract."""
+        payload = resp.json() if resp.status_code == 200 else None
+        named = _data_edge_from_billing(payload)
+        if (
+            named is None
+            or named.lower() != self._data_edge_address.lower()
+            or type(payload.get("chain_id")) is not int
+            or payload["chain_id"] != self._chain_id
+        ):
+            raise ValueError("billing does not name this client's chain and contract")
 
     def _chain_id_fallback(self) -> int:
         """Chain id to use when the billing lookup fails or returns a
@@ -1511,7 +1516,7 @@ class TotalReclaw:
             for f in facts:  # nothing was sent: take the notes back
                 if isinstance(f, dict):
                     ledger_for(self).record_blob(f.get("_write_id"), None)
-            if isinstance(e, (RelayWriteQuotaExceeded, RelayReadBlocked, WrongDataEdgeError)):
+            if isinstance(e, (RelayWriteQuotaExceeded, RelayReadBlocked)):
                 raise  # callers act on these types
             if not isinstance(e, Exception) or _is_shutdown_error(e):
                 raise
@@ -1752,7 +1757,7 @@ class TotalReclaw:
                 self._eoa_address, self._keys.encryption_key, self._state_dir)
             self._pending_store = queue
             if account := getattr(self, "_wallet_address", None):
-                note_account_file(account, queue.path)
+                note_account_file(account, queue._file)
         return queue
 
     async def payload_fact_id(self, fact_id: str) -> str:

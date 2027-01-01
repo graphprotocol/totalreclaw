@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,15 +13,17 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Mount, Route
 from starlette.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 
 from tests.support import MEMORY_TEXT, SENTINELS, VAULT_A, staging_env
 from totalreclaw_enclave import __version__
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.deps import Deps, NotConfiguredError, RootProvider, Sealer, build_deps
 from totalreclaw_enclave.logs import configure_logging
+from totalreclaw_enclave.sealing import DevRootProvider, EnclaveSealer
 from totalreclaw_enclave.settings import Settings, load_settings
-from totalreclaw_enclave.subsystems import Subsystem, default_subsystems
-from totalreclaw_enclave.web import create_app
+from totalreclaw_enclave.subsystems import Subsystem
+from totalreclaw_enclave.web import BodyDeadline, create_app
 from totalreclaw_enclave.wellknown import SUBSYSTEM as WELLKNOWN
 
 SPEC_4_1_KEYS = {
@@ -34,7 +38,7 @@ SPEC_4_1_KEYS = {
 
 
 def test_healthz(dev_settings: Settings, deps: Deps) -> None:
-    with TestClient(create_app(dev_settings, deps)) as client:
+    with TestClient(create_app(dev_settings, deps, subsystems=(WELLKNOWN,))) as client:
         response = client.get("/healthz")
         assert response.status_code == 200
         assert response.json() == {"status": "ok"}
@@ -43,7 +47,7 @@ def test_healthz(dev_settings: Settings, deps: Deps) -> None:
 
 
 def test_enclave_document_dev(dev_settings: Settings, deps: Deps) -> None:
-    with TestClient(create_app(dev_settings, deps)) as client:
+    with TestClient(create_app(dev_settings, deps, subsystems=(WELLKNOWN,))) as client:
         response = client.get("/.well-known/totalreclaw-enclave.json")
     assert response.status_code == 200
     body = response.json()
@@ -59,9 +63,12 @@ def test_enclave_document_dev(dev_settings: Settings, deps: Deps) -> None:
     }
 
 
-def test_enclave_document_reflects_settings(tmp_path: Path) -> None:
+def test_enclave_document_reflects_settings(tmp_path: Path, dev_settings: Settings) -> None:
     settings = load_settings(staging_env(tmp_path))
-    with TestClient(create_app(settings)) as client:
+    with pytest.raises(NotConfiguredError, match="needs a sealer"):
+        create_app(settings, subsystems=(WELLKNOWN,))
+    deps = build_deps(settings, sealer=EnclaveSealer(DevRootProvider(dev_settings)))
+    with TestClient(create_app(settings, deps, subsystems=(WELLKNOWN,))) as client:
         body = client.get("/.well-known/totalreclaw-enclave.json").json()
     assert body["near_contract"] == "enclave-staging.totalreclaw.testnet"
     assert body["measurement_id"] == "m-2026-09-27"
@@ -71,7 +78,7 @@ def test_enclave_document_reflects_settings(tmp_path: Path) -> None:
 
 
 async def test_lifespan_opens_db_writes_boot_audit_and_closes(dev_settings: Settings, deps: Deps) -> None:
-    with TestClient(create_app(dev_settings, deps)):
+    with TestClient(create_app(dev_settings, deps, subsystems=(WELLKNOWN,))):
         pass
     await deps.db.open(now=deps.clock.now())  # reopen to inspect; already migrated
     try:
@@ -101,7 +108,7 @@ def test_subsystem_lifespans_nest_in_order(dev_settings: Settings, deps: Deps) -
 
         return Subsystem(name=name, routes=routes, lifespan=lifespan)
 
-    app = create_app(dev_settings, deps, subsystems=(*default_subsystems(), make("a", "/a"), make("b", "/b")))
+    app = create_app(dev_settings, deps, subsystems=(WELLKNOWN, make("a", "/a"), make("b", "/b")))
     with TestClient(app) as client:
         assert client.get("/a").json() == {"name": "a"}
         assert client.get("/b").json() == {"name": "b"}
@@ -141,8 +148,8 @@ def test_get_and_post_on_one_path_are_allowed(dev_settings: Settings, deps: Deps
 class _DevRoot:
     kind = "dev"
 
-    async def get_root(self) -> bytes:
-        return bytes(32)
+    async def get_root(self) -> bytearray:
+        return bytearray(32)
 
 
 class _EchoSealer:
@@ -157,6 +164,12 @@ class _EchoSealer:
 
     def open_for_instance(self, sealed: bytes, *, aad: bytes) -> bytes:
         return sealed
+
+    def row_mac(self, message: bytes) -> bytes:
+        return message
+
+    def token_mac(self, message: bytes) -> bytes:
+        return message
 
 
 def test_build_deps_wires_the_sealing_hooks(dev_settings: Settings, clock: FixedClock) -> None:
@@ -189,7 +202,7 @@ def test_request_log_uses_route_templates_and_drops_plaintext(dev_settings: Sett
     probe = Subsystem(
         name="probe", routes=lambda _s, _d: [Route("/connect/{id}/boom", boom, methods=["GET"])]
     )
-    app = create_app(dev_settings, deps, subsystems=(*default_subsystems(), probe))
+    app = create_app(dev_settings, deps, subsystems=(WELLKNOWN, probe))
     with TestClient(app, raise_server_exceptions=False) as client:
         assert client.get("/connect/CapabilitySecret123/boom").status_code == 500
         assert client.get("/connect/CapabilitySecret456/unknown?code=abc").status_code == 404
@@ -238,44 +251,83 @@ def test_route_template_comes_from_route_definitions(dev_settings: Settings, dep
     ]
 
 
-@pytest.mark.usefixtures("restore_logging")
-def test_mcp_sdk_streamable_http_mounts_as_a_subsystem(dev_settings: Settings, deps: Deps) -> None:
-    """Proves the ENC-4 extension point against the MCP SDK we depend on:
-    a Route whose endpoint is the SDK's ASGI app, plus a lifespan that runs
-    the session manager. ENC-2 ships no /mcp route; this probe is test-only."""
-    configure_logging("INFO", stream=io.StringIO())
-    from mcp.server import MCPServer
-    from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
-
-    server = MCPServer(name="probe")
-    server.streamable_http_app(stateless_http=True, json_response=True, host="0.0.0.0")
-    probe = Subsystem(
-        name="mcp-probe",
-        routes=lambda _s, _d: [Route("/mcp", StreamableHTTPASGIApp(server.session_manager))],
-        lifespan=lambda _s, _d: server.session_manager.run(),
-    )
-    app = create_app(dev_settings, deps, subsystems=(*default_subsystems(), probe))
-    initialize = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-11-25",
-            "capabilities": {},
-            "clientInfo": {"name": "enc2-test", "version": "0"},
-        },
-    }
-    with TestClient(app) as client:
-        response = client.post(
-            "/mcp",
-            json=initialize,
-            headers={"Accept": "application/json, text/event-stream"},
-        )
-    assert response.status_code == 200
-    assert response.json()["result"]["serverInfo"]["name"] == "probe"
-    assert "mcp-session-id" not in {k.lower() for k in response.headers}
-
-
 def test_build_deps_uses_settings_db_path(tmp_path: Path) -> None:
     settings = load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_DB_PATH": str(tmp_path / "x" / "e.sqlite3")})
     assert build_deps(settings).db.path == tmp_path / "x" / "e.sqlite3"
+
+
+def test_a_body_that_does_not_end_gets_408(dev_settings: Settings) -> None:
+    async def run() -> tuple[int, float]:
+        async def read_all(scope: Scope, receive: Receive, send: Send) -> None:
+            await Request(scope, receive).body()
+            await JSONResponse({})(scope, receive, send)
+
+        first = True
+
+        async def receive() -> Message:
+            nonlocal first
+            if first:
+                first = False
+                return {"type": "http.request", "body": b"{", "more_body": True}
+            await asyncio.sleep(60)
+            raise AssertionError("the deadline did not stop the read")
+
+        statuses: list[int] = []
+
+        async def send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                statuses.append(message["status"])
+
+        began = time.monotonic()
+        scope = {"type": "http", "method": "POST", "path": "/", "headers": []}
+        await BodyDeadline(read_all, seconds=0.05)(scope, receive, send)
+        [status] = statuses
+        return status, time.monotonic() - began
+
+    status, took = asyncio.run(run())
+    assert status == 408 and took < 5
+
+
+async def test_a_late_body_gets_408_through_a_task_group_that_keeps_reading() -> None:
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        async def read() -> None:
+            await Request(scope, receive).body()
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(read())
+        finally:
+            assert await receive() == {"type": "http.disconnect"}
+
+    async def receive() -> Message:
+        await asyncio.sleep(60)
+        raise AssertionError("waited for a client that had its time")
+
+    statuses: list[int] = []
+
+    async def send(message: Message) -> None:
+        statuses.extend([message["status"]] if message["type"] == "http.response.start" else [])
+
+    scope = {"type": "http", "method": "POST", "path": "/", "headers": []}
+    await asyncio.wait_for(BodyDeadline(app, seconds=0.05)(scope, receive, send), 5)
+    assert statuses == [408]
+
+
+async def test_an_answer_that_began_is_not_cut_by_the_deadline() -> None:
+    async def app(_scope: Scope, receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        assert (await receive())["body"] == b"x"
+        await send({"type": "http.response.body", "body": b"done"})
+
+    async def receive() -> Message:
+        await asyncio.sleep(0.1)
+        return {"type": "http.request", "body": b"x", "more_body": False}
+
+    sent: list[Message] = []
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/", "headers": []}
+    await BodyDeadline(app, seconds=0.02)(scope, receive, send)
+    assert [m["type"] for m in sent] == ["http.response.start", "http.response.body"]

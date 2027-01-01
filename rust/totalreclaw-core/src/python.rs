@@ -126,6 +126,7 @@ mod bind_search;
 mod bind_kg;
 mod bind_recall;
 mod bind_pii;
+mod bind_seal;
 
 pub(crate) use bind_bundle::*;
 pub(crate) use bind_crypto::*;
@@ -141,6 +142,7 @@ pub(crate) use bind_search::*;
 pub(crate) use bind_kg::*;
 pub(crate) use bind_recall::*;
 pub(crate) use bind_pii::*;
+pub(crate) use bind_seal::*;
 
 // ---------------------------------------------------------------------------
 // Module registration
@@ -347,6 +349,9 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Sealed local state files (#945)
     crate::local_file::register_python_functions(m)?;
+
+    // Sealing keys of the remote MCP service (enclave/)
+    m.add_class::<PySealingKeyring>()?;
 
     // Memory Taxonomy v1 constants + guard
     crate::memory_types::register_python_functions(m)?;

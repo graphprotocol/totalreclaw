@@ -4,10 +4,10 @@
 ``Subsystem.routes`` / ``Subsystem.lifespan`` factory. Later leaves add
 fields with defaults (never reorder existing ones).
 
-``RootProvider`` and ``Sealer`` are typed placeholders: ENC-2 ships no
-implementation and no caller. ENC-3 owns their final shape (it may extend
-these Protocols in its PR), ships the dev root provider and the sealer, and
-passes them to ``build_deps``; ENC-11 adds the CKD root provider.
+``RootProvider`` and ``Sealer`` are the sealing interfaces. ENC-3 implements
+them in ``totalreclaw_enclave.sealing`` (``DevRootProvider``,
+``EnclaveSealer``) and ``__main__`` passes them to ``build_deps``; ENC-11 adds
+the CKD root provider.
 
 ``create_app`` calls every ``routes(settings, deps)`` factory before the
 lifespan runs, so ``Deps`` exists before any root does. A ``Sealer`` (and a
@@ -18,13 +18,16 @@ and fetch the root lazily, never at construction.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from totalreclaw_enclave.audit import AuditLogger, VaultHasher, unkeyed_vault_hash
 from totalreclaw_enclave.clock import Clock, SystemClock
 from totalreclaw_enclave.db import Database
 from totalreclaw_enclave.errors import SafeMessageError
 from totalreclaw_enclave.settings import Settings
+
+if TYPE_CHECKING:
+    from totalreclaw_enclave.mcp.auth import TokenResolver
 
 
 class NotConfiguredError(SafeMessageError):
@@ -37,11 +40,13 @@ class RootProvider(Protocol):
 
     ``kind`` is ``"dev"`` (deterministic test root, ``ENCLAVE_ENV=dev`` only;
     ENC-3) or ``"ckd"`` (NEAR MPC CKD; ENC-11). The root lives in memory only.
+    ``get_root`` returns a fresh ``bytearray`` on every call; the caller copies
+    it into ``totalreclaw_core.SealingKeyring``, which overwrites it in place.
     """
 
     kind: str
 
-    async def get_root(self) -> bytes: ...
+    async def get_root(self) -> bytearray: ...
 
 
 @runtime_checkable
@@ -49,8 +54,9 @@ class Sealer(Protocol):
     """XChaCha20-Poly1305 app sealing (spec §3.1; ENC-3).
 
     Per-vault key = HKDF(root, "tr-enclave-seal-v1" || vault_id); per-instance
-    key for ``connect_sessions.sealed_eph_priv``. ``open_*`` raises on any
-    AEAD failure (wrong root, tampered blob, wrong ``aad``).
+    key = HKDF(root, "tr-enclave-seal-v1" || "instance"). ``open_*`` raises
+    ``sealing.SealOpenError`` on any AEAD failure (wrong root, tampered blob,
+    wrong ``aad``).
     """
 
     def seal_for_vault(self, vault_id: str, plaintext: bytes, *, aad: bytes) -> bytes: ...
@@ -61,6 +67,10 @@ class Sealer(Protocol):
 
     def open_for_instance(self, sealed: bytes, *, aad: bytes) -> bytes: ...
 
+    def row_mac(self, message: bytes) -> bytes: ...
+
+    def token_mac(self, message: bytes) -> bytes: ...
+
 
 @dataclass(frozen=True, slots=True)
 class Deps:
@@ -70,6 +80,8 @@ class Deps:
     audit: AuditLogger
     root_provider: RootProvider | None = None
     sealer: Sealer | None = None
+    # Access token -> vault for POST /mcp. None: every /mcp request gets 401.
+    token_resolver: TokenResolver | None = None
 
     def require_root_provider(self) -> RootProvider:
         if self.root_provider is None:
@@ -89,19 +101,34 @@ def build_deps(
     root_provider: RootProvider | None = None,
     sealer: Sealer | None = None,
     vault_hasher: VaultHasher = unkeyed_vault_hash,
+    token_resolver: TokenResolver | None = None,
 ) -> Deps:
     """Construct (not open) the process dependencies. ``create_app`` opens the DB.
 
-    ENC-3 / ENC-11 pass their root provider, sealer and root-keyed vault
-    hasher here; ENC-2 wires none of them.
+    ``service.service_app`` passes the root provider, the sealer and its vault
+    hasher. With a sealer, ``POST /mcp`` accepts the tokens of the sign-in server.
     """
     clock = clock if clock is not None else SystemClock()
     db = Database(settings.db_path)
+    audit = AuditLogger(db, clock, vault_hasher)
+    if token_resolver is None and sealer is not None:
+        from totalreclaw_enclave.mcp.auth import mcp_resource_url
+        from totalreclaw_enclave.oauth.resolver import StoreTokenResolver
+        from totalreclaw_enclave.rows import SignedRows
+
+        token_resolver = StoreTokenResolver(
+            db,
+            clock,
+            SignedRows(sealer, audit),
+            resource=mcp_resource_url(settings),
+            grant_max_age_s=settings.grant_max_age_days * 86400,
+        )
     return Deps(
         settings=settings,
         db=db,
         clock=clock,
-        audit=AuditLogger(db, clock, vault_hasher),
+        audit=audit,
         root_provider=root_provider,
         sealer=sealer,
+        token_resolver=token_resolver,
     )

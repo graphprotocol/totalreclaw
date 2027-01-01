@@ -7,3 +7,5 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+/** True in the builds that contain the connect page (vite.config.ts). */
+declare const __CONNECT_PAGE__: boolean;

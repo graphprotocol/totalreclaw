@@ -1,0 +1,699 @@
+// @vitest-environment jsdom
+/**
+ * The connect page against the test stand-in: nothing is asked before the
+ * server is checked, the stand-in gets a bundle that core accepts, and every
+ * refusal sends nothing. The phrase is the public BIP-39 test vector.
+ */
+import "fake-indexeddb/auto";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const h = vi.hoisted(() => {
+  vi.stubEnv("VITE_SERVER_URL", "https://api-staging.totalreclaw.xyz");
+  return { support: "ok" as string, getPrfSecret: vi.fn(), enrolPasskey: vi.fn() };
+});
+
+vi.mock("../lib/wasm", () => import("../lib/connect/core-wasm.test-util"));
+vi.mock("../lib/connect/dcap", () => ({
+  verifyQuote: vi.fn(),
+  fetchCollateral: vi.fn(async () => ({ ok: true, value: {} })),
+}));
+vi.mock("../lib/auth/passkey", async (orig) => ({
+  ...(await orig<typeof import("../lib/auth/passkey")>()),
+  getPrfSecret: h.getPrfSecret,
+  enrolPasskey: h.enrolPasskey,
+}));
+vi.mock("../lib/auth/prf-support", async (orig) => ({
+  ...(await orig<typeof import("../lib/auth/prf-support")>()),
+  assessPasskeySupport: async () => h.support,
+}));
+
+import { ConnectPage } from "./ConnectPage";
+import { CryptoProvider } from "../contexts/CryptoContext";
+import { PrfUnsupportedError } from "../lib/auth/passkey";
+import * as T from "../lib/connect/texts";
+import { verifyQuote } from "../lib/connect/dcap";
+import { STAGING_PROFILE } from "../lib/connect/config";
+import {
+  buildMockEnclave,
+  MOCK_CONTINUE_TOKEN,
+  MOCK_CS,
+  MOCK_HOST,
+  MOCK_ACCOUNT,
+  MOCK_PROFILE,
+  stubEnclaveFetch,
+  type MockServer,
+} from "../lib/connect/mock-enclave.test-util";
+import { loadCore } from "../lib/wasm";
+import { deriveEoaPrivateKey, deriveSessionKeys } from "../lib/crypto";
+import { resetSignInMemory } from "../lib/auth/signIn";
+import { wrapKey, deriveMasterWrapSecret } from "../lib/auth/wrap";
+import { saveVaultRecord, clearLocalRecords, hasAnyVault, type VaultRecord } from "../lib/vault/idb";
+import { b64urlEncode } from "../lib/base64url";
+
+const PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const ACCOUNT = MOCK_ACCOUNT;
+const OTHER_ACCOUNT = "0x1111111111111111111111111111111111111111";
+const LINK = `#cs=${MOCK_CS}&host=${MOCK_HOST}`;
+const RELAY = "https://api-staging.totalreclaw.xyz";
+const PRF = () => new Uint8Array(32).fill(9);
+
+const mock = buildMockEnclave();
+let root: Root;
+let host: HTMLDivElement;
+let server: MockServer;
+let goTo: ReturnType<typeof vi.fn>;
+
+interface Relay {
+  memories?: number;
+  down?: boolean;
+  /** What the relay says the account is. */
+  account?: string;
+}
+
+function relay(opts: Relay) {
+  return (url: string) => {
+    if (opts.down) return Promise.reject(new TypeError("Failed to fetch"));
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    if (url.startsWith(`${RELAY}/v1/smart-account`)) return json({ smart_account: opts.account ?? ACCOUNT });
+    if (url === `${RELAY}/v1/auth/challenge`) {
+      return json({ domain: "api-staging.totalreclaw.xyz", chain_id: 100, nonce: "0xab", expiry: 4102444800 });
+    }
+    if (url === `${RELAY}/v1/auth/login`) return json({ access_token: "test-token", expires_in: 60 });
+    if (url === `${RELAY}/v1/auth/logout`) return json({});
+    if (url === `${RELAY}/v1/register`) return json({});
+    if (url === `${RELAY}/v1/subgraph`) {
+      return json({ data: { facts: Array.from({ length: opts.memories ?? 1 }, () => ({ id: "0x1" })) } });
+    }
+    return json({}, 404);
+  };
+}
+
+const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 30))));
+async function until(text: string) {
+  for (let i = 0; i < 100 && !host.textContent!.includes(text); i++) await settle();
+  expect(host.textContent).toContain(text);
+}
+const button = (label: string) =>
+  [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
+async function press(label: string) {
+  expect(button(label), label).toBeDefined();
+  await act(async () => button(label)!.click());
+}
+async function type(value: string) {
+  const area = host.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, value);
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const requests = (part: string) => server.calls.filter((c) => c.url.includes(part));
+const completes = () => requests("/complete").length;
+
+async function open(opts: {
+  link?: string;
+  profile?: typeof MOCK_PROFILE;
+  relay?: Relay;
+  server?: Parameters<typeof stubEnclaveFetch>[1];
+} = {}) {
+  server = stubEnclaveFetch(mock, { rest: relay(opts.relay ?? {}), ...opts.server });
+  window.history.replaceState(null, "", `/connect${opts.link ?? LINK}`);
+  await act(async () => root.render(app(opts.profile)));
+}
+
+const app = (profile: typeof MOCK_PROFILE = MOCK_PROFILE) => (
+  <QueryClientProvider client={new QueryClient()}>
+    <CryptoProvider>
+      <ConnectPage profile={profile} goTo={goTo} />
+    </CryptoProvider>
+  </QueryClientProvider>
+);
+
+/** A vault as this app saves one, for the public phrase. */
+async function saveVault(over: Partial<VaultRecord> = {}) {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ smart_account: ACCOUNT }))));
+  const keys = await deriveSessionKeys(PHRASE, RELAY, 100);
+  const ownerKey = await deriveEoaPrivateKey(PHRASE);
+  const prf = PRF();
+  await saveVaultRecord({
+    v: 1,
+    smart_account: ACCOUNT,
+    chain_id: 100,
+    credential_id: b64urlEncode(new Uint8Array([1, 2, 3])),
+    wrapped_vault_key: wrapKey(keys.encryptionKey, prf),
+    wrapped_auth_key: wrapKey(keys.authKey, prf),
+    wrapped_lsh_seed: wrapKey(keys.tagKeys!.lshSeed, prf),
+    wrapped_dedup_key: wrapKey(keys.tagKeys!.dedupKey, prf),
+    wrapped_master_key: wrapKey(ownerKey, deriveMasterWrapSecret(prf)),
+    created_at: Math.floor(Date.now() / 1000),
+    ...over,
+  });
+}
+
+async function coreBundle() {
+  const core = await loadCore();
+  return JSON.parse(core.deriveBundleFromMnemonic(PHRASE, 100n, "spa", ACCOUNT)) as Record<string, unknown>;
+}
+async function expectReceivedBundle() {
+  expect(server.received).toHaveLength(1);
+  const { provisioned_at: _a, ...got } = JSON.parse(server.received[0]);
+  const { provisioned_at: _b, ...want } = await coreBundle();
+  expect(got).toEqual(want);
+}
+
+beforeEach(async () => {
+  resetSignInMemory();
+  h.support = "ok";
+  h.getPrfSecret.mockReset().mockImplementation(async () => ({ prfSecret: PRF() }));
+  h.enrolPasskey.mockReset().mockResolvedValue({ credentialId: new Uint8Array([1, 2, 3]) });
+  sessionStorage.clear();
+  vi.mocked(verifyQuote).mockReset().mockResolvedValue({ ok: true, value: mock.quoteCheck });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  goTo = vi.fn();
+  await clearLocalRecords();
+  host = document.createElement("div");
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const CONTINUE = `https://${MOCK_HOST}/oauth/authorize/continue?cs=${MOCK_CS}&ct=${MOCK_CONTINUE_TOKEN}`;
+
+describe("before anything is asked", () => {
+  it("checks the server first and takes the link out of the address bar", async () => {
+    let answer!: (r: Response) => void;
+    server = stubEnclaveFetch(mock);
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((r) => (answer = r))));
+    window.history.replaceState(null, "", `/connect${LINK}`);
+    await act(async () => root.render(app()));
+    expect(window.location.hash).toBe("");
+    expect(host.textContent).toContain(T.CHECKING);
+    expect(host.textContent).toContain(T.TITLE_BEFORE_CHECK);
+    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector("button")).toBeNull();
+    await act(async () => answer(new Response("down", { status: 502 })));
+    await until(T.CHECK_FAILED);
+  });
+
+  it("shows what the assistant will be able to do, always", async () => {
+    await open();
+    await until(T.CONNECT);
+    for (const s of [T.title("Grok"), T.whatItCanDo("Grok"), T.notEndToEnd("Grok"), T.onlyIfYouStarted("Grok"), T.howToEnd("Grok")]) {
+      expect(host.textContent).toContain(s);
+    }
+    expect(h.getPrfSecret).not.toHaveBeenCalled();
+    expect(requests(RELAY)).toHaveLength(0);
+  });
+
+  it.each([
+    ["a link without a session", { link: "#host=x" }, T.DEAD_LINK],
+    ["no link at all", { link: "" }, T.DEAD_LINK],
+    ["a session the server does not have", { server: { attestation: () => new Response("", { status: 410 }) } }, T.DEAD_LINK],
+    ["a server that is not on the list", { link: `#cs=${MOCK_CS}&host=enclave.evil.example` }, T.CHECK_FAILED],
+    ["a version that is not approved", { profile: STAGING_PROFILE }, T.CHECK_FAILED],
+  ])("stops at %s and sends nothing", async (_name, opts, sentence) => {
+    await saveVault();
+    await open(opts);
+    await until(sentence);
+    expect(host.querySelector("button")).toBeNull();
+    expect(host.querySelector("textarea")).toBeNull();
+    expect(completes()).toBe(0);
+    expect(h.getPrfSecret).not.toHaveBeenCalled();
+  });
+
+  it("names a wrong clock", async () => {
+    vi.mocked(verifyQuote).mockResolvedValue({ ok: false, error: { code: "clock-skew" } });
+    await open();
+    await until(T.CLOCK_WRONG);
+  });
+
+  it("keeps the proof's details out of the page", async () => {
+    vi.mocked(verifyQuote).mockResolvedValue({ ok: false, error: { code: "tcb-rejected", detail: "OutOfDate" } });
+    await open();
+    await until(T.CHECK_FAILED);
+    expect(host.textContent).not.toContain("OutOfDate");
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("tcb-rejected"));
+  });
+});
+
+describe("with a saved vault", () => {
+  it("one passkey step sends the bundle, registers first, and goes back", async () => {
+    await saveVault();
+    await open();
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.CONNECT_WITH_PASSKEY);
+    await until(T.CONNECTING);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    await expectReceivedBundle();
+    expect(h.getPrfSecret).toHaveBeenCalledTimes(1);
+    const urls = server.calls.map((c) => c.url);
+    expect(urls.indexOf(`${RELAY}/v1/register`)).toBeGreaterThan(-1);
+    expect(urls.indexOf(`${RELAY}/v1/register`)).toBeLessThan(urls.findIndex((u) => u.endsWith("/complete")));
+  });
+
+  it("the bundle names the account of the key, also when the record names another", async () => {
+    await saveVault({ smart_account: OTHER_ACCOUNT });
+    // Without a list of accounts, which would stop at the record already.
+    await open({ profile: { ...MOCK_PROFILE, ownerKeyAccounts: null } });
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.CONNECT_WITH_PASSKEY);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    await expectReceivedBundle();
+  });
+
+  it("a failed register does not stop the connect", async () => {
+    await saveVault();
+    const answers = relay({});
+    await open({ server: { rest: (url) => (url.endsWith("/v1/register") ? new Response("", { status: 500 }) : answers(url)) } });
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.CONNECT_WITH_PASSKEY);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+  });
+
+  it("a cancelled passkey step says so and can be tried again", async () => {
+    await saveVault();
+    h.getPrfSecret.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
+    await open();
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.CONNECT_WITH_PASSKEY);
+    await until("The passkey step was cancelled.");
+    expect(completes()).toBe(0);
+    expect(button(T.CONNECT_WITH_PASSKEY)?.disabled).toBe(false);
+  });
+
+  it("a record that this passkey cannot open points to the phrase", async () => {
+    await saveVault();
+    h.getPrfSecret.mockImplementation(async () => ({ prfSecret: new Uint8Array(32).fill(1) }));
+    await open();
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.CONNECT_WITH_PASSKEY);
+    await until(T.CANNOT_UNLOCK);
+    expect(completes()).toBe(0);
+    await press(T.USE_PHRASE);
+    expect(host.querySelector("textarea")).not.toBeNull();
+  });
+
+  it.each([
+    ["from an older build (no tag keys)", { wrapped_lsh_seed: undefined, wrapped_dedup_key: undefined }],
+    ["older than 30 days", { created_at: Math.floor(Date.now() / 1000) - 31 * 86400 }],
+  ])("%s asks for the phrase", async (_name, over) => {
+    await saveVault(over);
+    await open();
+    await until(T.PHRASE_LABEL);
+    expect(button(T.CONNECT_WITH_PASSKEY)).toBeUndefined();
+  });
+
+  it("without passkeys in this browser asks for the phrase", async () => {
+    await saveVault();
+    h.support = "blocked";
+    await open();
+    await until(T.PHRASE_LABEL);
+    expect(button(T.CONNECT_WITH_PASSKEY)).toBeUndefined();
+  });
+});
+
+describe("with a typed phrase", () => {
+  async function submit(phrase = PHRASE) {
+    await until(T.PHRASE_LABEL);
+    await type(phrase);
+    await press(T.CONNECT);
+  }
+  async function arrived() {
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+  }
+
+  it("sends the bundle and keeps nothing on the device", async () => {
+    await open();
+    await submit();
+    await arrived();
+    await expectReceivedBundle();
+    const urls = server.calls.map((c) => c.url);
+    expect(urls.indexOf(`${RELAY}/v1/register`)).toBeLessThan(urls.findIndex((u) => u.endsWith("/complete")));
+    // The sign-in that counted the memories is ended again.
+    expect(urls).toContain(`${RELAY}/v1/auth/logout`);
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain("abandon");
+    expect(await hasAnyVault()).toBe(false);
+    // The phrase and the keys go to no URL and no request body.
+    expect(server.calls.map((c) => c.url + c.body).join("")).not.toContain("abandon");
+  });
+
+  it("a mistyped phrase is refused before any request", async () => {
+    await open();
+    await submit("abandon about");
+    await until(T.NOT_A_PHRASE);
+    expect(requests(RELAY)).toHaveLength(0);
+    expect(completes()).toBe(0);
+  });
+
+  it("asks about a vault with no memories", async () => {
+    await open({ relay: { memories: 0 } });
+    await submit();
+    await until(T.NO_MEMORIES);
+    expect(completes()).toBe(0);
+    await press(T.CHANGE_PHRASE);
+    expect(host.querySelector("textarea")!.value).toBe(PHRASE);
+    expect(completes()).toBe(0);
+    await press(T.CONNECT);
+    await until(T.NO_MEMORIES);
+    await press(T.CONNECT_ANYWAY);
+    await arrived();
+    await expectReceivedBundle();
+  });
+
+  it("asks about another vault than the saved one", async () => {
+    await saveVault({ smart_account: OTHER_ACCOUNT });
+    await open();
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.USE_PHRASE);
+    await submit();
+    await until(T.OTHER_VAULT);
+    expect(host.textContent).not.toContain(T.NO_MEMORIES);
+    expect(completes()).toBe(0);
+    await press(T.CONNECT_ANYWAY);
+    await arrived();
+  });
+
+  it("does not ask when it is the saved vault", async () => {
+    await saveVault();
+    await open();
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.USE_PHRASE);
+    await submit();
+    await arrived();
+  });
+
+  it("an unreachable relay is said, and nothing is sent", async () => {
+    await open({ relay: { down: true } });
+    await submit();
+    await until(T.UNREACHABLE);
+    expect(completes()).toBe(0);
+    expect(button(T.CONNECT)?.disabled).toBe(false);
+  });
+
+  it.each([
+    [409, T.alreadyConnected("Grok")],
+    [410, `${T.tookTooLong("Grok")}`],
+    [400, T.connectFailed("Grok")],
+  ])("the server's %s ends with its sentence", async (completeStatus, sentence) => {
+    await open({ server: { completeStatus } });
+    await submit();
+    await until(sentence);
+    expect(goTo).not.toHaveBeenCalled();
+    expect(host.querySelector("button")).toBeNull();
+  });
+});
+
+describe("an account that is not on the test list", () => {
+  const unlisted = { ...MOCK_PROFILE, ownerKeyAccounts: [OTHER_ACCOUNT] };
+
+  it("with a typed phrase: nothing is sent", async () => {
+    await open({ profile: unlisted, relay: { memories: 0 } });
+    await until(T.PHRASE_LABEL);
+    await type(PHRASE);
+    await press(T.CONNECT);
+    await until(T.TEST_PAGE);
+    expect(host.textContent).not.toContain(T.NO_MEMORIES);
+    expect(completes()).toBe(0);
+    expect(server.calls.some((c) => c.url.endsWith("/v1/register"))).toBe(false);
+  });
+
+  it("with a saved vault: no passkey step, nothing is sent", async () => {
+    await saveVault();
+    await open({ profile: unlisted });
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.CONNECT_WITH_PASSKEY);
+    await until(T.TEST_PAGE);
+    expect(h.getPrfSecret).not.toHaveBeenCalled();
+    expect(completes()).toBe(0);
+  });
+
+  it("with a typed phrase the account comes from the key, whatever the relay says", async () => {
+    await open({ profile: unlisted, relay: { account: OTHER_ACCOUNT } });
+    await until(T.PHRASE_LABEL);
+    await type(PHRASE);
+    await press(T.CONNECT);
+    await until(T.TEST_PAGE);
+    expect(completes()).toBe(0);
+  });
+
+  it("with a saved vault the account comes from the key, whatever the record says", async () => {
+    await saveVault({ smart_account: OTHER_ACCOUNT });
+    await open({ profile: unlisted });
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.CONNECT_WITH_PASSKEY);
+    await until(T.TEST_PAGE);
+    expect(completes()).toBe(0);
+  });
+
+  it("no new vault is offered: it could not be connected", async () => {
+    await open();
+    await until(T.PHRASE_LABEL);
+    expect(button(T.NO_VAULT_YET)).toBeUndefined();
+  });
+
+  it("the staging build lists nobody yet", () => {
+    expect(STAGING_PROFILE.ownerKeyAccounts).toEqual([]);
+  });
+});
+
+describe("without a vault", () => {
+  /** No list of accounts is in force, so a new vault can be connected. */
+  const NO_LIST = { ...MOCK_PROFILE, ownerKeyAccounts: null };
+  const words = () => [...host.querySelectorAll("ol li")].map((li) => li.querySelector("span:last-child")!.textContent!);
+  /** Write the shown words down, type the asked ones, and return the phrase. */
+  async function backUp(): Promise<string> {
+    await until(T.NO_VAULT_YET);
+    await press(T.NO_VAULT_YET);
+    await until("Write this down");
+    const shown = words();
+    expect(shown).toHaveLength(12);
+    await press("I’ve written it down");
+    for (const label of host.querySelectorAll("label")) {
+      const input = label.querySelector("input")!;
+      const n = Number(label.textContent!.match(/#(\d+)/)![1]);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, shown[n - 1]);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    return shown.join(" ");
+  }
+  async function arrived() {
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+  }
+  async function expectBundleOf(phrase: string) {
+    const core = await loadCore();
+    const want = JSON.parse(core.deriveBundleFromMnemonic(phrase, 100n, "spa", ACCOUNT)) as { vault: unknown };
+    expect(server.received).toHaveLength(1);
+    expect(JSON.parse(server.received[0]).vault).toEqual(want.vault);
+  }
+  const wire = () => server.calls.map((c) => c.url + c.body).join("");
+
+  it("shows a new phrase, checks the copy, saves a passkey and connects", async () => {
+    await open({ profile: NO_LIST });
+    const phrase = await backUp();
+    expect(completes()).toBe(0);
+    await press("Continue");
+    await arrived();
+    await expectBundleOf(phrase);
+    expect(await hasAnyVault()).toBe(true);
+    expect(wire()).not.toContain(phrase);
+    const urls = server.calls.map((c) => c.url);
+    expect(urls.indexOf(`${RELAY}/v1/register`)).toBeLessThan(urls.findIndex((u) => u.endsWith("/complete")));
+  });
+
+  it.each([
+    ["in a browser without passkeys", () => (h.support = "blocked")],
+    ["with a passkey that cannot open a vault", () => h.enrolPasskey.mockRejectedValue(new PrfUnsupportedError())],
+  ])("%s says the vault is not saved, then connects", async (_name, arrange) => {
+    arrange();
+    await open({ profile: NO_LIST });
+    const phrase = await backUp();
+    await press("Continue");
+    await until(T.NOT_SAVED);
+    expect(completes()).toBe(0);
+    await press(T.CONNECT);
+    await arrived();
+    await expectBundleOf(phrase);
+    expect(await hasAnyVault()).toBe(false);
+  });
+
+  it("a cancelled passkey step keeps the phrase and can be tried again", async () => {
+    h.enrolPasskey.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
+    await open({ profile: NO_LIST });
+    const phrase = await backUp();
+    await press("Continue");
+    await until("The passkey step was cancelled.");
+    expect(completes()).toBe(0);
+    await press("Continue");
+    await arrived();
+    await expectBundleOf(phrase);
+  });
+
+  it("without the passkey step the user can still connect, saving nothing", async () => {
+    h.enrolPasskey.mockRejectedValue(new DOMException("no", "NotAllowedError"));
+    await open({ profile: NO_LIST });
+    const phrase = await backUp();
+    expect(button(T.CONNECT_WITHOUT_SAVING)).toBeUndefined();
+    await press("Continue");
+    await until("The passkey step was cancelled.");
+    await press(T.CONNECT_WITHOUT_SAVING);
+    await arrived();
+    await expectBundleOf(phrase);
+    expect(await hasAnyVault()).toBe(false);
+  });
+
+  it("another vault saved meanwhile does not end the way", async () => {
+    await open({ profile: NO_LIST });
+    const phrase = await backUp();
+    const answer = globalThis.fetch; // saveVault stubs fetch for its own use
+    await saveVault({ smart_account: OTHER_ACCOUNT });
+    vi.stubGlobal("fetch", answer);
+    await press("Continue");
+    await until(T.CONNECT_WITHOUT_SAVING);
+    await press(T.CONNECT_WITHOUT_SAVING);
+    await arrived();
+    await expectBundleOf(phrase);
+  });
+
+  it.each([410, 500])("after a %i for a new vault the sentence says to keep the phrase", async (status) => {
+    await open({ profile: NO_LIST, server: { completeStatus: status } });
+    await backUp();
+    await press("Continue");
+    await until(T.KEEP_NEW_PHRASE);
+    expect(host.textContent!.split(T.KEEP_NEW_PHRASE)).toHaveLength(2);
+  });
+
+  it("the words must match, and the new phrase is stored nowhere", async () => {
+    await open({ profile: NO_LIST });
+    const phrase = await backUp();
+    const boxes = host.querySelectorAll("input");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(boxes[0], "zoo");
+      boxes[0].dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(button("Continue")!.disabled).toBe(true);
+    const stored = JSON.stringify([{ ...localStorage }, { ...sessionStorage }, window.location.href]);
+    for (const part of [phrase, phrase.split(" ").slice(0, 3).join(" ")]) expect(stored).not.toContain(part);
+  });
+
+  it("an unreachable server keeps the phrase for another try", async () => {
+    await open({ profile: NO_LIST });
+    const phrase = await backUp();
+    const answer = globalThis.fetch;
+    let drop = true;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      drop && String(input).endsWith("/complete") ? Promise.reject(new TypeError("Failed to fetch")) : answer(input, init),
+    );
+    await press("Continue");
+    await until(T.UNREACHABLE);
+    drop = false;
+    await press(T.CONNECT);
+    await arrived();
+    await expectBundleOf(phrase);
+    expect(h.enrolPasskey).toHaveBeenCalledTimes(1);
+  });
+
+  it("can go back to typing a phrase", async () => {
+    await open({ profile: NO_LIST });
+    await until(T.NO_VAULT_YET);
+    await press(T.NO_VAULT_YET);
+    await until("Write this down");
+    await press(T.HAVE_PHRASE);
+    expect(host.querySelector("textarea")).not.toBeNull();
+  });
+
+  it("is not offered when a vault is saved here", async () => {
+    await saveVault({ wrapped_lsh_seed: undefined });
+    await open({ profile: NO_LIST });
+    await until(T.PHRASE_LABEL);
+    expect(button(T.NO_VAULT_YET)).toBeUndefined();
+  });
+});
+
+describe("when sending goes wrong", () => {
+  async function connect() {
+    await until(T.PHRASE_LABEL);
+    await type(PHRASE);
+    await press(T.CONNECT);
+  }
+
+  it("after a lost answer, 'already connected' is not claimed", async () => {
+    // The first answer is lost; the server says the session is done.
+    await open({ server: { completeStatus: 409 } });
+    const answer = globalThis.fetch;
+    let drop = true;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      drop && String(input).endsWith("/complete") ? Promise.reject(new TypeError("Failed to fetch")) : answer(input, init),
+    );
+    await connect();
+    await until(T.UNREACHABLE);
+    drop = false;
+    await press(T.CONNECT);
+    await until(T.connectFailed("Grok"));
+    expect(host.textContent).not.toContain(T.alreadyConnected("Grok"));
+  });
+
+  it("an error while encrypting ends in a sentence, not in 'Connecting…'", async () => {
+    const pair = await import("../lib/connect/pair");
+    const seal = vi.spyOn(pair, "sealPairV2").mockImplementation(() => {
+      throw new Error("bad point");
+    });
+    await open();
+    await connect();
+    await until(T.connectFailed("Grok"));
+    expect(host.textContent).not.toContain(T.CONNECTING);
+    seal.mockRestore();
+  });
+
+  it("drops what waits for an answer when the page is closed", async () => {
+    await open({ relay: { memories: 0 } });
+    await until(T.PHRASE_LABEL);
+    const handover = await import("../lib/connect/handover");
+    const dropped = vi.spyOn(handover, "drop");
+    await type(PHRASE);
+    await press(T.CONNECT);
+    await until(T.NO_MEMORIES);
+    await act(async () => root.render(<></>));
+    expect(dropped).toHaveBeenCalledTimes(1);
+    expect(dropped.mock.calls[0][0].bundle.every((b) => b === 0)).toBe(true);
+    dropped.mockRestore();
+  });
+});
+
+describe("the assistant's name", () => {
+  it("is the one the server says, from the page's list", async () => {
+    const muse = buildMockEnclave({ assistant: "muse" });
+    vi.mocked(verifyQuote).mockResolvedValue({ ok: true, value: muse.quoteCheck });
+    await open({ server: { attestation: () => new Response(JSON.stringify(muse.att)) } });
+    await until(T.title("Muse"));
+    expect(host.textContent).toContain(T.notEndToEnd("Muse"));
+    expect(host.textContent).not.toContain("Grok");
+  });
+
+  it("a server that names another assistant is refused", async () => {
+    const other = buildMockEnclave({ assistant: "Somebody" });
+    await open({ server: { attestation: () => new Response(JSON.stringify(other.att)) } });
+    await until(T.CHECK_FAILED);
+    expect(host.textContent).not.toContain("Somebody");
+  });
+
+  it("is in the list, not in the texts or the page", () => {
+    for (const file of ["src/lib/connect/texts.ts", "src/pages/ConnectPage.tsx"]) {
+      expect(readFileSync(resolve(__dirname, "../..", file), "utf8")).not.toMatch(/grok|muse/i);
+    }
+  });
+});

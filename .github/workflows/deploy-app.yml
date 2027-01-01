@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+      # One fixed staging address for the hosted version's pages:
+      # hosted.totalreclaw-app.pages.dev (built against the staging relay).
+      - hosted
     paths:
       - "app/**"
       - ".github/workflows/deploy-app.yml"

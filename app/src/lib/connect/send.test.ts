@@ -1,0 +1,98 @@
+import { describe, it, expect, vi, afterEach } from "vitest";
+
+vi.mock("./dcap", () => ({ verifyQuote: vi.fn(), fetchCollateral: vi.fn(async () => ({ ok: true, value: {} })) }));
+
+import { verifyQuote } from "./dcap";
+import { runAttestationCheck } from "./check";
+import { continueUrl, parseContinueToken, sendBundle } from "./send";
+import {
+  buildMockEnclave,
+  MOCK_CONTINUE_TOKEN,
+  MOCK_CS,
+  MOCK_HOST,
+  MOCK_PROFILE,
+  stubEnclaveFetch,
+} from "./mock-enclave.test-util";
+import type { VerifiedEnclave } from "./types";
+
+const TARGET = { cs: MOCK_CS, host: MOCK_HOST };
+const bytes = (s: string) => new TextEncoder().encode(s);
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+async function checked(opts: Parameters<typeof stubEnclaveFetch>[1] = {}) {
+  const mock = buildMockEnclave();
+  const server = stubEnclaveFetch(mock, opts);
+  vi.mocked(verifyQuote).mockResolvedValue({ ok: true, value: mock.quoteCheck });
+  const r = await runAttestationCheck(TARGET, MOCK_PROFILE, 1790000000);
+  if (!r.ok) throw new Error(r.error.code);
+  return { enclave: r.value, server };
+}
+
+describe("sendBundle", () => {
+  it("sends what only the server can read, wipes the input and returns the token", async () => {
+    const { enclave, server } = await checked();
+    const bundle = bytes('{"secret":"bundle"}');
+    expect(await sendBundle(enclave, bundle)).toEqual({ ok: true, continueToken: MOCK_CONTINUE_TOKEN });
+    expect(server.received).toEqual(['{"secret":"bundle"}']);
+    expect(bundle.every((b) => b === 0)).toBe(true);
+    const post = server.calls.at(-1)!;
+    expect(post.method).toBe("POST");
+    expect(Object.keys(JSON.parse(post.body)).sort()).toEqual([
+      "ciphertext",
+      "client_pubkey",
+      "nonce",
+      "payload_type",
+      "v",
+    ]);
+    expect(post.body).not.toContain("secret");
+  });
+
+  it("sends nothing to a look-alike of a checked server", async () => {
+    const { enclave, server } = await checked();
+    const before = server.calls.length;
+    const bundle = bytes("x");
+    await expect(sendBundle({ ...enclave } as VerifiedEnclave, bundle)).rejects.toThrow("nothing was sent");
+    expect(server.calls.length).toBe(before);
+    expect(bundle[0]).toBe(0);
+  });
+
+  it.each([
+    [409, "already"],
+    [404, "gone"],
+    [410, "gone"],
+    [400, "rejected"],
+    [500, "rejected"],
+  ])("HTTP %s is %s", async (status, failure) => {
+    const { enclave } = await checked({ completeStatus: status });
+    expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure, status });
+  });
+
+  it("refuses a 200 without a well-formed token", async () => {
+    const { enclave } = await checked({ completeBody: '{"v":1}' });
+    expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure: "rejected", status: 200 });
+  });
+
+  it("says unreachable when the request gets no answer", async () => {
+    const { enclave } = await checked();
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure: "unreachable" });
+  });
+});
+
+describe("the way back", () => {
+  it("goes to the checked host", () => {
+    expect(continueUrl(TARGET, MOCK_CONTINUE_TOKEN)).toBe(
+      `https://${MOCK_HOST}/oauth/authorize/continue?cs=${MOCK_CS}&ct=${MOCK_CONTINUE_TOKEN}`,
+    );
+  });
+
+  it("takes only a token of 32 bytes", () => {
+    expect(parseContinueToken({ v: 1, continue_token: MOCK_CONTINUE_TOKEN })).toBe(MOCK_CONTINUE_TOKEN);
+    for (const body of [null, {}, { v: 2, continue_token: MOCK_CONTINUE_TOKEN }, { v: 1, continue_token: "abc" }]) {
+      expect(parseContinueToken(body)).toBeNull();
+    }
+  });
+});

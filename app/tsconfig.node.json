@@ -16,5 +16,5 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true
   },
-  "include": ["vite.config.ts"]
+  "include": ["vite.config.ts", "connect-csp.ts", "src/lib/connect/config.ts", "src/lib/connect/types.ts"]
 }
