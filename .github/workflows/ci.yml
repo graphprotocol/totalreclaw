@@ -619,8 +619,8 @@ jobs:
       - name: Lint (ruff check + format check)
         run: |
           cd enclave
-          ruff check src tests deploy
-          ruff format --check src tests deploy
+          ruff check src tests deploy image
+          ruff format --check src tests deploy image
       - name: Test
         run: cd enclave && python -m pytest tests/ -v
 

@@ -81,17 +81,26 @@ python -m deploy.app_compose make deploy/staging.example.json app-compose.json
 python -m deploy.app_compose check app-compose.json
 ```
 
-The inputs are the image with its digest, the id of the key service and the settings above that may differ. Image
+The inputs are the image with its digest, the private network of the machine's gateway, the id of the key service and
+the settings above that may differ. Image
 registry and host name are only in the inputs. `check` accepts only the exact bytes that `make` makes, so it refuses
-a variable from outside, a start script, public logs, a second container and an image without a digest.
+a variable from outside, a start script, public logs, another container and an image without a digest.
 `deploy/staging.example.json` holds made-up values.
+
+## The front door
+
+The measured file has a second container, nginx with `deploy/front.conf`. It gets the certificate itself (TLS-ALPN-01),
+so TLS ends inside the machine and nobody needs a password of the DNS. It limits connections and requests by the
+address that the machine's gateway names, cuts off slow headers, and writes no log of requests. It has no access to the
+socket of the machine or to the data.
 
 ## The image
 
 `image/build.sh <file>` builds the image of the staging server into a file and prints its digest. Base images, packages,
 crates and the embedding model are fixed by hash, and the image starts without a download. The workflow
 `enclave-image.yml` builds it on two machines and compares the digests, runs the tests with the packages of the image,
-and starts it from the measured file against a fake machine (`image/try.sh`). It uploads nothing.
+and starts it from the measured file against a fake machine, with a test certificate server and a
+stand-in for the gateway (`image/try.sh`, `image/try_front.py`). It uploads nothing.
 
 To take newer packages, run the command at the top of `image/run.lock` or `image/build.lock`.
 

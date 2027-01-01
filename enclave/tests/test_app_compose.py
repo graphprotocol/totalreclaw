@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,7 @@ import pytest
 from deploy.app_compose import ComposeError, Inputs, check, main, render
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "deploy" / "staging.example.json"
-EXAMPLE_HASH = "2da9ba697670681507ed4460edc9dc678538cfd297a944a0ad75d05745d7eea3"
+EXAMPLE_HASH = "a096ee577ebc7d92947e2c26a7134e32e9f753c9ee7a1dc5ac36bd165cd76351"
 
 
 def inputs(**change: Any) -> dict[str, Any]:
@@ -40,7 +41,13 @@ def test_the_bytes_are_the_ones_dstack_hashes() -> None:
     services = json.loads(document["docker_compose_file"])["services"]
     assert [name for name, one in services.items() if "dstack.sock" in json.dumps(one)] == ["enclave"]
     assert all("@sha256:" in one["image"] for one in services.values())
-    assert all("ports" not in one for one in services.values())
+    assert [(name, one["ports"]) for name, one in services.items() if "ports" in one] == [
+        ("front", ["443:8443"])
+    ]
+    assert document["port_policy"] == {"restrict_mode": True, "ports": [{"port": 443, "pp": True}]}
+    conf = services["front"]["environment"]["FRONT_CONF"]
+    assert "server_name enclave-staging.example.org;" in conf and "@" not in conf.replace("@sha256", "")
+    assert re.search(r"(?<!\$)\$(?!\$)", conf.replace("$$", "")) is None  # nothing for compose to fill in
 
 
 def test_a_file_that_the_script_made_is_good() -> None:
@@ -86,6 +93,11 @@ def test_the_helper_of_these_tests_changes_nothing_else() -> None:
         ("docker_compose_file", "services: {}"),
         ("compose.services.enclave.image", "ghcr.io/example/enclave:latest"),
         ("compose.services.enclave.user", "0:0"),
+        ("compose.services.enclave.ports", ["8080:8080"]),
+        ("compose.services.front.image", "docker.io/library/nginx:latest"),
+        ("compose.services.front.environment.FRONT_CONF", "set_real_ip_from 172.16.0.0/12;"),
+        ("compose.services.front.volumes", ["/var/run/dstack.sock:/var/run/dstack.sock"]),
+        ("port_policy", None),
         ("compose.services.enclave.read_only", False),
         ("compose.services.enclave.privileged", True),
         ("compose.services.enclave.env_file", ".env"),
@@ -121,6 +133,10 @@ def test_the_same_content_in_other_bytes_is_refused() -> None:
         {"key_provider_id": ""},
         {"key_provider_id": "xyz"},
         {"more": 1},
+        {"gateway_network": "0.0.0.0/0"},
+        {"gateway_network": "8.8.8.0/24"},
+        {"gateway_network": "10.0.0.1/8"},
+        {"gateway_network": None},
         {"environment": {"ENCLAVE_ENV": "prod"}},
         {"environment": {"ENCLAVE_COMPOSE_HASH": "0" * 64}},
         {"environment": {"ENCLAVE_DB_PATH": "/tmp/x"}},
