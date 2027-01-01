@@ -1,5 +1,6 @@
 {
   "image": "ghcr.io/example/enclave@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "gateway_network": "172.16.0.0/12",
   "key_provider_id": "3059301306072a8648ce3d020106082a8648ce3d030107034200",
   "environment": {
     "ENCLAVE_ENV": "staging",
