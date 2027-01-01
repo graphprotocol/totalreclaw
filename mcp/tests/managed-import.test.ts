@@ -353,7 +353,68 @@ describe('a long import goes on in the background', () => {
   test('a busy service only makes it wait', async () => {
     sendFails = (call) => (call <= 5 ? new RelayBusyError(30, 'https://relay.invalid') : null);
     expect(await both(many(3))).toMatchObject({ complete: true, imported: 3 });
-    expect(waits).toEqual([60_000, 60_000, 60_000, 60_000, 60_000]);
+    expect(waits).toEqual(Array(5 * 12).fill(5_000)); // a minute each time, in steps
+  });
+
+  /** A wait passes the time it asks for. */
+  const timed = (): ImportDeps => ({ ...deps(), sleep: async (ms) => void (waits.push(ms), (clock += ms)) });
+  const waited = () => waits.reduce((a, b) => a + b, 0);
+  const asks = (seconds: number) => new RelayBusyError(seconds, 'https://relay.invalid');
+  const yes = async (given: ImportDeps, at: string) => {
+    const preview = JSON.parse((await importOwnExport(given, { path: at })).content[0].text);
+    return { token: preview.confirm_token, out: JSON.parse((await importOwnExport(given, { path: at, confirm_token: preview.confirm_token })).content[0].text) };
+  };
+
+  test.each([
+    ['as long as it asks', 1_800, 1_800_000],
+    ['65 minutes at most at a time', 7_200, 3_900_000],
+  ])('it waits %s', async (_what, asked, ms) => {
+    sendFails = (call) => (call === 1 ? asks(asked) : null);
+    expect((await yes(timed(), many(3))).out).toMatchObject({ complete: true, imported: 3 });
+    expect(waited()).toBe(ms);
+    expect(new Set(sent.map((p) => p.id)).size).toBe(3);
+  });
+
+  test('it goes on however often it is asked to wait', async () => {
+    sendFails = (call) => (call <= 40 ? asks(1_800) : null);
+    expect((await yes(timed(), many(3))).out).toMatchObject({ complete: true, imported: 3 });
+  });
+
+  test('during a long wait: the status says how many are in and when, and a second yes starts nothing', async () => {
+    plan = { tier: 'pro', limit: 3000, used: 0 };
+    sendFails = (call) => (call === 2 ? asks(1_800) : null);
+    let wake = (): void => {};
+    const given: ImportDeps = {
+      ...deps(),
+      answerAfter: () => new Promise<void>((r) => setTimeout(r, 30)),
+      sleep: () => new Promise<void>((r) => { wake = r; }),
+    };
+    const at = file(Array.from({ length: 30 }, (_v, i) => fact(i, { text: `Fact number ${i}. ${'zzz '.repeat(400)}` })));
+    const { token, out } = await yes(given, at);
+    expect(out).toMatchObject({ running: true, total: 30 });
+    expect(out.imported).toBeGreaterThan(0);
+    expect(out.message).toContain(`(${out.imported} imported so far)`);
+    expect(out.message).toContain('the import goes on by itself in about 30 minutes');
+    for (const args of [{}, { path: at, confirm_token: token }, { path: at }]) {
+      const again = JSON.parse((await importOwnExport(given, args)).content[0].text);
+      expect(again).toMatchObject({ running: true, imported: out.imported });
+    }
+    expect(sends).toBe(2);
+    const stopped = JSON.parse((await importOwnExport(given, { stop: true })).content[0].text);
+    expect(stopped).toMatchObject({ stopped: 'user', imported: out.imported });
+    wake();
+  });
+
+  test('an app closed during a long wait ends it within a step, and the file goes on later', async () => {
+    sendFails = (call) => (call === 1 ? asks(1_800) : null);
+    const given: ImportDeps = { ...timed(), sleep: async (ms) => void (waits.push(ms), (closed = true)) };
+    const at = many(3);
+    expect((await yes(given, at)).out).toMatchObject({ stopped: 'closed', imported: 0, finished: false });
+    expect(waits).toEqual([5_000]);
+    closed = false;
+    clearImportTokens();
+    clock += 61_000;
+    expect((await yes(timed(), at)).out).toMatchObject({ complete: true, imported: 3 });
   });
 
   test.each([
@@ -827,7 +888,7 @@ describe('a run makes the checks of its start again before every send', () => {
     const given: ImportDeps = { ...deps(), answerAfter: () => new Promise<void>((r) => setTimeout(r, 30)),
       sleep: () => new Promise<void>((r) => { wake = r; }) };
     const out = await go(given, many(3));
-    expect(out.message).toContain('it is waiting and will go on');
+    expect(out.message).toContain('the import goes on by itself in about a minute');
     expect(out.message).toContain('closing the app stops it');
     wake();
     await new Promise<void>((r) => setTimeout(r, 30));

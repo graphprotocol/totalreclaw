@@ -677,6 +677,20 @@ const listUnreadable = (deps: OwnImportDeps): boolean => {
   return !!(deps.forgotten.cannotRead || deps.forgotten.unreadable);
 };
 
+/** A busy service only makes the run wait, as long as it asks, within these bounds. */
+const SHORTEST_BUSY_WAIT_MS = 60 * 1000;
+const LONGEST_BUSY_WAIT_MS = 65 * 60 * 1000;
+const BUSY_STEP_MS = 5 * 1000;
+
+/** How long the busy answer behind `err` asks for, in seconds; undefined when it is no busy answer. */
+function busyFor(err: unknown): number | undefined {
+  for (let e = err, depth = 0; e instanceof Error && depth < 10; e = e.cause, depth++) {
+    const s = (e as { busyForS?: unknown }).busyForS;
+    if (typeof s === 'number') return s;
+  }
+  return undefined;
+}
+
 /** Writes `items` in order until done or nothing more can be saved. */
 async function write(
   deps: OwnImportDeps, lock: ImportLock, items: Item[], drop: Sorted['drop'], sends: ReturnType<typeof watchSends>,
@@ -697,6 +711,21 @@ async function write(
       queue.push(next);
       out.firsts.push(next);
       return;
+    }
+  };
+  /** Waits in steps, so that the claim on the import stays alive. */
+  const sitOutBusy = async (seconds: number): Promise<void> => {
+    let left = Math.min(Math.max(seconds * 1000, SHORTEST_BUSY_WAIT_MS), LONGEST_BUSY_WAIT_MS);
+    const minutes = Math.ceil(left / 60_000);
+    deps.say(
+      `The service is busy. ${out.stored} of ${items.length} memories are stored; the import goes on by itself in ` +
+        `${minutes <= 1 ? 'about a minute' : `about ${minutes} minutes`}. Keep this terminal open. ` +
+        'Ctrl-C stops it: run the same import again to go on.',
+    );
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    for (; left > 0 && lock.stillMine(); left -= BUSY_STEP_MS) {
+      lock.progress();
+      await sleep(Math.min(BUSY_STEP_MS, left));
     }
   };
   let again = 0;
@@ -806,6 +835,13 @@ async function write(
     again = 0;
     if (error !== undefined) {
       const why = deps.cannotSave();
+      const busy = busyFor(error);
+      // Nothing of this part is stored or on its way: it is tried again later.
+      if (busy !== undefined && !why && !(sent && submitOutcome(error) === 'unknown')) {
+        queue.unshift(...sending);
+        await sitOutBusy(busy);
+        continue;
+      }
       // One error for several memories does not say which one was refused.
       if (payloads.length === 1 && isRefusedWrite(error) && !why) {
         out.cannotStore += payloads.length;
@@ -837,6 +873,13 @@ async function write(
         // Refused for what they hold: the rest of the file goes on.
         out.cannotStore += refused.size;
         sending.forEach((item, i) => { if (refused.has(payloads[i])) giveUp(item); });
+        const busy = busyFor((result as { cause?: unknown }).cause);
+        if (rest > 0 && busy !== undefined && !why) {
+          // What is not stored, not under way and not refused is tried again later.
+          queue.unshift(...sending.filter((_item, i) => !went.has(payloads[i]) && !refused.has(payloads[i])));
+          await sitOutBusy(busy);
+          continue;
+        }
         if (rest > 0 || unsure > 0) {
           out.notStored += rest;
           out.stopped = why ?? whyFailed((result as { cause?: unknown }).cause);

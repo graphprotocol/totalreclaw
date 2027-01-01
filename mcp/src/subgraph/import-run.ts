@@ -35,11 +35,13 @@ const ANSWER_AFTER_MS = 40 * 1000;
 /** Failed batches in a row before it gives up, and the wait after the first. */
 const MAX_FAILURES = 3;
 const FAILURE_WAIT_MS = 10 * 1000;
-/** A busy service (429) only makes it wait, this often and this long. */
-const BUSY_WAIT_MS = 60 * 1000;
-const MAX_BUSY_WAITS = 30;
+/** A busy service only makes it wait, as long as it asks, within these bounds. */
+const SHORTEST_BUSY_WAIT_MS = 60 * 1000;
+const LONGEST_BUSY_WAIT_MS = 65 * 60 * 1000;
+/** A long wait goes in steps, so that a closed app ends it. */
+const WAIT_STEP_MS = 5 * 1000;
 
-export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'busy' | 'failed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user' | 'refused' | 'other_sending';
+export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'failed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user' | 'refused' | 'other_sending';
 
 export interface Written {
   stored: number;
@@ -77,6 +79,8 @@ export interface ImportJob {
   settling?: boolean;
   /** Who else sends, from the moment the wait ended. */
   sends?: ReturnType<typeof watchSends>;
+  /** When it goes on after a busy service, while it waits for that. */
+  goesOnAt?: number;
   /** Ends a pause at once. */
   wake?: () => void;
   /** The last answer, once it has ended. */
@@ -272,6 +276,12 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     if (deps.closed?.()) job.stop ??= 'closed';
     return job.stop !== undefined;
   };
+  const sitOutBusy = async (seconds: number): Promise<void> => {
+    let left = Math.min(Math.max(seconds * 1000, SHORTEST_BUSY_WAIT_MS), LONGEST_BUSY_WAIT_MS);
+    job.goesOnAt = (deps.now ?? Date.now)() + left;
+    for (; left > 0 && !stopAsked(); left -= WAIT_STEP_MS) await pause(Math.min(WAIT_STEP_MS, left));
+    job.goesOnAt = undefined;
+  };
   const out: Written = {
     stored: 0, forgottenMeanwhile: 0, notStored: 0, cannotStore: 0, unconfirmed: 0, left: 0,
     forgotten: [], alreadyThere: 0, otherDetails: 0, notConfirmed: 0, promoted: [], leftOut: [],
@@ -293,7 +303,6 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
   };
   let maxBytes = IMPORT_BATCH_BYTES;
   let failures = 0;
-  let busyWaits = 0;
   /** Single memories refused in a row: two mean it is not the memory. */
   let refusals = 0;
   while (queue.length > 0 && !stopAsked()) {
@@ -479,7 +488,6 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     }
     if (error === undefined) {
       failures = 0;
-      busyWaits = 0;
       continue;
     }
     deps.log(`[import] a batch failed (${shortErrorMessage(error)})`);
@@ -507,8 +515,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     } else if (isQuotaExceededError(error)) {
       out.stopped = 'quota_exceeded';
     } else if (busyIn(error)) {
-      if (++busyWaits > MAX_BUSY_WAITS) out.stopped = 'busy';
-      else await pause(BUSY_WAIT_MS);
+      if (queue.length > 0) await sitOutBusy(busyIn(error)!.retryAfterS);
     } else if (++failures >= MAX_FAILURES) {
       out.stopped = 'failed';
     } else if (queue.length > 0) {

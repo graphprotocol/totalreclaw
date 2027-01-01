@@ -142,6 +142,9 @@ export async function rpcRequest(opts: {
   return (await res.json()) as RpcEnvelope;
 }
 
+/** About how long all the retries of {@link rpcWithRetry} take together. */
+const RETRY_WINDOW_S = 135;
+
 /**
  * Wrap a JSON-RPC call with exponential backoff for HTTP 429 (rate limit)
  * responses from Pimlico. Max 5 retries with 5s base delay, doubling each
@@ -216,8 +219,9 @@ export async function rpcWithRetry(opts: {
       return json.result;
     }
 
-    // HTTP-level 429 — retry with backoff
-    if (resp.status === 429 && attempt <= maxRetries) {
+    // HTTP-level 429 — retry with backoff, unless the wait named is past all the retries
+    const askedS = resp.status === 429 ? Number(resp.headers?.get?.('retry-after')) : NaN;
+    if (resp.status === 429 && attempt <= maxRetries && !(askedS > RETRY_WINDOW_S)) {
       const delay = Math.min(Math.pow(2, attempt - 1) * baseDelay, maxDelay) + Math.floor(Math.random() * 1000);
       console.error(`Pimlico rate limited, retrying in ${delay}ms (attempt ${attempt}/${maxRetries})...`);
       await new Promise(r => setTimeout(r, delay));
@@ -239,7 +243,9 @@ export async function rpcWithRetry(opts: {
       : null;
     const quota = QUOTA_TEXT.test(JSON.stringify(refusal ?? '')) ? ' quota_exceeded' : '';
     if (resp.status >= 500) throw serverDown(resp.status, opts.method);
-    throw new Error(`Relay returned HTTP ${resp.status}${quota} for ${opts.method}`);
+    const refused = new Error(`Relay returned HTTP ${resp.status}${quota} for ${opts.method}`);
+    // A busy service: a run that can wait reads how long from here.
+    throw resp.status === 429 ? Object.assign(refused, { busyForS: askedS > 0 ? askedS : 0 }) : refused;
   }
 
   // Should not be reached, but satisfies TypeScript

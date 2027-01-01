@@ -527,8 +527,13 @@ const refuseRunning = (job: ImportJob): ImportResult =>
     `Another import is running (${job.stored} of ${job.total}). Only one at a time: wait for it, then import this file.`,
   );
 
+function inAbout(ms: number): string {
+  const minutes = Math.ceil(ms / 60_000);
+  return minutes <= 1 ? 'about a minute' : `about ${minutes} minutes`;
+}
+
 /** The answer while the import goes on. Its first words say that it has not ended. */
-function progress(job: ImportJob): ImportResult {
+function progress(job: ImportJob, now: number): ImportResult {
   const left = job.total - job.stored;
   return answer({
     success: true,
@@ -543,7 +548,9 @@ function progress(job: ImportJob): ImportResult {
       'Keep the app open until it is done (closing the app stops it); if it stops, import the same file again: ' +
       'what is already there is not stored again. ' +
       (job.settling ? 'Waiting a moment until the last import is visible. ' : '') +
-      (job.waiting ? 'The service is busy or a send failed: it is waiting and will go on. ' : '') +
+      (job.goesOnAt !== undefined
+        ? `The service is busy: the import goes on by itself in ${inAbout(job.goesOnAt - now)}. `
+        : job.waiting ? 'The service is busy or a send failed: it is waiting and will go on. ' : '') +
       'Do not tell the user it is done. Call totalreclaw_import with no arguments for progress, or with stop: true to stop it.',
   });
 }
@@ -552,7 +559,6 @@ const STOPPED: Record<string, string> = {
   user: 'Stopped as you asked.',
   other_sending: 'Stopped: another program goes on sending an import. Wait for it, then import the same file again later.',
   quota_exceeded: "Stopped: this month's limit is reached.",
-  busy: 'Stopped: the service stayed busy.',
   failed: 'Stopped after 3 failed tries.',
   refused: 'The memory service refused the memories. Try again later.',
   lock_lost: 'Stopped: another program took over the import.',
@@ -636,7 +642,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
           return refuseRunning(job);
         }
       }
-      return progress(job);
+      return progress(job, (deps.now ?? Date.now)());
     }
     if (noFile || (given === job.token && !asksYes)) return job.result;
   }
@@ -759,7 +765,7 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
 
   // One start per yes and one import at a time: nothing waits between here and the job.
   const other = currentImport();
-  if (other && !other.result) return other.digest === digest ? progress(other) : refuseRunning(other);
+  if (other && !other.result) return other.digest === digest ? progress(other, now()) : refuseRunning(other);
   if (!tokens.has(given)) return refuse('confirmation_used', 'This yes was already used. Show the preview again and ask.');
   const finish = (written: Written): ImportResult => {
     sorted.forgotten.push(...written.forgotten);
@@ -914,5 +920,5 @@ export async function importOwnExport(deps: ImportDeps, args: Record<string, unk
   // No yes given before this run starts anything after it.
   for (const [key, value] of tokens) if (value.digest === digest) tokens.delete(key);
   await waitForImport(deps, started);
-  return started.result ?? progress(started);
+  return started.result ?? progress(started, now());
 }
