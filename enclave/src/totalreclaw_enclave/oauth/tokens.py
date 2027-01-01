@@ -1,20 +1,22 @@
 """Access and refresh tokens (RFC 6749 §4.1.3 and §6; RFC 7009; RFC 8707).
 
-* **Connection (grant)**: everything issued from one authorization code shares a
-  ``grant_id`` and ``grant_started_at``. It ends at the latest
-  ``grant_max_age_s`` after it started; a refresh does not extend that.
-* **Access token**: 1 h; bound to one vault, one client, a scope set and the
-  MCP resource. Looked up by ``resolver.StoreTokenResolver``.
+* **Connection (grant)**: one signed row per authorization code (``grants.py``).
+  It names the vault, the client and the two newest refresh tokens, and ends with
+  one write. It ends at the latest ``grant_max_age_s`` after it started; a refresh
+  does not extend that.
+* **Access token**: 1 h; belongs to one connection. Looked up by
+  ``resolver.StoreTokenResolver``.
 * **Refresh token**: every use replaces it with the next one, which lives 90
   days from now. The next tokens are calculated from the presented one
   (``credentials.next_tokens``).
 * **Repeat**: a host that did not get the answer sends the same refresh token
   again. Within ``REFRESH_REPEAT_S`` it gets the same tokens once more, if it is
   the same client and the next refresh token was not used yet.
-* **Reuse**: any other use of a replaced refresh token ends the connection. So do
-  a refresh token whose row is gone, a refresh token from another client, an
-  authorization code that is presented a second time, and the revocation of a
-  refresh token.
+* **Reuse**: any other refresh token of the connection ends it. So do a refresh
+  token from another client, an authorization code that is presented a second
+  time, and the revocation of the refresh token.
+* **Limits**: ``MAX_REFRESHES_PER_HOUR`` for each connection (``429``, the
+  connection stays) and ``MAX_CONNECTIONS_PER_VAULT``.
 
 All rows are signed (``rows.py``). Every check, the audit row and the "last used"
 mark of the client are in one ``Database.run`` transaction: if one cannot be
@@ -46,8 +48,11 @@ from totalreclaw_enclave.oauth.credentials import (
     refresh_grant_id,
     sha256_hex,
 )
+from totalreclaw_enclave.oauth.grants import GRANTS, TOKENS, grant_problem
 from totalreclaw_enclave.oauth.policy import (
     ACCESS_TOKEN_TTL_S,
+    MAX_CONNECTIONS_PER_VAULT,
+    MAX_REFRESHES_PER_HOUR,
     REFRESH_REPEAT_S,
     REFRESH_TOKEN_IDLE_TTL_S,
     format_scopes,
@@ -57,31 +62,36 @@ from totalreclaw_enclave.rows import Row, SignedRows
 if TYPE_CHECKING:
     from totalreclaw_enclave.deps import Sealer
 
-TOKENS: Final = "tokens"
 CODES: Final = "auth_codes"
-GrantErrorCode = Literal["invalid_grant", "invalid_target", "invalid_scope"]
-# Expired, replaced or revoked rows are deleted this long after.
-TOKEN_ROW_RETENTION_S: Final = 86400
+GrantErrorCode = Literal["invalid_grant", "invalid_target", "invalid_scope", "temporarily_unavailable"]
+# The row of an ended or expired connection is deleted this long after.
+GRANT_ROW_RETENTION_S: Final = 86400
+_HOUR_S: Final = 3600
 
 _DESCRIPTIONS: Final[dict[str, str]] = {
     "invalid_grant": "The authorization grant is invalid, expired, revoked or was issued to another client.",
     "invalid_target": "resource must be this server's MCP endpoint.",
     "invalid_scope": "The requested scope exceeds the scope originally granted.",
+    "temporarily_unavailable": "Too many refreshes of this connection. Try again later.",
 }
 
 
 class TokenGrantError(SafeMessageError):
     """A refused grant. ``error`` is the RFC 6749 §5.2 code; ``reason`` a log-safe slug.
 
-    ``grant_ended`` is set when this refusal ended a connection.
+    ``grant_ended`` is set when this refusal ended a connection. With
+    ``retry_after`` (seconds) the answer is ``429`` and the connection stays.
     """
 
-    def __init__(self, error: GrantErrorCode, reason: str, *, grant_ended: bool = False) -> None:
+    def __init__(
+        self, error: GrantErrorCode, reason: str, *, grant_ended: bool = False, retry_after: int | None = None
+    ) -> None:
         super().__init__(_DESCRIPTIONS[error])
         self.error: GrantErrorCode = error
         self.description = _DESCRIPTIONS[error]
         self.reason = reason
         self.grant_ended = grant_ended
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,15 +115,6 @@ class IssuedTokens:
 @dataclass(frozen=True, slots=True)
 class Revocation:
     kind: Literal["access", "refresh"]
-
-
-@dataclass(frozen=True, slots=True)
-class _Grant:
-    grant_id: str
-    started_at: int
-    vault_id: str
-    client_id: str
-    resource: str
 
 
 class TokenService:
@@ -141,56 +142,46 @@ class TokenService:
         return outcome
 
     def end_grant(self, conn: sqlite3.Connection, grant_id: str, reason: str) -> bool:
-        """Revoke every token of the connection. ``False`` if there is no such connection."""
-        now = self._clock.now()
-        rows = self._rows.read(conn, TOKENS, "grant_id = ?", (grant_id,))
-        live = [row for row in rows if row["revoked_at"] is None]
-        for row in live:
-            self._rows.update(conn, TOKENS, row, revoked_at=now)
-        if live:
-            self._audit.write(
-                conn, "oauth.grant.ended", vault_id=rows[0]["vault_id"], details={"reason": reason}
-            )
-        return bool(rows)
+        """End the connection. ``False`` if there is no such connection, or it had ended."""
+        grant = self._rows.read_one(conn, GRANTS, grant_id)
+        if grant is None or grant["ended_at"] is not None:
+            return False
+        self._rows.update(conn, GRANTS, grant, ended_at=self._clock.now())
+        self._audit.write(conn, "oauth.grant.ended", vault_id=grant["vault_id"], details={"reason": reason})
+        return True
+
+    def _make_room(self, conn: sqlite3.Connection, vault_id: str, now: int) -> None:
+        live = self._rows.read(
+            conn, GRANTS, {"vault_id": vault_id}, "ended_at IS NULL AND expires_at > :now", {"now": now}
+        )
+        surplus = len(live) - MAX_CONNECTIONS_PER_VAULT + 1
+        for grant in sorted(live, key=lambda row: row["refreshed_at"])[: max(0, surplus)]:
+            self.end_grant(conn, grant["grant_id"], "too_many_connections")
+
+    def _refresh_expires_at(self, started_at: int, now: int) -> int:
+        return min(now + REFRESH_TOKEN_IDLE_TTL_S, started_at + self._max_age_s)
 
     def _issue(
-        self,
-        conn: sqlite3.Connection,
-        grant: _Grant,
-        tokens: tuple[str, str],
-        *,
-        scopes: str,
-        rotated_from: str | None,
-        event: str,
+        self, conn: sqlite3.Connection, grant: Row, tokens: tuple[str, str], *, event: str
     ) -> IssuedTokens:
+        """Write the access token of ``grant`` and answer with both tokens."""
         now = self._clock.now()
-        ends_at = grant.started_at + self._max_age_s
         access, refresh = tokens
-        access_expires_at = min(now + ACCESS_TOKEN_TTL_S, ends_at)
-        for token, kind, expires_at in (
-            (access, "access", access_expires_at),
-            (refresh, "refresh", min(now + REFRESH_TOKEN_IDLE_TTL_S, ends_at)),
-        ):
-            self._rows.insert(
-                conn,
-                TOKENS,
-                {
-                    "token_hash": sha256_hex(token),
-                    "kind": kind,
-                    "grant_id": grant.grant_id,
-                    "grant_started_at": grant.started_at,
-                    "vault_id": grant.vault_id,
-                    "client_id": grant.client_id,
-                    "scopes": scopes,
-                    "resource": grant.resource,
-                    "created_at": now,
-                    "expires_at": expires_at,
-                    "rotated_from": rotated_from,
-                },
-            )
-        touch_client(conn, grant.client_id, now)
-        self._audit.write(conn, event, vault_id=grant.vault_id)
-        return IssuedTokens(access, refresh, access_expires_at - now, scopes)
+        expires_at = min(now + ACCESS_TOKEN_TTL_S, grant["started_at"] + self._max_age_s)
+        self._rows.insert(
+            conn,
+            TOKENS,
+            {
+                "token_hash": sha256_hex(access),
+                "grant_id": grant["grant_id"],
+                "scopes": grant["scopes"],
+                "created_at": now,
+                "expires_at": expires_at,
+            },
+        )
+        touch_client(conn, grant["client_id"], now)
+        self._audit.write(conn, event, vault_id=grant["vault_id"])
+        return IssuedTokens(access, refresh, expires_at - now, grant["scopes"])
 
     async def exchange_code(
         self, *, code: str, client_id: str, redirect_uri: str, code_verifier: str, resource: str | None
@@ -220,15 +211,27 @@ class TokenService:
             if not pkce_s256_matches(code_verifier, row["code_challenge"]):
                 return TokenGrantError("invalid_grant", "pkce_mismatch")
             grant_id = new_grant_id()
+            refresh_token = new_refresh_token(grant_id)
+            grant = {
+                "grant_id": grant_id,
+                "vault_id": row["vault_id"],
+                "client_id": row["client_id"],
+                "scopes": row["scopes"],
+                "resource": row["resource"],
+                "started_at": now,
+                "refresh_hash": sha256_hex(refresh_token),
+                "refreshed_at": now,
+                "hour_started_at": now,
+                "hour_count": 0,
+                "expires_at": self._refresh_expires_at(now, now),
+                "ended_at": None,
+            }
+            if grant_problem(conn, self._rows, grant, now, self._max_age_s) is not None:
+                return TokenGrantError("invalid_grant", "vault_stopped")
+            self._make_room(conn, row["vault_id"], now)
             self._rows.update(conn, CODES, row, grant_id=grant_id)
-            return self._issue(
-                conn,
-                _Grant(grant_id, now, row["vault_id"], row["client_id"], row["resource"]),
-                (new_access_token(), new_refresh_token(grant_id)),
-                scopes=row["scopes"],
-                rotated_from=None,
-                event="oauth.grant.started",
-            )
+            self._rows.insert(conn, GRANTS, grant)
+            return self._issue(conn, grant, (new_access_token(), refresh_token), event="oauth.grant.started")
 
         return await self._run(tx)
 
@@ -249,115 +252,134 @@ class TokenService:
                     "invalid_grant", reason, grant_ended=self.end_grant(conn, grant_id, reason)
                 )
 
-            row = self._rows.read_one(conn, TOKENS, token_hash)
-            if row is None or row["kind"] != "refresh" or row["grant_id"] != grant_id:
-                refused = end("refresh_reuse")
-                return refused if refused.grant_ended else TokenGrantError("invalid_grant", "unknown_refresh")
-            if row["revoked_at"] is not None:
-                return end("refresh_reuse")
-            if row["client_id"] != client_id:
+            grant = self._rows.read_one(conn, GRANTS, grant_id)
+            if grant is None:
+                return TokenGrantError("invalid_grant", "unknown_refresh")
+            problem = grant_problem(conn, self._rows, grant, now, self._max_age_s)
+            if problem is not None:
+                return TokenGrantError("invalid_grant", problem)
+            if grant["client_id"] != client_id:
                 return end("client_mismatch")
-            # The second: the maximum age can have been lowered since.
-            if min(row["expires_at"], row["grant_started_at"] + self._max_age_s) <= now:
-                return TokenGrantError("invalid_grant", "refresh_expired")
-            if resource is not None and resource != row["resource"]:
+            if token_hash not in (grant["refresh_hash"], grant["previous_hash"]):
+                return end("refresh_reuse")
+            if resource is not None and resource != grant["resource"]:
                 return TokenGrantError("invalid_target", "resource_mismatch")
             following = next_tokens(self._sealer, refresh_token, grant_id)
-            if row["rotated_at"] is not None:
-                return self._repeat(conn, row, following, scopes) or end("refresh_reuse")
-            granted = frozenset(row["scopes"].split())
+            if token_hash != grant["refresh_hash"]:
+                return self._repeat(conn, grant, following, scopes) or end("refresh_reuse")
+            granted = frozenset(grant["scopes"].split())
             wanted = granted if scopes is None else scopes
             if not wanted <= granted:
                 return TokenGrantError("invalid_scope", "scope_widening")
-            self._rows.update(conn, TOKENS, row, rotated_at=now)
-            return self._issue(
+            hour = {"hour_started_at": grant["hour_started_at"], "hour_count": grant["hour_count"] + 1}
+            if now >= hour["hour_started_at"] + _HOUR_S:
+                hour = {"hour_started_at": now, "hour_count": 1}
+            if hour["hour_count"] > MAX_REFRESHES_PER_HOUR:
+                return TokenGrantError(
+                    "temporarily_unavailable",
+                    "too_many_refreshes",
+                    retry_after=hour["hour_started_at"] + _HOUR_S - now,
+                )
+            grant = self._rows.update(
                 conn,
-                _Grant(grant_id, row["grant_started_at"], row["vault_id"], row["client_id"], row["resource"]),
-                following,
+                GRANTS,
+                grant,
                 scopes=format_scopes(wanted),
-                rotated_from=token_hash,
-                event="oauth.refresh.ok",
+                refresh_hash=sha256_hex(following[1]),
+                previous_hash=token_hash,
+                refreshed_at=now,
+                repeated_at=None,
+                expires_at=self._refresh_expires_at(grant["started_at"], now),
+                **hour,
             )
+            return self._issue(conn, grant, following, event="oauth.refresh.ok")
 
         return await self._run(tx)
 
     def _repeat(
-        self, conn: sqlite3.Connection, row: Row, following: tuple[str, str], scopes: frozenset[str] | None
+        self, conn: sqlite3.Connection, grant: Row, following: tuple[str, str], scopes: frozenset[str] | None
     ) -> IssuedTokens | None:
-        """The tokens that this refresh token already gave, once more, or ``None``."""
+        """The tokens that the previous refresh token already gave, once more, or ``None``."""
         now = self._clock.now()
-        if row["repeated_at"] is not None or now - row["rotated_at"] > REFRESH_REPEAT_S:
+        if grant["repeated_at"] is not None or now - grant["refreshed_at"] > REFRESH_REPEAT_S:
             return None
-        access, refresh = (self._rows.read_one(conn, TOKENS, sha256_hex(token)) for token in following)
-        if access is None or refresh is None:
+        if scopes is not None and format_scopes(scopes) != grant["scopes"]:
             return None
-        if access["revoked_at"] is not None or refresh["revoked_at"] is not None:
+        access = self._rows.read_one(conn, TOKENS, sha256_hex(following[0]))
+        if access is None or access["revoked_at"] is not None:
             return None
-        if refresh["rotated_at"] is not None:
-            return None
-        if scopes is not None and format_scopes(scopes) != refresh["scopes"]:
-            return None
-        self._rows.update(conn, TOKENS, row, repeated_at=now)
-        self._audit.write(conn, "oauth.refresh.repeated", vault_id=row["vault_id"])
-        return IssuedTokens(*following, access["expires_at"] - now, refresh["scopes"])
+        self._rows.update(conn, GRANTS, grant, repeated_at=now)
+        self._audit.write(conn, "oauth.refresh.repeated", vault_id=grant["vault_id"])
+        return IssuedTokens(*following, access["expires_at"] - now, grant["scopes"])
 
     async def revoke(self, *, token: str, client_id: str) -> Revocation | None:
         """RFC 7009. A refresh token ends its connection; an access token only itself.
 
         Unknown tokens, and tokens of another client, change nothing (``None``).
         """
-        if ACCESS_TOKEN_RE.fullmatch(token):
-            kind: Literal["access", "refresh"] = "access"
-        elif refresh_grant_id(token) is not None:
-            kind = "refresh"
-        else:
+        token_hash, grant_id = sha256_hex(token), refresh_grant_id(token)
+        if grant_id is None and not ACCESS_TOKEN_RE.fullmatch(token):
             return None
-        token_hash = sha256_hex(token)
 
         def tx(conn: sqlite3.Connection) -> Revocation | None:
-            row = self._rows.read_one(conn, TOKENS, token_hash)
-            if row is None or row["kind"] != kind or row["client_id"] != client_id:
+            access = self._rows.read_one(conn, TOKENS, token_hash) if grant_id is None else None
+            if grant_id is None and access is None:
                 return None
-            if kind == "refresh":
-                self.end_grant(conn, row["grant_id"], "revoked_by_host")
-            elif row["revoked_at"] is None:
-                self._rows.update(conn, TOKENS, row, revoked_at=self._clock.now())
-            return Revocation(kind=kind)
+            grant = self._rows.read_one(conn, GRANTS, access["grant_id"] if access else grant_id)
+            if grant is None or grant["client_id"] != client_id:
+                return None
+            if access is not None:
+                if access["revoked_at"] is None:
+                    self._rows.update(conn, TOKENS, access, revoked_at=self._clock.now())
+                return Revocation(kind="access")
+            if token_hash not in (grant["refresh_hash"], grant["previous_hash"]):
+                return None
+            self.end_grant(conn, grant["grant_id"], "revoked_by_host")
+            return Revocation(kind="refresh")
 
         return await self._db.run(tx)
 
     async def sweep_vaults(self) -> int:
         """Delete the keys of every vault that no connection and no open sign-in uses. Returns the count.
 
-        The row of a stopped vault stays, without its keys: the stop must hold.
+        The row of a stopped vault stays, without its keys: the stop must hold. So
+        does a row that this server did not write: it could have been a stop.
         """
-        now = self._clock.now()
         unused = (
-            "vault_id NOT IN (SELECT vault_id FROM tokens WHERE revoked_at IS NULL AND expires_at > :now)"
+            "sealed_bundle <> x''"
+            " AND vault_id NOT IN (SELECT vault_id FROM grants WHERE ended_at IS NULL"
+            " AND expires_at > :now AND started_at + :max_age > :now)"
             " AND vault_id NOT IN (SELECT vault_id FROM auth_codes WHERE used = 0 AND expires_at > :now)"
             " AND vault_id NOT IN (SELECT vault_id FROM connect_sessions"
             " WHERE vault_id IS NOT NULL AND status = 'completed' AND expires_at > :now)"
         )
+        params = {"now": self._clock.now(), "max_age": self._max_age_s}
 
         def tx(conn: sqlite3.Connection) -> int:
-            gone = conn.execute(
-                f"DELETE FROM vaults WHERE stopped_at IS NULL AND {unused}", {"now": now}
-            ).rowcount
-            kept = self._rows.read(
-                conn, "vaults", f"stopped_at IS NOT NULL AND sealed_bundle <> x'' AND {unused}", {"now": now}
-            )
-            for row in kept:
+            found = self._rows.read(conn, "vaults", {}, unused, params)
+            for row in found:
+                if row["stopped_at"] is None:
+                    conn.execute("DELETE FROM vaults WHERE vault_id = ?", (row["vault_id"],))
+                    continue
                 self._rows.update(conn, "vaults", row, sealed_bundle=b"")
-            if gone or kept:
-                self._audit.write(conn, "vault.keys.deleted", details={"count": gone + len(kept)})
-            return int(gone) + len(kept)
+                for table in ("conversations", "ingest_queue", "usage_local"):
+                    conn.execute(f"DELETE FROM {table} WHERE vault_id = ?", (row["vault_id"],))
+            if found:
+                self._audit.write(conn, "vault.keys.deleted", details={"count": len(found)})
+            return len(found)
 
         return await self._db.run(tx)
 
     async def sweep(self) -> int:
-        """Delete tokens expired, replaced or revoked more than ``TOKEN_ROW_RETENTION_S`` ago."""
-        cutoff = self._clock.now() - TOKEN_ROW_RETENTION_S
-        return await self._db.execute(
-            "DELETE FROM tokens WHERE expires_at <= ? OR revoked_at <= ? OR rotated_at <= ?",
-            (cutoff, cutoff, cutoff),
-        )
+        """Delete expired access tokens, and connections that ended more than a day ago."""
+        now = self._clock.now()
+
+        def tx(conn: sqlite3.Connection) -> int:
+            tokens = conn.execute("DELETE FROM tokens WHERE expires_at <= ?", (now,)).rowcount
+            cutoff = now - GRANT_ROW_RETENTION_S
+            grants = conn.execute(
+                "DELETE FROM grants WHERE expires_at <= ? OR ended_at <= ?", (cutoff, cutoff)
+            ).rowcount
+            return int(tokens + grants)
+
+        return await self._db.run(tx)

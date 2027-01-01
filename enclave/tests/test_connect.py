@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import io
 import json
@@ -22,6 +23,7 @@ from tests.connect_page import (
 )
 from tests.oauth_support import (
     SEALER,
+    FixedAttestor,
     authorize_params,
     build_oauth_app,
     code_form,
@@ -32,7 +34,15 @@ from tests.oauth_support import (
 from tests.support import staging_env
 from totalreclaw_enclave.attestation import AttestorError, DevAttestor, attestor_for
 from totalreclaw_enclave.clock import FixedClock
-from totalreclaw_enclave.connect import MAX_COMPLETE_BYTES, bundle_aad, connect_subsystem
+from totalreclaw_enclave.connect import (
+    MAX_COMPLETE_BYTES,
+    MAX_QUOTES_WAITING,
+    PROOF_TTL_S,
+    Proofs,
+    Refused,
+    bundle_aad,
+    connect_subsystem,
+)
 from totalreclaw_enclave.deps import NotConfiguredError, build_deps
 from totalreclaw_enclave.logs import configure_logging
 from totalreclaw_enclave.oauth.policy import CONNECT_SESSION_TTL_S
@@ -123,9 +133,7 @@ def test_the_cookie_ends_with_the_sign_in(client: TestClient) -> None:
 def test_two_vaults_get_their_own_tokens(client: TestClient) -> None:
     connect(client, PHRASE_A)
     connect(client, PHRASE_B)
-    found = rows(
-        client, "SELECT DISTINCT t.vault_id, t.grant_id FROM tokens t JOIN vaults v USING (vault_id)"
-    )
+    found = rows(client, "SELECT vault_id, grant_id FROM grants JOIN vaults USING (vault_id)")
     assert len({row["vault_id"] for row in found}) == len({row["grant_id"] for row in found}) == 2
 
 
@@ -270,6 +278,7 @@ def test_only_the_connect_page_may_read_the_answers(client: TestClient, settings
     assert client.options(complete, headers={**ask, "Origin": "https://evil.test"}).status_code == 400
     back = client.get("/oauth/authorize/continue", headers={"Origin": settings.spa_origin})
     assert back.status_code == 400 and "access-control-allow-origin" not in back.headers
+    assert client.options(path, headers={"Origin": settings.spa_origin}).status_code == 405
 
 
 def test_a_stopped_vault_cannot_connect(client: TestClient, clock: FixedClock) -> None:
@@ -350,3 +359,76 @@ def test_the_dev_proof_is_for_dev_only(tmp_path: Any, dev_settings: Settings, cl
     subsystem = connect_subsystem(DevAttestor(dev_settings))
     with pytest.raises(NotConfiguredError):
         subsystem.routes(staging, build_deps(staging, clock=clock, sealer=SEALER))
+
+
+def test_an_altered_vault_row_stays_and_refuses(client: TestClient, clock: FixedClock) -> None:
+    connect(client, PHRASE_A)
+    deps = client.app.state.deps  # type: ignore[attr-defined]
+    assert client.portal is not None
+    client.portal.call(deps.db.execute, "UPDATE vaults SET last_seen_at = last_seen_at + 1")
+    clock.advance(366 * 86400)
+    assert client.portal.call(build_oauth_server(deps).tokens.sweep_vaults) == 0
+    for _ in range(2):
+        response = post_bundle(client, start(client)[0], bundle_of(PHRASE_A))
+        assert (response.status_code, response.json()) == (403, {"error": "vault_stopped"})
+    assert len(rows(client, "SELECT * FROM vaults")) == 1
+
+
+def test_an_altered_row_is_audited_although_the_request_is_refused(client: TestClient) -> None:
+    link, _verifier = start(client)
+    assert client.portal is not None
+    deps = client.app.state.deps  # type: ignore[attr-defined]
+    client.portal.call(deps.db.execute, "UPDATE connect_sessions SET expires_at = expires_at + 1")
+    assert client.get(f"/connect/{session_of(link)}/attestation").status_code == 404
+    assert len(rows(client, "SELECT * FROM audit_log WHERE event = 'db.row.refused'")) == 1
+
+
+def test_a_lowered_maximum_age_also_deletes_the_keys(settings: Settings, clock: FixedClock) -> None:
+    with browser(settings, clock) as client:
+        connect(client, PHRASE_A)
+    clock.advance(3 * 86400)
+    with browser(dataclasses.replace(settings, grant_max_age_days=2), clock) as client:
+        assert client.portal is not None
+        client.portal.call(build_oauth_server(client.app.state.deps).tokens.sweep_vaults)  # type: ignore[attr-defined]
+        assert rows(client, "SELECT * FROM vaults") == []
+
+
+def test_a_failed_proof_is_an_answer_that_the_page_can_read(
+    client: TestClient, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = f"/connect/{session_of(start(client)[0])}/attestation"
+
+    async def broken(*_args: object) -> None:
+        raise RuntimeError("no device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FixedAttestor, "quote", broken)
+        failed = client.get(path, headers={"Origin": settings.spa_origin})
+        assert (failed.status_code, failed.json()) == (503, {"error": "no_proof"})
+        assert failed.headers["access-control-allow-origin"] == settings.spa_origin
+    assert client.get(path).status_code == 200
+
+
+async def test_a_proof_is_made_once_and_the_line_has_an_end(clock: FixedClock) -> None:
+    proofs, go, made = Proofs(clock), asyncio.Event(), []
+
+    async def make() -> int:
+        made.append(1)
+        await go.wait()
+        return len(made)
+
+    same = [asyncio.create_task(proofs.get(b"one", make)) for _ in range(200)]
+    await asyncio.sleep(0)
+    others = [asyncio.create_task(proofs.get(b"%d" % n, make)) for n in range(MAX_QUOTES_WAITING - 1)]
+    await asyncio.sleep(0)
+    with pytest.raises(Refused) as info:
+        await proofs.get(b"another", make)
+    assert (info.value.status, info.value.reason) == (503, "busy")
+    go.set()
+    assert len(set(await asyncio.gather(*same))) == 1
+    await asyncio.gather(*others)
+    assert len(made) == MAX_QUOTES_WAITING
+    assert await proofs.get(b"one", make) and len(made) == MAX_QUOTES_WAITING
+    clock.advance(PROOF_TTL_S)
+    await proofs.get(b"one", make)
+    assert len(made) == MAX_QUOTES_WAITING + 1

@@ -216,19 +216,21 @@ async def test_a_full_store_drops_the_oldest_unused_client_and_never_a_connected
 
     connected = await register()
     await insert_vault(db, VAULT_A, clock.now())
-    token = {
-        "token_hash": "0" * 64,
-        "kind": "refresh",
+    now = clock.now()
+    grant = {
         "grant_id": "g",
-        "grant_started_at": clock.now(),
         "vault_id": VAULT_A,
         "client_id": connected,
         "scopes": "memory.read",
         "resource": "r",
-        "created_at": clock.now(),
-        "expires_at": clock.now() + 3600,
+        "started_at": now,
+        "refresh_hash": "0" * 64,
+        "refreshed_at": now,
+        "hour_started_at": now,
+        "hour_count": 0,
+        "expires_at": now + 3600,
     }
-    await db.run(lambda conn: signed_rows(db, clock).insert(conn, "tokens", token))
+    await db.run(lambda conn: signed_rows(db, clock).insert(conn, "grants", grant))
     others = [await register() for _ in range(5)]
     kept = {client_id for client_id in (connected, *others) if await clients.get(client_id) is not None}
     assert kept == {connected, *others[-3:]}
@@ -249,3 +251,13 @@ async def test_a_full_store_keeps_a_client_with_an_open_sign_in(db: Database, cl
         clock.advance(1)
         await clients.register(validate_registration(registration()))
     assert await clients.get(signing_in) is not None
+
+
+@pytest.mark.parametrize("change", ["redirect_uris = '7'", "metadata = '[]'", "metadata = 'x'"])
+async def test_a_client_row_that_is_not_ours_is_an_unknown_client(
+    db: Database, clock: FixedClock, change: str
+) -> None:
+    clients = registry(db, clock)
+    client_id = (await clients.register(validate_registration(registration())))["client_id"]
+    await db.execute(f"UPDATE oauth_clients SET {change}")
+    assert await clients.get(client_id) is None

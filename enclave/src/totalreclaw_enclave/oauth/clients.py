@@ -178,7 +178,9 @@ def _client_from_row(client_id: str, row: sqlite3.Row) -> OAuthClient | None:
     try:
         uris = json.loads(row["redirect_uris"])
         metadata = json.loads(row["metadata"])
-    except ValueError:
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(uris, list) or not isinstance(metadata, dict):
         return None
     allowed = tuple(uri for uri in uris if isinstance(uri, str) and redirect_uri_allowed(uri))
     if not allowed:
@@ -195,10 +197,10 @@ def _client_from_row(client_id: str, row: sqlite3.Row) -> OAuthClient | None:
     )
 
 
-# No live token and no open sign-in: a client that nobody uses.
+# No live connection and no open sign-in: a client that nobody uses.
 _UNCONNECTED: Final = (
-    "kind = 'dcr' AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.client_id = oauth_clients.client_id"
-    " AND t.revoked_at IS NULL AND t.expires_at > :now)"
+    "kind = 'dcr' AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.client_id = oauth_clients.client_id"
+    " AND g.ended_at IS NULL AND g.expires_at > :now)"
     " AND NOT EXISTS (SELECT 1 FROM connect_sessions s WHERE s.client_id = oauth_clients.client_id"
     " AND s.expires_at > :now)"
 )
@@ -257,7 +259,7 @@ class ClientRegistry:
         return body
 
     def _make_room(self, conn: sqlite3.Connection, now: int) -> None:
-        # The cheap count first: the exact one looks at the tokens of every client.
+        # The cheap count first: the exact one looks at the connections of every client.
         total = conn.execute("SELECT count(*) FROM oauth_clients WHERE kind = 'dcr'").fetchone()[0]
         if total < self._max_unconnected:
             return

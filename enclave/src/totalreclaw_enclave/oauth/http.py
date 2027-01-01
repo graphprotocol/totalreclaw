@@ -50,6 +50,9 @@ OAUTH_RESPONSE_HEADERS: Final[tuple[tuple[bytes, bytes], ...]] = (
 )
 _OVERRIDDEN: Final = frozenset(name for name, _ in OAUTH_RESPONSE_HEADERS)
 
+# No root or no database: 503, because nothing is wrong with the request.
+UNAVAILABLE: Final = (SealingError, DatabaseClosedError, sqlite3.OperationalError)
+
 Endpoint = Callable[[Request], Awaitable[Response]]
 
 
@@ -79,7 +82,7 @@ def oauth_route(path: str, endpoint: Endpoint, *, methods: Iterable[str]) -> Rou
     async def guarded(request: Request) -> Response:
         try:
             return await endpoint(request)
-        except (SealingError, DatabaseClosedError, sqlite3.OperationalError):
+        except UNAVAILABLE:
             logger.exception("oauth.unavailable")
             return oauth_error(
                 "temporarily_unavailable",

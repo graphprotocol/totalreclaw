@@ -85,6 +85,7 @@ def token_service(db: Database, clock: FixedClock, **kw: Any) -> TokenService:
 def token_resolver(
     db: Database, clock: FixedClock, *, resource: str = DEV_RESOURCE, **kw: Any
 ) -> StoreTokenResolver:
+    kw.setdefault("grant_max_age_s", MAX_AGE_S)
     return StoreTokenResolver(db, clock, signed_rows(db, clock), resource=resource, **kw)
 
 

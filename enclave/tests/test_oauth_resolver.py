@@ -166,7 +166,7 @@ async def test_without_the_root_the_lookup_raises_and_nothing_is_remembered(
     tokens = await issued(db, clock)
     sealer = EnclaveSealer(FixedRoot())
     rows = SignedRows(sealer, AuditLogger(db, clock))
-    resolver = StoreTokenResolver(db, clock, rows, resource=DEV_RESOURCE)
+    resolver = StoreTokenResolver(db, clock, rows, resource=DEV_RESOURCE, grant_max_age_s=3600)
     with pytest.raises(SealingNotReady):
         await resolver.resolve(tokens.access_token)
     await sealer.load()

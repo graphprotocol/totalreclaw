@@ -24,7 +24,8 @@ import re
 import secrets
 import sqlite3
 from base64 import urlsafe_b64decode, urlsafe_b64encode
-from collections.abc import Callable, Iterable, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
@@ -43,6 +44,7 @@ from totalreclaw_enclave.oauth.binding import browser_binding_from_headers, expi
 from totalreclaw_enclave.oauth.credentials import SESSION_ID_RE
 from totalreclaw_enclave.oauth.http import (
     JSON_MEDIA_TYPE,
+    UNAVAILABLE,
     Endpoint,
     loads_json_strict,
     media_type,
@@ -66,8 +68,11 @@ logger = logging.getLogger(__name__)
 REPORT_DATA_DOMAIN: Final = b"tr-connect-v1"
 PAYLOAD_TYPE: Final = "derived-bundle-v1"
 MAX_COMPLETE_BYTES: Final = 16 * 1024
-# A quote takes the machine some time; more requests wait.
+# A quote takes the machine some time; more requests wait, and above the second get 503.
 MAX_QUOTES_AT_ONCE: Final = 4
+MAX_QUOTES_WAITING: Final = 32
+MAX_PROOFS_KEPT: Final = 256
+PROOF_TTL_S: Final = 600
 _B64URL_32: Final = re.compile(r"[A-Za-z0-9_-]{43}")
 _B64URL_12: Final = re.compile(r"[A-Za-z0-9_-]{16}")
 _B64URL: Final = re.compile(r"[A-Za-z0-9_-]+")
@@ -164,10 +169,13 @@ class ConnectFlow:
     async def offer(self, session_id: str) -> Offer:
         """The one-time public key and nonce of an open session; made at the first call."""
 
-        def tx(conn: sqlite3.Connection) -> Offer:
-            row = self._open_session(conn, session_id)
+        def tx(conn: sqlite3.Connection) -> Offer | Refused:
+            try:
+                row = self._open_session(conn, session_id)
+            except Refused as exc:
+                return exc  # not raised here: the report of an altered row is kept
             if row["status"] != SESSION_PENDING:
-                raise Refused(410, "session_used")
+                return Refused(410, "session_used")
             if row["eph_pub"] is not None:
                 return Offer(row["eph_pub"], row["nonce"])
             pair = generate_gateway_keypair()
@@ -178,21 +186,39 @@ class ConnectFlow:
             )
             return offer
 
-        return await self._db.run(tx)
+        return _raised(await self._db.run(tx))
 
     async def complete(self, session_id: str, envelope: dict[str, str]) -> str:
-        """Store the keys and return the continue token. Raises ``Refused``."""
+        """Store the keys and return the continue token. Raises ``Refused``.
 
-        def pending_key(conn: sqlite3.Connection) -> bytes:
-            row = self._open_session(conn, session_id)
-            if row["status"] != SESSION_PENDING:
-                raise Refused(409, "already_connected")
-            if row["sealed_eph_priv"] is None:
-                raise Refused(400, "no_attestation_yet")
-            return bytes(row["sealed_eph_priv"])
+        One transaction from the first check to the last write: the one-time key
+        opens one envelope that is accepted, and no other.
+        """
 
-        sealed = await self._db.run(pending_key)
-        key = self._sealer.open_for_instance(sealed, aad=_key_aad(session_id))
+        def tx(conn: sqlite3.Connection) -> str | Refused:
+            try:
+                keys, known = self._check(conn, session_id, envelope)
+            except Refused as exc:
+                return exc
+            self._store(conn, keys, known)
+            token = self._sessions.complete(conn, session_id, keys.vault_id)
+            if token is None:  # the time ended just now; raised, so nothing is stored
+                raise Refused(404, "no_such_session")
+            self._audit.write(conn, "vault.keys.stored", vault_id=keys.vault_id)
+            return token
+
+        return _raised(await self._db.run(tx))
+
+    def _check(
+        self, conn: sqlite3.Connection, session_id: str, envelope: dict[str, str]
+    ) -> tuple[VaultKeys, Row | None]:
+        """The keys in ``envelope`` and the stored row of their vault. Writes nothing."""
+        row = self._open_session(conn, session_id)
+        if row["status"] != SESSION_PENDING:
+            raise Refused(409, "already_connected")
+        if row["sealed_eph_priv"] is None:
+            raise Refused(400, "no_attestation_yet")
+        key = self._sealer.open_for_instance(bytes(row["sealed_eph_priv"]), aad=_key_aad(session_id))
         try:
             plaintext = decrypt_pairing_payload(
                 key.decode("ascii"),
@@ -204,42 +230,65 @@ class ConnectFlow:
         except Exception:
             raise Refused(400, "not_readable") from None
         keys = check_bundle(plaintext, chain_id=self._chain_id, allow_owner_eoa=self._allow_owner_eoa)
-        bundle = self._sealer.seal_for_vault(keys.vault_id, keys.bundle, aad=bundle_aad(keys.vault_id))
-        now = self._clock.now()
-
-        def tx(conn: sqlite3.Connection) -> str:
-            self._store(conn, keys, bundle, now)
-            token = self._sessions.complete(conn, session_id, keys.vault_id)
-            if token is None:  # another request was first, or the time is over
-                raise Refused(409, "already_connected")
-            self._audit.write(conn, "vault.keys.stored", vault_id=keys.vault_id)
-            return token
-
-        return await self._db.run(tx)
-
-    def _store(self, conn: sqlite3.Connection, keys: VaultKeys, sealed: bytes, now: int) -> None:
         known = self._rows.read_one(conn, "vaults", keys.vault_id)
-        if known is not None:
-            if known["stopped_at"] is not None:
-                raise Refused(403, "vault_stopped")
-            self._rows.update(
-                conn, "vaults", known, sealed_bundle=sealed, signing_kind=keys.signing_kind, last_seen_at=now
-            )
-            return
-        if conn.execute("SELECT 1 FROM vaults WHERE vault_id = ?", (keys.vault_id,)).fetchone():
-            # A row that this server did not write. Nobody can tell whether it was a stop.
+        stored = conn.execute("SELECT 1 FROM vaults WHERE vault_id = ?", (keys.vault_id,)).fetchone()
+        # A row that this server did not write: nobody can tell whether it was a stop.
+        if known["stopped_at"] is not None if known is not None else stored is not None:
             raise Refused(403, "vault_stopped")
-        self._rows.insert(
-            conn,
-            "vaults",
-            {
-                "vault_id": keys.vault_id,
-                "sealed_bundle": sealed,
-                "signing_kind": keys.signing_kind,
-                "created_at": now,
-                "last_seen_at": now,
-            },
-        )
+        return keys, known
+
+    def _store(self, conn: sqlite3.Connection, keys: VaultKeys, known: Row | None) -> None:
+        now = self._clock.now()
+        sealed = self._sealer.seal_for_vault(keys.vault_id, keys.bundle, aad=bundle_aad(keys.vault_id))
+        values = {"sealed_bundle": sealed, "signing_kind": keys.signing_kind, "last_seen_at": now}
+        if known is not None:
+            self._rows.update(conn, "vaults", known, **values)
+        else:
+            self._rows.insert(conn, "vaults", {"vault_id": keys.vault_id, "created_at": now, **values})
+
+
+def _raised[T](result: T | Refused) -> T:
+    if isinstance(result, Refused):
+        raise result
+    return result
+
+
+class Proofs:
+    """What the attestor made, kept for a while and made once however many ask for it."""
+
+    def __init__(self, clock: Clock) -> None:
+        self._clock = clock
+        self._at_once = asyncio.Semaphore(MAX_QUOTES_AT_ONCE)
+        self._kept: OrderedDict[bytes, tuple[int, asyncio.Task[Any]]] = OrderedDict()
+
+    async def get(self, key: bytes, make: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
+        """Raises ``Refused`` (503) when too many wait, or when none could be made."""
+        now = self._clock.now()
+        for old in [k for k, (until, task) in self._kept.items() if until <= now and task.done()]:
+            del self._kept[old]
+        kept = self._kept.get(key)
+        if kept is None:
+            if sum(not task.done() for _, task in self._kept.values()) >= MAX_QUOTES_WAITING:
+                raise Refused(503, "busy")
+            kept = (now + PROOF_TTL_S, asyncio.create_task(self._make(make)))
+            self._kept[key] = kept
+            for old in [k for k, (_, task) in self._kept.items() if task.done()][
+                : max(0, len(self._kept) - MAX_PROOFS_KEPT)
+            ]:
+                del self._kept[old]
+        try:
+            return await asyncio.shield(kept[1])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if self._kept.get(key) is kept:
+                del self._kept[key]  # the next request tries again
+                logger.exception("connect.proof.failed")
+            raise Refused(503, "no_proof") from None
+
+    async def _make(self, make: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
+        async with self._at_once:
+            return await make()
 
 
 def _from_b64url(text: str) -> bytes:
@@ -278,15 +327,20 @@ def _answers(endpoint: Callable[[Request], Any]) -> Endpoint:
         except Refused as exc:
             logger.info("connect.refused", extra={"reason": exc.reason})
             return JSONResponse({"error": exc.reason}, status_code=exc.status)
+        except UNAVAILABLE:
+            raise
+        except Exception:
+            logger.exception("connect.failed")
+            return JSONResponse({"error": "internal_error"}, status_code=500)
 
     return answered
 
 
 def _page_route(path: str, endpoint: Callable[[Request], Any], methods: Iterable[str], origin: str) -> Route:
     """A route that scripts of the connect page, and of no other origin, may read."""
-    inner = oauth_route(path, _answers(endpoint), methods=methods).app
+    inner = oauth_route(path, _answers(endpoint), methods=methods)
     app = CORSMiddleware(
-        inner,
+        inner.handle,
         allow_origins=[origin],
         allow_methods=list(methods),
         allow_headers=["content-type"],
@@ -296,15 +350,15 @@ def _page_route(path: str, endpoint: Callable[[Request], Any], methods: Iterable
 
 
 def _routes(
-    settings: Settings, flow: ConnectFlow, sessions: ConnectSessions, attestor: Attestor
+    settings: Settings, flow: ConnectFlow, sessions: ConnectSessions, attestor: Attestor, clock: Clock
 ) -> list[Route]:
-    quotes = asyncio.Semaphore(MAX_QUOTES_AT_ONCE)
+    proofs = Proofs(clock)
 
     async def attestation(request: Request) -> Response:
         session_id = request.path_params["cs"]
         offer = await flow.offer(session_id)
-        async with quotes:
-            quote = await attestor.quote(report_data(session_id, offer))
+        data = report_data(session_id, offer)
+        quote = await proofs.get(data, lambda: attestor.quote(data))
         return JSONResponse(
             {
                 "quote": quote.quote.hex(),
@@ -318,8 +372,7 @@ def _routes(
 
     async def collateral(request: Request) -> Response:
         await flow.offer(request.path_params["cs"])
-        async with quotes:
-            found = await attestor.collateral()
+        found = await proofs.get(b"collateral", attestor.collateral)
         if found is None:
             raise Refused(503, "no_collateral")
         return JSONResponse(dict(found))
@@ -378,6 +431,6 @@ def connect_subsystem(attestor: Attestor) -> Subsystem:
     def routes(settings: Settings, deps: Deps) -> Sequence[BaseRoute]:
         if attestor.kind != "tdx" and settings.env != "dev":
             raise NotConfiguredError("only the quote of the machine is accepted unless ENCLAVE_ENV=dev")
-        return _routes(settings, *connect_flow(deps), attestor)
+        return _routes(settings, *connect_flow(deps), attestor, deps.clock)
 
     return Subsystem(name="connect", routes=routes)

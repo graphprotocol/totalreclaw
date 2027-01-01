@@ -110,6 +110,9 @@ def token_endpoint(settings: Settings, tokens: TokenService) -> Endpoint:
             issued = await _grant(tokens, grant_type, client_id, resource, form)
         except TokenGrantError as exc:
             logger.info("oauth.token.refused", extra={"grant": grant_type, "reason": exc.reason})
+            if exc.retry_after is not None:
+                wait = {"Retry-After": str(exc.retry_after)}
+                return oauth_error(exc.error, exc.description, status=429, headers=wait)
             return oauth_error(exc.error, exc.description)
         except _MissingParameter as exc:
             return oauth_error(exc.error, exc.description)

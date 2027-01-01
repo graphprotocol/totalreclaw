@@ -117,7 +117,11 @@ def build_deps(
         from totalreclaw_enclave.rows import SignedRows
 
         token_resolver = StoreTokenResolver(
-            db, clock, SignedRows(sealer, audit), resource=mcp_resource_url(settings)
+            db,
+            clock,
+            SignedRows(sealer, audit),
+            resource=mcp_resource_url(settings),
+            grant_max_age_s=settings.grant_max_age_days * 86400,
         )
     return Deps(
         settings=settings,
