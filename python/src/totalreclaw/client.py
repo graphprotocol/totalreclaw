@@ -221,6 +221,13 @@ class BundleDataEdgeUnresolvedError(RuntimeError):
     """
 
 
+class WrongDataEdgeError(BundleDataEdgeUnresolvedError):
+    """The relay names another contract or chain than the one this client was
+    given (``from_bundle(data_edge=...)``). Nothing was sent."""
+
+    nothing_sent = True
+
+
 def _drop_copy_note(client, fact_id: str) -> None:
     """Before a rewrite removes ``fact_id``: a replacement must not reuse it,
     also while the vault still shows it (#887)."""
@@ -463,6 +470,8 @@ class TotalReclaw:
     _state_dir: Optional[Path] = None
     _last_data_edge_refetch: Optional[float] = None
 
+    _fixed_data_edge: Optional[str] = None  # from_bundle(data_edge=...)
+
     def __init__(
         self,
         recovery_phrase: Optional[str] = None,
@@ -563,6 +572,7 @@ class TotalReclaw:
         session_id: Optional[str] = None,
         strict: bool = False,
         state_dir: Optional[Path] = None,
+        data_edge: Optional[str] = None,
     ) -> "TotalReclaw":
         """Construct a client from a ``derived-bundle-v1`` credential bundle.
 
@@ -611,6 +621,10 @@ class TotalReclaw:
         read, and the client only signs in: when the relay or the installed
         core has no sign-in it raises instead of sending the recovery key.
         :meth:`close` signs out.
+
+        ``data_edge`` fixes the contract and the bundle's chain: when the relay
+        names another one, or none, each write raises
+        :class:`WrongDataEdgeError` before anything is sent.
 
         Only ``signing.kind == "owner-eoa"`` is supported — Phase 2's
         shipping configuration. ``session-key`` bundles are parsed and
@@ -699,6 +713,7 @@ class TotalReclaw:
         self._data_edge_address: Optional[str] = None
         # internal#871: provenance (env override) and the in-flight re-read.
         self._data_edge_from_env: bool = False
+        self._fixed_data_edge = data_edge.lower() if data_edge else None
         self._data_edge_refetch: Optional[asyncio.Task] = None
         # #619 — see the matching field in __init__ for the full contract.
         self._billing_fetch_failed: bool = False
@@ -742,6 +757,8 @@ class TotalReclaw:
             return cur
         if self._data_edge_from_env:
             raise DataEdgeOverrideInUse()
+        if self._fixed_data_edge:
+            return None
         loop = asyncio.get_running_loop()
         task = self._data_edge_refetch
         if task is None or task.done() or task.get_loop() is not loop:
@@ -903,6 +920,7 @@ class TotalReclaw:
                 ), headers)
             if resp.status_code == 200:
                 payload = resp.json()
+                self._stop_if_not_fixed(payload)
                 self._chain_id = _chain_id_from_billing(payload)
                 self._data_edge_address = _data_edge_from_billing(payload)
                 self._data_edge_from_env = False
@@ -913,7 +931,7 @@ class TotalReclaw:
             # Not a billing failure: the user must see it; asked again later.
             exc.nothing_sent = True  # so a 429 here is waited for like any other
             raise
-        except SignInClosed:
+        except (SignInClosed, WrongDataEdgeError):
             raise
         except Exception:
             # Best-effort — network, timeout, or auth issues all fall back
@@ -978,6 +996,13 @@ class TotalReclaw:
 
         self._chain_id_resolved = True
         return self._chain_id
+
+    def _stop_if_not_fixed(self, billing: dict) -> None:
+        if self._fixed_data_edge is None:
+            return
+        named = (_data_edge_from_billing(billing) or "").lower()
+        if named != self._fixed_data_edge or billing.get("chain_id") != self._chain_id:
+            raise WrongDataEdgeError("the relay names another contract or chain than this client was given")
 
     def _chain_id_fallback(self) -> int:
         """Chain id to use when the billing lookup fails or returns a

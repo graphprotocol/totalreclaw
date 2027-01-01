@@ -21,7 +21,7 @@ from tests.fakes.fake_erc4337 import VirtualClock, World
 from totalreclaw import client as client_mod
 from totalreclaw import embedding, relay_login, tuning_loop, userop
 from totalreclaw.bundle import derive_bundle_from_mnemonic
-from totalreclaw.client import BundleDataEdgeUnresolvedError, TotalReclaw
+from totalreclaw.client import BundleDataEdgeUnresolvedError, TotalReclaw, WrongDataEdgeError
 from totalreclaw.relay import reset_refusals
 
 pytestmark = pytest.mark.sign_in
@@ -47,6 +47,7 @@ class Relay:
         self.tokens = 0
         self.challenge: tuple[int, dict] = (200, CHALLENGE)
         self.billing_status = 200
+        self.billing: dict = {"chain_id": 100, "data_edge_address": EDGE}
         self.reads_refused = False
         self.login_gate: asyncio.Event | None = None
 
@@ -62,8 +63,7 @@ class Relay:
             return httpx.Response(200, json={
                 "access_token": f"tra_stg_{self.tokens}", "expires_in": 86400})
         if path == "/v1/billing/status":
-            return httpx.Response(self.billing_status, json={
-                "tier": "free", "chain_id": 100, "data_edge_address": EDGE})
+            return httpx.Response(self.billing_status, json={"tier": "free", **self.billing})
         if self.reads_refused and path == "/v1/subgraph":
             return httpx.Response(403, json={"error_code": "read_quota_exceeded"})
         return httpx.Response(200, json={"data": {"facts": []}, "user_id": "u"})
@@ -100,9 +100,11 @@ def _bundle(phrase: str = PHRASE_A):
     return derive_bundle_from_mnemonic(phrase, 100, "test", "0x" + "11" * 20)
 
 
-def _client(relay: Relay, state_dir: Path, phrase: str = PHRASE_A) -> TotalReclaw:
+def _client(
+    relay: Relay, state_dir: Path, phrase: str = PHRASE_A, data_edge: str | None = None
+) -> TotalReclaw:
     client = TotalReclaw.from_bundle(
-        _bundle(phrase), server_url=RELAY, strict=True, state_dir=state_dir)
+        _bundle(phrase), server_url=RELAY, strict=True, state_dir=state_dir, data_edge=data_edge)
     transport = httpx.MockTransport(relay.handle)
 
     async def get_http() -> httpx.AsyncClient:
@@ -365,3 +367,40 @@ def test_the_decision_and_feedback_logs_are_in_the_given_folder(monkeypatch, tmp
     log.write_text("not json\n", encoding="utf-8")
     tuning_loop.remove_decision_rows(["x"], state_dir=tmp_path)
     assert log.read_text(encoding="utf-8") == ""
+
+
+FACT_ID = "22222222-2222-4222-8222-222222222222"
+
+
+@pytest.mark.parametrize("billing", [
+    {"chain_id": 100, "data_edge_address": "0x" + "c3" * 20},
+    {"chain_id": 84532, "data_edge_address": EDGE},
+    {"chain_id": 100},
+    {"data_edge_address": EDGE},
+])
+async def test_with_a_fixed_contract_another_one_gets_no_write(relay, tmp_path, billing):
+    relay.billing = billing
+    client = _client(relay, tmp_path, data_edge=EDGE)
+    writes = [
+        lambda: client.remember("I like tea", embedding=[0.1] * 640),
+        lambda: client.forget(FACT_ID),
+        lambda: client.pin_fact(FACT_ID),
+        lambda: client.retype(FACT_ID, "preference"),
+    ]
+    for write in writes:
+        with pytest.raises(WrongDataEdgeError) as info:
+            await write()
+        assert info.value.nothing_sent
+    assert relay.paths("/v1/bundler") == []
+    await client.close()
+
+
+async def test_a_fixed_contract_stays_after_a_refused_write(relay, tmp_path):
+    client = _client(relay, tmp_path, data_edge=EDGE.upper().replace("0X", "0x"))
+    assert await client.resolve_chain_id() == 100
+    relay.billing = {"chain_id": 100, "data_edge_address": "0x" + "c3" * 20}
+    asked = len(relay.paths("/v1/billing/status"))
+    assert await client._refresh_data_edge_address(client._data_edge_address) is None
+    assert len(relay.paths("/v1/billing/status")) == asked
+    assert client._data_edge_address.lower() == EDGE
+    await client.close()
