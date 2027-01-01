@@ -68,6 +68,13 @@ strings, binary ones hex). Intel's signatures are checked either way.
 
     {"v":2,"client_pubkey":"…","nonce":"…","ciphertext":"…","payload_type":"derived-bundle-v1"}
 
+A new vault needs an invitation code (staging and production, unless the server
+says otherwise). The page adds it as `"invitation":"ABCD-EFGH-JKMN-PQRS"`, next to
+the other fields and outside the encryption. Case, spaces and hyphens do not
+matter; at most 64 characters. A code counts once and runs out after 14 days. A
+vault that the server still has needs none. One whose last connection ended was
+deleted there and counts as new.
+
 Encryption is `totalreclaw-pair-v2`: X25519, HKDF-SHA256 with salt `cs` and info
 `totalreclaw-pair-v2`, AES-256-GCM with `cs` as associated data. Vector:
 `tests/parity/fixtures/pair-v2-seal-v1.json`.
@@ -85,6 +92,9 @@ account is never on it.
 | Answer | Meaning |
 |---|---|
 | 200 `{"v":1,"continue_token":"<base64url, 32 bytes>"}` | taken |
+| 403 `{"error":"invitation_needed"}` | a new vault, and no code was sent |
+| 403 `{"error":"invitation_not_valid"}` | the code is wrong, used or run out |
+| 429 `{"error":"too_many_tries"}` | 5 wrong codes in this session: start again in the assistant |
 | 409 | this session is already connected |
 | 404, 410 | no such session |
 | 503 `{"error":"full"}` | the server takes no more vaults now |
@@ -179,3 +189,18 @@ read their answers.
 
 A challenge is for one action on one vault, counts once and lasts 5 minutes.
 403: `ask_again` (get a new one) or `not_signed_by_the_operator`.
+
+An invitation code is ordered on its own:
+
+1. `POST /operator/invitation/challenge` `{}` answers `{"nonce":"…"}`, good once and
+   for 5 minutes.
+2. `POST /operator/invitation` with `{"nonce","signature"}` answers
+   `{"code":"ABCD-EFGH-JKMN-PQRS","expires_at":<unix seconds>}`. `signature` is the
+   operator's EIP-191 signature of exactly these three lines, `server` being the
+   server's host name:
+
+       totalreclaw-invitation-v1
+       server: <host>
+       nonce: <nonce>
+
+The server stores only a hash of the code.

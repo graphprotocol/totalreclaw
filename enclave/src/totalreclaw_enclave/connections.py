@@ -6,7 +6,8 @@ and "The operator".
 The owner signs a nonce of this server with the owner key and gets a token of five
 minutes that lists the connections of that vault and ends them. It opens nothing
 else. The operator signs each order on its own, with the key of
-``ENCLAVE_OPERATOR_ADDRESS``, and gets no keys and no memories by it.
+``ENCLAVE_OPERATOR_ADDRESS``, and gets no keys and no memories by it. The orders
+are: stop a vault, lift the stop, and make an invitation code.
 
 Nothing is stored for a nonce or a token: each carries a code that only this
 process can make, so a flood of requests fills nothing and a restart voids all.
@@ -34,6 +35,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute
 
+from totalreclaw_enclave import invitations
 from totalreclaw_enclave.connect import Refused, answers, page_route
 from totalreclaw_enclave.oauth.grants import GRANTS, live_grants, remove_vault
 from totalreclaw_enclave.oauth.http import (
@@ -56,6 +58,8 @@ SESSION_TTL_S: Final = 300
 OPERATOR_PATH: Final = "/operator"
 OPERATOR_CHALLENGE_PATH: Final = "/operator/challenge"
 OPERATOR_ACTIONS: Final = frozenset({"stop", "resume"})
+INVITATION_PATH: Final = "/operator/invitation"
+INVITATION_CHALLENGE_PATH: Final = "/operator/invitation/challenge"
 MAX_BODY_BYTES: Final = 2 * 1024
 _ACCOUNT: Final = re.compile(r"0x[0-9a-fA-F]{40}")
 _SIGNATURE: Final = re.compile(r"0x[0-9a-fA-F]{130}")
@@ -72,6 +76,11 @@ def signer_of(server: str, owner: str, nonce: str, signature: str) -> str | None
         return str(Account.recover_message(encode_defunct(text=text), signature=signature)).lower()
     except Exception:  # the library has no common error for a signature that fits no key
         return None
+
+
+def invitation_order(server: str, nonce: str) -> str:
+    """The lines the operator signs (EIP-191) for one invitation code."""
+    return f"totalreclaw-invitation-v1\nserver: {server}\nnonce: {nonce}"
 
 
 class Connections:
@@ -211,6 +220,31 @@ class Connections:
             lambda conn: self._stop(conn, account) if action == "stop" else self._resume(conn, account)
         )
 
+    def invitation_challenge(self) -> dict[str, Any]:
+        return {"nonce": _b64url(self._new_nonce("invitation")[0])}
+
+    async def invite(self, nonce: str, signature: str) -> dict[str, Any]:
+        """One new invitation code. Raises ``Refused``."""
+        known = self._number_of("invitation", _from_b64url(nonce))
+        if known is None:
+            raise Refused(403, "ask_again")
+        text = encode_defunct(text=invitation_order(self._host, nonce))
+        try:
+            signer = str(Account.recover_message(text, signature=signature)).lower()
+        except Exception:  # the library has no common error for a signature that fits no key
+            signer = None
+        if signer is None or signer != self._operator:
+            raise Refused(403, "not_signed_by_the_operator")
+        if not self._take("invitation", "", known[0]):
+            raise Refused(403, "ask_again")
+
+        def tx(conn: sqlite3.Connection) -> dict[str, Any]:
+            code, expires_at = invitations.make(conn, self._rows, self._deps.clock.now())
+            self._deps.audit.write(conn, "vault.invitation.made")
+            return {"code": code, "expires_at": expires_at}
+
+        return await self._deps.db.run(tx)
+
     def _stop(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
         now = self._deps.clock.now()
         ended = len(live_grants(conn, self._rows, account, now, self._max_age_s))
@@ -327,6 +361,14 @@ def connections_subsystem() -> Subsystem:
             )
             return JSONResponse(await connections.operate(**body | {"account": body["account"].lower()}))
 
+        async def invitation_challenge(request: Request) -> Response:
+            await _body(request)
+            return JSONResponse(connections.invitation_challenge())
+
+        async def invite(request: Request) -> Response:
+            body = await _body(request, nonce=_text(_NONCE), signature=_text(_SIGNATURE))
+            return JSONResponse(await connections.invite(**body))
+
         page = settings.spa_origin
         return [
             page_route("/connections/challenge", challenge, ["POST"], page),
@@ -335,6 +377,8 @@ def connections_subsystem() -> Subsystem:
             page_route("/connections/{id}", end, ["DELETE"], page),
             oauth_route(OPERATOR_CHALLENGE_PATH, answers(operator_challenge), methods=["POST"]),
             oauth_route(OPERATOR_PATH, answers(operate), methods=["POST"]),
+            oauth_route(INVITATION_CHALLENGE_PATH, answers(invitation_challenge), methods=["POST"]),
+            oauth_route(INVITATION_PATH, answers(invite), methods=["POST"]),
         ]
 
     return Subsystem(name="connections", routes=routes)

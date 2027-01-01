@@ -7,7 +7,8 @@ Contract: ``docs/specs/totalreclaw/hosted-connect.md``.
 * ``GET /connect/{cs}/collateral``: what the page needs to check the quote.
 * ``POST /connect/{cs}/complete``: the vault's keys as a ``derived-bundle-v1``,
   encrypted to the one-time key (``totalreclaw-pair-v2``). Stores them sealed and
-  returns the continue token.
+  returns the continue token. A new vault needs an invitation code
+  (``invitations.py``) where the settings ask for one.
 * ``GET /oauth/authorize/continue``: sends the browser back to the host with the
   code (``sessions.redeem_continue``).
 
@@ -36,6 +37,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, RedirectRespons
 from starlette.routing import BaseRoute, Route
 from totalreclaw.pair.crypto import decrypt_pairing_payload, generate_gateway_keypair
 
+from totalreclaw_enclave import invitations
 from totalreclaw_enclave.audit import AuditLogger
 from totalreclaw_enclave.clock import Clock
 from totalreclaw_enclave.db import Database
@@ -53,7 +55,7 @@ from totalreclaw_enclave.oauth.http import (
     read_body,
 )
 from totalreclaw_enclave.oauth.metadata import AUTHORIZE_CONTINUE_PATH, issuer
-from totalreclaw_enclave.oauth.policy import assistant_of
+from totalreclaw_enclave.oauth.policy import MAX_OPEN_SESSIONS, assistant_of
 from totalreclaw_enclave.oauth.sessions import SESSION_PENDING, SESSIONS, ConnectSessions
 from totalreclaw_enclave.rows import Row, SignedRows
 from totalreclaw_enclave.sealing import aad_for
@@ -79,6 +81,7 @@ PROOF_TIMEOUT_S: float = 30
 _B64URL_32: Final = re.compile(r"[A-Za-z0-9_-]{43}")
 _B64URL_12: Final = re.compile(r"[A-Za-z0-9_-]{16}")
 _B64URL: Final = re.compile(r"[A-Za-z0-9_-]+")
+_INVITATION: Final = re.compile(r"[A-Za-z0-9 -]{1,64}")
 START_AGAIN: Final = "This connection could not be completed. Start again in your assistant.\n"
 
 
@@ -157,6 +160,7 @@ class ConnectFlow:
         chain_id: int,
         allow_owner_eoa: bool,
         max_vaults: int,
+        require_invitation: bool,
     ) -> None:
         self._db = db
         self._clock = clock
@@ -167,6 +171,9 @@ class ConnectFlow:
         self._chain_id = chain_id
         self._allow_owner_eoa = allow_owner_eoa
         self._max_vaults = max_vaults
+        self._require_invitation = require_invitation
+        # session -> wrong codes it has sent; the oldest entry goes first
+        self._tries: OrderedDict[str, int] = OrderedDict()
 
     def _open_session(self, conn: sqlite3.Connection, session_id: str) -> Row:
         row = self._rows.read_one(conn, SESSIONS, session_id) if SESSION_ID_RE.fullmatch(session_id) else None
@@ -208,10 +215,13 @@ class ConnectFlow:
 
         def tx(conn: sqlite3.Connection) -> str | Refused:
             try:
-                keys, known = self._check(conn, session_id, envelope)
+                keys, known, invited = self._check(conn, session_id, envelope)
             except Refused as exc:
                 return exc
             self._store(conn, keys, known)
+            if invited is not None:
+                invitations.use_up(conn, invited)
+                self._audit.write(conn, "vault.invitation.used", vault_id=keys.vault_id)
             token = self._sessions.complete(conn, session_id, keys.vault_id)
             if token is None:  # the time ended just now; raised, so nothing is stored
                 raise Refused(404, "no_such_session")
@@ -222,8 +232,9 @@ class ConnectFlow:
 
     def _check(
         self, conn: sqlite3.Connection, session_id: str, envelope: dict[str, str]
-    ) -> tuple[VaultKeys, Row | None]:
-        """The keys in ``envelope`` and the stored row of their vault. Writes nothing."""
+    ) -> tuple[VaultKeys, Row | None, str | None]:
+        """The keys in ``envelope``, the stored row of their vault and the invitation
+        to use up. Writes nothing."""
         row = self._open_session(conn, session_id)
         if row["status"] != SESSION_PENDING:
             raise Refused(409, "already_connected")
@@ -250,7 +261,23 @@ class ConnectFlow:
             [count] = conn.execute("SELECT count(*) FROM vaults WHERE sealed_bundle <> x''").fetchone()
             if count >= self._max_vaults:
                 raise Refused(503, "full")
-        return keys, known
+        invited = None
+        if known is None and self._require_invitation:
+            invited = self._invitation(conn, session_id, envelope.get("invitation"))
+        return keys, known, invited
+
+    def _invitation(self, conn: sqlite3.Connection, session_id: str, typed: str | None) -> str:
+        if self._tries.get(session_id, 0) >= invitations.MAX_INVITATION_TRIES:
+            raise Refused(429, "too_many_tries")
+        if typed is None:
+            raise Refused(403, "invitation_needed")
+        found = invitations.usable(conn, self._rows, typed, self._clock.now())
+        if found is None:
+            self._tries[session_id] = self._tries.get(session_id, 0) + 1
+            while len(self._tries) > MAX_OPEN_SESSIONS:
+                self._tries.popitem(last=False)
+            raise Refused(403, "invitation_not_valid")
+        return found
 
     def _store(self, conn: sqlite3.Connection, keys: VaultKeys, known: Row | None) -> None:
         now = self._clock.now()
@@ -315,7 +342,8 @@ def _key_aad(session_id: str) -> bytes:
 
 
 def parse_envelope(raw: bytes) -> dict[str, str]:
-    """The body of ``/complete``, with exactly the fields of the contract."""
+    """The body of ``/complete``, with the fields of the contract and no other;
+    ``invitation`` may be left out."""
     try:
         body: Any = loads_json_strict(raw)
     except (ValueError, RecursionError):
@@ -323,7 +351,7 @@ def parse_envelope(raw: bytes) -> dict[str, str]:
     shapes = {"client_pubkey": _B64URL_32, "nonce": _B64URL_12, "ciphertext": _B64URL}
     if (
         not isinstance(body, dict)
-        or body.keys() != {"v", "payload_type", *shapes}
+        or body.keys() - {"invitation"} != {"v", "payload_type", *shapes}
         or body["v"] != 2
         or body["payload_type"] != PAYLOAD_TYPE
         or not all(
@@ -331,6 +359,10 @@ def parse_envelope(raw: bytes) -> dict[str, str]:
         )
     ):
         raise Refused(400, "not_readable")
+    if "invitation" in body:
+        shapes["invitation"] = _INVITATION
+        if not isinstance(body["invitation"], str) or not _INVITATION.fullmatch(body["invitation"]):
+            raise Refused(400, "not_readable")
     return {name: body[name] for name in shapes}
 
 
@@ -440,6 +472,7 @@ def connect_flow(deps: Deps) -> tuple[ConnectFlow, ConnectSessions]:
         chain_id=deps.settings.chain_id,
         allow_owner_eoa=deps.settings.allow_owner_eoa,
         max_vaults=deps.settings.max_vaults,
+        require_invitation=deps.settings.require_invitation,
     )
     return flow, sessions
 
