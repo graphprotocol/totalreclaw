@@ -16,8 +16,7 @@ import httpx
 from totalreclaw_enclave.errors import SafeMessageError
 
 SOCKET: Path = Path("/var/run/dstack.sock")
-# Under the time that the connect page's proof may take (``connect.PROOF_TIMEOUT_S``).
-TIMEOUT_S: Final = 25.0
+TIMEOUT_S: Final = 10.0  # the connect page waits 15 s for the proof
 _OF_THE_MACHINE: Final = {"ENCLAVE_COMPOSE_HASH": "compose_hash", "ENCLAVE_OS_IMAGE_HASH": "os_image_hash"}
 _HASH: Final = re.compile(r"[0-9a-f]{64}")
 _NO_ANSWER: Final = "the dstack socket gave no usable answer"
@@ -63,9 +62,10 @@ def _read(response: httpx.Response) -> dict[str, Any]:
     return answer
 
 
-def hex_bytes(value: Any) -> bytes:
+def hex_bytes(value: Any) -> bytearray:
+    """A bytearray, so that a key in it can be wiped."""
     try:
-        return bytes.fromhex(value)
+        return bytearray.fromhex(value)
     except (TypeError, ValueError):
         raise MachineError(_NO_ANSWER) from None
 
@@ -76,7 +76,7 @@ def with_identity(environ: Mapping[str, str]) -> Mapping[str, str]:
     The compose file cannot hold its own hash, and what the machine measured is the
     only true answer, so a start with one of them set is refused.
     """
-    if environ.get("ENCLAVE_ENV") not in ("staging", "prod"):
+    if environ.get("ENCLAVE_ENV", "").strip() not in ("staging", "prod"):
         return environ
     for name in _OF_THE_MACHINE:
         if name in environ:

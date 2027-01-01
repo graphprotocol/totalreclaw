@@ -27,10 +27,12 @@ class FakeMachine:
         self.seen: list[tuple[str, dict[str, Any]]] = []
         self.epochs = (0, 0)  # the newest key epochs of the key service
         self.changed: dict[str, dict[str, Any]] = {}  # method -> fields that answer something else
+        self.left_out: tuple[str, ...] = ()  # fields that an older machine does not have
         self.status = 200
 
     def answer(self, method: str, body: dict[str, Any]) -> dict[str, Any]:
-        return self._answer(method, body) | self.changed.get(method, {})
+        answer = self._answer(method, body) | self.changed.get(method, {})
+        return {name: value for name, value in answer.items() if name not in self.left_out}
 
     def _answer(self, method: str, body: dict[str, Any]) -> dict[str, Any]:
         if method == "Info":

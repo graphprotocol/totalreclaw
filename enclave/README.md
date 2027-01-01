@@ -98,7 +98,7 @@ To take newer packages, run the command at the top of `image/run.lock` or `image
 ## Sealing
 
 - **What is sealed.** Key bundles and conversation buffers are sealed with XChaCha20-Poly1305 (`sealing.py`). Every key comes from one 32-byte root that stays in Rust (`totalreclaw_core.SealingKeyring`).
-- **Roots.** `dev` uses a public constant, so anything sealed in `dev` is readable by anyone: use made-up vaults only. `staging` takes a key from the key service of the machine (`DstackRootProvider`), always of the first key epoch, so a change of that service's keys does not change the root. `prod` does not start until the NEAR root provider is merged.
+- **Roots.** `dev` uses a public constant, so anything sealed in `dev` is readable by anyone: use made-up vaults only. `staging` takes a key from the key service of the machine (`DstackRootProvider`), always of the first key epoch, so a change of that service's keys does not change the root. The answer comes from the guest agent of the measured OS, which accepts only the key service that the measured file names; we do not check its signature chain again. `prod` does not start until the NEAR root provider is merged.
 - **Lifecycle.** `__main__` registers the `sealing` subsystem first. It loads the root before any other subsystem starts, writes an audit row with the root's public 16-hex `root_id`, and wipes the root at shutdown.
 - **Place.** Seal every value with `aad=aad_for(table, column, row_key)`, so that it opens only in its own row and column.
 - **One root per database.** The first start writes the `root_id` into the database. A start with another root stops.
