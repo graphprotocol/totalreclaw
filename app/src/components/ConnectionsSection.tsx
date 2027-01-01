@@ -30,7 +30,7 @@ interface Props {
   profile?: ConnectProfile | null;
 }
 
-const since = (seconds: number) => new Date(seconds * 1000).toLocaleDateString();
+const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString();
 
 export default function ConnectionsSection({ profile = connectProfileFor(getServerUrl()) }: Props) {
   const { withMasterKey } = useCrypto();
@@ -118,7 +118,10 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
               <li key={c.id} className="flex items-center justify-between gap-3">
                 <span className="text-ink">
                   {T.connectedTo(c.assistant ?? T.UNKNOWN_ASSISTANT)}{" "}
-                  <span className="text-ink-muted">since {since(c.connectedAt)}</span>
+                  <span className="text-ink-muted">
+                    since {day(c.connectedAt)}
+                    {c.lastUsedAt !== null && `, last used ${day(c.lastUsedAt)}`}
+                  </span>
                 </span>
                 <button disabled={busy} onClick={() => void disconnect(c)} className={button}>
                   {T.DISCONNECT}
