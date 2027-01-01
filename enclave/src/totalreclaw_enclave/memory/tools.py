@@ -24,7 +24,6 @@ from totalreclaw_enclave.memory.refusals import Refusals
 from totalreclaw_enclave.memory.remember import MAX_FACTS, remember
 from totalreclaw_enclave.memory.sessions import CLOSE_WAIT_S, NOT_CONNECTED, Sessions, VaultSession
 from totalreclaw_enclave.oauth.grants import live_grants
-from totalreclaw_enclave.rows import SignedRows
 
 if TYPE_CHECKING:
     from totalreclaw_enclave.deps import Deps
@@ -80,7 +79,7 @@ class MemoryTools:
         self.refusals = Refusals(settings.spa_origin)
         self._app_url = settings.spa_origin
         self._deps = deps
-        self._rows = SignedRows(deps.require_sealer(), deps.audit)
+        self._rows = deps.signed_rows()
         self._grant_max_age_s = settings.grant_max_age_days * 86400
         self._calls: set[asyncio.Task[types.CallToolResult]] = set()
 
@@ -89,7 +88,7 @@ class MemoryTools:
     def _handler(self, run: Run) -> ToolHandler:
         async def work(call: ToolCall) -> types.CallToolResult:
             with one_call():
-                await self.sessions.check_connection(call.grant.vault_id, call.grant.grant_id)
+                await self.sessions.check_connection(call.grant.grant_id)
                 async with self.sessions.use(call.grant.vault_id) as session:
                     try:
                         answer = await run(session, call.arguments)

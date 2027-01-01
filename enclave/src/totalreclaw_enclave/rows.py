@@ -37,6 +37,13 @@ ROW_FORMAT: Final = 1
 # restore from a backup. It is part of the measured image, not a setting.
 TOKEN_EPOCH: Final = 1
 
+
+def row_epoch(*, session_keys: bool) -> int:
+    """One more with a key per connection: rows that were written without, also from
+    an older copy of the database, then count as unknown."""
+    return TOKEN_EPOCH + int(session_keys)
+
+
 Value = str | int | bytes | None
 Row = Mapping[str, Any]
 

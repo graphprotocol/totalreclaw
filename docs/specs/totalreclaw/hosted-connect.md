@@ -186,11 +186,15 @@ assistant, for reading too, within 5 minutes, also when this server was not told
 Without a usable answer of the chain a connection goes on for at most 1 hour after
 the last good one; then its calls get "try again later" and nothing is deleted.
 After a restart the 1 hour counts from the sign-in.
-A node whose newest block is older than 90 seconds gives no usable answer. After
+A node whose newest block is more than 90 seconds older or newer than the
+server's clock gives no usable answer. After
 the node fails so, the server asks for no connection for 60 seconds; an error in
 the read of one account counts only for that connection, for 60 seconds. While a
 sign-in of the vault is under way, the end of its last connection keeps the keys
 of the vault.
+
+With a key per connection, what was stored with the owner's key counts as
+unknown: nothing reads or writes with it.
 
 A write uses the newest key of a live connection that passed this check. A write
 that finds its key refused adds `notice` to the tool answer: make the call again,
@@ -335,6 +339,11 @@ read their answers.
    (so it also lifts a stop), and the local files at the next clean-up. Nothing
    on the chain is deleted, and the account at the relay (plan, usage) stays.
    The audit log keeps its rows, with a keyed hash of the account, for 180 days.
+
+The operator command writes each stop, resume, erase and uninvite, with the
+account address, to a file on the operator's computer before it sends it, and then
+looks at `/.well-known/totalreclaw-state.json` (`enclave/README.md`, "An older copy
+of the data").
 
 A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
 `not_signed_by_the_operator`. The checks of these orders have their own line, so

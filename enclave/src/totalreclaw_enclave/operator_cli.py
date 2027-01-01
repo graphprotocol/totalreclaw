@@ -10,6 +10,12 @@ with the key of the operator.
 When the service is busy or does not answer, it tries again for two minutes.
 It asks for the private key and keeps it nowhere. ``ENCLAVE_OPERATOR_ADDRESS`` of
 the service must be the address of that key.
+
+Every stop, resume, erase and uninvite is written first to a file on this
+computer (``--orders-file``, readable by its owner only), so that it can be given
+again if the service loses it. The line holds the account address itself: an
+order cannot be repeated from a hash. After the order it looks at the service as
+``watch.py`` does, so that the newest number is known outside.
 """
 
 from __future__ import annotations
@@ -17,16 +23,19 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import sys
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlsplit
 
 from eth_account import Account
 from eth_account.messages import encode_defunct
 
+from totalreclaw_enclave import watch
 from totalreclaw_enclave.connections import (
     INVITATION_PATH,
     NONCE,
@@ -41,6 +50,13 @@ Post = Callable[[str, dict[str, Any]], dict[str, Any]]
 TRY_AGAIN: Final = frozenset({429, 502, 503, 504})
 WAIT_S: Final = 3.0
 TRIES: Final = 40
+
+
+def note_order(path: Path, server: str, action: str, account: str, now: float) -> None:
+    """One line for each order, before it is sent."""
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+    line = {"at": at, "server": server, "action": action, "account": account.lower()}
+    watch.write_private(path, json.dumps(line) + "\n", append=True)
 
 
 class Busy(Exception):
@@ -136,6 +152,8 @@ def main() -> None:
         nargs="?",
         help="the account address, not the owner's; not with invite. erase also lifts a stop",
     )
+    parser.add_argument("--orders-file", type=Path, default=watch.DEFAULT_FOLDER / "orders.jsonl")
+    parser.add_argument("--watch-file", type=Path, default=watch.DEFAULT_FOLDER / "watch.json")
     args = parser.parse_args()
     if (args.account is None) != (args.action == "invite"):
         parser.error("only invite takes no account")
@@ -146,8 +164,12 @@ def main() -> None:
     key = bytes.fromhex(getpass.getpass("Private key of the operator (hex): ").strip().removeprefix("0x"))
     if args.action == "invite":
         print(json.dumps(patiently(lambda: invite(server, key, post))))
-    else:
+        return
+    note_order(args.orders_file, server, args.action, args.account, time.time())
+    try:
         print(json.dumps(patiently(lambda: send(server, args.action, args.account, key, post))))
+    finally:  # also after no answer: the order may have been done
+        print(watch.look(server, args.watch_file)[1], file=sys.stderr)
 
 
 if __name__ == "__main__":

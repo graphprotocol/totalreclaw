@@ -788,7 +788,7 @@ def _routes(
 
 def connect_flow(deps: Deps) -> tuple[ConnectFlow, ConnectSessions]:
     sealer = deps.require_sealer()
-    rows = SignedRows(sealer, deps.audit)
+    rows = deps.signed_rows()
     sessions = ConnectSessions(deps.db, deps.clock, rows, deps.audit, issuer=issuer(deps.settings))
     flow = ConnectFlow(
         deps.db,

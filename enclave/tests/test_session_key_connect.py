@@ -529,21 +529,6 @@ def test_an_old_assistant_does_not_delete_a_new_sign_in(
     assert key_rows(server) == [offer["session_key"].lower()]
 
 
-def test_the_owners_key_signs_nothing_after_a_sign_in_with_its_own_key(
-    dev_settings: Settings, clock: FixedClock, relay: FakeRelay, keys: KeyWorld
-) -> None:
-    before = dataclasses.replace(dev_settings, allow_owner_eoa=True, relay_url=relay.url)
-    with browser(before, clock) as http:
-        old = Host(http, PHRASE_A)
-        old.save("User lives in Lisbon")
-    with browser(dataclasses.replace(before, session_keys=True), clock) as http:
-        old.http = http
-        assert old.texts("Lisbon")  # a session with the owner's key is open now
-        new = Assistant(http, keys, clock)
-        assert "error" not in new.save("User likes tea")
-        assert keys.used[-1] == new.key
-
-
 def test_a_failed_read_of_one_account_counts_for_its_connection_only(
     server: TestClient, keys: KeyWorld, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

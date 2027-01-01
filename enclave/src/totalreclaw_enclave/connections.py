@@ -46,7 +46,6 @@ from totalreclaw_enclave.oauth.http import (
     read_body,
 )
 from totalreclaw_enclave.oauth.policy import assistant_of
-from totalreclaw_enclave.rows import SignedRows
 from totalreclaw_enclave.subsystems import Subsystem
 
 if TYPE_CHECKING:
@@ -88,7 +87,7 @@ def invitation_order(server: str, nonce: str) -> str:
 class Connections:
     def __init__(self, settings: Settings, deps: Deps) -> None:
         self._deps = deps
-        self._rows = SignedRows(deps.require_sealer(), deps.audit)
+        self._rows = deps.signed_rows()
         self._host = urlsplit(settings.public_url).netloc
         self._operator = settings.operator_address
         self._max_age_s = settings.grant_max_age_days * 86400

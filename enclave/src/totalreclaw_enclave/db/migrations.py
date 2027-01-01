@@ -286,6 +286,18 @@ _V6_STATEMENTS = (
     "CREATE INDEX connection_keys_grant_idx ON connection_keys (grant_id)",
 )
 
+_V7_STATEMENTS = (
+    # A number that only rises, each with a random mark: an older copy of the
+    # database does not know the newest ones (``watch.py``).
+    """
+    CREATE TABLE state_marks (
+        number INTEGER PRIMARY KEY,  -- the newest is never deleted, so none returns
+        mark   TEXT    NOT NULL,
+        ts     INTEGER NOT NULL
+    ) STRICT
+    """,
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial_schema", _V1_STATEMENTS),
     Migration(2, "refresh_repeats", _V2_STATEMENTS),
@@ -293,6 +305,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(4, "invited_accounts", _V4_STATEMENTS),
     Migration(5, "session_keys", _V5_STATEMENTS),
     Migration(6, "connection_keys", _V6_STATEMENTS),
+    Migration(7, "state_marks", _V7_STATEMENTS),
 )
 
 

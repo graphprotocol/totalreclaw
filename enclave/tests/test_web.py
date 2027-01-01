@@ -84,7 +84,7 @@ async def test_lifespan_opens_db_writes_boot_audit_and_closes(dev_settings: Sett
     try:
         rows = await deps.db.fetchall("SELECT event, details, vault_hash FROM audit_log")
         assert [(r["event"], json.loads(r["details"]), r["vault_hash"]) for r in rows] == [
-            ("enclave.boot", {"env": "dev", "version": __version__, "migrations_applied": 6}, None)
+            ("enclave.boot", {"env": "dev", "version": __version__, "migrations_applied": 7}, None)
         ]
     finally:
         await deps.db.close()
