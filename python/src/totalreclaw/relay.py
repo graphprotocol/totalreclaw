@@ -887,6 +887,7 @@ class RelayClient:
         session_id: Optional[str] = None,
         signing_key: Optional[bytes] = None,
         strict: bool = False,
+        recovery_key_only: bool = False,
     ):
         self._strict = strict
         # Resolve the default at construction (not import) so a runtime change
@@ -934,9 +935,9 @@ class RelayClient:
         #: Every request takes its ``Authorization`` header from here.
         self.auth = RelayLogin(
             self._relay_url,
-            None if strict else auth_key_hex,
-            strict=strict,
-            signing_key=signing_key,
+            None if strict and not recovery_key_only else auth_key_hex,
+            strict=strict and not recovery_key_only,
+            signing_key=None if recovery_key_only else signing_key,
             smart_account=wallet_address,
             headers=self._login_headers,
             http=self._get_http,
