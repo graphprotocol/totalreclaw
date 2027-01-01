@@ -27,7 +27,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, cast
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from totalreclaw_enclave.errors import SafeMessageError
 
@@ -126,8 +126,16 @@ class Settings:
         _assert_one_environment(self)
 
 
+def _split(name: str, value: str) -> SplitResult:
+    """``urlsplit`` without its ``ValueError``, whose message repeats the value."""
+    try:
+        return urlsplit(value)
+    except ValueError:
+        raise SettingsError(f"{name} must be a valid URL") from None
+
+
 def _relay_host(relay_url: str) -> str:
-    return (urlsplit(relay_url).hostname or "").rstrip(".")
+    return (_split("ENCLAVE_RELAY_URL", relay_url).hostname or "").rstrip(".")
 
 
 def _assert_one_environment(s: Settings) -> None:
@@ -135,6 +143,9 @@ def _assert_one_environment(s: Settings) -> None:
     prod = s.env == "prod"
     if not prod and _relay_host(s.relay_url) == _relay_host(PROD_RELAY_URL):
         raise SettingsError("the production relay is refused unless ENCLAVE_ENV=prod")
+    # Also compared with the staging constant: a wrong constant stops the start.
+    if prod and _relay_host(s.relay_url) == _relay_host(STAGING_RELAY_URL):
+        raise SettingsError("the staging relay is refused when ENCLAVE_ENV=prod")
     if prod and s.relay_url != PROD_RELAY_URL:
         raise SettingsError("only the production relay is allowed when ENCLAVE_ENV=prod")
     if s.env == "staging" and s.relay_url != STAGING_RELAY_URL:
@@ -143,10 +154,9 @@ def _assert_one_environment(s: Settings) -> None:
         _https_origin("ENCLAVE_RELAY_URL", s.relay_url, allow_loopback_http=True)
         if _relay_host(s.relay_url) not in _LOOPBACK_HOSTS:
             raise SettingsError("ENCLAVE_RELAY_URL must be the staging relay or a relay on this machine")
-    # Each side is compared with both constants: a wrong constant stops the start.
-    if not prod and s.data_edge == PROD_DATA_EDGE:
+    if not prod and s.data_edge.lower() == PROD_DATA_EDGE.lower():
         raise SettingsError("the production DataEdge is for ENCLAVE_ENV=prod only")
-    if prod and s.data_edge == STAGING_DATA_EDGE:
+    if prod and s.data_edge.lower() == STAGING_DATA_EDGE.lower():
         raise SettingsError("the staging DataEdge is refused when ENCLAVE_ENV=prod")
     if s.data_edge != (PROD_DATA_EDGE if prod else STAGING_DATA_EDGE):
         raise SettingsError("the DataEdge is not the one fixed for ENCLAVE_ENV")
@@ -154,6 +164,20 @@ def _assert_one_environment(s: Settings) -> None:
         raise SettingsError("the chain is not the one fixed for ENCLAVE_ENV")
     if s.derivation_root != DERIVATION_ROOTS[s.env]:
         raise SettingsError("the derivation root is not the one fixed for ENCLAVE_ENV")
+    _assert_near_contract(s.env, s.near_contract)
+
+
+def _assert_near_contract(env: Env, account: str | None) -> None:
+    """Staging uses a contract on the NEAR testnet, prod one on the mainnet, dev none."""
+    if env == "dev":
+        if account is not None:
+            raise SettingsError("ENCLAVE_NEAR_CONTRACT must be unset when ENCLAVE_ENV=dev (no NEAR network)")
+        return
+    if account is None or not (2 <= len(account) <= 64 and _NEAR_ACCOUNT.fullmatch(account)):
+        raise SettingsError("ENCLAVE_NEAR_CONTRACT must be a NEAR account id")
+    suffix = ".testnet" if env == "staging" else ".near"
+    if not account.endswith(suffix):
+        raise SettingsError(f"ENCLAVE_NEAR_CONTRACT must be a {suffix} account when ENCLAVE_ENV={env}")
 
 
 def assert_owner_eoa_permitted(settings: Settings, derivation_root: str) -> None:
@@ -193,7 +217,7 @@ def _host(name: str, value: str) -> str:
     OAuth issuer in ENC-5) and a missing host. Shared by the origin check and
     the ``transparency_url`` check.
     """
-    parts = urlsplit(value)
+    parts = _split(name, value)
     if parts.username is not None or parts.password is not None:
         raise SettingsError(f"{name} must not contain a username or password")
     host = parts.hostname
@@ -220,7 +244,8 @@ def _https_origin(name: str, value: str, *, allow_loopback_http: bool = False) -
     except ValueError:
         raise SettingsError(f"{name} must include a valid port") from None
     host_part = f"[{host}]" if ":" in host else host
-    netloc = f"{host_part}:{port}" if port is not None else host_part
+    default = port is None or (scheme, port) in (("https", 443), ("http", 80))
+    netloc = host_part if default else f"{host_part}:{port}"
     return f"{scheme}://{netloc}"
 
 
@@ -249,8 +274,10 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
 
     client_settings = sorted(name for name in environ if name.startswith("TOTALRECLAW_"))
     if client_settings:
+        # A line without "=" can put a value into the name; name only a normal one.
+        named = [name for name in client_settings if re.fullmatch(r"[A-Z0-9_]{1,64}", name)]
         raise SettingsError(
-            f"{client_settings[0]} must be unset: TOTALRECLAW_* settings belong to a personal install of the client"
+            f"{named[0] if named else 'a TOTALRECLAW_* variable'} must be unset: TOTALRECLAW_* settings belong to a personal install of the client"
         )
 
     derivation_root = DERIVATION_ROOTS[env]
@@ -266,7 +293,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         relay_url, data_edge = STAGING_RELAY_URL, STAGING_DATA_EDGE
     relay_override = _get(environ, "ENCLAVE_RELAY_URL")
     if relay_override is not None:
-        relay_override = relay_override.rstrip("/")
+        relay_override = _https_origin("ENCLAVE_RELAY_URL", relay_override, allow_loopback_http=True)
         if env != "dev" and relay_override != relay_url:
             raise SettingsError("ENCLAVE_RELAY_URL may only be overridden when ENCLAVE_ENV=dev")
         relay_url = relay_override
@@ -288,9 +315,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
             allow_loopback_http=True,
         )
         db_path = Path(_get(environ, "ENCLAVE_DB_PATH") or ".enclave-dev/enclave.sqlite3")
-        if _get(environ, "ENCLAVE_NEAR_CONTRACT") is not None:
-            raise SettingsError("ENCLAVE_NEAR_CONTRACT must be unset when ENCLAVE_ENV=dev (no NEAR network)")
-        near_contract: str | None = None
+        near_contract = _get(environ, "ENCLAVE_NEAR_CONTRACT")
         measurement_id = _get(environ, "ENCLAVE_MEASUREMENT_ID") or "dev"
         compose_hash = _get(environ, "ENCLAVE_COMPOSE_HASH") or DEV_PLACEHOLDER_HASH
         os_image_hash = _get(environ, "ENCLAVE_OS_IMAGE_HASH") or DEV_PLACEHOLDER_HASH
@@ -299,13 +324,6 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         public_url = _https_origin("ENCLAVE_PUBLIC_URL", _require(environ, "ENCLAVE_PUBLIC_URL", env))
         db_path = Path(_require(environ, "ENCLAVE_DB_PATH", env))
         near_contract = _require(environ, "ENCLAVE_NEAR_CONTRACT", env)
-        if not (2 <= len(near_contract) <= 64 and _NEAR_ACCOUNT.fullmatch(near_contract)):
-            raise SettingsError("ENCLAVE_NEAR_CONTRACT must be a NEAR account id")
-        # Spec §11 Q3: staging = testnet gate contract, prod = mainnet.
-        if env == "staging" and not near_contract.endswith(".testnet"):
-            raise SettingsError("ENCLAVE_NEAR_CONTRACT must be a .testnet account when ENCLAVE_ENV=staging")
-        if env == "prod" and not near_contract.endswith(".near"):
-            raise SettingsError("ENCLAVE_NEAR_CONTRACT must be a .near account when ENCLAVE_ENV=prod")
         measurement_id = _require(environ, "ENCLAVE_MEASUREMENT_ID", env)
         compose_hash = _require(environ, "ENCLAVE_COMPOSE_HASH", env).lower()
         os_image_hash = _require(environ, "ENCLAVE_OS_IMAGE_HASH", env).lower()
@@ -323,7 +341,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     # A full https URL (it carries a path), but the same host rules as the
     # origin check: no userinfo, a host must be present.
     _host("ENCLAVE_TRANSPARENCY_URL", transparency_url)
-    if urlsplit(transparency_url).scheme != "https":
+    if _split("ENCLAVE_TRANSPARENCY_URL", transparency_url).scheme != "https":
         raise SettingsError("ENCLAVE_TRANSPARENCY_URL must be an https URL")
 
     return Settings(
