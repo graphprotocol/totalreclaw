@@ -33,6 +33,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const PROXY = "https://enclave-staging.totalreclaw.xyz/connect/Q0FGRUNBRkVDQUZFQ0FGRQ/collateral";
+
 describe("verifyQuote — Intel sample quote", () => {
   it("verifies UpToDate and returns the measured registers", async () => {
     const r = await verifyQuote(QUOTE, COLLATERAL, NOW, POLICY);
@@ -133,10 +135,10 @@ describe("collateral", () => {
     expect(parseProxyCollateral(null)).toBeNull();
   });
 
-  it("proxy policy fetches /connect/{cs}/collateral from the enclave", async () => {
+  it("proxy policy fetches the given address of the enclave", async () => {
     const fetchMock = vi.fn(async (_url: RequestInfo | URL) => new Response(JSON.stringify(fixture.collateral), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    const r = await fetchCollateral(QUOTE, { cs: "Q0FGRUNBRkVDQUZFQ0FGRQ", host: "enclave-staging.totalreclaw.xyz" }, { ...POLICY, pccs: "proxy" });
+    const r = await fetchCollateral(QUOTE, PROXY, { ...POLICY, pccs: "proxy" });
     expect(r.ok).toBe(true);
     expect(String(fetchMock.mock.calls[0][0])).toBe(
       "https://enclave-staging.totalreclaw.xyz/connect/Q0FGRUNBRkVDQUZFQ0FGRQ/collateral",
@@ -150,7 +152,7 @@ describe("collateral", () => {
     vi.spyOn(lib, "getCollateral").mockRejectedValue(new Error("pccs down"));
     const fetchMock = vi.fn(async () => new Response(JSON.stringify(fixture.collateral), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    const r = await fetchCollateral(QUOTE, { cs: "Q0FGRUNBRkVDQUZFQ0FGRQ", host: "enclave-staging.totalreclaw.xyz" }, POLICY);
+    const r = await fetchCollateral(QUOTE, PROXY, POLICY);
     expect(r.ok).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     vi.unstubAllGlobals();
@@ -162,11 +164,10 @@ describe("collateral", () => {
     vi.spyOn(lib, "getCollateral").mockRejectedValue(new Error("pccs down"));
     const fetchMock = vi.fn(async () => new Response("nope", { status: 500 }));
     vi.stubGlobal("fetch", fetchMock);
-    const target = { cs: "Q0FGRUNBRkVDQUZFQ0FGRQ", host: "enclave-staging.totalreclaw.xyz" };
-    const phalaOnly = await fetchCollateral(QUOTE, target, { ...POLICY, pccs: "phala" });
+    const phalaOnly = await fetchCollateral(QUOTE, PROXY, { ...POLICY, pccs: "phala" });
     expect(phalaOnly.ok).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
-    const proxy = await fetchCollateral(QUOTE, target, POLICY);
+    const proxy = await fetchCollateral(QUOTE, PROXY, POLICY);
     expect(proxy.ok).toBe(false);
     if (!proxy.ok) expect(proxy.error.code).toBe("collateral-unavailable");
     vi.unstubAllGlobals();

@@ -257,6 +257,11 @@ try {
 
   // Settings: turning one connection off ends that one and no other. The list
   // has the newest first, so the second Disconnect is the older connection.
+  const asked = [];
+  first.page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/connections")) asked.push(`${request.method()} ${pathname}`);
+  });
   await first.page.goto(`${APP_URL}/`);
   const settings = first.page.locator('a[href="/settings"]');
   await settings.or(first.page.getByRole("button", { name: "Unlock with passkey" })).first().waitFor({ timeout: 60_000 });
@@ -274,6 +279,9 @@ try {
     left[0].key !== olderKey.key && both.some((e) => e.key === left[0].key));
   check("Settings: the older assistant is signed out", !(await stillSignedIn(olderGrant)));
   check("Settings: the newer assistant goes on", await stillSignedIn(newerGrant));
+  const sealedOnly = ["GET /connections/proof", "POST /connections/challenge", "POST /connections/sealed"];
+  check("Settings: reads the proof first, and sends the rest sealed", asked[0] === sealedOnly[0] &&
+    asked.includes(sealedOnly[2]) && asked.every((a) => sealedOnly.includes(a)));
 
   // 3. A typed phrase whose account is of the old kind.
   const second = await person();

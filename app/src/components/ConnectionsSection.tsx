@@ -7,13 +7,17 @@
  * what is there now.
  * The token it gets lives in this component's memory only.
  *
+ * The server's proof is checked first, as on the connect page. Until it passes,
+ * nothing is signed for the server and nothing more is sent to it.
+ *
  * In a build with server keys the account on the chain says which keys work,
  * and Disconnect turns the key off there first. That needs no server.
  */
 import { useRef, useState } from "react";
 import { useCrypto } from "../contexts/CryptoContext";
 import { getServerUrl } from "../lib/api";
-import { connectProfileFor, enclaveBaseUrl } from "../lib/connect/config";
+import { runSettingsCheck } from "../lib/connect/check";
+import { connectProfileFor } from "../lib/connect/config";
 import {
   assistantRows,
   ConnectionsError,
@@ -25,7 +29,7 @@ import {
   type SessionKeyEntry,
 } from "../lib/connect/connections";
 import * as T from "../lib/connect/texts";
-import type { ConnectProfile } from "../lib/connect/types";
+import type { ConnectProfile, VerifiedServer } from "../lib/connect/types";
 import { PageError, shownText } from "../lib/pageError";
 
 const button =
@@ -47,6 +51,8 @@ const sameRow = (a: AssistantRow, b: AssistantRow) => (a.id !== null ? a.id === 
 interface Listing {
   rows: AssistantRow[];
   server: Connection[] | null;
+  /** Why it cannot: its proof did not pass. */
+  unchecked?: boolean;
 }
 
 export default function ConnectionsSection({ profile = connectProfileFor(getServerUrl()) }: Props) {
@@ -56,17 +62,29 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const token = useRef<string | null>(null);
+  /** The server once its proof passed. */
+  const proven = useRef<VerifiedServer | null>(null);
   /** A key was seen on the chain: "no key list" is then not an answer. */
   const seenKey = useRef(false);
 
   const host = profile?.enclaveHosts[0];
   if (!host) return null;
-  const base = enclaveBaseUrl({ cs: "", host });
   const withServerKeys = profile.accountImplementation !== null;
 
   const forget = () => {
     token.current = null;
+    proven.current = null;
     setList(null);
+  };
+
+  const checkedServer = async (): Promise<VerifiedServer> => {
+    if (proven.current) return proven.current;
+    const result = await runSettingsCheck(host, profile);
+    if (!result.ok) {
+      console.warn(`server proof: ${result.error.code}`, result.error.detail ?? "");
+      throw new ConnectionsError(result.error.code === "attestation-unreachable" ? "unreachable" : "unchecked");
+    }
+    return (proven.current = result.value);
   };
 
   const run = async (fn: () => Promise<void>) => {
@@ -79,6 +97,7 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
       if (!(e instanceof ConnectionsError)) setError(shownText(e));
       else if (e.failure === "unreachable") setError(T.UNREACHABLE);
       else if (e.failure === "failed") setError(T.CONNECTIONS_FAILED);
+      else if (e.failure === "unchecked") setError(T.CHECK_FAILED);
       else {
         forget();
         setError(T.SHOW_AGAIN);
@@ -97,8 +116,9 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
     let down: ConnectionsError | null = null;
     if (askServer) {
       try {
-        token.current ??= await openConnections(base, host, withMasterKey);
-        server = await listConnections(base, token.current);
+        const checked = await checkedServer();
+        token.current ??= await openConnections(checked, withMasterKey);
+        server = await listConnections(checked, token.current);
       } catch (e) {
         // An expired token is asked for again by the button; other failures of
         // the server leave the chain, where there is one.
@@ -120,7 +140,7 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
     const rows = assistantRows(chain, server);
     // Nothing on the chain does not mean that nothing is connected.
     if (down && rows.length === 0) throw down;
-    return { rows, server };
+    return { rows, server, unchecked: askServer ? down?.failure === "unchecked" : list?.unchecked };
   };
 
   const show = () =>
@@ -162,7 +182,7 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
       let ended = now.server !== null;
       if (id !== null) {
         try {
-          await endConnection(base, token.current!, id);
+          await endConnection(await checkedServer(), token.current!, id);
         } catch (e) {
           // The key is off; say that, and what is not known.
           if (!key) throw e;
@@ -173,7 +193,7 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
       // A row without a connection at the server ends with its key.
       const left = ended || current.id === null ? [] : [{ ...current, key: null, validUntil: null }];
       const rows = now.rows.flatMap((r) => (sameRow(r, current) ? left : key && r.key === key ? [] : [r]));
-      setList({ rows, server: now.server });
+      setList({ ...now, rows });
       // Best effort: the end has happened, whatever this read says.
       await read(now.server !== null).then(setList, forget);
     });
@@ -195,7 +215,9 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
             {note}
           </p>
         )}
-        {list !== null && list.server === null && <p className="mt-3 text-clay-deep">{T.SERVER_NOT_REACHED}</p>}
+        {list !== null && list.server === null && (
+          <p className="mt-3 text-clay-deep">{list.unchecked ? T.SERVER_NOT_CHECKED : T.SERVER_NOT_REACHED}</p>
+        )}
         {list !== null && list.server !== null && list.rows.some((r) => r.id === null) && (
           <p className="mt-3 text-clay-deep">{T.UNNAMED_KEY}</p>
         )}

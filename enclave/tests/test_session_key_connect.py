@@ -28,7 +28,7 @@ from tests.memory_support import Host
 from tests.oauth_support import authorize_params, code_form, pkce_pair
 from tests.session_keys_support import KeyWorld
 from tests.test_connect import browser
-from tests.test_connections import PHRASE_OPERATOR, listed, signed_in
+from tests.test_connections import PHRASE_OPERATOR, end, listed, signed_in
 from tests.test_invitations import HOST, key_of, new_session, said
 from tests.test_invitations import operate as operator_order
 from tests.test_oauth_flow import build_oauth_app
@@ -270,7 +270,7 @@ def test_each_connection_has_its_own_key(client: TestClient, chain: Chain, clock
     header = signed_in(client, PHRASE_A)
     newest, oldest = listed(client, header)
     assert (newest["key"], oldest["key"]) == (second, first)
-    assert client.delete(f"/connections/{newest['id']}", headers=header).status_code == 204
+    assert end(client, header, newest["id"]).status_code == 204
     assert key_rows(client) == [first]
 
 
@@ -429,7 +429,7 @@ def test_an_open_write_of_an_ended_key_blocks_nothing(
     keys.world.drop_next = 0
     header = signed_in(server, PHRASE_A)
     [gone] = [one for one in listed(server, header) if one["key"] == newest.key]
-    assert server.delete(f"/connections/{gone['id']}", headers=header).status_code == 204
+    assert end(server, header, gone["id"]).status_code == 204
     assert "error" not in first.save("User drinks green tea")
     assert keys.used[-1] == first.key and not userop.pending_records(account)
     assert "error" not in first.save("User lives in Lisbon")  # forgotten as sent, so stored now

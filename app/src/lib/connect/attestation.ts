@@ -1,5 +1,5 @@
 /**
- * The server's proof for one connect session:
+ * The server's proof. For one connect session:
  *   1. the TDX quote is Intel-signed and meets our TCB policy (dcap.ts),
  *   2. its report_data binds THIS session, one-time key and assistant:
  *        report_data = SHA-256("tr-connect-v2" ‖ cs ‖ eph_pub ‖ assistant) ‖ nonce
@@ -9,18 +9,22 @@
  *   3. the event log replays to the quote's RTMR3 (rtmr3.ts),
  *   4. the compose hash in the response is the one measured into RTMR3, and
  *   5. the machine's disk is encrypted.
+ * For Settings, without a session: report_data = SHA-256("tr-settings-v1" ‖
+ * eph_pub) ‖ nonce, with a nonce of this page; 1, 3, 4 and 5 are the same.
  * Whether that version is approved is checked in check.ts. All fail closed.
  */
 import { sha256 } from "@noble/hashes/sha256";
 import { assistantName, enclaveBaseUrl } from "./config";
 import { verifyQuote, type Collateral } from "./dcap";
 import { parseEventLog, replayRtmr3 } from "./rtmr3";
+import { b64urlEncode } from "../base64url";
 import { b64urlToBytesStrict, bytesEqual, concatBytes, hexToBytesStrict, toHex } from "./bytes";
 import {
   err,
   ok,
   type AttestationResp,
   type ConnectTarget,
+  type MachineProof,
   type Policy,
   type Result,
   type Verified,
@@ -49,10 +53,17 @@ export function expectedReportData(
   return concatBytes(binding, nonce);
 }
 
+export const SETTINGS_REPORT_DATA_DOMAIN = "tr-settings-v1";
+
+/** The report_data of the server's proof for Settings. */
+export function settingsReportData(ephPub: Uint8Array, nonce: Uint8Array): Uint8Array {
+  return concatBytes(sha256(concatBytes(new TextEncoder().encode(SETTINGS_REPORT_DATA_DOMAIN), ephPub)), nonce);
+}
+
 const HEX64_RE = /^[0-9a-f]{64}$/;
 
-/** Strict shape check of the attestation JSON. */
-export function parseAttestationResp(json: unknown): Result<AttestationResp, VerifyError> {
+/** Strict shape check of the fields every proof has. */
+export function parseMachineProof(json: unknown): Result<MachineProof, VerifyError> {
   const bad = (detail: string) => err<VerifyError>({ code: "attestation-malformed", detail });
   if (typeof json !== "object" || json === null) return bad("not an object");
   const r = json as Record<string, unknown>;
@@ -76,7 +87,17 @@ export function parseAttestationResp(json: unknown): Result<AttestationResp, Ver
   const nonce = str("nonce") ?? "";
   if (!b64urlToBytesStrict(nonce, 32)) return bad("nonce");
 
-  const assistant = str("assistant") ?? "";
+  return ok({ quote, event_log, compose_hash, os_image_hash, eph_pub, nonce });
+}
+
+/** Strict shape check of the attestation JSON. */
+export function parseAttestationResp(json: unknown): Result<AttestationResp, VerifyError> {
+  const bad = (detail: string) => err<VerifyError>({ code: "attestation-malformed", detail });
+  const machine = parseMachineProof(json);
+  if (!machine.ok) return machine;
+  const r = json as Record<string, unknown>;
+
+  const assistant = typeof r.assistant === "string" ? r.assistant : "";
   if (!assistantName(assistant)) return bad("assistant");
 
   const sessionKey = r.session_key;
@@ -85,38 +106,31 @@ export function parseAttestationResp(json: unknown): Result<AttestationResp, Ver
   }
 
   return ok({
-    quote,
-    event_log,
-    compose_hash,
-    os_image_hash,
-    eph_pub,
-    nonce,
+    ...machine.value,
     assistant,
     ...(sessionKey === undefined ? {} : { session_key: sessionKey }),
   });
 }
 
-/** `GET https://{host}/connect/{cs}/attestation`. */
-export async function fetchAttestation(
-  target: ConnectTarget,
-  timeoutMs = 15_000,
-): Promise<Result<AttestationResp, VerifyError>> {
-  let res: Response;
+async function getProof(url: string, timeoutMs: number): Promise<Result<Response, VerifyError>> {
   try {
-    res = await fetch(`${enclaveBaseUrl(target)}/connect/${encodeURIComponent(target.cs)}/attestation`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      credentials: "omit",
-      cache: "no-store",
-      redirect: "error",
-      referrerPolicy: "no-referrer",
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    return ok(
+      await fetch(url, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(timeoutMs),
+      }),
+    );
   } catch (e) {
     return err({ code: "attestation-unreachable", detail: e instanceof Error ? e.message : String(e) });
   }
-  // The server answers 404 or 410 for a session it does not have.
-  if (res.status === 404 || res.status === 410) return err({ code: "link-dead", detail: `HTTP ${res.status}` });
+}
+
+async function readProof<T>(res: Response, parse: (json: unknown) => Result<T, VerifyError>): Promise<Result<T, VerifyError>> {
   if (!res.ok) return err({ code: "attestation-unreachable", detail: `HTTP ${res.status}` });
   let json: unknown;
   try {
@@ -124,7 +138,31 @@ export async function fetchAttestation(
   } catch {
     return err({ code: "attestation-malformed", detail: "body is not JSON" });
   }
-  return parseAttestationResp(json);
+  return parse(json);
+}
+
+/** `GET https://{host}/connect/{cs}/attestation`. */
+export async function fetchAttestation(
+  target: ConnectTarget,
+  timeoutMs = 15_000,
+): Promise<Result<AttestationResp, VerifyError>> {
+  const url = `${enclaveBaseUrl(target)}/connect/${encodeURIComponent(target.cs)}/attestation`;
+  const res = await getProof(url, timeoutMs);
+  if (!res.ok) return res;
+  const { status } = res.value;
+  // The server answers 404 or 410 for a session it does not have.
+  if (status === 404 || status === 410) return err({ code: "link-dead", detail: `HTTP ${status}` });
+  return readProof(res.value, parseAttestationResp);
+}
+
+/** `GET {base}/connections/proof?nonce=`: the proof for Settings, over this page's nonce. */
+export async function fetchSettingsProof(
+  base: string,
+  nonce: Uint8Array,
+  timeoutMs = 15_000,
+): Promise<Result<MachineProof, VerifyError>> {
+  const res = await getProof(`${base}/connections/proof?nonce=${b64urlEncode(nonce)}`, timeoutMs);
+  return res.ok ? readProof(res.value, parseMachineProof) : res;
 }
 
 /**
@@ -139,16 +177,28 @@ export async function verifyEnclaveAttestation(
   collateral: Collateral,
   nowSecs: number,
 ): Promise<Result<Verified, VerifyError>> {
-  const quoteBytes = hexToBytesStrict(att.quote);
   const ephPub = b64urlToBytesStrict(att.eph_pub, 32);
-  if (!quoteBytes || !ephPub || expect.nonce.length !== 32) {
+  if (!ephPub || expect.nonce.length !== 32) {
     return err({ code: "attestation-malformed", detail: "quote/eph_pub/nonce" });
   }
+  const want = expectedReportData(expect.id, ephPub, att.assistant, expect.nonce, att.session_key);
+  return verifyMachine(att, want, policy, collateral, nowSecs);
+}
+
+/** Checks 1 and 3 to 5 of a proof whose report_data must be `wantReportData`. */
+export async function verifyMachine(
+  att: MachineProof,
+  wantReportData: Uint8Array,
+  policy: Policy,
+  collateral: Collateral,
+  nowSecs: number,
+): Promise<Result<Verified, VerifyError>> {
+  const quoteBytes = hexToBytesStrict(att.quote);
+  if (!quoteBytes) return err({ code: "attestation-malformed", detail: "quote/eph_pub/nonce" });
 
   const quote = await verifyQuote(quoteBytes, collateral, nowSecs, policy);
   if (!quote.ok) return quote;
 
-  const wantReportData = expectedReportData(expect.id, ephPub, att.assistant, expect.nonce, att.session_key);
   if (!bytesEqual(quote.value.reportData, wantReportData)) {
     return err({ code: "report-data-mismatch" });
   }

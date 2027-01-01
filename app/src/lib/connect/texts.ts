@@ -99,6 +99,7 @@ export const serverKey = (key: string) => `Server key ${key.slice(0, 6)}…${key
 export const keyOff = (name: string) => `${name} can no longer save memories.`;
 export const SERVER_NOT_REACHED =
   "Our server cannot be reached. You can still stop a server key from saving here.";
+export const SERVER_NOT_CHECKED = `${CHECK_FAILED} You can still stop a server key from saving here.`;
 /** For a key that is off on the chain while our server has not ended the connection. */
 const STOPS_SOON =
   "The assistant stops within a few minutes, and up to one hour if our server cannot read the chain at that time.";

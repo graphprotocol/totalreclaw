@@ -2,7 +2,7 @@
  * Is the checked server an approved version? Every measured value must equal
  * one entry of the list that is fixed in the app.
  */
-import type { ApprovedMeasurement, AttestationResp, Verified } from "./types";
+import type { ApprovedMeasurement, MachineProof, Verified } from "./types";
 
 /** A dstack key-provider event payload, `{"name":"kms","id":"…"}`, or null. */
 function parseKeyProvider(payload: string | undefined): { name: string; id: string } | null {
@@ -17,7 +17,7 @@ function parseKeyProvider(payload: string | undefined): { name: string; id: stri
 
 export function findApproved(
   v: Verified,
-  att: AttestationResp,
+  att: MachineProof,
   approved: readonly ApprovedMeasurement[],
 ): ApprovedMeasurement | null {
   // No key-provider event, an unreadable one, or another key service: not approved.

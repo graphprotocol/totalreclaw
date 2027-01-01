@@ -12,9 +12,8 @@
  * Parsed fields only — never byte offsets (v4 and v5 quotes differ).
  */
 import type { Collateral as DcapCollateral } from "@phala/dcap-qvl";
-import { enclaveBaseUrl } from "./config";
 import { isAllZero, toHex } from "./bytes";
-import { err, ok, type ConnectTarget, type Hex, type Policy, type Result, type TcbStatus, type VerifyError } from "./types";
+import { err, ok, type Hex, type Policy, type Result, type TcbStatus, type VerifyError } from "./types";
 
 type DcapLib = typeof import("@phala/dcap-qvl");
 export type Collateral = DcapCollateral;
@@ -178,13 +177,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 }
 
 /**
- * Collateral per policy: Phala PCCS first, then the server's
- * `/connect/{cs}/collateral` pass-through. `verifyQuote` checks it against
+ * Collateral per policy: Phala PCCS first, then the server's pass-through at
+ * `proxyUrl`. `verifyQuote` checks it against
  * Intel's root certificate, and `minTcbEvalNum` its age.
  */
 export async function fetchCollateral(
   quote: Uint8Array,
-  target: ConnectTarget,
+  proxyUrl: string,
   policy: Policy,
   timeoutMs = 20_000,
 ): Promise<Result<Collateral, VerifyError>> {
@@ -199,7 +198,7 @@ export async function fetchCollateral(
     }
   }
   try {
-    const res = await fetch(`${enclaveBaseUrl(target)}/connect/${encodeURIComponent(target.cs)}/collateral`, {
+    const res = await fetch(proxyUrl, {
       method: "GET",
       headers: { Accept: "application/json" },
       credentials: "omit",

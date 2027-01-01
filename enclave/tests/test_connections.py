@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
+import secrets
 import threading
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -18,13 +21,25 @@ from eth_account import Account
 from eth_account.messages import encode_defunct
 from eth_keys import KeyAPI
 from starlette.testclient import TestClient
+from totalreclaw.pair.crypto import (
+    decrypt_pairing_payload,
+    encrypt_pairing_payload,
+    generate_gateway_keypair,
+)
 
 from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, send_keys
 from tests.oauth_support import refresh_form
 from tests.test_connect import ACCOUNT_A, browser, connect, post_bundle, rows, start
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.connect import signer_of
-from totalreclaw_enclave.connections import CHALLENGE_TTL_S, SESSION_TTL_S, owner_text
+from totalreclaw_enclave.connections import (
+    CHALLENGE_TTL_S,
+    REPLY_SID,
+    REQUEST_SID,
+    SESSION_TTL_S,
+    owner_text,
+    settings_report_data,
+)
 from totalreclaw_enclave.operator_cli import Busy, patiently, poster, send
 from totalreclaw_enclave.settings import Settings
 
@@ -69,23 +84,77 @@ def new_nonce(client: TestClient) -> str:
     return nonce
 
 
+@dataclasses.dataclass(frozen=True)
+class Answer:
+    status_code: int
+    body: dict[str, Any]
+
+    def json(self) -> dict[str, Any]:
+        return self.body
+
+
+def b64(data: bytes) -> str:
+    return urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def proof(client: TestClient, nonce: bytes) -> Any:
+    return client.get("/connections/proof", params={"nonce": b64(nonce)})
+
+
+def proven_key(client: TestClient) -> str:
+    """The key of the server's proof. The vault app checks the quote before it uses it."""
+    response = proof(client, secrets.token_bytes(32))
+    assert response.status_code == 200, response.text
+    return str(response.json()["eph_pub"])
+
+
+def sealed(client: TestClient, plaintext: bytes, eph_pub: str | None = None) -> Any:
+    """Send ``plaintext`` sealed to the key of the proof and open the reply, as the vault app does."""
+    eph_pub = eph_pub or proven_key(client)
+    device = generate_gateway_keypair()
+    nonce, ciphertext = encrypt_pairing_payload(device.sk_b64, eph_pub, REQUEST_SID, plaintext)
+    envelope = {"client_pubkey": device.pk_b64, "nonce": nonce, "ciphertext": ciphertext}
+    response = client.post("/connections/sealed", json=envelope)
+    if response.status_code != 200:
+        return Answer(response.status_code, response.json())
+    assert response.json().keys() == {"nonce", "ciphertext"}
+    reply = json.loads(
+        decrypt_pairing_payload(
+            device.sk_b64, eph_pub, REPLY_SID, response.json()["nonce"], response.json()["ciphertext"]
+        )
+    )
+    return Answer(reply.pop("status"), reply)
+
+
+def ask(client: TestClient, action: str, **fields: Any) -> Any:
+    return sealed(client, json.dumps({"v": 1, "action": action, **fields}).encode())
+
+
 def prove(client: TestClient, phrase: str, nonce: str, /, server: str = HOST, **change: Any) -> Any:
     owner, signature = sign(server, phrase, nonce)
-    body = {"v": 1, "owner": owner, "nonce": nonce, "signature": signature}
-    return client.post("/connections/session", json=body | change)
+    body = {"action": "session", "v": 1, "owner": owner, "nonce": nonce, "signature": signature}
+    return sealed(client, json.dumps(body | change).encode())
 
 
-def signed_in(client: TestClient, phrase: str) -> dict[str, str]:
-    """The header of the vault app after it proved that it has the key."""
+def signed_in(client: TestClient, phrase: str) -> str:
+    """The token of the vault app after it proved that it has the key."""
     answer = prove(client, phrase, new_nonce(client)).json()
-    assert answer.keys() == {"v", "token", "expires_in"} and answer["expires_in"] == SESSION_TTL_S
+    assert answer.keys() == {"token", "expires_in"} and answer["expires_in"] == SESSION_TTL_S
     assert re.fullmatch(r"[A-Za-z0-9_-]{22,64}", answer["token"])
-    return {"authorization": f"Bearer {answer['token']}"}
+    return str(answer["token"])
 
 
-def listed(client: TestClient, header: dict[str, str]) -> list[dict[str, Any]]:
-    response = client.get("/connections", headers=header)
-    assert response.status_code == 200, response.text
+def listing(client: TestClient, token: str) -> Any:
+    return ask(client, "list", token=token)
+
+
+def end(client: TestClient, token: str, grant_id: str) -> Any:
+    return ask(client, "end", token=token, id=grant_id)
+
+
+def listed(client: TestClient, token: str) -> list[dict[str, Any]]:
+    response = listing(client, token)
+    assert response.status_code == 200, response.json()
     return list(response.json()["connections"])
 
 
@@ -124,6 +193,78 @@ def test_the_signature_is_the_one_of_the_vault_app() -> None:
         assert found == signer or (signer is None and found != vector["owner"])
 
 
+def test_the_proof_binds_the_key_and_the_nonce_of_the_page(client: TestClient, settings: Settings) -> None:
+    vector = json.loads((FIXTURES / "settings-proof-v1.json").read_text())
+    pad = lambda text: urlsafe_b64decode(text + "=" * (-len(text) % 4))  # noqa: E731
+    assert settings_report_data(pad(vector["eph_pub"]), pad(vector["nonce"])).hex() == vector["report_data"]
+
+    nonces = [secrets.token_bytes(32), secrets.token_bytes(32)]
+    keys = set()
+    for nonce in nonces:
+        answer = proof(client, nonce).json()
+        assert answer.keys() == {"quote", "event_log", "compose_hash", "os_image_hash", "eph_pub", "nonce"}
+        eph_pub = pad(answer["eph_pub"])
+        data = hashlib.sha256(b"tr-settings-v1" + eph_pub).digest() + nonce
+        assert bytes.fromhex(answer["quote"]) == b"test" + data
+        assert answer["nonce"] == b64(nonce) and answer["compose_hash"] == settings.compose_hash
+        keys.add(answer["eph_pub"])
+    assert len(keys) == 1
+
+
+@pytest.mark.parametrize("nonce", [None, "", "a" * 42, "a" * 44, "a" * 42 + "=", "a" * 42 + " "])
+def test_a_proof_needs_a_nonce_of_32_bytes(client: TestClient, nonce: str | None) -> None:
+    response = client.get("/connections/proof", params={} if nonce is None else {"nonce": nonce})
+    assert (response.status_code, response.json()) == (400, {"error": "not_readable"})
+
+
+def test_the_page_gets_the_collateral_without_a_connect_link(client: TestClient) -> None:
+    response = client.get("/connections/collateral")
+    assert (response.status_code, response.json()) == (200, {"tcb_info": "{}"})
+
+
+def test_the_token_goes_nowhere_but_in_sealed_messages(client: TestClient) -> None:
+    connect(client, PHRASE_A)
+    header = {"authorization": f"Bearer {signed_in(client, PHRASE_A)}"}
+    assert client.get("/connections", headers=header).status_code == 404
+    assert client.delete("/connections/x", headers=header).status_code in (404, 405)
+    assert client.post("/connections/session", json={}).status_code in (404, 405)
+
+
+def test_a_message_sealed_to_another_key_asks_for_a_new_proof(settings: Settings, clock: FixedClock) -> None:
+    with browser(settings, clock) as before, browser(settings, clock) as after:
+        old = proven_key(before)
+        assert old != proven_key(after)  # each start makes its own
+        response = sealed(after, b"{}", eph_pub=old)
+        assert (response.status_code, response.json()) == (409, {"error": "proof_again"})
+
+
+@pytest.mark.parametrize(
+    "plaintext",
+    [
+        b"",
+        b"x",
+        b"[]",
+        b'{"v":1}',
+        b'{"v":1,"action":"stop"}',
+        b'{"v":1,"action":["list"]}',
+        b'{"v":2,"action":"list","token":"x"}',
+        b'{"v":1,"action":"list","token":5}',
+        b'{"v":1,"action":"list","token":"x","more":1}',
+        b'{"v":1,"action":"end","token":"x","id":"a/b"}',
+    ],
+)
+def test_an_odd_message_is_refused_in_a_sealed_reply(client: TestClient, plaintext: bytes) -> None:
+    response = sealed(client, plaintext)
+    assert (response.status_code, response.json()) == (400, {"error": "not_readable"})
+
+
+@pytest.mark.parametrize("change", [{"client_pubkey": "x"}, {"nonce": 5}, {"ciphertext": ""}, {"more": 1}])
+def test_an_odd_envelope_is_refused(client: TestClient, change: dict[str, Any]) -> None:
+    envelope = {"client_pubkey": "a" * 43, "nonce": "b" * 16, "ciphertext": "c" * 40} | change
+    response = client.post("/connections/sealed", json=envelope)
+    assert (response.status_code, response.json()) == (400, {"error": "not_readable"})
+
+
 def test_the_owner_sees_the_connections_and_ends_one(client: TestClient, clock: FixedClock) -> None:
     first = connect(client, PHRASE_A)
     clock.advance(1000)
@@ -132,10 +273,10 @@ def test_the_owner_sees_the_connections_and_ends_one(client: TestClient, clock: 
     newest, oldest = listed(client, header)
     for entry, at in ((newest, now), (oldest, now - 1000)):
         assert entry == {"id": entry["id"], "assistant": "grok", "connected_at": at, "last_used_at": at}
-    assert client.delete(f"/connections/{oldest['id']}", headers=header).status_code == 204
+    assert end(client, header, oldest["id"]).status_code == 204
     assert [refreshed(client, tokens) for tokens in (first, second, other)] == [400, 200, 200]
     assert [entry["id"] for entry in listed(client, header)] == [newest["id"]]
-    assert client.delete(f"/connections/{oldest['id']}", headers=header).status_code == 404
+    assert end(client, header, oldest["id"]).status_code == 404
 
 
 def test_the_keys_go_with_the_last_connection(client: TestClient) -> None:
@@ -144,8 +285,8 @@ def test_the_keys_go_with_the_last_connection(client: TestClient) -> None:
     way_back = send_keys(client, link, bundle_of(PHRASE_A), prefix=b"test")
     header = signed_in(client, PHRASE_A)
     [entry] = listed(client, header)
-    response = client.delete(f"/connections/{entry['id']}", headers=header)
-    assert (response.status_code, response.content) == (204, b"")
+    response = end(client, header, entry["id"])
+    assert (response.status_code, response.json()) == (204, {})
     assert [row["vault_id"] for row in rows(client, "SELECT vault_id FROM vaults")] == [account_of(PHRASE_B)]
     assert client.get(way_back).status_code == 400, "a sign-in that was not finished ends too"
     assert listed(client, header) == []
@@ -157,7 +298,7 @@ def test_an_owner_sees_and_ends_only_their_own(client: TestClient) -> None:
     [entry] = listed(client, signed_in(client, PHRASE_A))
     other = signed_in(client, PHRASE_B)
     assert listed(client, other) == []
-    assert client.delete(f"/connections/{entry['id']}", headers=other).status_code == 404
+    assert end(client, other, entry["id"]).status_code == 404
     assert refreshed(client, tokens) == 200
 
 
@@ -182,29 +323,21 @@ def test_a_nonce_counts_once_for_a_short_time_and_for_this_server(
 
 def test_a_token_ends_and_opens_nothing_else(client: TestClient, clock: FixedClock) -> None:
     tokens = connect(client, PHRASE_A)
-    header = signed_in(client, PHRASE_A)
-    token = header["authorization"].removeprefix("Bearer ")
+    token = signed_in(client, PHRASE_A)
     other_vault = ("A" if token[0] != "A" else "B") + token[1:]
     other_code = token[:-9] + ("A" if token[-9] != "A" else "B") + token[-8:]
-    for wrong in (
-        {},
-        {"authorization": token},
-        {"authorization": f"Bearer {other_vault}"},
-        {"authorization": f"Bearer {other_code}"},
-        {"authorization": f"Bearer {new_nonce(client)}"},
-        {"authorization": f"Bearer {tokens['access_token']}"},
-    ):
-        assert client.get("/connections", headers=wrong).status_code == 401, wrong
-        assert client.delete("/connections/x", headers=wrong).status_code == 401, wrong
-    assert client.post("/mcp", json={}, headers=header).status_code == 401
+    for wrong in ("", other_vault, other_code, new_nonce(client), tokens["access_token"], f"Bearer {token}"):
+        assert listing(client, wrong).status_code == 401, wrong
+        assert end(client, wrong, "x").status_code == 401, wrong
+    assert client.post("/mcp", json={}, headers={"authorization": f"Bearer {token}"}).status_code == 401
     clock.advance(SESSION_TTL_S)
-    assert client.get("/connections", headers=header).status_code == 401
+    assert listing(client, token).status_code == 401
 
 
 def test_after_a_restart_old_nonces_and_tokens_are_void(settings: Settings, clock: FixedClock) -> None:
     with browser(settings, clock) as before, browser(settings, clock) as after:
         header, nonce = signed_in(before, PHRASE_A), new_nonce(before)
-        assert after.get("/connections", headers=header).status_code == 401
+        assert listing(after, header).status_code == 401
         assert prove(after, PHRASE_A, nonce).status_code == 401
 
 
@@ -292,7 +425,7 @@ def test_no_more_vaults_than_allowed(settings: Settings, clock: FixedClock) -> N
         connect(client, PHRASE_A)  # a vault that is there may connect again
         header = signed_in(client, PHRASE_A)
         for entry in listed(client, header):
-            client.delete(f"/connections/{entry['id']}", headers=header)
+            end(client, header, entry["id"])
         connect(client, PHRASE_B)
         operate(client, "stop", account=account_of(PHRASE_B))
         connect(client, PHRASE_A)  # a stopped vault takes no place
@@ -325,9 +458,9 @@ def test_an_odd_order_is_refused(client: TestClient, change: dict[str, Any]) -> 
 def test_only_the_page_of_the_app_may_read_the_answers(client: TestClient, settings: Settings) -> None:
     for path, method in (
         ("/connections/challenge", "POST"),
-        ("/connections/session", "POST"),
-        ("/connections", "GET"),
-        ("/connections/x", "DELETE"),
+        ("/connections/proof", "GET"),
+        ("/connections/collateral", "GET"),
+        ("/connections/sealed", "POST"),
         ("/operator", "POST"),
     ):
         for origin in (settings.spa_origin, "https://evil.example"):
@@ -374,7 +507,7 @@ def test_each_use_is_in_the_audit_log(client: TestClient) -> None:
     operate(client, "resume")  # there was no stop
     header = signed_in(client, PHRASE_A)
     [entry] = listed(client, header)
-    client.delete(f"/connections/{entry['id']}", headers=header)
+    end(client, header, entry["id"])
     events = [row["event"] for row in rows(client, "SELECT event FROM audit_log ORDER BY rowid")]
     assert events.count("vault.resumed") == 1
     assert events[-2:] == ["oauth.grant.ended", "vault.keys.deleted"]
@@ -476,7 +609,7 @@ def test_keys_that_the_file_does_not_delete_are_not_reported_as_deleted(client: 
     trigger = "CREATE TRIGGER keep BEFORE DELETE ON vaults BEGIN SELECT RAISE(IGNORE); END"
     assert client.portal is not None
     client.portal.call(db.run, lambda conn: conn.execute(trigger) and None)
-    assert client.delete(f"/connections/{entry['id']}", headers=header).status_code == 500
+    assert end(client, header, entry["id"]).status_code == 500
     assert listed(client, header) == [entry]
     assert rows(client, "SELECT 1 FROM audit_log WHERE event = 'vault.keys.deleted'") == []
 
@@ -537,5 +670,5 @@ def test_the_command_tries_again_when_the_service_is_busy(client: TestClient) ->
 def test_the_newest_is_first_also_within_one_second(client: TestClient) -> None:
     older, newer = connect(client, PHRASE_A), connect(client, PHRASE_A)
     header = signed_in(client, PHRASE_A)
-    assert client.delete(f"/connections/{listed(client, header)[0]['id']}", headers=header).status_code == 204
+    assert end(client, header, listed(client, header)[0]["id"]).status_code == 204
     assert (refreshed(client, older), refreshed(client, newer)) == (200, 400)

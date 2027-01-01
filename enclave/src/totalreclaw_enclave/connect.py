@@ -611,6 +611,27 @@ class Proofs:
             return await asyncio.wait_for(make(), PROOF_TIMEOUT_S)
 
 
+async def machine_proof(
+    proofs: Proofs, attestor: Attestor, settings: Settings, data: bytes
+) -> dict[str, str]:
+    """The quote over ``data``, and what a verifier compares it with."""
+    quote = await proofs.get(data, lambda: attestor.quote(data))
+    return {
+        "quote": quote.quote.hex(),
+        "event_log": quote.event_log,
+        "compose_hash": settings.compose_hash,
+        "os_image_hash": settings.os_image_hash,
+    }
+
+
+async def machine_collateral(proofs: Proofs, attestor: Attestor) -> dict[str, str]:
+    """What a verifier needs besides the quote. Raises ``Refused`` (503)."""
+    found = await proofs.get(b"collateral", attestor.collateral)
+    if found is None:
+        raise Refused(503, "no_collateral")
+    return dict(found)
+
+
 def _from_b64url(text: str) -> bytes:
     return urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
@@ -703,16 +724,12 @@ def _routes(
     async def attestation(request: Request) -> Response:
         session_id = request.path_params["cs"]
         offer = await flow.offer(session_id)
-        data = report_data(session_id, offer)
-        quote = await proofs.get(data, lambda: attestor.quote(data))
+        measured = await machine_proof(proofs, attestor, settings, report_data(session_id, offer))
         key = {} if offer.session_key is None else {"session_key": offer.session_key}
         return JSONResponse(
             {
                 **key,
-                "quote": quote.quote.hex(),
-                "event_log": quote.event_log,
-                "compose_hash": settings.compose_hash,
-                "os_image_hash": settings.os_image_hash,
+                **measured,
                 "eph_pub": _b64url(offer.eph_pub),
                 "nonce": _b64url(offer.nonce),
                 "assistant": offer.assistant,
@@ -721,10 +738,7 @@ def _routes(
 
     async def collateral(request: Request) -> Response:
         await flow.offer(request.path_params["cs"])
-        found = await proofs.get(b"collateral", attestor.collateral)
-        if found is None:
-            raise Refused(503, "no_collateral")
-        return JSONResponse(dict(found))
+        return JSONResponse(await machine_collateral(proofs, attestor))
 
     async def invitation(request: Request) -> Response:
         if media_type(request) != JSON_MEDIA_TYPE:

@@ -33,6 +33,6 @@ def service_app(
         sealing_subsystem(sealer),
         *default_subsystems(),
         connect_subsystem(attestor),
-        connections_subsystem(),
+        connections_subsystem(attestor),
     )
     return create_app(settings, deps, subsystems=parts)
