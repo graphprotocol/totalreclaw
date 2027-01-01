@@ -220,6 +220,8 @@ class BundleDataEdgeUnresolvedError(RuntimeError):
     population.
     """
 
+    nothing_sent = True
+
 
 def _drop_copy_note(client, fact_id: str) -> None:
     """Before a rewrite removes ``fact_id``: a replacement must not reuse it,

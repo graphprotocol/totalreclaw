@@ -21,7 +21,7 @@ from tests.fakes.fake_erc4337 import VirtualClock, World
 from totalreclaw import client as client_mod
 from totalreclaw import embedding, relay_login, tuning_loop, userop
 from totalreclaw.bundle import derive_bundle_from_mnemonic
-from totalreclaw.client import BundleDataEdgeUnresolvedError, TotalReclaw
+from totalreclaw.client import BatchStoreError, BundleDataEdgeUnresolvedError, TotalReclaw
 from totalreclaw.relay import reset_refusals
 
 pytestmark = pytest.mark.sign_in
@@ -165,6 +165,38 @@ async def test_billing_must_name_the_given_contract_and_chain(relay, monkeypatch
                      "data_edge_address": "0x" + "B2" * 20}  # the same, other letters
     assert await client.resolve_chain_id() == 100
     assert client._data_edge_address == EDGE
+
+
+FACT_ID = "22222222-2222-4222-8222-222222222222"
+
+
+@pytest.mark.parametrize("billing", [
+    {"chain_id": 100, "data_edge_address": "0x" + "c3" * 20},
+    {"chain_id": 84532, "data_edge_address": EDGE},
+    {"chain_id": 100.0, "data_edge_address": EDGE},
+    {"chain_id": "100", "data_edge_address": EDGE},
+    {"data_edge_address": EDGE},
+])
+async def test_no_write_goes_to_another_contract_and_each_says_that_nothing_was_sent(
+    relay, tmp_path, billing
+):
+    relay.billing = billing
+    client = _client(relay, tmp_path)
+    for write in (
+        lambda: client.remember("I like tea", embedding=[0.1] * 640),
+        lambda: client.forget(FACT_ID),
+        lambda: client.pin_fact(FACT_ID),
+        lambda: client.unpin_fact(FACT_ID),
+        lambda: client.retype(FACT_ID, "preference"),
+        lambda: client.set_scope(FACT_ID, "work"),
+        lambda: client.remember_batch([{"text": "I like tea"}, {"text": "I like rye"}]),
+        lambda: client.complete_forget(FACT_ID),
+    ):
+        with pytest.raises((BundleDataEdgeUnresolvedError, BatchStoreError)) as info:
+            await write()
+        assert info.value.nothing_sent is True
+    assert relay.paths("/v1/bundler") == [] and relay.paths("/v1/subgraph") == []
+    await client.close()
 
 
 async def test_a_refused_write_never_changes_the_contract(relay, tmp_path):
