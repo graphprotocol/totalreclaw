@@ -1,0 +1,1 @@
+- Development only: CI runs the plugin test files in four parts at the same time; `npm test` still runs all of them.

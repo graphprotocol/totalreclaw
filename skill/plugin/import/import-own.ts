@@ -649,6 +649,9 @@ function record(deps: OwnImportDeps, m: FileMemory, embedding: number[]): NewRec
 }
 
 interface Written {
+  /** Found in the account after a wait. */
+  alreadyThere: number;
+  otherDetails: number;
   stored: number;
   notStored: number;
   /** Sent with no answer: may or may not be in the account. */
@@ -677,12 +680,27 @@ const listUnreadable = (deps: OwnImportDeps): boolean => {
   return !!(deps.forgotten.cannotRead || deps.forgotten.unreadable);
 };
 
+/** A busy service only makes the run wait, as long as it asks, within these bounds. */
+const SHORTEST_BUSY_WAIT_MS = 60 * 1000;
+const LONGEST_BUSY_WAIT_MS = 65 * 60 * 1000;
+const BUSY_STEP_MS = 5 * 1000;
+
+/** How long the busy answer behind `err` asks for, in seconds; undefined when it is no busy answer. */
+function busyFor(err: unknown): number | undefined {
+  for (let e = err, depth = 0; e instanceof Error && depth < 10; e = e.cause, depth++) {
+    const s = (e as { busyForS?: unknown }).busyForS;
+    if (typeof s === 'number') return s;
+  }
+  return undefined;
+}
+
 /** Writes `items` in order until done or nothing more can be saved. */
 async function write(
   deps: OwnImportDeps, lock: ImportLock, items: Item[], drop: Sorted['drop'], sends: ReturnType<typeof watchSends>,
 ): Promise<Written> {
   const out: Written = {
     stored: 0, notStored: 0, unconfirmed: 0, cannotStore: 0, forgotten: 0, left: 0, firsts: [...items], done: new Set(),
+    alreadyThere: 0, otherDetails: 0,
   };
   const queue = [...items];
   const lastSend = lastSendFile(deps.stateDir, deps.eoa);
@@ -699,6 +717,51 @@ async function write(
       return;
     }
   };
+  /** Waits in steps, so that the claim on the import stays alive. */
+  const sitOutBusy = async (seconds: number): Promise<void> => {
+    let left = Math.min(Math.max(seconds * 1000, SHORTEST_BUSY_WAIT_MS), LONGEST_BUSY_WAIT_MS);
+    const minutes = Math.ceil(left / 60_000);
+    deps.say(
+      `The service is busy. ${out.stored} of ${items.length} memories are stored; the import goes on by itself in ` +
+        `${minutes <= 1 ? 'about a minute' : `about ${minutes} minutes`}. Keep this terminal open. ` +
+        'Ctrl-C stops it: run the same import again to go on.',
+    );
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    for (; left > 0 && lock.stillMine(); left -= BUSY_STEP_MS) {
+      lock.progress();
+      await sleep(Math.min(BUSY_STEP_MS, left));
+    }
+  };
+  /** What was saved during a wait is not stored a second time. */
+  const readAgain = async (): Promise<void> => {
+    const now = await inAccount(deps);
+    if (now.refused) return;
+    const needed = (item: Item): boolean => {
+      const stored = now.have.get(item.shape.text)?.filter((s) => sameKey(s, item.shape)) ?? [];
+      if (stored.length === 0) return true;
+      if (stored.some((s) => covers(s, item.shape))) out.alreadyThere++;
+      else out.otherDetails++;
+      return false;
+    };
+    for (const item of queue.splice(0)) {
+      if (needed(item)) {
+        queue.push(item);
+        continue;
+      }
+      out.firsts.splice(out.firsts.indexOf(item), 1);
+      const copies = item.copies;
+      item.copies = [];
+      for (let next = copies.shift(); next; next = copies.shift()) {
+        if (drop(next) || !needed(next)) continue;
+        next.copies = copies;
+        queue.push(next);
+        out.firsts.push(next);
+        break;
+      }
+    }
+  };
+  /** Sends in a row that got no confirmation from a busy service: two end the run. */
+  let unsureInARow = 0;
   let again = 0;
   while (queue.length > 0 && !out.stopped) {
     out.stopped = deps.cannotSave() ?? (listUnreadable(deps) ? LIST_GONE : undefined);
@@ -806,6 +869,14 @@ async function write(
     again = 0;
     if (error !== undefined) {
       const why = deps.cannotSave();
+      const busy = busyFor(error);
+      // Nothing of this part is stored or on its way: it is tried again later.
+      if (busy !== undefined && !why && !(sent && submitOutcome(error) === 'unknown')) {
+        queue.unshift(...sending);
+        await sitOutBusy(busy);
+        await readAgain();
+        continue;
+      }
       // One error for several memories does not say which one was refused.
       if (payloads.length === 1 && isRefusedWrite(error) && !why) {
         out.cannotStore += payloads.length;
@@ -820,6 +891,7 @@ async function write(
       }
     } else if (result) {
       if (result.success) {
+        unsureInARow = 0;
         out.stored += payloads.length;
         landed(new Set(payloads));
       } else {
@@ -837,9 +909,25 @@ async function write(
         // Refused for what they hold: the rest of the file goes on.
         out.cannotStore += refused.size;
         sending.forEach((item, i) => { if (refused.has(payloads[i])) giveUp(item); });
+        const busy = busyFor((result as { cause?: unknown }).cause) ?? (result as { busyForS?: number }).busyForS;
+        if (unsure > 0 && busy !== undefined) unsureInARow++;
+        if (busy !== undefined && !why && (rest > 0 || unsure > 0) && unsureInARow < 2) {
+          // What is not stored, not under way and not refused is tried again later.
+          // What may have left is never sent again.
+          if (!(unsure > 0 && went.size === 0)) {
+            queue.unshift(...sending.filter((_item, i) => !went.has(payloads[i]) && !refused.has(payloads[i])));
+          }
+          if (queue.length > 0) {
+            await sitOutBusy(busy);
+            await readAgain();
+          }
+          continue;
+        }
         if (rest > 0 || unsure > 0) {
           out.notStored += rest;
-          out.stopped = why ?? whyFailed((result as { cause?: unknown }).cause);
+          out.stopped = why ?? (unsureInARow >= 2
+            ? 'The service did not confirm the last writes.'
+            : whyFailed((result as { cause?: unknown }).cause));
         }
       }
     }
@@ -1039,6 +1127,8 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
 
   const over = sorted.toStore.length - fits;
   sorted.forgotten += written.forgotten;
+  sorted.alreadyThere += written.alreadyThere;
+  sorted.otherDetails += written.otherDetails;
   // A copy counts as repeated only when its first entry is stored.
   const firsts = [...written.firsts, ...sorted.toStore.slice(fits)];
   const after = copyCounts(firsts.filter((f) => written.done.has(f)));

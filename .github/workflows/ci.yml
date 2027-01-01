@@ -240,8 +240,12 @@ jobs:
       - name: Install and test
         run: cd app && npm ci && npm test
 
-  plugin-build:
-    name: Plugin Build Check
+  # The plugin check runs in parts, on separate runners at the same time:
+  # plugin-tests (the test files, in 4 parts), plugin-package (the static
+  # checks, build and pack) and plugin-build, which passes only when all did and
+  # every test file ran exactly once. The filter is explained here once.
+  plugin-tests:
+    name: Plugin tests (part ${{ matrix.shard }} of 4)
     # Path-scoped (reliability #2 follow-up): the plugin install pulls
     # onnxruntime-node, whose postinstall fetches from api.nuget.org and
     # routinely ETIMEDOUTs on CI. client/mcp/app were gated in #295 but this
@@ -250,7 +254,93 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.plugin == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    timeout-minutes: 20
+    # Same as the client-tests job: skip onnxruntime-node's CUDA/GPU binary
+    # fetch from api.nuget.org. Since onnxruntime-node 1.31.1 that fetch fails
+    # outright ("Failed to find specific package versions for
+    # Microsoft.ML.OnnxRuntime.Gpu.Linux"), breaking npm install. CPU
+    # inference is all this job needs.
+    env:
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # The sign-in functions are not in a published core yet, so core is built
+      # from this tree and put over the npm package. Remove once the plugin pins
+      # a core release that has them.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          version: 'v0.14.0'
+      - name: Build @totalreclaw/core (WASM)
+        run: cd rust/totalreclaw-core && wasm-pack build --target nodejs --out-dir pkg --features wasm
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+
+      # We delete the lockfile because it was last regenerated against a local
+      # `file:` dep for `@totalreclaw/core`; the current `package.json` uses
+      # `^2.0.0` from npm and a fresh install resolves against the registry.
+      # Once the lockfile is regenerated after `@totalreclaw/core@2.x` is
+      # published, this can switch back to `npm ci`.
+      - name: Install dependencies
+        run: |
+          cd skill/plugin && rm -f package-lock.json && npm install --legacy-peer-deps
+          rm -rf node_modules/@totalreclaw/core
+          cp -r ../../rust/totalreclaw-core/pkg node_modules/@totalreclaw/core
+
+      # The download of Chromium took up to 6 minutes. The cache keeps it per
+      # playwright-core version; the install step below stays and finds it there.
+      - name: Version of playwright-core
+        id: playwright
+        run: echo "version=$(node -p "require('./skill/plugin/node_modules/playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Chromium
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      # Chromium for pairing/pair-page-csp-browser.test.ts (strict-CSP walk of
+      # the local pair page). The test skips itself when no browser is found.
+      - name: Install Chromium for the pair-page CSP browser test
+        run: cd skill/plugin && npx playwright-core install --with-deps chromium
+
+      # Manifest shape regression guard (3.3.0-rc.6): asserts that
+      # openclaw.plugin.json does NOT have "kind":"memory" (startup registry fix)
+      # AND that index.ts still declares kind:'memory' as const (memory-slot
+      # matching preserved). Uses npx tsx — available without a devDependency.
+      # Includes import-time-smoke.test.ts (issue #110 fix 2) which asserts
+      # plugin module load completes in <5s with no eager network I/O.
+      - name: Plugin manifest shape + smoke tests
+        env:
+          TEST_SHARD: ${{ matrix.shard }}/4
+          TEST_SHARD_LIST: ${{ runner.temp }}/ran-${{ matrix.shard }}.txt
+        run: cd skill/plugin && npm test
+
+      # The files that did run, for the count in "Plugin Build Check".
+      - name: Keep the list of files that ran
+        uses: actions/upload-artifact@v6
+        with:
+          name: plugin-tests-ran-${{ matrix.shard }}
+          path: ${{ runner.temp }}/ran-${{ matrix.shard }}.txt
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  plugin-package:
+    name: Plugin package (static checks, build, pack)
+    needs: changes
+    if: ${{ needs.changes.outputs.plugin == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     # Same as the client-tests job: skip onnxruntime-node's CUDA/GPU binary
     # fetch from api.nuget.org. Since onnxruntime-node 1.31.1 that fetch fails
     # outright ("Failed to find specific package versions for
@@ -300,32 +390,6 @@ jobs:
       - name: Forget sources in step with mcp/
         run: node skill/scripts/sync-forget.mjs --check
 
-      # The download of Chromium took up to 6 minutes. The cache keeps it per
-      # playwright-core version; the install step below stays and finds it there.
-      - name: Version of playwright-core
-        id: playwright
-        run: echo "version=$(node -p "require('./skill/plugin/node_modules/playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Chromium
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
-
-      # Chromium for pairing/pair-page-csp-browser.test.ts (strict-CSP walk of
-      # the local pair page). The test skips itself when no browser is found.
-      - name: Install Chromium for the pair-page CSP browser test
-        run: cd skill/plugin && npx playwright-core install --with-deps chromium
-
-      # Manifest shape regression guard (3.3.0-rc.6): asserts that
-      # openclaw.plugin.json does NOT have "kind":"memory" (startup registry fix)
-      # AND that index.ts still declares kind:'memory' as const (memory-slot
-      # matching preserved). Uses npx tsx — available without a devDependency.
-      # Includes import-time-smoke.test.ts (issue #110 fix 2) which asserts
-      # plugin module load completes in <5s with no eager network I/O.
-      - name: Plugin manifest shape + smoke tests
-        run: cd skill/plugin && npm test
-
       # Issue #110 fix 1: build the plugin's TS to dist/.js, and verify the
       # tarball would ship a complete set of `.js` artifacts. PR-time check
       # so a broken build (e.g. missing import target, syntax error) doesn't
@@ -360,6 +424,45 @@ jobs:
             test -z "$(find ./node_modules -type d -path "*/node_modules/$p" -print -quit)" || { echo "$p is installed with the plugin"; exit 1; }
           done
           du -sh node_modules
+
+  plugin-build:
+    name: Plugin Build Check
+    needs: [changes, plugin-tests, plugin-package]
+    # Skipped, as before, when no plugin path changed. Otherwise it always runs:
+    # a part that failed, was cancelled or was skipped makes it fail.
+    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.plugin == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          TESTS: ${{ needs.plugin-tests.result }}
+          PACKAGE: ${{ needs.plugin-package.result }}
+        run: |
+          echo "changes=$CHANGES tests=$TESTS package=$PACKAGE"
+          test "$CHANGES" = success && test "$TESTS" = success && test "$PACKAGE" = success
+
+      - uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: plugin-tests-ran-*
+          path: ${{ runner.temp }}/ran
+          merge-multiple: true
+
+      - name: Every test file ran exactly once
+        run: |
+          node skill/plugin/run-tests.mjs --list | LC_ALL=C sort > "$RUNNER_TEMP/all.txt"
+          cat "$RUNNER_TEMP"/ran/ran-*.txt | LC_ALL=C sort > "$RUNNER_TEMP/ran.txt"
+          test -s "$RUNNER_TEMP/all.txt"
+          diff "$RUNNER_TEMP/all.txt" "$RUNNER_TEMP/ran.txt"
+          wc -l < "$RUNNER_TEMP/ran.txt"
 
   mcp-tests:
     name: MCP Server Tests

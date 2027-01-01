@@ -4,7 +4,8 @@
  * more press and asks in that press: what ran before the question stands.
  *
  * The browser says the same for a question that the user closed, so Cancel
- * ends the wait with that refusal.
+ * ends the wait with that refusal. One question waits at a time: a later
+ * refusal ends the one before it the same way.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AskPasskey } from "../lib/auth/passkey";
@@ -42,6 +43,7 @@ export function usePasskeyPress() {
           current.current = null;
           setWaiting(null);
         };
+        current.current?.stop();
         current.current = {
           go: () => {
             end();
@@ -63,6 +65,7 @@ export function usePasskeyPress() {
         {ONE_MORE}
       </p>
       <button
+        autoFocus
         onClick={waiting.go}
         className="mt-2 rounded-control bg-clay px-4 py-2 text-sm font-semibold text-white hover:bg-clay-deep"
       >

@@ -82,10 +82,10 @@ const NUMBER_FIELDS = [
 const NOT_SPONSORED = "The relay did not sponsor this write. Nothing was signed.";
 
 /** A nonce answer must be a hex value of nonce key 0 (below 2^64). Empty means 0. */
-function checkedNonce(answer: unknown): string {
+function checkedNonce(answer: unknown, outcome = "Nothing was signed."): string {
   const nonce = !answer || answer === "0x" ? "0x0" : answer;
   if (typeof nonce !== "string" || !/^0x[0-9a-fA-F]{1,64}$/.test(nonce) || BigInt(nonce) >= 1n << 64n) {
-    throw new PageError("The account nonce is not usable. Nothing was signed.");
+    throw new PageError(`The account nonce is not usable. ${outcome}`);
   }
   return nonce;
 }
@@ -94,6 +94,11 @@ const RECEIPT_POLL_ATTEMPTS = 60;
 const RECEIPT_POLL_INTERVAL_MS = 2000;
 /** No more asking after this long, however slowly the relay answers. */
 const RECEIPT_POLL_FOR_MS = 150_000;
+
+/** A signature that took longer than this is not sent: the fee and the
+ *  sponsorship in the operation are old by then. */
+const SIGN_WITHIN_MS = 120_000;
+const TOO_LATE = "Nothing was changed: this waited too long, or your vault changed meanwhile. Try again.";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -216,7 +221,18 @@ export async function submitCall(
 
   // 8. Hash (WASM) → sign (withMasterKey → WASM signUserOp) → attach.
   const hashHex = core.hashUserOp(JSON.stringify(unsignedOp), entryPoint, BigInt(ctx.chainId));
+  const askedAt = Date.now();
   const sigHex = await ctx.sign(hashHex);
+  // The passkey step can take any time: a refused question waits for a press.
+  // What was signed goes out only while its fee is not old, and the account is
+  // as it was when the change was built: every change of a vault raises its
+  // nonce. A lower answer is a node that is behind.
+  if (
+    Date.now() - askedAt > SIGN_WITHIN_MS ||
+    BigInt(checkedNonce(await getNonce(ctx.keys, entryPoint, sender), "Nothing was sent.")) > BigInt(nonce)
+  ) {
+    throw new PageError(TOO_LATE);
+  }
   unsignedOp.signature = sigHex.startsWith("0x") ? sigHex : `0x${sigHex}`;
 
   // 9. Submit.
