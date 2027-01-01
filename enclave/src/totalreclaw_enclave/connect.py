@@ -710,7 +710,7 @@ def page_route(path: str, endpoint: Callable[[Request], Any], methods: Iterable[
         inner.handle,
         allow_origins=[origin],
         allow_methods=list(methods),
-        allow_headers=["authorization", "content-type"],
+        allow_headers=["content-type"],
         max_age=600,
     )
     return Route(path, app, methods=[*methods, "OPTIONS"])

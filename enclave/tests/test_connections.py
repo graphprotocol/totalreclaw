@@ -471,14 +471,33 @@ def test_only_the_page_of_the_app_may_read_the_answers(client: TestClient, setti
                 headers={
                     "origin": origin,
                     "access-control-request-method": method,
-                    "access-control-request-headers": "authorization, content-type",
+                    "access-control-request-headers": "content-type",
                 },
             )
             expected = origin if origin == settings.spa_origin and path != "/operator" else None
             assert response.headers.get("access-control-allow-origin") == expected, (path, origin)
             if expected:
                 assert method in response.headers["access-control-allow-methods"]
-                assert "authorization" in response.headers["access-control-allow-headers"].lower()
+                # Nothing of a page goes in a header: the token is inside the seal.
+                assert "authorization" not in response.headers["access-control-allow-headers"].lower()
+
+
+def test_a_refusal_is_sealed_too_and_with_the_key_of_replies(client: TestClient) -> None:
+    """Else anybody in between could say what happened, or send a request back as its reply."""
+    eph_pub = proven_key(client)
+    device = generate_gateway_keypair()
+    request = json.dumps({"v": 1, "action": "list", "token": "x" * 43}).encode()
+    nonce, ciphertext = encrypt_pairing_payload(
+        device.sk_b64, eph_pub, "totalreclaw-settings-request-v1", request
+    )
+    envelope = {"client_pubkey": device.pk_b64, "nonce": nonce, "ciphertext": ciphertext}
+    response = client.post("/connections/sealed", json=envelope)
+    assert response.status_code == 200 and response.json().keys() == {"nonce", "ciphertext"}
+    sealed_reply = (response.json()["nonce"], response.json()["ciphertext"])
+    with pytest.raises(Exception):  # noqa: B017
+        decrypt_pairing_payload(device.sk_b64, eph_pub, "totalreclaw-settings-request-v1", *sealed_reply)
+    reply = decrypt_pairing_payload(device.sk_b64, eph_pub, "totalreclaw-settings-reply-v1", *sealed_reply)
+    assert json.loads(reply)["status"] == 401
 
 
 def test_the_command_of_the_operator(client: TestClient) -> None:
