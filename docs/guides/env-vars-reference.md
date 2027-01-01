@@ -181,6 +181,10 @@ confirmed your own written copy of the phrase.
 **Note:** migration is idempotent and safe to leave enabled — a `version: 2` file is a
 no-op on every subsequent boot.
 
+### `ORT_DISABLE_TELEMETRY`
+
+From MCP server 3.11.0, plugin 3.6.0 and Hermes 2.8.0 (not released yet), TotalReclaw sets this to `1` before the embedding library loads, which switches that library's usage reports off. A value that you already set is kept. Hermes: if another part of the program loaded the library first, set it where the program is started.
+
 ### LLM provider keys
 
 **Required if the client needs an LLM** (auto-extraction, LLM-guided dedup, import processing).

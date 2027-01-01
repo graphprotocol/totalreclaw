@@ -1,6 +1,6 @@
 # TotalReclaw — OpenClaw quickstart
 
-TotalReclaw is end-to-end encrypted, decentralized memory for AI agents. Memories are encrypted on your device with a key derived from your 12-word recovery phrase, then submitted on-chain via Account Abstraction. Storage lives on Gnosis mainnet (permanent, public blockchain). Only your recovery phrase can decrypt them. The embedding library's usage reports are switched off.
+TotalReclaw is end-to-end encrypted, decentralized memory for AI agents. Memories are encrypted on your device with a key derived from your 12-word recovery phrase, then submitted on-chain via Account Abstraction. Storage lives on Gnosis mainnet (permanent, public blockchain). Only your recovery phrase can decrypt them. From plugin 3.6.0 (not released yet), the embedding library's usage reports are switched off.
 
 This page is a short summary for humans. The full setup guide with rationale and troubleshooting is at [`openclaw-setup.md`](./openclaw-setup.md).
 

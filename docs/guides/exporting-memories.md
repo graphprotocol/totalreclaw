@@ -28,6 +28,8 @@ Use plugin 3.5.1 or newer: older versions do not export every memory.
 
 ## Importing an export file (OpenClaw)
 
+This needs plugin 3.6.0 (not released yet).
+
 ```
 openclaw totalreclaw import from totalreclaw --file ~/Downloads/totalreclaw-memories-....json
 ```
@@ -46,11 +48,9 @@ Use the JSON file: the Markdown file is for reading.
 - If the list of forgotten memories cannot be read, nothing is imported.
 - A file made by an older version may not hold every memory, and may have no types or pins. The preview says so.
 
-## Web vault
-
-[app.totalreclaw.xyz](https://app.totalreclaw.xyz), Settings.
-
 ## Importing an export file (MCP server)
+
+This needs MCP server 3.11.0 (not released yet).
 
 Ask your assistant to import the file, for example "Import my TotalReclaw export from /home/you/Downloads/totalreclaw-memories-....json". Use the JSON file: the Markdown file is for reading.
 
@@ -69,3 +69,12 @@ Ask your assistant to import the file, for example "Import my TotalReclaw export
 - Very old memories that the export keeps whole (`stored`) come back with their text, type, date, importance, names and pin; other old fields do not.
 - A file made by an older version may not hold every memory, and may have no types or pins. The preview says so.
 
+## Importing an export file (Hermes)
+
+This needs Hermes 2.8.0 (not released yet).
+
+Give the agent the path of the JSON file and ask it to import your TotalReclaw export. It shows what it would do first and writes nothing until you say yes. It is open to every plan, within the plan's monthly limit. No model reads the file. Memories you forgot are left out, and memories with sensitive data are stored only when you name them. A large import runs in the background and shows its progress.
+
+## Web vault
+
+[app.totalreclaw.xyz](https://app.totalreclaw.xyz), Settings.
