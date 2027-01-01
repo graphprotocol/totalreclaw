@@ -18,23 +18,30 @@ import {
 } from "../lib/api";
 import { toPayloadId } from "../lib/factId";
 import { useCrypto } from "../contexts/CryptoContext";
+import type { AskPasskey } from "../lib/auth/passkey";
 import { bytesToHex } from "../lib/crypto";
 import { PageError } from "../lib/pageError";
+
+/** Without a page that has a button, a refused passkey question stays refused. */
+const once: AskPasskey = (question) => question();
 
 /**
  * Build the master-key signer for a write. Returns a `(userOpHashHex) =>
  * Promise<sigHex>` that runs a fresh passkey assertion, transiently unwraps the
  * master key, WASM-signs the hash, and zeroes the key — all inside
- * `withMasterKey`. The WASM is lazy-loaded here (write path only).
+ * `withMasterKey`. The WASM is lazy-loaded here (write path only). The question
+ * comes after requests to the relay, so the page's `ask` runs it.
  */
-function useUserOpSigner(): (userOpHashHex: string) => Promise<string> {
+function useUserOpSigner(ask: AskPasskey): (userOpHashHex: string) => Promise<string> {
   const { withMasterKey } = useCrypto();
   return (userOpHashHex: string) =>
-    withMasterKey(async (masterPriv) => {
-      const { loadCore } = await import("../lib/wasm");
-      const core = await loadCore();
-      return core.signUserOp(userOpHashHex, bytesToHex(masterPriv));
-    });
+    ask(() =>
+      withMasterKey(async (masterPriv) => {
+        const { loadCore } = await import("../lib/wasm");
+        const core = await loadCore();
+        return core.signUserOp(userOpHashHex, bytesToHex(masterPriv));
+      }),
+    );
 }
 
 export const VAULT_QUERY_KEY = ["vault"] as const;
@@ -76,9 +83,9 @@ export function useVaultHistory(keys: SessionKeys | null) {
   });
 }
 
-export function useDeleteFact(keys: SessionKeys | null) {
+export function useDeleteFact(keys: SessionKeys | null, ask: AskPasskey = once) {
   const qc = useQueryClient();
-  const sign = useUserOpSigner();
+  const sign = useUserOpSigner(ask);
   return useMutation({
     mutationFn: (factId: string) => {
       if (!keys) throw new PageError("Vault is locked.");
@@ -98,9 +105,9 @@ export function useDeleteFact(keys: SessionKeys | null) {
   });
 }
 
-export function useBatchDelete(keys: SessionKeys | null) {
+export function useBatchDelete(keys: SessionKeys | null, ask: AskPasskey = once) {
   const qc = useQueryClient();
-  const sign = useUserOpSigner();
+  const sign = useUserOpSigner(ask);
   return useMutation({
     mutationFn: (ids: string[]) => {
       if (!keys) throw new PageError("Vault is locked.");
@@ -127,9 +134,9 @@ export function useBatchDelete(keys: SessionKeys | null) {
  * rebuilds from the CURRENT on-chain blob without a refetch. Idempotent no-ops
  * (already in the target state) resolve without touching the cache.
  */
-export function usePinFact(keys: SessionKeys | null) {
+export function usePinFact(keys: SessionKeys | null, ask: AskPasskey = once) {
   const qc = useQueryClient();
-  const sign = useUserOpSigner();
+  const sign = useUserOpSigner(ask);
   return useMutation({
     mutationFn: ({ item, target }: { item: VaultItem; target: PinStatus }) => {
       if (!keys) throw new PageError("Vault is locked.");
@@ -180,9 +187,9 @@ function reconcileSupersession(
  * pin). The card's type tag reflects the new type immediately via the in-place
  * cache reconcile. Same-type retypes resolve idempotent without a write.
  */
-export function useRetypeFact(keys: SessionKeys | null) {
+export function useRetypeFact(keys: SessionKeys | null, ask: AskPasskey = once) {
   const qc = useQueryClient();
-  const sign = useUserOpSigner();
+  const sign = useUserOpSigner(ask);
   return useMutation({
     mutationFn: ({ item, newType }: { item: VaultItem; newType: MemoryTypeV1 }) => {
       if (!keys) throw new PageError("Vault is locked.");
@@ -199,9 +206,9 @@ export function useRetypeFact(keys: SessionKeys | null) {
  * Re-scope a memory on-chain (A.2 Phase 3). "unspecified" clears the scope
  * (the field is omitted on the wire). Same-scope sets resolve idempotent.
  */
-export function useSetFactScope(keys: SessionKeys | null) {
+export function useSetFactScope(keys: SessionKeys | null, ask: AskPasskey = once) {
   const qc = useQueryClient();
-  const sign = useUserOpSigner();
+  const sign = useUserOpSigner(ask);
   return useMutation({
     mutationFn: ({ item, newScope }: { item: VaultItem; newScope: MemoryScope }) => {
       if (!keys) throw new PageError("Vault is locked.");

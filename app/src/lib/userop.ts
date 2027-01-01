@@ -93,6 +93,11 @@ function checkedNonce(answer: unknown): string {
 const RECEIPT_POLL_ATTEMPTS = 60;
 const RECEIPT_POLL_INTERVAL_MS = 2000;
 
+/** A signature that took longer than this is not sent: the fee and the
+ *  sponsorship in the operation are old by then. */
+const SIGN_WITHIN_MS = 120_000;
+const TOO_LATE = "Nothing was changed: this waited too long, or your vault changed meanwhile. Try again.";
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -189,7 +194,17 @@ export async function submitUserOp(
 
   // 8. Hash (WASM) → sign (withMasterKey → WASM signUserOp) → attach.
   const hashHex = core.hashUserOp(JSON.stringify(unsignedOp), entryPoint, BigInt(ctx.chainId));
+  const askedAt = Date.now();
   const sigHex = await ctx.sign(hashHex);
+  // The passkey step can take any time: a refused question waits for a press.
+  // What was signed goes out only while its fee is not old, and the account is
+  // as it was when the change was built: every change of a vault moves its nonce.
+  if (
+    Date.now() - askedAt > SIGN_WITHIN_MS ||
+    BigInt(checkedNonce(await getNonce(ctx.keys, entryPoint, sender))) !== BigInt(nonce)
+  ) {
+    throw new PageError(TOO_LATE);
+  }
   unsignedOp.signature = sigHex.startsWith("0x") ? sigHex : `0x${sigHex}`;
 
   // 9. Submit.
