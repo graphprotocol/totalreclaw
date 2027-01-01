@@ -56,23 +56,16 @@ pub(crate) fn py_derive_bundle_from_mnemonic(
 /// ```text
 /// {
 ///   "vault": {"encryption_key": bytes, "dedup_key": bytes, "auth_key": bytes, "lsh_seed": bytes},
-///   "signing": {"kind": str, "private_key": bytes, "address": str, "grant": str | None},
+///   "signing": {"kind": str, "private_key": bytes, "address": str},
 ///   "account": {"smart_account": str, "chain_id": int},
 ///   "provisioned_at": str,
 ///   "provisioned_by": str,
 /// }
 /// ```
 ///
-/// `signing.grant` (only present for `session-key`, not shipped in Phase 2)
-/// is returned as its raw JSON string rather than a deep-converted dict —
-/// no client consumes it yet, and this crate has no generic
-/// `serde_json::Value -> PyObject` converter today. Revisit if/when a Phase 3
-/// client needs structured access.
-///
 /// Raises `ValueError` on any violation of derived-bundle-v1.md §4.7 —
-/// unknown `version`/`schema`, malformed hex, unknown `signing.kind`, a
-/// `grant`/no-`grant` mismatch with `kind`, or an address/private-key
-/// mismatch.
+/// unknown `version`/`schema`, malformed hex, unknown `signing.kind` or member, or an
+/// address/private-key mismatch.
 #[pyfunction]
 #[pyo3(name = "parse_bundle_v1")]
 pub(crate) fn py_parse_bundle_v1(py: Python<'_>, json: &Bound<'_, PyString>) -> PyResult<PyObject> {
@@ -88,15 +81,6 @@ pub(crate) fn py_parse_bundle_v1(py: Python<'_>, json: &Bound<'_, PyString>) -> 
     signing.set_item("kind", parsed.signing.kind())?;
     signing.set_item("private_key", PyBytes::new(py, parsed.signing.private_key()))?;
     signing.set_item("address", parsed.signing.address())?;
-    match &parsed.signing {
-        bundle::SigningMaterial::SessionKey { grant, .. } => {
-            signing.set_item("grant", grant.to_string())?;
-        }
-        bundle::SigningMaterial::OwnerEoa { .. } => {
-            signing.set_item("grant", py.None())?;
-        }
-    }
-
     let account = PyDict::new(py);
     account.set_item("smart_account", &parsed.account.smart_account)?;
     account.set_item("chain_id", parsed.account.chain_id)?;
@@ -127,4 +111,25 @@ pub(crate) fn py_parse_bundle_v1(py: Python<'_>, json: &Bound<'_, PyString>) -> 
 pub(crate) fn py_validate_bundle_v1(json: &Bound<'_, PyString>) -> PyResult<()> {
     bundle::parse_bundle_v1(bundle_str(json)?).map_err(to_pyerr)?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Vault keys without a signing key (`vault-keys-v1`)
+// ---------------------------------------------------------------------------
+
+/// The `derived-bundle-v1` JSON of a host with its own session key, from the
+/// `vault-keys-v1` JSON it received and its 32-byte private key. The bundle's
+/// `signing.kind` is `session-key`.
+///
+/// Raises `ValueError` if the payload or the key is not valid.
+#[pyfunction]
+#[pyo3(name = "session_key_bundle")]
+pub(crate) fn py_session_key_bundle(
+    vault_keys_json: &Bound<'_, PyString>,
+    private_key: &[u8],
+) -> PyResult<String> {
+    let keys = bundle::parse_vault_keys_v1(bundle_str(vault_keys_json)?).map_err(to_pyerr)?;
+    let private_key = bytes_to_array32(private_key)?;
+    let session = bundle::session_key_bundle(&keys, &private_key).map_err(to_pyerr)?;
+    bundle::bundle_to_json(&session).map_err(to_pyerr)
 }

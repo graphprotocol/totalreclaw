@@ -1,25 +1,30 @@
 /**
- * L3 — phrase-safety. Encrypt a key bundle to a CHECKED server and post it.
+ * L3 — phrase-safety. What the page posts to a CHECKED server.
  *
+ *   POST https://{host}/connect/{cs}/invitation
+ *        {v:1, owner, signature, invitation?} → 204: this account may come
  *   POST https://{host}/connect/{cs}/complete
- *        {v:2, client_pubkey, nonce, ciphertext, payload_type, invitation?}
+ *        {v:2, client_pubkey, nonce, ciphertext, payload_type}
  *        → 200 {"v":1,"continue_token":"<base64url of 32 random bytes>"}
  *   then the browser goes to /oauth/authorize/continue?cs=…&ct=…
  *
- * `sendBundle` is the only function that sends anything derived from the
- * vault's keys, and it takes only a `VerifiedEnclave`. The continue token
- * stays in memory: never stored, logged or put in an error.
+ * The first call carries the account's address and the owner's signature for
+ * this sign-in, no key. `sendBundle` is the only function that sends the
+ * vault's keys. Both take only a `VerifiedEnclave`. The continue token stays
+ * in memory: never stored, logged or put in an error.
  */
 import { b64urlEncode } from "../base64url";
 import { b64urlToBytesStrict } from "./bytes";
 import { assertVerified } from "./check";
 import { enclaveBaseUrl } from "./config";
+import { ownerAddress, personalSign } from "./connections";
 import { sealPairV2 } from "./pair";
 import type { ConnectTarget, VerifiedEnclave } from "./types";
 
 /**
  * `gone`: 404 or 410, no such session. `already`: 409, this session is
  * connected. After the two `invitation-` answers the session takes another try.
+ * `unreachable`: no answer, or a first call that the server was too busy for.
  */
 export type SendFailure =
   | "gone"
@@ -31,6 +36,10 @@ export type SendFailure =
   | "invitation-refused"
   | "too-many-tries"
   | "full"
+  /** The operator stopped this vault. */
+  | "stopped"
+  /** The page was left, so the keys were not sent. */
+  | "left"
   /** What was typed does not have the form of a code. Nothing was sent. */
   | "not-a-code";
 export type SendOutcome =
@@ -43,12 +52,30 @@ const REFUSALS: Record<string, SendFailure> = {
   "403 invitation_not_valid": "invitation-refused",
   "429 too_many_tries": "too-many-tries",
   "503 full": "full",
+  "403 vault_stopped": "stopped",
 };
 
+/** The owner's signed word that this account is the one of this sign-in. */
+export interface Admission {
+  v: 1;
+  /** Owner address, lower case. */
+  owner: string;
+  signature: string;
+}
+
+export function signAdmission(ownerKey: Uint8Array, enclave: VerifiedEnclave): Admission {
+  assertVerified(enclave);
+  const { host, cs } = enclave.target;
+  const owner = ownerAddress(ownerKey);
+  const message = ["totalreclaw-invitation-v1", `server: ${host}`, `session: ${cs}`, `owner: ${owner}`].join("\n");
+  return { v: 1, owner, signature: personalSign(ownerKey, message) };
+}
+
 /**
- * The code as the server reads it, or null for anything else. The code goes
- * beside the sealed keys, so only a code may go there. Spaces and dashes (also
- * the long ones of a mail program) do not count.
+ * The code as the server reads it, or null for anything else. The code is not
+ * encrypted like the keys, so only a code may be sent as one: a recovery phrase
+ * typed into its field stays here. Spaces and dashes (also the long ones of a
+ * mail program) do not count.
  */
 export function parseInvitationCode(typed: string): string | null {
   const plain = typed.replace(/[\s\p{Pd}\u2212]/gu, "").toUpperCase();
@@ -73,11 +100,59 @@ export function continueUrl(target: ConnectTarget, continueToken: string): strin
   return `${enclaveBaseUrl(target)}/oauth/authorize/continue?cs=${encodeURIComponent(target.cs)}&ct=${encodeURIComponent(continueToken)}`;
 }
 
+/** One request to the checked server; null when it gets no answer. */
+async function post({ target }: VerifiedEnclave, path: string, body: unknown, timeoutMs: number): Promise<Response | null> {
+  try {
+    return await fetch(`${enclaveBaseUrl(target)}/connect/${encodeURIComponent(target.cs)}/${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(timeoutMs),
+      // A member that is undefined is left out by JSON.
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function refusal(res: Response): Promise<SendFailure> {
+  if (res.status === 409) return "already";
+  if (res.status === 404 || res.status === 410) return "gone";
+  const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+  return REFUSALS[`${res.status} ${String(body?.error)}`] ?? "rejected";
+}
+
+export type AdmissionOutcome = { ok: true } | { ok: false; failure: SendFailure; status?: number };
+
+/**
+ * The first call, before anything is done for an account: may it come? A
+ * server that asks for codes answers `invitation-needed` for a new one.
+ */
+export async function sendAdmission(
+  enclave: VerifiedEnclave,
+  admission: Admission,
+  invitation?: string,
+  timeoutMs = 30_000,
+): Promise<AdmissionOutcome> {
+  assertVerified(enclave);
+  const code = invitation === undefined ? undefined : parseInvitationCode(invitation);
+  if (code === null) return { ok: false, failure: "not-a-code" };
+  const res = await post(enclave, "invitation", { ...admission, invitation: code }, timeoutMs);
+  if (!res) return { ok: false, failure: "unreachable" };
+  if (res.status === 204) return { ok: true };
+  // Nothing of the keys has been sent, so "busy" is just another try.
+  const failure = res.status === 503 && (await res.clone().text()).includes("busy") ? "unreachable" : await refusal(res);
+  return { ok: false, failure, status: res.status };
+}
+
 /** CONSUMES `bundle`: it is zeroed before this returns, also on a failure. */
 export async function sendBundle(
   enclave: VerifiedEnclave,
   bundle: Uint8Array,
-  invitation?: string,
   timeoutMs = 30_000,
 ): Promise<SendOutcome> {
   // Before sealing or any request.
@@ -87,37 +162,13 @@ export async function sendBundle(
     bundle.fill(0);
     throw e;
   }
-  const code = invitation === undefined ? undefined : parseInvitationCode(invitation);
-  if (code === null) {
-    bundle.fill(0);
-    return { ok: false, failure: "not-a-code" };
-  }
   const sealed = sealPairV2({ enclavePublicKey: enclave.ephPub, sid: enclave.target.cs, plaintext: bundle });
-  const { target } = enclave;
-  let res: Response;
-  try {
-    res = await fetch(`${enclaveBaseUrl(target)}/connect/${encodeURIComponent(target.cs)}/complete`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      credentials: "omit",
-      cache: "no-store",
-      redirect: "error",
-      referrerPolicy: "no-referrer",
-      signal: AbortSignal.timeout(timeoutMs),
-      // Left out by JSON when there is none.
-      body: JSON.stringify({ v: 2, ...sealed, payload_type: "derived-bundle-v1", invitation: code }),
-    });
-  } catch {
-    return { ok: false, failure: "unreachable" };
-  }
+  const res = await post(enclave, "complete", { v: 2, ...sealed, payload_type: "derived-bundle-v1" }, timeoutMs);
+  if (!res) return { ok: false, failure: "unreachable" };
   if (res.status >= 200 && res.status < 300) {
     // No well-formed token, no way to go on.
     const token = parseContinueToken(await res.json().catch(() => null));
     return token ? { ok: true, continueToken: token } : { ok: false, failure: "rejected", status: res.status };
   }
-  if (res.status === 409) return { ok: false, failure: "already", status: res.status };
-  if (res.status === 404 || res.status === 410) return { ok: false, failure: "gone", status: res.status };
-  const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
-  const failure = REFUSALS[`${res.status} ${String(body?.error)}`] ?? "rejected";
-  return { ok: false, failure, status: res.status };
+  return { ok: false, failure: await refusal(res), status: res.status };
 }
