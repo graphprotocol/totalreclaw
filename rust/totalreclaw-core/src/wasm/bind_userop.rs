@@ -150,3 +150,58 @@ pub fn wasm_max_batch_size() -> usize {
     userop::MAX_BATCH_SIZE
 }
 
+
+// ---------------------------------------------------------------------------
+// Session keys of the account
+// ---------------------------------------------------------------------------
+
+/// Call data of a UserOp that adds a session key to an upgraded account.
+/// `validUntil` is the last second (Unix time) at which the key works.
+#[cfg(feature = "managed")]
+#[wasm_bindgen(js_name = "encodeAddSessionKey")]
+pub fn wasm_encode_add_session_key(account: &str, key: &str, target: &str, valid_until: u64) -> Result<Vec<u8>, JsError> {
+    session_keys::encode_add_session_key(account, key, target, valid_until).map_err(to_js_error)
+}
+
+/// Call data of a UserOp that upgrades the account and adds the first session key.
+#[cfg(feature = "managed")]
+#[wasm_bindgen(js_name = "encodeUpgradeAndAddSessionKey")]
+pub fn wasm_encode_upgrade_and_add_session_key(account: &str,
+    implementation: &str,
+    key: &str,
+    target: &str,
+    valid_until: u64,
+) -> Result<Vec<u8>, JsError> {
+    session_keys::encode_upgrade_and_add_session_key(account, implementation, key, target, valid_until).map_err(to_js_error)
+}
+
+/// Call data of a UserOp that revokes a session key, for ever.
+#[cfg(feature = "managed")]
+#[wasm_bindgen(js_name = "encodeRevokeSessionKey")]
+pub fn wasm_encode_revoke_session_key(account: &str, key: &str) -> Result<Vec<u8>, JsError> {
+    session_keys::encode_revoke_session_key(account, key).map_err(to_js_error)
+}
+
+/// Factory data of a UserOp whose account does not exist yet.
+#[cfg(feature = "managed")]
+#[wasm_bindgen(js_name = "encodeCreateAccount")]
+pub fn wasm_encode_create_account(owner: &str) -> Result<Vec<u8>, JsError> {
+    session_keys::encode_create_account(owner).map_err(to_js_error)
+}
+
+/// `eth_call` data for the account's key list. The call reverts on an account
+/// that is not upgraded.
+#[cfg(feature = "managed")]
+#[wasm_bindgen(js_name = "encodeGetSessionKeys")]
+pub fn wasm_encode_get_session_keys() -> Vec<u8> {
+    session_keys::encode_get_session_keys()
+}
+
+/// Decode the key list: a JSON string `[{"key", "target", "validUntil"}]`.
+/// Throws on any other answer, such as the empty one.
+#[cfg(feature = "managed")]
+#[wasm_bindgen(js_name = "decodeSessionKeys")]
+pub fn wasm_decode_session_keys(answer: &[u8]) -> Result<String, JsError> {
+    let entries = session_keys::decode_session_keys(answer).map_err(to_js_error)?;
+    serde_json::to_string(&entries).map_err(|e| JsError::new(&e.to_string()))
+}

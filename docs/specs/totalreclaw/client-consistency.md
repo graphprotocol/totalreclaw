@@ -87,7 +87,6 @@ spec-compliant.
     "kind": "owner-eoa",            // closed enum: "owner-eoa" | "session-key"
     "private_key": "<64 hex>",      // 32B secp256k1
     "address": "0x<40 hex>"         // EIP-55 checksummed address of private_key
-    // "grant": {...}               // required iff kind == "session-key"
   },
   "account": {
     "smart_account": "0x<40 hex>",  // CREATE2 Smart Account address — facts are indexed by this
@@ -128,7 +127,7 @@ themselves.
 | Value | `private_key` is | Scoped? | Revocable? |
 |---|---|---|---|
 | `owner-eoa` | the BIP-44 `m/44'/60'/0'/0/0` key — the Smart Account **owner** | No | No |
-| `session-key` | 32 CSPRNG bytes, authorised by a `SessionKeyPermissionGrant` | Yes (DataEdge target, `execute`/`executeBatch`, `valueMax = 0`) | Yes (on-chain) |
+| `session-key` | the host's own 32 CSPRNG bytes, added to the account by the owner on the chain | Yes (one target contract, `execute`/`executeBatch`, no value, end date) | Yes (on-chain) |
 
 `owner-eoa` carries full account authority and MUST be handled with the same care as
 the recovery phrase. Unknown `kind` values MUST be rejected loudly — never treated as
@@ -140,9 +139,8 @@ the recovery phrase. Unknown `kind` values MUST be rejected loudly — never tre
 - All four `vault.*` present, each exactly 64 lowercase hex chars.
 - `signing.kind` in the closed enum; `signing.private_key` 64 hex chars;
   `address(signing.private_key) == signing.address`.
-- `kind == "session-key"` ⇒ `grant` present and `grant.account == account.smart_account`,
-  `grant.signer == signing.address`, `grant.domain.chainId == account.chain_id`.
-- `kind == "owner-eoa"` ⇒ `grant` absent.
+- No other member in `signing`. The permission of a session key is on the chain, not
+  in the bundle: a host reads it there before it relies on the key.
 
 A client that loads plugins may start unconfigured on such a failure instead of not
 starting, if it uses nothing from the bundle and says so: Hermes logs a warning, every
@@ -158,7 +156,8 @@ tool gives a fixed message, and only a confirmed replace pairing changes the fil
    address there; the text for that case is its own, and says that memories saved under
    that address may not be shown (DataEdge V1 takes a record's owner from the record).
    Under `session-key` (not shipped) the owner key is absent, so
-   the address is `account.smart_account`, checked against `grant.account`.
+   the address is `account.smart_account`, and the host checks on the chain that the
+   account lists its key (`getSessionKey`).
 3. `POST /v1/register` is called once at set-up (pairing, phrase-to-bundle migration),
    best effort, with the auth key hash and no salt, also with sign-in; 404 or 410 is
    fine. A bundle cannot register later, and a relay without sign-in needs the account.
@@ -166,6 +165,17 @@ tool gives a fixed message, and only a confirmed replace pairing changes the fil
 4. Relay authentication uses `SHA-256(vault.auth_key)` exactly as in the phrase path.
 5. No value under `vault` or `signing.private_key` may be logged, printed, or included
    in an exception message.
+
+**A host with its own session key** (not shipped) receives no signing key. It gets
+`vault-keys-v1`: `{"version": 1, "schema": "vault-keys-v1"}` with the `vault`,
+`account`, `provisioned_at` and `provisioned_by` members of the bundle, checked the
+same way; any other member, `signing` included, is an error. The host makes its
+`session-key` bundle with core `session_key_bundle`.
+
+**A session key's writes** (core `session_keys`): the nonce comes from
+`EntryPoint.getNonce(account, uint192(uint160(key)))`, never from counter 0; the
+operation names a paymaster; the signature is over the UserOp hash without an
+EIP-191 prefix. A host checks that a write landed against the same counter.
 
 **Storage.** Keychain-capable hosts store the `{vault, signing}` subtree as one
 keychain item under service `totalreclaw`, account `__keychain__:v2:<smart_account>`,

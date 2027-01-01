@@ -169,18 +169,16 @@ pub enum SigningMaterial {
         /// `0x`-prefixed, EIP-55 checksummed.
         address: String,
     },
-    /// Phase 3. `private_key` is 32 fresh CSPRNG bytes, authorised by a
-    /// master-wallet-signed `SessionKeyPermissionGrant`. Scoped, revocable.
-    /// Phase 2 parses and validates this variant but does not ship it — see
-    /// the module-level scope boundary in the implementation spec.
+    /// `private_key` is the host's own key, which the owner added to the
+    /// account on the chain ([`crate::session_keys`]). It may only call one
+    /// contract until an end date, and the owner can revoke it. The permission
+    /// is on the chain, not in the bundle.
     #[serde(rename = "session-key")]
     SessionKey {
         #[serde(with = "hex32")]
         private_key: [u8; 32],
         /// `0x`-prefixed, EIP-55 checksummed.
         address: String,
-        /// `SessionKeyPermissionGrant` v1, verbatim — opaque to this crate.
-        grant: serde_json::Value,
     },
 }
 
@@ -191,7 +189,7 @@ impl std::fmt::Debug for VaultKeys {
     }
 }
 
-/// Shows the kind and the address, never the key or the grant.
+/// Shows the kind and the address, never the key.
 impl std::fmt::Debug for SigningMaterial {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SigningMaterial")
@@ -246,7 +244,7 @@ pub struct AccountRef {
 /// derives `Deserialize`, so `serde_json::from_str::<DerivedBundleV1>(..)`
 /// compiles and will happily accept a syntactically well-formed but
 /// semantically invalid bundle (mismatched address/private_key, an
-/// `owner-eoa` carrying a stray `grant`, …) — it runs none of
+/// `signing` with an extra member, …) — it runs none of
 /// [`validate_bundle_v1`]'s checks. Every binding in this crate (PyO3, WASM)
 /// is confirmed to route through [`parse_bundle_v1`], never a bare
 /// deserialize; a future binding or internal caller MUST do the same.
@@ -313,10 +311,8 @@ struct BundleWire {
 /// `provisioned_by` is stored verbatim (informational only, not validated —
 /// see [`DerivedBundleV1::provisioned_by`]).
 ///
-/// Always derives `signing.kind = "owner-eoa"` — Phase 2's shipping
-/// configuration. There is no `session-key` derivation path in core yet;
-/// that lands with Phase 3, which will mint the CSPRNG session key on the
-/// consuming host rather than deriving it here.
+/// Always derives `signing.kind = "owner-eoa"`. A session key is never derived
+/// from the phrase: see [`session_key_bundle`].
 pub fn derive_bundle_from_mnemonic(
     mnemonic: &str,
     chain_id: u64,
@@ -387,9 +383,8 @@ pub fn bundle_to_json(bundle: &DerivedBundleV1) -> Result<String> {
 ///
 /// Rejects loudly — never a silent downgrade — on: wrong `version`, wrong
 /// `schema`, malformed/short/uppercase/prefixed hex in any key field, an
-/// unknown `signing.kind`, an `owner-eoa` bundle carrying a `grant`, a
-/// `session-key` bundle missing or inconsistent with its `grant`, or a
-/// `signing.address` that does not match `address(signing.private_key)`.
+/// unknown `signing.kind` or member, or a `signing.address` that does not match
+/// `address(signing.private_key)`.
 /// Runs every invariant in derived-bundle-v1.md §4.7 via [`validate_bundle_v1`].
 pub fn parse_bundle_v1(json: &str) -> Result<DerivedBundleV1> {
     let wire: BundleWire = serde_json::from_str(json).map_err(bundle_json_error)?;
@@ -476,13 +471,11 @@ fn bundle_json_error(error: serde_json::Error) -> Error {
 /// already-constructed bundle.
 ///
 /// Most structural invariants (hex length/casing, closed `signing.kind`
-/// enum, `owner-eoa` rejecting an unexpected `grant`) are already enforced by
+/// enum, no unknown member) are already enforced by
 /// [`DerivedBundleV1`]'s type shape and [`parse_bundle_v1`]'s deserialisation
 /// step — a bundle that exists as a Rust value already satisfies those. What
-/// remains here are the cross-field consistency checks that no amount of
-/// typing alone can catch: does `signing.address` actually belong to
-/// `signing.private_key`, and (for `session-key`) is the grant internally
-/// consistent with the rest of the bundle.
+/// remains here are the checks that no amount of typing alone can catch: does
+/// `signing.address` actually belong to `signing.private_key`.
 ///
 /// `account.chain_id` is deliberately **not** enforced to `== 100` here —
 /// per §4.7, a client MAY warn rather than fail on other values to keep
@@ -521,46 +514,77 @@ pub fn validate_bundle_v1(bundle: &DerivedBundleV1) -> Result<()> {
     // other secret-shaped payload) under a field nobody expects to hold one.
     require_bounded_provisioned_by(&bundle.provisioned_by)?;
 
-    if let SigningMaterial::SessionKey { grant, address, .. } = &bundle.signing {
-        let grant_account = grant.get("account").and_then(|v| v.as_str()).ok_or_else(|| {
-            Error::InvalidInput("session-key grant is missing required field \"account\"".into())
-        })?;
-        if !addresses_equal_ignoring_case(grant_account, &bundle.account.smart_account) {
-            return Err(Error::InvalidInput(format!(
-                "session-key grant.account (length {}) does not match account.smart_account ({})",
-                grant_account.chars().count(),
-                bundle.account.smart_account
-            )));
-        }
-
-        let grant_signer = grant.get("signer").and_then(|v| v.as_str()).ok_or_else(|| {
-            Error::InvalidInput("session-key grant is missing required field \"signer\"".into())
-        })?;
-        if !addresses_equal_ignoring_case(grant_signer, address) {
-            return Err(Error::InvalidInput(format!(
-                "session-key grant.signer (length {}) does not match signing.address ({address})",
-                grant_signer.chars().count()
-            )));
-        }
-
-        let grant_chain_id = grant
-            .get("domain")
-            .and_then(|d| d.get("chainId"))
-            .and_then(|v| v.as_u64())
-            .ok_or_else(|| {
-                Error::InvalidInput(
-                    "session-key grant is missing required field \"domain.chainId\"".into(),
-                )
-            })?;
-        if grant_chain_id != bundle.account.chain_id {
-            return Err(Error::InvalidInput(format!(
-                "session-key grant.domain.chainId ({grant_chain_id}) does not match account.chain_id ({})",
-                bundle.account.chain_id
-            )));
-        }
-    }
-
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Vault keys without a signing key
+// ---------------------------------------------------------------------------
+
+/// `vault-keys-v1`: what a host that makes its own session key receives. The
+/// vault keys and the account, and no key that can sign for the account.
+///
+/// [`parse_vault_keys_v1`] is the only validated constructor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultKeysV1 {
+    pub vault: VaultKeys,
+    pub account: AccountRef,
+    /// As in [`DerivedBundleV1`].
+    pub provisioned_at: String,
+    /// As in [`DerivedBundleV1`].
+    pub provisioned_by: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VaultKeysWire {
+    version: u32,
+    schema: String,
+    vault: VaultKeys,
+    account: AccountRef,
+    provisioned_at: String,
+    provisioned_by: String,
+}
+
+const VAULT_KEYS_VERSION: u32 = 1;
+const VAULT_KEYS_SCHEMA: &str = "vault-keys-v1";
+
+/// Parse and fully validate a `vault-keys-v1` JSON string. A member that this
+/// format does not have, `signing` included, is an error.
+pub fn parse_vault_keys_v1(json: &str) -> Result<VaultKeysV1> {
+    let wire: VaultKeysWire = serde_json::from_str(json).map_err(bundle_json_error)?;
+    if wire.version != VAULT_KEYS_VERSION || wire.schema != VAULT_KEYS_SCHEMA {
+        return Err(Error::Parse(format!(
+            "not a {VAULT_KEYS_SCHEMA} payload of version {VAULT_KEYS_VERSION}"
+        )));
+    }
+    require_valid_address(&wire.account.smart_account, "account.smart_account")?;
+    require_eip55_checksum(&wire.account.smart_account, "account.smart_account")?;
+    require_bounded_provisioned_by(&wire.provisioned_by)?;
+    Ok(VaultKeysV1 {
+        vault: wire.vault,
+        account: wire.account,
+        provisioned_at: wire.provisioned_at,
+        provisioned_by: wire.provisioned_by,
+    })
+}
+
+/// The bundle of a host that holds `keys` and its own session key. It says
+/// nothing about the chain: whether the account accepts the key is read there
+/// ([`crate::session_keys::decode_session_key`]).
+pub fn session_key_bundle(keys: &VaultKeysV1, private_key: &[u8; 32]) -> Result<DerivedBundleV1> {
+    let bundle = DerivedBundleV1 {
+        vault: keys.vault.clone(),
+        signing: SigningMaterial::SessionKey {
+            private_key: *private_key,
+            address: address_from_private_key(private_key)?,
+        },
+        account: keys.account.clone(),
+        provisioned_at: keys.provisioned_at.clone(),
+        provisioned_by: keys.provisioned_by.clone(),
+    };
+    validate_bundle_v1(&bundle)?;
+    Ok(bundle)
 }
 
 fn require_valid_address(address: &str, field: &str) -> Result<()> {
@@ -797,111 +821,79 @@ mod tests {
         assert!(result.unwrap_err().to_string().contains("does not match"));
     }
 
+    /// No bundle carries a permission: that is on the chain.
     #[test]
-    fn test_reject_owner_eoa_with_grant() {
+    fn test_reject_unknown_member_in_signing() {
         let bundle = derive_test_bundle();
-        let json = bundle_to_json(&bundle).unwrap();
-        let bad = json.replacen(
-            &format!("\"address\":\"{}\"", bundle.signing.address()),
-            &format!(
-                "\"address\":\"{}\",\"grant\":{{\"account\":\"0x0\"}}",
-                bundle.signing.address()
-            ),
-            1,
-        );
-        assert_ne!(bad, json);
-        let result = parse_bundle_v1(&bad);
-        assert!(
-            result.is_err(),
-            "an owner-eoa bundle carrying a grant field must be rejected, not silently ignored"
-        );
+        let session = session_key_bundle(&test_vault_keys(), &[0x07; 32]).unwrap();
+        for bundle in [&bundle, &session] {
+            let json = bundle_to_json(bundle).unwrap();
+            let bad = json.replacen("\"kind\":", "\"grant\":{},\"kind\":", 1);
+            assert_ne!(bad, json);
+            assert!(parse_bundle_v1(&bad).is_err());
+        }
+    }
+
+    fn vault_keys_json() -> serde_json::Value {
+        let bundle = derive_test_bundle();
+        let mut json: serde_json::Value =
+            serde_json::from_str(&bundle_to_json(&bundle).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("signing");
+        json["version"] = serde_json::json!(1);
+        json["schema"] = serde_json::json!("vault-keys-v1");
+        json
+    }
+
+    fn test_vault_keys() -> VaultKeysV1 {
+        parse_vault_keys_v1(&vault_keys_json().to_string()).unwrap()
     }
 
     #[test]
-    fn test_session_key_requires_grant_consistency() {
+    fn test_vault_keys_carry_the_vault_and_no_signing_key() {
         let bundle = derive_test_bundle();
-        let smart_account = bundle.account.smart_account.clone();
-        let signer_address = bundle.signing.address().to_string();
-        let private_key_hex = hex::encode(bundle.signing.private_key());
-
-        // (a) missing grant entirely.
-        let missing_grant = format!(
-            r#"{{"version":2,"schema":"derived-bundle-v1","vault":{{"encryption_key":"{}","dedup_key":"{}","auth_key":"{}","lsh_seed":"{}"}},"signing":{{"kind":"session-key","private_key":"{}","address":"{}"}},"account":{{"smart_account":"{}","chain_id":100}},"provisioned_at":"2026-08-02T00:00:00Z","provisioned_by":"local-migration"}}"#,
-            hex::encode(bundle.vault.encryption_key),
-            hex::encode(bundle.vault.dedup_key),
-            hex::encode(bundle.vault.auth_key),
-            hex::encode(bundle.vault.lsh_seed),
-            private_key_hex,
-            signer_address,
-            smart_account,
-        );
-        assert!(parse_bundle_v1(&missing_grant).is_err(), "missing grant must be rejected");
-
-        // (b) grant.signer != signing.address.
-        let wrong_signer = build_session_key_json(&bundle, |g| {
-            g["signer"] = serde_json::json!("0x000000000000000000000000000000000000dd");
-        });
-        assert!(
-            parse_bundle_v1(&wrong_signer).is_err(),
-            "grant.signer mismatching signing.address must be rejected"
-        );
-
-        // (c) grant.domain.chainId != account.chain_id.
-        let wrong_chain = build_session_key_json(&bundle, |g| {
-            g["domain"]["chainId"] = serde_json::json!(1);
-        });
-        assert!(
-            parse_bundle_v1(&wrong_chain).is_err(),
-            "grant.domain.chainId mismatching account.chain_id must be rejected"
-        );
-
-        // (d) sanity: an internally-consistent session-key bundle DOES parse —
-        // Phase 2 core must still be able to parse/validate the schema even
-        // though no client ships it yet (scope boundary is client-side).
-        let consistent = build_session_key_json(&bundle, |_| {});
-        assert!(
-            parse_bundle_v1(&consistent).is_ok(),
-            "an internally-consistent session-key bundle must parse in core"
-        );
+        let keys = test_vault_keys();
+        assert_eq!(keys.vault, bundle.vault);
+        assert_eq!(keys.account, bundle.account);
     }
 
-    /// Build a `session-key` bundle JSON string sharing the canonical
-    /// bundle's vault/account/signing-key-material, with an internally
-    /// consistent grant that the caller can mutate before parsing.
-    fn build_session_key_json(
-        bundle: &DerivedBundleV1,
-        mutate_grant: impl FnOnce(&mut serde_json::Value),
-    ) -> String {
-        let mut grant = serde_json::json!({
-            "account": bundle.account.smart_account,
-            "signer": bundle.signing.address(),
-            "domain": { "chainId": bundle.account.chain_id },
-        });
-        mutate_grant(&mut grant);
+    #[test]
+    fn test_vault_keys_refuse_other_shapes() {
+        let good = vault_keys_json();
+        let mut cases = vec![serde_json::json!({}), serde_json::json!([])];
+        for (member, value) in [
+            ("version", serde_json::json!(2)),
+            ("schema", serde_json::json!("derived-bundle-v1")),
+            ("signing", serde_json::json!({})),
+            ("mnemonic", serde_json::json!(TEST_MNEMONIC)),
+            ("provisioned_by", serde_json::json!(TEST_MNEMONIC)),
+        ] {
+            let mut bad = good.clone();
+            bad[member] = value;
+            cases.push(bad);
+        }
+        let mut lower = good.clone();
+        lower["account"]["smart_account"] =
+            serde_json::json!(TEST_SMART_ACCOUNT.to_ascii_lowercase());
+        cases.push(lower);
+        for member in ["vault", "account", "provisioned_at", "provisioned_by"] {
+            let mut bad = good.clone();
+            bad.as_object_mut().unwrap().remove(member);
+            cases.push(bad);
+        }
+        for bad in cases {
+            let error = parse_vault_keys_v1(&bad.to_string()).unwrap_err().to_string();
+            assert!(!error.contains("abandon"), "{error}");
+        }
+    }
 
-        serde_json::json!({
-            "version": 2,
-            "schema": "derived-bundle-v1",
-            "vault": {
-                "encryption_key": hex::encode(bundle.vault.encryption_key),
-                "dedup_key": hex::encode(bundle.vault.dedup_key),
-                "auth_key": hex::encode(bundle.vault.auth_key),
-                "lsh_seed": hex::encode(bundle.vault.lsh_seed),
-            },
-            "signing": {
-                "kind": "session-key",
-                "private_key": hex::encode(bundle.signing.private_key()),
-                "address": bundle.signing.address(),
-                "grant": grant,
-            },
-            "account": {
-                "smart_account": bundle.account.smart_account,
-                "chain_id": bundle.account.chain_id,
-            },
-            "provisioned_at": "2026-08-02T00:00:00Z",
-            "provisioned_by": "local-migration",
-        })
-        .to_string()
+    #[test]
+    fn test_session_key_bundle_round_trips() {
+        let session = session_key_bundle(&test_vault_keys(), &[0x07; 32]).unwrap();
+        assert_eq!(session.signing.kind(), "session-key");
+        assert_eq!(session.vault, derive_test_bundle().vault);
+        assert_ne!(session.signing.address(), derive_test_bundle().signing.address());
+        assert_eq!(parse_bundle_v1(&bundle_to_json(&session).unwrap()).unwrap(), session);
+        assert!(session_key_bundle(&test_vault_keys(), &[0; 32]).is_err());
     }
 
     // -- Additional coverage --------------------------------------------------
