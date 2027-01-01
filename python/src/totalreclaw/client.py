@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import httpx as _httpx
@@ -36,8 +37,10 @@ from .crypto import (
 )
 from . import blind_tags
 from .lsh import LSHHasher
+from .embedding import silence_download_banner
 from .phrase_account import account_from_phrase, phrase_problem
-from .relay_login import SignInFailed
+from . import relay_login
+from .relay_login import SignInClosed, SignInFailed
 from .relay import (
     RelayClient,
     BillingStatus,
@@ -51,7 +54,7 @@ from .relay import (
 from .reranker import RerankerResult
 from .forget_guard import ForgetLedger
 from .tuning_loop import remove_decision_rows
-from .local_files import LocalVault
+from .local_files import LocalVault, note_account_file
 from .operations import (
     ForgetResult,
     WalletContext,
@@ -144,9 +147,8 @@ def _chain_id_from_billing(payload: object) -> int:
     return DEFAULT_CHAIN_ID_FREE
 
 
-#: Process-wide: at most one DataEdge re-read per this many seconds (internal#871).
+#: Per client: at most one DataEdge re-read per this many seconds (internal#871).
 DATA_EDGE_REFETCH_MIN_INTERVAL_S: float = 60.0
-_LAST_DATA_EDGE_REFETCH: Optional[float] = None
 
 
 def _data_edge_from_billing(payload: object) -> Optional[str]:
@@ -217,6 +219,13 @@ class BundleDataEdgeUnresolvedError(RuntimeError):
     warning) since retained back-compat outweighs the risk for that
     population.
     """
+
+
+class WrongDataEdgeError(BundleDataEdgeUnresolvedError):
+    """The relay names another contract or chain than the one this client was
+    given (``from_bundle(data_edge=...)``). Nothing was sent."""
+
+    nothing_sent = True
 
 
 def _drop_copy_note(client, fact_id: str) -> None:
@@ -454,6 +463,15 @@ class TotalReclaw:
         session-scoped relay logs.
     """
 
+    # For clients built without ``__init__`` too.
+    #: See :meth:`from_bundle`.
+    _strict: bool = False
+    #: Folder of the local state files; ``None``: ``TOTALRECLAW_STATE_DIR`` or ``~/.totalreclaw``.
+    _state_dir: Optional[Path] = None
+    _last_data_edge_refetch: Optional[float] = None
+
+    _fixed_data_edge: Optional[str] = None  # from_bundle(data_edge=...)
+
     def __init__(
         self,
         recovery_phrase: Optional[str] = None,
@@ -552,6 +570,9 @@ class TotalReclaw:
         server_url: Optional[str] = None,
         is_test: bool = False,
         session_id: Optional[str] = None,
+        strict: bool = False,
+        state_dir: Optional[Path] = None,
+        data_edge: Optional[str] = None,
     ) -> "TotalReclaw":
         """Construct a client from a ``derived-bundle-v1`` credential bundle.
 
@@ -594,6 +615,17 @@ class TotalReclaw:
         (network-resilient, same as mnemonic mode) rather than picking a
         wrong DEFAULT on a billing-endpoint failure.
 
+        ``strict=True`` is for a service that holds several vaults in one
+        process. ``server_url`` and ``state_dir`` (the folder of this vault's
+        local state files) must be given, no ``TOTALRECLAW_*`` variable is
+        read, and the client only signs in: when the relay or the installed
+        core has no sign-in it raises instead of sending the recovery key.
+        :meth:`close` signs out.
+
+        ``data_edge`` fixes the contract and the bundle's chain: when the relay
+        names another one, or none, each write raises
+        :class:`WrongDataEdgeError` before anything is sent.
+
         Only ``signing.kind == "owner-eoa"`` is supported — Phase 2's
         shipping configuration. ``session-key`` bundles are parsed and
         validated fine at the core layer (forward-compatible schema), but
@@ -601,6 +633,21 @@ class TotalReclaw:
         signing-delegation phase. Raises ``ValueError`` rather than
         guessing or silently downgrading to ``owner-eoa`` semantics.
         """
+        fixed_data_edge: Optional[str] = None
+        if data_edge is not None:
+            fixed_data_edge = (_data_edge_from_billing({"data_edge_address": data_edge}) or "").lower()
+            if not fixed_data_edge:
+                raise ValueError("TotalReclaw.from_bundle: data_edge is not a contract address")
+        if strict:
+            if not server_url:
+                raise ValueError("TotalReclaw.from_bundle(strict=True) needs server_url")
+            if not state_dir:
+                raise ValueError("TotalReclaw.from_bundle(strict=True) needs state_dir")
+            if not relay_login.can_sign():
+                raise RuntimeError(
+                    "TotalReclaw.from_bundle(strict=True): the installed "
+                    "totalreclaw-core cannot sign in; update it"
+                )
         if bundle.signing.kind != "owner-eoa":
             raise ValueError(
                 f"TotalReclaw.from_bundle: signing.kind={bundle.signing.kind!r} "
@@ -611,8 +658,13 @@ class TotalReclaw:
 
         from eth_account import Account
 
+        if strict:
+            silence_download_banner()  # it reads the environment
+
         self = cls.__new__(cls)
 
+        self._strict = strict
+        self._state_dir = Path(state_dir) if state_dir else None
         self._mnemonic = None
         # Bundle mode never carries `salt` (derived-bundle-v1.md §4.5 — it
         # is an intermediate of derivation with no consumer once the four
@@ -653,6 +705,7 @@ class TotalReclaw:
             is_test=is_test,
             session_id=session_id,
             signing_key=self._signing_priv_key,
+            strict=strict,
         )
         self._registered = False
 
@@ -665,6 +718,7 @@ class TotalReclaw:
         self._data_edge_address: Optional[str] = None
         # internal#871: provenance (env override) and the in-flight re-read.
         self._data_edge_from_env: bool = False
+        self._fixed_data_edge = fixed_data_edge
         self._data_edge_refetch: Optional[asyncio.Task] = None
         # #619 — see the matching field in __init__ for the full contract.
         self._billing_fetch_failed: bool = False
@@ -698,11 +752,13 @@ class TotalReclaw:
         * A re-read of this client is in flight (another write's rejection):
           await it and use its result.
         * Otherwise re-read ``/v1/billing/status`` (never cached), at most once
-          per 60 s per process, store the new address on the client (the Hermes
+          per 60 s per client, store the new address on the client (the Hermes
           shared state holds this client, so every later write uses it) and
           return it. ``None`` (original error stands): address unchanged, fetch
           failed, or the 60 s window is still open.
         """
+        if self._fixed_data_edge:
+            return None
         cur = self._data_edge_address
         if cur and used and cur.lower() != used.lower():
             return cur
@@ -711,14 +767,13 @@ class TotalReclaw:
         loop = asyncio.get_running_loop()
         task = self._data_edge_refetch
         if task is None or task.done() or task.get_loop() is not loop:
-            global _LAST_DATA_EDGE_REFETCH
             now = time.monotonic()
             if (
-                _LAST_DATA_EDGE_REFETCH is not None
-                and now - _LAST_DATA_EDGE_REFETCH < DATA_EDGE_REFETCH_MIN_INTERVAL_S
+                self._last_data_edge_refetch is not None
+                and now - self._last_data_edge_refetch < DATA_EDGE_REFETCH_MIN_INTERVAL_S
             ):
                 return None
-            _LAST_DATA_EDGE_REFETCH = now
+            self._last_data_edge_refetch = now
             task = self._data_edge_refetch = loop.create_task(self._fetch_data_edge_address(used))
         new = await asyncio.shield(task)
         if new is None or (used and new.lower() == used.lower()):
@@ -870,6 +925,7 @@ class TotalReclaw:
                 ), headers)
             if resp.status_code == 200:
                 payload = resp.json()
+                self._stop_if_not_fixed(payload)
                 self._chain_id = _chain_id_from_billing(payload)
                 self._data_edge_address = _data_edge_from_billing(payload)
                 self._data_edge_from_env = False
@@ -879,6 +935,8 @@ class TotalReclaw:
         except (SignInFailed, RelayClientTooOld) as exc:
             # Not a billing failure: the user must see it; asked again later.
             exc.nothing_sent = True  # so a 429 here is waited for like any other
+            raise
+        except (SignInClosed, WrongDataEdgeError):
             raise
         except Exception:
             # Best-effort — network, timeout, or auth issues all fall back
@@ -900,7 +958,8 @@ class TotalReclaw:
             if self._mnemonic is None:
                 # Bundle mode (#619): fail closed unless the operator has
                 # set an explicit escape-hatch override.
-                env_override = _data_edge_address_env_override()
+                no_override = self._strict or self._fixed_data_edge is not None
+                env_override = None if no_override else _data_edge_address_env_override()
                 if env_override is not None:
                     self._data_edge_address = env_override
                     self._data_edge_from_env = True
@@ -917,12 +976,14 @@ class TotalReclaw:
                         "proceeding here is exactly how the S1 junk-fact "
                         "class happens (facts written to the prod vault "
                         "from a staging/self-hosted host). To proceed: "
-                        f"(1) make the relay at {self._relay_url} "
+                        f"make the relay at {self._relay_url} "
                         "reachable so billing can resolve the correct "
-                        "DataEdge, or (2) set the "
-                        "TOTALRECLAW_DATA_EDGE_ADDRESS environment "
-                        "variable to the correct contract address for "
-                        "this environment."
+                        "DataEdge"
+                        + ("." if no_override else (
+                            ", or set the TOTALRECLAW_DATA_EDGE_ADDRESS "
+                            "environment variable to the correct contract "
+                            "address for this environment."
+                        ))
                     )
             else:
                 # Mnemonic mode (#439): behavior is UNCHANGED — proceed
@@ -941,6 +1002,14 @@ class TotalReclaw:
 
         self._chain_id_resolved = True
         return self._chain_id
+
+    def _stop_if_not_fixed(self, billing: object) -> None:
+        if self._fixed_data_edge is None:
+            return
+        named = (_data_edge_from_billing(billing) or "").lower()
+        chain = billing.get("chain_id") if isinstance(billing, dict) else None
+        if named != self._fixed_data_edge or type(chain) is not int or chain != self._chain_id:
+            raise WrongDataEdgeError("the relay names another contract or chain than this client was given")
 
     def _chain_id_fallback(self) -> int:
         """Chain id to use when the billing lookup fails or returns a
@@ -1103,6 +1172,7 @@ class TotalReclaw:
             eoa_address=self._eoa_address,
             sender=self._wallet_address,
             chain_id=chain_id,
+            env_agent_name=not self._strict,
         )
 
     async def register(self) -> str:
@@ -1441,7 +1511,7 @@ class TotalReclaw:
             for f in facts:  # nothing was sent: take the notes back
                 if isinstance(f, dict):
                     ledger_for(self).record_blob(f.get("_write_id"), None)
-            if isinstance(e, (RelayWriteQuotaExceeded, RelayReadBlocked)):
+            if isinstance(e, (RelayWriteQuotaExceeded, RelayReadBlocked, WrongDataEdgeError)):
                 raise  # callers act on these types
             if not isinstance(e, Exception) or _is_shutdown_error(e):
                 raise
@@ -1566,6 +1636,7 @@ class TotalReclaw:
             MAX_BATCH_GROUP_COUNT,
             max_batch_bytes,
             tag_count=blind_tags.tag_counter(getattr(self, "_keys", None)),
+            env_agent_name=not self._strict,
         )
         results = [stored_at.get(i) for i in range(len(facts))]
         # A fact that was not stored and is not in flight leaves no note of a write.
@@ -1661,7 +1732,8 @@ class TotalReclaw:
         # ``from_bundle`` bypasses ``__init__``, so read the cache defensively.
         ledger = getattr(self, "_forget_ledger", None)
         if ledger is None:
-            ledger = ForgetLedger.for_owner(self._eoa_address, self._keys.encryption_key)
+            ledger = ForgetLedger.for_owner(
+                self._eoa_address, self._keys.encryption_key, self._state_dir)
             self._forget_ledger = ledger
         # Entries an older version wrote can hold V2 subgraph ids.
         ledger.set_account(getattr(self, "_wallet_address", None))
@@ -1676,8 +1748,11 @@ class TotalReclaw:
 
         queue = getattr(self, "_pending_store", None)
         if queue is None:
-            queue = PendingStoreQueue.for_owner(self._eoa_address, self._keys.encryption_key)
+            queue = PendingStoreQueue.for_owner(
+                self._eoa_address, self._keys.encryption_key, self._state_dir)
             self._pending_store = queue
+            if account := getattr(self, "_wallet_address", None):
+                note_account_file(account, queue.path)
         return queue
 
     async def payload_fact_id(self, fact_id: str) -> str:
@@ -1762,6 +1837,7 @@ class TotalReclaw:
                 self._wallet_address,
                 snapshot["text"] if snapshot else None,
                 lambda enc: decrypt(enc, self._keys.encryption_key),
+                self._state_dir,
             )
             if unopened:
                 logger.warning("forget: %d decision log rows could not be opened and stay", unopened)
@@ -1788,13 +1864,17 @@ class TotalReclaw:
         fact_id: str,
         *,
         confirm_pinned: Optional[Callable[[str], Optional[dict]]] = None,
+        embed: Optional[Callable[[str], Any]] = None,
     ) -> dict:
         """The forget the user asks for (#934): the memory, its exact copies
         and the parts of session summaries that state it, in one batch. The
         result says what is left. See :mod:`totalreclaw.forget_op`.
 
-        :meth:`forget` removes one row and is for internal replacements."""
-        return await forget_memory(self, fact_id, confirm_pinned=confirm_pinned)
+        :meth:`forget` removes one row and is for internal replacements.
+
+        ``embed``: an async function for the vectors the forget needs, for a
+        service that runs its own model workers."""
+        return await forget_memory(self, fact_id, confirm_pinned=confirm_pinned, embed=embed)
 
     async def pin_fact(
         self, fact_id: str, *, profile: str = "background", deadline_s: Optional[float] = None
@@ -1831,6 +1911,7 @@ class TotalReclaw:
             recent=ledger_for(self),
             lsh_hasher=self._get_lsh_hasher(),
             wrote_here=keyed_writes_for(self).contains,
+            state_dir=getattr(self, "_state_dir", None),
         )
         _ledger_rename(self, fact_id, result, pinned=True)
         return result
@@ -1862,6 +1943,7 @@ class TotalReclaw:
             recent=ledger_for(self),
             lsh_hasher=self._get_lsh_hasher(),
             wrote_here=keyed_writes_for(self).contains,
+            state_dir=getattr(self, "_state_dir", None),
         )
         _ledger_rename(self, fact_id, result, pinned=False)
         return result

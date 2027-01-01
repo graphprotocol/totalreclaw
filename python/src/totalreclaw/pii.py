@@ -336,6 +336,23 @@ def asked_subject(subject: str) -> Optional[str]:
     return f"{subject}\x00{who}" if who else None
 
 
+#: See :func:`refuse_all_questions`.
+_refuse_questions = False
+
+
+def refuse_all_questions() -> None:
+    """For a server that has no way to know that a user answered: from now on
+    the sensitive-data, pinned-memory and forgotten-fact checks refuse instead
+    of asking. No confirmation token is issued or taken. Hermes never calls
+    this."""
+    global _refuse_questions
+    _refuse_questions = True
+
+
+def refuses_questions() -> bool:
+    return _refuse_questions
+
+
 class ConfirmationStore:
     """Process-wide store of single-use confirmation tokens for sensitive writes.
 
@@ -422,6 +439,8 @@ class ConfirmationStore:
         text: Optional[str] = None,
         conversation_id: Optional[str] = None,
     ) -> str:
+        if _refuse_questions:
+            raise RuntimeError("no confirmation can be asked here")
         with self._lock:
             token = secrets.token_hex(8)
             conv = conversation_id or None
@@ -568,6 +587,8 @@ class Answers:
         self.given: set = set()
         #: When the first of these answers was given.
         self.since: Optional[float] = None
+        if _refuse_questions:
+            return
         for store in [confirmations, *_extra_stores]:
             given, since = store.carried(self.token, conversation_id)
             self.given |= given
@@ -576,6 +597,8 @@ class Answers:
 
     def redeem(self, store: ConfirmationStore, category: Optional[str], value: str) -> Optional[str]:
         """``None`` when this question is answered, else the reject reason."""
+        if _refuse_questions:
+            return "no_confirmations"
         key = approval(category, value)
         if key in self.given:
             return None
@@ -589,7 +612,7 @@ class Answers:
     def keep(self, result: dict) -> bool:
         """For a result that stored nothing and asks no question: add a token
         that carries the answers given, so the next call is not asked again."""
-        if not self.given:
+        if not self.given or _refuse_questions:
             return False
         result["confirm_token"] = confirmations.issue(_KEPT_CATEGORY, None, self.conversation_id)
         self.carry_to(result["confirm_token"])
@@ -601,6 +624,8 @@ class Answers:
 
     def spend(self) -> None:
         """Call once something was stored, or may have been."""
+        if _refuse_questions:
+            return
         for store in [confirmations, *_extra_stores]:
             store.spend(self.given)
 
@@ -677,6 +702,19 @@ def screen_explicit(
             if token is not None and any(name != "text" for name in names):
                 out["next_step"] = f"{out['next_step']} {fields_next_step(names)}"
             return out
+
+        if _refuse_questions:
+            logger.info("remember refused: sensitive text (category=%s)", result.category)
+            return result, {
+                "stored": False,
+                "blocked": "sensitive",
+                "refused": "sensitive",
+                "category": result.category,
+                "message": (
+                    f"Nothing was stored: this looks like sensitive data ({result.category}), "
+                    "and this service cannot ask you to confirm it."
+                ),
+            }
 
         rejected: Optional[str] = None
         try:

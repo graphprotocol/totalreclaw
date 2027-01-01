@@ -34,17 +34,19 @@ PinAction = Literal["pin_loser", "unpin_winner"]
 TargetStatus = Literal["pinned", "active"]
 
 
-def resolve_state_dir() -> Path:
+def resolve_state_dir(state_dir: Optional[Path] = None) -> Path:
     """Return the state dir — honours ``TOTALRECLAW_STATE_DIR`` for tests."""
+    if state_dir:
+        return Path(state_dir)
     override = os.environ.get("TOTALRECLAW_STATE_DIR")
     if override:
         return Path(override)
     return Path.home() / ".totalreclaw"
 
 
-def ensure_state_dir() -> Path:
+def ensure_state_dir(state_dir: Optional[Path] = None) -> Path:
     """Create the state dir if missing; best-effort."""
-    d = resolve_state_dir()
+    d = resolve_state_dir(state_dir)
     try:
         d.mkdir(parents=True, exist_ok=True)
     except Exception:
@@ -52,14 +54,14 @@ def ensure_state_dir() -> Path:
     return d
 
 
-def decisions_log_path() -> Path:
+def decisions_log_path(state_dir: Optional[Path] = None) -> Path:
     """Return ``~/.totalreclaw/decisions.jsonl`` (or test override)."""
-    return resolve_state_dir() / "decisions.jsonl"
+    return resolve_state_dir(state_dir) / "decisions.jsonl"
 
 
-def feedback_log_path() -> Path:
+def feedback_log_path(state_dir: Optional[Path] = None) -> Path:
     """Return ``~/.totalreclaw/feedback.jsonl`` (or test override)."""
-    return resolve_state_dir() / "feedback.jsonl"
+    return resolve_state_dir(state_dir) / "feedback.jsonl"
 
 
 def weights_file_path() -> Path:
@@ -130,11 +132,11 @@ def build_feedback_from_decision(
     }
 
 
-def append_feedback_log(entry: dict) -> None:
+def append_feedback_log(entry: dict, state_dir: Optional[Path] = None) -> None:
     """Append a feedback entry via core helpers; rotates over the cap."""
     try:
-        ensure_state_dir()
-        p = feedback_log_path()
+        ensure_state_dir(state_dir)
+        p = feedback_log_path(state_dir)
         existing = ""
         if p.exists():
             existing = p.read_text(encoding="utf-8")
@@ -151,6 +153,7 @@ def remove_decision_rows(
     owner: Optional[str] = None,
     text: Optional[str] = None,
     open_claim: Optional[Callable[[str], str]] = None,
+    state_dir: Optional[Path] = None,
 ) -> int:
     """Remove the decision-log rows of forgotten memories (#1020).
 
@@ -163,7 +166,7 @@ def remove_decision_rows(
     """
     unopened = 0
     try:
-        path = decisions_log_path()
+        path = decisions_log_path(state_dir)
         if not path.exists():
             return unopened
         path = Path(os.path.realpath(path))  # keep a link; rewrite its target
@@ -232,6 +235,7 @@ def maybe_write_feedback_for_pin(
     now_unix_seconds: int,
     logger: Optional[logging.Logger] = None,
     owner: Optional[str] = None,
+    state_dir: Optional[Path] = None,
 ) -> Optional[dict]:
     """On pin/unpin, record a counterexample if the user overrode the formula.
 
@@ -240,8 +244,8 @@ def maybe_write_feedback_for_pin(
     """
     log = ""
     try:
-        if decisions_log_path().exists():
-            log = decisions_log_path().read_text(encoding="utf-8")
+        if decisions_log_path(state_dir).exists():
+            log = decisions_log_path(state_dir).read_text(encoding="utf-8")
     except Exception:
         log = ""
     role: Role = "loser" if target_status == "pinned" else "winner"
@@ -258,7 +262,7 @@ def maybe_write_feedback_for_pin(
     entry = build_feedback_from_decision(decision, action, now_unix_seconds)
     if not entry:
         return None
-    append_feedback_log(entry)
+    append_feedback_log(entry, state_dir)
     if logger is not None:
         logger.info(
             "Pin feedback: recorded counterexample (%s) for %s...",

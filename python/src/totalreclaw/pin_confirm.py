@@ -17,7 +17,7 @@ import logging
 from typing import Any, Optional
 
 from .fact_ids import FactNotFoundError
-from .pii import Answers, ConfirmationStore, register_turn_store
+from .pii import Answers, ConfirmationStore, refuses_questions, register_turn_store
 from .write_gate import ledger_for
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,17 @@ _ACTIONS: dict[str, tuple[str, str, str]] = {
 #: the index-scheme guard before a confirmation is asked.
 _GUARDED_ACTIONS = frozenset({"unpin", "retype", "set_scope"})
 
+#: For :func:`totalreclaw.pii.refuse_all_questions`.
+_REFUSED_CHANGE = (
+    "Nothing was changed. This memory is pinned, and this service cannot ask you to "
+    "confirm the change. You can unpin or delete it in the TotalReclaw vault app."
+)
+_REFUSED_SAVE = (
+    "Nothing was stored. A pinned memory already says something similar, and this service "
+    "cannot ask you to confirm it. You can unpin or delete that memory in the TotalReclaw "
+    "vault app and save again."
+)
+
 _NEXT_STEP = (
     "Relay message to the user and wait for their answer. Only if they confirm "
     "in a later message, call {tool} again with the same arguments and this "
@@ -73,6 +84,14 @@ def confirm_or_notice(
     target is known to be pinned."""
     tool, done_key, message = _ACTIONS[action]
     cat = category(action)
+    if refuses_questions():
+        logger.info("%s on a pinned memory: refused", action)
+        return {
+            done_key: False,
+            "refused": cat,
+            "fact_id": fact_id,
+            "message": _REFUSED_SAVE if action == "remember" else _REFUSED_CHANGE,
+        }
     if answers is None:
         answers = Answers(confirm_token, conversation_id)
     if confirm_token:
