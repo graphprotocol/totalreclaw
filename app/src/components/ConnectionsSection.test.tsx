@@ -14,6 +14,7 @@ vi.mock("../contexts/CryptoContext", () => ({ useCrypto: () => ({ withMasterKey:
 const { default: ConnectionsSection } = await import("./ConnectionsSection");
 
 const GROK = { id: "c1", assistant: "grok", connected_at: Date.UTC(2027, 0, 2, 12) / 1000 };
+const USED = { ...GROK, last_used_at: Date.UTC(2027, 0, 9, 12) / 1000 };
 const MUSE = { id: "c2", assistant: "muse", connected_at: Date.UTC(2027, 0, 3, 12) / 1000 };
 
 let root: Root;
@@ -57,6 +58,15 @@ describe("connected assistants in Settings", () => {
     expect(text()).toContain("Connected to Grok");
     expect(text()).toContain("2027");
     expect(h.withMasterKey).toHaveBeenCalledTimes(1);
+  });
+
+  it("says since when and when it was last used", async () => {
+    await open([USED, MUSE]);
+    await press(T.SHOW_CONNECTIONS);
+    const [grok, muse] = [...host.querySelectorAll("li")].map((li) => li.textContent);
+    const day = (s: number) => new Date(s * 1000).toLocaleDateString();
+    expect(grok).toContain(`since ${day(GROK.connected_at)}, last used ${day(USED.last_used_at)}`);
+    expect(muse).not.toContain("last used");
   });
 
   it("says when nothing is connected", async () => {

@@ -133,6 +133,7 @@ class Settings:
     grant_max_age_days: int
     max_vaults: int
     operator_address: str | None
+    require_invitation: bool
 
     def __post_init__(self) -> None:
         # Every construction re-checks the refusal, including a
@@ -446,4 +447,9 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         grant_max_age_days=int(max_age_raw),
         max_vaults=int(max_vaults_raw),
         operator_address=operator.lower() if operator is not None else None,
+        require_invitation=(
+            _bool_flag(environ, "ENCLAVE_REQUIRE_INVITATION")
+            if _get(environ, "ENCLAVE_REQUIRE_INVITATION") is not None
+            else env != "dev"
+        ),
     )
