@@ -60,6 +60,9 @@ export type GrantResult =
   | "daily-limit"
   | "not-added";
 
+/** What the user agreed to: a new key, or the upgrade, which comes with one. */
+export type Consent = "key" | "upgrade";
+
 export interface Grant {
   /** The server's key, from its checked proof. */
   sessionKey: string;
@@ -68,8 +71,7 @@ export interface Grant {
   chainId: number;
   dataContract: string;
   implementation: string;
-  /** The user has agreed to a new key, and to the upgrade where one is needed. */
-  consented: boolean;
+  consented: Consent | undefined;
   /** True once the page is gone: then nothing is signed. */
   left?: () => boolean;
 }
@@ -124,7 +126,11 @@ async function signedInAdd(core: GrantCore, grant: Grant): Promise<GrantResult> 
       // Ended keys do not count: the contract takes them away at the next add.
       if (state.keys.filter((e) => e.validUntil > now()).length >= MAX_KEYS) return "list-full";
     }
-    if (!grant.consented) return state.kind === "upgraded" ? "needs-key-consent" : "needs-consent";
+    // An agreement to a key only says nothing about an upgrade.
+    const needed: Consent = state.kind === "upgraded" ? "key" : "upgrade";
+    if (grant.consented !== "upgrade" && grant.consented !== needed) {
+      return needed === "key" ? "needs-key-consent" : "needs-consent";
+    }
 
     const until = BigInt(now() + KEY_LIFETIME_SECONDS);
     const add =
@@ -137,7 +143,11 @@ async function signedInAdd(core: GrantCore, grant: Grant): Promise<GrantResult> 
       call.factoryData = `0x${toHex(core.encodeCreateAccount(keys.eoaAddress))}`;
     }
     if (grant.left?.()) return "not-added";
-    const sign = async (hash: string) => core.signUserOp(hash, toHex(ownerKey));
+    // The gas price and the sponsor take a while: the page is asked again.
+    const sign = async (hash: string) => {
+      if (grant.left?.()) throw new Error("the page was left");
+      return core.signUserOp(hash, toHex(ownerKey));
+    };
     let failed: unknown = null;
     try {
       await submitCall(call, { keys, chainId, sign });
