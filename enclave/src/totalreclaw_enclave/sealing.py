@@ -38,6 +38,7 @@ import asyncio
 import hashlib
 import logging
 import re
+import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import TYPE_CHECKING, Final, NoReturn
@@ -49,6 +50,7 @@ from totalreclaw_enclave.errors import SafeMessageError
 from totalreclaw_enclave.subsystems import Subsystem
 
 if TYPE_CHECKING:
+    from totalreclaw_enclave.db import Database
     from totalreclaw_enclave.deps import Deps, RootProvider
     from totalreclaw_enclave.settings import Settings
 
@@ -112,9 +114,12 @@ def aad_for(table: str, column: str, row_key: str) -> bytes:
     """``b"<table>.<column>:<row_key>"``: binds a sealed value to its storage slot."""
     if not _AAD_NAME.fullmatch(table) or not _AAD_NAME.fullmatch(column):
         raise SealingError("aad table and column must be lowercase identifiers")
-    if not row_key:
-        raise SealingError("aad row_key must not be empty")
-    return f"{table}.{column}:{row_key}".encode()
+    if not isinstance(row_key, str) or not row_key:
+        raise SealingError("aad row_key must be a string and not empty")
+    try:
+        return f"{table}.{column}:{row_key}".encode()
+    except UnicodeEncodeError:
+        raise SealingError("aad row_key is not valid Unicode") from None
 
 
 class DevRootProvider:
@@ -248,6 +253,21 @@ class EnclaveSealer:
         return f"EnclaveSealer(root_kind={self.root_kind!r}, ready={self.ready})"
 
 
+async def _claim_database(db: Database, root_id: str) -> None:
+    """Tie the database to this root at the first start; refuse another root later.
+
+    With another root nothing in the database opens, and new values would be
+    sealed next to the old ones under a second key.
+    """
+
+    def tx(conn: sqlite3.Connection) -> bool:
+        conn.execute("INSERT OR IGNORE INTO enclave_root (only, root_id) VALUES (1, ?)", (root_id,))
+        return bool(conn.execute("SELECT root_id FROM enclave_root").fetchone()[0] == root_id)
+
+    if not await db.run(tx):
+        raise RootProviderError("this database belongs to another sealing root")
+
+
 def sealing_subsystem(sealer: EnclaveSealer) -> Subsystem:
     """No routes. The lifespan loads the root at startup and wipes it at shutdown.
 
@@ -266,6 +286,7 @@ def sealing_subsystem(sealer: EnclaveSealer) -> Subsystem:
             # By value, not by label: a provider cannot pass the dev root off as "ckd".
             if root_id == DEV_ROOT_ID and settings.env != "dev":
                 raise RootProviderError(_DEV_ROOT_REFUSED)
+            await _claim_database(deps.db, root_id)
             logger.info("sealing.ready", extra={"root_kind": sealer.root_kind, "root_id": root_id})
             await deps.audit.record(
                 "sealing.ready", details={"root_kind": sealer.root_kind, "root_id": root_id}

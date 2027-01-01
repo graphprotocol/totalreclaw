@@ -17,6 +17,7 @@ from totalreclaw_enclave import __version__
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.deps import Deps, NotConfiguredError, RootProvider, Sealer, build_deps
 from totalreclaw_enclave.logs import configure_logging
+from totalreclaw_enclave.sealing import DevRootProvider, EnclaveSealer
 from totalreclaw_enclave.settings import Settings, load_settings
 from totalreclaw_enclave.subsystems import Subsystem, default_subsystems
 from totalreclaw_enclave.web import create_app
@@ -59,9 +60,12 @@ def test_enclave_document_dev(dev_settings: Settings, deps: Deps) -> None:
     }
 
 
-def test_enclave_document_reflects_settings(tmp_path: Path) -> None:
+def test_enclave_document_reflects_settings(tmp_path: Path, dev_settings: Settings) -> None:
     settings = load_settings(staging_env(tmp_path))
-    with TestClient(create_app(settings)) as client:
+    with pytest.raises(NotConfiguredError, match="needs a sealer"):
+        create_app(settings)
+    deps = build_deps(settings, sealer=EnclaveSealer(DevRootProvider(dev_settings)))
+    with TestClient(create_app(settings, deps)) as client:
         body = client.get("/.well-known/totalreclaw-enclave.json").json()
     assert body["near_contract"] == "enclave-staging.totalreclaw.testnet"
     assert body["measurement_id"] == "m-2026-09-27"

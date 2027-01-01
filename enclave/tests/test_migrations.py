@@ -99,6 +99,10 @@ EXPECTED_SCHEMA: dict[str, list[tuple[str, str, int, int]]] = {
         ("ingests", "INTEGER", 1, 0),
         ("inference_tokens", "INTEGER", 1, 0),
     ],
+    "enclave_root": [
+        ("only", "INTEGER", 1, 1),
+        ("root_id", "TEXT", 1, 0),
+    ],
     "audit_log": [
         ("ts", "INTEGER", 1, 0),
         ("vault_hash", "TEXT", 0, 0),

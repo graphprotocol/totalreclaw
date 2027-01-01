@@ -76,6 +76,8 @@ def test_aad_for_names_table_column_and_row() -> None:
         ("Vaults", "sealed_bundle", "x"),
         ("vaults", "sealed.bundle", "x"),
         ("vaults", "sealed_bundle", ""),
+        ("vaults", "sealed_bundle", 7),
+        ("vaults", "sealed_bundle", "x\ud800"),
     ]:
         with pytest.raises(SealingError):
             aad_for(table, column, row)
@@ -290,6 +292,17 @@ async def test_sealing_lifespan_loads_the_root_first_and_audits_it(
         await deps.db.close()
     assert [r["event"] for r in rows] == ["enclave.boot", "sealing.ready"]
     assert json.loads(rows[1]["details"]) == {"root_kind": "dev", "root_id": root_id}
+
+
+def test_a_database_belongs_to_one_root(dev_settings: Settings, clock: FixedClock) -> None:
+    for _ in range(2):
+        app, _deps, _sealer = _sealed_app(dev_settings, clock, DevRootProvider(dev_settings))
+        with TestClient(app) as client:
+            assert client.get("/healthz").status_code == 200
+    app, _deps, sealer = _sealed_app(dev_settings, clock, FixedRootProvider())
+    with pytest.raises(RootProviderError, match="another sealing root"), TestClient(app):
+        pass
+    assert not sealer.ready
 
 
 def test_sealing_lifespan_refuses_the_dev_root_outside_dev(
