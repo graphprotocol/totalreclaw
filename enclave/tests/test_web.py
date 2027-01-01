@@ -141,8 +141,8 @@ def test_get_and_post_on_one_path_are_allowed(dev_settings: Settings, deps: Deps
 class _DevRoot:
     kind = "dev"
 
-    async def get_root(self) -> bytes:
-        return bytes(32)
+    async def get_root(self) -> bytearray:
+        return bytearray(32)
 
 
 class _EchoSealer:
@@ -157,6 +157,12 @@ class _EchoSealer:
 
     def open_for_instance(self, sealed: bytes, *, aad: bytes) -> bytes:
         return sealed
+
+    def row_mac(self, message: bytes) -> bytes:
+        return message
+
+    def token_mac(self, message: bytes) -> bytes:
+        return message
 
 
 def test_build_deps_wires_the_sealing_hooks(dev_settings: Settings, clock: FixedClock) -> None:

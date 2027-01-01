@@ -24,6 +24,7 @@
 //! - [`account_address`] — The Smart Account address of an owner (CREATE2)
 //! - [`userop`] — ERC-4337 v0.7 UserOp building + signing (feature: `managed`)
 //! - [`login`] — Owner-signed sign-in to the managed relay (feature: `managed`)
+//! - [`enclave_seal`] — Sealing keys of the remote MCP service: one root, one key per purpose (no WASM binding)
 //! - [`hotcache`] — Generic in-memory hot cache for semantic query dedup (no WASM binding)
 //! - [`consolidation`] — Store-time near-duplicate detection + supersede logic
 //! - [`export_file`] — Reader for TotalReclaw's own export files
@@ -52,6 +53,7 @@ pub mod contradiction;
 pub mod decision_log;
 pub mod dedup_context;
 pub mod embedding_codec;
+pub mod enclave_seal;
 pub mod fact_id;
 pub mod feedback_log;
 pub mod digest;
