@@ -45,7 +45,7 @@ from starlette.routing import BaseRoute, Route
 from totalreclaw.pair.crypto import decrypt_pairing_payload, generate_gateway_keypair
 from totalreclaw.userop import session_key_active
 
-from totalreclaw_enclave import invitations
+from totalreclaw_enclave import connection_keys, invitations
 from totalreclaw_enclave.audit import AuditLogger
 from totalreclaw_enclave.clock import Clock
 from totalreclaw_enclave.db import Database
@@ -130,6 +130,10 @@ class VaultKeys:
     vault_id: str = field(repr=False)
     signing_kind: str
     bundle: bytes = field(repr=False)
+    # With session keys: the key made here, and the bundle with it. ``bundle`` is
+    # then the vault keys with a key that no account knows.
+    key_address: str | None = None
+    own_bundle: bytes | None = field(default=None, repr=False)
 
 
 def _b64url(raw: bytes) -> str:
@@ -175,14 +179,17 @@ def check_vault_keys(plaintext: bytes, key: bytes, *, chain_id: int) -> VaultKey
     owner added the key before anything is stored.
     """
     try:
-        made = totalreclaw_core.session_key_bundle(plaintext.decode("utf-8"), key)
+        text = plaintext.decode("utf-8")
+        made = totalreclaw_core.session_key_bundle(text, key)
+        unknown = totalreclaw_core.session_key_bundle(text, secrets.token_bytes(32))
         account = totalreclaw_core.parse_bundle_v1(made)["account"]
         named, chain = account["smart_account"], account["chain_id"]
     except Exception:
         raise Refused(422, "bundle_not_valid") from None
     if chain != chain_id:
         raise Refused(422, "account_not_accepted")
-    return VaultKeys(named.lower(), "session-key", made.encode("utf-8"))
+    address = str(Account.from_key(key).address).lower()
+    return VaultKeys(named.lower(), "session-key", unknown.encode("utf-8"), address, made.encode("utf-8"))
 
 
 def keys_text(
@@ -282,7 +289,7 @@ class ConnectFlow:
         self._key_active = key_active
         self._signatures = SignatureChecks()
         self._chain_reads = asyncio.Semaphore(MAX_CHAIN_READS_AT_ONCE)
-        self._chain_asked = 0
+        self._chain_asking: set[str] = set()  # accounts with a question open
         # session -> wrong codes it has sent; the oldest entry goes first
         self._tries: OrderedDict[str, int] = OrderedDict()
 
@@ -354,6 +361,19 @@ class ConnectFlow:
             except Refused as exc:
                 return exc
             self._store(conn, found, known)
+            if found.key_address is not None and found.own_bundle is not None:
+                sealed = self._sealer.seal_for_vault(
+                    found.vault_id, found.own_bundle, aad=bundle_aad(found.vault_id)
+                )
+                connection_keys.add(
+                    conn,
+                    self._rows,
+                    session_id=session_id,
+                    vault_id=found.vault_id,
+                    key_address=found.key_address,
+                    sealed_bundle=sealed,
+                    now=self._clock.now(),
+                )
             conn.execute(f"DELETE FROM {_KEYS_TABLE} WHERE session_id = ?", (session_id,))  # in the bundle
             if invited is not None:
                 invitations.use_up(conn, invited)
@@ -404,9 +424,10 @@ class ConnectFlow:
         refused = await self._db.run(may)
         if refused is not None:
             raise refused
-        if self._chain_asked >= MAX_CHAIN_READS_WAITING:
+        # One question for each account, so one account cannot take every place.
+        if keys.vault_id in self._chain_asking or len(self._chain_asking) >= MAX_CHAIN_READS_WAITING:
             raise Refused(503, "busy")
-        self._chain_asked += 1
+        self._chain_asking.add(keys.vault_id)
         try:
             async with self._chain_reads:
                 active = await key_active(keys.vault_id, address)
@@ -414,7 +435,7 @@ class ConnectFlow:
             logger.warning("connect.chain_unreachable", extra={"error": type(exc).__name__})
             raise Refused(503, "chain_unreachable") from None
         finally:
-            self._chain_asked -= 1
+            self._chain_asking.discard(keys.vault_id)
         if not active:
             raise Refused(409, "key_not_on_chain")
         return keys

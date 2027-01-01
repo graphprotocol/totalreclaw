@@ -89,6 +89,7 @@ class MemoryTools:
     def _handler(self, run: Run) -> ToolHandler:
         async def work(call: ToolCall) -> types.CallToolResult:
             with one_call():
+                await self.sessions.check_connection(call.grant.vault_id, call.grant.grant_id)
                 async with self.sessions.use(call.grant.vault_id) as session:
                     try:
                         answer = await run(session, call.arguments)
@@ -96,11 +97,11 @@ class MemoryTools:
                             raise ToolError(NOT_CONNECTED)
                         if "memory.read" not in call.grant.scopes:
                             answer = without_stored_text(answer)
-                        return _result(answer)
+                        return _result(await self._told_of_key(session, call.grant.grant_id, answer))
                     except ToolError:
                         raise
                     except Exception as exc:
-                        return _result(failure(exc))
+                        return _result(await self._told_of_key(session, call.grant.grant_id, failure(exc)))
 
         async def handler(call: ToolCall) -> types.CallToolResult:
             # A host that hangs up must not stop a change half way.
@@ -110,6 +111,14 @@ class MemoryTools:
             return await asyncio.shield(task)
 
         return handler
+
+    async def _told_of_key(self, session: VaultSession, grant_id: str, answer: Any) -> Any:
+        """Adds a notice when this call's write found that the chain refuses the key."""
+        refused = session.refused_keys.pop(asyncio.current_task(), None)
+        if refused is None:
+            return answer
+        notice = await self.sessions.key_refused(session.vault_id, grant_id, refused)
+        return answer | {"notice": notice} if isinstance(answer, dict) else answer
 
     def _finished(self, task: asyncio.Task[types.CallToolResult]) -> None:
         self._calls.discard(task)
@@ -223,7 +232,7 @@ class MemoryTools:
                     if notice is not None:
                         return self.refusals.answer(notice)
                 values = [args[argument]] if argument else []
-                result = await getattr(client, call)(memory_id, *values, profile="interactive")
+                result = await getattr(session.client, call)(memory_id, *values, profile="interactive")
             if result.get("success") is False:
                 logger.info("memory.change.refused", extra={"tool": action})
                 return {"error": say.NOT_CHANGED}

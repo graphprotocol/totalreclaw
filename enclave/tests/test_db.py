@@ -15,7 +15,7 @@ from totalreclaw_enclave.db.migrations import MigrationError
 
 async def test_open_applies_pragmas_and_migrations(tmp_path: Path) -> None:
     database = Database(tmp_path / "nested" / "enclave.sqlite3")
-    assert await database.open(now=T0) == [1, 2, 3, 4, 5]
+    assert await database.open(now=T0) == [1, 2, 3, 4, 5, 6]
     try:
         assert (await database.fetchone("PRAGMA journal_mode"))[0] == "wal"
         assert (await database.fetchone("PRAGMA synchronous"))[0] == 2  # FULL
@@ -123,7 +123,7 @@ async def test_failed_open_releases_the_db_thread_and_connection(tmp_path: Path)
     newer = Database(path)
     await newer.open(now=T0)
     await newer.execute(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (6, 'future', ?)", (T0,)
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (7, 'future', ?)", (T0,)
     )
     await newer.close()
 

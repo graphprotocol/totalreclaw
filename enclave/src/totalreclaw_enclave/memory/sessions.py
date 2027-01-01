@@ -17,18 +17,29 @@ import contextlib
 import logging
 import shutil
 import sqlite3
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from totalreclaw import TotalReclaw
 from totalreclaw.bundle import parse_bundle_v1
 from totalreclaw.relay import BillingStatus
-from totalreclaw.userop import AccountNotSettledError, drop_account, pending_records
+from totalreclaw.userop import (
+    AccountNotSettledError,
+    drop_account,
+    pending_records,
+    pending_session_keys,
+    session_key_gone,
+    take_ended_session_key,
+)
 
+from totalreclaw_enclave import connection_keys
 from totalreclaw_enclave.connect import bundle_aad
 from totalreclaw_enclave.mcp.registry import ToolError
-from totalreclaw_enclave.rows import SignedRows
+from totalreclaw_enclave.memory import descriptions as say
+from totalreclaw_enclave.memory.key_checks import KeyChecks, Verdict
+from totalreclaw_enclave.oauth.grants import GRANTS, grant_problem
+from totalreclaw_enclave.rows import Row, SignedRows
 
 if TYPE_CHECKING:
     from totalreclaw_enclave.clock import Clock
@@ -72,6 +83,11 @@ class VaultSession:
         self._embedder = embedder
         self._embedding = asyncio.Lock()
         self._writing = asyncio.Lock()
+        # With a key per connection: sets the key before a write (``Sessions``).
+        self.take_key: Callable[[VaultSession], Awaitable[None]] | None = None
+        self.key_address: str | None = None
+        # call -> the key that the chain refused in its write
+        self.refused_keys: dict[asyncio.Task[Any] | None, str] = {}
         self._plan: tuple[int, BillingStatus] | None = None
 
     def __repr__(self) -> str:
@@ -98,8 +114,13 @@ class VaultSession:
         try:
             if self.ending:  # it waited while the keys were deleted
                 raise ToolError(NOT_CONNECTED)
+            if self.take_key is not None:
+                await self.take_key(self)
             yield
         finally:
+            ended = take_ended_session_key(self.vault_id)  # of this write: one at a time
+            if ended is not None:
+                self.refused_keys[asyncio.current_task()] = ended
             self._writing.release()
 
     async def plan(self, *, fresh: bool = False) -> BillingStatus:
@@ -122,6 +143,7 @@ class Sessions:
         self._rows = SignedRows(deps.require_sealer(), deps.audit)
         self._embedder = embedder
         self._open_client = open_client
+        self.checks = KeyChecks(settings, deps, self._rows)
         self._open: dict[str, VaultSession] = {}
         self._starting = asyncio.Lock()
         self._folders = settings.db_path.parent / "vaults"
@@ -172,6 +194,76 @@ class Sessions:
         with self._one_vault():
             await self._delete_folders()
 
+    async def _take_key(self, session: VaultSession) -> None:
+        """For a write: the newest key of a connection that the chain still takes.
+        The caller holds the write lock. Raises ``ToolError`` if there is none."""
+        vault_id = session.vault_id
+        found = await self._deps.db.run(lambda conn: connection_keys.claimed(conn, self._rows, vault_id))
+        unknown = False
+        for row in found:
+            if await self._live(row["grant_id"]) is None:
+                continue
+            verdict = await self.checks.verdict(row)
+            if verdict is Verdict.GOOD:
+                break
+            unknown = unknown or verdict is Verdict.UNKNOWN
+        else:
+            raise ToolError(say.TRY_LATER if unknown else say.CONNECT_AGAIN)
+        if row["key_address"] != session.key_address:
+            bundle = self._deps.require_sealer().open_for_vault(
+                vault_id, row["sealed_bundle"], aad=bundle_aad(vault_id)
+            )
+            session.client.use_session_bundle(parse_bundle_v1(bundle.decode("utf-8")))
+            session.key_address = row["key_address"]
+        await self._note_dead_keys(session)
+
+    async def _note_dead_keys(self, session: VaultSession) -> None:
+        """An open write of a key that the chain does not take any more can never
+        land: say so, and it is sent again with the key in use."""
+        for address in pending_session_keys(session.vault_id) - {session.key_address}:
+            try:
+                if not await self.checks.ask(session.vault_id, address):
+                    session_key_gone(session.vault_id, address)
+            except Exception:
+                logger.info("memory.key.unchecked")
+
+    async def _live(self, grant_id: str) -> Row | None:
+        def read(conn: sqlite3.Connection) -> Row | None:
+            grant = self._rows.read_one(conn, GRANTS, grant_id)
+            now, max_age_s = self._deps.clock.now(), self._settings.grant_max_age_days * 86400
+            if grant is None or grant_problem(conn, self._rows, grant, now, max_age_s) is not None:
+                return None
+            return grant
+
+        return await self._deps.db.run(read)
+
+    async def check_connection(self, vault_id: str, grant_id: str) -> None:
+        """Before a call of a connection. Raises ``ToolError`` if its key does not
+        let it go on; a vault with the owner's key has nothing to check."""
+
+        def read(conn: sqlite3.Connection) -> tuple[bool, Row | None]:
+            vault = self._rows.read_one(conn, "vaults", vault_id)
+            own_keys = vault is not None and vault["signing_kind"] == "session-key"
+            return own_keys, connection_keys.of_grant(conn, self._rows, grant_id)
+
+        own_keys, row = await self._deps.db.run(read)
+        if not own_keys:
+            return
+        if row is None:
+            raise ToolError(say.CONNECT_AGAIN)
+        verdict = await self.checks.verdict(row)
+        if verdict is not Verdict.GOOD:
+            raise ToolError(say.TRY_LATER if verdict is Verdict.UNKNOWN else say.CONNECT_AGAIN)
+
+    async def key_refused(self, vault_id: str, grant_id: str, key_address: str) -> str:
+        """A write found this key refused. Ends its connection if the chain agrees,
+        and says what the caller can do."""
+        found = await self._deps.db.run(lambda conn: connection_keys.claimed(conn, self._rows, vault_id))
+        for row in found:
+            if row["key_address"] == key_address.lower():
+                await self.checks.verdict(row, fresh=True)
+        return say.TRY_AGAIN if await self._live(grant_id) is not None else say.CONNECT_AGAIN
+
     async def _sealed(self, vault_id: str) -> bytes | None:
         """The sealed keys of a vault that may be used."""
 
@@ -191,8 +283,9 @@ class Sessions:
         bundle = self._deps.require_sealer().open_for_vault(vault_id, sealed, aad=bundle_aad(vault_id))
         folder = self._folders / self._deps.audit.vault_hash(vault_id)
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        parsed = parse_bundle_v1(bundle.decode("utf-8"))
         client = self._open_client(
-            parse_bundle_v1(bundle.decode("utf-8")),
+            parsed,
             strict=True,
             server_url=self._settings.relay_url,
             chain_id=self._settings.chain_id,
@@ -202,6 +295,8 @@ class Sessions:
         if client.wallet_address.lower() != vault_id:  # the account is calculated from the signing key
             raise RuntimeError("the keys belong to another account")
         session = VaultSession(vault_id, client, sealed, self._embedder, self._deps.clock)
+        if parsed.signing.kind == "session-key":
+            session.take_key = self._take_key
         self._open[vault_id] = session
         logger.info("memory.session.started", extra={"open": len(self._open)})
         return session
@@ -216,7 +311,10 @@ class Sessions:
                 if sealed is None:
                     session.stop()
                     gone.append(session)
-                elif sealed != session.sealed or self._deps.clock.now() - session.last_used >= IDLE_S:
+                # With a key per connection the vault's row is new after every sign-in.
+                elif (
+                    session.take_key is None and sealed != session.sealed
+                ) or self._deps.clock.now() - session.last_used >= IDLE_S:
                     unused.append(session)
         # First the ones that wait for no write.
         await asyncio.gather(*(self._end_in_time(session) for session in gone))
@@ -245,6 +343,8 @@ class Sessions:
                         session.client.forget_ledger.entries
                     )  # saves what could not be saved
                     if pending_records(session.vault_id):
+                        if session.take_key is not None:
+                            await session.take_key(session)  # what is sent again needs a live key
                         await session.client.settle_pending_writes(profile="interactive")
                 except Exception:
                     logger.info("memory.session.not_settled")

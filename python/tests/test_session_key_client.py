@@ -131,6 +131,8 @@ async def test_a_refused_key_says_connect_again(relay, tmp_path, chain, entry, c
     with pytest.raises(SessionKeyInactiveError, match="[Cc]onnect again"):
         await built.remember("I like tea", importance=7)
     assert chain.executed_payloads == [] and len(chain.sent) == 1
+    assert userop.take_ended_session_key(ACCOUNT).lower() == KEY_ADDRESS
+    assert userop.take_ended_session_key(ACCOUNT) is None
     await built.close()
 
 

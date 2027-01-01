@@ -38,6 +38,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, Literal
 
+from totalreclaw_enclave import connection_keys
 from totalreclaw_enclave.audit import AuditLogger
 from totalreclaw_enclave.clock import Clock
 from totalreclaw_enclave.db import Database
@@ -173,6 +174,7 @@ class TokenService:
         if grant is None or grant["ended_at"] is not None:
             return False
         self._rows.update(conn, GRANTS, grant, ended_at=self._clock.now())
+        connection_keys.remove(conn, grant_id)
         self._audit.write(conn, "oauth.grant.ended", vault_id=grant["vault_id"], details={"reason": reason})
         self._ended.add(grant["vault_id"])
         return True
@@ -260,6 +262,7 @@ class TokenService:
             self._make_room(conn, row["vault_id"], now)
             self._rows.update(conn, CODES, row, grant_id=grant_id)
             self._rows.insert(conn, GRANTS, grant)
+            connection_keys.claim(conn, self._rows, row["session_id"], grant_id)
             return self._issue(conn, grant, (new_access_token(), refresh_token), event="oauth.grant.started")
 
         return await self._issued(tx)
@@ -420,6 +423,6 @@ class TokenService:
             grants = conn.execute(
                 "DELETE FROM grants WHERE expires_at <= ? OR ended_at <= ?", (cutoff, cutoff)
             ).rowcount
-            return int(tokens + grants)
+            return int(tokens + grants + connection_keys.sweep(conn, now))
 
         return await self._db.run(tx)

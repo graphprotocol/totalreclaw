@@ -172,6 +172,30 @@ for the account. Sections 1 and 2 change as follows.
   `409 key_not_on_chain`, `503 chain_unreachable` and `503 busy` send again
   while the sign-in lasts.
 
+Each connection has its own key. It is kept only with that connection and is
+deleted with it; the keys of the vault, which reading needs, are kept with the
+vault, without any key that an account knows. `GET /connections` gives each such
+entry `"key": "0x…"`, the address that the owner removes on the chain.
+
+**A key that the chain does not take ends its connection.** At the first call of a
+connection after 5 minutes the server asks the chain whether its key is valid. If
+the key is turned off, ended by its date or not listed, the connection ends as by
+`DELETE /connections/{id}`: its tokens stop, its key is deleted, and with the last
+connection the keys of the vault. So turning a key off on the chain stops that
+assistant, for reading too, within 5 minutes, also when this server was not told.
+Without a usable answer of the chain a connection goes on for at most 1 hour after
+the last good one; then its calls get "try again later" and nothing is deleted.
+After a restart the 1 hour counts from the sign-in.
+
+A write uses the newest key of a live connection that passed this check. A write
+that finds its key refused adds `notice` to the tool answer: make the call again,
+or connect again. An open write of a key that ended can no longer land once the
+key's own nonce counter was read as not moved; it is then forgotten as sent, so
+that saving the memory again stores it. A search never waits for an open write.
+
+An account holds at most 8 keys, and this server takes 20 connections per vault:
+the page has to tell the owner to remove an old key when the account is full.
+
 ## 3. The way back
 
 The browser goes to

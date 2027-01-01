@@ -34,9 +34,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute
 
-from totalreclaw_enclave import invitations
+from totalreclaw_enclave import connection_keys, invitations
 from totalreclaw_enclave.connect import Refused, SignatureChecks, answers, page_route
-from totalreclaw_enclave.oauth.grants import GRANTS, live_grants, remove_vault
+from totalreclaw_enclave.oauth.grants import end_connection, live_grants
 from totalreclaw_enclave.oauth.http import (
     JSON_MEDIA_TYPE,
     loads_json_strict,
@@ -173,6 +173,7 @@ class Connections:
                         "assistant": _assistant_of(conn, grant["client_id"]),
                         "connected_at": grant["started_at"],
                         "last_used_at": grant["refreshed_at"],
+                        **self._key_of(conn, grant["grant_id"]),
                     }
                     for grant in newest_first
                 ]
@@ -180,21 +181,25 @@ class Connections:
 
         return await self._deps.db.run(tx)
 
+    def _key_of(self, conn: sqlite3.Connection, grant_id: str) -> dict[str, str]:
+        """The address of the connection's own key, if it has one: the owner removes it on the chain."""
+        row = connection_keys.of_grant(conn, self._rows, grant_id)
+        return {} if row is None else {"key": row["key_address"]}
+
     async def end(self, account: str, grant_id: str) -> None:
         """End one connection; with the last one the keys go. Raises ``Refused`` (404) if it is gone."""
 
         def tx(conn: sqlite3.Connection) -> int | None:
-            now = self._deps.clock.now()
-            live = live_grants(conn, self._rows, account, now, self._max_age_s)
-            grant = next((one for one in live if one["grant_id"] == grant_id), None)
-            if grant is None:
-                return None
-            self._rows.update(conn, GRANTS, grant, ended_at=now)
-            self._deps.audit.write(conn, "oauth.grant.ended", vault_id=account, details={"reason": "owner"})
-            if len(live) == 1:
-                remove_vault(conn, self._rows, account)
-                self._deps.audit.write(conn, "vault.keys.deleted", vault_id=account, details={"count": 1})
-            return len(live) - 1
+            return end_connection(
+                conn,
+                self._rows,
+                self._deps.audit,
+                account,
+                grant_id,
+                "owner",
+                self._deps.clock.now(),
+                self._max_age_s,
+            )
 
         left = await self._deps.db.run(tx)
         if left is None:

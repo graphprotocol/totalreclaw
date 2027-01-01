@@ -518,7 +518,7 @@ def test_a_call_that_the_host_gave_up_is_finished(host: Host, server: TestClient
     host.call("status")
     tools: MemoryTools = server.memory  # type: ignore[attr-defined]
     [spec] = [one for one in tools.specs() if one.name == "totalreclaw_remember"]
-    grant = type("Grant", (), {"vault_id": A})()
+    grant = type("Grant", (), {"vault_id": A, "grant_id": "g"})()
     call = ToolCall(spec.name, {"facts": [{"text": "User lives in Lisbon"}]}, grant)
 
     async def cut_short() -> bool:
@@ -828,3 +828,15 @@ def test_sessions_that_wait_for_their_last_call_keep_nobody_out(
 
     assert server.portal is not None
     server.portal.call(both)
+
+
+def test_a_search_does_not_wait_for_an_open_write_after_a_new_sign_in(
+    host: Host, server: TestClient, relay: FakeRelay
+) -> None:
+    host.call("recall", query="warm")
+    relay.world.mine_delay = 30.0
+    host.call("remember", facts=[{"text": "User lives in Lisbon"}])
+    Host(server, PHRASE_A)
+    before = time.monotonic()
+    assert "error" not in host.call("recall", query="Lisbon")
+    assert time.monotonic() - before < 5

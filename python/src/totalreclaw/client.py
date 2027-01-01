@@ -1226,6 +1226,16 @@ class TotalReclaw:
             led.lost(fact_id)
             keyed.discard(fact_id)
 
+    def use_session_bundle(self, bundle: DerivedBundle) -> None:
+        """Sign with the session key of this bundle of the same vault from now on.
+        For a client that was opened with a session key."""
+        if not isinstance(self._signing_priv_key, SessionKey):
+            raise ValueError("this client does not sign with a session key")
+        if bundle.account.smart_account.lower() != self._wallet_address or bundle.signing.kind != "session-key":
+            raise ValueError("the bundle is not a session key of this account")
+        self._signing_priv_key = SessionKey(bundle.signing.private_key)
+        use_session_key(self._wallet_address, bundle.signing.address)
+
     async def settle_pending_writes(
         self, *, profile: str = "background", deadline_s: Optional[float] = None
     ) -> None:

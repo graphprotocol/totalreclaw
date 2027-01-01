@@ -269,12 +269,30 @@ _V5_STATEMENTS = (
     """,
 )
 
+_V6_STATEMENTS = (
+    # The key of each connection, as a bundle sealed like the one of the vault.
+    """
+    CREATE TABLE connection_keys (
+        session_id    TEXT    NOT NULL PRIMARY KEY,
+        vault_id      TEXT    NOT NULL REFERENCES vaults (vault_id) ON DELETE CASCADE,
+        grant_id      TEXT    REFERENCES grants (grant_id) ON DELETE CASCADE,
+        key_address   TEXT    NOT NULL,
+        sealed_bundle BLOB    NOT NULL,
+        created_at    INTEGER NOT NULL,
+        row_mac       BLOB    NOT NULL
+    ) STRICT
+    """,
+    "CREATE INDEX connection_keys_vault_idx ON connection_keys (vault_id)",
+    "CREATE INDEX connection_keys_grant_idx ON connection_keys (grant_id)",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial_schema", _V1_STATEMENTS),
     Migration(2, "refresh_repeats", _V2_STATEMENTS),
     Migration(3, "invitations", _V3_STATEMENTS),
     Migration(4, "invited_accounts", _V4_STATEMENTS),
     Migration(5, "session_keys", _V5_STATEMENTS),
+    Migration(6, "connection_keys", _V6_STATEMENTS),
 )
 
 
