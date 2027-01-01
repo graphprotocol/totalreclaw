@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import sqlite3
+from typing import Any
+
+import pytest
 from starlette.testclient import TestClient
 
 from tests.connect_page import PHRASE_A, PHRASE_B
@@ -17,6 +21,7 @@ from tests.test_invitations import (  # noqa: F401 - fixtures
     settings,
     sql,
 )
+from totalreclaw_enclave import operator_cli
 from totalreclaw_enclave.audit import KEEP_S
 from totalreclaw_enclave.clock import FixedClock
 
@@ -75,3 +80,35 @@ def test_an_account_that_is_not_known_is_not_called_erased(client: TestClient) -
     assert connect(client, make_code(client)["code"]).status_code == 200
     assert operate(client, "erase", PHRASE_B) == {"error": "unknown_account"}
     assert count(client, "vaults") == 1
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_sessions_end_before_the_journal_is_emptied(
+    client: TestClient,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
+) -> None:
+    assert connect(client, make_code(client)["code"]).status_code == 200
+    deps = client.app.state.deps  # type: ignore[attr-defined]
+    done: list[str] = []
+    deps.on_vault_removed.append(lambda account: done.append("sessions"))
+
+    async def empty_journal() -> None:
+        done.append("journal")
+        if fails:
+            raise sqlite3.OperationalError("disk")
+
+    monkeypatch.setattr(deps.db, "empty_journal", empty_journal)
+    answer = operate(client, "erase", PHRASE_A)
+    assert done == ["sessions", "journal"]
+    assert answer["erased"] is True and answer.get("journal_emptied", True) is not fails
+
+
+def test_a_repeat_after_a_lost_answer_does_not_blame_the_address() -> None:
+    answers = iter([operator_cli.Busy("no answer"), SystemExit('refused (404): {"error":"unknown_account"}')])
+
+    def order() -> dict[str, Any]:
+        raise next(answers)
+
+    with pytest.raises(SystemExit, match="an earlier try may have deleted it"):
+        operator_cli.patiently(order, sleep=lambda _: None)

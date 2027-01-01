@@ -238,6 +238,9 @@ read their answers.
    `erase` is for a user's request. It takes the account address, not the
    owner's, and answers what it deleted:
    `{"erased":true,"found":{"keys":…,"connections":…,"invited":…,"stopped":…}}`.
+   `connections` also counts ended ones that are still stored.
+   `"journal_emptied": false` says that the deletion is done, but the database's
+   journal could not be cleared yet.
    An account that it does not know is `404 {"error":"unknown_account"}`.
    Connections, keys, open sign-ins, the invited account and a stop are deleted
    (so it also lifts a stop), and the local files at the next clean-up. Nothing

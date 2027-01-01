@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import itertools
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -59,6 +60,8 @@ OPERATOR_ACTIONS: Final = frozenset({"stop", "resume", "uninvite", "erase"})
 INVITATION_PATH: Final = "/operator/invitation"
 MAX_BODY_BYTES: Final = 2 * 1024
 _ACCOUNT: Final = re.compile(r"0x[0-9a-fA-F]{40}")
+logger = logging.getLogger(__name__)
+
 _SIGNATURE: Final = re.compile(r"0x[0-9a-fA-F]{130}")
 NONCE: Final = re.compile(r"[A-Za-z0-9_-]{62}")  # 46 bytes
 _TOKEN: Final = re.compile(r"Bearer ([A-Za-z0-9_-]{62})", re.IGNORECASE)
@@ -217,9 +220,13 @@ class Connections:
             return await self._deps.db.run(lambda conn: self._uninvite(conn, account), first=True)
         ending = self._erase if action == "erase" else self._stop
         done = await self._deps.db.run(lambda conn: ending(conn, account), first=True)
+        self._deps.vault_removed(account)  # first: the clean-up waits for all the database work
         if action == "erase":
-            await self._deps.db.empty_journal()  # the deleted rows are still in it
-        self._deps.vault_removed(account)
+            try:
+                await self._deps.db.empty_journal()  # the deleted rows are still in it
+            except Exception:
+                logger.warning("operator.erase.journal_not_emptied", exc_info=True)
+                done["journal_emptied"] = False
         return done
 
     async def invite(self, nonce: str, signature: str) -> dict[str, Any]:

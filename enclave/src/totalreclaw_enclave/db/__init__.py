@@ -149,8 +149,14 @@ class Database:
 
     async def empty_journal(self) -> None:
         """Move the WAL into the database file and cut it to nothing, so that
-        deleted rows are not left in it."""
-        await self._submit(lambda: self._connection().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall())
+        deleted rows are not left in it. Raises if the WAL could not be cut."""
+
+        def cut() -> None:
+            [busy, _, _] = self._connection().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if busy:
+                raise sqlite3.OperationalError("the journal is in use")
+
+        await self._submit(cut)
 
     async def execute(self, sql: str, params: Sequence[object] = ()) -> int:
         """Run one write statement in its own transaction. Returns ``rowcount``."""

@@ -44,7 +44,8 @@ TRIES: Final = 40
 
 
 class Busy(Exception):
-    """No answer now. The same order with a new nonce does no harm."""
+    """No answer now. The same order with a new nonce does no harm; an erase that
+    was done all the same then finds nothing."""
 
 
 def send(server: str, action: str, account: str, key: bytes, post: Post) -> dict[str, Any]:
@@ -84,10 +85,16 @@ def invite(server: str, key: bytes, post: Post) -> dict[str, Any]:
 def patiently(
     order: Callable[[], dict[str, Any]], sleep: Callable[[float], None] = time.sleep
 ) -> dict[str, Any]:
+    unanswered = False
     for left in reversed(range(TRIES)):
         try:
             return order()
+        except SystemExit as exc:
+            if unanswered and "unknown_account" in str(exc):
+                raise SystemExit("nothing is there now; an earlier try may have deleted it") from None
+            raise
         except Busy as exc:
+            unanswered = True
             if not left:
                 raise SystemExit(str(exc)) from None
         sleep(WAIT_S)
