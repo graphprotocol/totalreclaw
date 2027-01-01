@@ -205,3 +205,18 @@ pub fn wasm_decode_session_keys(answer: &[u8]) -> Result<String, JsError> {
     let entries = session_keys::decode_session_keys(answer).map_err(to_js_error)?;
     serde_json::to_string(&entries).map_err(|e| JsError::new(&e.to_string()))
 }
+
+/// Whether the chain's answer for one key (`getSessionKey`) describes a key that
+/// can save to `data_contract` at `now` (Unix seconds).
+#[cfg(feature = "managed")]
+#[wasm_bindgen(js_name = "sessionKeyIsValid")]
+pub fn wasm_session_key_is_valid(answer: &[u8], data_contract: &str, now: u64) -> Result<bool, JsError> {
+    session_keys::session_key_is_valid(answer, data_contract, now).map_err(to_js_error)
+}
+
+/// `eth_call` data for the account's entry of one key.
+#[cfg(feature = "managed")]
+#[wasm_bindgen(js_name = "encodeGetSessionKey")]
+pub fn wasm_encode_get_session_key(key: &str) -> Result<Vec<u8>, JsError> {
+    session_keys::encode_get_session_key(key).map_err(to_js_error)
+}

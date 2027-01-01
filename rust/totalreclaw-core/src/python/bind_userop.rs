@@ -160,9 +160,22 @@ pub(crate) fn py_decode_session_key(py: Python<'_>, answer: &[u8]) -> PyResult<P
     Ok(out.into())
 }
 
+/// Whether the answer to `encode_get_session_key` describes a key that can save
+/// to `data_contract` at `now` (Unix seconds).
+#[cfg(feature = "managed")]
+#[pyfunction]
+#[pyo3(name = "session_key_is_valid")]
+pub(crate) fn py_session_key_is_valid(
+    answer: &[u8],
+    data_contract: &str,
+    now: u64,
+) -> PyResult<bool> {
+    session_keys::session_key_is_valid(answer, data_contract, now).map_err(to_pyerr)
+}
+
 /// Sign a UserOp (JSON, as for `hash_userop`) with a session key. Raises
-/// `ValueError` if the nonce is not on the key's own counter or the operation
-/// names no paymaster.
+/// `ValueError` unless it is `execute` / `executeBatch` to `data_contract` with
+/// value 0, on the key's own counter, with a paymaster and plain 0x hex fields.
 #[cfg(feature = "managed")]
 #[pyfunction]
 #[pyo3(name = "sign_session_userop")]
@@ -171,12 +184,14 @@ pub(crate) fn py_sign_session_userop<'py>(
     userop_json: &str,
     entrypoint: &str,
     chain_id: u64,
+    data_contract: &str,
     private_key: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
     let op: userop::UserOperationV7 = serde_json::from_str(userop_json)
         .map_err(|e| PyValueError::new_err(format!("invalid UserOp JSON: {}", crate::forget_guard::json_place(&e))))?;
     let private_key = bytes_to_array32(private_key)?;
-    let signature = session_keys::sign_session_userop(&op, entrypoint, chain_id, &private_key)
-        .map_err(to_pyerr)?;
+    let signature =
+        session_keys::sign_session_userop(&op, entrypoint, chain_id, data_contract, &private_key)
+            .map_err(to_pyerr)?;
     Ok(PyBytes::new(py, &signature))
 }

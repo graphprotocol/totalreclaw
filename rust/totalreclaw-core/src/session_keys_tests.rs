@@ -1,7 +1,7 @@
 //! Expected bytes come from `cast` (Foundry), an encoder that is not ours.
 
 use super::*;
-use crate::userop::{keccak256_hash, ENTRYPOINT_ADDRESS};
+use crate::userop::{executeBatchCall, keccak256_hash, ENTRYPOINT_ADDRESS};
 
 const KEY: &str = "0x1111111111111111111111111111111111111111";
 const TARGET: &str = "0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6";
@@ -131,13 +131,31 @@ fn signer() -> Address {
     Address::from_slice(&keccak256_hash(&point.as_bytes()[1..])[12..])
 }
 
+fn write_call(dest: &str, value: u64) -> String {
+    let call = executeCall {
+        dest: dest.parse().unwrap(),
+        value: U256::from(value),
+        data: vec![0xaa].into(),
+    };
+    format!("0x{}", hex::encode(call.abi_encode()))
+}
+
+fn batch_call(dests: &[&str], values: &[u64], datas: usize) -> String {
+    let call = executeBatchCall {
+        dest: dests.iter().map(|d| d.parse().unwrap()).collect(),
+        values: values.iter().map(|v| U256::from(*v)).collect(),
+        data: vec![vec![0xaa].into(); datas],
+    };
+    format!("0x{}", hex::encode(call.abi_encode()))
+}
+
 fn op(nonce: String, paymaster: Option<&str>) -> UserOperationV7 {
     UserOperationV7 {
         sender: ACCOUNT.into(),
         nonce,
         factory: None,
         factory_data: None,
-        call_data: "0x".into(),
+        call_data: write_call(TARGET, 0),
         call_gas_limit: "0x1".into(),
         verification_gas_limit: "0x1".into(),
         pre_verification_gas: "0x1".into(),
@@ -156,7 +174,7 @@ fn own_nonce(sequence: u64) -> String {
 }
 
 fn sign(op: &UserOperationV7) -> Result<Vec<u8>> {
-    sign_session_userop(op, ENTRYPOINT_ADDRESS, 100, &PRIVATE_KEY)
+    sign_session_userop(op, ENTRYPOINT_ADDRESS, 100, TARGET, &PRIVATE_KEY)
 }
 
 #[test]
@@ -193,4 +211,76 @@ fn signs_only_with_a_paymaster() {
     for paymaster in [None, Some(zero.as_str()), Some("0x12"), Some("")] {
         assert!(sign(&op(own_nonce(0), paymaster)).is_err(), "{paymaster:?}");
     }
+}
+
+fn with(change: impl FnOnce(&mut UserOperationV7)) -> Result<Vec<u8>> {
+    let mut op = op(own_nonce(0), Some(IMPLEMENTATION));
+    change(&mut op);
+    sign(&op)
+}
+
+#[test]
+fn signs_only_saves_to_the_data_contract() {
+    assert!(with(|op| op.call_data = batch_call(&[TARGET, TARGET], &[0, 0], 2)).is_ok());
+    let trailing = write_call(TARGET, 0) + "00";
+    for call in [
+        write_call(IMPLEMENTATION, 0),
+        write_call(ACCOUNT, 0),
+        write_call(TARGET, 1),
+        batch_call(&[TARGET, IMPLEMENTATION], &[0, 0], 2),
+        batch_call(&[TARGET], &[1], 1),
+        batch_call(&[], &[], 0),
+        batch_call(&[TARGET], &[], 1),
+        batch_call(&[TARGET, TARGET], &[0, 0], 1),
+        trailing,
+        format!("0x{}", hex::encode(encode_revoke_session_key(ACCOUNT, KEY).unwrap())),
+        "0x".into(),
+        "0x1234".into(),
+    ] {
+        assert!(with(|op| op.call_data = call.clone()).is_err(), "{call}");
+    }
+    // A data contract that is the account itself would allow calls on it.
+    let mut own = op(own_nonce(0), Some(IMPLEMENTATION));
+    own.call_data = write_call(ACCOUNT, 0);
+    assert!(sign_session_userop(&own, ENTRYPOINT_ADDRESS, 100, ACCOUNT, &PRIVATE_KEY).is_err());
+}
+
+#[test]
+fn signs_only_plain_hex_fields() {
+    let underscored = own_nonce(0).replacen("0x", "0x_", 1);
+    let bare_nonce = own_nonce(0)[2..].to_string();
+    for nonce in [underscored, bare_nonce] {
+        assert!(with(|op| op.nonce = nonce.clone()).is_err(), "{nonce}");
+    }
+    assert!(with(|op| op.sender = "0x22".into()).is_err());
+    assert!(with(|op| op.call_gas_limit = "zz".into()).is_err());
+    assert!(with(|op| op.verification_gas_limit = "".into()).is_err());
+    assert!(with(|op| op.pre_verification_gas = "0x".into()).is_err());
+    assert!(with(|op| op.max_fee_per_gas = "0x+1".into()).is_err());
+    assert!(with(|op| op.max_priority_fee_per_gas = format!("0x1{}", "0".repeat(32))).is_err());
+    assert!(with(|op| op.paymaster_verification_gas_limit = Some("1".into())).is_err());
+    assert!(with(|op| op.paymaster_post_op_gas_limit = Some("0xg".into())).is_err());
+    assert!(with(|op| op.paymaster_data = Some("0x123".into())).is_err());
+    assert!(with(|op| op.factory = Some("0x12".into())).is_err());
+    assert!(with(|op| op.factory_data = Some("0x12".into())).is_err());
+    assert!(with(|op| {
+        op.factory = Some(KEY.into());
+        op.factory_data = Some("nothex".into());
+    })
+    .is_err());
+}
+
+#[test]
+fn a_key_is_valid_only_while_listed_for_our_contract() {
+    let answer = |target: &str, end: &str, revoked: &str| abi("", &[&bare(target), end, revoked]);
+    let valid = |answer: &[u8], now: u64| session_key_is_valid(answer, TARGET, now).unwrap();
+    let good = answer(TARGET, "6b49d200", "0");
+    assert!(valid(&good, END - 1));
+    assert!(!valid(&good, END));
+    assert!(!valid(&answer(TARGET, "6b49d200", "1"), 1));
+    assert!(!valid(&answer(IMPLEMENTATION, "6b49d200", "0"), 1));
+    let absent = abi("", &["0", "0", "0"]);
+    assert!(!valid(&absent, 1));
+    assert!(session_key_is_valid(&[], TARGET, 1).is_err());
+    assert!(session_key_is_valid(&good, "0x12", 1).is_err());
 }

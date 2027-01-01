@@ -561,12 +561,30 @@ pub fn parse_vault_keys_v1(json: &str) -> Result<VaultKeysV1> {
     require_valid_address(&wire.account.smart_account, "account.smart_account")?;
     require_eip55_checksum(&wire.account.smart_account, "account.smart_account")?;
     require_bounded_provisioned_by(&wire.provisioned_by)?;
+    require_utc_seconds(&wire.provisioned_at)?;
     Ok(VaultKeysV1 {
         vault: wire.vault,
         account: wire.account,
         provisioned_at: wire.provisioned_at,
         provisioned_by: wire.provisioned_by,
     })
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` and nothing else. The member counts as not secret
+/// (it is printed and logged), so it must not be able to carry other text.
+fn require_utc_seconds(value: &str) -> Result<()> {
+    const FORM: &[u8] = b"0000-00-00T00:00:00Z";
+    let has_form = value.len() == FORM.len()
+        && value.bytes().zip(FORM).all(|(got, &want)| match want {
+            b'0' => got.is_ascii_digit(),
+            _ => got == want,
+        });
+    if has_form && chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%SZ").is_ok() {
+        return Ok(());
+    }
+    Err(Error::Parse(
+        "provisioned_at must be a time as YYYY-MM-DDTHH:MM:SSZ".into(),
+    ))
 }
 
 /// The bundle of a host that holds `keys` and its own session key. It says
@@ -884,6 +902,28 @@ mod tests {
             let error = parse_vault_keys_v1(&bad.to_string()).unwrap_err().to_string();
             assert!(!error.contains("abandon"), "{error}");
         }
+    }
+
+    #[test]
+    fn test_vault_keys_accept_only_one_form_of_provisioned_at() {
+        for bad in [
+            "",
+            "abandon abandon about",
+            "2027-01-01",
+            "2027-01-01T00:00:00+00:00",
+            "2027-01-01T00:00:00.5Z",
+            "2027-01-01 00:00:00Z",
+            "2027-13-01T00:00:00Z",
+            "2027-1-01T00:00:00ZZ",
+            "+027-01-01T00:00:00Z",
+        ] {
+            let mut keys = vault_keys_json();
+            keys["provisioned_at"] = bad.into();
+            assert!(parse_vault_keys_v1(&keys.to_string()).is_err(), "{bad}");
+        }
+        let mut keys = vault_keys_json();
+        keys["provisioned_at"] = "2027-01-01T23:59:59Z".into();
+        assert!(parse_vault_keys_v1(&keys.to_string()).is_ok());
     }
 
     #[test]
