@@ -19,6 +19,7 @@ import {
   type ConnectProfile,
   type ConnectTarget,
   type Result,
+  type Verified,
   type VerifiedEnclave,
   type VerifyError,
 } from "./types";
@@ -45,6 +46,25 @@ export async function runAttestationCheck(
   const ephPub = b64urlToBytesStrict(att.value.eph_pub, 32);
   if (!quote || !nonce || !ephPub) return err({ code: "attestation-malformed", detail: "quote/nonce/eph_pub" });
 
+  const give = (verified: Verified, measurementId: string): Result<VerifiedEnclave, VerifyError> => {
+    const enclave = Object.freeze({
+      target,
+      ephPub,
+      verified,
+      measurementId,
+      assistant: assistantName(att.value.assistant)!,
+    }) as unknown as VerifiedEnclave;
+    VERIFIED_ENCLAVES.add(enclave);
+    return ok(enclave);
+  };
+
+  // A local build only: the build drops these lines everywhere else.
+  if (__CONNECT_STANDIN__ !== "") {
+    const { verifyStandIn } = await import("./standin");
+    const standIn = verifyStandIn(att.value, { id: target.cs, nonce });
+    return standIn.ok ? give(standIn.value, "stand-in") : standIn;
+  }
+
   const collateral = await fetchCollateral(quote, target, profile.policy);
   if (!collateral.ok) return collateral;
 
@@ -62,13 +82,5 @@ export async function runAttestationCheck(
     return err({ code: "measurement-not-approved", detail: `compose hash ${verified.value.composeHash}` });
   }
 
-  const enclave = Object.freeze({
-    target,
-    ephPub,
-    verified: verified.value,
-    measurementId: approved.id,
-    assistant: assistantName(att.value.assistant)!,
-  }) as unknown as VerifiedEnclave;
-  VERIFIED_ENCLAVES.add(enclave);
-  return ok(enclave);
+  return give(verified.value, approved.id);
 }

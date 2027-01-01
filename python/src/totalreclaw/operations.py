@@ -1095,6 +1095,7 @@ async def search_facts(
     max_candidates: int = 250,
     top_k: int = 8,
     include_embeddings: bool = True,
+    remake_vectors: bool = True,
 ) -> list[RerankerResult]:
     """Search for facts using blind indices + reranking.
 
@@ -1494,9 +1495,11 @@ async def search_facts(
                 except Exception:
                     pass
 
-            if emb and len(emb) != get_embedding_dims():
+            if emb and len(emb) != get_embedding_dims() and not remake_vectors:
+                emb = None  # words still find it
+            elif emb and len(emb) != get_embedding_dims():
                 try:
-                    emb = get_embedding(text)
+                    emb = await asyncio.to_thread(get_embedding, text)
                 except Exception as e:
                     logger.debug("re-embed failed for a recall candidate: %s", type(e).__name__)
                     emb = None  # degrade: candidate ranks on BM25 only
@@ -1528,7 +1531,9 @@ async def search_facts(
                 k: meta[k]
                 for k in ("import_source", "session_id", "subtype", "agent_name")
                 if isinstance(meta.get(k), str) and meta.get(k)
-            } or None
+            }
+            if meta.get("scope") not in (None, "", "unspecified"):
+                extra_meta["scope"] = meta["scope"]
 
             candidates.append(
                 RerankerCandidate(
@@ -1539,7 +1544,7 @@ async def search_facts(
                     created_at=created_at,
                     category=recall_type(doc.get("category", "fact")),
                     source=candidate_source,
-                    metadata=extra_meta,
+                    metadata=extra_meta or None,
                     pinned=candidate_pinned,
                     entities=candidate_entities,
                     said_at=said_at(decrypted_blob),
@@ -2496,7 +2501,8 @@ async def _change_claim_status(
     new_encrypted_emb: Optional[str] = None
     if new_claim_text:
         try:
-            new_embedding, new_encrypted_emb = vector_for_rewrite(
+            new_embedding, new_encrypted_emb = await asyncio.to_thread(  # it may run the model
+                vector_for_rewrite,
                 fact.get("encryptedEmbedding"),
                 keys.encryption_key,
                 lambda: get_embedding(new_claim_text),

@@ -48,9 +48,10 @@ from totalreclaw_enclave.connect import (
 from totalreclaw_enclave.deps import NotConfiguredError, build_deps
 from totalreclaw_enclave.logs import configure_logging
 from totalreclaw_enclave.oauth.policy import (
-    ASSISTANT_OF_CALLBACK,
+    ASSISTANTS,
     CONNECT_SESSION_TTL_S,
     REDIRECT_URI_ALLOWLIST,
+    assistant_of,
 )
 from totalreclaw_enclave.oauth.routes import build_oauth_server
 from totalreclaw_enclave.settings import Settings, load_settings
@@ -107,9 +108,9 @@ def rows(client: TestClient, sql: str) -> list[dict[str, Any]]:
     return [dict(row) for row in found]
 
 
-def connect(client: TestClient, phrase: str) -> dict[str, Any]:
+def connect(client: TestClient, phrase: str, **request: str) -> dict[str, Any]:
     """The whole way, from the host's first request to its tokens."""
-    link, verifier = start(client)
+    link, verifier = start(client, **request)
     back = client.get(send_keys(client, link, bundle_of(phrase), prefix=b"test"))
     assert back.status_code == 302
     code = back.headers["location"].split("code=")[1].split("&")[0]
@@ -425,8 +426,9 @@ def test_the_proof_names_the_assistant_of_the_callback(client: TestClient) -> No
 
 
 def test_every_allowed_callback_has_an_assistant() -> None:
-    assert set(ASSISTANT_OF_CALLBACK) == set(REDIRECT_URI_ALLOWLIST)
-    assert set(ASSISTANT_OF_CALLBACK.values()) <= {"grok", "muse"}
+    assert {assistant_of((uri,)) for uri in REDIRECT_URI_ALLOWLIST} == {"grok"}
+    assert set(ASSISTANTS) <= {"grok", "muse"}
+    assert assistant_of(()) is None and assistant_of(("https://elsewhere.example/cb",)) is None
 
 
 async def test_a_proof_that_never_comes_frees_its_place(

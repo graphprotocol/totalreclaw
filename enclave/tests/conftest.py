@@ -11,6 +11,7 @@ that module exists.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 import sys
@@ -18,13 +19,16 @@ import threading
 import warnings
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from tests.support import T0
 
 if TYPE_CHECKING:
+    from starlette.testclient import TestClient
+
+    from tests.fake_relay import FakeRelay
     from totalreclaw_enclave.clock import FixedClock
     from totalreclaw_enclave.db import Database
     from totalreclaw_enclave.deps import Deps
@@ -34,6 +38,14 @@ for _name in [n for n in os.environ if n.startswith(("ENCLAVE_", "TOTALRECLAW_")
     del os.environ[_name]
 os.environ["ENCLAVE_ENV"] = "dev"
 os.environ["TOTALRECLAW_SERVER_URL"] = "https://api-staging.totalreclaw.xyz"
+
+
+@pytest.fixture(autouse=True)
+def _no_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Vectors of the words of a text, instead of the real model."""
+    from tests.fake_relay import word_vector
+
+    monkeypatch.setattr("totalreclaw.embedding.get_embedding", word_vector)
 
 
 @pytest.fixture
@@ -67,6 +79,47 @@ def deps(dev_settings: Settings, clock: FixedClock) -> Deps:
     from totalreclaw_enclave.deps import build_deps
 
     return build_deps(dev_settings, clock=clock)
+
+
+@pytest.fixture
+def relay(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeRelay]:
+    """The memory service and the chain, on this machine."""
+    from totalreclaw import userop
+
+    from tests.fake_relay import FakeRelay
+
+    fake = FakeRelay()
+    monkeypatch.setitem(userop._CHAIN_RPCS, 100, fake.url + "/rpc")
+    monkeypatch.setattr(userop, "GATE_POLL_S", 0.02)
+    monkeypatch.setattr("totalreclaw.confirm_indexed._default_poll_ms", lambda: 20)
+    try:
+        yield fake
+    finally:
+        fake.close()
+        userop._reset_write_state_for_tests()
+        userop._reset_sender_locks_for_tests()
+
+
+@pytest.fixture
+def server(
+    dev_settings: Settings, clock: FixedClock, relay: FakeRelay, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[TestClient]:
+    """The whole service over the fake relay. ``server.memory`` is its ``MemoryTools``."""
+    from tests.test_connect import browser
+    from totalreclaw_enclave.memory.tools import MemoryTools
+
+    made: list[MemoryTools] = []
+    build = MemoryTools.__init__
+
+    def keep(self: MemoryTools, *args: Any, **kw: Any) -> None:
+        build(self, *args, **kw)
+        made.append(self)
+
+    monkeypatch.setattr(MemoryTools, "__init__", keep)
+    settings = dataclasses.replace(dev_settings, allow_owner_eoa=True, relay_url=relay.url)
+    with browser(settings, clock) as client:
+        client.memory = made[0]  # type: ignore[attr-defined]
+        yield client
 
 
 @pytest.fixture

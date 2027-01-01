@@ -68,7 +68,7 @@ ToolsFactory = Callable[["Settings", "Deps"], Sequence[ToolSpec]]
 
 
 def no_tools(_settings: Settings, _deps: Deps) -> tuple[ToolSpec, ...]:
-    """ENC-4 ships no tools; ENC-7 passes its own factory to ``mcp_subsystem``."""
+    """An endpoint without tools. The service passes those of ``memory/tools.py``."""
     return ()
 
 

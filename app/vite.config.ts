@@ -4,12 +4,14 @@ import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import { connectCsp } from "./connect-csp";
-import { hasConnectPage } from "./src/lib/connect/config";
+import { hasConnectPage, hasStandIn } from "./src/lib/connect/config";
 
 export default defineConfig(({ mode }) => {
-  // Only a staging build has the connect page (src/lib/connect/config.ts).
+  // Only a staging build has the connect page, and a local build that takes a
+  // stand-in proof (src/lib/connect/config.ts).
   const env = loadEnv(mode, fileURLToPath(new URL(".", import.meta.url)), "VITE_");
   const connectPage = hasConnectPage(env.VITE_SERVER_URL);
+  const standIn = hasStandIn(env.VITE_SERVER_URL, env.VITE_CONNECT_STANDIN_HOST) ? env.VITE_CONNECT_STANDIN_HOST : "";
   return {
     plugins: [react(), ...(connectPage ? [connectCsp()] : [])],
     optimizeDeps: {
@@ -24,7 +26,8 @@ export default defineConfig(({ mode }) => {
     },
     define: {
       global: "globalThis",
-      __CONNECT_PAGE__: JSON.stringify(connectPage),
+      __CONNECT_PAGE__: JSON.stringify(connectPage || standIn !== ""),
+      __CONNECT_STANDIN__: JSON.stringify(standIn),
     },
     test: {
       environment: "node",

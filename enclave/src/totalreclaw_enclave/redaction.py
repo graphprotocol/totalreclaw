@@ -12,7 +12,7 @@ A field is safe when BOTH hold:
    newlines, so prose, JSON and phrases cannot pass) and not secret-shaped:
    no run of 24+ ASCII alphanumerics (hex keys, addresses, hashes, base64
    tokens), no 20+ character token run mixing upper case, lower case and
-   digits, no JWT (``eyJ``) prefix.
+   digits, no UUID, no JWT (``eyJ``) prefix.
 
 Consequence for callers: identifiers that must appear in logs or audit rows
 are either short (<= 16 chars, e.g. ``ingest_id[:12]``) or contain
@@ -49,6 +49,8 @@ _SLUG_RE = re.compile(r"[A-Za-z0-9_.:/@+=-]{0,64}")
 _LONG_ALNUM = re.compile(r"[A-Za-z0-9]{24,}")
 _TOKEN_RUN = re.compile(r"[A-Za-z0-9_\-+/=]{20,}")
 _JWT = re.compile(r"eyJ[A-Za-z0-9_-]{4,}")
+# The id of a memory: public on the chain next to the account that owns it.
+_UUID = re.compile(r"(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _INT64 = 2**63 - 1
 
 # Free-text backstop (log messages only). Order: specific before generic.
@@ -95,6 +97,8 @@ def value_violation(value: object) -> str | None:
         return "string contains a run of 24+ alphanumerics (key, hash, address or token shape)"
     if any(_mixed_token(m.group(0)) for m in _TOKEN_RUN.finditer(value)):
         return "string contains a mixed-case token-shaped run"
+    if _UUID.search(value):
+        return "string contains a UUID (memory id shape)"
     if _JWT.search(value):
         return "string contains a JWT/base64-JSON prefix"
     return None
@@ -106,6 +110,7 @@ def scrub_text(text: str) -> str:
     out = _BEARER.sub(lambda m: m.group(1) + REDACTED, out)
     out = _QUALIFIED.sub(lambda m: m.group(1) + REDACTED, out)
     out = _JWT.sub(REDACTED, out)
+    out = _UUID.sub(REDACTED, out)
     out = _LONG_ALNUM.sub(REDACTED, out)
     out = _TOKEN_RUN.sub(lambda m: REDACTED if _mixed_token(m.group(0)) else m.group(0), out)
     return out
