@@ -151,7 +151,7 @@ export interface SessionKeyEntry {
 export interface AssistantRow {
   /** The connection at the server; null when the server names none. */
   id: string | null;
-  /** A key that works on the chain, so one to revoke; else null. */
+  /** A key that the chain lists, so one to revoke; else null. */
   key: string | null;
   assistant: string | null;
   connectedAt: number | null;
@@ -163,10 +163,11 @@ export interface AssistantRow {
  * One list from the chain and the server: the server's connections as it lists
  * them, then the keys on the chain that it does not name. The chain says what a
  * key may do; the server only gives it a name. `server` is null when it cannot
- * be asked.
+ * be asked. A key whose end date has passed stays in the list: the device's
+ * clock does not decide what still works.
  */
-export function assistantRows(chain: SessionKeyEntry[], server: Connection[] | null, now: number): AssistantRow[] {
-  const live = new Map(chain.filter((e) => e.validUntil >= now).map((e) => [e.key.toLowerCase(), e]));
+export function assistantRows(chain: SessionKeyEntry[], server: Connection[] | null): AssistantRow[] {
+  const live = new Map(chain.map((e) => [e.key.toLowerCase(), e]));
   const rows: AssistantRow[] = (server ?? []).map((c) => {
     const entry = c.key ? live.get(c.key.toLowerCase()) : undefined;
     if (entry) live.delete(entry.key.toLowerCase());

@@ -159,6 +159,7 @@ try {
   check("Settings says it can no longer save", await seen("can no longer save memories", 90_000));
   check("one operation, and it succeeded", relay.seen.operations.length === 1 && relay.seen.operations[0].success);
   check("the chain lists no key", (await keysNow()).length === 0);
+  check("the page signed in with the owner key, and the operation carried that sign-in", relay.seen.logins > 0);
 
   check("no page errors", errors.length === 0);
   errors.forEach((e) => out(`  ${e}`));

@@ -22,10 +22,11 @@ import {
   openConnections,
   type AssistantRow,
   type Connection,
+  type SessionKeyEntry,
 } from "../lib/connect/connections";
 import * as T from "../lib/connect/texts";
 import type { ConnectProfile } from "../lib/connect/types";
-import { shownText } from "../lib/pageError";
+import { PageError, shownText } from "../lib/pageError";
 
 const button =
   "rounded-control bg-surface px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline hover:ring-clay disabled:opacity-40";
@@ -55,6 +56,8 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const token = useRef<string | null>(null);
+  /** A key was seen on the chain: "no key list" is then not an answer. */
+  const seenKey = useRef(false);
 
   const host = profile?.enclaveHosts[0];
   if (!host) return null;
@@ -103,8 +106,18 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
         down = e;
       }
     }
-    const chain = withServerKeys ? await (await import("../lib/connect/serverKeys")).readServerKeys(keys!) : [];
-    const rows = assistantRows(chain, server, Math.floor(Date.now() / 1000));
+    let chain: SessionKeyEntry[] = [];
+    if (withServerKeys) {
+      const onChain = await (await import("../lib/connect/serverKeys")).readServerKeys(keys!);
+      // A node that is behind also answers "no key list". With a key seen or
+      // named, that says nothing, and nothing may be claimed from it.
+      if (onChain === null && (seenKey.current || server?.some((c) => c.key))) {
+        throw new PageError(T.ACCOUNT_NOT_READ);
+      }
+      chain = onChain ?? [];
+      if (chain.length > 0) seenKey.current = true;
+    }
+    const rows = assistantRows(chain, server);
     // Nothing on the chain does not mean that nothing is connected.
     if (down && rows.length === 0) throw down;
     return { rows, server };
@@ -121,18 +134,22 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
       const askServer = list!.server !== null;
       const now = await read(askServer);
       setList(now);
-      const current = now.rows.find((r) => sameRow(r, row));
+      // The server can stop naming a key. The key that was asked about is then
+      // still the one to turn off.
+      const listed = row.key ? now.rows.find((r) => r.key === row.key) : undefined;
+      const current = now.rows.find((r) => sameRow(r, row)) ?? listed;
       if (!current) {
         setNote(now.server === null ? T.keyOff(nameOf(row)) : T.disconnected(nameOf(row)));
         return;
       }
       const name = nameOf(current);
       const id = now.server === null ? null : current.id;
+      const key = current.key ?? listed?.key ?? null;
       const question = id === null ? T.revokeQuestion(name) : T.disconnectQuestion(name, now.server!.length === 1);
       if (!confirm(question)) return;
-      if (current.key) {
+      if (key) {
         const { revokeServerKey } = await import("../lib/connect/serverKeys");
-        await revokeServerKey(keys!, withMasterKey, current.key);
+        await revokeServerKey(keys!, withMasterKey, key, profile.chainId);
       }
       // Without the server, only the key is off.
       let ended = now.server !== null;
@@ -141,14 +158,15 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
           await endConnection(base, token.current!, id);
         } catch (e) {
           // The key is off; say that, and what is not known.
-          if (!current.key) throw e;
+          if (!key) throw e;
           ended = false;
         }
       }
       setNote(!ended ? T.savingStopped(name) : id === null ? T.keyOff(name) : T.disconnected(name));
       // A row without a connection at the server ends with its key.
       const left = ended || current.id === null ? [] : [{ ...current, key: null, validUntil: null }];
-      setList({ rows: now.rows.flatMap((r) => (sameRow(r, current) ? left : [r])), server: now.server });
+      const rows = now.rows.flatMap((r) => (sameRow(r, current) ? left : key && r.key === key ? [] : [r]));
+      setList({ rows, server: now.server });
       // Best effort: the end has happened, whatever this read says.
       await read(now.server !== null).then(setList, forget);
     });
@@ -171,6 +189,9 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
           </p>
         )}
         {list !== null && list.server === null && <p className="mt-3 text-clay-deep">{T.SERVER_NOT_REACHED}</p>}
+        {list !== null && list.server !== null && list.rows.some((r) => r.id === null) && (
+          <p className="mt-3 text-clay-deep">{T.UNNAMED_KEY}</p>
+        )}
         {(list === null || list.server === null) && (
           <button disabled={busy} onClick={() => void show()} className={`mt-3 ${button}`}>
             {T.SHOW_CONNECTIONS}

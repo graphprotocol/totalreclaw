@@ -238,7 +238,7 @@ describe("assistants with their own server key", () => {
     const prompts = h.withMasterKey.mock.calls.length;
     await press(T.DISCONNECT);
     expect(confirmed).toHaveBeenCalledWith(T.revokeQuestion(T.serverKey(KEY)));
-    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, h.withMasterKey, KEY);
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, h.withMasterKey, KEY, 100);
     expect(text()).toContain(T.savingStopped(T.serverKey(KEY)));
     // No passkey step for a server that just could not be reached, and no
     // word that nothing is connected; the button asks it again.
@@ -256,7 +256,7 @@ describe("assistants with their own server key", () => {
     const server = await openKeyed();
     expect(text()).toContain(T.serverKey(OTHER));
     await press(T.DISCONNECT, 1);
-    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, h.withMasterKey, OTHER);
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, h.withMasterKey, OTHER, 100);
     expect(server.calls.some((c) => c.method === "DELETE")).toBe(false);
     expect(text()).toContain("Connected to Grok");
     expect([...host.querySelectorAll("li")]).toHaveLength(1);
@@ -270,6 +270,57 @@ describe("assistants with their own server key", () => {
     await press(T.SHOW_CONNECTIONS);
     expect(text()).toContain(T.UNREACHABLE);
     expect(text()).not.toContain(T.NO_CONNECTIONS);
+  });
+
+  // A node that is behind, or a server that leaves a name out, must not make
+  // the page say that a key is off.
+  it.each([
+    ["the key is known from the chain only", [] as never[]],
+    ["the server names the key", [KEYED]],
+  ])("claims nothing when the account then reads as one without keys, and %s", async (_name, connections) => {
+    const server = await openKeyed(connections);
+    h.readServerKeys.mockResolvedValue(null);
+    await press(T.DISCONNECT);
+    expect(text()).toContain(T.ACCOUNT_NOT_READ);
+    expect(text()).not.toContain("Disconnected");
+    expect(text()).not.toContain(T.NO_CONNECTIONS);
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(h.revokeServerKey).not.toHaveBeenCalled();
+    expect(server.calls.some((c) => c.method === "DELETE")).toBe(false);
+  });
+
+  it("shows nothing when the server names a key and the account reads as one without keys", async () => {
+    h.readServerKeys.mockResolvedValue(null);
+    await openKeyed();
+    expect(text()).toContain(T.ACCOUNT_NOT_READ);
+    expect(text()).not.toContain("Connected to Grok");
+    expect(text()).not.toContain(T.NO_CONNECTIONS);
+  });
+
+  it("an account without a key list, and no key named, has no server keys", async () => {
+    h.readServerKeys.mockResolvedValue(null);
+    await openKeyed([GROK]);
+    expect(text()).toContain("Connected to Grok");
+    await press(T.DISCONNECT);
+    expect(text()).toContain(T.disconnected("Grok"));
+  });
+
+  it("turns the key off although the server stopped naming it", async () => {
+    const server = await openKeyed();
+    server.add({ ...GROK, key: undefined });
+    server.remove(KEYED);
+    await press(T.DISCONNECT);
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, h.withMasterKey, KEY, 100);
+    expect(text()).not.toContain(T.serverKey(KEY));
+    expect(text()).toContain(T.NO_CONNECTIONS);
+  });
+
+  it("says that a key the server does not name can still save", async () => {
+    chain = [KEY, OTHER];
+    await openKeyed();
+    expect(text()).toContain(T.UNNAMED_KEY);
+    await press(T.DISCONNECT, 1);
+    expect(text()).not.toContain(T.UNNAMED_KEY);
   });
 
   it("a build without server keys reads no chain", async () => {

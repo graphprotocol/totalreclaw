@@ -59,5 +59,10 @@ export function mockConnections(
     }
     return json({}, 404);
   });
-  return { calls, left: () => connections, add: (c: ServerConnection) => connections.push(c) };
+  return {
+    calls,
+    left: () => connections,
+    add: (c: ServerConnection) => connections.push(c),
+    remove: (c: ServerConnection) => (connections = connections.filter((one) => one !== c)),
+  };
 }

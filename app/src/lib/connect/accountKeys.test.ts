@@ -49,13 +49,14 @@ describe("readAccountState", () => {
     expect(calls[1].params[0]).toEqual({ to: "0x1111111111111111111111111111111111111111", data: "0xaabb" });
   });
 
-  it.each(["execution reverted", "VM execution error."])("'%s' is an account that is not upgraded", async (message) => {
-    relay({ eth_getCode: { result: "0x60" }, eth_call: { error: { message } } });
+  it("a reverted call is an account that is not upgraded", async () => {
+    relay({ eth_getCode: { result: "0x60" }, eth_call: { error: { message: "execution reverted" } } });
     expect(await readAccountState(core, KEYS)).toEqual({ kind: "stock" });
   });
 
   it.each([
     ["another error", { eth_getCode: { result: "0x60" }, eth_call: { error: { message: "rate limited" } } }],
+    ["words that also mean out of gas", { eth_getCode: { result: "0x60" }, eth_call: { error: { message: "VM execution error." } } }],
     ["an empty answer", { eth_getCode: { result: "0x60" }, eth_call: { result: "0x" } }],
     ["no code answer", { eth_getCode: { result: null } }],
   ])("guesses nothing from %s", async (_name, replies) => {
@@ -70,8 +71,7 @@ describe("readAccountState", () => {
 });
 
 describe("assistantRows", () => {
-  const NOW = 1_800_000_000;
-  const connection = (id: string, key?: string): Connection => ({
+    const connection = (id: string, key?: string): Connection => ({
     id,
     assistant: "Grok",
     connectedAt: 1_700_000_000,
@@ -84,7 +84,6 @@ describe("assistantRows", () => {
     const rows = assistantRows(
       [{ ...entry(1), key: upper.toUpperCase().replace("0X", "0x") }],
       [connection("one", upper)],
-      NOW,
     );
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ id: "one", assistant: "Grok", validUntil: 2_000_000_000 });
@@ -92,7 +91,7 @@ describe("assistantRows", () => {
   });
 
   it("shows a key the server does not name, and a connection the chain does not list", () => {
-    const rows = assistantRows([entry(2)], [connection("owner-key"), connection("gone", entry(3).key)], NOW);
+    const rows = assistantRows([entry(2)], [connection("owner-key"), connection("gone", entry(3).key)]);
     expect(rows.map((r) => [r.id, r.key, r.assistant])).toEqual([
       ["owner-key", null, "Grok"],
       ["gone", null, "Grok"],
@@ -100,16 +99,14 @@ describe("assistantRows", () => {
     ]);
   });
 
-  it("does not offer a key whose end date has passed for revoking", () => {
-    const ended = entry(4, NOW - 1);
-    expect(assistantRows([ended], [], NOW)).toEqual([]);
-    expect(assistantRows([ended], [connection("old", ended.key)], NOW).map((r) => [r.id, r.key])).toEqual([["old", null]]);
-    // The last second still counts.
-    expect(assistantRows([entry(5, NOW)], [], NOW)).toHaveLength(1);
+  it("shows a key whose end date has passed too: the device's clock decides nothing", () => {
+    const ended = entry(4, 1_000);
+    expect(assistantRows([ended], []).map((r) => [r.id, r.key, r.validUntil])).toEqual([[null, ended.key, 1_000]]);
+    expect(assistantRows([ended], [connection("old", ended.key)]).map((r) => [r.id, r.key])).toEqual([["old", ended.key]]);
   });
 
   it("without the server, the chain alone is the list", () => {
-    expect(assistantRows([entry(2)], null, NOW)).toEqual([
+    expect(assistantRows([entry(2)], null)).toEqual([
       { id: null, key: entry(2).key, assistant: null, connectedAt: null, lastUsedAt: null, validUntil: 2_000_000_000 },
     ]);
   });

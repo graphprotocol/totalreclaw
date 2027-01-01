@@ -11,6 +11,7 @@
  */
 import { execFile, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 
@@ -116,12 +117,15 @@ async function handleOps(chain, op) {
   return { hash: event.topics[1], success, transactionHash: receipt.transactionHash };
 }
 
+const TOKEN = "local-session";
+
 /** The relay of the app, over the local chain. `seen` collects what was asked. */
 export async function startRelay(chain) {
   const receipts = new Map();
-  const seen = { owners: [], operations: [] };
+  const seen = { owners: [], operations: [], logins: 0 };
 
-  async function bundler({ method, params }) {
+  /** The relay pays for an operation only after the owner's sign-in. */
+  async function bundler({ method, params }, signedIn) {
     if (method === "eth_call" || method === "eth_getCode") {
       const { result, error } = await chain.rpc(method, params);
       return error ? { error: { code: error.code, message: error.message } } : { result };
@@ -144,6 +148,7 @@ export async function startRelay(chain) {
       };
     }
     if (method === "eth_sendUserOperation") {
+      if (!signedIn) return { error: { code: -32501, message: "sign in first" } };
       try {
         const sent = await handleOps(chain, params[0]);
         receipts.set(sent.hash, { success: sent.success, receipt: { transactionHash: sent.transactionHash } });
@@ -158,8 +163,21 @@ export async function startRelay(chain) {
     return { error: { code: -32601, message: "method not found" } };
   }
 
-  async function answer(path, query, body) {
-    if (path === "/v1/bundler") return { jsonrpc: "2.0", id: body.id, ...(await bundler(body)) };
+  async function answer(path, query, body, headers) {
+    if (path === "/v1/bundler") {
+      const signedIn = headers.authorization === `Bearer ${TOKEN}`;
+      return { jsonrpc: "2.0", id: body.id, ...(await bundler(body, signedIn)) };
+    }
+    // The owner's sign-in, as far as the app's side goes: no signature is checked here.
+    if (path === "/v1/auth/challenge") {
+      const nonce = `0x${randomBytes(16).toString("hex")}`;
+      return { domain: headers.host, chain_id: 100, nonce, expiry: Math.floor(Date.now() / 1000) + 300 };
+    }
+    if (path === "/v1/auth/login") {
+      seen.logins += 1;
+      return { access_token: TOKEN, expires_in: 3600 };
+    }
+    if (path === "/v1/auth/logout") return {};
     if (path === "/v1/smart-account") {
       const eoa = query.get("eoa");
       seen.owners.push(eoa);
@@ -188,7 +206,7 @@ export async function startRelay(chain) {
     let text = "";
     for await (const part of request) text += part;
     const url = new URL(request.url, "http://127.0.0.1");
-    const body = await answer(url.pathname, url.searchParams, JSON.parse(text || "null")).catch((e) => {
+    const body = await answer(url.pathname, url.searchParams, JSON.parse(text || "null"), request.headers).catch((e) => {
       console.log(`[stand-in] ${url.pathname}: ${String(e.message).split("\n")[0]}`);
       return null;
     });

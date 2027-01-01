@@ -19,8 +19,11 @@ export interface SessionKeyCore {
 /** `new`: no account yet. `stock`: one that cannot take server keys yet. */
 export type AccountState = { kind: "new" } | { kind: "stock" } | { kind: "upgraded"; keys: SessionKeyEntry[] };
 
-/** A node's words for a call that reverted (geth; Nethermind). */
-const REVERTED = /^bundler eth_call: .*(execution reverted|VM execution error)/i;
+/**
+ * A node's words for a call that reverted. "VM execution error" alone is not
+ * taken: some nodes say it for a call that ran out of gas.
+ */
+const REVERTED = /^bundler eth_call: .*execution reverted/i;
 
 /** Throws when the chain cannot be read: no state is guessed. */
 export async function readAccountState(core: SessionKeyCore, keys: SessionKeys): Promise<AccountState> {
