@@ -7,14 +7,17 @@ by ``totalreclaw_core.SealingKeyring`` (Rust). Its keys are derived from one
 * ``DevRootProvider`` (``kind = "dev"``): ``SHA-256("tr-enclave-dev-root-v1")``.
   The value is public, so anything sealed under it is readable by anyone.
   It is refused unless ``ENCLAVE_ENV=dev``.
-* The NEAR MPC CKD provider (``kind = "ckd"``) for staging and prod (ENC-11,
-  which also extends ``root_provider_for``).
+* ``DstackRootProvider`` (``kind = "dstack-kms"``): a key that the key service of
+  dstack gives to each approved version of this program. ``ENCLAVE_ENV=staging`` only.
+* The NEAR MPC CKD provider (``kind = "ckd"``) for prod (ENC-11, which also
+  extends ``root_provider_for``).
 
 The root is fetched lazily. ``create_app`` builds routes before the lifespan
 runs, so ``EnclaveSealer`` holds only the provider until ``load()``, which the
 ``sealing`` subsystem's lifespan calls first at startup. The provider returns
 a fresh ``bytearray``; ``SealingKeyring`` copies it into Rust and overwrites it
-in place, so Python holds no copy of the root once ``load()`` returns.
+in place, so Python holds no copy of the root once ``load()`` returns. Only the
+text of the answer of dstack's socket stays in memory until Python frees it.
 
 Every sealed value is bound to where it is stored. The ``aad`` argument is
 ``aad_for(table, column, row_key)``:
@@ -47,6 +50,7 @@ from totalreclaw_core import SealingKeyring
 
 from totalreclaw_enclave.deps import NotConfiguredError
 from totalreclaw_enclave.errors import SafeMessageError
+from totalreclaw_enclave.machine import Machine, MachineError, hex_bytes
 from totalreclaw_enclave.subsystems import Subsystem
 
 if TYPE_CHECKING:
@@ -62,6 +66,8 @@ DEV_ROOT: Final = hashlib.sha256(b"tr-enclave-dev-root-v1").digest()
 # its ``kind``) whose root has this id outside ENCLAVE_ENV=dev.
 DEV_ROOT_ID: Final = SealingKeyring(bytearray(DEV_ROOT)).root_id()
 _DEV_ROOT_REFUSED: Final = "the dev root provider is refused unless ENCLAVE_ENV=dev"
+
+_ROOT_KINDS: Final = {"dev": {"dev"}, "staging": {"dstack-kms", "ckd"}, "prod": {"ckd"}}
 
 _AAD_NAME = re.compile(r"[a-z][a-z_]{0,39}")
 
@@ -138,12 +144,44 @@ class DevRootProvider:
         return "DevRootProvider()"
 
 
+class DstackRootProvider:
+    """A key from the key service of the machine, the same for each approved version of this program.
+
+    Always from the first key epoch: a newer one would be another root, and nothing
+    that is stored could be read with it. Only the path decides which key it is, so
+    nothing else may ask for this path.
+    """
+
+    kind = "dstack-kms"
+
+    def __init__(self, settings: Settings) -> None:
+        if settings.env != "staging":
+            raise RootProviderError("the key service of the machine is for ENCLAVE_ENV=staging only")
+        self._path = settings.derivation_root
+        self._machine = Machine()
+
+    async def get_root(self) -> bytearray:
+        # "ed25519" takes any 32 bytes as they are; the key signs nothing here.
+        asked = {"path": self._path, "purpose": "sealing-root", "algorithm": "ed25519"}
+        answer = await self._machine.call("GetKey", {**asked, "root_epoch": 0, "app_epoch": 0})
+        root = hex_bytes(answer.get("key"))
+        # A machine that leaves out the epochs did not read ours.
+        if (answer.get("root_epoch"), answer.get("app_epoch")) != (0, 0) or len(root) != 32 or not any(root):
+            raise MachineError("the key service gave another key than the one asked for")
+        return root
+
+    def __repr__(self) -> str:
+        return "DstackRootProvider()"
+
+
 def root_provider_for(settings: Settings) -> RootProvider:
     """The root provider for ``settings.env``. ENC-11 adds the CKD provider."""
     if settings.env == "dev":
         return DevRootProvider(settings)
+    if settings.env == "staging":
+        return DstackRootProvider(settings)
     raise RootProviderError(
-        "no root provider outside ENCLAVE_ENV=dev until the NEAR CKD provider lands (ENC-11)"
+        "no root provider for ENCLAVE_ENV=prod until the NEAR CKD provider lands (ENC-11)"
     )
 
 
@@ -278,8 +316,8 @@ def sealing_subsystem(sealer: EnclaveSealer) -> Subsystem:
     async def lifespan(settings: Settings, deps: Deps) -> AsyncIterator[None]:
         if deps.sealer is not sealer:
             raise NotConfiguredError("deps.sealer must be the sealer the sealing subsystem loads")
-        if sealer.root_kind != "ckd" and settings.env != "dev":
-            raise RootProviderError(_DEV_ROOT_REFUSED)
+        if sealer.root_kind not in _ROOT_KINDS[settings.env] and settings.env != "dev":
+            raise RootProviderError("this kind of root is refused for ENCLAVE_ENV")
         await sealer.load()
         try:
             root_id = sealer.root_id()

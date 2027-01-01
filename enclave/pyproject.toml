@@ -25,6 +25,8 @@ dependencies = [
     "jsonschema>=4.20,<5",
     # eth-account checks signatures with it when it is there, about 20 times faster than without.
     "coincurve>=21,<22",
+    # The local socket of the machine. Comes with the client; named because we import it.
+    "httpx>=0.28,<1",
     # ASGI app + server. The SDK depends on both; these floors pin the versions
     # the scaffold was written against (Starlette 1.x: lifespan-only, no
     # on_startup/on_shutdown).
