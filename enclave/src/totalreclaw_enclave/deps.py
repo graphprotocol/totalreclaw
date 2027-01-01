@@ -40,7 +40,8 @@ class RootProvider(Protocol):
     """Source of the 32-byte sealing root (spec §8 "Key handling").
 
     ``kind`` is ``"dev"`` (deterministic test root, ``ENCLAVE_ENV=dev`` only;
-    ENC-3) or ``"ckd"`` (NEAR MPC CKD; ENC-11). The root lives in memory only.
+    ENC-3), ``"dstack-kms"`` (the machine's key service, staging only) or
+    ``"ckd"`` (NEAR MPC CKD; ENC-11). The root lives in memory only.
     ``get_root`` returns a fresh ``bytearray`` on every call; the caller copies
     it into ``totalreclaw_core.SealingKeyring``, which overwrites it in place.
     """

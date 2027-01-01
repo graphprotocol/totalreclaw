@@ -59,7 +59,7 @@ All configuration comes from environment variables, parsed once at boot into a f
 | `ENCLAVE_RELAY_URL` | optional override: a fake relay on this machine (loopback); any other address is refused | not overridable |
 | `ENCLAVE_NEAR_CONTRACT` | must be unset | required; `.testnet` account in staging, `.near` in prod |
 | `ENCLAVE_MEASUREMENT_ID` | default `dev` | required |
-| `ENCLAVE_COMPOSE_HASH` / `ENCLAVE_OS_IMAGE_HASH` | default 64 zeros | required; 64 hex chars |
+| `ENCLAVE_COMPOSE_HASH` / `ENCLAVE_OS_IMAGE_HASH` | default 64 zeros | must be unset; the server asks the machine |
 | `ENCLAVE_INFERENCE_POLICY_VERSION` | default `dev` | required |
 | `ENCLAVE_SPA_ORIGIN` | default `http://127.0.0.1:5173`; loopback only | staging: required, a preview of the vault app; prod: `https://app.totalreclaw.xyz` |
 | `ENCLAVE_GRANT_MAX_AGE_DAYS` | default `90`; 1 to 90 | same default |
@@ -75,7 +75,7 @@ The process also refuses to start while any `TOTALRECLAW_*` variable is set. Tho
 ## Sealing
 
 - **What is sealed.** Key bundles and conversation buffers are sealed with XChaCha20-Poly1305 (`sealing.py`). Every key comes from one 32-byte root that stays in Rust (`totalreclaw_core.SealingKeyring`).
-- **Roots.** `dev` uses a public constant, so anything sealed in `dev` is readable by anyone: use made-up vaults only. `staging` and `prod` do not start until the NEAR root provider is merged.
+- **Roots.** `dev` uses a public constant, so anything sealed in `dev` is readable by anyone: use made-up vaults only. `staging` takes a key from the key service of the machine (`DstackRootProvider`), always of the first key epoch. Each version that the owner of the app id approves gets the same root, and the key of the disk. A change of that service's keys does not change the root. The answer comes from the guest agent of the measured OS, which accepts only the key service that the measured file names; we do not check its signature chain again. `prod` does not start until the NEAR root provider is merged.
 - **Lifecycle.** `__main__` registers the `sealing` subsystem first. It loads the root before any other subsystem starts, writes an audit row with the root's public 16-hex `root_id`, and wipes the root at shutdown.
 - **Place.** Seal every value with `aad=aad_for(table, column, row_key)`, so that it opens only in its own row and column.
 - **One root per database.** The first start writes the `root_id` into the database. A start with another root stops.
@@ -129,7 +129,8 @@ Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens`, `invitat
 - The keys are stored sealed, and deleted within about 40 minutes when no connection and no open sign-in uses them.
 - A new vault is refused with `503` when `ENCLAVE_MAX_VAULTS` vaults have keys here.
 - With `ENCLAVE_REQUIRE_INVITATION`, a new vault needs a code, which the page sends before the keys (`/connect/{cs}/invitation`, signed by the owner). The account then stays invited until `operator_cli ... uninvite 0x<account>`. The operator makes one with `python -m totalreclaw_enclave.operator_cli https://<service> invite`. It counts once, for 14 days; only its hash is stored.
-- `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Another environment does not start yet, because the quote of the machine is not built.
+- `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Elsewhere it is the quote of the machine.
+- `machine.py` is the client of the machine's local socket (dstack 0.6, guest API v0): which compose file and OS image run here, quotes, and the staging root. Without the socket `staging` does not start. `tests/fake_machine.py` stands in for it; no test has run on a real machine yet.
 
 ## Connections
 

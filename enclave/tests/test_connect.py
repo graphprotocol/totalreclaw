@@ -33,7 +33,7 @@ from tests.oauth_support import (
 )
 from tests.support import staging_env
 from totalreclaw_enclave import connect as connect_module
-from totalreclaw_enclave.attestation import AttestorError, DevAttestor, attestor_for
+from totalreclaw_enclave.attestation import AttestorError, DevAttestor
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.connect import (
     MAX_COMPLETE_BYTES,
@@ -361,8 +361,6 @@ def test_the_dev_proof_is_for_dev_only(tmp_path: Any, dev_settings: Settings, cl
     staging = load_settings(staging_env(tmp_path))
     with pytest.raises(AttestorError):
         DevAttestor(staging)
-    with pytest.raises(AttestorError):
-        attestor_for(staging)
     subsystem = connect_subsystem(DevAttestor(dev_settings))
     with pytest.raises(NotConfiguredError):
         subsystem.routes(staging, build_deps(staging, clock=clock, sealer=SEALER))
