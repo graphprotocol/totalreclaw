@@ -70,6 +70,8 @@ describe("a refused passkey question for a change in the vault", () => {
     const dialog = host.querySelector('[aria-label="Passkey"]');
     expect(dialog?.textContent).toContain("Continue with passkey");
     expect(h.sent).toEqual([]);
+    // The keyboard starts on the button, not on the page behind.
+    expect(document.activeElement).toBe(button("Continue with passkey"));
     await act(async () => {
       button("Continue with passkey")!.click();
       expect(h.withMasterKey).toHaveBeenCalledTimes(2);

@@ -277,6 +277,21 @@ describe("a signature that took its time", () => {
     expect(sent).toHaveLength(0);
   });
 
+  // A node that is behind answers a lower number: that is not a change.
+  it("is sent when the second answer is behind the first", async () => {
+    const sent: Record<string, string>[] = [];
+    await write(payloads, { sent, nonce: "0x5", whileSigning: (answers) => (answers.eth_call = "0x4") });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("is not sent when the second answer cannot be read, and says that much", async () => {
+    const sent: Record<string, string>[] = [];
+    const whileSigning: Opts["whileSigning"] = (answers) => (answers.eth_call = "nonsense");
+    const error = await write(payloads, { sent, whileSigning }).then(() => null, (e: Error) => e);
+    expect(error?.message).toBe("The account nonce is not usable. Nothing was sent.");
+    expect(sent).toHaveLength(0);
+  });
+
   it("is sent once when nothing changed", async () => {
     const { sent, hashed } = await write(payloads, { whileSigning: () => later(110_000) });
     expect(sent).toHaveLength(1);

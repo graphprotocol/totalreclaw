@@ -65,6 +65,7 @@ export function usePasskeyPress() {
         {ONE_MORE}
       </p>
       <button
+        autoFocus
         onClick={waiting.go}
         className="mt-2 rounded-control bg-clay px-4 py-2 text-sm font-semibold text-white hover:bg-clay-deep"
       >

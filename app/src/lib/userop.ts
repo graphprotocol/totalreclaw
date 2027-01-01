@@ -82,10 +82,10 @@ const NUMBER_FIELDS = [
 const NOT_SPONSORED = "The relay did not sponsor this write. Nothing was signed.";
 
 /** A nonce answer must be a hex value of nonce key 0 (below 2^64). Empty means 0. */
-function checkedNonce(answer: unknown): string {
+function checkedNonce(answer: unknown, outcome = "Nothing was signed."): string {
   const nonce = !answer || answer === "0x" ? "0x0" : answer;
   if (typeof nonce !== "string" || !/^0x[0-9a-fA-F]{1,64}$/.test(nonce) || BigInt(nonce) >= 1n << 64n) {
-    throw new PageError("The account nonce is not usable. Nothing was signed.");
+    throw new PageError(`The account nonce is not usable. ${outcome}`);
   }
   return nonce;
 }
@@ -198,10 +198,11 @@ export async function submitUserOp(
   const sigHex = await ctx.sign(hashHex);
   // The passkey step can take any time: a refused question waits for a press.
   // What was signed goes out only while its fee is not old, and the account is
-  // as it was when the change was built: every change of a vault moves its nonce.
+  // as it was when the change was built: every change of a vault raises its
+  // nonce. A lower answer is a node that is behind.
   if (
     Date.now() - askedAt > SIGN_WITHIN_MS ||
-    BigInt(checkedNonce(await getNonce(ctx.keys, entryPoint, sender))) !== BigInt(nonce)
+    BigInt(checkedNonce(await getNonce(ctx.keys, entryPoint, sender), "Nothing was sent.")) > BigInt(nonce)
   ) {
     throw new PageError(TOO_LATE);
   }
