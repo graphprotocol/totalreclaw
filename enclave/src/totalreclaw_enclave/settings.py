@@ -134,6 +134,8 @@ class Settings:
     max_vaults: int
     operator_address: str | None
     require_invitation: bool
+    # A key per sign-in that the owner adds to the account, instead of the owner's own key.
+    session_keys: bool = False
 
     def __post_init__(self) -> None:
         # Every construction re-checks the refusal, including a
@@ -447,6 +449,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         grant_max_age_days=int(max_age_raw),
         max_vaults=int(max_vaults_raw),
         operator_address=operator.lower() if operator is not None else None,
+        session_keys=_bool_flag(environ, "ENCLAVE_SESSION_KEYS"),
         require_invitation=(
             _bool_flag(environ, "ENCLAVE_REQUIRE_INVITATION")
             if _get(environ, "ENCLAVE_REQUIRE_INVITATION") is not None
