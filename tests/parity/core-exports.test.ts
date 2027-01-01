@@ -38,4 +38,5 @@ const list = join(here, 'fixtures', 'core-exports.json');
 const frozen: string[] = JSON.parse(readFileSync(list, 'utf8')).wasm;
 assert.deepEqual(names.filter((n) => !frozen.includes(n)).sort(), [], 'new export: add it to core-exports.json');
 assert.deepEqual(frozen.filter((n) => !names.includes(n)).sort(), [], 'gone: remove it from core-exports.json');
+assert.deepEqual(names.filter((n) => /approve|allowance|permit/i.test(n)), [], 'core must build no token approval: a session key would let its fees be paid from one');
 console.log(`ok - ${names.length} WASM exports, all in the frozen list`);
