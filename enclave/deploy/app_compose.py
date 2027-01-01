@@ -48,6 +48,17 @@ _FIXED: Final = {
     "ENCLAVE_DB_PATH": "/data/enclave.sqlite3",
     "ENCLAVE_PORT": "8080",
 }
+# The keys of these addresses are public: the phrases of our tests, and the first
+# account of the phrase that every Ethereum tool uses for tests.
+PUBLIC_KEYS: Final = frozenset(
+    {
+        "0x3061750d3df69ef7b8d4407cb7f3f879fd9d2398",
+        "0x58a57ed9d8d624cbd12e2c467d34787555bb1b25",
+        "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+        "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+        "0xfc2077ca7f403cbeca41b1b0f62d91b5ea631b5e",
+    }
+)
 _CHOSEN: Final = frozenset(
     {
         "ENCLAVE_ALLOW_OWNER_EOA",
@@ -109,6 +120,10 @@ class Inputs:
             raise ComposeError("ENCLAVE_PUBLIC_URL must be https:// and a host name, nothing more")
         if environment.get("ENCLAVE_LOG_LEVEL", "").strip().upper() == "DEBUG":
             raise ComposeError("ENCLAVE_LOG_LEVEL must not be DEBUG")
+        if environment.get("ENCLAVE_OPERATOR_ADDRESS", "").strip().lower() in PUBLIC_KEYS:
+            raise ComposeError(
+                "everybody has the key of this ENCLAVE_OPERATOR_ADDRESS: it is one of our tests"
+            )
         measured = {
             "ENCLAVE_COMPOSE_HASH": "1" * 64,
             "ENCLAVE_OS_IMAGE_HASH": "1" * 64,

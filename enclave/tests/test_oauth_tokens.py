@@ -109,7 +109,7 @@ async def test_code_is_single_use_and_a_replay_revokes_what_it_issued(
         "code_replay",
         True,
     )
-    assert (await grant_row(db, issued.refresh_token))["ended_at"] == clock.now()
+    assert await grant_row(db, issued.refresh_token) is None  # the last connection: all of the vault is gone
     assert await token_resolver(db, clock).resolve(issued.access_token) is None
 
 
@@ -190,7 +190,7 @@ async def test_reusing_a_rotated_refresh_token_ends_the_connection(db: Database,
     with pytest.raises(TokenGrantError) as info:
         await service.refresh(refresh_token=first.refresh_token, client_id="grok", scopes=None, resource=None)
     assert (info.value.reason, info.value.grant_ended) == ("refresh_reuse", True)
-    assert (await grant_row(db, first.refresh_token))["ended_at"] == clock.now()
+    assert await grant_row(db, first.refresh_token) is None
     with pytest.raises(TokenGrantError):
         await service.refresh(
             refresh_token=second.refresh_token, client_id="grok", scopes=None, resource=None
@@ -201,10 +201,11 @@ async def test_the_sweep_keeps_a_live_connection_and_its_memory_of_reuse(
     db: Database, clock: FixedClock
 ) -> None:
     service = token_service(db, clock)
+    await issued_pair(db, clock, service)  # another connection, so that the vault stays
     first = await issued_pair(db, clock, service)
     second = await refresh(service, first.refresh_token)
     clock.advance(ACCESS_TOKEN_TTL_S)
-    assert await service.sweep() == 2  # both access tokens
+    assert await service.sweep() == 3  # the access tokens
     third = await refresh(service, second.refresh_token)
     with pytest.raises(TokenGrantError) as info:
         await refresh(service, first.refresh_token)
@@ -226,7 +227,7 @@ async def test_a_refresh_token_from_another_client_ends_the_connection(
             refresh_token=first.refresh_token, client_id="dcr_thief", scopes=None, resource=None
         )
     assert (info.value.reason, info.value.grant_ended) == ("client_mismatch", True)
-    assert (await grant_row(db, first.refresh_token))["ended_at"] == clock.now()
+    assert await grant_row(db, first.refresh_token) is None
 
 
 async def test_refresh_may_narrow_but_never_widen_scopes(db: Database, clock: FixedClock) -> None:
@@ -452,6 +453,19 @@ async def test_every_other_reuse_ends_the_connection(db: Database, clock: FixedC
     assert info.value.error == "invalid_grant" and info.value.grant_ended
     with pytest.raises(TokenGrantError):
         await refresh(service, latest.refresh_token)
+
+
+async def test_keys_that_cannot_be_deleted_now_change_no_answer(
+    db: Database, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone: list[str] = []
+    service = token_service(db, clock, vault_removed=gone.append)
+    first = await issued_pair(db, clock, service)
+    with monkeypatch.context() as patch:
+        patch.setattr("totalreclaw_enclave.oauth.tokens.remove_vault", _disk_full)
+        assert await service.revoke(token=first.refresh_token, client_id="grok") is not None
+    assert (await grant_row(db, first.refresh_token))["ended_at"] == clock.now() and gone == []
+    assert await service.sweep_vaults() == 1 and gone == [VAULT_A]
 
 
 async def test_the_next_tokens_need_the_root(db: Database, clock: FixedClock) -> None:

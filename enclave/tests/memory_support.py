@@ -16,7 +16,8 @@ class Host:
 
     def __init__(self, client: TestClient, phrase: str, **request: str) -> None:
         self.http = client
-        self.token = connect(client, phrase, **request)["access_token"]
+        tokens = connect(client, phrase, **request)
+        self.token, self.refresh_token = tokens["access_token"], tokens["refresh_token"]
 
     def raw(self, tool: str, **arguments: Any) -> dict[str, Any]:
         body = legacy_body("tools/call", {"name": f"totalreclaw_{tool}", "arguments": arguments})

@@ -12,9 +12,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
+import totalreclaw_core
 from totalreclaw import userop
 
-from deploy.app_compose import WAYS_OUT, ComposeError, Inputs, check, main, render
+from deploy.app_compose import PUBLIC_KEYS, WAYS_OUT, ComposeError, Inputs, check, main, render
+from tests import connect_page, test_connections
 from totalreclaw_enclave.settings import GNOSIS_CHAIN_ID, STAGING_RELAY_URL
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "deploy" / "staging.example.json"
@@ -62,6 +64,27 @@ def test_the_bytes_are_the_ones_dstack_hashes() -> None:
 def test_the_ways_out_are_the_addresses_that_the_service_uses() -> None:
     used = (STAGING_RELAY_URL, userop._rpc_url_for_chain(GNOSIS_CHAIN_ID))
     assert tuple(urlsplit(url).netloc for url in used) == WAYS_OUT
+
+
+def test_no_operator_whose_key_is_public() -> None:
+    junk = " ".join(["test"] * 11 + ["junk"])
+    phrases = {junk, *(text for module in (connect_page, test_connections) for text in _phrases(module))}
+    assert {totalreclaw_core.derive_eoa_address(one).lower() for one in phrases} == PUBLIC_KEYS
+    good = {"ENCLAVE_OPERATOR_ADDRESS": "0x" + "ab" * 20}
+    assert check(made(environment=good))
+    for address in PUBLIC_KEYS:
+        for spelled in (address, "0x" + address[2:].upper()):
+            with pytest.raises(ComposeError, match="ENCLAVE_OPERATOR_ADDRESS"):
+                made(environment={"ENCLAVE_OPERATOR_ADDRESS": spelled})
+            by_hand = made(environment=good).replace(
+                good["ENCLAVE_OPERATOR_ADDRESS"].encode(), spelled.encode()
+            )
+            with pytest.raises(ComposeError):
+                check(by_hand)
+
+
+def _phrases(module: Any) -> list[str]:
+    return [value for name, value in vars(module).items() if name.startswith("PHRASE")]
 
 
 def test_a_file_that_the_script_made_is_good() -> None:

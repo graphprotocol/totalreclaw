@@ -329,8 +329,7 @@ def test_keys_are_deleted_when_no_connection_uses_them(client: TestClient, clock
     assert client.portal.call(sweep) == 1
 
     client.post("/oauth/revoke", data={"token": newer["refresh_token"], "client_id": "grok"})
-    assert client.portal.call(sweep) == 1
-    assert rows(client, "SELECT * FROM vaults") == []
+    assert rows(client, "SELECT * FROM vaults") == []  # the last connection: nothing waits for the clean-up
 
 
 def test_nothing_of_the_keys_reaches_the_log(
