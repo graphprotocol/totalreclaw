@@ -88,6 +88,7 @@ def test_the_helper_of_these_tests_changes_nothing_else() -> None:
         ("init_script", [INIT.read_text(), "echo"]),
         ("init_script", INIT.read_text() + "\n"),
         ("runner", "bash"),
+        ("storage_discard", True),
         ("requirements", None),
         ("no_instance_id", True),
         ("docker_compose_file", "services: {}"),
@@ -138,6 +139,7 @@ def test_the_same_content_in_other_bytes_is_refused() -> None:
         {"environment": {"ENCLAVE_MAX_VAULTS": 5}},
         {"environment": {"ENCLAVE_PUBLIC_URL": "http://enclave-staging.example.org"}},
         {"environment": {"ENCLAVE_MEASUREMENT_ID": "$X"}},
+        {"environment": {"ENCLAVE_TRANSPARENCY_URL": "https://example.org/$X"}},
         {"environment": {"PATH": "/"}},
     ],
 )
