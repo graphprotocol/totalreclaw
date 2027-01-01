@@ -12,6 +12,8 @@ Rules (spec §3.1, §3.3, §8, §9; enclave brief):
 * A ``TOTALRECLAW_*`` variable stops the start. Those settings belong to the
   one account of a personal install of the client; this service serves many
   accounts and passes each setting itself.
+* The address of the connect page, where a user types the recovery phrase, comes
+  from a fixed list per environment.
 * ``ENCLAVE_ALLOW_OWNER_EOA=1`` is refused when the environment is ``prod`` or
   the derivation root is the production root (spec §8 "Key handling"). The
   check runs on every ``Settings`` construction, so ``dataclasses.replace``
@@ -49,6 +51,11 @@ STAGING_DATA_EDGE: Final = "0xd3dce61edbcfc76c781a617bed722bbdc23a57c6"
 PROD_DATA_EDGE: Final = "0xc445af1d4eb9fce4e1e61fe96ea7b8febf03c5ca"
 GNOSIS_CHAIN_ID: Final = 100
 
+PROD_SPA_ORIGIN: Final = "https://app.totalreclaw.xyz"
+DEV_SPA_ORIGIN: Final = "http://127.0.0.1:5173"
+# The preview pages of the vault app. Staging serves no other page.
+STAGING_SPA_SUFFIX: Final = ".totalreclaw-app.pages.dev"
+DEFAULT_GRANT_MAX_AGE_DAYS: Final = 365
 DEFAULT_TRANSPARENCY_URL: Final = "https://totalreclaw.xyz/enclave"
 DEV_PLACEHOLDER_HASH: Final = "0" * 64
 
@@ -116,6 +123,8 @@ class Settings:
     os_image_hash: str
     inference_policy_version: str
     transparency_url: str
+    spa_origin: str
+    grant_max_age_days: int
 
     def __post_init__(self) -> None:
         # Every construction re-checks the refusal, including a
@@ -168,8 +177,27 @@ def _assert_one_environment(s: Settings) -> None:
     if s.derivation_root != DERIVATION_ROOTS[s.env]:
         raise SettingsError("the derivation root is not the one fixed for ENCLAVE_ENV")
     _assert_near_contract(s.env, s.near_contract)
+    _assert_connect_page(s)
     if s.env != "dev":
         _assert_deployed(s)
+
+
+def _assert_connect_page(s: Settings) -> None:
+    """The page that asks for the recovery phrase is fixed here, not by whoever starts the process."""
+    origin = _https_origin("ENCLAVE_SPA_ORIGIN", s.spa_origin, allow_loopback_http=s.env == "dev")
+    host = urlsplit(origin).hostname or ""
+    if s.env == "prod":
+        allowed = origin == PROD_SPA_ORIGIN
+    elif s.env == "staging":
+        allowed = host.endswith(STAGING_SPA_SUFFIX)
+    else:
+        allowed = host in _LOOPBACK_HOSTS
+    # The plain form only: a link and a CORS answer are made from this text.
+    allowed = allowed and origin == s.spa_origin
+    if not allowed:
+        raise SettingsError("ENCLAVE_SPA_ORIGIN is not a connect page allowed for ENCLAVE_ENV")
+    if not 1 <= s.grant_max_age_days <= DEFAULT_GRANT_MAX_AGE_DAYS:
+        raise SettingsError(f"ENCLAVE_GRANT_MAX_AGE_DAYS must be 1 to {DEFAULT_GRANT_MAX_AGE_DAYS}")
 
 
 def _assert_deployed(s: Settings) -> None:
@@ -367,6 +395,17 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     if _split("ENCLAVE_TRANSPARENCY_URL", transparency_url).scheme != "https":
         raise SettingsError("ENCLAVE_TRANSPARENCY_URL must be an https URL")
 
+    spa_raw = _get(environ, "ENCLAVE_SPA_ORIGIN")
+    if spa_raw is None:
+        if env == "staging":
+            raise SettingsError("ENCLAVE_SPA_ORIGIN is required when ENCLAVE_ENV=staging")
+        spa_raw = PROD_SPA_ORIGIN if env == "prod" else DEV_SPA_ORIGIN
+    spa_origin = _https_origin("ENCLAVE_SPA_ORIGIN", spa_raw, allow_loopback_http=env == "dev")
+
+    max_age_raw = _get(environ, "ENCLAVE_GRANT_MAX_AGE_DAYS") or str(DEFAULT_GRANT_MAX_AGE_DAYS)
+    if not re.fullmatch(r"[0-9]{1,3}", max_age_raw):
+        raise SettingsError(f"ENCLAVE_GRANT_MAX_AGE_DAYS must be 1 to {DEFAULT_GRANT_MAX_AGE_DAYS}")
+
     return Settings(
         env=env,
         public_url=public_url,
@@ -385,4 +424,6 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         os_image_hash=os_image_hash,
         inference_policy_version=inference_policy_version,
         transparency_url=transparency_url,
+        spa_origin=spa_origin,
+        grant_max_age_days=int(max_age_raw),
     )

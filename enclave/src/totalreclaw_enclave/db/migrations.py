@@ -9,7 +9,9 @@ Rules for every later leaf:
 * ``ALTER TABLE ... ADD COLUMN`` is not idempotent in SQLite: guard it with a
   ``PRAGMA table_info`` check inside a Python migration step (``Migration.steps``).
 
-Migration 1 creates every table of spec §3.1 with exactly the spec's columns.
+Migration 1 creates every table of spec §3.1, with the columns that the code
+needs. It has never run outside tests, so until the first deployment it is
+changed in place.
 Sensitive columns (``sealed_*``) hold opaque BLOBs; sealing arrives in ENC-3.
 Timestamps are INTEGER Unix seconds (UTC).
 """
@@ -45,7 +47,10 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 """
 
 _V1_STATEMENTS: tuple[str, ...] = (
-    # vaults — per-vault sealed derived-bundle-v1 (spec §3.1).
+    # The tables with row_mac carry an authentication code over all other columns
+    # (totalreclaw_enclave.rows). Write them through SignedRows only.
+    # vaults: one sealed derived-bundle-v1 per vault. Chain and contract are not
+    # columns: they come from the settings and the opened bundle.
     """
     CREATE TABLE IF NOT EXISTS vaults (
         vault_id      TEXT    NOT NULL PRIMARY KEY
@@ -53,67 +58,91 @@ _V1_STATEMENTS: tuple[str, ...] = (
                              AND vault_id = lower(vault_id)),
         sealed_bundle BLOB    NOT NULL,
         signing_kind  TEXT    NOT NULL CHECK (signing_kind IN ('session-key', 'owner-eoa')),
-        chain_id      INTEGER NOT NULL,
-        data_edge     TEXT    NOT NULL,
-        tier_cache    TEXT,
         created_at    INTEGER NOT NULL,
-        last_seen_at  INTEGER NOT NULL
+        last_seen_at  INTEGER NOT NULL,
+        stopped_at    INTEGER,
+        row_mac       BLOB    NOT NULL CHECK (length(row_mac) = 32)
     ) STRICT
     """,
-    # oauth_clients — public client metadata, never sealed.
+    # oauth_clients: public client metadata, never sealed.
     """
     CREATE TABLE IF NOT EXISTS oauth_clients (
         client_id     TEXT    NOT NULL PRIMARY KEY,
-        kind          TEXT    NOT NULL CHECK (kind IN ('dcr', 'cimd', 'preregistered')),
+        kind          TEXT    NOT NULL CHECK (kind IN ('dcr', 'preregistered')),
         redirect_uris TEXT    NOT NULL,
         metadata      TEXT    NOT NULL,
-        created_at    INTEGER NOT NULL
+        created_at    INTEGER NOT NULL,
+        last_used_at  INTEGER NOT NULL
     ) STRICT
     """,
-    # connect_sessions — one per /oauth/authorize; eph key material sealed per instance.
+    "CREATE INDEX IF NOT EXISTS oauth_clients_kind_idx ON oauth_clients (kind, last_used_at)",
+    # connect_sessions: one per /oauth/authorize; eph key material sealed per instance.
     """
     CREATE TABLE IF NOT EXISTS connect_sessions (
-        id              TEXT    NOT NULL PRIMARY KEY,
-        client_id       TEXT    NOT NULL,
-        redirect_uri    TEXT    NOT NULL,
-        state           TEXT,
-        code_challenge  TEXT    NOT NULL,
-        resource        TEXT    NOT NULL,
-        eph_pub         BLOB,
-        sealed_eph_priv BLOB,
-        nonce           BLOB,
-        status          TEXT    NOT NULL,
-        vault_id        TEXT    REFERENCES vaults (vault_id) ON DELETE SET NULL,
-        expires_at      INTEGER NOT NULL
+        id                   TEXT    NOT NULL PRIMARY KEY,
+        client_id            TEXT    NOT NULL,
+        redirect_uri         TEXT    NOT NULL,
+        state                TEXT,
+        code_challenge       TEXT    NOT NULL,
+        resource             TEXT    NOT NULL,
+        scopes               TEXT    NOT NULL,
+        browser_binding_hash TEXT    NOT NULL CHECK (length(browser_binding_hash) = 64),
+        continue_token_hash  TEXT    CHECK (continue_token_hash IS NULL OR length(continue_token_hash) = 64),
+        eph_pub              BLOB,
+        sealed_eph_priv      BLOB,
+        nonce                BLOB,
+        status               TEXT    NOT NULL
+                             CHECK (status IN ('pending', 'completed', 'code_issued', 'refused')),
+        vault_id             TEXT    REFERENCES vaults (vault_id) ON DELETE CASCADE,
+        created_at           INTEGER NOT NULL,
+        expires_at           INTEGER NOT NULL,
+        row_mac              BLOB    NOT NULL CHECK (length(row_mac) = 32)
     ) STRICT
     """,
-    # auth_codes — single use, 60 s; stored hashed.
+    "CREATE INDEX IF NOT EXISTS connect_sessions_expires_idx ON connect_sessions (expires_at)",
+    # auth_codes: single use, 60 s; stored hashed, with everything the exchange checks.
     """
     CREATE TABLE IF NOT EXISTS auth_codes (
-        code_hash  TEXT    NOT NULL PRIMARY KEY CHECK (length(code_hash) = 64),
-        session_id TEXT    NOT NULL,
-        vault_id   TEXT    NOT NULL REFERENCES vaults (vault_id) ON DELETE CASCADE,
-        client_id  TEXT    NOT NULL,
-        scopes     TEXT    NOT NULL,
-        expires_at INTEGER NOT NULL,
-        used       INTEGER NOT NULL DEFAULT 0 CHECK (used IN (0, 1))
+        code_hash      TEXT    NOT NULL PRIMARY KEY CHECK (length(code_hash) = 64),
+        session_id     TEXT    NOT NULL,
+        vault_id       TEXT    NOT NULL REFERENCES vaults (vault_id) ON DELETE CASCADE,
+        client_id      TEXT    NOT NULL,
+        redirect_uri   TEXT    NOT NULL,
+        code_challenge TEXT    NOT NULL,
+        resource       TEXT    NOT NULL,
+        scopes         TEXT    NOT NULL,
+        expires_at     INTEGER NOT NULL,
+        used           INTEGER NOT NULL CHECK (used IN (0, 1)),
+        grant_id       TEXT,
+        row_mac        BLOB    NOT NULL CHECK (length(row_mac) = 32)
     ) STRICT
     """,
-    # tokens — access 1 h / refresh rotating; stored hashed.
+    "CREATE INDEX IF NOT EXISTS auth_codes_expires_idx ON auth_codes (expires_at)",
+    # tokens: access 1 h / refresh rotating; stored hashed. One grant_id per connection.
     """
     CREATE TABLE IF NOT EXISTS tokens (
-        token_hash   TEXT    NOT NULL PRIMARY KEY CHECK (length(token_hash) = 64),
-        kind         TEXT    NOT NULL CHECK (kind IN ('access', 'refresh')),
-        vault_id     TEXT    NOT NULL REFERENCES vaults (vault_id) ON DELETE CASCADE,
-        client_id    TEXT    NOT NULL,
-        scopes       TEXT    NOT NULL,
-        expires_at   INTEGER NOT NULL,
-        rotated_from TEXT,
-        revoked_at   INTEGER
+        token_hash       TEXT    NOT NULL PRIMARY KEY CHECK (length(token_hash) = 64),
+        kind             TEXT    NOT NULL CHECK (kind IN ('access', 'refresh')),
+        grant_id         TEXT    NOT NULL,
+        grant_started_at INTEGER NOT NULL,
+        vault_id         TEXT    NOT NULL REFERENCES vaults (vault_id) ON DELETE CASCADE,
+        client_id        TEXT    NOT NULL,
+        scopes           TEXT    NOT NULL,
+        resource         TEXT    NOT NULL,
+        created_at       INTEGER NOT NULL,
+        expires_at       INTEGER NOT NULL,
+        rotated_from     TEXT,
+        rotated_at       INTEGER,
+        repeated_at      INTEGER,
+        revoked_at       INTEGER,
+        row_mac          BLOB    NOT NULL CHECK (length(row_mac) = 32)
     ) STRICT
     """,
     "CREATE INDEX IF NOT EXISTS tokens_vault_idx ON tokens (vault_id)",
+    "CREATE INDEX IF NOT EXISTS tokens_grant_idx ON tokens (grant_id)",
+    "CREATE INDEX IF NOT EXISTS tokens_client_idx ON tokens (client_id)",
     "CREATE INDEX IF NOT EXISTS tokens_rotated_from_idx ON tokens (rotated_from)",
+    "CREATE INDEX IF NOT EXISTS tokens_expires_idx ON tokens (expires_at)",
     # conversations — per-vault sealed conversation slot.
     """
     CREATE TABLE IF NOT EXISTS conversations (

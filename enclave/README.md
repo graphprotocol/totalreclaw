@@ -61,6 +61,8 @@ All configuration comes from environment variables, parsed once at boot into a f
 | `ENCLAVE_MEASUREMENT_ID` | default `dev` | required |
 | `ENCLAVE_COMPOSE_HASH` / `ENCLAVE_OS_IMAGE_HASH` | default 64 zeros | required; 64 hex chars |
 | `ENCLAVE_INFERENCE_POLICY_VERSION` | default `dev` | required |
+| `ENCLAVE_SPA_ORIGIN` | default `http://127.0.0.1:5173`; loopback only | staging: required, a preview of the vault app; prod: `https://app.totalreclaw.xyz` |
+| `ENCLAVE_GRANT_MAX_AGE_DAYS` | default `365`; 1 to 365 | same default |
 | `ENCLAVE_TRANSPARENCY_URL` | default `https://totalreclaw.xyz/enclave` | same default |
 
 Relay and DataEdge are fixed per environment: dev and staging use the staging relay (`https://api-staging.totalreclaw.xyz`) and the staging DataEdge (`0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6`); only prod uses the production ones. The process does not start, and no `Settings` object can be made, with a relay, DataEdge, chain or derivation root of another environment.
@@ -77,6 +79,10 @@ The process also refuses to start while any `TOTALRECLAW_*` variable is set. Tho
 - **Clear columns.** A column that is not sealed is not protected by the seal next to it. Take the chain and the contract from the settings and the opened bundle, never from such a column.
 
 `SealingKeyring` is newer than the `totalreclaw-core` on PyPI. Build core from `rust/totalreclaw-core`, as CI does.
+
+## Signed rows
+
+Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`, a code over every other column, with a key of the root (`rows.py`). Write these tables through `SignedRows` only. A row with a wrong code is treated as unknown, and noted once in the audit log.
 
 ## MCP endpoint
 
