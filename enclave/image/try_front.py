@@ -70,6 +70,8 @@ def main() -> None:
         return
     status, head = ask("GET /healthz")
     assert status == 200 and "strict-transport-security" in head.lower(), head
+    status, head = ask("GET /.well-known/acme-account")
+    assert status == 200 and "text/plain" in head, head
     assert refused(connect(), "other.example.org"), "another name got an answer"
     assert refused(connect(proxy=False)), "a connection without the gateway's line got an answer"
 

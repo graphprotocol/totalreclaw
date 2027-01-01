@@ -13,7 +13,7 @@ import pytest
 from deploy.app_compose import ComposeError, Inputs, check, main, render
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "deploy" / "staging.example.json"
-EXAMPLE_HASH = "a096ee577ebc7d92947e2c26a7134e32e9f753c9ee7a1dc5ac36bd165cd76351"
+EXAMPLE_HASH = "5f161a01456fda9b5b21691c2f5225082c4a5ff9b16fe399cea7d7eaf613dff0"
 
 
 def inputs(**change: Any) -> dict[str, Any]:
