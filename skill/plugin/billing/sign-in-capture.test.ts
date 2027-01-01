@@ -50,6 +50,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   if (url.startsWith('https://relay.test') && relay === 'down') throw new TypeError('fetch failed');
   if (url.includes('/v1/auth/')) {
+    authCalls.push(new URL(url).pathname);
     if (relay === 'refused') return json({ error_code: 'bad_signature' }, 401);
     if (url.endsWith('/challenge')) {
       return json({ domain: 'relay.test', chain_id: 100, nonce: `0x${'ab'.repeat(32)}`, expiry: Math.floor(Date.now() / 1000) + 300 });
@@ -95,6 +96,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     if (body.method === 'eth_sendUserOperation') {
       sends++;
+      atSend();
       return json({ jsonrpc: '2.0', id: 1, result: '0x' + 'ab'.repeat(32) });
     }
     if (body.method === 'eth_getUserOperationReceipt') {
@@ -112,6 +114,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return json({ data: { facts: [] } });
 }) as typeof fetch;
 
+const authCalls: string[] = [];
+let atSend = (): void => {};
 /** The relay no longer takes the session. */
 let revoked = false;
 /** The relay answers every write request with a 502. */
@@ -307,6 +311,22 @@ assert.equal(isNoService(late), true);
 assert.equal(isNoService(Object.assign(new Error('sent'), { userOpSent: true, cause: late })), false);
 assert.equal(isNoService(Object.assign(new TypeError('fetch failed'), { userOpSent: true })), false);
 console.log('ok - no answer after a send is a failed try, not an outage');
+
+// A store from a hook holds its sign-in: a gateway stop in the middle of it
+// adds no second one, and the sign-out comes once, at the end.
+const { closeSignIns } = await import('./sign-in.js');
+relay = 'up';
+later();
+await turns('z', ['before-the-stop']);
+authCalls.length = 0;
+sends = 0;
+let stopping: Promise<void> | undefined;
+atSend = () => { stopping ??= closeSignIns(); };
+await turns('z', ['at-the-stop']);
+await stopping;
+assert.equal(sends, 1, lines.slice(-8).join('\n'));
+assert.deepEqual(authCalls, ['/v1/auth/logout']);
+console.log('ok - a stop in the middle of a store from a hook: one sign-out, no new sign-in');
 
 console.log('ALL TESTS PASSED');
 process.exit(0);
