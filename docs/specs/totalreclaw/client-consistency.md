@@ -38,7 +38,7 @@
 
 | Parameter | Value | Notes |
 |-----------|-------|-------|
-| Content fingerprint | HMAC-SHA256(dedupKey, normalizeText(plaintext)) | Server-side exact dedup |
+| Content fingerprint | Core `generate_content_fingerprint_v2` (index scheme 1); released versions: HMAC-SHA256(dedupKey, normalizeText(plaintext)) | Server-side exact dedup |
 | Store-time near-duplicate | Cosine similarity >= 0.85 | Client-side, before storing |
 | LLM-guided dedup | Always enabled (all tiers) | Uses user's own LLM API key |
 | Existing memories for dedup context | Fetch up to 50 via recall | Pass to extraction prompt |
@@ -210,6 +210,25 @@ status; MCP and the parked clients inherit this frozen contract when they implem
 | `POST /v1/subgraph` | POST | Bearer | GraphQL query (proxy to The Graph) |
 | `GET /v1/billing/status?wallet_address=<addr>` | GET | Bearer | Billing status + feature flags |
 | `POST /v1/billing/checkout` | POST | Bearer | Create Stripe checkout |
+
+### Keyed search tags (index scheme 1)
+
+From core 3.0.0 (not released yet). The MCP server, the OpenClaw plugin, Hermes and the vault
+app use it. ZeroClaw, NanoClaw's own hooks and `@totalreclaw/client` do not.
+
+- **Tags** are HMAC-SHA256 under keys derived from the vault keys, never plain SHA-256: word
+  stems (English stop words get none), similarity buckets (`hash_keyed`), entity names and the
+  digest marker. A search builds them with the same core functions.
+- **Fingerprint:** core `generate_content_fingerprint_v2`.
+- **Record:** every fact and tombstone carries protobuf field 14 `index_scheme = 1`.
+- **Header:** every subgraph and bundler request carries `X-TotalReclaw-Index-Scheme: 1`.
+- **Too old:** on HTTP 426 the client says to update, saves nothing new, and never reports an
+  empty vault.
+- **Rewrites:** pin, unpin, retype and set_scope change a memory only when its scheme is
+  confirmed as 1. Otherwise they change nothing and say so.
+
+Shared cases: `tests/parity/fixtures/keyed-blind-indices-v1.json`,
+`protobuf-index-scheme-vectors.json` and `payload-grammar-v1.json`.
 
 ### Relay Sign-in
 

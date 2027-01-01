@@ -4,6 +4,8 @@ TotalReclaw can import memories from external AI memory systems, so you can cons
 
 ---
 
+> **A TotalReclaw export file** is imported in another way, on every plan: see [exporting-memories.md](exporting-memories.md). Not released yet.
+
 ## Supported Sources
 
 | Source | Method | Status |

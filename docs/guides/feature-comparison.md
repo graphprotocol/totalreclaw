@@ -32,6 +32,7 @@ Current stable versions (2026-12-27): OpenClaw plugin `@totalreclaw/totalreclaw`
 | Pin / Unpin | Yes | Managed service only | Yes | -- |
 | Retype / Set scope | Yes | Managed service only | Yes | -- |
 | Import from Mem0 / ChatGPT / Claude / Gemini | Yes (CLI) | Not yet | Yes | -- |
+| Import a TotalReclaw export file (not released yet) | Yes (CLI) | Yes | Yes | -- |
 | Upgrade to Pro | Yes (CLI) | Yes | Yes | Yes |
 | Consolidate (bulk dedup) | -- | Not yet | -- | -- |
 | **Dedup and safety** | | | | |
@@ -53,7 +54,19 @@ Current stable versions (2026-12-27): OpenClaw plugin `@totalreclaw/totalreclaw`
 
 > **Search tags are not keyed yet.** The server can recover keywords from them. It cannot decrypt memory text. See [security](../SECURITY.md#what-the-search-tags-reveal).
 
-> **Import is a Pro feature on the managed service.** Hermes and OpenClaw check your plan before an import starts; a dry run works on every plan. The MCP server imports only TotalReclaw export files, and that is open to every plan within its monthly limit.
+> **Import is a Pro feature on the managed service.** Hermes and OpenClaw check your plan before an import starts; a dry run works on every plan. The MCP server cannot import in the released version.
+
+## In the next release (not released yet)
+
+Core 3.0.0, MCP server 3.11.0, OpenClaw plugin 3.6.0 and Hermes 2.8.0:
+
+- **Keyed search tags.** Tags of new memories are made with a key that only you hold.
+- **Memories saved before the move** are not visible to the apps after the service moves: not in a search and not in an export. Export them **before** the move and import the file afterwards: [Update to the launch release](update-to-launch-release.md).
+- **Sign-in.** The app signs in with your account key. There is nothing to set up.
+- **Import of export files.** OpenClaw, Hermes and MCP apps import TotalReclaw's own [export files](exporting-memories.md), on every plan within its monthly limit.
+- **Update needed.** An app that is too old says so and saves nothing until you update it.
+
+ZeroClaw and NanoClaw are not ported to keyed tags.
 
 ---
 

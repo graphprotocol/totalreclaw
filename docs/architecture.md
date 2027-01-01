@@ -100,6 +100,8 @@ Every memory is encrypted as a single blob:
 
 The 128-bit authentication tag ensures both confidentiality and integrity — any tampering is detected on decryption.
 
+In the next release (not released yet), the client signs in with the owner key and sends a short-lived access token. It sends the auth key only to a relay without sign-in.
+
 ### What the relay never sees
 
 - Recovery phrase
