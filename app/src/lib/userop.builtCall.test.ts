@@ -59,7 +59,9 @@ const OTHER_VALUES = {
   paymasterAndData: "0x1234",
 };
 
-type Opts = { extra?: Record<string, string>; sponsor?: unknown; nonce?: unknown; sent?: Record<string, string>[]; price?: Record<string, unknown>; estimate?: Record<string, unknown> };
+type Opts = { extra?: Record<string, string>; sponsor?: unknown; nonce?: unknown; sent?: Record<string, string>[]; price?: Record<string, unknown>; estimate?: Record<string, unknown>;
+  /** What happens while the passkey step takes its time. */
+  whileSigning?: (answers: Record<string, unknown>) => void };
 
 async function write(payloads: Uint8Array[], opts: Opts = {}) {
   const extra = opts.extra ?? {};
@@ -89,6 +91,7 @@ async function write(payloads: Uint8Array[], opts: Opts = {}) {
     chainId: 100,
     sign: async (hash) => {
       hashed.push(hash);
+      opts.whileSigning?.(answers);
       return core.signUserOp(hash, TEST_KEY); // hex without 0x
     },
   });
@@ -345,5 +348,45 @@ describe("waiting for the receipt", () => {
     await vi.runAllTimersAsync();
     expect(await done).toMatchObject({ success: false });
     expect(asked).toBeLessThan(8);
+  });
+});
+
+// A passkey question can wait for another press, so any time can pass between
+// what the user saw and the signature.
+describe("a signature that took its time", () => {
+  const payloads = [bytes("fact-one")];
+  const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  it.each<[string, Opts["whileSigning"]]>([
+    ["another change of this account went through", (answers) => (answers.eth_call = "0x1")],
+    ["more than two minutes passed", () => later(121_000)],
+  ])("is not sent when %s", async (_name, whileSigning) => {
+    const sent: Record<string, string>[] = [];
+    const error = await write(payloads, { sent, whileSigning }).then(() => null, (e: Error) => e);
+    expect(error?.message).toBe(
+      "Nothing was changed: this waited too long, or your vault changed meanwhile. Try again.",
+    );
+    expect(sent).toHaveLength(0);
+  });
+
+  // A node that is behind answers a lower number: that is not a change.
+  it("is sent when the second answer is behind the first", async () => {
+    const sent: Record<string, string>[] = [];
+    await write(payloads, { sent, nonce: "0x5", whileSigning: (answers) => (answers.eth_call = "0x4") });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("is not sent when the second answer cannot be read, and says that much", async () => {
+    const sent: Record<string, string>[] = [];
+    const whileSigning: Opts["whileSigning"] = (answers) => (answers.eth_call = "nonsense");
+    const error = await write(payloads, { sent, whileSigning }).then(() => null, (e: Error) => e);
+    expect(error?.message).toBe("The account nonce is not usable. Nothing was sent.");
+    expect(sent).toHaveLength(0);
+  });
+
+  it("is sent once when nothing changed", async () => {
+    const { sent, hashed } = await write(payloads, { whileSigning: () => later(110_000) });
+    expect(sent).toHaveLength(1);
+    expect(hashed).toHaveLength(1);
   });
 });

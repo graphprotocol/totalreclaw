@@ -82,7 +82,7 @@ Memory text is encrypted. To search it, each memory is stored with hashed search
 - **Similarity.** Other tags depend on a secret seed. They do not reveal words, but they show which memories are alike, and roughly how much.
 - **Metadata.** Your account address, the number and size of memories, when they are written and deleted, and which memories are exact copies are visible. Older memories, and those written by some current client releases, also carry their importance score in clear.
 
-Keyed word tags are planned. They will protect new writes. Tags already on chain stay there.
+This is what the released versions do. The next release (not released yet) writes keyed tags: a word list does not reverse them. They still show which memories and searches share a tag, and how often. It protects new writes only. Tags already on chain stay there.
 
 Self-hosted mode is not available yet. The same limit will apply to your own server: see the [self-hosted guide](guides/self-hosted-deployment.md#what-your-server-can-see).
 
