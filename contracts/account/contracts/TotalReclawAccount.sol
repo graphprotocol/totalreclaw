@@ -21,7 +21,8 @@ import {ISessionKeys} from "./ISessionKeys.sol";
  *         it by upgrading their proxy, so their address does not change.
  *
  *         The owner signs as before. A session key is added by the owner on the chain and may only
- *         call `execute` / `executeBatch` to its one target, without value, until its end date.
+ *         call `execute` / `executeBatch` to its one target, without value, until its end date,
+ *         and only in an operation that a paymaster pays for.
  *         The list is public (`getSessionKeys`) and a revoked key can never return.
  *
  *         LIMITS: this restricts who may WRITE. It does not protect what a host can read: the vault
@@ -158,7 +159,7 @@ contract TotalReclawAccount is SimpleAccount, ISessionKeys {
     /// @dev A session key signs the raw userOpHash (65 bytes, no EIP-191 prefix). The end date is
     ///      returned to the EntryPoint, which enforces it: validation may not read the block time.
     ///
-    ///      The calls are checked BEFORE the signer is looked up, on purpose. Bundlers estimate
+    ///      The calls and the paymaster are checked BEFORE the signer is looked up, on purpose. Bundlers estimate
     ///      gas with a dummy signature of an unknown signer; it must cost as much as a real one.
     function _validateSessionKey(PackedUserOperation calldata userOp, bytes32 userOpHash)
         private
@@ -168,13 +169,17 @@ contract TotalReclawAccount is SimpleAccount, ISessionKeys {
         if (userOp.signature.length != 65) return SIG_VALIDATION_FAILED;
 
         address target = _onlyTarget(userOp.callData);
+        // A paymaster must pay. Otherwise the account pays the fee, at a price the key chooses.
+        // The EntryPoint reads a zero address as "no paymaster" too.
+        bool sponsored = userOp.paymasterAndData.length >= 20
+            && bytes20(userOp.paymasterAndData[:20]) != bytes20(0);
         (address signer, ECDSA.RecoverError err,) =
             ECDSA.tryRecover(userOpHash, userOp.signature);
         Entry memory entry = _sessionKeyStorage().entries[signer];
 
         if (
             err != ECDSA.RecoverError.NoError || entry.validUntil == 0 || target == address(0)
-                || entry.target != target
+                || entry.target != target || !sponsored
         ) {
             return SIG_VALIDATION_FAILED;
         }

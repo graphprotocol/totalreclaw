@@ -11,6 +11,17 @@ import {SimpleAccountFactory} from "account-abstraction/contracts/samples/Simple
 import {TotalReclawAccount} from "../contracts/TotalReclawAccount.sol";
 import {ISessionKeys} from "../contracts/ISessionKeys.sol";
 
+/// @dev Pays for every operation. Only for this local copy of the chain.
+contract OpenPaymaster {
+    function validatePaymasterUserOp(PackedUserOperation calldata, bytes32, uint256)
+        external
+        pure
+        returns (bytes memory, uint256)
+    {
+        return ("", 0);
+    }
+}
+
 /**
  * @notice Whole operations through the real EntryPoint on a local copy of Gnosis, with the real
  *         account factory and the real staging storage contract. Nothing is broadcast: every
@@ -36,6 +47,7 @@ contract TotalReclawAccountForkTest is Test {
         hex"fffffffffffffffffffffffffffffff0000000000000000000000000000000007aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1c";
 
     TotalReclawAccount internal impl;
+    address internal paymaster;
     address internal owner;
     uint256 internal ownerPriv;
     address internal key;
@@ -49,7 +61,9 @@ contract TotalReclawAccountForkTest is Test {
         (owner, ownerPriv) = makeAddrAndKey("fork-v2-owner");
         (key, keyPriv) = makeAddrAndKey("fork-v2-key");
         account = payable(FACTORY.getAddress(owner, SALT));
-        vm.deal(account, 10 ether); // no paymaster in these tests
+        vm.deal(account, 10 ether);
+        paymaster = address(new OpenPaymaster());
+        ENTRY_POINT.depositTo{value: 10 ether}(paymaster);
     }
 
     // ---- the real, already used account ------------------------------------
@@ -154,6 +168,22 @@ contract TotalReclawAccountForkTest is Test {
         for (uint256 i = 0; i < calls.length; i++) {
             _expectRefused(_op(calls[i]), keyPriv, "AA24 signature error");
         }
+    }
+
+    function test_the_key_cannot_make_the_account_pay() public {
+        _connect();
+        uint256 balance = account.balance;
+        PackedUserOperation memory op = _op(_rawBatch(2));
+        op.paymasterAndData = "";
+        _expectRefused(op, keyPriv, "AA24 signature error");
+        // 52 zero bytes: the EntryPoint reads them as "the account pays" too.
+        op.paymasterAndData = new bytes(52);
+        _expectRefused(op, keyPriv, "AA24 signature error");
+        assertEq(account.balance, balance);
+        assertEq(ENTRY_POINT.balanceOf(account), 0, "nothing moved to the deposit");
+
+        op.paymasterAndData = "";
+        _sendAsOwner(op); // the owner may pay from the account
     }
 
     // ---- the owner is never locked out --------------------------------------
@@ -327,6 +357,8 @@ contract TotalReclawAccountForkTest is Test {
         op.accountGasLimits = bytes32((uint256(1_500_000) << 128) | 1_500_000);
         op.preVerificationGas = 100_000;
         op.gasFees = bytes32((uint256(1 gwei) << 128) | 2 gwei);
+        op.paymasterAndData =
+            abi.encodePacked(paymaster, uint128(100_000), uint128(100_000));
     }
 
     function _send(PackedUserOperation memory op, uint256 priv) internal {
@@ -383,7 +415,9 @@ contract TotalReclawAccountForkTest is Test {
     }
 
     function _sendAsKey(PackedUserOperation memory op) internal {
+        uint256 balance = account.balance;
         _send(op, keyPriv);
+        assertEq(account.balance, balance, "the account paid nothing");
     }
 
     function _expectRefused(PackedUserOperation memory op, uint256 priv, string memory reason)

@@ -55,6 +55,7 @@ contract TotalReclawAccountTest is Test {
 
     address internal constant DATA_EDGE = 0xC445af1D4EB9fce4e1E61fE96ea7B8feBF03c5ca;
     bytes4 internal constant EXECUTE_SEL = 0xb61d27f6;
+    address internal constant PAYMASTER = address(0x9A7);
     bytes4 internal constant EXECUTE_BATCH_SEL = 0x47e1da2a;
 
     function setUp() public {
@@ -117,7 +118,7 @@ contract TotalReclawAccountTest is Test {
     function test_pinned_implementation_create2_address() public pure {
         assertEq(
             _predictImplAddress(TOTAL_RECLAW_ACCOUNT_SALT_V1),
-            0xB0dDFD2E843E55b76d8AAf8219452aEc6A44e1E6,
+            0xae62E9e882E8770f0aBf3853523B30F6E2f6133c,
             "TotalReclawAccount predicted implementation address drifted - update the deployment plan's pinned value if intentional"
         );
     }
@@ -281,6 +282,33 @@ contract TotalReclawAccountTest is Test {
         assertEq(_validate(abi.encodeCall(account.upgradeToAndCall, (address(1), "")), "upgrade"), 1);
         assertEq(_validate(abi.encodeCall(account.withdrawDepositTo, (payable(signer), 1)), "deposit"), 1);
         assertEq(_validate("", "empty"), 1);
+    }
+
+    /// @dev Without a paymaster the account pays the fee, and whoever signs sets its price.
+    function test_key_is_refused_when_the_account_would_pay() public {
+        _add(signer, _end());
+        bytes[3] memory unpaid = [
+            bytes(""),
+            abi.encodePacked(address(0), uint128(0), uint128(0)),
+            abi.encodePacked(bytes19(uint152(1)))
+        ];
+        for (uint256 i = 0; i < unpaid.length; i++) {
+            bytes32 h = keccak256(abi.encode("unpaid", i));
+            PackedUserOperation memory op =
+                _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), _signWithKey(signerPriv, h));
+            op.paymasterAndData = unpaid[i];
+            vm.prank(ENTRY_POINT);
+            assertEq(account.validateUserOp(op, h, 0), 1);
+        }
+    }
+
+    function test_owner_may_pay_from_the_account() public {
+        bytes32 h = keccak256("owner-pays");
+        PackedUserOperation memory op =
+            _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), _signOwnerStyle(ownerPriv, h));
+        op.paymasterAndData = "";
+        vm.prank(ENTRY_POINT);
+        assertEq(account.validateUserOp(op, h, 0), 0);
     }
 
     function test_add_is_owner_only() public {
@@ -981,7 +1009,8 @@ contract TotalReclawAccountTest is Test {
         op.accountGasLimits = 0;
         op.preVerificationGas = 0;
         op.gasFees = 0;
-        op.paymasterAndData = "";
+        // A key is only accepted when a paymaster pays: any non-zero address here.
+        op.paymasterAndData = abi.encodePacked(PAYMASTER, uint128(0), uint128(0));
         op.signature = sig;
     }
 }
