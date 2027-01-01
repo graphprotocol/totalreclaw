@@ -68,6 +68,15 @@ function warnRemovedEnvVars(warn: (msg: string) => void = console.warn): void {
 // exactly once per process.
 warnRemovedEnvVars();
 
+/**
+ * The embedding library (onnxruntime) sends usage reports unless this is set
+ * before it loads. A value that is already set is kept. The library reads it
+ * on the main thread's environment only: set in a worker it has no effect.
+ */
+export function switchOffEmbeddingUsageReports(): void {
+  if (!process.env.ORT_DISABLE_TELEMETRY) process.env.ORT_DISABLE_TELEMETRY = '1';
+}
+
 /** Runtime override for recovery phrase (set by hot-reload after setup). */
 let _recoveryPhraseOverride: string | null = null;
 

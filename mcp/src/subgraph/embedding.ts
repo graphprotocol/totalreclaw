@@ -14,6 +14,8 @@
  * Dependencies: @huggingface/transformers
  */
 
+// Before the library below: see the module.
+import '../ort-usage-reports.js';
 // @ts-ignore - @huggingface/transformers types may not be perfect
 import { AutoTokenizer, AutoModel, env } from '@huggingface/transformers';
 import { existsSync } from 'node:fs';
