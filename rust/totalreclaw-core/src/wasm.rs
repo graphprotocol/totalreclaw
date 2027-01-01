@@ -22,6 +22,8 @@ use crate::reranker;
 use crate::search;
 use crate::store;
 #[cfg(feature = "managed")]
+use crate::session_keys;
+#[cfg(feature = "managed")]
 use crate::userop;
 use crate::wallet;
 // Shared JSON-marshalling helpers behind the KG bindings (also used by the

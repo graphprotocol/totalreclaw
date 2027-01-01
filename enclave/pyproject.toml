@@ -67,7 +67,7 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 110
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "tests", "."]
 
 [tool.ruff.lint]
 # E/F/W: pyflakes + pycodestyle. I: import order. B: bugbear.
@@ -80,4 +80,4 @@ select = ["E", "F", "W", "I", "B", "G", "LOG"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["totalreclaw_enclave", "tests"]
+known-first-party = ["totalreclaw_enclave", "tests", "deploy"]

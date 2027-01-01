@@ -1,0 +1,11 @@
+{
+  "image": "ghcr.io/example/enclave@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "key_provider_id": "3059301306072a8648ce3d020106082a8648ce3d030107034200",
+  "environment": {
+    "ENCLAVE_ENV": "staging",
+    "ENCLAVE_INFERENCE_POLICY_VERSION": "none",
+    "ENCLAVE_MEASUREMENT_ID": "example-1",
+    "ENCLAVE_PUBLIC_URL": "https://enclave-staging.example.org",
+    "ENCLAVE_SPA_ORIGIN": "https://example.totalreclaw-app.pages.dev"
+  }
+}

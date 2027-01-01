@@ -36,6 +36,10 @@ import { loadEmbedder } from './embedder-loader.js';
 import { listLayouts, modelCacheDir, pruneLayouts, quickCacheProbe } from './embedder-cache.js';
 import { retryingOnce } from './retry-once.js';
 import { readPluginVersion } from '../fs-helpers.js';
+import { switchOffEmbeddingUsageReports } from '../config.js';
+
+// This module is the one way to the embedding library, which loads later.
+switchOffEmbeddingUsageReports();
 
 interface ModelConfig {
   /** Semantic model id surfaced to claims via `embedding_model_id`. */

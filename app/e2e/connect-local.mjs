@@ -10,6 +10,9 @@
  *   RELAY_URL=http://127.0.0.1:<port>     the fake relay the server also uses
  *   APP_PORT=5173                         the server needs
  *                                         ENCLAVE_SPA_ORIGIN=http://localhost:<APP_PORT>
+ *   INVITATION_CODES=<code>,<code>        when the server asks for codes
+ *                                         (ENCLAVE_REQUIRE_INVITATION=1): two
+ *                                         unused ones
  *
  *   node e2e/connect-local.mjs
  *
@@ -48,6 +51,8 @@ const CLIENT_ID = "grok";
 const REDIRECT_URI = "https://grok.com/connectors/oauth/callback";
 // The public BIP-39 test vector.
 const PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+const codes = (process.env.INVITATION_CODES ?? "").split(",").filter(Boolean);
 
 let failed = false;
 const out = (m) => console.log(`[connect-local] ${m}`);
@@ -185,6 +190,17 @@ async function connected(who, verifier, label) {
   return got;
 }
 
+/** A new account is asked for a code, when the server asks for codes. */
+async function giveCode(page, label) {
+  if (!codes.length) return;
+  const field = page.getByLabel("Invitation code");
+  const asked = await field.waitFor({ timeout: 60_000 }).then(() => true, () => false);
+  check(`${label}: the server asks for a code`, asked);
+  if (!asked) return;
+  await field.fill(codes.shift());
+  await press(page, "Connect");
+}
+
 async function typePhrase(page) {
   await page.getByLabel("Recovery phrase").fill(PHRASE);
   await press(page, "Connect");
@@ -198,6 +214,7 @@ try {
   let verifier = await startSignIn(first.page);
   check("the page shows the assistant's name", await seen(first.page, "Connect Grok to TotalReclaw"));
   await typePhrase(first.page);
+  await giveCode(first.page, "typed phrase");
   await connected(first, verifier, "typed phrase");
 
   // 2. A new vault, saved with the passkey.
@@ -213,6 +230,7 @@ try {
     if (asked) await label.locator("input").fill(words[Number(asked[1]) - 1]);
   }
   await press(second.page, "Continue");
+  await giveCode(second.page, "new vault");
   await connected(second, verifier, "new vault");
 
   // 3. The vault saved in 2, with one passkey step.
@@ -266,6 +284,11 @@ try {
     });
     check("the assistant's token no longer works", !refresh.ok);
   }
+
+  // 7. The account is invited: after Disconnect it connects again without a code.
+  verifier = await startSignIn(page);
+  await press(page, "Connect with passkey");
+  await connected(second, verifier, "after Disconnect, with no code");
 
   const errors = [...first.errors, ...second.errors];
   check("no page errors", errors.length === 0);

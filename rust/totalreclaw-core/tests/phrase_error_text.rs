@@ -141,10 +141,7 @@ fn valid_bundles() -> Vec<Value> {
     let bundle = derive_bundle_from_mnemonic(VECTOR, 100, "test", ACCOUNT).unwrap();
     let owner: Value = serde_json::from_str(&bundle_to_json(&bundle).unwrap()).unwrap();
     let mut session = owner.clone();
-    let address = session["signing"]["address"].clone();
     session["signing"]["kind"] = json!("session-key");
-    session["signing"]["grant"] =
-        json!({"account": ACCOUNT, "signer": address, "domain": {"chainId": 100}});
     for bundle in [&owner, &session] {
         parse_bundle_v1(&bundle.to_string()).unwrap();
     }

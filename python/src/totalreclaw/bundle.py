@@ -21,7 +21,6 @@ phase2-implementation-spec.md P2-5, "things that will tempt you").
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 import totalreclaw_core
 
@@ -53,21 +52,18 @@ class SigningMaterial:
     ``address``. ``private_key`` is SECRET; treat with the same care as the
     recovery phrase under ``kind == "owner-eoa"``.
 
-    ``grant`` is the raw ``SessionKeyPermissionGrant`` JSON string when
-    ``kind == "session-key"`` (Phase 3; not derivable by this client yet —
-    see ``totalreclaw_core.derive_bundle_from_mnemonic``, which only ever
-    produces ``"owner-eoa"``), else ``None``.
+    ``kind == "session-key"`` is a host's own key that the owner added to the
+    account on the chain (see ``totalreclaw_core.session_key_bundle``).
     """
 
     kind: str
     private_key: bytes
     address: str
-    grant: Optional[str] = None
 
     def __repr__(self) -> str:  # pragma: no cover — trivial
         return (
             f"SigningMaterial(kind={self.kind!r}, address={self.address!r}, "
-            f"private_key=<redacted>, grant=<redacted>)"
+            f"private_key=<redacted>)"
         )
 
     __str__ = __repr__
@@ -144,7 +140,7 @@ def parse_bundle_v1(json_str: str) -> DerivedBundle:
 
     Raises ``ValueError`` on any violation of derived-bundle-v1.md §4.7 —
     unknown ``version``/``schema``, malformed hex, an unknown
-    ``signing.kind``, a ``grant``/no-``grant`` mismatch with ``kind``, or an
+    ``signing.kind``, a member that ``signing`` does not have, or an
     address/private-key mismatch. Delegates entirely to
     ``totalreclaw_core.parse_bundle_v1``.
     """
@@ -160,7 +156,6 @@ def parse_bundle_v1(json_str: str) -> DerivedBundle:
             kind=parsed["signing"]["kind"],
             private_key=parsed["signing"]["private_key"],
             address=parsed["signing"]["address"],
-            grant=parsed["signing"].get("grant"),
         ),
         account=AccountRef(
             smart_account=parsed["account"]["smart_account"],
