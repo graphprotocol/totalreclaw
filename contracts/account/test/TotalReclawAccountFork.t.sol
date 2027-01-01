@@ -287,6 +287,117 @@ contract TotalReclawAccountForkTest is Test {
         _assertDummyCovers(_sizedBatch(15, 2048), "15 x 2 KB");
     }
 
+    // ---- gas numbers for the clients' estimates ------------------------------
+
+    /// @dev A report, not a check: `GAS_REPORT=true forge test --match-test gas_report -vv`.
+    ///      For each operation, the smallest limits the real EntryPoint still accepts with a real
+    ///      signature. What a dummy signature costs beside it is asserted by the test above.
+    function test_gas_report() public {
+        vm.skip(!vm.envOr("GAS_REPORT", false));
+        uint256 created = vm.snapshotState();
+
+        PackedUserOperation memory first = _op(_connectCall(key, _end()));
+        first.initCode = abi.encodePacked(
+            address(FACTORY), abi.encodeCall(FACTORY.createAccount, (owner, SALT))
+        );
+        _report("connect, new account (create + upgrade + add)", first, ownerPriv);
+
+        FACTORY.createAccount(owner, SALT);
+        _report(
+            "connect, existing account (upgrade + add)", _op(_connectCall(key, _end())), ownerPriv
+        );
+        _report("owner save of 15 before the upgrade", _op(_sizedBatch(15, 2048)), ownerPriv);
+
+        vm.revertToState(created);
+        _connect();
+        _report("key save of 1 x 2 KB", _keyOp(_write(new bytes(2048))), keyPriv);
+        _report("key save of 15 x 2 KB (our largest)", _keyOp(_sizedBatch(15, 2048)), keyPriv);
+        _report("key save of 30 x 3.9 KB (bundler limit)", _keyOp(_sizedBatch(30, 3900)), keyPriv);
+        _sendAsKey(_keyOp(_rawBatch(1)));
+        _report(
+            "key save of 1 x 2 KB, counter already used", _keyOp(_write(new bytes(2048))), keyPriv
+        );
+        _report(
+            "key save of 15 x 2 KB, counter already used", _keyOp(_sizedBatch(15, 2048)), keyPriv
+        );
+        _report("owner save of 15 x 2 KB, upgraded", _op(_sizedBatch(15, 2048)), ownerPriv);
+        _report(
+            "revoke",
+            _op(_self(abi.encodeCall(TotalReclawAccount.revokeSessionKey, (key)))),
+            ownerPriv
+        );
+        (address key2,) = makeAddrAndKey("fork-v2-key-2");
+        _report(
+            "add a second key",
+            _op(_self(abi.encodeCall(TotalReclawAccount.addSessionKey, (key2, DATA_EDGE, _end())))),
+            ownerPriv
+        );
+    }
+
+    function _report(string memory label, PackedUserOperation memory op, uint256 priv) internal {
+        emit log(label);
+        emit log_named_uint("  smallest verificationGasLimit", _smallest(op, priv, true));
+        emit log_named_uint("  smallest callGasLimit", _smallest(op, priv, false));
+    }
+
+    /// @dev Bisects one limit; the other stays generous. Every try starts from the same state,
+    ///      with nothing warm.
+    function _smallest(PackedUserOperation memory op, uint256 priv, bool verification)
+        internal
+        returns (uint256 high)
+    {
+        uint256 low = 1_000;
+        high = 3_000_000;
+        while (high - low > 100) {
+            uint256 mid = (low + high) / 2;
+            if (_passes(op, priv, verification ? mid : 2_000_000, verification ? 3_000_000 : mid)) {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+    }
+
+    function _passes(
+        PackedUserOperation memory op,
+        uint256 priv,
+        uint256 verificationGas,
+        uint256 callGas
+    ) internal returns (bool ok) {
+        uint256 state = vm.snapshotState();
+        op.accountGasLimits = bytes32((verificationGas << 128) | callGas);
+        bytes32 h = ENTRY_POINT.getUserOpHash(op);
+        if (priv == ownerPriv) {
+            h = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", h));
+        }
+        op.signature = _sign(priv, h);
+        PackedUserOperation[] memory ops = new PackedUserOperation[](1);
+        ops[0] = op;
+        vm.cool(account);
+        vm.cool(address(impl));
+        vm.cool(address(FACTORY));
+        vm.cool(address(ENTRY_POINT));
+        vm.cool(paymaster);
+        vm.cool(DATA_EDGE);
+        address bundler = makeAddr("bundler");
+        vm.prank(bundler, bundler);
+        vm.recordLogs();
+        try ENTRY_POINT.handleOps(ops, payable(bundler)) {
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            bytes32 done = keccak256(
+                "UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)"
+            );
+            for (uint256 i = 0; i < logs.length; i++) {
+                if (logs[i].emitter == address(ENTRY_POINT) && logs[i].topics[0] == done) {
+                    (, ok,,) = abi.decode(logs[i].data, (uint256, bool, uint256, uint256));
+                }
+            }
+        } catch {
+            ok = false;
+        }
+        vm.revertToState(state);
+    }
+
     // ---- helpers ------------------------------------------------------------
 
     function _assertDummyCovers(bytes memory callData, string memory label) internal {
