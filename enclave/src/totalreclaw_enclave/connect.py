@@ -50,7 +50,7 @@ from totalreclaw_enclave.oauth.http import (
     parse_params,
     read_body,
 )
-from totalreclaw_enclave.oauth.metadata import AUTHORIZE_CONTINUE_PATH
+from totalreclaw_enclave.oauth.metadata import AUTHORIZE_CONTINUE_PATH, issuer
 from totalreclaw_enclave.oauth.sessions import SESSION_PENDING, SESSIONS, ConnectSessions
 from totalreclaw_enclave.rows import Row, SignedRows
 from totalreclaw_enclave.sealing import aad_for
@@ -360,7 +360,7 @@ def _routes(
 def connect_flow(deps: Deps) -> tuple[ConnectFlow, ConnectSessions]:
     sealer = deps.require_sealer()
     rows = SignedRows(sealer, deps.audit)
-    sessions = ConnectSessions(deps.db, deps.clock, rows, deps.audit)
+    sessions = ConnectSessions(deps.db, deps.clock, rows, deps.audit, issuer=issuer(deps.settings))
     flow = ConnectFlow(
         deps.db,
         deps.clock,
