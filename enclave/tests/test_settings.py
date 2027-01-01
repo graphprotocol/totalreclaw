@@ -469,6 +469,55 @@ def test_surrounding_whitespace_is_ignored() -> None:
     assert load_settings({"ENCLAVE_ENV": " dev \n"}).env == "dev"
 
 
+@pytest.mark.parametrize(
+    ("env", "origin"),
+    [
+        ("prod", "https://pr-1.totalreclaw-app.pages.dev"),
+        ("prod", "https://app.totalreclaw.xyz.example"),
+        ("prod", "https://app.totalreclaw.xyz:8443"),
+        ("staging", "https://app.totalreclaw.xyz"),
+        ("staging", "https://totalreclaw-app.pages.dev.example"),
+        ("staging", "https://evil-totalreclaw-app.pages.dev"),
+        ("staging", "http://pr-1.totalreclaw-app.pages.dev"),
+        ("dev", "https://app.totalreclaw.xyz"),
+        ("dev", "http://192.168.1.2:5173"),
+    ],
+)
+def test_the_connect_page_is_on_a_fixed_list(tmp_path: Path, env: str, origin: str) -> None:
+    base = _settings(tmp_path, env)
+    environ = {"dev": {"ENCLAVE_ENV": "dev"}, "staging": staging_env(tmp_path), "prod": prod_env(tmp_path)}[
+        env
+    ]
+    with pytest.raises(SettingsError, match="ENCLAVE_SPA_ORIGIN"):
+        load_settings({**environ, "ENCLAVE_SPA_ORIGIN": origin})
+    with pytest.raises(SettingsError, match="ENCLAVE_SPA_ORIGIN"):
+        dataclasses.replace(base, spa_origin=origin)
+
+
+def test_the_connect_page_is_a_plain_origin(tmp_path: Path) -> None:
+    staging = load_settings(staging_env(tmp_path))
+    for origin in (staging.spa_origin + "/other", staging.spa_origin + "/", staging.spa_origin + ":443"):
+        with pytest.raises(SettingsError, match="ENCLAVE_SPA_ORIGIN"):
+            dataclasses.replace(staging, spa_origin=origin)
+
+
+def test_connect_page_defaults(tmp_path: Path) -> None:
+    prod, staging = prod_env(tmp_path), staging_env(tmp_path)
+    del prod["ENCLAVE_SPA_ORIGIN"], staging["ENCLAVE_SPA_ORIGIN"]
+    assert load_settings(prod).spa_origin == "https://app.totalreclaw.xyz"
+    assert load_settings({"ENCLAVE_ENV": "dev"}).spa_origin == "http://127.0.0.1:5173"
+    with pytest.raises(SettingsError, match="ENCLAVE_SPA_ORIGIN is required"):
+        load_settings(staging)
+
+
+@pytest.mark.parametrize("value", ["0", "366", "-1", "1.5", "a year", "\u0661"])
+def test_the_age_of_a_connection_is_1_to_365_days(value: str) -> None:
+    assert load_settings({"ENCLAVE_ENV": "dev"}).grant_max_age_days == 365
+    assert load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_GRANT_MAX_AGE_DAYS": "30"}).grant_max_age_days == 30
+    with pytest.raises(SettingsError, match="ENCLAVE_GRANT_MAX_AGE_DAYS"):
+        load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_GRANT_MAX_AGE_DAYS": value})
+
+
 @pytest.mark.parametrize("env", ["staging", "prod"])
 @pytest.mark.parametrize(
     ("name", "field", "value"),

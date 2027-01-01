@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 from collections.abc import Callable, Mapping
 from typing import Final
 
@@ -92,6 +93,25 @@ class AuditLogger:
             raise AuditFieldRejected("vault_hasher must return 16 lowercase hex characters")
         return hashed
 
+    def write(
+        self,
+        conn: sqlite3.Connection,
+        event: str,
+        *,
+        vault_id: str | None = None,
+        details: Mapping[str, AuditValue] | None = None,
+    ) -> None:
+        """Write the row on the DB thread, in the caller's transaction (``Database.run``).
+
+        If the row cannot be written, the caller's change is rolled back too.
+        """
+        encoded = validate_audit_record(event, vault_id, details)
+        vault_hash = self.vault_hash(vault_id) if vault_id is not None else None
+        conn.execute(
+            "INSERT INTO audit_log (ts, vault_hash, event, details) VALUES (?, ?, ?, ?)",
+            (self._clock.now(), vault_hash, event, encoded),
+        )
+
     async def record(
         self,
         event: str,
@@ -99,9 +119,5 @@ class AuditLogger:
         vault_id: str | None = None,
         details: Mapping[str, AuditValue] | None = None,
     ) -> None:
-        encoded = validate_audit_record(event, vault_id, details)
-        vault_hash = self.vault_hash(vault_id) if vault_id is not None else None
-        await self._db.execute(
-            "INSERT INTO audit_log (ts, vault_hash, event, details) VALUES (?, ?, ?, ?)",
-            (self._clock.now(), vault_hash, event, encoded),
-        )
+        validate_audit_record(event, vault_id, details)  # refuse before the DB thread is used
+        await self._db.run(lambda conn: self.write(conn, event, vault_id=vault_id, details=details))

@@ -17,6 +17,9 @@ MEMORY_TEXT = "I am allergic to penicillin and my locker combination is kept at 
 # Substrings that must never appear in any log line or audit row.
 SENTINELS = ("abandon", "Zx9Qk2Lm7Np4", "penicillin", "locker")
 
+# A preview page of the vault app.
+STAGING_SPA_ORIGIN = "https://pr-1.totalreclaw-app.pages.dev"
+
 
 def staging_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
     env = {
@@ -28,6 +31,7 @@ def staging_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
         "ENCLAVE_COMPOSE_HASH": "c" * 64,
         "ENCLAVE_OS_IMAGE_HASH": "d" * 64,
         "ENCLAVE_INFERENCE_POLICY_VERSION": "p-1",
+        "ENCLAVE_SPA_ORIGIN": STAGING_SPA_ORIGIN,
     }
     env.update(overrides)
     return env
@@ -39,6 +43,7 @@ def prod_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
         ENCLAVE_ENV="prod",
         ENCLAVE_PUBLIC_URL="https://enclave.totalreclaw.xyz",
         ENCLAVE_NEAR_CONTRACT="enclave.totalreclaw.near",
+        ENCLAVE_SPA_ORIGIN="https://app.totalreclaw.xyz",
     )
     env.update(overrides)
     return env
