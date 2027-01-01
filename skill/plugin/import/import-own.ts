@@ -1142,19 +1142,22 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
   const finished = left === 0 && failed === 0;
   const complete = finished && gone.total === 0;
 
+  const unsure = written.unconfirmed > 0
+    ? ` ${written.unconfirmed} were sent and are not confirmed: they may be stored.`
+    : '';
   let message: string;
   if (written.noModel) {
     message =
       `The search model did not load, so ${left} memories were not stored. ` +
       'Nothing is lost: keep the file and try again when the model has loaded.';
   } else if (written.stopped) {
-    const unsure = written.unconfirmed > 0 ? ` ${written.unconfirmed} are not confirmed.` : '';
-    message = `Not finished: ${written.stored} are stored. ${written.stopped}${unsure}`;
+    message = `Not finished: ${written.stored} are stored. ${written.stopped}`;
   } else if (over > 0) {
     message = `${written.stored} are stored. ${over} do not fit in this month's limit: run the same import after it resets.`;
   } else {
     message = `${written.stored} memories imported.`;
   }
+  message += unsure;
   // The model sentence already says to keep the file.
   const last = closing(finished, gone, sorted.forgotten > 0, written.stored > 0 || written.unconfirmed > 0);
   message += written.noModel ? last.replace(` ${KEEP}`, '') : last;
