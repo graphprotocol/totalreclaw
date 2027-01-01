@@ -438,6 +438,18 @@ describe('a long import goes on in the background', () => {
     expect(waited()).toBe(1_800_000);
   });
 
+  test('a service that stays down before every send ends the run, and the file goes on later', async () => {
+    const down = () => new RelayBusyError(60, 'https://relay.invalid', 503);
+    sendFails = () => Object.assign(down(), { userOpNotSent: true });
+    const at = many(3);
+    expect((await yes(timed(), at)).out).toMatchObject({ stopped: 'unavailable', imported: 0, finished: false });
+    expect(sends).toBe(5);
+    sendFails = null;
+    clearImportTokens();
+    clock += 61_000;
+    expect((await yes(timed(), at)).out).toMatchObject({ complete: true, imported: 3 });
+  });
+
   test.each([
     ['the allowance is used up', () => new Error('quota_exceeded'), 'quota_exceeded'],
     ['this version is too old', () => new ClientTooOld(), 'client_unsupported'],

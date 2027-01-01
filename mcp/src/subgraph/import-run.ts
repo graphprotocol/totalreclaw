@@ -21,7 +21,7 @@ import { ClientTooOld, WriteRejected, refusalIn } from './refused.js';
 import { watchSends } from './import-last-send.js';
 import { addsTo, formOf, Known, type Form, type StoredMemory } from './import-same.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
-import { busyIn } from './relay-busy.js';
+import { busyIn, busyMayHaveArrived } from './relay-busy.js';
 
 /**
  * Bytes of one operation here, more than elsewhere: an import is long. Measured
@@ -41,7 +41,7 @@ const LONGEST_BUSY_WAIT_MS = 65 * 60 * 1000;
 /** A long wait goes in steps, so that a closed app ends it. */
 const WAIT_STEP_MS = 5 * 1000;
 
-export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'failed' | 'unconfirmed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user' | 'refused' | 'other_sending';
+export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'failed' | 'unconfirmed' | 'unavailable' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user' | 'refused' | 'other_sending';
 
 export interface Written {
   stored: number;
@@ -316,6 +316,8 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
   };
   /** Sends in a row that a busy service did not confirm: two end the run. */
   let unsureInARow = 0;
+  /** Answers in a row that the service is down: five end the run. A plain "busy" is not counted. */
+  let downInARow = 0;
   const out: Written = {
     stored: 0, forgottenMeanwhile: 0, notStored: 0, cannotStore: 0, unconfirmed: 0, left: 0,
     forgotten: [], alreadyThere: 0, otherDetails: 0, notConfirmed: 0, promoted: [], leftOut: [],
@@ -524,6 +526,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     if (error === undefined) {
       failures = 0;
       unsureInARow = 0;
+      downInARow = 0;
       continue;
     }
     deps.log(`[import] a batch failed (${shortErrorMessage(error)})`);
@@ -552,6 +555,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
       out.stopped = 'quota_exceeded';
     } else if (busyIn(error)) {
       if (out.unconfirmed > unconfirmedBefore && ++unsureInARow >= 2) out.stopped = 'unconfirmed';
+      else if (busyMayHaveArrived(error) && ++downInARow >= 5) out.stopped = 'unavailable';
       else if (queue.length > 0) {
         await sitOutBusy(busyIn(error)!.retryAfterS);
         if (!stopAsked()) await readAgain();

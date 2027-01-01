@@ -561,6 +561,7 @@ const STOPPED: Record<string, string> = {
   quota_exceeded: "Stopped: this month's limit is reached.",
   failed: 'Stopped after 3 failed tries.',
   unconfirmed: 'Stopped: the service did not confirm the last writes. Try again later.',
+  unavailable: 'Stopped: the service stayed unavailable. Try again later.',
   refused: 'The memory service refused the memories. Try again later.',
   lock_lost: 'Stopped: another program took over the import.',
 };
