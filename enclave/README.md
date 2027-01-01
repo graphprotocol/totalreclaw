@@ -97,6 +97,7 @@ It does not say that the inputs are ours: compare them too. `deploy/staging.exam
 crates and the embedding model are fixed by hash, and the image starts without a download. The workflow
 `enclave-image.yml` builds it on two machines and compares the digests, runs the tests with the packages of the image,
 and starts it from the measured file against a fake machine (`image/try.sh`). It uploads nothing.
+An upload must keep the digest: copy the file as it is (`skopeo copy oci-archive:…`), because `docker push` may pack it again.
 
 To take newer packages, run the command at the top of `image/run.lock` or `image/build.lock`.
 

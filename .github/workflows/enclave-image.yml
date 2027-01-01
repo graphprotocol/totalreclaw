@@ -9,9 +9,7 @@ on:
     branches: [hosted]
   pull_request:
     paths:
-      - 'enclave/image/**'
-      - 'enclave/deploy/**'
-      - 'enclave/pyproject.toml'
+      - 'enclave/**'
       - 'python/pyproject.toml'
       - 'rust/totalreclaw-core/Cargo.*'
       - '.github/workflows/enclave-image.yml'
