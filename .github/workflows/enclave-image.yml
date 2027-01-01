@@ -38,6 +38,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # A computer with another file mask must get the same digest.
+      - if: matrix.copy == 'second'
+        run: chmod -R go-rwx python enclave rust
       - name: Build
         id: build
         run: |

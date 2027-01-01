@@ -104,7 +104,7 @@ class Inputs:
             raise ComposeError("environment values are text without $")
         if environment.get("ENCLAVE_ENV") != "staging":
             raise ComposeError("ENCLAVE_ENV must be staging")
-        if environment.get("ENCLAVE_LOG_LEVEL") == "DEBUG":
+        if environment.get("ENCLAVE_LOG_LEVEL", "").strip().upper() == "DEBUG":
             raise ComposeError("ENCLAVE_LOG_LEVEL must not be DEBUG")
         measured = {
             "ENCLAVE_COMPOSE_HASH": "1" * 64,

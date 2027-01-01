@@ -29,11 +29,13 @@ ADD --checksum=sha256:135405f3479eaebc473e2e78593f2195c7598948a215ee748758def426
 ADD --checksum=sha256:228dca2603b907d673dd99cf89c309c0ca68baeed127416a5e027a48e62b0f49 ${MODEL_URL}/onnx/model_q4.onnx ${MODEL}/onnx/model_q4.onnx
 ADD --checksum=sha256:b5a15487360f5341659480ae4b5ad60028d5f865bd329196ec8d5708bbed3118 ${MODEL_URL}/onnx/model_q4.onnx_data ${MODEL}/onnx/model_q4.onnx_data
 
+# The modes of a checkout differ from computer to computer, and wheels keep them.
 COPY rust/totalreclaw-core rust/totalreclaw-core
-RUN cd rust/totalreclaw-core && maturin build --release --locked --features python-extension -i python3.12 --out /wheels
+RUN chmod -R u=rwX,go=rX rust && cd rust/totalreclaw-core && maturin build --release --locked --features python-extension -i python3.12 --out /wheels
 COPY python python
 COPY enclave enclave
-RUN pip wheel --no-build-isolation --no-deps --wheel-dir /wheels ./python ./enclave \
+RUN chmod -R u=rwX,go=rX python enclave \
+    && pip wheel --no-build-isolation --no-deps --wheel-dir /wheels ./python ./enclave \
     && pip install --no-index --no-deps --no-compile --target /out/app/lib /wheels/*.whl
 
 # - The list of crates that maturin adds has a random id.
@@ -50,7 +52,7 @@ FROM python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6
 COPY --from=build /out/ /
 COPY --from=build --chown=10001:10001 /data/ /
 # ORT_DISABLE_TELEMETRY: onnxruntime reports its use to Microsoft by default.
-ENV PYTHONPATH=/app/lib PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp \
+ENV PYTHONPATH=/app/lib PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONNOUSERSITE=1 HOME=/tmp \
     HF_HOME=/app/hf HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 ORT_DISABLE_TELEMETRY=1
 USER 10001:10001
 WORKDIR /app
