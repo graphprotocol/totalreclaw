@@ -83,21 +83,34 @@ python -m deploy.app_compose make deploy/staging.example.json app-compose.json
 python -m deploy.app_compose check app-compose.json
 ```
 
-The inputs are the image with its digest, the id of the key service and the settings above that may differ. Image
+The inputs are the image with its digest, the private network of the machine's gateway, the id of the key service and
+the settings above that may differ. Image
 registry and host name are only in the inputs. `check` accepts only the exact bytes that `make` makes, so it refuses
-a variable from outside, another start script, public logs, a second container and an image without a digest.
+a variable from outside, another start script, public logs, another container and an image without a digest.
 It does not say that the inputs are ours: compare them too. `deploy/staging.example.json` holds made-up values.
 
 - **Start.** `deploy/init.sh` is part of the file and runs before Docker. It empties Docker's folders at each start, so only what this file names runs. The images are loaded again each time: without the registry the machine does not start.
 - **Data.** The database is in `/dstack/persistent/enclave`, outside Docker's folders, on the encrypted disk.
 - **Limit.** Nothing proves that the disk is the newest one. If an older copy of it comes back, connections that were ended since then are in it again.
 
+## The front door
+
+The measured file has a second container, nginx with `deploy/front.conf`. It gets the certificate itself (TLS-ALPN-01),
+so TLS ends inside the machine and nobody needs a password of the DNS. It limits connections and requests by the
+address that the machine's gateway names, cuts off slow headers, and writes no log of requests. It has no access to the
+socket of the machine or to the data.
+
+The service itself has no route and no DNS to the outside. It reaches only the hosts in `WAYS_OUT` (the relay and the
+public node of the chain), through this container, which reads the name in the TLS greeting and passes the encrypted
+bytes on. A new address that the service needs must be added there, and that changes the measured file.
+
 ## The image
 
 `image/build.sh <file>` builds the image of the staging server into a file and prints its digest. Base images, packages,
 crates and the embedding model are fixed by hash, and the image starts without a download. The workflow
 `enclave-image.yml` builds it on two machines and compares the digests, runs the tests with the packages of the image,
-and starts it from the measured file against a fake machine (`image/try.sh`). It uploads nothing.
+and starts it from the measured file against a fake machine, with a test certificate server and a
+stand-in for the gateway (`image/try.sh`, `image/try_front.py`). It uploads nothing.
 An upload must keep the digest: copy the file as it is (`skopeo copy oci-archive:…`), because `docker push` may pack it again.
 
 To take newer packages, run the command at the top of `image/run.lock` or `image/build.lock`.

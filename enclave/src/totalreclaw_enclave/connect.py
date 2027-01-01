@@ -29,6 +29,7 @@ import sqlite3
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit
@@ -198,20 +199,19 @@ def signer_of(text: str, signature: str) -> str | None:
 
 
 class SignatureChecks:
-    """A check takes some milliseconds of the processor: one at a time."""
+    """One check at a time, in a thread of its own, so no other work holds it up."""
 
     def __init__(self) -> None:
-        self._checking = asyncio.Lock()
+        self._thread = ThreadPoolExecutor(1, "signature-check")
         self._waiting = 0
 
-    async def signer(self, text: str, signature: str, *, most: int) -> str | None:
+    async def signer(self, text: str, signature: str, *, most: int | None = None) -> str | None:
         """Raises ``Refused`` (503) when ``most`` already wait."""
-        if self._waiting >= most:
+        if most is not None and self._waiting >= most:
             raise Refused(503, "busy")
         self._waiting += 1
         try:
-            async with self._checking:
-                return await asyncio.to_thread(signer_of, text, signature)
+            return await asyncio.get_running_loop().run_in_executor(self._thread, signer_of, text, signature)
         finally:
             self._waiting -= 1
 

@@ -29,11 +29,15 @@ json.dump(inputs, open(sys.argv[2], "w"))
 PY
 docker run --rm --volume "$PWD/deploy:/w/deploy:ro" --volume "$work:/work" --workdir /w enclave:built \
   python -m deploy.app_compose make /work/inputs.json /work/app-compose.json
-# The image is not in a registry, so its name is the only thing that changes here.
+# What changes here: the name of the image, which is in no registry, and the certificate server.
 python3 - "$work" <<'PY'
 import json, sys
 inner = json.loads(json.load(open(sys.argv[1] + "/app-compose.json"))["docker_compose_file"])
 inner["services"]["enclave"]["image"] = "enclave:built"
+front = inner["services"]["front"]["environment"]
+real = "https://acme-v02.api.letsencrypt.org/directory;"
+assert real in front["FRONT_CONF"]
+front["FRONT_CONF"] = front["FRONT_CONF"].replace(real, "https://pebble:14000/dir; ssl_verify off;")
 json.dump(inner, open(sys.argv[1] + "/docker-compose.yaml", "w"))
 PY
 
@@ -49,7 +53,7 @@ test ! -e /var/lib/docker/old'
 }
 start_script
 sudo PYTHONPATH="$PWD" "$(command -v python3)" -m tests.fake_machine /var/run/dstack.sock &
-compose=(docker compose --project-name enclave-try --file "$work/docker-compose.yaml")
+compose=(docker compose --project-name enclave-try --file "$work/docker-compose.yaml" --file image/try.compose.yaml)
 trap '"${compose[@]}" logs; "${compose[@]}" down --volumes; sudo pkill -f tests.fake_machine' EXIT
 until [ -S /var/run/dstack.sock ]; do sleep 1; done
 healthy() {
@@ -66,9 +70,22 @@ print(json.load(urllib.request.urlopen(base + "/.well-known/totalreclaw-enclave.
 "${compose[@]}" up --detach
 healthy
 "${compose[@]}" exec -T enclave sh -c 'test "$(id -u)" = 10001 && test -s /data/enclave.sqlite3 && ! touch /app/x 2>/dev/null'
+front=(python3 image/try_front.py 443 enclave-staging.example.org)
+before=$("${front[@]}" certificate)
 sudo touch /dstack/persistent/enclave/from-before
 "${compose[@]}" down --volumes
 start_script
 "${compose[@]}" up --detach
 healthy
 "${compose[@]}" exec -T enclave test -e /data/from-before
+
+echo "== the ways out"
+"${compose[@]}" exec -T enclave python - < image/try_ways_out.py
+
+echo "== the front door"
+test "$before" = "$("${front[@]}" certificate)"
+"${front[@]}"
+if "${compose[@]}" logs front | grep -E "connect/x|192\.0\.2"; then
+  echo "the front door wrote a path or an address into its log"
+  exit 1
+fi

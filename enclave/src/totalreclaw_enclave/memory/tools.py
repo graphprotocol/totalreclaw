@@ -22,7 +22,7 @@ from totalreclaw_enclave.memory.answers import failure, own_id, without_stored_t
 from totalreclaw_enclave.memory.embed import Embedder
 from totalreclaw_enclave.memory.refusals import Refusals
 from totalreclaw_enclave.memory.remember import MAX_FACTS, remember
-from totalreclaw_enclave.memory.sessions import CLOSE_WAIT_S, Sessions, VaultSession
+from totalreclaw_enclave.memory.sessions import CLOSE_WAIT_S, NOT_CONNECTED, Sessions, VaultSession
 from totalreclaw_enclave.oauth.grants import live_grants
 from totalreclaw_enclave.rows import SignedRows
 
@@ -92,6 +92,8 @@ class MemoryTools:
                 async with self.sessions.use(call.grant.vault_id) as session:
                     try:
                         answer = await run(session, call.arguments)
+                        if session.ending:  # the vault was stopped or disconnected meanwhile
+                            raise ToolError(NOT_CONNECTED)
                         if "memory.read" not in call.grant.scopes:
                             answer = without_stored_text(answer)
                         return _result(answer)
