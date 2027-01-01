@@ -4,9 +4,9 @@
  * to the device. Key buffers are zeroed here; the bundle and the auth key go
  * to the caller, which passes them to `hand`.
  *
- * For a server with a key of its own the bundle holds no key that signs, and
- * the owner key stays in the handover, in the page, until the server's key is
- * on the account.
+ * For a server with a key of its own the bundle holds no key that signs: it is
+ * the vault keys with the owner's signature on them. The owner key stays in the
+ * handover, in the page, until the server's key is on the account.
  */
 import { getServerUrl, hasAnyMemory, registerSession } from "../api";
 import { getPrfSecret } from "../auth/passkey";
@@ -26,6 +26,7 @@ import {
   sendAdmission,
   sendBundle,
   signAdmission,
+  signVaultKeys,
   type Admission,
   type SendFailure,
   type SendOutcome,
@@ -94,7 +95,7 @@ export async function fromSavedVault(record: VaultRecord, enclave: VerifiedEncla
         const vault = { encryptionKey, dedupKey, authKey: auth, lshSeed, smartAccount, chainId: record.chain_id };
         if (!enclave.sessionKey) return bundleFromKeys({ ...vault, ownerKey });
         signer = ownerKey.slice();
-        return vaultKeysFromKeys(vault);
+        return signVaultKeys(ownerKey, enclave, await vaultKeysFromKeys(vault));
       });
     } catch (e) {
       console.error("TotalReclaw: the saved vault did not open:", String(e).slice(0, 200));
@@ -154,7 +155,7 @@ async function sealedFor(
     smartAccount: keys.walletAddress,
     chainId,
   });
-  return { bundle, ownerKey: ownerKey.slice() };
+  return { bundle: signVaultKeys(ownerKey, enclave, bundle), ownerKey: ownerKey.slice() };
 }
 
 /** For a phrase this page has just made: its vault is empty, so nothing is counted. */

@@ -143,7 +143,9 @@ describe("a server with a key of its own", () => {
       return new Response(JSON.stringify(body));
     }));
     for (const handover of [await fromNewPhrase(PHRASE, 100, enclave), await fromPhrase(PHRASE, 100, enclave)]) {
-      const sent = JSON.parse(new TextDecoder().decode(handover.bundle));
+      const envelope = JSON.parse(new TextDecoder().decode(handover.bundle));
+      expect(Object.keys(envelope).sort()).toEqual(["owner_signature", "v", "vault_keys"]);
+      const sent = JSON.parse(envelope.vault_keys);
       expect(sent.schema).toBe("vault-keys-v1");
       expect(sent.signing).toBeUndefined();
       expect(handover.ownerKey).toHaveLength(32);

@@ -4,7 +4,18 @@ vi.mock("./dcap", () => ({ verifyQuote: vi.fn(), fetchCollateral: vi.fn(async ()
 
 import { verifyQuote } from "./dcap";
 import { runAttestationCheck } from "./check";
-import { continueUrl, parseContinueToken, sendAdmission, sendBundle, signAdmission } from "./send";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { deriveEoaPrivateKey } from "../crypto";
+import {
+  continueUrl,
+  ownerSignedKeys,
+  parseContinueToken,
+  sendAdmission,
+  sendBundle,
+  signAdmission,
+  signVaultKeys,
+} from "./send";
 import {
   buildMockEnclave,
   MOCK_CONTINUE_TOKEN,
@@ -17,6 +28,7 @@ import type { VerifiedEnclave } from "./types";
 
 const TARGET = { cs: MOCK_CS, host: MOCK_HOST };
 const bytes = (s: string) => new TextEncoder().encode(s);
+const text = (b: Uint8Array) => new TextDecoder().decode(b);
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -210,5 +222,36 @@ describe("a server with a key of its own", () => {
   ])("reads %i %s as %s", async (status, error, failure) => {
     const { enclave } = await keyed([new Response(JSON.stringify({ error }), { status })]);
     expect(await sendBundle(enclave, bytes("{}"))).toEqual({ ok: false, failure, status });
+  });
+});
+
+describe("the owner's signature on the vault keys", () => {
+  // The same file holds the server to the same bytes.
+  const vector = JSON.parse(
+    readFileSync(resolve(__dirname, "../../../../tests/parity/fixtures/connect-keys-signature-v1.json"), "utf8"),
+  );
+
+  it("is sealed with the keys as the shared vector says", async () => {
+    const ownerKey = await deriveEoaPrivateKey(vector.phrase);
+    const binding = { server: vector.server, session: vector.session, sessionKey: vector.session_key };
+    const plaintext = ownerSignedKeys(ownerKey, binding, bytes(vector.vault_keys));
+    expect(text(plaintext)).toBe(vector.plaintext);
+  });
+
+  it("takes the server, session and key from the checked server, and wipes the unsigned bytes", async () => {
+    const mock = buildMockEnclave({ sessionKey: `0x${"5A".repeat(20)}` });
+    stubEnclaveFetch(mock);
+    vi.mocked(verifyQuote).mockResolvedValue({ ok: true, value: mock.quoteCheck });
+    const profile = { ...MOCK_PROFILE, accountImplementation: `0x${"12".repeat(20)}` };
+    const r = await runAttestationCheck(TARGET, profile, 1790000000);
+    if (!r.ok) throw new Error(r.error.code);
+    const ownerKey = await deriveEoaPrivateKey(vector.phrase);
+    const unsigned = bytes(vector.vault_keys);
+    const signed = text(signVaultKeys(ownerKey, r.value, unsigned));
+    expect(unsigned.every((b) => b === 0)).toBe(true);
+    const binding = { server: MOCK_HOST, session: MOCK_CS, sessionKey: `0x${"5a".repeat(20)}` };
+    expect(signed).toBe(text(ownerSignedKeys(ownerKey, binding, bytes(vector.vault_keys))));
+    expect(signed).not.toBe(vector.plaintext);
+    expect(() => signVaultKeys(ownerKey, { ...r.value } as VerifiedEnclave, bytes("{}"))).toThrow("nothing was sent");
   });
 });

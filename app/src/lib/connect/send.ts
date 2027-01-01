@@ -5,7 +5,8 @@
  *        {v:1, owner, signature, invitation?} → 204: this account may come
  *   POST https://{host}/connect/{cs}/complete
  *        {v:2, client_pubkey, nonce, ciphertext, payload_type}
- *        payload_type "vault-keys-v1" for a server with a key of its own, else
+ *        payload_type "vault-keys-v1" for a server with a key of its own, with
+ *        the owner's signature sealed in (`ownerSignedKeys`), else
  *        "derived-bundle-v1"
  *        → 200 {"v":1,"continue_token":"<base64url of 32 random bytes>"}
  *   then the browser goes to /oauth/authorize/continue?cs=…&ct=…
@@ -15,8 +16,9 @@
  * vault's keys. Both take only a `VerifiedEnclave`. The continue token stays
  * in memory: never stored, logged or put in an error.
  */
+import { sha256 } from "@noble/hashes/sha256";
 import { b64urlEncode } from "../base64url";
-import { b64urlToBytesStrict } from "./bytes";
+import { b64urlToBytesStrict, toHex } from "./bytes";
 import { assertVerified } from "./check";
 import { enclaveBaseUrl } from "./config";
 import { ownerAddress, personalSign } from "./connections";
@@ -75,6 +77,44 @@ export function signAdmission(ownerKey: Uint8Array, enclave: VerifiedEnclave): A
   const owner = ownerAddress(ownerKey);
   const message = ["totalreclaw-invitation-v1", `server: ${host}`, `session: ${cs}`, `owner: ${owner}`].join("\n");
   return { v: 1, owner, signature: personalSign(ownerKey, message) };
+}
+
+/** What the owner's signature on the vault keys holds them to. */
+export interface KeysBinding {
+  server: string;
+  session: string;
+  /** The server's key for this session. */
+  sessionKey: string;
+}
+
+/**
+ * What is sealed for a server with a key of its own: the `vault-keys-v1` text,
+ * and the owner's signature over this sign-in, that key, the account, the chain
+ * and the hash of the text. `vaultKeys` is consumed. Shared vector:
+ * tests/parity/fixtures/connect-keys-signature-v1.json.
+ */
+export function ownerSignedKeys(ownerKey: Uint8Array, binding: KeysBinding, vaultKeys: Uint8Array): Uint8Array {
+  const vault_keys = new TextDecoder().decode(vaultKeys);
+  const { account } = JSON.parse(vault_keys) as { account: { smart_account: string; chain_id: number } };
+  const message = [
+    "totalreclaw-connect-keys-v1",
+    `server: ${binding.server}`,
+    `session: ${binding.session}`,
+    `key: ${binding.sessionKey.toLowerCase()}`,
+    `account: ${account.smart_account.toLowerCase()}`,
+    `chain: ${account.chain_id}`,
+    `vault-keys-sha256: ${toHex(sha256(vaultKeys))}`,
+  ].join("\n");
+  vaultKeys.fill(0);
+  const owner_signature = personalSign(ownerKey, message);
+  return new TextEncoder().encode(JSON.stringify({ v: 1, vault_keys, owner_signature }));
+}
+
+export function signVaultKeys(ownerKey: Uint8Array, enclave: VerifiedEnclave, vaultKeys: Uint8Array): Uint8Array {
+  assertVerified(enclave);
+  const { target, sessionKey } = enclave;
+  if (!sessionKey) throw new Error("this server has no key of its own");
+  return ownerSignedKeys(ownerKey, { server: target.host, session: target.cs, sessionKey }, vaultKeys);
 }
 
 /**

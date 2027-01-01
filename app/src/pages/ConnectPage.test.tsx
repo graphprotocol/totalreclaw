@@ -977,7 +977,9 @@ describe("a server with a key of its own", () => {
       dataContract: STAGING_PROFILE.dataContract,
       implementation: IMPLEMENTATION,
     });
-    const sent = JSON.parse(server.received[0]);
+    const envelope = JSON.parse(server.received[0]);
+    expect(envelope.owner_signature).toMatch(/^0x[0-9a-f]{130}$/);
+    const sent = JSON.parse(envelope.vault_keys);
     expect(sent.schema).toBe("vault-keys-v1");
     expect(sent.signing).toBeUndefined();
     // The page's copy of the owner key is wiped by then.
