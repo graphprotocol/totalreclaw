@@ -30,7 +30,7 @@ describe('the embedding library usage reports', () => {
     expect(atLoad('')).toBe('1');
   });
 
-  test('a value of the host is kept', () => {
+  test('a value that is set already is not written over here', () => {
     expect(atLoad('true')).toBe('true');
   });
 

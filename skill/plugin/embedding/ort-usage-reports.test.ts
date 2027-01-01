@@ -22,7 +22,7 @@ assert(env[VAR] === '1', 'loading the embedding module sets it, before any model
 const { switchOffEmbeddingUsageReports } = await import('../config.js');
 env[VAR] = 'true';
 switchOffEmbeddingUsageReports();
-assert(env[VAR] === 'true', 'a value of the host is kept');
+assert(env[VAR] === 'true', 'a value that is set already is not written over here');
 env[VAR] = '';
 switchOffEmbeddingUsageReports();
 assert(env[VAR] === '1', 'an empty value counts as unset');

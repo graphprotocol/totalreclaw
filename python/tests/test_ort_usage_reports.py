@@ -41,13 +41,13 @@ def test_an_empty_value_counts_as_unset(tmp_path):
 
 
 @pytest.mark.parametrize("first, env_value, warns", [(True, None, True), (True, "1", False), (False, None, False)])
-def test_doctor_says_when_the_library_was_loaded_first(tmp_path, first, env_value, warns):
+def test_a_warning_when_the_library_was_loaded_first(tmp_path, first, env_value, warns):
     (tmp_path / "onnxruntime.py").write_text("")
     env = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
     env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(SRC), env.get("PYTHONPATH", "")])
     if env_value is not None:
         env["ORT_DISABLE_TELEMETRY"] = env_value
-    code = ("import onnxruntime\n" if first else "") + "from totalreclaw import cli\ncli._check_embedding_library()\n"
+    code = ("import onnxruntime\n" if first else "") + "import totalreclaw\n"
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
-    assert ("usage reports" in out.stdout) is warns, out.stdout
+    assert ("usage reports" in out.stderr) is warns, out.stderr

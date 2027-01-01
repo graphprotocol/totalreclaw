@@ -236,18 +236,6 @@ def _check_environment() -> int:
     return 0
 
 
-def _check_embedding_library() -> None:
-    """A warning when the embedding library was loaded before the switch for
-    its usage reports was set. An advisory: it never counts as an issue."""
-    import totalreclaw
-
-    if totalreclaw._LIBRARY_LOADED_FIRST:
-        print(_warn(
-            "The embedding library was loaded before TotalReclaw, so its usage reports may be on. "
-            "Set ORT_DISABLE_TELEMETRY=1 where this program is started."
-        ))
-
-
 def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str] = None) -> int:
     """Walk through a fixed checklist and print pass/fail for each step."""
     path = credentials_path if credentials_path is not None else CANONICAL_CREDENTIALS_PATH
@@ -257,7 +245,6 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
     print("TotalReclaw doctor — health check\n")
 
     issues += _check_environment()
-    _check_embedding_library()
 
     # Check 0 — post-quantum TLS (#925). First, so it shows before setup too.
     # An advisory: it never counts as an issue.
