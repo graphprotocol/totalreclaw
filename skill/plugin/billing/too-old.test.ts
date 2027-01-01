@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 
 import { probeWrites, submitFactOnChain } from '../subgraph/subgraph-store.js';
-import { rpcWithRetry } from './relay.js';
+import { relayFetch, rpcWithRetry } from './relay.js';
 import { isDroppedWrite, noteRelayResponse, noteWriteRefused, noteWriteSent, writesDown, readsRefused, relayTooOld, TOO_LARGE, UNREADABLE_WRITE, refusalsSoFar } from './too-old.js';
 
 const answer = (status: number, error_code?: string) => new Response(JSON.stringify({ error_code }), { status });
@@ -44,6 +44,25 @@ for (const [code, message] of [['payload_too_large', TOO_LARGE], ['payload_undec
   await assert.rejects(rpcWithRetry({ url: bundler, headers: {}, method: 'pm_sponsorUserOperation', params: [] }), { message });
 }
 assert.equal(relayTooOld(), false);
+// The same through `relayFetch`: it passes the body on, and when it was sent.
+noteWriteSent();
+const send = (body: string) => relayFetch({ url: bundler, method: 'POST', body });
+const userOp = JSON.stringify({ method: 'eth_sendUserOperation', params: [{ callData: '0x' }] });
+await noteRelayResponse(answer(426, 'client_unsupported'), bundler);
+assert.equal(relayTooOld(), true);
+globalThis.fetch = (async () => answer(200)) as typeof fetch;
+await send(userOp);
+assert.equal(relayTooOld(), false);
+let release = () => {};
+globalThis.fetch = (async () => {
+  await new Promise<void>((r) => { release = r; });
+  return answer(200);
+}) as typeof fetch;
+const early = send(userOp);
+await noteRelayResponse(answer(426, 'client_unsupported'), bundler);
+release();
+await early;
+assert.equal(relayTooOld(), true);
 // The question before an import holds no write: a relay that cannot read it
 // says nothing about writes.
 globalThis.fetch = (async () => answer(400, 'payload_undecodable')) as typeof fetch;
