@@ -77,7 +77,7 @@ class TdxAttestor:
         quote, event_log = hex_bytes(answer.get("quote")), answer.get("event_log")
         if report_data not in quote or not isinstance(event_log, str):
             raise MachineError("the machine gave a quote over something else")
-        return Quote(quote, event_log)
+        return Quote(bytes(quote), event_log)
 
     async def collateral(self) -> Mapping[str, str] | None:
         """The page gets it from a public service."""

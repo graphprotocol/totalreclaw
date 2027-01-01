@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import socket
+import sqlite3
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -17,10 +21,18 @@ from totalreclaw_enclave import machine as machine_module
 from totalreclaw_enclave.attestation import AttestorError, TdxAttestor, attestor_for
 from totalreclaw_enclave.machine import Machine, MachineError, with_identity
 from totalreclaw_enclave.sealing import DstackRootProvider, RootProviderError, root_provider_for
+from totalreclaw_enclave.service import service_app
 from totalreclaw_enclave.settings import Settings, load_settings
 from totalreclaw_enclave.wellknown import ENCLAVE_DOC_PATH
 
 HASHES = ("ENCLAVE_COMPOSE_HASH", "ENCLAVE_OS_IMAGE_HASH")
+# The answer of a real machine, from the tests of dstack itself.
+RECORDED = (
+    Path(__file__)
+    .resolve()
+    .parents[2]
+    .joinpath("app", "src", "lib", "connect", "__fixtures__", "dstack-getquote-tdx-lite.json")
+)
 
 
 @pytest.fixture
@@ -52,6 +64,13 @@ def test_a_hash_that_somebody_sets_is_refused(box: FakeMachine, tmp_path: Path, 
     assert box.seen == []
 
 
+def test_spaces_around_the_environment_change_nothing(box: FakeMachine, tmp_path: Path) -> None:
+    env = staging_env(tmp_path) | {"ENCLAVE_ENV": " staging "}
+    with pytest.raises(MachineError):
+        with_identity(env)
+    assert load_settings(with_identity(without_hashes(env))).compose_hash == COMPOSE_HASH
+
+
 def test_dev_asks_no_machine(box: FakeMachine) -> None:
     assert with_identity({"ENCLAVE_ENV": "dev"}) == {"ENCLAVE_ENV": "dev"}
     assert box.seen == []
@@ -74,6 +93,15 @@ async def test_a_quote_is_over_the_data_that_was_asked_for(box: FakeMachine, sta
     assert await attestor.collateral() is None
     with pytest.raises(AttestorError):
         await attestor.quote(data[:63])
+
+
+async def test_the_answer_of_a_real_machine_is_read(box: FakeMachine, staging: Settings) -> None:
+    recorded = json.loads(RECORDED.read_text())
+    box.changed["GetQuote"] = recorded
+    quote = await attestor_for(staging).quote(bytes.fromhex(recorded["report_data"]))
+    assert quote.quote.hex() == recorded["quote"] and quote.event_log == recorded["event_log"]
+    with pytest.raises(MachineError):
+        await attestor_for(staging).quote(bytes(range(64)))
 
 
 @pytest.mark.parametrize(
@@ -116,6 +144,13 @@ async def test_another_root_is_refused(box: FakeMachine, staging: Settings, chan
         await root_provider_for(staging).get_root()
 
 
+@pytest.mark.parametrize("name", ["root_epoch", "app_epoch", "key"])
+async def test_a_root_without_its_epochs_is_refused(box: FakeMachine, staging: Settings, name: str) -> None:
+    box.left_out = (name,)
+    with pytest.raises(MachineError):
+        await root_provider_for(staging).get_root()
+
+
 async def test_production_takes_no_root_from_the_key_service(
     box: FakeMachine, tmp_path: Path, dev_settings: Settings
 ) -> None:
@@ -137,6 +172,31 @@ async def test_trouble_with_the_socket_has_a_fixed_text(box: FakeMachine, tmp_pa
     assert "secret-detail" not in str(refused.value) and refused.value.__cause__ is None
     with pytest.raises(MachineError):
         await Machine(tmp_path / "none.sock").call("Info", {})
+
+
+async def test_a_machine_that_does_not_answer_is_given_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(machine_module, "TIMEOUT_S", 0.1)
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder, socket.socket(socket.AF_UNIX) as silent:
+        path = Path(folder, "silent.sock")
+        silent.bind(str(path))
+        silent.listen()
+        with pytest.raises(MachineError):
+            await Machine(path).call("Info", {})
+        with pytest.raises(MachineError):
+            Machine(path).identity()
+
+
+def test_without_a_root_nothing_starts_and_nothing_is_written(
+    box: FakeMachine, tmp_path: Path, staging: Settings
+) -> None:
+    box.changed["GetKey"] = {"key": "00" * 32}
+    app = service_app(staging, root_provider_for(staging), attestor_for(staging))
+    with pytest.raises(MachineError), TestClient(app):
+        pass
+    with sqlite3.connect(staging.db_path) as db:
+        assert db.execute("SELECT count(*) FROM enclave_root").fetchone() == (0,)
 
 
 def test_staging_starts_with_the_machine(
