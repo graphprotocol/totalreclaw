@@ -2,6 +2,8 @@
 
 You can take all your memories with you at any time, as JSON or Markdown.
 
+> **Updating to the launch release (not released yet)?** You must export before the service moves. Follow [Update to the launch release](update-to-launch-release.md).
+
 **The exported file is readable text. It is not encrypted.** Anyone who can read it can read your memories. Keep it where only you can read it, and delete it when you no longer need it.
 
 ## In an MCP app (Claude Desktop, Claude Code, Cursor, Codex and others)
