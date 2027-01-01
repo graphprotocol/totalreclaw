@@ -1,7 +1,7 @@
 """``python -m totalreclaw_enclave`` wires sealing (ENC-3).
 
-The entry point refuses to boot without a root provider (staging and prod
-until ENC-11), registers the sealing subsystem first, and keys the audit
+The entry point refuses to boot without its machine (staging) or a root provider
+(prod, until ENC-11), registers the sealing subsystem first, and keys the audit
 ``vault_hash`` from the root. ``uvicorn.run`` is replaced so no server starts.
 """
 
@@ -16,6 +16,7 @@ from starlette.testclient import TestClient
 
 from tests.support import VAULT_A, staging_env
 from totalreclaw_enclave import __main__ as entry
+from totalreclaw_enclave import machine
 from totalreclaw_enclave.audit import unkeyed_vault_hash
 from totalreclaw_enclave.deps import Deps
 from totalreclaw_enclave.sealing import DevRootProvider, EnclaveSealer
@@ -36,14 +37,17 @@ def test_main_refuses_to_boot_with_a_client_setting(
     assert "TOTALRECLAW_RECOVERY_PHRASE" in err and "SENTINELVALUE" not in err
 
 
-def test_main_refuses_to_boot_without_a_root_provider(
+def test_main_refuses_to_boot_without_the_machine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     for name, value in staging_env(tmp_path).items():
         monkeypatch.setenv(name, value)
+    for name in ("ENCLAVE_COMPOSE_HASH", "ENCLAVE_OS_IMAGE_HASH"):
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(machine, "SOCKET", tmp_path / "no.sock")
     monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: pytest.fail("uvicorn must not start"))
     assert entry.main() == 2
-    assert "ENC-11" in capsys.readouterr().err
+    assert "dstack socket" in capsys.readouterr().err
     assert not (tmp_path / "staging.sqlite3").exists()
 
 

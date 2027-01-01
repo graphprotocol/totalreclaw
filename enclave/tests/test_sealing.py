@@ -99,8 +99,6 @@ def test_dev_root_is_refused_outside_dev(
     settings = load_settings(env_builder(tmp_path))
     with pytest.raises(RootProviderError, match="unless ENCLAVE_ENV=dev"):
         DevRootProvider(settings)
-    with pytest.raises(RootProviderError, match="ENC-11"):
-        root_provider_for(settings)
 
 
 async def test_sealer_fetches_the_root_lazily_once_and_wipes_the_buffer() -> None:
@@ -310,9 +308,18 @@ def test_sealing_lifespan_refuses_the_dev_root_outside_dev(
 ) -> None:
     staging = load_settings(staging_env(tmp_path))
     app, _deps, sealer = _sealed_app(staging, clock, DevRootProvider(dev_settings))
-    with pytest.raises(RootProviderError, match="unless ENCLAVE_ENV=dev"), TestClient(app):
+    with pytest.raises(RootProviderError, match="this kind of root"), TestClient(app):
         pass
     assert not sealer.ready
+
+
+def test_production_refuses_the_root_of_the_key_service(tmp_path: Path, clock: FixedClock) -> None:
+    provider = FixedRootProvider()
+    provider.kind = "dstack-kms"
+    app, _deps, sealer = _sealed_app(load_settings(prod_env(tmp_path)), clock, provider)
+    with pytest.raises(RootProviderError, match="this kind of root"), TestClient(app):
+        pass
+    assert provider.handed_out == [] and not sealer.ready
 
 
 class SpoofedDevRootProvider:
