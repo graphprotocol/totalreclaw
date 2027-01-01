@@ -66,8 +66,7 @@ const TEST_MNEMONIC =
   'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const CHAIN_ID = 100n; // Gnosis mainnet, single-chain policy
 const PROVISIONED_BY = 'local-migration';
-// Reuses the same fixture Smart Account as
-// tests/parity/fixtures/generate-session-key-grant-v1.ts — not derived from
+// A made-up Smart Account, not derived from
 // TEST_MNEMONIC (this crate has no CREATE2 helper; smart_account is a
 // required caller-supplied argument — see bundle.rs's module doc).
 const SMART_ACCOUNT = '0x2c0CF74B2b76110708CA431796367779e3738250';

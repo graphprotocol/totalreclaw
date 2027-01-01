@@ -255,7 +255,7 @@ Add the fixture reject case **"empty sid"** (§4.5) so `test_reject_empty_sid` k
 |---|---|
 | Pairing | `rust/totalreclaw-core/src/pair_seal.rs` (new); the three adapters; `python/src/totalreclaw/pair/remote_client.py`, `http_server.py`, `completion_sidecar.py`; `mcp/src/pair-remote-client.ts`, `mcp/src/tools/pair.ts`; both local pages' inline JS |
 | Outer protobuf | `rust/totalreclaw-core/src/protobuf.rs`; `python/src/totalreclaw/protobuf.py`; `client/src/api/protobuf.ts`; the subgraph mapping that decodes it (`subgraph/src/`) |
-| ABI and UserOps | `rust/totalreclaw-core/src/userop.rs`; `python/src/totalreclaw/userop.py`; `python/src/totalreclaw/grant.py`; `app/src/lib/userop.ts`, `app/src/lib/bundler.ts`; `TotalReclawAccount.sol` `_tryDecodeInstallSig`, `_isCallDataInScope`, `_decodeExecuteBatch` |
+| ABI and UserOps | `rust/totalreclaw-core/src/userop.rs`; `python/src/totalreclaw/userop.py`; `app/src/lib/userop.ts`, `app/src/lib/bundler.ts`; `TotalReclawAccount.sol` `_tryDecodeInstallSig`, `_isCallDataInScope`, `_decodeExecuteBatch` |
 | Credentials | `rust/totalreclaw-core/src/bundle.rs` (`parse_bundle_v1`, `validate_bundle_v1`); `mcp/src/subgraph/credentials.ts`; `python/src/totalreclaw/credentials_wrap.py`, `credential_provider.py`; `skill/plugin/keychain-marker.ts` |
 | Encodings | `rust/totalreclaw-core/src/embedding_codec.rs` and the TS/Python fallbacks; fact ids (`fact_id.rs`, `app/src/lib/factId.ts`); hex and base64 helpers in every adapter |
 | Key derivation glue | `mcp/src/subgraph/crypto.ts`; `skill/plugin/crypto/vault-crypto.ts:59-140`; `app/src/lib/crypto.ts`; `app/src/lib/auth/wrap.ts`, `passkey.ts` |

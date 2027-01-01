@@ -23,6 +23,7 @@
 //! - [`wallet`] — Ethereum wallet derivation (BIP-44 + Keccak256)
 //! - [`account_address`] — The Smart Account address of an owner (CREATE2)
 //! - [`userop`] — ERC-4337 v0.7 UserOp building + signing (feature: `managed`)
+//! - [`session_keys`] — Session keys of the account: calls, reads, signature (feature: `managed`)
 //! - [`login`] — Owner-signed sign-in to the managed relay (feature: `managed`)
 //! - [`enclave_seal`] — Sealing keys of the remote MCP service: one root, one key per purpose (no WASM binding)
 //! - [`hotcache`] — Generic in-memory hot cache for semantic query dedup (no WASM binding)
@@ -89,6 +90,8 @@ pub mod search;
 pub mod login;
 #[cfg(feature = "managed")]
 pub mod userop;
+#[cfg(feature = "managed")]
+pub mod session_keys;
 pub mod same_fact_judge;
 pub mod write_gate;
 

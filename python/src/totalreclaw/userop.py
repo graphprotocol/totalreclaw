@@ -35,18 +35,13 @@ import threading
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional, Union
+from typing import Any, Callable, NamedTuple, Optional, Union
 
 import httpx
 from eth_hash.auto import keccak
 
 import totalreclaw_core
 
-from .grant import (
-    SessionKeyPermissionGrant,
-    encode_install_signature,
-    sign_digest,
-)
 from .relay_login import RelayLogin, as_login
 from .unreachable import UnusableAnswer, ask, stop_if_silent
 from .relay import (
@@ -59,9 +54,6 @@ from .relay import (
     RelayPayloadRefused,
     bundler_route,
 )
-
-if TYPE_CHECKING:
-    from .relay import RelayClient
 
 logger = logging.getLogger(__name__)
 
@@ -323,7 +315,7 @@ def drop_account(sender: str, *, give_up: bool = False) -> Optional[str]:
             if queued:
                 raise AccountNotSettledError("a queued fact of this account is not saved")
         _sender_submission_locks.pop(key, None)
-        for table in (_pending, _stale, _landed_floor, _DATA_EDGE_REFRESHERS):
+        for table in (_pending, _stale, _landed_floor, _DATA_EDGE_REFRESHERS, _session_counters):
             table.pop(key, None)
         _sender_deployed.discard(key)
         if pending_store is not None:
@@ -890,18 +882,72 @@ async def _eth_get_code(
     )
 
 
+class SessionKey(bytes):
+    """The private key of a session key, where an owner key would be passed. It
+    signs the UserOp hash as it is, on the key's own nonce counter, and never
+    creates the account."""
+
+    def __repr__(self) -> str:
+        return "SessionKey(<redacted>)"
+
+
+class SessionKeyInactiveError(RuntimeError):
+    """The account no longer takes this key: it ended or was revoked."""
+
+
+#: account -> address of the session key whose nonce counter its writes use
+_session_counters: dict[str, str] = {}
+
+
+def use_session_key(sender: str, key_address: str) -> None:
+    """Writes of *sender* use the counter of this session key from now on."""
+    key = sender.lower()
+    if _session_counters.get(key, "").lower() != key_address.lower():
+        _landed_floor.pop(key, None)  # it was a number of another counter
+    _session_counters[key] = key_address
+
+
+async def session_key_active(
+    http: httpx.AsyncClient,
+    account: str,
+    key_address: str,
+    chain_id: int,
+    data_edge_address: str,
+) -> bool:
+    """Whether the account takes writes of this key to this contract, as the chain
+    says now. An account without the key list answers ``False``; a failed read
+    raises."""
+    data = "0x" + bytes(totalreclaw_core.encode_get_session_key(key_address)).hex()
+    try:
+        answer = await _eth_call(http, _rpc_url_for_chain(chain_id), account, data)
+        return totalreclaw_core.session_key_is_valid(
+            bytes.fromhex(answer[2:]), data_edge_address, int(time.time())
+        )
+    except ValueError:
+        return False
+
+
 async def get_nonce(
     http: httpx.AsyncClient,
     sender: str,
     chain_id: int,
     block: Optional[int] = None,
+    key_of: Optional[int] = None,
 ) -> int:
     """Get the next nonce for a Smart Account from the EntryPoint.
 
     Uses ``eth_call`` to ``EntryPoint.getNonce(sender, 0)`` via a public RPC.
     ``block`` pins the read to one block number (default: ``"latest"``).
+    ``key_of`` is a nonce whose counter is read instead of the one in use.
     """
-    calldata = f"0x{GET_NONCE_SELECTOR}{_pad32(sender)}{_encode_uint256(0)}"
+    if key_of is None:
+        counter = _session_counters.get(sender.lower())
+    else:
+        counter = "0x%040x" % (key_of >> 64) if key_of >> 64 else None
+    if counter is None:
+        calldata = f"0x{GET_NONCE_SELECTOR}{_pad32(sender)}{_encode_uint256(0)}"
+    else:
+        calldata = "0x" + bytes(totalreclaw_core.encode_session_nonce_call(sender, counter)).hex()
     rpc_url = _rpc_url_for_chain(chain_id)
     if block is None:
         result = await _eth_call(http, rpc_url, ENTRYPOINT_V07, calldata)
@@ -1140,7 +1186,7 @@ async def _fate_once(
     #    fake "dead".
     try:
         block = await _eth_block_number(http, ctx.rpc_url)
-        chain_nonce = await get_nonce(http, ctx.sender, ctx.chain_id, block=block)
+        chain_nonce = await get_nonce(http, ctx.sender, ctx.chain_id, block=block, key_of=nonce)
     except Exception as e:
         if _is_shutdown_error(e):
             raise
@@ -1222,7 +1268,9 @@ def _apply_executed(
     sender: str, nonce: int, carried_factory: bool, success: Optional[bool]
 ) -> None:
     """Chain evidence that an op at ``nonce`` executed."""
-    _raise_floor(sender, nonce + 1)
+    counter = _session_counters.get(sender.lower())
+    if nonce >> 64 == (int(counter, 16) if counter else 0):
+        _raise_floor(sender, nonce + 1)
     if carried_factory or nonce > 0:
         # An executed op (even one whose inner call reverted) that carried the
         # factory deployed the account; any executed op above nonce 0 implies it.
@@ -1620,6 +1668,7 @@ async def _build_sign_send(
     send_fail_msg: str,
     att: dict,
     fact_ids: Optional[list[str]] = None,
+    data_edge_address: Optional[str] = None,
 ) -> str:
     """Steps 4-8 of the write: build, gas price, sponsor, sign, send.
 
@@ -1636,6 +1685,8 @@ async def _build_sign_send(
         "signature": _STUB_SIGNATURE,
     }
 
+    if not is_deployed and isinstance(eoa_private_key, SessionKey):
+        raise SessionKeyInactiveError("The account has no code. Connect again.")
     if not is_deployed:
         user_op["factory"] = SIMPLE_ACCOUNT_FACTORY
         user_op["factoryData"] = encode_factory_data(eoa_address)
@@ -1681,7 +1732,14 @@ async def _build_sign_send(
 
     # Hash and sign with the EOA key (Rust core; EIP-191 prefix applied there).
     user_op_hash = compute_user_op_hash(user_op, ENTRYPOINT_V07, ctx.chain_id)
-    user_op["signature"] = sign_user_op_hash(user_op_hash, eoa_private_key)
+    if isinstance(eoa_private_key, SessionKey):
+        signed = totalreclaw_core.sign_session_userop(
+            json.dumps({**user_op, "signature": "0x"}), ENTRYPOINT_V07, ctx.chain_id,
+            data_edge_address, bytes(eoa_private_key),
+        )
+        user_op["signature"] = "0x" + bytes(signed).hex()
+    else:
+        user_op["signature"] = sign_user_op_hash(user_op_hash, eoa_private_key)
     local_hash = "0x" + user_op_hash.hex()
     att["hash"] = local_hash
     # The block the op can first land in: fate lookups scan logs from here.
@@ -2048,7 +2106,7 @@ async def _submit_userop_once(
                         eoa_address=eoa_address, eoa_private_key=eoa_private_key,
                         call_data=call_data, nonce=nonce, is_deployed=is_deployed,
                         sponsor_fail_msg=sponsor_fail, send_fail_msg=send_fail, att=att,
-                        fact_ids=facts,
+                        fact_ids=facts, data_edge_address=data_edge_address,
                     )
                     sends += 1
                     sent = True
@@ -2096,6 +2154,22 @@ async def _submit_userop_once(
                         stage, nonce, chain_nonce, not is_deployed, att.get("hash"),
                         builds, _MAX_BUILD_ATTEMPTS, err_str[:200],
                     )
+                    # --- the account may have stopped taking the session key -
+                    ended = False
+                    if isinstance(eoa_private_key, SessionKey) and ("AA22" in err_str or "AA24" in err_str):
+                        try:
+                            ended = not await session_key_active(
+                                http, sender, _session_counters[key], chain_id, data_edge_address
+                            )
+                        except Exception as read:  # not known: the refusal stands as it is
+                            if _is_shutdown_error(read):
+                                raise
+                            logger.warning("session key read failed (%s)", type(read).__name__)
+                    if ended:
+                        refused = "This connection has ended. Connect again."
+                        if in_flight and not gone_confirmed:
+                            raise _ambiguous(f"An earlier send may have been stored. {refused}") from e
+                        raise SessionKeyInactiveError(refused) from e
                     # --- send stage: is the conflict OUR OWN op? ------------
                     if stage == "send":
                         ours_known = _is_already_known(err_str)
@@ -2456,175 +2530,3 @@ async def build_and_send_userop_batch(
         confirm="receipt", profile=profile, deadline_s=deadline_s,
         fact_ids=fact_ids, on_lost=on_lost,
     )
-
-
-
-# ---------------------------------------------------------------------------
-# Session-key signing (cred-8 — spec §4.3)
-# ---------------------------------------------------------------------------
-
-
-def sign_userop_with_session_key(
-    user_op: dict,
-    session_priv_key: bytes,
-    entry_point: str,
-    chain_id: int,
-    include_grant: bool = False,
-    grant: Optional[SessionKeyPermissionGrant] = None,
-) -> bytes:
-    """Build the v0.7 UserOp signature for a session-key-only signer.
-
-    Two output shapes, selected by ``include_grant``:
-
-    - ``include_grant=False`` (steady state): raw 65-byte ECDSA over the
-      EntryPoint UserOp hash. The session signer must already be installed
-      in the account (``TotalReclawAccount``, lazy-installed by an earlier UserOp).
-    - ``include_grant=True`` (first UserOp post-pair): ``abi.encode(
-      PermissionGrant, ecdsaSig)`` matching ``TotalReclawAccount._decodeInstallSig``.
-      The module installs the entry on first encounter and validates the
-      current call's scope.
-
-    Unlike :func:`sign_user_op_hash` (which applies the EIP-191
-    ``\\x19Ethereum Signed Message:\\n32`` prefix used by SimpleAccount's
-    legacy validator), this function signs the userOpHash raw — matching
-    ``TotalReclawAccount._recoverEcdsa(userOpHash, sig)`` exactly.
-
-    Parameters
-    ----------
-    user_op : dict
-        Fully-built UserOp (sender, nonce, callData, gas limits, paymaster
-        fields). The ``signature`` field is ignored — pass any placeholder.
-    session_priv_key : bytes
-        32-byte secp256k1 private key of the session signer.
-    entry_point : str
-        ERC-4337 EntryPoint address used for the hash computation
-        (typically :data:`ENTRYPOINT_V07`).
-    chain_id : int
-        EVM chain id used for hash computation. MUST match the chain the
-        UserOp targets and (if ``include_grant=True``) ``grant.chain_id``.
-    include_grant : bool
-        Whether to wrap the ECDSA sig with the install-grant payload.
-    grant : SessionKeyPermissionGrant, optional
-        Required when ``include_grant=True``. MUST already carry a
-        ``master_signature`` (call :meth:`SessionKeyPermissionGrant.sign`
-        first). The module rejects mismatched ``signer`` / ``account`` /
-        ``chain_id`` / ``verifyingContract`` — caller is responsible for
-        consistency.
-
-    Returns
-    -------
-    bytes
-        Raw signature bytes ready to drop into ``user_op["signature"]``
-        (hex-encode with ``"0x" + sig.hex()`` if assigning to JSON).
-    """
-    if len(session_priv_key) != 32:
-        raise ValueError(
-            f"session_priv_key must be 32 bytes; got {len(session_priv_key)}"
-        )
-
-    user_op_hash = compute_user_op_hash(user_op, entry_point, chain_id)
-    ecdsa_sig = sign_digest(user_op_hash, session_priv_key)
-
-    if not include_grant:
-        return ecdsa_sig
-
-    if grant is None:
-        raise ValueError("grant is required when include_grant=True")
-    if grant.chain_id != chain_id:
-        raise ValueError(
-            f"grant.chain_id ({grant.chain_id}) != userOp chain_id ({chain_id})"
-        )
-    if len(grant.master_signature) != 65:
-        raise ValueError(
-            "grant.master_signature must be set before include_grant=True"
-        )
-    return encode_install_signature(grant, ecdsa_sig)
-
-
-# ---------------------------------------------------------------------------
-# Subgraph helper — confirm the lazy install landed before dropping the grant
-# ---------------------------------------------------------------------------
-
-
-# Standard TheGraph entity-collection name for ``TotalReclawAccount``'s
-# ``SessionKeyInstalled(address indexed signer, uint256 nonce)`` event (the
-# emitting contract is the account, so the subgraph derives ``account`` from
-# the event address). The subgraph indexing of this event is open per
-# spec §11.Q4 — when the subgraph ships, this name is the contract.
-_SESSION_KEY_INSTALLED_QUERY: str = (
-    "query SessionKeyInstalled($account: Bytes!, $signer: Bytes!) {\n"
-    "  sessionKeyInstalleds(\n"
-    "    where: { account: $account, signer: $signer }\n"
-    "    first: 1\n"
-    "  ) {\n"
-    "    id\n"
-    "    nonce\n"
-    "  }\n"
-    "}"
-)
-
-
-# Chain id → subgraph routing key used by relay's ``query_subgraph(chain=...)``.
-_SUBGRAPH_CHAIN_KEY: dict[int, str] = {
-    84532: "base-sepolia",
-    100: "gnosis",
-}
-
-
-async def session_key_grant_was_installed(
-    smart_account: str,
-    signer: str,
-    chain_id: int,
-    relay_client: "RelayClient",
-) -> bool:
-    """Return True iff the Smart Account (``TotalReclawAccount``) has emitted
-    ``SessionKeyInstalled(smart_account, signer, *)`` on ``chain_id``.
-
-    Callers use this to switch ``sign_userop_with_session_key`` from
-    ``include_grant=True`` (lazy-install path, ~5K extra gas) to
-    ``include_grant=False`` (steady state) after the first write confirms.
-
-    Best-effort: if the relay's subgraph proxy is unreachable, the schema
-    isn't bumped yet (spec §11.Q4), or the query errors, returns False so
-    the caller keeps sending the install payload. The on-chain module is
-    idempotent on the install path — re-sending a grant the module has
-    already accepted just re-runs validation cheaply.
-
-    Parameters
-    ----------
-    smart_account : str
-        Smart Account (CREATE2) address.
-    signer : str
-        Session signer EOA address.
-    chain_id : int
-        Chain id (84532 = Base Sepolia, 100 = Gnosis).
-    relay_client : RelayClient
-        Active relay client used for the ``/v1/subgraph`` proxy call.
-    """
-    chain_key = _SUBGRAPH_CHAIN_KEY.get(chain_id)
-    if chain_key is None:
-        logger.debug(
-            "session_key_grant_was_installed: no subgraph mapping for chain %d",
-            chain_id,
-        )
-        return False
-    variables = {
-        "account": smart_account.lower(),
-        "signer": signer.lower(),
-    }
-    try:
-        result = await relay_client.query_subgraph(
-            _SESSION_KEY_INSTALLED_QUERY, variables, chain=chain_key
-        )
-    except Exception as e:
-        logger.debug(
-            "session_key_grant_was_installed: subgraph query failed (%s); "
-            "treating as not-installed",
-            e,
-        )
-        return False
-    data = result.get("data") if isinstance(result, dict) else None
-    if not data:
-        return False
-    entries = data.get("sessionKeyInstalleds") or []
-    return len(entries) > 0

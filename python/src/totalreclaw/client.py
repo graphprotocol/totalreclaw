@@ -83,6 +83,7 @@ from .retype_setscope import execute_retype, execute_set_scope
 from .forget_op import forget_memory
 from .write_gate import keyed_writes_for, ledger_for, register_writes, store_unblocked, update_view, view_cache_for
 from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
+from .userop import SessionKey, use_session_key
 from .userop import (
     _is_shutdown_error,
     NothingSentError,
@@ -622,12 +623,12 @@ class TotalReclaw:
         :class:`BundleDataEdgeUnresolvedError` is raised and nothing is sent,
         and the address never changes while the client lives.
 
-        Only ``signing.kind == "owner-eoa"`` is supported — Phase 2's
-        shipping configuration. ``session-key`` bundles are parsed and
-        validated fine at the core layer (forward-compatible schema), but
-        this client cannot yet configure from one; that lands with the
-        signing-delegation phase. Raises ``ValueError`` rather than
-        guessing or silently downgrading to ``owner-eoa`` semantics.
+        A ``session-key`` bundle (a key that the owner added to the account on
+        the chain) is taken with ``strict=True`` only. The account is the one the
+        bundle names, writes are signed with the key on its own nonce counter, and
+        the relay gets the vault's sign-in key: it has no sign-in for a session
+        key. A write that the account refuses because the key ended or was revoked
+        raises :class:`~totalreclaw.userop.SessionKeyInactiveError`.
         """
         if not strict and (chain_id is not None or data_edge_address is not None):
             raise ValueError(
@@ -644,17 +645,16 @@ class TotalReclaw:
                 raise ValueError("TotalReclaw.from_bundle(strict=True) needs server_url")
             if not state_dir:
                 raise ValueError("TotalReclaw.from_bundle(strict=True) needs state_dir")
-            if not relay_login.can_sign():
+            if bundle.signing.kind == "owner-eoa" and not relay_login.can_sign():
                 raise RuntimeError(
                     "TotalReclaw.from_bundle(strict=True): the installed "
                     "totalreclaw-core cannot sign in; update it"
                 )
-        if bundle.signing.kind != "owner-eoa":
+        session_key = strict and bundle.signing.kind == "session-key"
+        if bundle.signing.kind != "owner-eoa" and not session_key:
             raise ValueError(
-                f"TotalReclaw.from_bundle: signing.kind={bundle.signing.kind!r} "
-                "is not supported yet — session-key signing requires the "
-                "signing-delegation phase. Only 'owner-eoa' bundles can "
-                "configure a client today."
+                f"TotalReclaw.from_bundle: signing.kind={bundle.signing.kind!r} is not "
+                "supported here: a session-key bundle needs strict=True"
             )
 
         from eth_account import Account
@@ -688,14 +688,22 @@ class TotalReclaw:
         # Naming matches __init__'s cred-13 rename (see `_signing_priv_key`
         # there) — bundle mode never had the old, misleading name to begin
         # with.
-        self._signing_priv_key: bytes = bundle.signing.private_key
-        self._eoa_address: str = Account.from_key(bundle.signing.private_key).address
-
-        # Computed, never read from the bundle file.
-        self._wallet_address = smart_account_of_owner(self._eoa_address)
-        self.account_note = file_address_note(
-            bundle.account.smart_account, self._eoa_address, self._wallet_address
-        )
+        if session_key:
+            # The key is not the owner, so the account cannot be computed from it.
+            # It also names the local state files, which must survive a new key.
+            self._wallet_address = bundle.account.smart_account.lower()
+            self._signing_priv_key: bytes = SessionKey(bundle.signing.private_key)
+            self._eoa_address: str = self._wallet_address
+            use_session_key(self._wallet_address, bundle.signing.address)
+            self.account_note = None
+        else:
+            self._signing_priv_key = bundle.signing.private_key
+            self._eoa_address = Account.from_key(bundle.signing.private_key).address
+            # Computed, never read from the bundle file.
+            self._wallet_address = smart_account_of_owner(self._eoa_address)
+            self.account_note = file_address_note(
+                bundle.account.smart_account, self._eoa_address, self._wallet_address
+            )
         if self.account_note:
             logger.warning("%s", self.account_note)
 
@@ -707,6 +715,7 @@ class TotalReclaw:
             session_id=session_id,
             signing_key=self._signing_priv_key,
             strict=strict,
+            recovery_key_only=session_key,
         )
         self._registered = False
 

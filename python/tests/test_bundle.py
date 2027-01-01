@@ -64,7 +64,6 @@ def test_derive_bundle_signing_is_owner_eoa(bundle: DerivedBundle):
     assert bundle.signing.kind == "owner-eoa"
     assert len(bundle.signing.private_key) == 32
     assert bundle.signing.address.startswith("0x")
-    assert bundle.signing.grant is None
 
 
 def test_derive_bundle_account_matches_input(bundle: DerivedBundle):
