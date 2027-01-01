@@ -35,8 +35,10 @@ from totalreclaw_enclave.oauth.policy import (
     AUTH_CODE_TTL_S,
     MAX_CONNECTIONS_PER_VAULT,
     MAX_REFRESHES_PER_HOUR,
+    MAX_REPEATS,
     REFRESH_REPEAT_S,
     REFRESH_TOKEN_IDLE_TTL_S,
+    REPEATED_OFTEN,
 )
 from totalreclaw_enclave.oauth.tokens import (
     GRANT_ROW_RETENTION_S,
@@ -323,7 +325,9 @@ async def refresh(service: TokenService, token: str, **overrides: object) -> Iss
     return await service.refresh(refresh_token=token, **args)  # type: ignore[arg-type]
 
 
-async def test_a_repeat_within_a_minute_gets_the_same_tokens_once(db: Database, clock: FixedClock) -> None:
+async def test_a_repeat_within_a_minute_gets_the_same_tokens_up_to_ten_times(
+    db: Database, clock: FixedClock
+) -> None:
     service = token_service(db, clock)
     first = await issued_pair(db, clock, service)
     second = await refresh(service, first.refresh_token)
@@ -331,12 +335,77 @@ async def test_a_repeat_within_a_minute_gets_the_same_tokens_once(db: Database, 
     again = await refresh(service, first.refresh_token)
     assert (again.access_token, again.refresh_token) == (second.access_token, second.refresh_token)
     assert again.expires_in == second.expires_in - (REFRESH_REPEAT_S - 1)
-    assert "oauth.refresh.repeated" in await events(db)
-    with pytest.raises(TokenGrantError) as third:
+    for _ in range(MAX_REPEATS - 1):
+        assert (await refresh(service, first.refresh_token)).refresh_token == second.refresh_token
+    assert (await events(db)).count("oauth.refresh.repeated") == 1
+    for _ in range(2):
+        with pytest.raises(TokenGrantError) as more:
+            await refresh(service, first.refresh_token)
+        assert more.value.error == "temporarily_unavailable" and not more.value.grant_ended
+        assert more.value.retry_after == 1
+    assert await token_resolver(db, clock).resolve(second.access_token) is not None
+    assert ACCESS_TOKEN_RE.fullmatch((await refresh(service, second.refresh_token)).access_token)
+    with pytest.raises(TokenGrantError) as old:
         await refresh(service, first.refresh_token)
-    assert third.value.reason == "refresh_reuse" and third.value.grant_ended
-    with pytest.raises(TokenGrantError):
-        await refresh(service, second.refresh_token)
+    assert old.value.grant_ended
+
+
+async def test_the_minute_counts_from_the_first_refresh(db: Database, clock: FixedClock) -> None:
+    service = token_service(db, clock)
+    first = await issued_pair(db, clock, service)
+    await refresh(service, first.refresh_token)
+    for _ in range(3):
+        clock.advance(20)
+        await refresh(service, first.refresh_token)
+    clock.advance(1)
+    with pytest.raises(TokenGrantError) as info:
+        await refresh(service, first.refresh_token)
+    assert info.value.grant_ended
+
+
+async def test_repeats_in_many_refreshes_in_a_row_are_recorded_once(db: Database, clock: FixedClock) -> None:
+    service = token_service(db, clock)
+    tokens = await issued_pair(db, clock, service)
+
+    async def rounds(count: int, *, repeat: bool) -> None:
+        nonlocal tokens
+        for _ in range(count):
+            following = await refresh(service, tokens.refresh_token)
+            if repeat:
+                await refresh(service, tokens.refresh_token)
+                await refresh(service, tokens.refresh_token)
+            tokens = following
+
+    async def recorded() -> int:
+        return (await events(db)).count("oauth.refresh.repeated_often")
+
+    await rounds(REPEATED_OFTEN - 1, repeat=True)
+    await rounds(1, repeat=False)  # the row is broken
+    await rounds(REPEATED_OFTEN - 1, repeat=True)
+    assert await recorded() == 0
+    await rounds(4, repeat=True)
+    assert await recorded() == 1
+    rows = await db.fetchall("SELECT details FROM audit_log WHERE event = 'oauth.refresh.repeated_often'")
+    assert [row["details"] for row in rows] == ["{}"]
+
+
+async def test_an_old_row_put_back_counts_as_reuse(db: Database, clock: FixedClock) -> None:
+    service = token_service(db, clock)
+    first = await issued_pair(db, clock, service)
+    old = await grant_row(db, first.refresh_token)
+    await refresh(service, first.refresh_token)
+
+    def put_back(conn: sqlite3.Connection) -> None:
+        names = [name for name in old.keys() if name != "grant_id"]
+        sets = ", ".join(f"{name} = ?" for name in names)
+        conn.execute(
+            f"UPDATE grants SET {sets} WHERE grant_id = ?", (*(old[n] for n in names), old["grant_id"])
+        )
+
+    await db.run(put_back)
+    with pytest.raises(TokenGrantError) as info:
+        await refresh(service, first.refresh_token)
+    assert info.value.reason == "refresh_reuse" and info.value.grant_ended
 
 
 async def test_two_refreshes_at_the_same_moment_get_the_same_tokens(db: Database, clock: FixedClock) -> None:

@@ -55,7 +55,8 @@ PROD_SPA_ORIGIN: Final = "https://app.totalreclaw.xyz"
 DEV_SPA_ORIGIN: Final = "http://127.0.0.1:5173"
 # The preview pages of the vault app. Staging serves no other page.
 STAGING_SPA_SUFFIX: Final = ".totalreclaw-app.pages.dev"
-DEFAULT_GRANT_MAX_AGE_DAYS: Final = 365
+# The connect contract promises 90 days at most.
+DEFAULT_GRANT_MAX_AGE_DAYS: Final = 90
 DEFAULT_TRANSPARENCY_URL: Final = "https://totalreclaw.xyz/enclave"
 DEV_PLACEHOLDER_HASH: Final = "0" * 64
 
