@@ -7,6 +7,7 @@ import { PrfUnsupportedError } from "../lib/auth/passkey";
 import { pickPositions } from "../lib/pickPositions";
 import { NO_RECOVERY_COPY, PASSKEY_NOT_BACKUP_COPY } from "../lib/recoveryStatusCopy";
 import { useSignInPause } from "../hooks/useSignInPause";
+import { usePasskeyPress } from "../components/usePasskeyPress";
 import {
   PasskeyAdvisoryNotice,
   PasskeyEnrolFailedNotice,
@@ -91,6 +92,7 @@ export function BootstrapPage() {
   const platform = currentPasskeyPlatform();
   const [step, setStep] = useState<Step>("checking");
   const wait = useSignInPause();
+  const { ask, prompt } = usePasskeyPress();
   const [phrase, setPhrase] = useState("");
   const [positions, setPositions] = useState<number[]>([]);
   const [answers, setAnswers] = useState<Record<number, string>>({}); // by position
@@ -118,7 +120,7 @@ export function BootstrapPage() {
       setStep("working");
       setError(null);
       try {
-        await bootstrap({ mnemonic });
+        await bootstrap({ mnemonic, ask });
         clearPhrase();
         goVault();
       } catch (e) {
@@ -127,7 +129,7 @@ export function BootstrapPage() {
         setStep(next);
       }
     },
-    [bootstrap, clearPhrase, goVault],
+    [bootstrap, ask, clearPhrase, goVault],
   );
 
   const startCreate = useCallback(() => {
@@ -262,6 +264,7 @@ export function BootstrapPage() {
         <p className="text-center text-ink-muted">
           Setting up your vault… confirm with your device when prompted.
         </p>
+        {prompt}
       </Shell>
     );
   }
