@@ -6,7 +6,7 @@
 
 **With this release we move your memories to a new service. After the move, the apps do not see the memories that you saved before it.** They are not in a search, not in the list of your newest memories and not in an export.
 
-To keep them, **export them before the move**, and import the file after it. We tell you the day before the move. You cannot export them after the move.
+To keep them, **export them before the move**, and import the file after it. We announce the day and the time of the move in advance. You cannot export them after the move.
 
 Memories saved after your export are not in the file, and the apps do not see them after the move. Your apps also save memories on their own. So export as late as you can, and then do not use your apps until the move. If more was saved, export again before the move.
 
