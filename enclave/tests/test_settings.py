@@ -467,3 +467,55 @@ def test_env_value_is_exact_lowercase(value: str) -> None:
 
 def test_surrounding_whitespace_is_ignored() -> None:
     assert load_settings({"ENCLAVE_ENV": " dev \n"}).env == "dev"
+
+
+@pytest.mark.parametrize("env", ["staging", "prod"])
+@pytest.mark.parametrize(
+    ("name", "field", "value"),
+    [
+        ("ENCLAVE_MEASUREMENT_ID", "measurement_id", "dev"),
+        ("ENCLAVE_COMPOSE_HASH", "compose_hash", "0" * 64),
+        ("ENCLAVE_OS_IMAGE_HASH", "os_image_hash", "0" * 64),
+        ("ENCLAVE_INFERENCE_POLICY_VERSION", "inference_policy_version", "dev"),
+    ],
+)
+def test_development_values_are_refused_outside_dev(
+    tmp_path: Path, env: str, name: str, field: str, value: str
+) -> None:
+    environ = staging_env(tmp_path) if env == "staging" else prod_env(tmp_path)
+    with pytest.raises(SettingsError, match=f"{name} holds the development value"):
+        load_settings({**environ, name: value})
+    with pytest.raises(SettingsError, match=f"{name} holds the development value"):
+        dataclasses.replace(load_settings(environ), **{field: value})
+
+
+def test_debug_logs_are_refused_in_prod_at_every_construction(tmp_path: Path) -> None:
+    with pytest.raises(SettingsError, match="DEBUG is refused"):
+        dataclasses.replace(load_settings(prod_env(tmp_path)), log_level="DEBUG")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://localhost",
+        "https://127.0.0.1",
+        "https://[::1]",
+        "https://10.0.0.7:8443",
+        "https://a..b",
+        "https://enclave",
+        "https://api.totalreclaw.xyz",
+        "https://api-staging.totalreclaw.xyz",
+    ],
+)
+@pytest.mark.parametrize("env", ["staging", "prod"])
+def test_the_public_address_must_be_a_public_name(tmp_path: Path, env: str, url: str) -> None:
+    environ = staging_env(tmp_path) if env == "staging" else prod_env(tmp_path)
+    with pytest.raises(SettingsError, match="ENCLAVE_PUBLIC_URL must be the public name"):
+        load_settings({**environ, "ENCLAVE_PUBLIC_URL": url})
+
+
+def test_the_default_port_is_dropped(tmp_path: Path) -> None:
+    settings = load_settings(staging_env(tmp_path, ENCLAVE_PUBLIC_URL="https://enclave.example:443/"))
+    assert settings.public_url == "https://enclave.example"
+    with pytest.raises(SettingsError, match="plain https origin"):
+        dataclasses.replace(settings, public_url="https://enclave.example:443")
