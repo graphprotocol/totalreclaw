@@ -103,8 +103,8 @@ steps() { "${compose[@]}" --file image/try_together.compose.yaml "$@"; }
 export TRIAL="$work"
 docker run --detach --name enclave-users --network enclave-try_default \
   --network-alias api-staging.totalreclaw.xyz --network-alias rpc.gnosischain.com \
-  --tmpfs /tmp --volume "$PWD/..:/repo:ro" --volume "$work:/work" --workdir /repo/enclave \
-  --env PYTHONPATH=/app/lib enclave:built python -m tests.local_run --front /work
+  --tmpfs /tmp --volume "$PWD/..:/repo:ro" --volume "$work/pytest:/pytest:ro" --volume "$work:/work" \
+  --workdir /repo/enclave --env PYTHONPATH=/app/lib:/pytest enclave:built python -m tests.local_run --front /work
 answer() {
   until [ -e "$work/$1.please" ]; do
     [ "$(docker inspect --format '{{.State.Running}}' enclave-users)" = true ] || return 1
