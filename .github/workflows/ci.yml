@@ -91,6 +91,7 @@ jobs:
               - 'python/**'
               - 'rust/totalreclaw-core/**'
               - 'contracts/deployed-addresses.json'
+              - 'tests/parity/fixtures/remember-cases-v1.json'
               - '.github/workflows/ci.yml'
 
   docs-check:

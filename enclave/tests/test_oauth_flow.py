@@ -50,7 +50,8 @@ def test_a_grok_style_connection_end_to_end(dev_settings: Settings, clock: Fixed
         listed = client.post(
             "/mcp", json=legacy_body("tools/list"), headers=legacy_headers(first["access_token"])
         )
-        assert listed.status_code == 200 and listed.json()["result"]["tools"] == []
+        assert listed.status_code == 200
+        assert "totalreclaw_recall" in [tool["name"] for tool in listed.json()["result"]["tools"]]
 
         second = client.post(
             "/oauth/token", data=refresh_form(first["refresh_token"], client_id=client_id)

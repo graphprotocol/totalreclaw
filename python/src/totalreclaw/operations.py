@@ -1528,7 +1528,9 @@ async def search_facts(
                 k: meta[k]
                 for k in ("import_source", "session_id", "subtype", "agent_name")
                 if isinstance(meta.get(k), str) and meta.get(k)
-            } or None
+            }
+            if meta.get("scope") not in (None, "", "unspecified"):
+                extra_meta["scope"] = meta["scope"]
 
             candidates.append(
                 RerankerCandidate(
@@ -1539,7 +1541,7 @@ async def search_facts(
                     created_at=created_at,
                     category=recall_type(doc.get("category", "fact")),
                     source=candidate_source,
-                    metadata=extra_meta,
+                    metadata=extra_meta or None,
                     pinned=candidate_pinned,
                     entities=candidate_entities,
                     said_at=said_at(decrypted_blob),
