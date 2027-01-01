@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import http.client
 import json
@@ -154,8 +155,8 @@ def test_a_session_is_not_started_with_the_owners_key(
 def test_orders_older_than_the_audit_log_go_but_not_a_stop(tmp_path: Path) -> None:
     orders = tmp_path / "orders.jsonl"
 
-    def note(action: str, who: str, at: float) -> None:
-        operator_cli.note_order(orders, SERVER, action, "0x" + who * 20, at)
+    def note(action: str, who: str, at: float, done: bool = True) -> None:
+        operator_cli.note_order(orders, SERVER, action, "0x" + who * 20, at, done=done)
 
     def left() -> list[tuple[str, str]]:
         lines = [json.loads(line) for line in orders.read_text().splitlines()]
@@ -164,10 +165,12 @@ def test_orders_older_than_the_audit_log_go_but_not_a_stop(tmp_path: Path) -> No
     note("stop", "11", 1_000)
     note("stop", "22", 1_000)
     note("resume", "22", 1_001)
+    note("stop", "55", 1_000)
+    note("resume", "55", 1_001, done=False)  # refused: lifts nothing
     note("erase", "33", 1_000 + KEEP_S)
-    assert len(left()) == 4
+    assert len(left()) == 6
     note("uninvite", "44", 1_002 + KEEP_S)
-    assert left() == [("stop", "11"), ("erase", "33"), ("uninvite", "44")]
+    assert left() == [("stop", "11"), ("stop", "55"), ("erase", "33"), ("uninvite", "44")]
     note("erase", "11", 1_003 + KEEP_S)
     assert ("stop", "11") not in left()
 
@@ -203,3 +206,51 @@ def test_an_answer_that_is_not_http_is_not_a_crash(tmp_path: Path) -> None:
         raise http.client.BadStatusLine("x")
 
     assert watch.look(SERVER, tmp_path / "watch.json", garbled)[0] == watch.CANNOT_LOOK
+
+
+def test_the_fifth_miss_in_a_row_is_an_alarm(tmp_path: Path) -> None:
+    memory = tmp_path / "watch.json"
+
+    def gone(url: str) -> tuple[int, bytes]:
+        raise ConnectionRefusedError
+
+    def there(url: str) -> tuple[int, bytes]:
+        at = {"number": 4, "mark": "m4"}
+        return 200, json.dumps({"number": 4, "mark": "m4", "at": at}).encode()
+
+    def looks(fetch: watch.Get, times: int) -> list[int]:
+        return [watch.look(SERVER, memory, fetch)[0] for _ in range(times)]
+
+    row = [watch.CANNOT_LOOK] * 4 + [watch.ALARM] * 2
+    assert looks(gone, 6) == row
+    assert looks(there, 1) == [watch.OK]
+    assert looks(gone, 6) == row
+    assert json.loads(memory.read_text())[SERVER]["number"] == 4  # the number is not lost
+
+
+@pytest.mark.parametrize(
+    "action, refusal, done",
+    [
+        ("stop", None, True),
+        ("resume", "refused (403): no", False),
+        ("erase", 'refused (404): {"error": "unknown_account"}', True),
+        ("resume", 'refused (404): {"error": "unknown_account"}', False),
+    ],
+)
+def test_the_command_notes_what_was_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, refusal: str | None, done: bool
+) -> None:
+    def send(*_args: Any) -> dict[str, Any]:
+        if refusal:
+            raise SystemExit(refusal)
+        return {}
+
+    orders = tmp_path / "orders.jsonl"
+    monkeypatch.setattr(operator_cli, "send", send)
+    monkeypatch.setattr(operator_cli.getpass, "getpass", lambda _prompt: "11" * 32)
+    monkeypatch.setattr(watch, "look", lambda *_args: (watch.OK, "ok"))
+    monkeypatch.setattr("sys.argv", ["cli", SERVER, action, "0x" + "11" * 20, "--orders-file", str(orders)])
+    with pytest.raises(SystemExit) if refusal else contextlib.nullcontext():
+        operator_cli.main()
+    lines = [json.loads(line) for line in orders.read_text().splitlines()]
+    assert [line.get("done", False) for line in lines] == ([False, True] if done else [False])

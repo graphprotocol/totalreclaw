@@ -563,3 +563,15 @@ def test_a_check_from_ahead_of_the_clock_is_asked_again(
     keys.turn_off(host.key)
     clock.advance(-2 * key_checks.RECHECK_S)  # the clock is set back
     assert host.call("recall", query="Lisbon") == {"error": say.CONNECT_AGAIN}
+
+
+def test_a_check_from_ahead_of_the_clock_gives_no_grace(
+    server: TestClient, keys: KeyWorld, clock: FixedClock
+) -> None:
+    host = Assistant(server, keys, clock)
+    host.save("User lives in Lisbon")
+    clock.advance(key_checks.RECHECK_S)
+    host.save("User has a cat")  # the chain said yes now
+    keys.broken = True
+    clock.advance(-2 * key_checks.RECHECK_S)
+    assert "error" in host.call("recall", query="Lisbon")
