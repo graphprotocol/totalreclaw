@@ -259,11 +259,22 @@ _V4_STATEMENTS: tuple[str, ...] = (
     """,
 )
 
+_V5_STATEMENTS = (
+    # The key made for one sign-in, sealed and bound to that sign-in.
+    """
+    CREATE TABLE connect_session_keys (
+        session_id TEXT PRIMARY KEY REFERENCES connect_sessions (id) ON DELETE CASCADE,
+        sealed_key BLOB NOT NULL
+    ) STRICT
+    """,
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial_schema", _V1_STATEMENTS),
     Migration(2, "refresh_repeats", _V2_STATEMENTS),
     Migration(3, "invitations", _V3_STATEMENTS),
     Migration(4, "invited_accounts", _V4_STATEMENTS),
+    Migration(5, "session_keys", _V5_STATEMENTS),
 )
 
 

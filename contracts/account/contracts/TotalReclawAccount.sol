@@ -32,6 +32,12 @@ import {ISessionKeys} from "./ISessionKeys.sol";
  *
  *         A key is tied to its target's address. A new storage contract needs new keys.
  *
+ *         ANY paymaster counts as "a paymaster pays". An account that has approved a token
+ *         paymaster to take its tokens lets a session key spend them on fees: do not give such
+ *         an account a session key. A key can also fill a bundler's queue for this account with
+ *         its own waiting operations; the owner can then revoke through another bundler, or with
+ *         a direct transaction to `revokeSessionKey`.
+ *
  *         GPL-3.0 because it inherits `SimpleAccount` (GPL-3.0).
  */
 contract TotalReclawAccount is SimpleAccount, ISessionKeys {

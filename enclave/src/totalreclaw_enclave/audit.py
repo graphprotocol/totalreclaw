@@ -37,6 +37,8 @@ _VAULT_ID_RE = re.compile(r"0x[0-9a-f]{40}")
 _VAULT_HASH_RE = re.compile(r"[0-9a-f]{16}")
 MAX_DETAIL_ENTRIES: Final = 16
 MAX_DETAILS_BYTES: Final = 1024
+# Rows older than this are deleted.
+KEEP_S: Final = 180 * 86400
 _UNKEYED_TAG: Final = b"tr-enclave-audit-v1\x00"
 
 
@@ -110,6 +112,13 @@ class AuditLogger:
         conn.execute(
             "INSERT INTO audit_log (ts, vault_hash, event, details) VALUES (?, ?, ?, ?)",
             (self._clock.now(), vault_hash, event, encoded),
+        )
+
+    async def prune(self) -> int:
+        """Delete the rows that are older than ``KEEP_S``. Returns the count."""
+        before = self._clock.now() - KEEP_S
+        return await self._db.run(
+            lambda conn: conn.execute("DELETE FROM audit_log WHERE ts < ?", (before,)).rowcount
         )
 
     async def record(

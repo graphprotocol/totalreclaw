@@ -141,6 +141,37 @@ account is never on it.
 The page registers the account with the relay (`POST /v1/register`, best effort)
 before it sends the keys.
 
+## A key per sign-in (`ENCLAVE_SESSION_KEYS`)
+
+Off by default. With it on, the page never sends a key that can spend or sign
+for the account. Sections 1 and 2 change as follows.
+
+- The server makes a key for each sign-in and keeps it sealed. The attestation
+  also has `session_key`, its address. The proof is
+  `SHA-256("tr-connect-v3" || cs || eph_pub || address (20 bytes) || assistant) || nonce`.
+- Before it sends anything secret, the page has the owner add that address to the
+  account on the chain.
+- `/connect/{cs}/complete` takes the same envelope with
+  `"payload_type": "vault-keys-v1"`. The sealed text is
+  `{"v":1,"vault_keys":"<the vault-keys-v1 JSON>","owner_signature":"0x…"}`.
+- The last step is signed by the owner (EIP-191), over these lines, with no
+  newline at the end (`tests/parity/fixtures/connect-keys-signature-v1.json`):
+
+  ```
+  totalreclaw-connect-keys-v1
+  server: <host>
+  session: <cs>
+  key: <session_key, lowercase>
+  account: <smart account, lowercase>
+  chain: <chain id>
+  vault-keys-sha256: <hex SHA-256 of the vault_keys string>
+  ```
+- The server checks that the signer's account is the named one, then asks the
+  chain whether the account takes its key now. A refusal writes nothing.
+  `403 {"error":"not_signed_by_the_owner"}` is final. On
+  `409 key_not_on_chain`, `503 chain_unreachable` and `503 busy` send again
+  while the sign-in lasts.
+
 ## 3. The way back
 
 The browser goes to
@@ -219,14 +250,14 @@ read their answers.
 
 1. `POST /operator/challenge` `{}` answers `{"v":1,"nonce"}`.
 2. `POST /operator` with `{"v":1,"action","account","nonce","signature"}`;
-   `action` is `stop`, `resume` or `uninvite`. The signature (EIP-191, hex, 65 bytes, the
+   `action` is `stop`, `resume`, `uninvite` or `erase`. The signature (EIP-191, hex, 65 bytes, the
    operator's key) is over these lines, joined by a newline, with the host as in
    the link and the account in lower case:
 
    ```
    totalreclaw-operator-v1
    server: <host>
-   action: <stop, resume or uninvite>
+   action: <stop, resume, uninvite or erase>
    account: <0x…>
    nonce: <nonce>
    ```
@@ -235,6 +266,18 @@ read their answers.
    `{"invited":false}`. `ended` counts the connections that this order ended: a stop
    that is sent again answers 0. `uninvite` means the account needs a new code the next
    time it is new here; it ends no connection.
+
+   `erase` is for a user's request. It takes the account address, not the
+   owner's, and answers what it deleted:
+   `{"erased":true,"found":{"keys":…,"connections":…,"invited":…,"stopped":…}}`.
+   `connections` also counts ended ones that are still stored.
+   `"journal_emptied": false` says that the deletion is done, but the database's
+   journal could not be cleared yet.
+   An account that it does not know is `404 {"error":"unknown_account"}`.
+   Connections, keys, open sign-ins, the invited account and a stop are deleted
+   (so it also lifts a stop), and the local files at the next clean-up. Nothing
+   on the chain is deleted, and the account at the relay (plan, usage) stays.
+   The audit log keeps its rows, with a keyed hash of the account, for 180 days.
 
 A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
 `not_signed_by_the_operator`. The checks of these orders have their own line, so

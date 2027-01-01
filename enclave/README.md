@@ -66,6 +66,7 @@ All configuration comes from environment variables, parsed once at boot into a f
 | `ENCLAVE_MAX_VAULTS` | default `25`; 0 to 1000. A new vault above it is refused | staging: same default; prod: default `0`, no new vault |
 | `ENCLAVE_OPERATOR_ADDRESS` | optional: the address whose key can stop a vault and make invitation codes. Unset: nobody can | same |
 | `ENCLAVE_REQUIRE_INVITATION` | `0` (default) or `1`: a new vault needs an invitation code | default `1` |
+| `ENCLAVE_SESSION_KEYS` | `0` (default) or `1`: a key per sign-in that the owner adds to the account, and no signing key from the page | same default |
 | `ENCLAVE_TRANSPARENCY_URL` | default `https://totalreclaw.xyz/enclave` | same default |
 
 Relay and DataEdge are fixed per environment: dev and staging use the staging relay (`https://api-staging.totalreclaw.xyz`) and the staging DataEdge (`0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6`); only prod uses the production ones. The process does not start, and no `Settings` object can be made, with a relay, DataEdge, chain or derivation root of another environment.
@@ -171,6 +172,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens`, `invitat
 - The keys are stored sealed, and deleted within about 40 minutes when no connection and no open sign-in uses them.
 - A new vault is refused with `503` when `ENCLAVE_MAX_VAULTS` vaults have keys here.
 - With `ENCLAVE_REQUIRE_INVITATION`, a new vault needs a code, which the page sends before the keys (`/connect/{cs}/invitation`, signed by the owner). The account then stays invited until `operator_cli ... uninvite 0x<account>`. The operator makes one with `python -m totalreclaw_enclave.operator_cli https://<service> invite`. It counts once, for 14 days; only its hash is stored.
+- With `ENCLAVE_SESSION_KEYS`, the keys are stored only once the chain says that the account takes the key of this sign-in. Not done yet: a key per connection, and "connect again" when a key ends.
 - `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Elsewhere it is the quote of the machine.
 - `machine.py` is the client of the machine's local socket (dstack 0.6, guest API v0): which compose file and OS image run here, quotes, and the staging root. Without the socket `staging` does not start. `tests/fake_machine.py` stands in for it; no test has run on a real machine yet.
 
@@ -178,7 +180,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens`, `invitat
 
 `connections.py`, contract in `docs/specs/totalreclaw/hosted-connect.md` ("Connected assistants" and "The operator").
 
-- **The owner** signs a nonce of this server with the owner key and gets a token of 5 minutes that lists the connections of that vault and ends them one by one. It opens nothing else. With the last connection the keys, open sign-ins and everything else of the vault are deleted. The keyed hash of an invited account stays until the operator removes it. An open session of the memory tools takes no new call and closes at once, or when its running calls are done.
+- **The owner** signs a nonce of this server with the owner key and gets a token of 5 minutes that lists the connections of that vault and ends them one by one. It opens nothing else. With the last connection the keys, open sign-ins and everything else of the vault are deleted. The keyed hash of an invited account stays until the operator removes it. `operator_cli ... erase 0x<account>` deletes all of it, for a user's request. Audit rows are deleted after 180 days. An open session of the memory tools takes no new call and closes at once, or when its running calls are done.
 - **The operator** can stop one vault and lift the stop, with the key of `ENCLAVE_OPERATOR_ADDRESS`: `python -m totalreclaw_enclave.operator_cli https://<service> stop 0x<account>`. A stop ends the connections, deletes the keys and refuses new ones. It gives no access to keys or memories, and each use is in the audit log.
 - Nonces and tokens are not stored. A restart voids them.
 - `totalreclaw_status` shows when each connection began and was last used. No tool can end one.

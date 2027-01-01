@@ -1,0 +1,15 @@
+{
+  "_comment": "The owner's signature on the last step of connect (ENCLAVE_SESSION_KEYS). Public BIP-39 test phrase. The plaintext that the page seals is `plaintext`.",
+  "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "owner": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+  "server": "enclave.example.test",
+  "session": "AAAAAAAAAAAAAAAAAAAAAA",
+  "session_key": "0x1111111111111111111111111111111111111111",
+  "chain_id": 100,
+  "smart_account": "0x2c0cf74b2b76110708ca431796367779e3738250",
+  "vault_keys": "{\"version\":1,\"schema\":\"vault-keys-v1\",\"vault\":{\"encryption_key\":\"a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703\",\"dedup_key\":\"63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34\",\"auth_key\":\"5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7\",\"lsh_seed\":\"6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8\"},\"account\":{\"smart_account\":\"0x2c0CF74B2b76110708CA431796367779e3738250\",\"chain_id\":100},\"provisioned_at\":\"2027-01-01T00:00:00Z\",\"provisioned_by\":\"spa-connect\"}",
+  "vault_keys_sha256": "7188961ba6eb47121921b11d16d4349c34ead1080c5d81d856c0cf87bbabe0ba",
+  "text": "totalreclaw-connect-keys-v1\nserver: enclave.example.test\nsession: AAAAAAAAAAAAAAAAAAAAAA\nkey: 0x1111111111111111111111111111111111111111\naccount: 0x2c0cf74b2b76110708ca431796367779e3738250\nchain: 100\nvault-keys-sha256: 7188961ba6eb47121921b11d16d4349c34ead1080c5d81d856c0cf87bbabe0ba",
+  "signature": "0x1978702bf8de77c88517de24c118e0272fef6657d7958fbb14e737c471e9988b2c31c2aaa3a4fcde3c6d528a34bbdbd6c919849d60da5a0d20426fb8411dc4ae1b",
+  "plaintext": "{\"v\":1,\"vault_keys\":\"{\\\"version\\\":1,\\\"schema\\\":\\\"vault-keys-v1\\\",\\\"vault\\\":{\\\"encryption_key\\\":\\\"a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703\\\",\\\"dedup_key\\\":\\\"63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34\\\",\\\"auth_key\\\":\\\"5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7\\\",\\\"lsh_seed\\\":\\\"6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8\\\"},\\\"account\\\":{\\\"smart_account\\\":\\\"0x2c0CF74B2b76110708CA431796367779e3738250\\\",\\\"chain_id\\\":100},\\\"provisioned_at\\\":\\\"2027-01-01T00:00:00Z\\\",\\\"provisioned_by\\\":\\\"spa-connect\\\"}\",\"owner_signature\":\"0x1978702bf8de77c88517de24c118e0272fef6657d7958fbb14e737c471e9988b2c31c2aaa3a4fcde3c6d528a34bbdbd6c919849d60da5a0d20426fb8411dc4ae1b\"}"
+}

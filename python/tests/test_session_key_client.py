@@ -182,3 +182,24 @@ async def test_a_refused_key_with_an_unreadable_chain_is_an_ordinary_error(relay
     assert not isinstance(caught.value, SessionKeyInactiveError)
     assert "no answer" not in str(caught.value) and "AA24" in str(caught.value)
     await built.close()
+
+
+@pytest.mark.parametrize("reply, says", [
+    ({"result": "0x"}, False),                                   # no code
+    ({"error": {"code": 3, "message": "execution reverted"}}, False),  # not upgraded
+    ({"error": {"code": -32005, "message": "rate limit"}}, None),
+    (None, None),                                                # an error page
+])
+async def test_what_the_node_says_about_a_key(reply, says):
+    def answer(request):
+        if reply is None:
+            return httpx.Response(429, text="<html>slow down</html>")
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, **reply})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        asked = userop.session_key_active(http, ACCOUNT, KEY_ADDRESS, 100, EDGE)
+        if says is None:
+            with pytest.raises(RuntimeError):
+                await asked
+        else:
+            assert await asked is says
