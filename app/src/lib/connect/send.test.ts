@@ -99,6 +99,11 @@ describe("sendBundle", () => {
     expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure, status });
   });
 
+  it.each([429, 502, 503, 504])("reads a %d from in front of the server as busy: try again", async (status) => {
+    const { enclave } = await checked({ completes: [new Response("<html>Bad Gateway</html>", { status })] });
+    expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure: "busy", status });
+  });
+
   it("refuses a 200 without a well-formed token", async () => {
     const { enclave } = await checked({ completeBody: '{"v":1}' });
     expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure: "rejected", status: 200 });

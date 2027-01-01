@@ -92,6 +92,8 @@ function checkedNonce(answer: unknown): string {
 
 const RECEIPT_POLL_ATTEMPTS = 60;
 const RECEIPT_POLL_INTERVAL_MS = 2000;
+/** No more asking after this long, however slowly the relay answers. */
+const RECEIPT_POLL_FOR_MS = 150_000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -222,7 +224,8 @@ export async function submitCall(
 
   // 10. Confirm on-chain (poll up to ~120s).
   let receipt = null;
-  for (let i = 0; i < RECEIPT_POLL_ATTEMPTS; i++) {
+  const askUntil = Date.now() + RECEIPT_POLL_FOR_MS;
+  for (let i = 0; i < RECEIPT_POLL_ATTEMPTS && Date.now() < askUntil; i++) {
     await sleep(RECEIPT_POLL_INTERVAL_MS);
     try {
       receipt = await getUserOperationReceipt(ctx.keys, userOpHash);

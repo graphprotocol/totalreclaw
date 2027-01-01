@@ -29,6 +29,8 @@ const KEY_LIFETIME_SECONDS = 90 * 86400;
 const MAX_KEYS = 8;
 const READS = 20;
 const READ_EVERY_MS = 3_000;
+/** No more reads after this long, however slowly the chain answers. */
+const READ_FOR_SECONDS = 90;
 
 /** The calls of core for adding a key. */
 interface GrantCore extends SessionKeyCore, KeyValidCore {
@@ -45,11 +47,18 @@ interface GrantCore extends SessionKeyCore, KeyValidCore {
 }
 
 /**
- * `needs-consent`: the account has to be upgraded first, and the user was not
- * asked yet. `list-full`: 8 server keys work already. `not-added`: nothing is
- * known to have changed; another try starts with a read.
+ * `needs-consent`, `needs-key-consent`: the account needs a new key and the
+ * user was not asked yet; the first also upgrades the account. `list-full`: 8
+ * server keys work already. `not-added`: nothing is known to have changed;
+ * another try starts with a read.
  */
-export type GrantResult = "on-chain" | "needs-consent" | "list-full" | "daily-limit" | "not-added";
+export type GrantResult =
+  | "on-chain"
+  | "needs-consent"
+  | "needs-key-consent"
+  | "list-full"
+  | "daily-limit"
+  | "not-added";
 
 export interface Grant {
   /** The server's key, from its checked proof. */
@@ -59,7 +68,7 @@ export interface Grant {
   chainId: number;
   dataContract: string;
   implementation: string;
-  /** The user has agreed to the upgrade of the account contract. */
+  /** The user has agreed to a new key, and to the upgrade where one is needed. */
   consented: boolean;
   /** True once the page is gone: then nothing is signed. */
   left?: () => boolean;
@@ -114,9 +123,8 @@ async function signedInAdd(core: GrantCore, grant: Grant): Promise<GrantResult> 
       if (await takes()) return "on-chain";
       // Ended keys do not count: the contract takes them away at the next add.
       if (state.keys.filter((e) => e.validUntil > now()).length >= MAX_KEYS) return "list-full";
-    } else if (!grant.consented) {
-      return "needs-consent";
     }
+    if (!grant.consented) return state.kind === "upgraded" ? "needs-key-consent" : "needs-consent";
 
     const until = BigInt(now() + KEY_LIFETIME_SECONDS);
     const add =
@@ -143,7 +151,8 @@ async function signedInAdd(core: GrantCore, grant: Grant): Promise<GrantResult> 
     if (failed) shownText(failed); // for the console
 
     // The chain decides, not the receipt; a node can be a few seconds behind.
-    for (let read = 1; read <= (failed ? 2 : READS); read++) {
+    const lastRead = now() + READ_FOR_SECONDS;
+    for (let read = 1; read <= (failed ? 2 : READS) && now() <= lastRead; read++) {
       if (await takes().catch(() => false)) return "on-chain";
       if (grant.left?.()) break;
       await pause();

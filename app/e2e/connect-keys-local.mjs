@@ -39,6 +39,7 @@ const APP_URL = `http://localhost:${APP_PORT}`;
 const CLIENT_ID = "grok";
 const REDIRECT_URI = "https://grok.com/connectors/oauth/callback";
 const UPGRADE = "Connecting upgrades your account contract to allow revocable access; your address does not change.";
+const NEW_KEY = "Our server gets a key that can save to your vault for 90 days. You can turn it off in Settings.";
 
 let failed = false;
 const out = (m) => console.log(`[connect-keys-local] ${m}`);
@@ -224,6 +225,7 @@ try {
   }
   await press(first.page, "Continue");
   check("new vault: the upgrade is asked for in the approved words", await seen(first.page, UPGRADE, 60_000));
+  check("new vault: and that it stays, with the new key", await seen(first.page, `This upgrade stays. ${NEW_KEY}`));
   check("new vault: nothing is on the chain before the agreement", relay.seen.operations.length === 0);
   await press(first.page, "Connect");
   await connected(first, verifier, "new vault");
@@ -231,9 +233,12 @@ try {
   const account = await accountOf(relay.seen.owners.at(-1));
   check("new vault: the account lists one key", (await keysOf(account)).length === 1);
 
-  // 2. The same vault with its passkey: upgraded already, so nothing is asked.
+  // 2. The same vault with its passkey: upgraded already, asked for the key only.
   verifier = await startSignIn(first.page);
   await press(first.page, "Connect with passkey");
+  check("passkey: the new key is asked for", await seen(first.page, NEW_KEY, 60_000));
+  check("passkey: no upgrade is spoken of", !(await seen(first.page, UPGRADE, 1_000)));
+  await press(first.page, "Connect");
   await connected(first, verifier, "passkey");
   check("passkey: the account lists two keys", (await keysOf(account)).length === 2);
 

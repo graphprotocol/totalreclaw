@@ -68,6 +68,9 @@ function bundlerHeaders(keys: SessionKeys): HeadersInit {
   };
 }
 
+/** A relay that takes a request and never answers ends it here. */
+const TIMEOUT_MS = 30_000;
+
 /** Raw JSON-RPC call to the relay bundler proxy. Throws on HTTP or RPC error. */
 export async function bundlerRpc<T>(
   keys: SessionKeys,
@@ -78,6 +81,7 @@ export async function bundlerRpc<T>(
     method: "POST",
     headers: bundlerHeaders(keys),
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");

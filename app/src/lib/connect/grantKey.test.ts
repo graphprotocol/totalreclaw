@@ -108,6 +108,18 @@ describe("addServerKey", () => {
     expect(h.readKeyValid).not.toHaveBeenCalled();
   });
 
+  it("asks before it adds a key to an account that is upgraded already", async () => {
+    expect(await run(grant({ consented: false }))).toBe("needs-key-consent");
+    expect(h.submitCall).not.toHaveBeenCalled();
+  });
+
+  it("does not wait long for a chain that takes long to answer", async () => {
+    const slow = () => new Promise<boolean>((resolve) => setTimeout(resolve, 30_000, false));
+    h.readKeyValid.mockReset().mockResolvedValueOnce(false).mockImplementation(slow);
+    expect(await run(grant())).toBe("not-added");
+    expect(h.readKeyValid.mock.calls.length).toBeLessThan(6);
+  });
+
   it("upgrades a stock account and adds the key in one operation", async () => {
     h.readAccountState.mockResolvedValue({ kind: "stock" });
     h.readKeyValid.mockReset().mockResolvedValue(true);

@@ -51,6 +51,10 @@ export const VAULT_STOPPED =
 /** Approved words. */
 export const UPGRADE_CONSENT =
   "Connecting upgrades your account contract to allow revocable access; your address does not change.";
+/** Shown before every new server key; after an upgrade, with UPGRADE_STAYS first. */
+export const KEY_CONSENT =
+  "Our server gets a key that can save to your vault for 90 days. You can turn it off in Settings.";
+export const UPGRADE_STAYS = "This upgrade stays.";
 export const ADDING_KEY = "Connecting… Your account is being updated first. This can take a minute.";
 export const KEY_NOT_ADDED =
   "Your account could not be updated, so your keys were not sent. Try again in a moment.";

@@ -220,6 +220,41 @@ describe("a server with a key of its own", () => {
     expect(await outcome).toMatchObject({ ok: false, failure: "busy", waits: true });
   });
 
+  it.each([429, 502, 503, 504])("sends the same keys again after a %d from in front of the server", async (status) => {
+    const { enclave, server } = await keyed({ completes: [new Response("", { status })] });
+    vi.useFakeTimers();
+    const outcome = send(enclave, held());
+    await vi.runAllTimersAsync();
+    expect(await outcome).toMatchObject({ ok: true });
+    expect(server.received).toEqual(["{}", "{}"]);
+    expect(addServerKey).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([502, 504])("says that a %d may have left the keys with the server", async (status) => {
+    const { enclave } = await keyed({ completes: [new Response("", { status }), refused(409, "session_done")] });
+    vi.useFakeTimers();
+    const outcome = send(enclave, held());
+    await vi.runAllTimersAsync();
+    expect(await outcome).toMatchObject({ ok: false, failure: "already", unanswered: true });
+  });
+
+  it("keeps what it holds when the keys get no answer", async () => {
+    const { enclave } = await keyed();
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith("/complete") ? Promise.reject(new TypeError("Failed to fetch")) : answer(input, init),
+    );
+    const handover = held();
+    expect(await send(enclave, handover)).toMatchObject({
+      ok: false,
+      failure: "unreachable",
+      waits: true,
+      unanswered: true,
+    });
+    expect(handover.bundle.some((b) => b !== 0)).toBe(true);
+    expect(handover.ownerKey!.some((b) => b !== 0)).toBe(true);
+  });
+
   it("gives up after a while and keeps what it holds for another try", async () => {
     const { enclave, server } = await keyed({ completes: Array.from({ length: 50 }, NOT_YET) });
     vi.useFakeTimers();

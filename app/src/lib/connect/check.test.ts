@@ -104,19 +104,20 @@ describe("a server with a key of its own", () => {
     expect(r.ok && r.value.sessionKey).toBe(SESSION_KEY);
   });
 
-  it("has no key when it names none", async () => {
-    const r = await check(buildMockEnclave());
+  it("has no key when it names none, for a build without account code", async () => {
+    const r = await check(buildMockEnclave(), MOCK_PROFILE);
     expect(r.ok && r.value.sessionKey).toBeNull();
   });
 
-  it.each([
-    ["another key than the proof's", (a: { session_key?: string }) => (a.session_key = `0x${"6b".repeat(20)}`)],
-    ["the key left out", (a: { session_key?: string }) => delete a.session_key],
-  ])("is refused with %s", async (_name, change) => {
+  it("must name one to a build with account code, which never sends the owner key", async () => {
+    const r = await check(buildMockEnclave());
+    expect(r).toMatchObject({ ok: false, error: { code: "attestation-malformed", detail: "session_key" } });
+  });
+
+  it("is refused with another key than the proof's", async () => {
     const mock = buildMockEnclave({ sessionKey: SESSION_KEY });
-    change(mock.att);
-    const r = await check(mock);
-    expect(r).toMatchObject({ ok: false, error: { code: "report-data-mismatch" } });
+    mock.att.session_key = `0x${"6b".repeat(20)}`;
+    expect(await check(mock)).toMatchObject({ ok: false, error: { code: "report-data-mismatch" } });
   });
 
   it.each(["0x12", `0x${"zz".repeat(20)}`, 5, null])("refuses the session key %j", async (value) => {

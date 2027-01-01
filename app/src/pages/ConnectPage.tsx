@@ -23,6 +23,7 @@ import {
   hand,
   savedVault,
   type Handover,
+  type HandOutcome,
   type SavedVault,
   type ServerKeyAccount,
 } from "../lib/connect/handover";
@@ -44,8 +45,8 @@ type View =
   | { step: "question"; sentences: string[] }
   /** The server takes a new vault with a code only; `back` is where the send came from. */
   | { step: "invitation"; back: View }
-  /** The account must be upgraded before it can take the server's key. */
-  | { step: "consent"; back: View }
+  /** Before a new server key; `upgrade` when the account is upgraded first. */
+  | { step: "consent"; back: View; upgrade: boolean }
   /** Something has to happen on the chain first, and did not yet. */
   | { step: "retry"; back: View; sentence: string }
   | { step: "connecting" };
@@ -164,25 +165,31 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       const { enclave, target, ownerKeyAccounts, account } = checked.current!;
       setView({ step: "connecting" });
       const left = () => closed.current;
-      const outcome = await hand(enclave, handover, ownerKeyAccounts, invitation, left, account).catch((e) => {
-        console.error(`TotalReclaw: C2: ${String(e).slice(0, 200)}`);
-        return { ok: false as const, failure: "rejected" as const, status: undefined, waits: false, keysSent: true };
-      });
+      const outcome = await hand(enclave, handover, ownerKeyAccounts, invitation, left, account).catch(
+        (e): HandOutcome => {
+          console.error(`TotalReclaw: C2: ${String(e).slice(0, 200)}`);
+          return { ok: false, failure: "rejected" };
+        },
+      );
       // A page that is gone takes the browser nowhere.
       if (outcome.ok) {
         setPhrase("");
         if (!closed.current) goTo(continueUrl(target, outcome.continueToken));
         return;
       }
-      if (outcome.failure === "unreachable" && outcome.keysSent) lostAnswer.current = true;
+      if (outcome.unanswered) lostAnswer.current = true;
       if (outcome.waits) {
         // The keys wait; the phrase is not needed any more.
         keep(handover);
         setPhrase("");
-        if (outcome.failure === "needs-consent") return setView({ step: "consent", back });
+        if (outcome.failure === "needs-consent") return setView({ step: "consent", back, upgrade: true });
+        if (outcome.failure === "needs-key-consent") return setView({ step: "consent", back, upgrade: false });
         if (outcome.failure === "not-added") return setView({ step: "retry", back, sentence: T.KEY_NOT_ADDED });
         if (outcome.failure === "not-on-chain") return setView({ step: "retry", back, sentence: T.KEY_NOT_SEEN });
         if (outcome.failure === "busy") return setView({ step: "retry", back, sentence: T.SERVER_BUSY });
+        if (outcome.failure === "unreachable" && outcome.keysSent) {
+          return setView({ step: "retry", back, sentence: T.UNREACHABLE });
+        }
         setView({ step: "invitation", back });
         if (outcome.failure === "invitation-refused") setError(T.INVITATION_NOT_VALID);
         if (outcome.failure === "not-a-code") setError(T.INVITATION_FORM);
@@ -440,7 +447,8 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
 
       {view.step === "consent" && (
         <div className="mt-8">
-          <p className="text-ink">{T.UPGRADE_CONSENT}</p>
+          {view.upgrade && <p className="mb-3 text-ink">{T.UPGRADE_CONSENT}</p>}
+          <p className="text-ink">{view.upgrade ? `${T.UPGRADE_STAYS} ${T.KEY_CONSENT}` : T.KEY_CONSENT}</p>
           <button disabled={busy} onClick={() => void again(view.back, true)} className={`mt-4 ${primary}`}>
             {T.CONNECT}
           </button>

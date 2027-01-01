@@ -45,9 +45,10 @@ export async function runAttestationCheck(
   const nonce = b64urlToBytesStrict(att.value.nonce, 32);
   const ephPub = b64urlToBytesStrict(att.value.eph_pub, 32);
   if (!quote || !nonce || !ephPub) return err({ code: "attestation-malformed", detail: "quote/nonce/eph_pub" });
-  // A key that this build could not add to an account: nothing to do with it.
+  // A build with account code takes only a server with a key of its own: it
+  // never sends the owner key. A build without could not add such a key.
   const sessionKey = att.value.session_key?.toLowerCase() ?? null;
-  if (sessionKey && !profile.accountImplementation) {
+  if (Boolean(sessionKey) !== Boolean(profile.accountImplementation)) {
     return err({ code: "attestation-malformed", detail: "session_key" });
   }
 

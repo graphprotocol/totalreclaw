@@ -66,6 +66,9 @@ const REFUSALS: Record<string, SendFailure> = {
   "503 busy": "busy",
 };
 
+/** What a proxy in front of the server answers when the server does not. */
+const FRONT_DOOR = [429, 502, 503, 504];
+
 /** The owner's signed word that this account is the one of this sign-in. */
 export interface Admission {
   v: 1;
@@ -219,5 +222,8 @@ export async function sendBundle(
     const token = parseContinueToken(await res.json().catch(() => null));
     return token ? { ok: true, continueToken: token } : { ok: false, failure: "rejected", status: res.status };
   }
-  return { ok: false, failure: await refusal(res), status: res.status };
+  const failure = await refusal(res);
+  // Not one of the server's own answers: the same keys go again.
+  const busy = failure === "rejected" && FRONT_DOOR.includes(res.status);
+  return { ok: false, failure: busy ? "busy" : failure, status: res.status };
 }

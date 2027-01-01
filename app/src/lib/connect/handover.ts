@@ -49,8 +49,10 @@ export interface Handover {
   admitted?: boolean;
   /** Only for a server with a key of its own: signs what adds that key. */
   ownerKey?: Uint8Array;
-  /** The user agreed to the upgrade of the account contract. */
+  /** The user agreed to a new server key, and to the upgrade it may need. */
   consented?: boolean;
+  /** It has waited once: the page does not hold the phrase any more. */
+  waited?: boolean;
 }
 
 export interface SavedVault {
@@ -254,7 +256,7 @@ export interface ServerKeyAccount {
 }
 
 /** Why the server's key is not on the account, so no keys were sent. */
-type KeyFailure = "needs-consent" | "not-added" | "list-full" | "daily-limit";
+type KeyFailure = "needs-consent" | "needs-key-consent" | "not-added" | "list-full" | "daily-limit";
 
 export type HandOutcome = (
   | SendOutcome
@@ -262,9 +264,15 @@ export type HandOutcome = (
 ) & {
   /** The same handover goes again: with a code, an agreement or another try. */
   waits?: boolean;
-  /** The keys were on their way, so a server without an answer may have them. */
+  /** The keys were on their way to the server. */
   keysSent?: boolean;
+  /** A send of them got no answer of the server's: it may have them. */
+  unanswered?: boolean;
 };
+
+/** The request, or the answer of the server behind a proxy, was lost. */
+const lost = (outcome: SendOutcome) =>
+  !outcome.ok && (outcome.failure === "unreachable" || outcome.status === 502 || outcome.status === 504);
 
 /** Answers to the keys that store nothing and end by themselves. */
 const notYet = (failure: SendFailure) => failure === "not-on-chain" || failure === "busy";
@@ -315,23 +323,29 @@ export async function hand(
         left,
       });
       if (added !== "on-chain") {
-        waits = added === "needs-consent" || added === "not-added";
+        waits = added === "needs-consent" || added === "needs-key-consent" || added === "not-added";
         return { ok: false, failure: added, waits };
       }
     }
     let outcome: SendOutcome;
+    let unanswered = false;
     for (let sent = 1; ; sent++) {
       // The last moment before the keys leave.
       if (left()) return { ok: false, failure: "left" };
       outcome = await sendBundle(enclave, handover.bundle.slice());
+      unanswered ||= lost(outcome);
       if (outcome.ok || !notYet(outcome.failure) || sent >= SENDS) break;
       await new Promise((resolve) => setTimeout(resolve, SEND_EVERY_MS));
     }
-    waits = !outcome.ok && (notYet(outcome.failure) || waitsForCode(outcome.failure, invitation));
+    // After the key is on the account, or once the page has dropped the phrase,
+    // no answer does not end the attempt.
+    const kept = outcome.ok ? false : outcome.failure === "unreachable" && (!!enclave.sessionKey || !!handover.waited);
+    waits = !outcome.ok && (kept || notYet(outcome.failure) || waitsForCode(outcome.failure, invitation));
     // A code that ran out between the two calls is asked for again.
     if (!outcome.ok && outcome.failure === "invitation-needed") handover.admitted = false;
-    return { ...outcome, waits, keysSent: true };
+    return { ...outcome, waits, keysSent: true, ...(unanswered && { unanswered }) };
   } finally {
-    if (!waits) drop(handover);
+    if (waits) handover.waited = true;
+    else drop(handover);
   }
 }
