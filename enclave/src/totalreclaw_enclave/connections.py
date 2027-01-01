@@ -55,7 +55,7 @@ CHALLENGE_TTL_S: Final = 300
 SESSION_TTL_S: Final = 300
 OPERATOR_PATH: Final = "/operator"
 OPERATOR_CHALLENGE_PATH: Final = "/operator/challenge"
-OPERATOR_ACTIONS: Final = frozenset({"stop", "resume", "uninvite"})
+OPERATOR_ACTIONS: Final = frozenset({"stop", "resume", "uninvite", "erase"})
 INVITATION_PATH: Final = "/operator/invitation"
 MAX_BODY_BYTES: Final = 2 * 1024
 _ACCOUNT: Final = re.compile(r"0x[0-9a-fA-F]{40}")
@@ -206,6 +206,8 @@ class Connections:
             raise Refused(403, "ask_again")
         if action == "resume":
             return await self._deps.db.run(lambda conn: self._resume(conn, account))
+        if action == "erase":
+            return await self._deps.db.run(lambda conn: self._erase(conn, account))
         if action == "uninvite":
             return await self._deps.db.run(lambda conn: self._uninvite(conn, account))
         stopped = await self._deps.db.run(lambda conn: self._stop(conn, account))
@@ -241,6 +243,16 @@ class Connections:
             self._rows.insert(conn, "vaults", stop)
         self._deps.audit.write(conn, "vault.stopped", vault_id=account, details={"count": ended})
         return {"stopped": True, "ended": ended}
+
+    def _erase(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
+        """Everything kept for one account, on its user's request; also a stop. The
+        files go at the next clean-up. The audit rows run out by themselves."""
+        conn.execute("DELETE FROM vaults WHERE vault_id = ?", (account,))  # the other tables follow
+        if conn.execute("SELECT 1 FROM vaults WHERE vault_id = ?", (account,)).fetchone() is not None:
+            raise RuntimeError("the account is still there")
+        invitations.forget(conn, self._deps.audit.vault_hash(account))
+        self._deps.audit.write(conn, "vault.erased", vault_id=account)
+        return {"erased": True}
 
     def _uninvite(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
         """The account needs a new code next time. Connections stay; ``stop`` ends them."""

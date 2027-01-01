@@ -5,6 +5,7 @@ with the key of the operator.
     python -m totalreclaw_enclave.operator_cli https://<this service> resume 0x<account>
     python -m totalreclaw_enclave.operator_cli https://<this service> invite
     python -m totalreclaw_enclave.operator_cli https://<this service> uninvite 0x<account>
+    python -m totalreclaw_enclave.operator_cli https://<this service> erase 0x<account>
 
 It asks for the private key and keeps it nowhere. ``ENCLAVE_OPERATOR_ADDRESS`` of
 the service must be the address of that key.

@@ -91,9 +91,9 @@ async def test_sweep_once_covers_clients_sessions_and_tokens(
             resource=dev_settings.public_url + "/mcp",
             scopes=frozenset({"memory.read"}),
         )
-        assert await sweep_once(server) == {"clients": 0, "sessions": 0, "grants": 0, "vaults": 0}
+        assert await sweep_once(server) == {"clients": 0, "sessions": 0, "grants": 0, "vaults": 0, "audit": 0}
         clock.advance(CONNECT_SESSION_TTL_S)
-        assert await sweep_once(server) == {"clients": 0, "sessions": 1, "grants": 0, "vaults": 0}
+        assert await sweep_once(server) == {"clients": 0, "sessions": 1, "grants": 0, "vaults": 0, "audit": 0}
     finally:
         await deps.db.close()
 
