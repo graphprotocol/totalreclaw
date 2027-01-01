@@ -140,8 +140,8 @@ def wait_for(url: str, alive: Callable[[], bool] = lambda: True) -> None:
 
 
 class Operator:
-    def __init__(self, url: str) -> None:
-        self._url, self._key = url, key_of(PHRASE_OPERATOR)
+    def __init__(self, url: str, key: bytes) -> None:
+        self._url, self._key = url, key
         self._post = operator_cli.poster(url)
 
     def invite(self) -> str:
@@ -365,9 +365,9 @@ async def browser(server: Server, relay: FakeRelay, operator: Operator) -> None:
 class Story:
     """What two users and the operator do, whatever the service runs in."""
 
-    def __init__(self, url: str, relay: FakeRelay, *, prefix: bytes | None) -> None:
+    def __init__(self, url: str, relay: FakeRelay, operator: bytes, *, prefix: bytes | None) -> None:
         self._url, self._relay, self._prefix = url, relay, prefix
-        self.operator = Operator(url)
+        self.operator = Operator(url, operator)
         self._hosts: list[tuple[Host, str, str, str]] = []
 
     def _host(self, phrase: str, code: str | None) -> Host:
@@ -411,7 +411,7 @@ class Story:
 async def run(folder: Path, *, with_browser: bool) -> None:
     relay = FakeRelay(mine_delay=3.0)
     server = Server(folder, relay)
-    story = Story(server.url, relay, prefix=DEV_QUOTE_PREFIX)
+    story = Story(server.url, relay, key_of(PHRASE_OPERATOR), prefix=DEV_QUOTE_PREFIX)
     with server.running() as process:
         await story.before_the_restart()
         say(f"server memory: {memory_of(process)} MB")
@@ -442,7 +442,8 @@ async def run_front(folder: Path) -> None:
     os.environ["SSL_CERT_FILE"] = str(folder / "root.pem")
     ask("start")
     wait_for(url)
-    story = Story(url, relay, prefix=None)
+    operator = bytes.fromhex((folder / "operator.key").read_text().removeprefix("0x"))
+    story = Story(url, relay, operator, prefix=None)
     await story.before_the_restart()
     ask("restart")
     wait_for(url)

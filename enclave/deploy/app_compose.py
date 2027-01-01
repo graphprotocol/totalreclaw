@@ -32,7 +32,11 @@ FRONT_IMAGE: Final = (
 )
 FRONT_CONF: Final = Path(__file__).with_name("front.conf")
 # The relay, and the public node of the chain that the client library asks.
-WAYS_OUT: Final = ("api-staging.totalreclaw.xyz", "rpc.gnosischain.com")
+CHAIN_NODE: Final = "rpc.gnosischain.com"
+WAYS_OUT: Final = ("api-staging.totalreclaw.xyz", CHAIN_NODE)
+# The account contract with a list of keys (contracts/account/TotalReclawAccount), on the
+# chain of the service. Until it is there no account can take a key of this service.
+ACCOUNT_CODE: Final[str | None] = None
 # The network between the two containers. It leads nowhere else.
 _INNER: Final = {"internal": True, "ipam": {"config": [{"subnet": "172.31.250.0/29"}]}}
 _ENCLAVE_ADDRESS: Final = "172.31.250.3"
@@ -48,6 +52,17 @@ _FIXED: Final = {
     "ENCLAVE_DB_PATH": "/data/enclave.sqlite3",
     "ENCLAVE_PORT": "8080",
 }
+# The keys of these addresses are public: the phrases of our tests, and the first
+# account of the phrase that every Ethereum tool uses for tests.
+PUBLIC_KEYS: Final = frozenset(
+    {
+        "0x3061750d3df69ef7b8d4407cb7f3f879fd9d2398",
+        "0x58a57ed9d8d624cbd12e2c467d34787555bb1b25",
+        "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+        "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+        "0xfc2077ca7f403cbeca41b1b0f62d91b5ea631b5e",
+    }
+)
 _CHOSEN: Final = frozenset(
     {
         "ENCLAVE_ALLOW_OWNER_EOA",
@@ -61,6 +76,7 @@ _CHOSEN: Final = frozenset(
         "ENCLAVE_OPERATOR_ADDRESS",
         "ENCLAVE_PUBLIC_URL",
         "ENCLAVE_REQUIRE_INVITATION",
+        "ENCLAVE_SESSION_KEYS",
         "ENCLAVE_SPA_ORIGIN",
         "ENCLAVE_TRANSPARENCY_URL",
     }
@@ -109,6 +125,15 @@ class Inputs:
             raise ComposeError("ENCLAVE_PUBLIC_URL must be https:// and a host name, nothing more")
         if environment.get("ENCLAVE_LOG_LEVEL", "").strip().upper() == "DEBUG":
             raise ComposeError("ENCLAVE_LOG_LEVEL must not be DEBUG")
+        if environment.get("ENCLAVE_OPERATOR_ADDRESS", "").strip().lower() in PUBLIC_KEYS:
+            raise ComposeError(
+                "everybody has the key of this ENCLAVE_OPERATOR_ADDRESS: it is one of our tests"
+            )
+        keys = environment.get("ENCLAVE_SESSION_KEYS", "0")
+        if keys not in ("0", "1") or (keys == "1" and (ACCOUNT_CODE is None or CHAIN_NODE not in WAYS_OUT)):
+            raise ComposeError(
+                "ENCLAVE_SESSION_KEYS is 0, or 1 once ACCOUNT_CODE is known and the chain is a way out"
+            )
         measured = {
             "ENCLAVE_COMPOSE_HASH": "1" * 64,
             "ENCLAVE_OS_IMAGE_HASH": "1" * 64,

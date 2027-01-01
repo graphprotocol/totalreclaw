@@ -21,14 +21,20 @@ docker run --rm --tmpfs /tmp --volume "$PWD/..:/repo:ro" --volume "$work/pytest:
   --env PYTHONPATH=/app/lib:/pytest enclave:built python -m pytest -q -p no:cacheprovider tests
 
 echo "== the measured file"
-python3 - "$digest" "$work/inputs.json" <<'PY'
+operator=$(docker run --rm --volume "$work:/work" enclave:built python -c '
+from pathlib import Path
+from eth_account import Account
+made = Account.create()
+Path("/work/operator.key").write_text(made.key.hex())
+print(made.address)')
+python3 - "$digest" "$work/inputs.json" "$operator" <<'PY'
 import json, sys
 inputs = json.load(open("deploy/staging.example.json"))
 inputs["image"] = inputs["image"].split("@")[0] + "@" + sys.argv[1]
-# As on the staging machine: by invitation, with an operator. The key is a public test key.
+# As on the staging machine: by invitation, with an operator.
 inputs["environment"] |= {
     "ENCLAVE_ALLOW_OWNER_EOA": "1",
-    "ENCLAVE_OPERATOR_ADDRESS": "0x3061750d3df69ef7b8d4407cb7f3f879fd9d2398",
+    "ENCLAVE_OPERATOR_ADDRESS": sys.argv[3],
     "ENCLAVE_REQUIRE_INVITATION": "1",
 }
 json.dump(inputs, open(sys.argv[2], "w"))

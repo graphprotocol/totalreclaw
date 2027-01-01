@@ -17,6 +17,9 @@
 * **Reuse**: any other refresh token of the connection ends it. So do a refresh
   token from another client, an authorization code that is presented a second
   time, and the revocation of the refresh token.
+* **The last connection**: when it ends, and no sign-in is open, the keys of the
+  vault are deleted at once and its running calls are cut off (``_run``). The
+  regular clean-up does the same for connections that ran out.
 * **Limits**: ``MAX_REFRESHES_PER_HOUR`` for each connection (``429``, the
   connection stays) and ``MAX_CONNECTIONS_PER_VAULT``.
 
@@ -29,6 +32,7 @@ and is raised after the commit.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -65,6 +69,8 @@ from totalreclaw_enclave.rows import Row, SignedRows
 
 if TYPE_CHECKING:
     from totalreclaw_enclave.deps import Sealer
+
+logger = logging.getLogger(__name__)
 
 CODES: Final = "auth_codes"
 GrantErrorCode = Literal["invalid_grant", "invalid_target", "invalid_scope", "temporarily_unavailable"]
@@ -131,6 +137,7 @@ class TokenService:
         audit: AuditLogger,
         *,
         grant_max_age_s: int,
+        vault_removed: Callable[[str], None] = lambda _vault_id: None,
     ) -> None:
         self._db = db
         self._clock = clock
@@ -138,9 +145,24 @@ class TokenService:
         self._sealer = sealer
         self._audit = audit
         self._max_age_s = grant_max_age_s
+        self._vault_removed = vault_removed
+        self._ended: set[str] = set()  # vaults of connections that ended since the last look
 
-    async def _run(self, fn: Callable[[sqlite3.Connection], IssuedTokens | TokenGrantError]) -> IssuedTokens:
+    async def _run[T](self, fn: Callable[[sqlite3.Connection], T]) -> T:
+        """Also deletes the keys of a vault whose last connection this ended."""
         outcome = await self._db.run(fn)
+        while self._ended:
+            vault_id = self._ended.pop()
+            try:
+                await self.sweep_vaults(vault_id)
+            except Exception:  # the connection has ended; the regular clean-up tries again
+                logger.warning("oauth.keys_not_deleted", exc_info=True)
+        return outcome
+
+    async def _issued(
+        self, fn: Callable[[sqlite3.Connection], IssuedTokens | TokenGrantError]
+    ) -> IssuedTokens:
+        outcome = await self._run(fn)
         if isinstance(outcome, TokenGrantError):
             raise outcome
         return outcome
@@ -152,6 +174,7 @@ class TokenService:
             return False
         self._rows.update(conn, GRANTS, grant, ended_at=self._clock.now())
         self._audit.write(conn, "oauth.grant.ended", vault_id=grant["vault_id"], details={"reason": reason})
+        self._ended.add(grant["vault_id"])
         return True
 
     def _make_room(self, conn: sqlite3.Connection, vault_id: str, now: int) -> None:
@@ -239,7 +262,7 @@ class TokenService:
             self._rows.insert(conn, GRANTS, grant)
             return self._issue(conn, grant, (new_access_token(), refresh_token), event="oauth.grant.started")
 
-        return await self._run(tx)
+        return await self._issued(tx)
 
     async def refresh(
         self, *, refresh_token: str, client_id: str, scopes: frozenset[str] | None, resource: str | None
@@ -306,7 +329,7 @@ class TokenService:
             )
             return self._issue(conn, grant, following, event="oauth.refresh.ok")
 
-        return await self._run(tx)
+        return await self._issued(tx)
 
     def _repeat(
         self, conn: sqlite3.Connection, grant: Row, following: tuple[str, str], scopes: frozenset[str] | None
@@ -357,10 +380,11 @@ class TokenService:
             self.end_grant(conn, grant["grant_id"], "revoked_by_host")
             return Revocation(kind="refresh")
 
-        return await self._db.run(tx)
+        return await self._run(tx)
 
-    async def sweep_vaults(self) -> int:
-        """Delete the keys of every vault that no connection and no open sign-in uses. Returns the count."""
+    async def sweep_vaults(self, vault_id: str | None = None) -> int:
+        """Delete the keys of every vault, or of this one, that no connection and no open
+        sign-in uses, and end its running calls. Returns the count."""
         unused = (
             "sealed_bundle <> x''"
             " AND vault_id NOT IN (SELECT vault_id FROM grants WHERE ended_at IS NULL"
@@ -371,15 +395,20 @@ class TokenService:
         )
         params = {"now": self._clock.now(), "max_age": self._max_age_s}
 
-        def tx(conn: sqlite3.Connection) -> int:
-            found = self._rows.read(conn, "vaults", {}, unused, params)
-            for row in found:
-                remove_vault(conn, self._rows, row["vault_id"])
+        only = {} if vault_id is None else {"vault_id": vault_id}
+
+        def tx(conn: sqlite3.Connection) -> list[str]:
+            found = [str(row["vault_id"]) for row in self._rows.read(conn, "vaults", only, unused, params)]
+            for one in found:
+                remove_vault(conn, self._rows, one)
             if found:
                 self._audit.write(conn, "vault.keys.deleted", details={"count": len(found)})
-            return len(found)
+            return found
 
-        return await self._db.run(tx)
+        removed = await self._db.run(tx)
+        for one in removed:
+            self._vault_removed(one)
+        return len(removed)
 
     async def sweep(self) -> int:
         """Delete expired access tokens, and connections that ended more than a day ago."""

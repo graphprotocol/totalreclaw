@@ -23,11 +23,12 @@ from totalreclaw import pii, userop
 from totalreclaw.client import BatchStoreError
 from totalreclaw.relay import RelayClientTooOld
 
-from tests.connect_page import PHRASE_A, PHRASE_B
+from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, send_keys
 from tests.fake_relay import FakeRelay, account_of, word_vector
 from tests.memory_support import Host
+from tests.oauth_support import refresh_form
 from tests.support import T0
-from tests.test_connect import rows
+from tests.test_connect import rows, start
 from tests.test_connections import listed, signed_in
 from totalreclaw_enclave import memory
 from totalreclaw_enclave.clock import FixedClock
@@ -36,6 +37,7 @@ from totalreclaw_enclave.mcp.registry import ToolCall, ToolError
 from totalreclaw_enclave.memory.answers import FAILED, NOT_SENT, OUT_OF_SERVICE
 from totalreclaw_enclave.memory.sessions import IDLE_S, MAX_CALLS, NOT_CONNECTED, TOO_MANY
 from totalreclaw_enclave.memory.tools import MemoryTools
+from totalreclaw_enclave.oauth.policy import REFRESH_REPEAT_S
 
 A, B = account_of(PHRASE_A), account_of(PHRASE_B)
 
@@ -736,6 +738,56 @@ def test_a_call_that_ran_during_the_stop_gives_no_answer(
 
     monkeypatch.setattr(sessions._open[A].client, "recall", stopped)
     assert host.call("recall", query="Lisbon") == {"error": NOT_CONNECTED}
+
+
+@pytest.mark.parametrize("how", ["revoke", "reuse"])
+@pytest.mark.parametrize("other", [None, "connection", "sign-in"])
+def test_the_host_ends_the_last_connection_while_a_call_runs(
+    host: Host,
+    server: TestClient,
+    clock: FixedClock,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+    other: str | None,
+) -> None:
+    """Also when the host ends it, or a token that was used before: nothing waits for the clean-up."""
+    Host(server, PHRASE_B)
+    host.save("User lives in Lisbon")
+    if how == "reuse":
+        assert server.post("/oauth/token", data=refresh_form(host.refresh_token)).status_code == 200
+        clock.advance(REFRESH_REPEAT_S + 1)
+    if other == "connection":
+        Host(server, PHRASE_A)
+    if other == "sign-in":  # the user is connecting again: the code is not changed for tokens yet
+        link, _verifier = start(server)
+        assert server.get(send_keys(server, link, bundle_of(PHRASE_A), prefix=b"test")).status_code == 302
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    recall = sessions._open[A].client.recall
+    here, go_on = threading.Event(), threading.Event()
+
+    async def slow(*args: Any, **kw: Any) -> Any:
+        found = await recall(*args, **kw)
+        here.set()
+        while not go_on.is_set():
+            await asyncio.sleep(0.01)
+        return found
+
+    monkeypatch.setattr(sessions._open[A].client, "recall", slow)
+    with ThreadPoolExecutor(1) as pool:
+        call = pool.submit(host.call, "recall", query="Lisbon")
+        assert here.wait(10)
+        if how == "revoke":
+            form = {"token": host.refresh_token, "client_id": "grok"}
+            assert server.post("/oauth/revoke", data=form).status_code == 200
+        else:
+            assert server.post("/oauth/token", data=refresh_form(host.refresh_token)).status_code == 400
+        go_on.set()
+        answer = call.result(10)
+    left = {row["vault_id"] for row in rows(server, "SELECT vault_id FROM vaults")}
+    if other:
+        assert answer["memories"] and left == {A, B}
+    else:
+        assert answer == {"error": NOT_CONNECTED} and left == {B}
 
 
 def test_only_a_few_sessions_may_wait_for_their_last_call(

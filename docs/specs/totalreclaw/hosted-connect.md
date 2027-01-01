@@ -284,9 +284,12 @@ A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
 the owners' requests never make them wait. 429, 502, 503 and 504 can come from the
 proxy in front: ask for a new nonce and try again.
 
-After a stop, and after the last connection ended, a call that runs is cut off,
-also in the middle of a change: it gives no answer with memories, and nothing of it
-is sent any more. Only a write that is being sent at that moment can still land.
+After a stop, and after the last connection ended, a call that runs is cut off, also in
+the middle of a change: it gives no answer with memories, and nothing of it is sent any
+more. Only a write that is being sent at that moment, or was sent before, can still
+land. It is the same when the owner ends the last connection, when the assistant does
+(`/oauth/revoke`), and when a token is used a second time. While the user is signing in
+again, the keys stay for that sign-in.
 
 An invitation code is ordered with a nonce from the same challenge:
 `POST /operator/invitation` with `{"v":1,"nonce","signature"}` answers

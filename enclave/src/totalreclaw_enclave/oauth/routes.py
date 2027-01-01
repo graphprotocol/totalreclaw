@@ -78,6 +78,7 @@ def build_oauth_server(deps: Deps) -> OAuthServer:
             sealer,
             deps.audit,
             grant_max_age_s=deps.settings.grant_max_age_days * 86400,
+            vault_removed=deps.vault_removed,
         ),
         audit=deps.audit,
     )
