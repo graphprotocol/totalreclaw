@@ -9,6 +9,9 @@ from totalreclaw_enclave.rows import Row, SignedRows
 
 GRANTS: Final = "grants"
 TOKENS: Final = "tokens"
+_OF_A_VAULT: Final = (
+    "connect_sessions", "auth_codes", GRANTS, "conversations", "ingest_queue", "usage_local",
+)  # fmt: skip
 
 
 def grant_problem(
@@ -24,3 +27,32 @@ def grant_problem(
     if vault is None or vault["stopped_at"] is not None:
         return "vault_stopped"
     return None
+
+
+def live_grants(
+    conn: sqlite3.Connection, rows: SignedRows, vault_id: str, now: int, max_age_s: int
+) -> list[Row]:
+    """The connections of a vault that can be used now."""
+    return [
+        grant
+        for grant in rows.read(conn, GRANTS, {"vault_id": vault_id}, "ended_at IS NULL")
+        if grant_problem(conn, rows, grant, now, max_age_s) is None
+    ]
+
+
+def remove_vault(conn: sqlite3.Connection, rows: SignedRows, vault_id: str) -> None:
+    """Delete the keys of a vault, its connections, open sign-ins and everything else kept for it.
+
+    The row of a stopped vault stays, without its keys: the stop must hold. So does
+    a row that this server did not write: it could have been a stop.
+    """
+    row = rows.read_one(conn, "vaults", vault_id)
+    if row is not None and row["stopped_at"] is None:
+        conn.execute("DELETE FROM vaults WHERE vault_id = ?", (vault_id,))  # the other tables follow
+        return
+    for table in _OF_A_VAULT:
+        conn.execute(f"DELETE FROM {table} WHERE vault_id = ?", (vault_id,))
+    if row is not None:
+        rows.update(conn, "vaults", row, sealed_bundle=b"")
+    else:
+        conn.execute("UPDATE vaults SET sealed_bundle = x'' WHERE vault_id = ?", (vault_id,))

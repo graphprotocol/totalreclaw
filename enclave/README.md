@@ -63,6 +63,8 @@ All configuration comes from environment variables, parsed once at boot into a f
 | `ENCLAVE_INFERENCE_POLICY_VERSION` | default `dev` | required |
 | `ENCLAVE_SPA_ORIGIN` | default `http://127.0.0.1:5173`; loopback only | staging: required, a preview of the vault app; prod: `https://app.totalreclaw.xyz` |
 | `ENCLAVE_GRANT_MAX_AGE_DAYS` | default `365`; 1 to 365 | same default |
+| `ENCLAVE_MAX_VAULTS` | default `25`; 0 to 1000. A new vault above it is refused | staging: same default; prod: default `0`, no new vault |
+| `ENCLAVE_OPERATOR_ADDRESS` | optional: the address whose key can stop a vault. Unset: nobody can | same |
 | `ENCLAVE_TRANSPARENCY_URL` | default `https://totalreclaw.xyz/enclave` | same default |
 
 Relay and DataEdge are fixed per environment: dev and staging use the staging relay (`https://api-staging.totalreclaw.xyz`) and the staging DataEdge (`0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6`); only prod uses the production ones. The process does not start, and no `Settings` object can be made, with a relay, DataEdge, chain or derivation root of another environment.
@@ -124,8 +126,17 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 - `GET /connect/{cs}/attestation` gives a quote over the one-time key of the session, `POST /connect/{cs}/complete` takes the vault's keys encrypted to that key. Only `ENCLAVE_SPA_ORIGIN` may read the answers.
 - The vault is calculated from the signing key. The chain must be the one of the environment. A bundle with the owner key needs `ENCLAVE_ALLOW_OWNER_EOA=1`.
 - The keys are stored sealed, and deleted within about 20 minutes when no connection and no open sign-in uses them.
+- A new vault is refused with `503` when `ENCLAVE_MAX_VAULTS` vaults have keys here.
 - `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Another environment does not start yet, because the quote of the machine is not built.
-- `tests/connect_page.py` does what the page does, for tests and local runs.
+
+## Connections
+
+`connections.py`, contract in `docs/specs/totalreclaw/hosted-connect.md` ("Connected assistants" and "The operator").
+
+- **The owner** signs a nonce of this server with the owner key and gets a token of 5 minutes that lists the connections of that vault and ends them one by one. It opens nothing else. With the last connection the keys, open sign-ins and everything else of the vault are deleted. An open session of the memory tools closes within a minute, or when its running call is done.
+- **The operator** can stop one vault and lift the stop, with the key of `ENCLAVE_OPERATOR_ADDRESS`: `python -m totalreclaw_enclave.operator_cli https://<service> stop 0x<account>`. A stop ends the connections, deletes the keys and refuses new ones. It gives no access to keys or memories, and each use is in the audit log.
+- Nonces and tokens are not stored. A restart voids them.
+- `totalreclaw_status` shows when each connection began and was last used. No tool can end one.
 
 ## Invariants every change must keep
 

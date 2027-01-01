@@ -48,7 +48,7 @@ from totalreclaw_enclave.oauth.credentials import (
     refresh_grant_id,
     sha256_hex,
 )
-from totalreclaw_enclave.oauth.grants import GRANTS, TOKENS, grant_problem
+from totalreclaw_enclave.oauth.grants import GRANTS, TOKENS, grant_problem, remove_vault
 from totalreclaw_enclave.oauth.policy import (
     ACCESS_TOKEN_TTL_S,
     MAX_CONNECTIONS_PER_VAULT,
@@ -340,11 +340,7 @@ class TokenService:
         return await self._db.run(tx)
 
     async def sweep_vaults(self) -> int:
-        """Delete the keys of every vault that no connection and no open sign-in uses. Returns the count.
-
-        The row of a stopped vault stays, without its keys: the stop must hold. So
-        does a row that this server did not write: it could have been a stop.
-        """
+        """Delete the keys of every vault that no connection and no open sign-in uses. Returns the count."""
         unused = (
             "sealed_bundle <> x''"
             " AND vault_id NOT IN (SELECT vault_id FROM grants WHERE ended_at IS NULL"
@@ -358,12 +354,7 @@ class TokenService:
         def tx(conn: sqlite3.Connection) -> int:
             found = self._rows.read(conn, "vaults", {}, unused, params)
             for row in found:
-                if row["stopped_at"] is None:
-                    conn.execute("DELETE FROM vaults WHERE vault_id = ?", (row["vault_id"],))
-                    continue
-                self._rows.update(conn, "vaults", row, sealed_bundle=b"")
-                for table in ("conversations", "ingest_queue", "usage_local"):
-                    conn.execute(f"DELETE FROM {table} WHERE vault_id = ?", (row["vault_id"],))
+                remove_vault(conn, self._rows, row["vault_id"])
             if found:
                 self._audit.write(conn, "vault.keys.deleted", details={"count": len(found)})
             return len(found)

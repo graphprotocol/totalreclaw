@@ -23,6 +23,8 @@ from totalreclaw_enclave.memory.embed import Embedder
 from totalreclaw_enclave.memory.refusals import Refusals
 from totalreclaw_enclave.memory.remember import MAX_FACTS, remember
 from totalreclaw_enclave.memory.sessions import CLOSE_WAIT_S, Sessions, VaultSession
+from totalreclaw_enclave.oauth.grants import live_grants
+from totalreclaw_enclave.rows import SignedRows
 
 if TYPE_CHECKING:
     from totalreclaw_enclave.deps import Deps
@@ -76,6 +78,9 @@ class MemoryTools:
         self.sessions = Sessions(settings, deps, self._embedder)
         self.refusals = Refusals(settings.spa_origin)
         self._app_url = settings.spa_origin
+        self._deps = deps
+        self._rows = SignedRows(deps.require_sealer(), deps.audit)
+        self._grant_max_age_s = settings.grant_max_age_days * 86400
         self._calls: set[asyncio.Task[types.CallToolResult]] = set()
 
     # -- running --------------------------------------------------------------
@@ -264,6 +269,16 @@ class MemoryTools:
             }
         return answer | {"exported": True, "memories": content}
 
+    async def _connections(self, vault_id: str) -> list[Answer]:
+        now = self._deps.clock.now()
+        live = await self._deps.db.run(
+            lambda conn: live_grants(conn, self._rows, vault_id, now, self._grant_max_age_s)
+        )
+        return [
+            {"since": _fmt_date(grant["started_at"]), "last_used": _fmt_date(grant["refreshed_at"])}
+            for grant in sorted(live, key=lambda row: row["started_at"])
+        ]
+
     async def status(self, session: VaultSession, _args: Mapping[str, Any]) -> Answer:
         plan = await session.plan(fresh=True)
         answer: Answer = {
@@ -274,6 +289,7 @@ class MemoryTools:
             "plan_ends_at": plan.expires_at,
             "pro_memories_per_month": plan.upgrade_writes_limit,
             "account": session.client.wallet_address,
+            "connections": await self._connections(session.vault_id),
             "app": self._app_url,
         }
         return {name: value for name, value in answer.items() if value is not None}

@@ -23,6 +23,7 @@ from totalreclaw.relay import RelayClientTooOld
 from tests.connect_page import PHRASE_A, PHRASE_B
 from tests.fake_relay import FakeRelay, account_of, word_vector
 from tests.memory_support import Host
+from tests.support import T0
 from tests.test_connect import rows
 from totalreclaw_enclave import memory
 from totalreclaw_enclave.clock import FixedClock
@@ -199,6 +200,8 @@ def test_status_and_upgrade(host: Host, relay: FakeRelay) -> None:
         250,
     )
     assert status["account"].lower() == A
+    today = time.strftime("%Y-%m-%d", time.gmtime(T0))
+    assert status["connections"] == [{"since": today, "last_used": today}]
     assert host.call("upgrade")["checkout_url"].startswith("https://checkout.stripe.example/")
     relay.plan[A] = "pro"
     assert host.call("upgrade")["already_pro"] is True

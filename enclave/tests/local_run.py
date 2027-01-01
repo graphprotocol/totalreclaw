@@ -33,6 +33,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAu
 
 from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, send_keys
 from tests.fake_relay import FakeRelay, account_of
+from tests.test_connections import sign
 from totalreclaw_enclave.attestation import DEV_QUOTE_PREFIX
 from totalreclaw_enclave.oauth.policy import GROK_REDIRECT_URIS
 
@@ -192,6 +193,11 @@ async def first_day(host: Host, mode: str, city: str, drink: str) -> None:
         pinned = await call(client, "pin", memory_id=ids[2])
         assert (await call(client, "forget", memory_id=pinned["memory_id"]))["refused"] == "pinned_forget"
         assert (await call(client, "forget", memory_id=ids[1]))["deleted"] is True
+        assert (await call(client, "unpin", memory_id=pinned["memory_id"]))["refused"] == "pinned_unpin"
+        retyped = await call(client, "retype", memory_id=ids[0], new_type="episode")
+        moved = await call(client, "set_scope", memory_id=retyped["memory_id"], scope="family")
+        assert retyped["changed"] and moved["changed"] and moved["memory_id"] != ids[0]
+        assert (await call(client, "upgrade"))["checkout_url"].startswith("https://")
         card = await call(client, "remember", facts=[{"text": "My card is 4111 1111 1111 1111"}])
         assert card["results"][0]["refused"] == "sensitive"
         texts = [memory["text"] for memory in (await call(client, "export"))["memories"]]
@@ -215,6 +221,23 @@ async def next_day(host: Host, mode: str, city: str, drink: str) -> None:
     assert host.tokens.access_token != before, "the host refreshed its token"
 
 
+def end_connection(url: str, phrase: str, host: Host) -> None:
+    """What Settings in the vault app does with the owner key."""
+    assert host.tokens is not None
+    with httpx.Client(base_url=url) as app:
+        nonce = app.post("/connections/challenge", json={}).raise_for_status().json()["nonce"]
+        owner, signature = sign(urlsplit(url).netloc, phrase, nonce)
+        proof = {"v": 1, "owner": owner, "nonce": nonce, "signature": signature}
+        token = app.post("/connections/session", json=proof).raise_for_status().json()["token"]
+        app.headers["authorization"] = f"Bearer {token}"
+        [entry] = app.get("/connections").raise_for_status().json()["connections"]
+        assert entry["assistant"] == "grok" and entry["last_used_at"] >= entry["connected_at"]
+        assert app.delete(f"/connections/{entry['id']}").status_code == 204
+        assert app.get("/connections").json() == {"connections": []}
+    late = httpx.post(url + "/mcp", json={}, headers={"authorization": f"Bearer {host.tokens.access_token}"})
+    assert late.status_code == 401
+
+
 def memory_of(process: subprocess.Popen[bytes]) -> int:
     status = Path(f"/proc/{process.pid}/status").read_text()
     return int(status.split("VmRSS:")[1].split()[0]) // 1024
@@ -232,6 +255,9 @@ async def run(folder: Path) -> None:
         with server.running() as process:
             await asyncio.gather(*(day(*host) for host in hosts))
             say(f"server memory: {memory_of(process)} MB")
+            if day is next_day:
+                end_connection(server.url, PHRASE_A, hosts[0][0])
+                say("the connection of the first user is ended")
     accounts = {account_of(PHRASE_A), account_of(PHRASE_B)}
     assert relay.mixed == [], relay.mixed
     assert set(relay.signed_out) == accounts, "every session is signed out at the end"

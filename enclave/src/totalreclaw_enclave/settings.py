@@ -56,10 +56,15 @@ DEV_SPA_ORIGIN: Final = "http://127.0.0.1:5173"
 # The preview pages of the vault app. Staging serves no other page.
 STAGING_SPA_SUFFIX: Final = ".totalreclaw-app.pages.dev"
 DEFAULT_GRANT_MAX_AGE_DAYS: Final = 365
+# A vault in use holds a client and its memories in this process, so there is a limit.
+# Production takes no vault until somebody sets one.
+DEFAULT_MAX_VAULTS: Final[Mapping[str, int]] = {"dev": 25, "staging": 25, "prod": 0}
+MOST_VAULTS: Final = 1000
 DEFAULT_TRANSPARENCY_URL: Final = "https://totalreclaw.xyz/enclave"
 DEV_PLACEHOLDER_HASH: Final = "0" * 64
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+_ADDRESS = re.compile(r"0x[0-9a-f]{40}")
 # NEAR account id rules (nomicon: 2-64 chars, lowercase alnum separated by - _ .).
 _NEAR_ACCOUNT = re.compile(r"(?:[a-z\d]+[-_])*[a-z\d]+(?:\.(?:[a-z\d]+[-_])*[a-z\d]+)*")
 _MEASUREMENT_ID = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,63}")
@@ -125,6 +130,8 @@ class Settings:
     transparency_url: str
     spa_origin: str
     grant_max_age_days: int
+    max_vaults: int
+    operator_address: str | None
 
     def __post_init__(self) -> None:
         # Every construction re-checks the refusal, including a
@@ -198,6 +205,10 @@ def _assert_connect_page(s: Settings) -> None:
         raise SettingsError("ENCLAVE_SPA_ORIGIN is not a connect page allowed for ENCLAVE_ENV")
     if not 1 <= s.grant_max_age_days <= DEFAULT_GRANT_MAX_AGE_DAYS:
         raise SettingsError(f"ENCLAVE_GRANT_MAX_AGE_DAYS must be 1 to {DEFAULT_GRANT_MAX_AGE_DAYS}")
+    if not 0 <= s.max_vaults <= MOST_VAULTS:
+        raise SettingsError(f"ENCLAVE_MAX_VAULTS must be 0 to {MOST_VAULTS}")
+    if s.operator_address is not None and not _ADDRESS.fullmatch(s.operator_address):
+        raise SettingsError("ENCLAVE_OPERATOR_ADDRESS must be 0x and 40 hex characters")
 
 
 def _assert_deployed(s: Settings) -> None:
@@ -405,6 +416,10 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     max_age_raw = _get(environ, "ENCLAVE_GRANT_MAX_AGE_DAYS") or str(DEFAULT_GRANT_MAX_AGE_DAYS)
     if not re.fullmatch(r"[0-9]{1,3}", max_age_raw):
         raise SettingsError(f"ENCLAVE_GRANT_MAX_AGE_DAYS must be 1 to {DEFAULT_GRANT_MAX_AGE_DAYS}")
+    max_vaults_raw = _get(environ, "ENCLAVE_MAX_VAULTS") or str(DEFAULT_MAX_VAULTS[env])
+    if not re.fullmatch(r"[0-9]{1,4}", max_vaults_raw):
+        raise SettingsError(f"ENCLAVE_MAX_VAULTS must be 0 to {MOST_VAULTS}")
+    operator = _get(environ, "ENCLAVE_OPERATOR_ADDRESS")
 
     return Settings(
         env=env,
@@ -426,4 +441,6 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         transparency_url=transparency_url,
         spa_origin=spa_origin,
         grant_max_age_days=int(max_age_raw),
+        max_vaults=int(max_vaults_raw),
+        operator_address=operator.lower() if operator is not None else None,
     )
