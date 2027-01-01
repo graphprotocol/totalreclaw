@@ -83,6 +83,19 @@ def test_no_operator_whose_key_is_public() -> None:
                 check(by_hand)
 
 
+def test_a_key_per_sign_in_waits_for_the_account_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert check(made(environment={"ENCLAVE_SESSION_KEYS": "0"}))
+    for value in ("1", "yes", ""):
+        with pytest.raises(ComposeError, match="ENCLAVE_SESSION_KEYS"):
+            made(environment={"ENCLAVE_SESSION_KEYS": value})
+    monkeypatch.setattr("deploy.app_compose.ACCOUNT_CODE", "0x" + "ab" * 20)
+    assert check(made(environment={"ENCLAVE_SESSION_KEYS": "1"}))
+    # The service asks the chain about each key.
+    monkeypatch.setattr("deploy.app_compose.WAYS_OUT", ("api-staging.totalreclaw.xyz",))
+    with pytest.raises(ComposeError, match="ENCLAVE_SESSION_KEYS"):
+        made(environment={"ENCLAVE_SESSION_KEYS": "1"})
+
+
 def _phrases(module: Any) -> list[str]:
     return [value for name, value in vars(module).items() if name.startswith("PHRASE")]
 

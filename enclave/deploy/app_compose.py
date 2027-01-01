@@ -32,7 +32,11 @@ FRONT_IMAGE: Final = (
 )
 FRONT_CONF: Final = Path(__file__).with_name("front.conf")
 # The relay, and the public node of the chain that the client library asks.
-WAYS_OUT: Final = ("api-staging.totalreclaw.xyz", "rpc.gnosischain.com")
+CHAIN_NODE: Final = "rpc.gnosischain.com"
+WAYS_OUT: Final = ("api-staging.totalreclaw.xyz", CHAIN_NODE)
+# The account contract with a list of keys (contracts/account/TotalReclawAccount), on the
+# chain of the service. Until it is there no account can take a key of this service.
+ACCOUNT_CODE: Final[str | None] = None
 # The network between the two containers. It leads nowhere else.
 _INNER: Final = {"internal": True, "ipam": {"config": [{"subnet": "172.31.250.0/29"}]}}
 _ENCLAVE_ADDRESS: Final = "172.31.250.3"
@@ -72,6 +76,7 @@ _CHOSEN: Final = frozenset(
         "ENCLAVE_OPERATOR_ADDRESS",
         "ENCLAVE_PUBLIC_URL",
         "ENCLAVE_REQUIRE_INVITATION",
+        "ENCLAVE_SESSION_KEYS",
         "ENCLAVE_SPA_ORIGIN",
         "ENCLAVE_TRANSPARENCY_URL",
     }
@@ -123,6 +128,11 @@ class Inputs:
         if environment.get("ENCLAVE_OPERATOR_ADDRESS", "").strip().lower() in PUBLIC_KEYS:
             raise ComposeError(
                 "everybody has the key of this ENCLAVE_OPERATOR_ADDRESS: it is one of our tests"
+            )
+        keys = environment.get("ENCLAVE_SESSION_KEYS", "0")
+        if keys not in ("0", "1") or (keys == "1" and (ACCOUNT_CODE is None or CHAIN_NODE not in WAYS_OUT)):
+            raise ComposeError(
+                "ENCLAVE_SESSION_KEYS is 0, or 1 once ACCOUNT_CODE is known and the chain is a way out"
             )
         measured = {
             "ENCLAVE_COMPOSE_HASH": "1" * 64,
