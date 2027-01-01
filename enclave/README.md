@@ -99,6 +99,10 @@ so TLS ends inside the machine and nobody needs a password of the DNS. It limits
 address that the machine's gateway names, cuts off slow headers, and writes no log of requests. It has no access to the
 socket of the machine or to the data.
 
+The service itself has no route and no DNS to the outside. It reaches only the hosts in `WAYS_OUT` (the relay and the
+public node of the chain), through this container, which reads the name in the TLS greeting and passes the encrypted
+bytes on. A new address that the service needs must be added there, and that changes the measured file.
+
 ## The image
 
 `image/build.sh <file>` builds the image of the staging server into a file and prints its digest. Base images, packages,

@@ -31,6 +31,12 @@ FRONT_IMAGE: Final = (
     "@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652"
 )
 FRONT_CONF: Final = Path(__file__).with_name("front.conf")
+# The relay, and the public node of the chain that the client library asks.
+WAYS_OUT: Final = ("api-staging.totalreclaw.xyz", "rpc.gnosischain.com")
+# The network between the two containers. It leads nowhere else.
+_INNER: Final = {"internal": True, "ipam": {"config": [{"subnet": "172.31.250.0/29"}]}}
+_ENCLAVE_ADDRESS: Final = "172.31.250.3"
+_FRONT_ADDRESS: Final = "172.31.250.2"
 _TRUSTED: Final = re.compile(r"set_real_ip_from ([0-9./]+);")
 _IMAGE: Final = re.compile(r"[a-z0-9.-]+\.[a-z]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}")
 _INIT: Final = Path(__file__).with_name("init.sh").read_text("utf-8")
@@ -122,10 +128,16 @@ def _kept(folder: str, target: str) -> dict[str, Any]:
 
 
 def _front(inputs: Inputs) -> dict[str, Any]:
-    """TLS and the limits. It has no socket of the machine and none of its keys."""
+    """TLS, the limits and the ways out. It has no socket of the machine and none of its keys."""
     host = urlsplit(inputs.environment["ENCLAVE_PUBLIC_URL"]).hostname
     conf = FRONT_CONF.read_text("utf-8")
-    conf = conf.replace("@HOST@", str(host)).replace("@GATEWAY_NETWORK@", inputs.gateway_network)
+    for name, value in {
+        "@HOST@": str(host),
+        "@GATEWAY_NETWORK@": inputs.gateway_network,
+        "@FRONT_ADDRESS@": _FRONT_ADDRESS,
+        "@WAYS_OUT@": " ".join(f"{name} {name}:443;" for name in WAYS_OUT),
+    }.items():
+        conf = conf.replace(name, value)
     return {
         "image": FRONT_IMAGE,
         "depends_on": ["enclave"],
@@ -135,6 +147,7 @@ def _front(inputs: Inputs) -> dict[str, Any]:
             "printf '%s' \"$$FRONT_CONF\" > /tmp/nginx.conf && exec nginx -c /tmp/nginx.conf -g 'daemon off;'",
         ],
         "environment": {"FRONT_CONF": conf.replace("$", "$$")},  # compose reads $$ as $
+        "networks": {"default": {}, "inner": {"ipv4_address": _FRONT_ADDRESS}},
         "ports": ["443:8443"],
         "restart": "unless-stopped",
         "read_only": True,
@@ -156,6 +169,8 @@ def render(inputs: Inputs) -> bytes:
         "enclave": {
             "image": inputs.image,
             "environment": {**inputs.environment, **_FIXED},
+            "networks": {"inner": {"ipv4_address": _ENCLAVE_ADDRESS}},
+            "extra_hosts": [f"{name}:{_FRONT_ADDRESS}" for name in WAYS_OUT],
             "restart": "unless-stopped",
             "user": "10001:10001",
             "read_only": True,
@@ -175,7 +190,9 @@ def render(inputs: Inputs) -> bytes:
         "name": NAME,
         "runner": "docker-compose",
         # JSON is YAML too, and has one way to write each value.
-        "docker_compose_file": json.dumps({"services": services}, sort_keys=True, indent=1),
+        "docker_compose_file": json.dumps(
+            {"services": services, "networks": {"default": {}, "inner": _INNER}}, sort_keys=True, indent=1
+        ),
         "init_script": _INIT,
         "allowed_envs": [],
         "event_log_version": 1,

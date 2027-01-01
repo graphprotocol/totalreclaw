@@ -79,6 +79,9 @@ start_script
 healthy
 "${compose[@]}" exec -T enclave test -e /data/from-before
 
+echo "== the ways out"
+"${compose[@]}" exec -T enclave python - < image/try_ways_out.py
+
 echo "== the front door"
 test "$before" = "$("${front[@]}" certificate)"
 "${front[@]}"

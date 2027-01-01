@@ -9,14 +9,17 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
+from totalreclaw import userop
 
-from deploy.app_compose import ComposeError, Inputs, check, main, render
+from deploy.app_compose import WAYS_OUT, ComposeError, Inputs, check, main, render
+from totalreclaw_enclave.settings import GNOSIS_CHAIN_ID, STAGING_RELAY_URL
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "deploy" / "staging.example.json"
 INIT = EXAMPLE.with_name("init.sh")
-EXAMPLE_HASH = "7408ec801ac7d4f141d1f9837b6ed9245882f8f313d06016fe09b3c76a2adc97"
+EXAMPLE_HASH = "545a9de90f1c3c6f58f65f8b040aedbf72be51142f0792c2b39fee0c17728855"
 
 
 def inputs(**change: Any) -> dict[str, Any]:
@@ -51,7 +54,14 @@ def test_the_bytes_are_the_ones_dstack_hashes() -> None:
     assert document["port_policy"] == {"restrict_mode": True, "ports": [{"port": 443, "pp": True}]}
     conf = services["front"]["environment"]["FRONT_CONF"]
     assert "server_name enclave-staging.example.org;" in conf and "@" not in conf.replace("@sha256", "")
+    assert services["enclave"]["networks"].keys() == {"inner"}
+    assert json.loads(document["docker_compose_file"])["networks"]["inner"]["internal"] is True
     assert re.search(r"(?<!\$)\$(?!\$)", conf.replace("$$", "")) is None  # nothing for compose to fill in
+
+
+def test_the_ways_out_are_the_addresses_that_the_service_uses() -> None:
+    used = (STAGING_RELAY_URL, userop._rpc_url_for_chain(GNOSIS_CHAIN_ID))
+    assert tuple(urlsplit(url).netloc for url in used) == WAYS_OUT
 
 
 def test_a_file_that_the_script_made_is_good() -> None:
@@ -108,6 +118,9 @@ def test_the_helper_of_these_tests_changes_nothing_else() -> None:
         ("compose.services.enclave.read_only", False),
         ("compose.services.enclave.privileged", True),
         ("compose.services.enclave.ulimits", None),
+        ("compose.services.enclave.networks.default", {}),
+        ("compose.services.enclave.extra_hosts", []),
+        ("compose.networks.inner.internal", False),
         ("compose.services.enclave.volumes", ["data:/data", "/var/run/dstack.sock:/var/run/dstack.sock"]),
         ("compose.services.enclave.env_file", ".env"),
         ("compose.services.enclave.environment.ENCLAVE_ENV", "dev"),
