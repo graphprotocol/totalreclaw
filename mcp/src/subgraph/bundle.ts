@@ -168,7 +168,6 @@ export interface BundleSigningSessionKey {
   kind: 'session-key';
   private_key: string;
   address: string;
-  grant: unknown; // SessionKeyPermissionGrant v1 — opaque to this crate/adapter
 }
 
 export type BundleSigning = BundleSigningOwnerEoa | BundleSigningSessionKey;
@@ -212,10 +211,9 @@ export function hasBundleBindings(): boolean {
  * Parse and fully validate a `derived-bundle-v1` JSON string.
  *
  * Runs every §4.7 invariant inside `totalreclaw-core::bundle::parse_bundle_v1`
- * (wrong version/schema, malformed hex, unknown `signing.kind`, an
- * `owner-eoa` bundle carrying a `grant`, a `session-key` bundle with an
- * inconsistent `grant`, `signing.address` not matching `address(private_key)`,
- * …). Throws a plain `Error` — never a silent downgrade — on any violation.
+ * (wrong version/schema, malformed hex, unknown `signing.kind`, a member that
+ * `signing` does not have, `signing.address` not matching
+ * `address(private_key)`, …). Throws a plain `Error` — never a silent downgrade — on any violation.
  *
  * The thrown error's message is core's own message, which never contains
  * hex key material (core's validation errors describe *shape* violations,

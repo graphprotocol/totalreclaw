@@ -22,6 +22,8 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 #[cfg(feature = "managed")]
 use crate::search;
 #[cfg(feature = "managed")]
+use crate::session_keys;
+#[cfg(feature = "managed")]
 use crate::userop;
 use crate::{
     blind, claims, confirm, contradiction, crypto, debrief, fingerprint, lsh, pin_intent, protobuf,
@@ -160,6 +162,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_derive_bundle_from_mnemonic, m)?)?;
     m.add_function(wrap_pyfunction!(py_parse_bundle_v1, m)?)?;
     m.add_function(wrap_pyfunction!(py_validate_bundle_v1, m)?)?;
+    m.add_function(wrap_pyfunction!(py_session_key_bundle, m)?)?;
 
     // Key derivation
     m.add_function(wrap_pyfunction!(py_derive_keys_from_mnemonic, m)?)?;
@@ -268,6 +271,11 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_encode_batch_call, m)?)?;
         m.add_function(wrap_pyfunction!(py_hash_userop, m)?)?;
         m.add_function(wrap_pyfunction!(py_sign_userop, m)?)?;
+        m.add_function(wrap_pyfunction!(py_encode_session_nonce_call, m)?)?;
+        m.add_function(wrap_pyfunction!(py_encode_get_session_key, m)?)?;
+        m.add_function(wrap_pyfunction!(py_decode_session_key, m)?)?;
+        m.add_function(wrap_pyfunction!(py_session_key_is_valid, m)?)?;
+        m.add_function(wrap_pyfunction!(py_sign_session_userop, m)?)?;
         m.add_function(wrap_pyfunction!(py_build_single_calldata_from_prepared, m)?)?;
         m.add_function(wrap_pyfunction!(py_build_batch_calldata_from_prepared, m)?)?;
     }

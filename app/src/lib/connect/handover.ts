@@ -10,8 +10,6 @@ import { assessPasskeySupport } from "../auth/prf-support";
 import { endSession, signIn, signLogin, type SignInResult } from "../auth/signIn";
 import { runWithMasterKey } from "../auth/master";
 import { unwrapKey } from "../auth/wrap";
-import { secp256k1 } from "@noble/curves/secp256k1";
-import { keccak_256 } from "@noble/hashes/sha3";
 import { b64urlDecode } from "../base64url";
 import { deriveEoaPrivateKey, deriveSessionKeys } from "../crypto";
 import { PageError } from "../pageError";
@@ -20,7 +18,14 @@ import { loadCore } from "../wasm";
 import { bundleFromKeys, bundleFromPhrase } from "./bundle";
 import { toHex } from "./bytes";
 import { mayReceiveOwnerKey } from "./config";
-import { sendBundle, type SendOutcome } from "./send";
+import {
+  sendAdmission,
+  sendBundle,
+  signAdmission,
+  type Admission,
+  type SendFailure,
+  type SendOutcome,
+} from "./send";
 import { CANNOT_UNLOCK } from "./texts";
 import type { VerifiedEnclave } from "./types";
 
@@ -31,6 +36,10 @@ export interface Handover {
   authKey: Uint8Array;
   /** The account the bundle is for. */
   smartAccount: string;
+  /** What the first call sends: signed while the owner key was here. */
+  admission: Admission;
+  /** The relay knows the account, and the auth key is gone. */
+  registered?: boolean;
 }
 
 export interface SavedVault {
@@ -47,7 +56,7 @@ export async function savedVault(): Promise<SavedVault | null> {
   return { record, usable: hasAllKeys && (await assessPasskeySupport()) !== "blocked" };
 }
 
-export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
+export async function fromSavedVault(record: VaultRecord, enclave: VerifiedEnclave): Promise<Handover> {
   const { prfSecret } = await getPrfSecret({ credentialId: b64urlDecode(record.credential_id) });
   const opened: Uint8Array[] = [];
   const open = (wrapped: VaultRecord["wrapped_vault_key"]) => {
@@ -57,6 +66,7 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
   };
   let authKey: Uint8Array | undefined;
   let smartAccount = "";
+  let admission: Admission | undefined;
   let done = false;
   try {
     let bundle: Uint8Array;
@@ -68,7 +78,8 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
       authKey = auth;
       bundle = await runWithMasterKey(record.wrapped_master_key, prfSecret, async (ownerKey) => {
         // The record's own account field is not used: the key says which it is.
-        smartAccount = await accountOf(ownerOf(ownerKey));
+        admission = signAdmission(ownerKey, enclave);
+        smartAccount = await accountOf(admission.owner);
         return bundleFromKeys({
           encryptionKey,
           dedupKey,
@@ -86,7 +97,7 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
     // A used vault does not age out. Best effort.
     await refreshVaultRecordTtl(record).catch(() => {});
     done = true;
-    return { bundle, authKey: authKey!, smartAccount };
+    return { bundle, authKey: authKey!, smartAccount, admission: admission! };
   } finally {
     prfSecret.fill(0);
     for (const key of opened) key.fill(0);
@@ -99,9 +110,6 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
  * rule). The list of accounts must not rest on anybody's answer.
  */
 const accountOf = async (owner: string): Promise<string> => (await loadCore()).smartAccountAddress(owner).toLowerCase();
-
-const ownerOf = (ownerKey: Uint8Array): string =>
-  `0x${toHex(keccak_256(secp256k1.getPublicKey(ownerKey, false).slice(1)).slice(-20))}`;
 
 /** The keys of a phrase, with the account computed here. */
 async function keysOf(phrase: string, chainId: number) {
@@ -117,12 +125,16 @@ function wipe(keys: Awaited<ReturnType<typeof deriveSessionKeys>>): void {
 }
 
 /** For a phrase this page has just made: its vault is empty, so nothing is counted. */
-export async function fromNewPhrase(phrase: string, chainId: number): Promise<Handover> {
+export async function fromNewPhrase(phrase: string, chainId: number, enclave: VerifiedEnclave): Promise<Handover> {
   const keys = await keysOf(phrase, chainId);
+  let ownerKey: Uint8Array | undefined;
   try {
+    ownerKey = await deriveEoaPrivateKey(phrase);
+    const admission = signAdmission(ownerKey, enclave);
     const bundle = await bundleFromPhrase(phrase, keys.walletAddress, chainId);
-    return { bundle, authKey: keys.authKey.slice(), smartAccount: keys.walletAddress };
+    return { bundle, authKey: keys.authKey.slice(), smartAccount: keys.walletAddress, admission };
   } finally {
+    ownerKey?.fill(0);
     wipe(keys);
   }
 }
@@ -136,7 +148,7 @@ export interface FromPhrase extends Handover {
  * holds a memory, so that a mistyped but valid phrase does not go unnoticed,
  * and signs out again.
  */
-export async function fromPhrase(phrase: string, chainId: number): Promise<FromPhrase> {
+export async function fromPhrase(phrase: string, chainId: number, enclave: VerifiedEnclave): Promise<FromPhrase> {
   const serverUrl = getServerUrl();
   const keys = await keysOf(phrase, chainId);
   let ownerKey: Uint8Array | undefined;
@@ -144,6 +156,7 @@ export async function fromPhrase(phrase: string, chainId: number): Promise<FromP
   try {
     const owner = await deriveEoaPrivateKey(phrase);
     ownerKey = owner;
+    const admission = signAdmission(owner, enclave);
     signedIn = await signIn({
       serverUrl,
       smartAccount: keys.walletAddress,
@@ -160,7 +173,7 @@ export async function fromPhrase(phrase: string, chainId: number): Promise<FromP
       chainId,
     });
     const bundle = await bundleFromPhrase(phrase, keys.walletAddress, chainId);
-    return { bundle, authKey: keys.authKey.slice(), smartAccount: keys.walletAddress, hasMemories };
+    return { bundle, authKey: keys.authKey.slice(), smartAccount: keys.walletAddress, admission, hasMemories };
   } finally {
     if (signedIn?.kind === "session") endSession(serverUrl, signedIn.token);
     ownerKey?.fill(0);
@@ -174,49 +187,68 @@ export function drop(handover: Handover): void {
   handover.authKey.fill(0);
 }
 
-/** True when the server wants an invitation code: the same handover is sent again with it. */
-const waitsForCode = (outcome: SendOutcome, invitation: string | undefined): boolean =>
-  !outcome.ok &&
-  (outcome.failure === "invitation-needed" ||
-    outcome.failure === "invitation-refused" ||
-    outcome.failure === "not-a-code" ||
-    (outcome.failure === "unreachable" && invitation !== undefined));
+/** True when the session takes another try with the same handover. */
+const waitsForCode = (failure: SendFailure, invitation: string | undefined): boolean =>
+  failure === "invitation-needed" ||
+  failure === "invitation-refused" ||
+  failure === "not-a-code" ||
+  (failure === "unreachable" && invitation !== undefined);
+
+/** Tell the relay the account, once, best effort: the server's first request needs it. */
+async function register(handover: Handover): Promise<void> {
+  if (handover.registered) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      registerSession(handover).catch(() => {}),
+      new Promise<void>((resolve) => (timer = setTimeout(resolve, REGISTER_WAIT_MS))),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    handover.authKey.fill(0);
+    handover.registered = true;
+  }
+}
+
+export type HandOutcome = SendOutcome & {
+  /** The server waits for an invitation code: the same handover goes again with it. */
+  waits?: boolean;
+  /** The keys were on their way, so a server without an answer may have them. */
+  keysSent?: boolean;
+};
 
 /**
- * Register the account with the relay (once, best effort: the server's first
- * request needs it) and send the bundle. CONSUMES the handover, except while
- * the server waits for an invitation code (`waits`). An account that is
- * not in `ownerKeyAccounts` is refused before any request.
+ * Ask the server whether this account may come, register it with the relay and
+ * send the bundle, in this order. CONSUMES the handover, except while the
+ * server waits for an invitation code (`waits`). An account that is not in
+ * `ownerKeyAccounts` is refused before any request. `left` says that the page
+ * is gone: then no keys are sent.
  */
 export async function hand(
   enclave: VerifiedEnclave,
   handover: Handover,
   ownerKeyAccounts: readonly string[] | null,
   invitation?: string,
-): Promise<SendOutcome & { waits?: boolean }> {
+  left: () => boolean = () => false,
+): Promise<HandOutcome> {
   if (!mayReceiveOwnerKey(ownerKeyAccounts, handover.smartAccount)) {
     drop(handover);
     return { ok: false, failure: "not-a-test-account" };
   }
-  // A send with a code follows one without: the account is registered already.
-  if (invitation === undefined) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        registerSession(handover).catch(() => {}),
-        new Promise<void>((resolve) => (timer = setTimeout(resolve, REGISTER_WAIT_MS))),
-      ]);
-    } finally {
-      clearTimeout(timer);
-      handover.authKey.fill(0);
-    }
-  }
   let waits = false;
   try {
-    const outcome = await sendBundle(enclave, handover.bundle.slice(), invitation);
-    waits = waitsForCode(outcome, invitation);
-    return { ...outcome, waits };
+    const admitted = await sendAdmission(enclave, handover.admission, invitation);
+    if (!admitted.ok) {
+      waits = waitsForCode(admitted.failure, invitation);
+      return { ...admitted, waits };
+    }
+    await register(handover);
+    // The last moment before the keys leave.
+    if (left()) return { ok: false, failure: "left" };
+    const outcome = await sendBundle(enclave, handover.bundle.slice());
+    waits = !outcome.ok && waitsForCode(outcome.failure, invitation);
+    return { ...outcome, waits, keysSent: true };
   } finally {
-    if (!waits) handover.bundle.fill(0);
+    if (!waits) drop(handover);
   }
 }

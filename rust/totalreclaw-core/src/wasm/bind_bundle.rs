@@ -78,3 +78,11 @@ pub fn wasm_validate_bundle_v1(json: &str) -> Result<(), JsError> {
     bundle::parse_bundle_v1(json).map_err(to_js_error)?;
     Ok(())
 }
+
+/// Validate a `vault-keys-v1` JSON string, the payload for a host that makes its
+/// own session key. Throws on any violation; resolves to nothing on success.
+#[wasm_bindgen(js_name = "validateVaultKeysV1")]
+pub fn wasm_validate_vault_keys_v1(json: &str) -> Result<(), JsError> {
+    bundle::parse_vault_keys_v1(json).map_err(to_js_error)?;
+    Ok(())
+}

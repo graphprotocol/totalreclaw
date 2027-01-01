@@ -228,7 +228,6 @@ def test_from_bundle_rejects_session_key_kind():
         kind="session-key",
         private_key=bundle.signing.private_key,
         address=bundle.signing.address,
-        grant='{"account":"0x0"}',
     )
     session_key_bundle = replace(bundle, signing=session_key_signing)
 
