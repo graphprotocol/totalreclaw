@@ -25,6 +25,9 @@ pytestmark = pytest.mark.sign_in
 if not relay_login.can_sign():
     pytest.skip("the installed core has no sign-in", allow_module_level=True)
 
+#: A public test vector no other test uses: what other tests left behind is not it.
+PHRASE_ONE = "letter advice cage absurd amount doctor acoustic avoid " * 2 + (
+    "letter advice cage absurd amount doctor acoustic bless")
 SECRET = "my password is hunter2-Xy9!kQ and the api key sk-live_51H8abcdefghijklmnop"
 
 
@@ -190,7 +193,7 @@ async def test_after_close_and_drop_account_nothing_of_the_vault_is_left(
     world = World()
     VirtualClock(monkeypatch, world)
     monkeypatch.setattr("totalreclaw.embedding.get_embedding", lambda t: None)
-    one = _client(relay, tmp_path / "one")
+    one = _client(relay, tmp_path / "one", PHRASE_ONE)
     two = _client(relay, tmp_path / "two", PHRASE_B)
     await _use(one)
     await _use(two)
