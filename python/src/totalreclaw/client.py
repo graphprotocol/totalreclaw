@@ -1755,7 +1755,7 @@ class TotalReclaw:
                 self._eoa_address, self._keys.encryption_key, self._state_dir)
             self._pending_store = queue
             if account := getattr(self, "_wallet_address", None):
-                note_account_file(account, queue.path)
+                note_account_file(account, queue._file)
         return queue
 
     async def payload_fact_id(self, fact_id: str) -> str:
