@@ -62,18 +62,38 @@ Collateral comes from `https://pccs.phala.network`, else from
 `GET https://<host>/connect/<cs>/collateral` (the nine dcap-qvl fields as
 strings, binary ones hex). Intel's signatures are checked either way.
 
+## The invitation code
+
+A new vault needs a single-use code where the server asks for one (staging and
+production, unless the server says otherwise). It is the first thing the page
+sends, once the proof holds, so that a person without a code is refused before
+anything is done for them. The keys come last.
+
+`POST https://<host>/connect/<cs>/invitation`
+
+    {"invitation":"ABCD-EFGH-JKMN-PQRS"}
+
+Case, spaces and hyphens do not matter; at most 64 characters.
+
+| Answer | Meaning |
+|---|---|
+| 204 | held for this sign-in (also where the server asks for no codes) |
+| 403 `{"error":"invitation_not_valid"}` | the code is wrong, used, run out or held by another sign-in |
+| 429 `{"error":"too_many_tries"}` | 5 wrong codes in this session: start again in the assistant |
+| 503 `{"error":"full"}` | the server takes no more vaults now |
+| 404, 409 | as for `/complete` |
+
+A sign-in holds one code; a second valid one replaces it. A code is used up when a
+new vault's keys are taken, and is free again if the sign-in ends without that. It
+runs out after 14 days. A vault that the server still has needs none and uses
+none up. One whose last connection ended was deleted there and counts as new.
+
 ## 2. The keys
 
 `POST https://<host>/connect/<cs>/complete`
 
     {"v":2,"client_pubkey":"…","nonce":"…","ciphertext":"…","payload_type":"derived-bundle-v1"}
 
-A new vault needs an invitation code (staging and production, unless the server
-says otherwise). The page adds it as `"invitation":"ABCD-EFGH-JKMN-PQRS"`, next to
-the other fields and outside the encryption. Case, spaces and hyphens do not
-matter; at most 64 characters. A code counts once and runs out after 14 days. A
-vault that the server still has needs none. One whose last connection ended was
-deleted there and counts as new.
 
 Encryption is `totalreclaw-pair-v2`: X25519, HKDF-SHA256 with salt `cs` and info
 `totalreclaw-pair-v2`, AES-256-GCM with `cs` as associated data. Vector:
@@ -92,9 +112,7 @@ account is never on it.
 | Answer | Meaning |
 |---|---|
 | 200 `{"v":1,"continue_token":"<base64url, 32 bytes>"}` | taken |
-| 403 `{"error":"invitation_needed"}` | a new vault, and no code was sent |
-| 403 `{"error":"invitation_not_valid"}` | the code is wrong, used or run out |
-| 429 `{"error":"too_many_tries"}` | 5 wrong codes in this session: start again in the assistant |
+| 403 `{"error":"invitation_needed"}` | a new vault, and this sign-in holds no invitation code |
 | 409 | this session is already connected |
 | 404, 410 | no such session |
 | 503 `{"error":"full"}` | the server takes no more vaults now |
@@ -110,7 +128,7 @@ The browser goes to
 
 ## What the server needs
 
-- CORS for the app's origin on the three `/connect/` routes.
+- CORS for the app's origin on the `/connect/` routes.
 - The `report_data` value above in each session's quote.
 - A compose file with a `key_provider_id`, and no setting from outside the
   compose file that decides where memories go.

@@ -128,7 +128,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens` and `invi
 - The vault is calculated from the signing key. The chain must be the one of the environment. A bundle with the owner key needs `ENCLAVE_ALLOW_OWNER_EOA=1`.
 - The keys are stored sealed, and deleted within about 40 minutes when no connection and no open sign-in uses them.
 - A new vault is refused with `503` when `ENCLAVE_MAX_VAULTS` vaults have keys here.
-- With `ENCLAVE_REQUIRE_INVITATION`, a new vault needs a code: `python -m totalreclaw_enclave.operator_cli https://<service> invite`. It counts once, for 14 days; only its hash is stored.
+- With `ENCLAVE_REQUIRE_INVITATION`, a new vault needs a code, which the page sends before the keys (`/connect/{cs}/invitation`). The operator makes one with `python -m totalreclaw_enclave.operator_cli https://<service> invite`. It counts once, for 14 days; only its hash is stored.
 - `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Another environment does not start yet, because the quote of the machine is not built.
 
 ## Connections

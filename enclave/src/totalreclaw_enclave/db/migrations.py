@@ -242,6 +242,7 @@ _V3_STATEMENTS: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS invitations (
         code_hash  TEXT    NOT NULL PRIMARY KEY CHECK (length(code_hash) = 64),
         expires_at INTEGER NOT NULL,
+        session_id TEXT,
         row_mac    BLOB    NOT NULL CHECK (length(row_mac) = 32)
     ) STRICT
     """,

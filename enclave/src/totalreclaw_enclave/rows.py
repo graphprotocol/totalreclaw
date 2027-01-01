@@ -91,7 +91,7 @@ SIGNED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
         "repeat_streak",
     ),
     "tokens": ("token_hash", "grant_id", "scopes", "created_at", "expires_at", "revoked_at"),
-    "invitations": ("code_hash", "expires_at"),
+    "invitations": ("code_hash", "expires_at", "session_id"),
 }
 _KEY_COLUMN: Final = {
     "vaults": "vault_id",

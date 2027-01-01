@@ -96,6 +96,7 @@ EXPECTED_SCHEMA: dict[str, list[tuple[str, str, int, int]]] = {
     "invitations": [
         ("code_hash", "TEXT", 1, 1),
         ("expires_at", "INTEGER", 1, 0),
+        ("session_id", "TEXT", 0, 0),
         ("row_mac", "BLOB", 1, 0),
     ],
     "conversations": [
