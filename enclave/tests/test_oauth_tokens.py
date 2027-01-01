@@ -12,9 +12,11 @@ from tests.oauth_support import (
     SEALER,
     events,
     issue_code,
+    signed_rows,
+    token_resolver,
     token_service,
 )
-from tests.support import VAULT_A
+from tests.support import VAULT_A, VAULT_B
 from totalreclaw_enclave.audit import AuditLogger
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.db import Database
@@ -31,15 +33,18 @@ from totalreclaw_enclave.oauth.credentials import (
 from totalreclaw_enclave.oauth.policy import (
     ACCESS_TOKEN_TTL_S,
     AUTH_CODE_TTL_S,
+    MAX_CONNECTIONS_PER_VAULT,
+    MAX_REFRESHES_PER_HOUR,
     REFRESH_REPEAT_S,
     REFRESH_TOKEN_IDLE_TTL_S,
 )
 from totalreclaw_enclave.oauth.tokens import (
-    TOKEN_ROW_RETENTION_S,
+    GRANT_ROW_RETENTION_S,
     IssuedTokens,
     TokenGrantError,
     TokenService,
 )
+from totalreclaw_enclave.rows import SignedRows
 from totalreclaw_enclave.sealing import EnclaveSealer
 
 
@@ -59,11 +64,8 @@ async def token_row(db: Database, token: str):
     return await db.fetchone("SELECT * FROM tokens WHERE token_hash = ?", (sha256_hex(token),))
 
 
-async def live_tokens(db: Database, grant_id: str) -> int:
-    row = await db.fetchone(
-        "SELECT count(*) FROM tokens WHERE grant_id = ? AND revoked_at IS NULL", (grant_id,)
-    )
-    return row[0]
+async def grant_row(db: Database, refresh_token: str):
+    return await db.fetchone("SELECT * FROM grants WHERE grant_id = ?", (refresh_grant_id(refresh_token),))
 
 
 # --- authorization_code ------------------------------------------------------------------
@@ -84,18 +86,12 @@ async def test_code_exchange_issues_a_hashed_token_pair(db: Database, clock: Fix
     }
     assert issued.access_token not in repr(issued) and issued.refresh_token not in repr(issued)
     access = await token_row(db, issued.access_token)
-    refresh = await token_row(db, issued.refresh_token)
-    assert (access["kind"], access["vault_id"], access["client_id"], access["resource"]) == (
-        "access",
-        VAULT_A,
-        "grok",
-        DEV_RESOURCE,
-    )
+    grant = await grant_row(db, issued.refresh_token)
+    assert (grant["vault_id"], grant["client_id"], grant["resource"]) == (VAULT_A, "grok", DEV_RESOURCE)
     assert access["expires_at"] == clock.now() + ACCESS_TOKEN_TTL_S
-    assert refresh["expires_at"] == clock.now() + REFRESH_TOKEN_IDLE_TTL_S
-    assert access["grant_id"] == refresh["grant_id"] == refresh_grant_id(issued.refresh_token)
-    all_hashes = [r[0] for r in await db.fetchall("SELECT token_hash FROM tokens")]
-    assert issued.access_token not in all_hashes and issued.refresh_token not in all_hashes
+    assert grant["expires_at"] == clock.now() + REFRESH_TOKEN_IDLE_TTL_S
+    assert access["grant_id"] == grant["grant_id"] and grant["ended_at"] is None
+    assert grant["refresh_hash"] == sha256_hex(issued.refresh_token)
 
 
 async def test_code_is_single_use_and_a_replay_revokes_what_it_issued(
@@ -111,8 +107,8 @@ async def test_code_is_single_use_and_a_replay_revokes_what_it_issued(
         "code_replay",
         True,
     )
-    assert (await token_row(db, issued.access_token))["revoked_at"] == clock.now()
-    assert (await token_row(db, issued.refresh_token))["revoked_at"] == clock.now()
+    assert (await grant_row(db, issued.refresh_token))["ended_at"] == clock.now()
+    assert await token_resolver(db, clock).resolve(issued.access_token) is None
 
 
 @pytest.mark.parametrize(
@@ -170,11 +166,10 @@ async def test_refresh_rotates_and_restarts_the_idle_clock(db: Database, clock: 
     )
     assert second.refresh_token != first.refresh_token
     assert refresh_grant_id(second.refresh_token) == refresh_grant_id(first.refresh_token)
-    old = await token_row(db, first.refresh_token)
-    new = await token_row(db, second.refresh_token)
-    assert old["rotated_at"] == clock.now() and old["revoked_at"] is None
-    assert new["rotated_from"] == sha256_hex(first.refresh_token)
-    assert new["expires_at"] == clock.now() + REFRESH_TOKEN_IDLE_TTL_S
+    grant = await grant_row(db, first.refresh_token)
+    assert grant["previous_hash"] == sha256_hex(first.refresh_token)
+    assert grant["refresh_hash"] == sha256_hex(second.refresh_token)
+    assert grant["expires_at"] == clock.now() + REFRESH_TOKEN_IDLE_TTL_S
     assert second.scope == first.scope
     clock.advance(REFRESH_TOKEN_IDLE_TTL_S - 1)
     third = await service.refresh(
@@ -189,35 +184,34 @@ async def test_reusing_a_rotated_refresh_token_ends_the_connection(db: Database,
     second = await service.refresh(
         refresh_token=first.refresh_token, client_id="grok", scopes=None, resource=None
     )
-    family = refresh_grant_id(first.refresh_token)
-    assert family is not None
     clock.advance(REFRESH_REPEAT_S + 1)
     with pytest.raises(TokenGrantError) as info:
         await service.refresh(refresh_token=first.refresh_token, client_id="grok", scopes=None, resource=None)
     assert (info.value.reason, info.value.grant_ended) == ("refresh_reuse", True)
-    assert await live_tokens(db, family) == 0
+    assert (await grant_row(db, first.refresh_token))["ended_at"] == clock.now()
     with pytest.raises(TokenGrantError):
         await service.refresh(
             refresh_token=second.refresh_token, client_id="grok", scopes=None, resource=None
         )
 
 
-async def test_reuse_is_detected_after_the_rotated_row_is_swept(db: Database, clock: FixedClock) -> None:
+async def test_the_sweep_keeps_a_live_connection_and_its_memory_of_reuse(
+    db: Database, clock: FixedClock
+) -> None:
     service = token_service(db, clock)
     first = await issued_pair(db, clock, service)
-    second = await service.refresh(
-        refresh_token=first.refresh_token, client_id="grok", scopes=None, resource=None
-    )
-    clock.advance(TOKEN_ROW_RETENTION_S)
-    assert await service.sweep() == 1  # the rotated refresh row (access tokens go a day after they expire)
-    assert await token_row(db, first.refresh_token) is None
+    second = await refresh(service, first.refresh_token)
+    clock.advance(ACCESS_TOKEN_TTL_S)
+    assert await service.sweep() == 2  # both access tokens
+    third = await refresh(service, second.refresh_token)
     with pytest.raises(TokenGrantError) as info:
-        await service.refresh(refresh_token=first.refresh_token, client_id="grok", scopes=None, resource=None)
-    assert info.value.reason == "refresh_reuse"
-    with pytest.raises(TokenGrantError):
-        await service.refresh(
-            refresh_token=second.refresh_token, client_id="grok", scopes=None, resource=None
-        )
+        await refresh(service, first.refresh_token)
+    assert info.value.reason == "refresh_reuse" and info.value.grant_ended
+    assert await token_resolver(db, clock).resolve(third.access_token) is None
+    assert await service.sweep() == 0
+    clock.advance(GRANT_ROW_RETENTION_S)
+    assert await service.sweep() == 2  # the connection and its last access token
+    assert await grant_row(db, first.refresh_token) is None
 
 
 async def test_a_refresh_token_from_another_client_ends_the_connection(
@@ -230,8 +224,7 @@ async def test_a_refresh_token_from_another_client_ends_the_connection(
             refresh_token=first.refresh_token, client_id="dcr_thief", scopes=None, resource=None
         )
     assert (info.value.reason, info.value.grant_ended) == ("client_mismatch", True)
-    family = refresh_grant_id(first.refresh_token)
-    assert family is not None and await live_tokens(db, family) == 0
+    assert (await grant_row(db, first.refresh_token))["ended_at"] == clock.now()
 
 
 async def test_refresh_may_narrow_but_never_widen_scopes(db: Database, clock: FixedClock) -> None:
@@ -278,7 +271,7 @@ async def test_unknown_refresh_tokens_touch_nothing(db: Database, clock: FixedCl
         with pytest.raises(TokenGrantError) as info:
             await service.refresh(refresh_token=bogus, client_id="grok", scopes=None, resource=None)
         assert info.value.reason == "unknown_refresh" and info.value.grant_ended is False
-    assert (await token_row(db, first.refresh_token))["revoked_at"] is None
+    assert (await grant_row(db, first.refresh_token))["ended_at"] is None
 
 
 # --- revocation (RFC 7009) ---------------------------------------------------------------------
@@ -289,7 +282,7 @@ async def test_revoking_a_refresh_token_ends_its_connection(db: Database, clock:
     first = await issued_pair(db, clock, service)
     revoked = await service.revoke(token=first.refresh_token, client_id="grok")
     assert revoked is not None and revoked.kind == "refresh"
-    assert (await token_row(db, first.access_token))["revoked_at"] == clock.now()
+    assert await token_resolver(db, clock).resolve(first.access_token) is None
 
 
 async def test_revoking_an_access_token_revokes_only_it(db: Database, clock: FixedClock) -> None:
@@ -297,7 +290,7 @@ async def test_revoking_an_access_token_revokes_only_it(db: Database, clock: Fix
     first = await issued_pair(db, clock, service)
     revoked = await service.revoke(token=first.access_token, client_id="grok")
     assert revoked is not None and revoked.kind == "access"
-    assert (await token_row(db, first.refresh_token))["revoked_at"] is None
+    assert (await grant_row(db, first.refresh_token))["ended_at"] is None
     await service.refresh(refresh_token=first.refresh_token, client_id="grok", scopes=None, resource=None)
 
 
@@ -309,7 +302,7 @@ async def test_revocation_by_another_client_or_of_unknown_tokens_changes_nothing
     assert await service.revoke(token=first.refresh_token, client_id="dcr_other") is None
     assert await service.revoke(token=new_access_token(), client_id="grok") is None
     assert await service.revoke(token="garbage", client_id="grok") is None
-    assert (await token_row(db, first.refresh_token))["revoked_at"] is None
+    assert (await grant_row(db, first.refresh_token))["ended_at"] is None
 
 
 async def test_unpairing_the_vault_deletes_its_tokens(db: Database, clock: FixedClock) -> None:
@@ -448,3 +441,81 @@ async def test_an_ended_connection_is_audited_once(db: Database, clock: FixedClo
         with pytest.raises(TokenGrantError):
             await refresh(service, tokens.refresh_token)
     assert (await events(db)).count("oauth.grant.ended") == 1
+
+
+async def test_a_lowered_maximum_age_also_ends_an_access_token(db: Database, clock: FixedClock) -> None:
+    tokens = await issued_pair(db, clock, token_service(db, clock))
+    clock.advance(ACCESS_TOKEN_TTL_S - 1)
+    assert await token_resolver(db, clock).resolve(tokens.access_token) is not None
+    assert await token_resolver(db, clock, grant_max_age_s=60).resolve(tokens.access_token) is None
+
+
+async def test_too_many_refreshes_in_an_hour_wait_and_keep_the_connection(
+    db: Database, clock: FixedClock
+) -> None:
+    service = token_service(db, clock)
+    tokens = await issued_pair(db, clock, service)
+    for _ in range(MAX_REFRESHES_PER_HOUR):
+        clock.advance(1)
+        tokens = await refresh(service, tokens.refresh_token)
+    for _ in range(2):
+        with pytest.raises(TokenGrantError) as info:
+            await refresh(service, tokens.refresh_token)
+        assert info.value.error == "temporarily_unavailable" and not info.value.grant_ended
+        assert info.value.retry_after == 3600 - MAX_REFRESHES_PER_HOUR
+    assert await token_resolver(db, clock).resolve(tokens.access_token) is not None
+    clock.advance(info.value.retry_after)
+    assert ACCESS_TOKEN_RE.fullmatch((await refresh(service, tokens.refresh_token)).access_token)
+
+
+async def test_the_end_of_a_connection_is_one_write(
+    db: Database, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = token_service(db, clock)
+    tokens = await issued_pair(db, clock, service)
+    for _ in range(5):
+        tokens = await refresh(service, tokens.refresh_token)
+    written: list[str] = []
+    update = SignedRows.update
+    monkeypatch.setattr(SignedRows, "update", lambda *a, **kw: written.append(a[2]) or update(*a, **kw))
+    await service.revoke(token=tokens.refresh_token, client_id="grok")
+    assert written == ["grants"]
+
+
+async def test_a_new_connection_above_the_limit_ends_the_one_unused_longest(
+    db: Database, clock: FixedClock
+) -> None:
+    service, resolver = token_service(db, clock), token_resolver(db, clock)
+    other_vault = await issued_pair(db, clock, service, vault_id=VAULT_B)
+    oldest = await issued_pair(db, clock, service)
+    clock.advance(1)
+    unused = await issued_pair(db, clock, service)
+    clock.advance(1)
+    oldest = await refresh(service, oldest.refresh_token)  # used: no longer the first to go
+    for _ in range(MAX_CONNECTIONS_PER_VAULT - 1):
+        clock.advance(1)
+        newest = await issued_pair(db, clock, service)
+    assert await resolver.resolve(unused.access_token) is None
+    for kept in (other_vault, oldest, newest):
+        assert await resolver.resolve(kept.access_token) is not None
+    assert (await events(db)).count("oauth.grant.ended") == 1
+
+
+async def test_a_stopped_vault_has_no_connection(db: Database, clock: FixedClock) -> None:
+    service = token_service(db, clock)
+    tokens = await issued_pair(db, clock, service)
+    code, verifier = await issue_code(db, clock)
+    rows = signed_rows(db, clock)
+
+    def stop(conn: sqlite3.Connection) -> None:
+        row = rows.read_one(conn, "vaults", VAULT_A)
+        assert row is not None
+        rows.update(conn, "vaults", row, stopped_at=clock.now())
+
+    await db.run(stop)
+    assert await token_resolver(db, clock).resolve(tokens.access_token) is None
+    with pytest.raises(TokenGrantError) as refreshed:
+        await refresh(service, tokens.refresh_token)
+    with pytest.raises(TokenGrantError) as exchanged:
+        await exchange(service, code, verifier)
+    assert refreshed.value.reason == exchanged.value.reason == "vault_stopped"

@@ -102,6 +102,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 - **Flow.** `GET /oauth/authorize` opens a session of 10 minutes and sends the browser to the connect page (`ENCLAVE_SPA_ORIGIN`). Code issue needs the cookie of the browser that started and the one-time token of the connect page, both. Every answer to the host names this server (`iss`, RFC 9207).
 - **Tokens.** An access token lives 1 hour. A refresh token lives 90 days and is replaced at each use. A host that did not get the answer can repeat a refresh once within 60 seconds and gets the same tokens. Any other use of an old refresh token ends the connection.
 - **End.** A connection ends at the latest after `ENCLAVE_GRANT_MAX_AGE_DAYS`. `POST /oauth/revoke` with a refresh token ends it at once.
+- **Limits.** 30 refreshes per connection and hour (then `429`), 20 connections per vault (then the one unused longest ends).
 - **Storage.** Tokens and codes are stored as SHA-256, in signed rows.
 - **503.** Without the root or the database, `/mcp` and the sign-in endpoints that need it answer `503`, never `401`.
 

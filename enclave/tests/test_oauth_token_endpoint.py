@@ -16,7 +16,7 @@ from tests.oauth_support import (
 from tests.support import VAULT_A
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.oauth.credentials import ACCESS_TOKEN_RE, REFRESH_TOKEN_RE
-from totalreclaw_enclave.oauth.policy import REFRESH_REPEAT_S
+from totalreclaw_enclave.oauth.policy import MAX_REFRESHES_PER_HOUR, REFRESH_REPEAT_S
 from totalreclaw_enclave.settings import Settings
 
 
@@ -166,3 +166,15 @@ def test_offline_access_alone_keeps_narrowed_scopes(dev_settings: Settings, cloc
         first = client.post("/oauth/token", data=code_form(code, verifier)).json()
         again = client.post("/oauth/token", data=refresh_form(first["refresh_token"], scope="offline_access"))
         assert again.status_code == 200 and again.json()["scope"] == "memory.read"
+
+
+def test_too_many_refreshes_get_429_and_a_time_to_wait(dev_settings: Settings, clock: FixedClock) -> None:
+    with TestClient(build_oauth_app(dev_settings, clock)) as client:
+        code, verifier = connect_over_http(client)
+        token = client.post("/oauth/token", data=code_form(code, verifier)).json()["refresh_token"]
+        for _ in range(MAX_REFRESHES_PER_HOUR):
+            token = client.post("/oauth/token", data=refresh_form(token)).json()["refresh_token"]
+        refused = client.post("/oauth/token", data=refresh_form(token))
+        assert refused.status_code == 429 and refused.headers["retry-after"] == "3600"
+        clock.advance(3600)
+        assert client.post("/oauth/token", data=refresh_form(token)).status_code == 200

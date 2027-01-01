@@ -42,19 +42,20 @@ async def issued(db: Database, clock: FixedClock) -> IssuedTokens:
 @pytest.mark.parametrize(
     "change",
     [
-        "vault_id = '" + VAULT_B + "'",
-        "expires_at = expires_at + 1",
-        "scopes = 'memory.read'",
-        "client_id = 'dcr_other'",
-        "row_mac = zeroblob(32)",
+        "tokens SET expires_at = expires_at + 1",
+        "tokens SET scopes = 'memory.read'",
+        "tokens SET row_mac = zeroblob(32)",
+        "grants SET vault_id = '" + VAULT_B + "'",
+        "grants SET client_id = 'dcr_other'",
+        "grants SET expires_at = expires_at + 1",
     ],
 )
-async def test_a_changed_access_token_row_opens_nothing_and_is_reported_once(
+async def test_a_changed_row_opens_nothing_and_is_reported_once(
     db: Database, clock: FixedClock, change: str
 ) -> None:
     tokens = await issued(db, clock)
     await insert_vault(db, VAULT_B, clock.now())
-    await db.execute(f"UPDATE tokens SET {change} WHERE kind = 'access'")
+    await db.execute(f"UPDATE {change}")
     resolver = token_resolver(db, clock)
     assert await resolver.resolve(tokens.access_token) is None
     clock.advance(301)  # after the negative cache
@@ -65,7 +66,7 @@ async def test_a_changed_access_token_row_opens_nothing_and_is_reported_once(
 async def test_removing_a_revocation_by_hand_does_not_help(db: Database, clock: FixedClock) -> None:
     tokens = await issued(db, clock)
     await token_service(db, clock).revoke(token=tokens.refresh_token, client_id="grok")
-    await db.execute("UPDATE tokens SET revoked_at = NULL")
+    await db.execute("UPDATE grants SET ended_at = NULL")
     assert await token_resolver(db, clock).resolve(tokens.access_token) is None
     with pytest.raises(TokenGrantError) as info:
         await token_service(db, clock).refresh(
@@ -129,3 +130,18 @@ def test_without_the_root_mcp_and_the_token_endpoint_answer_503(
         ):
             assert response.status_code == 503
             assert "www-authenticate" not in response.headers
+
+
+async def test_a_token_row_of_another_connection_opens_nothing(db: Database, clock: FixedClock) -> None:
+    """The database finds a genuine row for a token that somebody made up."""
+    await issued(db, clock)
+    columns = ", ".join((*SIGNED_COLUMNS["tokens"][1:], "row_mac"))
+    for statement in (
+        "ALTER TABLE tokens RENAME TO kept",
+        f"CREATE TABLE tokens (token_hash TEXT, {columns})",
+        "INSERT INTO tokens SELECT * FROM kept",
+    ):
+        await db.execute(statement)
+    invented = "trat_" + "A" * 43
+    await db.execute("UPDATE tokens SET token_hash = ?", (sha256_hex(invented),))
+    assert await token_resolver(db, clock).resolve(invented) is None

@@ -1,7 +1,7 @@
 """Signed database rows.
 
-``vaults``, ``connect_sessions``, ``auth_codes`` and ``tokens`` decide who may
-open a vault. Each row carries ``row_mac``, an authentication code over every other column
+``vaults``, ``connect_sessions``, ``auth_codes``, ``grants`` and ``tokens`` decide
+who may open a vault. Each row carries ``row_mac``, an authentication code over every other column
 with a key that is derived from the enclave root. ``SignedRows`` is the only
 writer of these tables, and every read goes through ``read``: a row that this
 server did not write does not exist for it.
@@ -22,6 +22,7 @@ import logging
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from totalreclaw_enclave.audit import AuditLogger
@@ -72,27 +73,29 @@ SIGNED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
         "used",
         "grant_id",
     ),
-    "tokens": (
-        "token_hash",
-        "kind",
+    "grants": (
         "grant_id",
-        "grant_started_at",
         "vault_id",
         "client_id",
         "scopes",
         "resource",
-        "created_at",
-        "expires_at",
-        "rotated_from",
-        "rotated_at",
+        "started_at",
+        "refresh_hash",
+        "previous_hash",
+        "refreshed_at",
         "repeated_at",
-        "revoked_at",
+        "hour_started_at",
+        "hour_count",
+        "expires_at",
+        "ended_at",
     ),
+    "tokens": ("token_hash", "grant_id", "scopes", "created_at", "expires_at", "revoked_at"),
 }
 _KEY_COLUMN: Final = {
     "vaults": "vault_id",
     "connect_sessions": "id",
     "auth_codes": "code_hash",
+    "grants": "grant_id",
     "tokens": "token_hash",
 }
 # An altered row is reported once per process, not once per request.
@@ -155,21 +158,38 @@ class SignedRows:
         )
         return changed
 
-    def read(self, conn: sqlite3.Connection, table: str, where: str, params: tuple[Value, ...]) -> list[Row]:
-        """The rows that match ``where`` (a constant) and that this server wrote."""
+    def read(
+        self,
+        conn: sqlite3.Connection,
+        table: str,
+        match: Mapping[str, Value],
+        also: str = "1",
+        params: Mapping[str, Value] = MappingProxyType({}),
+    ) -> list[Row]:
+        """The rows that this server wrote and whose columns equal ``match``.
+
+        ``match`` is compared again after the code is checked: the database only
+        finds rows, it does not decide which row answers the question. ``also``
+        (a constant, with named ``params``) leaves rows out and decides nothing.
+        """
         self._sealer.row_mac(b"")  # without the root "no such row" would be a guess
         names = ", ".join((*SIGNED_COLUMNS[table], "row_mac"))
+        where = " AND ".join((*(f"{name} = :{name}" for name in match), f"({also})"))
         good: list[Row] = []
-        for found in conn.execute(f"SELECT {names} FROM {table} WHERE {where}", params).fetchall():
+        for found in conn.execute(
+            f"SELECT {names} FROM {table} WHERE {where}", {**params, **match}
+        ).fetchall():
             row = {name: found[name] for name in SIGNED_COLUMNS[table]}
-            if hmac.compare_digest(self._mac(table, row), found["row_mac"]):
+            if hmac.compare_digest(self._mac(table, row), found["row_mac"]) and all(
+                row[name] == value for name, value in match.items()
+            ):
                 good.append(row)
             else:
                 self._report(conn, table, str(row[_KEY_COLUMN[table]]))
         return good
 
     def read_one(self, conn: sqlite3.Connection, table: str, key: str) -> Row | None:
-        rows = self.read(conn, table, f"{_KEY_COLUMN[table]} = ?", (key,))
+        rows = self.read(conn, table, {_KEY_COLUMN[table]: key})
         return rows[0] if rows else None
 
     def _report(self, conn: sqlite3.Connection, table: str, key: str) -> None:

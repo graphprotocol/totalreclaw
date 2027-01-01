@@ -66,20 +66,29 @@ EXPECTED_SCHEMA: dict[str, list[tuple[str, str, int, int]]] = {
         ("grant_id", "TEXT", 0, 0),
         ("row_mac", "BLOB", 1, 0),
     ],
-    "tokens": [
-        ("token_hash", "TEXT", 1, 1),
-        ("kind", "TEXT", 1, 0),
-        ("grant_id", "TEXT", 1, 0),
-        ("grant_started_at", "INTEGER", 1, 0),
+    "grants": [
+        ("grant_id", "TEXT", 1, 1),
         ("vault_id", "TEXT", 1, 0),
         ("client_id", "TEXT", 1, 0),
         ("scopes", "TEXT", 1, 0),
         ("resource", "TEXT", 1, 0),
+        ("started_at", "INTEGER", 1, 0),
+        ("refresh_hash", "TEXT", 1, 0),
+        ("previous_hash", "TEXT", 0, 0),
+        ("refreshed_at", "INTEGER", 1, 0),
+        ("repeated_at", "INTEGER", 0, 0),
+        ("hour_started_at", "INTEGER", 1, 0),
+        ("hour_count", "INTEGER", 1, 0),
+        ("expires_at", "INTEGER", 1, 0),
+        ("ended_at", "INTEGER", 0, 0),
+        ("row_mac", "BLOB", 1, 0),
+    ],
+    "tokens": [
+        ("token_hash", "TEXT", 1, 1),
+        ("grant_id", "TEXT", 1, 0),
+        ("scopes", "TEXT", 1, 0),
         ("created_at", "INTEGER", 1, 0),
         ("expires_at", "INTEGER", 1, 0),
-        ("rotated_from", "TEXT", 0, 0),
-        ("rotated_at", "INTEGER", 0, 0),
-        ("repeated_at", "INTEGER", 0, 0),
         ("revoked_at", "INTEGER", 0, 0),
         ("row_mac", "BLOB", 1, 0),
     ],
@@ -218,9 +227,13 @@ def test_unpair_cascades_from_vaults(tmp_path: Path) -> None:
             (f"ing-{vault[-4:]}", vault, T0, T0),
         )
         conn.execute(
-            "INSERT INTO tokens VALUES (?, 'access', 'g', ?, ?, 'grok', 'memory.read', 'r', ?, ?, NULL, NULL,"
-            " NULL, NULL, zeroblob(32))",
-            (vault[2:].ljust(64, "0")[:64], T0, vault, T0, T0 + 3600),
+            "INSERT INTO grants VALUES (?, ?, 'grok', 'memory.read', 'r', ?, ?, NULL, ?, NULL, ?, 0, ?, NULL,"
+            " zeroblob(32))",
+            (vault, vault, T0, "0" * 64, T0, T0, T0 + 3600),
+        )
+        conn.execute(
+            "INSERT INTO tokens VALUES (?, ?, 'memory.read', ?, ?, NULL, zeroblob(32))",
+            (vault[2:].ljust(64, "0")[:64], vault, T0, T0 + 3600),
         )
         conn.execute(
             "INSERT INTO auth_codes VALUES (?, 's1', ?, 'grok', 'u', 'cc', 'r', 'memory.read', ?, 0, NULL,"
@@ -238,9 +251,10 @@ def test_unpair_cascades_from_vaults(tmp_path: Path) -> None:
 
     conn.execute("DELETE FROM vaults WHERE vault_id = ?", (VAULT_A,))
 
-    for table in ("conversations", "ingest_queue", "tokens", "auth_codes", "usage_local", "connect_sessions"):
+    for table in ("conversations", "ingest_queue", "grants", "auth_codes", "usage_local", "connect_sessions"):
         remaining = [r[0] for r in conn.execute(f"SELECT vault_id FROM {table}")]
         assert remaining == [VAULT_B], table
+    assert [r[0] for r in conn.execute("SELECT grant_id FROM tokens")] == [VAULT_B]
     assert conn.execute("SELECT count(*) FROM audit_log").fetchone()[0] == 1
 
 
@@ -261,14 +275,12 @@ def test_unpair_cascades_from_vaults(tmp_path: Path) -> None:
         ("INSERT INTO oauth_clients VALUES ('c', 'static', '[]', '{}', 0, 0)", ()),
         # token hashes are 64 hex chars
         (
-            "INSERT INTO tokens VALUES ('short', 'access', 'g', 0, 'v', 'c', 's', 'r', 0, 0, NULL, NULL, NULL,"
-            " NULL, zeroblob(32))",
+            "INSERT INTO tokens VALUES ('short', 'g', 's', 0, 0, NULL, zeroblob(32))",
             (),
         ),
         # a signature has 32 bytes
         (
-            "INSERT INTO tokens VALUES (?, 'access', 'g', 0, 'v', 'c', 's', 'r', 0, 0, NULL, NULL, NULL,"
-            " NULL, x'00')",
+            "INSERT INTO tokens VALUES (?, 'g', 's', 0, 0, NULL, x'00')",
             ("0" * 64,),
         ),
         # usage month is YYYY-MM
