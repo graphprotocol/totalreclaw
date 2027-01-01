@@ -6,6 +6,7 @@ import { mapUnlockError } from "../lib/errorTaxonomy";
 import { FORGET_DEVICE_CONFIRM, FORGET_DEVICE_DONE, FORGET_DEVICE_FAILED } from "../lib/recoveryStatusCopy";
 import type { BootstrapIntent } from "./BootstrapPage";
 import { useSignInPause } from "../hooks/useSignInPause";
+import { usePasskeyPress } from "../components/usePasskeyPress";
 
 /**
  * Shown before starting a new vault ONLY after a recovery attempt on this
@@ -63,6 +64,7 @@ export function UnlockPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const wait = useSignInPause();
+  const { ask, prompt } = usePasskeyPress();
   const [showPhrase, setShowPhrase] = useState(false);
   const [phrase, setPhrase] = useState("");
   // No-vault branch only: front door first, phrase entry behind "I already have one".
@@ -100,11 +102,11 @@ export function UnlockPage() {
   const handlePhrase = useCallback(
     () =>
       runGuarded(async () => {
-        await unlockWithPhrase(phrase.trim().toLowerCase(), { reEnrol: true });
+        await unlockWithPhrase(phrase.trim().toLowerCase(), { reEnrol: true, ask });
         setPhrase("");
         goVault();
       }),
-    [runGuarded, phrase, unlockWithPhrase, goVault],
+    [runGuarded, phrase, unlockWithPhrase, ask, goVault],
   );
 
   const handleCreateNew = useCallback(() => {
@@ -155,6 +157,7 @@ export function UnlockPage() {
 
   const phraseEntry = (
     <div className="mt-4">
+      {prompt}
       <textarea
         value={phrase}
         onChange={(e) => setPhrase(e.target.value)}
