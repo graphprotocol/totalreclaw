@@ -15,8 +15,9 @@ Every stop, resume, erase and uninvite is written first to a file on this
 computer (``--orders-file``, readable by its owner only), so that it can be given
 again if the service loses it. The line holds the account address itself: an
 order cannot be repeated from a hash. Lines older than 180 days go at the next order,
-as the audit log's rows do; a ``stop`` stays until a later ``resume`` or ``erase``
-of that account. After the order it looks at the service as ``watch.py`` does, so
+as the audit log's rows do. A second line, with ``done``, follows when the service
+did it. A ``stop`` stays until a later ``resume`` or ``erase`` of that account that
+was done. After the order it looks at the service as ``watch.py`` does, so
 that the newest number is known outside. Run it on the computer of the watch job,
 with the same ``--watch-file``.
 """
@@ -56,12 +57,14 @@ WAIT_S: Final = 3.0
 TRIES: Final = 40
 
 
-def note_order(path: Path, server: str, action: str, account: str, now: float) -> None:
-    """One line for each order, before it is sent.
+def note_order(path: Path, server: str, action: str, account: str, now: float, *, done: bool = False) -> None:
+    """One line for each order before it is sent, and one with ``done`` after it was done.
 
     Older lines than ``KEEP_S`` go, but not a stop that nothing has lifted.
     """
     line = {"at": _date(now), "server": server, "action": action, "account": account.lower()}
+    if done:
+        line["done"] = True
     oldest = _date(now - KEEP_S)
     with watch.locked(path):
         try:
@@ -76,7 +79,7 @@ def note_order(path: Path, server: str, action: str, account: str, now: float) -
                 kept.append(text)
                 continue
             vault = (order.get("server"), order.get("account"))
-            if order.get("action") in ("resume", "erase"):
+            if order.get("done") is True and order.get("action") in ("resume", "erase"):
                 lifted.add(vault)
             if order["at"] >= oldest or (order.get("action") == "stop" and vault not in lifted):
                 kept.append(text)
@@ -203,7 +206,9 @@ def main() -> None:
         return
     note_order(args.orders_file, server, args.action, args.account, time.time())
     try:
-        print(json.dumps(patiently(lambda: send(server, args.action, args.account, key, post))))
+        answer = patiently(lambda: send(server, args.action, args.account, key, post))
+        note_order(args.orders_file, server, args.action, args.account, time.time(), done=True)
+        print(json.dumps(answer))
     finally:  # also after no answer: the order may have been done
         print(watch.look(server, args.watch_file)[1], file=sys.stderr)
 

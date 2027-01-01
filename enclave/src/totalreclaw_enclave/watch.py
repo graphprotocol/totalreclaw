@@ -12,7 +12,8 @@ Everything that looks (the job and the operator command) must use one memory fil
 on one computer: only then does the job learn what an order just added. It should
 look every minute. What to do at an alarm: ``enclave/README.md``, "An older copy of the data".
 
-It ends with 0 if all is well, 2 at an alarm and 3 if it could not look.
+It ends with 0 if all is well, 2 at an alarm and 3 if it could not look. The
+fifth time in a row that it could not look is an alarm too, and so is each after it.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ DEFAULT_FOLDER: Final = Path.home() / "totalreclaw-operator"
 OK: Final = 0
 ALARM: Final = 2
 CANNOT_LOOK: Final = 3
+MISSES_FOR_ALARM: Final = 5
 # Answers that say "busy" or "not running now", not "I am something else".
 _NOT_NOW: Final = frozenset({429, 500, 502, 503, 504})
 
@@ -88,16 +90,31 @@ def _entry(value: Any) -> tuple[int, str] | None:
 
 def look(server: str, memory: Path, fetch: Get = get) -> tuple[int, str]:
     """One look. The memory of the last good one stays as it is after an alarm."""
+    server = server.rstrip("/")
     with locked(memory):
-        return _look(server, memory, fetch)
+        result, text = _look(server, memory, fetch)
+        if result != CANNOT_LOOK:
+            return result, text
+        known = _known(memory)
+        entry = known.get(server)
+        entry = entry if isinstance(entry, dict) else {}
+        missed = entry.get("missed", 0) + 1
+        known[server] = {**entry, "missed": missed}
+        write_private(memory, json.dumps(known))
+    if missed < MISSES_FOR_ALARM:
+        return result, text
+    return ALARM, f"ALARM: could not look {missed} times in a row ({text})"
+
+
+def _known(memory: Path) -> dict[str, Any]:
+    try:
+        return dict(json.loads(memory.read_text("utf-8")))
+    except FileNotFoundError:
+        return {}
 
 
 def _look(server: str, memory: Path, fetch: Get) -> tuple[int, str]:
-    server = server.rstrip("/")
-    try:
-        known: dict[str, Any] = json.loads(memory.read_text("utf-8"))
-    except FileNotFoundError:
-        known = {}
+    known = _known(memory)
     last = _entry(known.get(server))
     asked = f"?at={last[0]}" if last else ""
     try:
@@ -110,6 +127,8 @@ def _look(server: str, memory: Path, fetch: Get) -> tuple[int, str]:
     if status == 200:
         with contextlib.suppress(ValueError):
             answer = json.loads(body)
+    if isinstance(known.get(server), dict) and known[server].pop("missed", 0):
+        write_private(memory, json.dumps(known))
     newest = _entry(answer)
     if newest is None:
         return ALARM, f"ALARM: the service gives no number (status {status})"

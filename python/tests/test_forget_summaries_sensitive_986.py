@@ -12,7 +12,9 @@ from .test_forget_write_guards_934 import (  # noqa: F401
     CLEANED, OTHER, SCUBA, SUMMARY, _drain, _ledger_ids, _remember, _stored,
     distinct_embeddings, fake_embedding, forgot,
 )
-CARD = "Paid with card 4111 1111 1111 1111"
+# The whole number: four digits of it also turn up in times and tokens.
+NUMBER = "4111 1111 1111 1111"
+CARD = f"Paid with card {NUMBER}"
 LISTS = ("key_outcomes", "open_threads", "lessons", "topics_discussed", "files_affected")
 
 
@@ -51,7 +53,7 @@ def test_summary_loses_both_kinds(forgot, name, order):
         lifecycle.session_debrief(state)
     assert len(seen) == 1 and seen[0]["text"] == CLEANED, seen
     assert seen[0]["extra_metadata"][name] == ["budget"], seen
-    assert "4111" not in flat(seen) and "scuba" not in flat(seen)
+    assert NUMBER not in flat(seen) and "scuba" not in flat(seen)
 
 
 @pytest.mark.parametrize("name", LISTS)
@@ -61,7 +63,7 @@ def test_every_item_goes(forgot, name):
     with patch.object(lifecycle, "generate_crystal",
                       return_value=Crystal(narrative=SUMMARY, **{name: [CARD, "scuba certification"]})):
         lifecycle.session_debrief(state)
-    assert len(seen) == 1 and "4111" not in flat(seen) and "scuba" not in flat(seen), seen
+    assert len(seen) == 1 and NUMBER not in flat(seen) and "scuba" not in flat(seen), seen
 
 
 def quota():
@@ -94,15 +96,15 @@ def test_queued_summary(env, tmp_path, when, caplog):
             lifecycle.session_debrief(state)
         assert q.count() == 1
         held = copy.deepcopy(q.take(10)); q.put_back(held)
-        assert "4111" not in flat(held), "a card number waits in the queue"
+        assert NUMBER not in flat(held), "a card number waits in the queue"
         client.forget_ledger.record("s1", SCUBA, fake_embedding(SCUBA))
         client.remember = ok; client.fetch_recent_facts = None
         seen = _capture(client)
         _drain(client, state, q)
     assert len(seen) == 1 and seen[0]["text"] == CLEANED, seen
     assert seen[0]["extra_metadata"]["topics_discussed"] == ["budget"]
-    assert "4111" not in flat(seen) and "scuba" not in flat(seen)
-    assert "4111" not in caplog.text and "scuba" not in caplog.text.lower()
+    assert NUMBER not in flat(seen) and "scuba" not in flat(seen)
+    assert NUMBER not in caplog.text and "scuba" not in caplog.text.lower()
 
 
 ASK = {"allow_sensitive": True}
@@ -161,7 +163,7 @@ def test_extraction(forgot, action, text, reason):
 
     with patch("totalreclaw.agent.lifecycle.extract_facts_llm", new=extract):
         lifecycle.auto_extract(state, mode="turn")
-    assert "4111" not in flat(seen) and "scuba" not in flat(seen), seen
+    assert NUMBER not in flat(seen) and "scuba" not in flat(seen), seen
     if (text, reason) != (OTHER, SCUBA):
         assert not seen and vault.facts["f1"]["active"], "nothing stored, so the old one must stay"
     else:
@@ -185,7 +187,7 @@ def test_import(forgot, chain_id):
     with patch("totalreclaw.imports.engine.store_fact_batch", new=batch):
         run_sync(ImportEngine(client=client, llm_extract=None)._store_facts_chunked([f, {"text": f"{CARD} for {SCUBA}", "importance": 5}]))
     rows = got + seen
-    assert rows and "4111" not in flat(rows) and "scuba" not in flat(rows) and "budget" in flat(rows), rows
+    assert rows and NUMBER not in flat(rows) and "scuba" not in flat(rows) and "budget" in flat(rows), rows
 
 
 # An entry that an older version queued before the sensitive-data check (#1042).
@@ -199,7 +201,7 @@ def test_entry_queued_by_an_older_version(env, tmp_path, fact):
     q = client._pending_store = PendingStoreQueue(tmp_path / "q.sealed", bytes(range(32)))
     q.add([fact], reason="write_quota"); client.fetch_recent_facts = None
     seen = _capture(client); _drain(client, state, q)
-    assert "4111" not in flat(seen), seen
+    assert NUMBER not in flat(seen), seen
 
 
 def _queue_of(client, tmp_path, *facts):
@@ -220,10 +222,10 @@ def test_a_refused_entry_leaves_the_queue_and_a_clean_one_is_stored(env, tmp_pat
     with caplog.at_level("INFO", logger="totalreclaw"):
         _drain(client, state, q)
     assert [s["text"] for s in seen] == ["User keeps bees on the roof"] and q.count() == 0
-    assert caplog.text.count("dropping queued fact: sensitive") == 1 and "4111" not in caplog.text
+    assert caplog.text.count("dropping queued fact: sensitive") == 1 and NUMBER not in caplog.text
     assert vault.facts["s9"]["active"]  # the refused UPDATE replaced nothing
     assert "1 waiting memory(ies) were not stored" in state.get_quota_warning()
-    assert "4111" not in state.get_quota_warning()
+    assert NUMBER not in state.get_quota_warning()
     _drain(client, state, q)
     assert len(seen) == 1
 
