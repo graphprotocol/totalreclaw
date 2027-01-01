@@ -124,14 +124,19 @@ class Server:
 
 
 def wait_for(url: str, alive: Callable[[], bool] = lambda: True) -> None:
+    last = ""
     for _ in range(1200):
         if not alive():
             break
-        with contextlib.suppress(httpx.TransportError):
-            if httpx.get(url + "/healthz").status_code == 200:
+        try:
+            answer = httpx.get(url + "/healthz")
+            if answer.status_code == 200:
                 return
+            last = str(answer)
+        except httpx.TransportError as exc:
+            last = repr(exc)
         time.sleep(0.1)
-    raise SystemExit("the server does not answer")
+    raise SystemExit(f"the server does not answer: {last}")
 
 
 class Operator:
@@ -434,9 +439,6 @@ async def run_front(folder: Path) -> None:
     relay = FakeRelay(
         mine_delay=3.0, public=(MEMORY_SERVICE, certificate(folder / "ca.pem", MEMORY_SERVICE, CHAIN))
     )
-    # Only the test certificate server signs for the service, and it makes a new root at each start.
-    root = httpx.get("https://pebble:15000/roots/0", verify=False).raise_for_status()  # noqa: S501
-    (folder / "root.pem").write_text(root.text)
     os.environ["SSL_CERT_FILE"] = str(folder / "root.pem")
     ask("start")
     wait_for(url)

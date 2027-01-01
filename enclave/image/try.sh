@@ -78,6 +78,11 @@ healthy
 "${compose[@]}" exec -T enclave sh -c 'test "$(id -u)" = 10001 && test -s /data/enclave.sqlite3 && ! touch /app/x 2>/dev/null'
 front=(python3 image/try_front.py 443 enclave-staging.example.org)
 before=$("${front[@]}" certificate)
+# The certificate is kept from here on, but the test certificate server makes a new root at each start.
+docker run --rm --network enclave-try_default enclave:built python -c '
+import ssl, urllib.request
+context = ssl._create_unverified_context()
+print(urllib.request.urlopen("https://pebble:15000/roots/0", context=context).read().decode())' > "$work/root.pem"
 sudo touch /dstack/persistent/enclave/from-before
 "${compose[@]}" down --volumes
 start_script
