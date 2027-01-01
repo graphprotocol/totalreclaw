@@ -8,11 +8,14 @@
     find "/var/lib/$folder" -mindepth 1 -delete
     test -z "$(ls -A "/var/lib/$folder")"
   done
-  data=/dstack/persistent/enclave
-  test ! -L "$data"
-  mkdir -p "$data"
-  chown 10001:10001 "$data"
-  chmod 0700 "$data"
+  kept() {
+    test ! -L "$1"
+    mkdir -p "$1"
+    chown "$2" "$1"
+    chmod "$3" "$1"
+  }
+  kept /dstack/persistent/enclave 10001:10001 0700
+  kept /dstack/persistent/front 0:0 0755
 ) &
 # "wait" and not "if": inside an "if" bash would ignore the "set -e" above.
 wait $! || {
