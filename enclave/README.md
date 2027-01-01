@@ -92,6 +92,16 @@ It does not say that the inputs are ours: compare them too. `deploy/staging.exam
 - **Data.** The database is in `/dstack/persistent/enclave`, outside Docker's folders, on the encrypted disk.
 - **Limit.** Nothing proves that the disk is the newest one. If an older copy of it comes back, connections that were ended since then are in it again.
 
+## The image
+
+`image/build.sh <file>` builds the image of the staging server into a file and prints its digest. Base images, packages,
+crates and the embedding model are fixed by hash, and the image starts without a download. The workflow
+`enclave-image.yml` builds it on two machines and compares the digests, runs the tests with the packages of the image,
+and starts it from the measured file against a fake machine (`image/try.sh`). It uploads nothing.
+An upload must keep the digest: copy the file as it is (`skopeo copy oci-archive:…`), because `docker push` may pack it again.
+
+To take newer packages, run the command at the top of `image/run.lock` or `image/build.lock`.
+
 ## Sealing
 
 - **What is sealed.** Key bundles and conversation buffers are sealed with XChaCha20-Poly1305 (`sealing.py`). Every key comes from one 32-byte root that stays in Rust (`totalreclaw_core.SealingKeyring`).

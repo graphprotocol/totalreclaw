@@ -2,7 +2,7 @@
 
 End-to-end encrypted memory + knowledge graph for AI agents.
 
-Store, search, and recall memories across any AI agent with end-to-end encryption. Your memory text is encrypted on-device before it leaves -- the server cannot decrypt it. Search tags are not keyed yet, so keywords can be recovered from them ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
+Store, search, and recall memories across any AI agent with end-to-end encryption. Your memory text is encrypted on-device before it leaves -- the server cannot decrypt it. Search tags are not keyed yet, so keywords can be recovered from them ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)). The embedding library's usage reports are switched off.
 
 As of **2.4.6**, the client uses **Memory Taxonomy v1** (6 canonical types: `claim | preference | directive | commitment | episode | summary`) and **Retrieval v2 Tier 1** source-weighted reranking (user-sourced facts rank higher than assistant-sourced facts on tied BM25 + cosine scores). See the [memory types guide](https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/memory-types-guide.md). Existing pre-v1 vault entries decrypt transparently.
 

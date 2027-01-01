@@ -143,14 +143,22 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
 
   const send = useCallback(
     async (handover: Handover, back: View, invitation?: string) => {
+      // The page may be gone while the keys were made: then nothing is sent.
+      if (closed.current) return drop(handover);
       const { enclave, target, ownerKeyAccounts } = checked.current!;
       setView({ step: "connecting" });
-      const outcome = await hand(enclave, handover, ownerKeyAccounts, invitation).catch((e) => {
+      const left = () => closed.current;
+      const outcome = await hand(enclave, handover, ownerKeyAccounts, invitation, left).catch((e) => {
         console.error(`TotalReclaw: C2: ${String(e).slice(0, 200)}`);
-        return { ok: false as const, failure: "rejected" as const, status: undefined, waits: false };
+        return { ok: false as const, failure: "rejected" as const, status: undefined, waits: false, keysSent: true };
       });
-      if (outcome.ok) { setPhrase(""); return goTo(continueUrl(target, outcome.continueToken)); }
-      if (outcome.failure === "unreachable") lostAnswer.current = true;
+      // A page that is gone takes the browser nowhere.
+      if (outcome.ok) {
+        setPhrase("");
+        if (!closed.current) goTo(continueUrl(target, outcome.continueToken));
+        return;
+      }
+      if (outcome.failure === "unreachable" && outcome.keysSent) lostAnswer.current = true;
       if (outcome.waits) {
         // The keys wait for the code; the phrase is not needed any more.
         keep(handover);
@@ -175,6 +183,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       else if (outcome.failure === "gone") sentence = T.tookTooLong(name);
       else if (outcome.failure === "too-many-tries") sentence = T.tooManyTries(name);
       else if (outcome.failure === "full") sentence = T.FULL;
+      else if (outcome.failure === "stopped") sentence = T.VAULT_STOPPED;
       else console.error(`TotalReclaw: C2: the server answered ${outcome.status}`);
       setPhrase("");
       // After a new vault, whatever went wrong: the phrase is still the way back.
@@ -208,7 +217,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
     guarded(async () => {
       // Before the passkey step: nothing to unlock for a page that will send nothing.
       if (notATestAccount(saved!.record.smart_account)) return;
-      await send(await fromSavedVault(saved!.record), { step: "passkey" });
+      await send(await fromSavedVault(saved!.record, checked.current!.enclave), { step: "passkey" });
     });
 
   const withPhrase = () =>
@@ -218,7 +227,8 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
         setError(T.NOT_A_PHRASE);
         return;
       }
-      const opened = await fromPhrase(normalized, checked.current!.chainId);
+      const { chainId, enclave } = checked.current!;
+      const opened = await fromPhrase(normalized, chainId, enclave);
       if (notATestAccount(opened.smartAccount)) return drop(opened);
       const sentences: string[] = [];
       if (saved && saved.record.smart_account.toLowerCase() !== opened.smartAccount.toLowerCase()) {
@@ -246,7 +256,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
   };
 
   const sendNew = async (notSaved = false) =>
-    send(await fromNewPhrase(phrase, checked.current!.chainId), { step: "new-ready", notSaved });
+    send(await fromNewPhrase(phrase, checked.current!.chainId, checked.current!.enclave), { step: "new-ready", notSaved });
 
   const createVault = () =>
     guarded(async () => {

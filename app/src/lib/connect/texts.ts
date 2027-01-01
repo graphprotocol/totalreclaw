@@ -44,6 +44,8 @@ export const INVITATION_FORM =
 export const INVITATION_NOT_VALID = "This code was not accepted. Check it and try again. A code works once.";
 export const tooManyTries = (name: string) => `Too many codes did not work. Start again in ${name}.`;
 export const FULL = "This test has no free places at the moment.";
+export const VAULT_STOPPED =
+  "We have stopped this vault, so it cannot connect. Starting again does not help. If you think this is a mistake, please tell us.";
 
 export const TEST_PAGE = "This is a test page. Use a test vault.";
 export const UNREACHABLE = "We can’t reach TotalReclaw right now.";

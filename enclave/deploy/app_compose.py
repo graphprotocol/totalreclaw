@@ -80,7 +80,7 @@ class Inputs:
             raise ComposeError("environment values are text without $")
         if environment.get("ENCLAVE_ENV") != "staging":
             raise ComposeError("ENCLAVE_ENV must be staging")
-        if environment.get("ENCLAVE_LOG_LEVEL") == "DEBUG":
+        if environment.get("ENCLAVE_LOG_LEVEL", "").strip().upper() == "DEBUG":
             raise ComposeError("ENCLAVE_LOG_LEVEL must not be DEBUG")
         measured = {
             "ENCLAVE_COMPOSE_HASH": "1" * 64,
@@ -140,7 +140,7 @@ def render(inputs: Inputs) -> bytes:
         "public_sysinfo": False,
         "public_tcbinfo": True,  # so that anybody can read this file from the machine
         "secure_time": True,
-        "storage_discard": False,
+        "storage_discard": False,  # the host does not learn which parts of the disk are free
         "storage_fs": "zfs",
     }
     return json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()

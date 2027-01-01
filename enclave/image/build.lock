@@ -1,0 +1,27 @@
+# Made from the repo root with:
+#   printf '%s\n' 'maturin>=1.9,<2' 'setuptools>=77' wheel | uv pip compile - --generate-hashes --exclude-newer 2026-12-25 --python-version 3.12 \
+#     --python-platform x86_64-manylinux_2_36 --only-binary :all: --no-header --no-annotate
+maturin==1.17.1 \
+    --hash=sha256:0d6e893b51f9675c2d7407f173624488849a8d6e20230c5ea5dad5aca162b67c \
+    --hash=sha256:17726329e59cd6c72185b435e6819968abf64cdd3bc7e89947793dd22108c549 \
+    --hash=sha256:329324a2607b5d17a45c10642e8df224e0ba1821f55d3aa4f5cc4cd596a64c51 \
+    --hash=sha256:4b110c96b8e41fb49a63f36565ae135b7f2d6319f9f685c2f8b0f310ecb8c4eb \
+    --hash=sha256:6438596b57d6a4a8e7e3e3953ae4772cc6a37aea2270dfe7558b63549a1ad6e3 \
+    --hash=sha256:6b0b7de90732323fbad6899201cc8c039908c93667bd4ab9fdecd5046439697f \
+    --hash=sha256:72afd0f7b54738c5bcf5ca25cfe8945c135ba5d7c662aab654c31094d0142677 \
+    --hash=sha256:74eaa23a15afa1d59c19f47edddc0717dea240ce64b0db1af039fa55df4232bc \
+    --hash=sha256:7fb0415667e7beab8a241284a1c9111ae437950e628f1e93a6f0e0f91ae5ee00 \
+    --hash=sha256:84690f562f3288bf34b6774eadb66d67f79fe5da7c8c524fad8132f45732b12e \
+    --hash=sha256:9674e33508c643070b87b8e50cf10905d8a3b9c7d8f117b6ccf13608a3dd955d \
+    --hash=sha256:af99870a7276ffb7c6b67a20f176aec7935b157e6c52267663e9524adfdf88ec \
+    --hash=sha256:cae9e61ab8807248e2dcf3194d160e4dfda31e4485bacfb8ab2361f4db6088bb \
+    --hash=sha256:ecc2f327ed07d4c6f12b388d3c415b3c76d39d320dd0e602388cc8ed69632842
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \
+    --hash=sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
+setuptools==84.2.1 \
+    --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+wheel==0.48.0 \
+    --hash=sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab \
+    --hash=sha256:94800765601e9171bf5d58d066e640662842bcedcbab982b2c90787a2c987322

@@ -1,0 +1,12 @@
+*
+!enclave/pyproject.toml
+!enclave/README.md
+!enclave/src
+!enclave/image/*.lock
+!python/pyproject.toml
+!python/README.md
+!python/src
+!rust/totalreclaw-core
+rust/totalreclaw-core/target
+**/__pycache__
+**/*.egg-info

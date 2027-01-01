@@ -8,6 +8,9 @@ The entry point refuses to boot without its machine (staging) or a root provider
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -71,3 +74,14 @@ def test_main_wires_the_sealer_and_keys_the_audit_hash(
     lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
     (ready,) = [line for line in lines if line["msg"] == "sealing.ready"]
     assert ready["fields"] == {"root_kind": "dev", "root_id": root_id}
+
+
+def test_the_start_switches_the_reports_of_onnxruntime_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "0")
+    monkeypatch.setenv("ENCLAVE_ENV", "nowhere")
+    assert entry.main() == 2 and os.environ["ORT_DISABLE_TELEMETRY"] == "1"
+
+
+def test_onnxruntime_is_not_loaded_before_the_start() -> None:
+    code = "import sys, totalreclaw_enclave.__main__; sys.exit('onnxruntime' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code]).returncode == 0

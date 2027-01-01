@@ -16,6 +16,8 @@ from totalreclaw_enclave.settings import SettingsError, load_settings
 
 
 def main() -> int:
+    # onnxruntime reports its use to Microsoft unless this is set before it is loaded.
+    os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     try:
         settings = load_settings(with_identity(os.environ))
         root_provider = root_provider_for(settings)
