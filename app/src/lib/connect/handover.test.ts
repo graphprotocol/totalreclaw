@@ -160,7 +160,7 @@ describe("a server with a key of its own", () => {
     const order: unknown[] = [];
     addServerKey.mockImplementation(async (grant: Record<string, unknown>) => {
       order.push(...urls(server), "grant");
-      expect(grant).toMatchObject({ sessionKey: SESSION_KEY, smartAccount: MOCK_ACCOUNT, consented: false, ...CHAIN });
+      expect(grant).toMatchObject({ sessionKey: SESSION_KEY, smartAccount: MOCK_ACCOUNT, consented: undefined, ...CHAIN });
       return "on-chain";
     });
     const handover = held();
@@ -177,9 +177,9 @@ describe("a server with a key of its own", () => {
     expect(await send(enclave, handover)).toEqual({ ok: false, failure: "needs-consent", waits: true });
     expect(urls(server)).toEqual(["attestation", "invitation"]);
     expect(handover.ownerKey!.some((b) => b !== 0)).toBe(true);
-    handover.consented = true;
+    handover.consented = "upgrade";
     expect(await send(enclave, handover)).toMatchObject({ ok: true });
-    expect(addServerKey.mock.calls[1][0].consented).toBe(true);
+    expect(addServerKey.mock.calls[1][0].consented).toBe("upgrade");
     expect(urls(server)).toEqual(["attestation", "invitation", "complete"]);
   });
 

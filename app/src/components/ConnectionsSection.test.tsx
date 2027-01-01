@@ -228,6 +228,45 @@ describe("assistants with their own server key", () => {
     expect(text()).not.toContain(T.disconnected("Grok"));
   });
 
+  const STOPS_SOON =
+    "The assistant stops within a few minutes, and up to one hour if our server cannot read the chain at that time.";
+
+  it("does not claim an immediate stop when only the key on the chain is off", async () => {
+    expect(T.savingStopped("Grok")).toContain(STOPS_SOON);
+    expect(T.revokeQuestion("Grok")).toContain(STOPS_SOON);
+    for (const words of [T.savingStopped("Grok"), T.revokeQuestion("Grok")]) expect(words).not.toContain("no longer");
+  });
+
+  it("says the same when the key is found gone and the server cannot be asked", async () => {
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+    await act(async () => root.render(<ConnectionsSection profile={PROFILE} />));
+    await press(T.SHOW_CONNECTIONS);
+    chain = [];
+    await press(T.DISCONNECT);
+    expect(h.revokeServerKey).not.toHaveBeenCalled();
+    expect(text()).toContain(T.savingStopped(T.serverKey(KEY)));
+  });
+
+  it("claims nothing for a connection without a named key when the server goes away", async () => {
+    chain = [OTHER];
+    await openKeyed([GROK]);
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+    await press(T.DISCONNECT, 0);
+    expect(h.revokeServerKey).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(
+      "Our server cannot be reached, so nothing was changed for Grok. Try again later.",
+    );
+  });
+
+  it("asks about a key that the server does not name with no word of a delay", async () => {
+    chain = [KEY, OTHER];
+    await openKeyed();
+    await press(T.DISCONNECT, 1);
+    const question = confirmed.mock.calls[0][0] as string;
+    expect(question).toContain("It can no longer save memories.");
+    expect(question).not.toContain(STOPS_SOON);
+  });
+
   it("lists and revokes the keys of the chain when the server cannot be reached", async () => {
     mockConnections([KEYED]);
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));

@@ -22,6 +22,7 @@ import { loadCore } from "../wasm";
 import { bundleFromKeys, bundleFromPhrase, vaultKeysFromKeys } from "./bundle";
 import { toHex } from "./bytes";
 import { mayReceiveOwnerKey } from "./config";
+import type { Consent } from "./grantKey";
 import {
   sendAdmission,
   sendBundle,
@@ -49,8 +50,8 @@ export interface Handover {
   admitted?: boolean;
   /** Only for a server with a key of its own: signs what adds that key. */
   ownerKey?: Uint8Array;
-  /** The user agreed to a new server key, and to the upgrade it may need. */
-  consented?: boolean;
+  /** What the user agreed to, for a server with a key of its own. */
+  consented?: Consent;
   /** It has waited once: the page does not hold the phrase any more. */
   waited?: boolean;
 }
@@ -319,7 +320,7 @@ export async function hand(
         sessionKey: enclave.sessionKey,
         ownerKey: handover.ownerKey,
         smartAccount: handover.smartAccount,
-        consented: handover.consented ?? false,
+        consented: handover.consented,
         left,
       });
       if (added !== "on-chain") {

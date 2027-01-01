@@ -1018,7 +1018,7 @@ describe("a server with a key of its own", () => {
     await press(T.CONNECT);
     for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
     expect(goTo).toHaveBeenCalledWith(CONTINUE);
-    expect(h.addServerKey.mock.calls[1][0].consented).toBe(true);
+    expect(h.addServerKey.mock.calls[1][0].consented).toBe("upgrade");
     expect(requests("/invitation")).toHaveLength(1);
   });
 
@@ -1034,7 +1034,19 @@ describe("a server with a key of its own", () => {
     await press(T.CONNECT);
     for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
     expect(goTo).toHaveBeenCalledWith(CONTINUE);
-    expect(h.addServerKey.mock.calls[1][0].consented).toBe(true);
+    expect(h.addServerKey.mock.calls[1][0].consented).toBe("key");
+  });
+
+  it("asks again, about the upgrade, when the account turns out to need it", async () => {
+    h.addServerKey.mockResolvedValueOnce("needs-key-consent").mockResolvedValueOnce("needs-consent");
+    await connect();
+    await until(T.KEY_CONSENT);
+    await press(T.CONNECT);
+    await until(T.UPGRADE_CONSENT);
+    await press(T.CONNECT);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    expect(h.addServerKey.mock.calls.map((call) => call[0].consented)).toEqual([undefined, "key", "upgrade"]);
   });
 
   it("adds no key when the proof names another key than the server", async () => {

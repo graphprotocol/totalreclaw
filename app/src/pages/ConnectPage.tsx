@@ -27,6 +27,7 @@ import {
   type SavedVault,
   type ServerKeyAccount,
 } from "../lib/connect/handover";
+import type { Consent } from "../lib/connect/grantKey";
 import { continueUrl } from "../lib/connect/send";
 import * as T from "../lib/connect/texts";
 import type { ConnectProfile, ConnectTarget, VerifiedEnclave, VerifyError } from "../lib/connect/types";
@@ -318,12 +319,12 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
     });
 
   /** What waits goes again: after an agreement to the upgrade, or another try. */
-  const again = (back: View, consented = false) =>
+  const again = (back: View, consented?: Consent) =>
     guarded(async () => {
       const handover = waiting.current;
       waiting.current = null;
       if (!handover) return;
-      if (consented) handover.consented = true;
+      if (consented) handover.consented = consented;
       await send(handover, back);
     });
 
@@ -449,7 +450,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
         <div className="mt-8">
           {view.upgrade && <p className="mb-3 text-ink">{T.UPGRADE_CONSENT}</p>}
           <p className="text-ink">{view.upgrade ? `${T.UPGRADE_STAYS} ${T.KEY_CONSENT}` : T.KEY_CONSENT}</p>
-          <button disabled={busy} onClick={() => void again(view.back, true)} className={`mt-4 ${primary}`}>
+          <button disabled={busy} onClick={() => void again(view.back, view.upgrade ? "upgrade" : "key")} className={`mt-4 ${primary}`}>
             {T.CONNECT}
           </button>
         </div>

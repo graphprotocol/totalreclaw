@@ -139,13 +139,20 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
       const listed = row.key ? now.rows.find((r) => r.key === row.key) : undefined;
       const current = now.rows.find((r) => sameRow(r, row)) ?? listed;
       if (!current) {
-        setNote(now.server === null ? T.keyOff(nameOf(row)) : T.disconnected(nameOf(row)));
+        // Without the server, only a key that the chain no longer lists is off.
+        const unreached = row.key ? T.savingStopped : T.nothingChanged;
+        setNote(now.server === null ? unreached(nameOf(row)) : T.disconnected(nameOf(row)));
         return;
       }
       const name = nameOf(current);
       const id = now.server === null ? null : current.id;
       const key = current.key ?? listed?.key ?? null;
-      const question = id === null ? T.revokeQuestion(name) : T.disconnectQuestion(name, now.server!.length === 1);
+      const question =
+        id !== null
+          ? T.disconnectQuestion(name, now.server!.length === 1)
+          : now.server === null
+            ? T.revokeQuestion(name)
+            : T.unnamedKeyQuestion(name);
       if (!confirm(question)) return;
       if (key) {
         const { revokeServerKey } = await import("../lib/connect/serverKeys");

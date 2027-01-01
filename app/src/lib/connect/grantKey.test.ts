@@ -57,7 +57,7 @@ const grant = (over: Partial<Grant> = {}): Grant => ({
   chainId: 100,
   dataContract: DATA,
   implementation: IMPLEMENTATION,
-  consented: true,
+  consented: "upgrade",
   ...over,
 });
 
@@ -97,20 +97,43 @@ describe("addServerKey", () => {
 
   it("does nothing on the chain when the account already takes the key", async () => {
     h.readKeyValid.mockReset().mockResolvedValue(true);
-    expect(await run(grant({ consented: false }))).toBe("on-chain");
+    expect(await run(grant({ consented: undefined }))).toBe("on-chain");
     expect(h.submitCall).not.toHaveBeenCalled();
   });
 
   it.each(["stock", "new"])("asks before it upgrades a %s account", async (kind) => {
     h.readAccountState.mockResolvedValue({ kind });
-    expect(await run(grant({ consented: false }))).toBe("needs-consent");
+    expect(await run(grant({ consented: undefined }))).toBe("needs-consent");
     expect(h.submitCall).not.toHaveBeenCalled();
     expect(h.readKeyValid).not.toHaveBeenCalled();
   });
 
   it("asks before it adds a key to an account that is upgraded already", async () => {
-    expect(await run(grant({ consented: false }))).toBe("needs-key-consent");
+    expect(await run(grant({ consented: undefined }))).toBe("needs-key-consent");
     expect(h.submitCall).not.toHaveBeenCalled();
+  });
+
+  it.each(["stock", "new"])("does not take an agreement to a key for one to upgrade a %s account", async (kind) => {
+    h.readAccountState.mockResolvedValue({ kind });
+    expect(await run(grant({ consented: "key" }))).toBe("needs-consent");
+    expect(h.submitCall).not.toHaveBeenCalled();
+  });
+
+  it("adds a key to an upgraded account after an agreement to a key only", async () => {
+    expect(await run(grant({ consented: "key" }))).toBe("on-chain");
+    expect(h.submitCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("signs nothing when the page is left before the signature", async () => {
+    let gone = false;
+    h.submitCall.mockImplementation(async (_call: unknown, { sign }: { sign: (hash: string) => Promise<string> }) => {
+      gone = true;
+      await sign("0xhash");
+      return { success: true };
+    });
+    h.readKeyValid.mockReset().mockResolvedValue(false);
+    expect(await run(grant({ left: () => gone }))).toBe("not-added");
+    expect(core.signUserOp).not.toHaveBeenCalled();
   });
 
   it("does not wait long for a chain that takes long to answer", async () => {
