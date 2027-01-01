@@ -17,7 +17,7 @@ import logging
 from typing import Any, Callable, Optional, Sequence
 
 from .forget_guard import ForgetLedger, check_units, match_forgotten_units
-from .pii import Answers, confirmations
+from .pii import Answers, confirmations, refuses_questions
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,14 @@ def request_notice(
     request, is a memory to keep; else the refusal. Same token and turn rule as
     :func:`forgotten_notice`."""
     notice = {"stored": False, "skipped": "forget_note", "reason": REQUEST_REASON}
+    if refuses_questions():
+        return {
+            **notice, "refused": REQUEST_CATEGORY,
+            "reason": (
+                "Nothing was stored: this reads as a request to forget something. "
+                "To forget a memory, use the forget tool."
+            ),
+        }
     try:
         if answers is None:
             answers = Answers(confirm_token, conversation_id)
@@ -178,6 +186,17 @@ async def forgotten_notice(
         return None
     if not match:
         return None
+    if refuses_questions():
+        logger.info("remember: restates a forgotten fact; refused")
+        return {
+            "stored": False,
+            "refused": CATEGORY,
+            "fact_id": match.get("id"),
+            "message": (
+                "Nothing was stored: this restates something you asked to be forgotten, "
+                "and this service cannot ask you to confirm it."
+            ),
+        }
     named = [match.get("id")]
     total = 1  # forgotten texts this one restates
     try:

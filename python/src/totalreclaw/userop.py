@@ -272,6 +272,37 @@ async def _get_sender_lock(sender: str) -> AccountLock:
         return lock
 
 
+class AccountNotSettledError(RuntimeError):
+    """A write of this account is not settled, so it cannot be dropped."""
+
+
+def drop_account(sender: str) -> None:
+    """Remove the account *sender* from the module maps, after its client is
+    closed. For a process that serves several vaults.
+
+    Raises :class:`AccountNotSettledError`, and removes nothing, while a write or a
+    forget of the account is under way, a sent write has not been seen on chain
+    (:func:`settle_pending_writes`), or a forget is not saved to disk."""
+    from . import forget_guard, forget_op, local_files  # they import this module
+
+    key = sender.lower()
+    with _sender_locks_map_lock:
+        lock = _sender_submission_locks.get(key)
+        if (lock is not None and (lock.locked() or lock._waiting)) or forget_op.account_busy(key):
+            raise AccountNotSettledError("a write of this account is under way")
+        if pending_records(key):
+            raise AccountNotSettledError("a write of this account is not settled")
+        if forget_guard.account_unwritten(key):
+            raise AccountNotSettledError("a forget of this account is not saved")
+        _sender_submission_locks.pop(key, None)
+    for table in (_pending, _stale, _landed_floor, _DATA_EDGE_REFRESHERS):
+        table.pop(key, None)
+    _sender_deployed.discard(key)
+    forget_guard.drop_account(key)
+    forget_op.drop_account(key)
+    local_files.drop_account(key)
+
+
 def _reset_sender_locks_for_tests() -> None:
     """Clear the per-account lock map. Test-only helper."""
     _sender_submission_locks.clear()

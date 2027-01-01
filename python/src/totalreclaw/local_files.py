@@ -251,6 +251,29 @@ def remove_stale_temps(path: Path) -> None:
 _WARNED_UNREADABLE: set[str] = set()
 
 
+#: Account (lowercase) -> its state files, for :func:`drop_account`.
+_ACCOUNT_FILES: dict[str, set[str]] = {}
+
+
+def note_account_file(account: str, path: Path) -> None:
+    with _LOCKS_GUARD:
+        _ACCOUNT_FILES.setdefault(account.lower(), set()).add(str(path))
+
+
+def account_files(account: str) -> set[str]:
+    with _LOCKS_GUARD:
+        return set(_ACCOUNT_FILES.get(account.lower(), ()))
+
+
+def drop_account(account: str) -> None:
+    """Forget what this module keeps about the files of *account*."""
+    with _LOCKS_GUARD:
+        for path in _ACCOUNT_FILES.pop(account.lower(), ()):
+            _LOCKS.pop(path + ".lock", None)
+            _busy_until.pop(path + ".lock", None)
+            _WARNED_UNREADABLE.discard(path)
+
+
 def warn_unreadable(path: Path) -> None:
     """Say once that the installed core cannot read *path*."""
     if str(path) not in _WARNED_UNREADABLE:

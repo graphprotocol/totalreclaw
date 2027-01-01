@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from .fact_ids import to_payload_id
-from .local_files import EntryFile, FileChanged, LockBusy
+from .local_files import EntryFile, FileChanged, LockBusy, account_files, note_account_file
 
 logger = logging.getLogger(__name__)
 
@@ -556,6 +556,18 @@ _UNWRITTEN: dict[str, dict[str, Optional[dict]]] = {}
 _UNWRITTEN_LOCK = threading.Lock()
 
 
+def account_unwritten(account: str) -> bool:
+    """True while a forget or release of *account* is held in memory only."""
+    with _UNWRITTEN_LOCK:
+        return any(_UNWRITTEN.get(path) for path in account_files(account))
+
+
+def drop_account(account: str) -> None:
+    with _UNWRITTEN_LOCK:
+        for path in account_files(account):
+            _UNWRITTEN.pop(path, None)
+
+
 #: Reads of a list another program keeps changing before the write waits.
 _SAVE_TRIES = 5
 
@@ -595,6 +607,8 @@ class ForgetLedger:
 
     def set_account(self, account: Optional[str]) -> None:
         """Smart Account of this vault: entry ids are read as payload ids."""
+        if account:
+            note_account_file(account, self._file.path)
         if account != self._account:
             self._account = account
             self._entries = None
