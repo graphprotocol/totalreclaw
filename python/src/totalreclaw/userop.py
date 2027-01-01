@@ -918,10 +918,22 @@ async def session_key_active(
     says now. An account without the key list answers ``False``; a failed read
     raises."""
     data = "0x" + bytes(totalreclaw_core.encode_get_session_key(key_address)).hex()
+    resp = await http.post(
+        _rpc_url_for_chain(chain_id),
+        json={"jsonrpc": "2.0", "method": "eth_call", "params": [{"to": account, "data": data}, "latest"], "id": 1},
+    )
     try:
-        answer = await _eth_call(http, _rpc_url_for_chain(chain_id), account, data)
+        body = resp.json()
+    except ValueError:  # an error page
+        raise RuntimeError("the node gave no answer that can be read") from None
+    if isinstance(body, dict) and "revert" in str(body.get("error", "")).lower():
+        return False  # no key list: the account is not upgraded
+    result = body.get("result") if isinstance(body, dict) else None
+    if not isinstance(result, str) or not result.startswith("0x"):
+        raise RuntimeError(f"eth_call failed: {str(body)[:200]}")
+    try:  # "0x" (no code) is no entry either
         return totalreclaw_core.session_key_is_valid(
-            bytes.fromhex(answer[2:]), data_edge_address, int(time.time())
+            bytes.fromhex(result[2:]), data_edge_address, int(time.time())
         )
     except ValueError:
         return False

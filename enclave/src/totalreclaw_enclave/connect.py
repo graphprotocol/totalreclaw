@@ -28,12 +28,13 @@ import secrets
 import sqlite3
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections import OrderedDict
-from collections.abc import Callable, Coroutine, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit
 
+import httpx
 import totalreclaw_core
 from eth_account import Account
 from eth_account.messages import encode_defunct
@@ -42,6 +43,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import BaseRoute, Route
 from totalreclaw.pair.crypto import decrypt_pairing_payload, generate_gateway_keypair
+from totalreclaw.userop import session_key_active
 
 from totalreclaw_enclave import invitations
 from totalreclaw_enclave.audit import AuditLogger
@@ -76,12 +78,21 @@ logger = logging.getLogger(__name__)
 
 REPORT_DATA_DOMAIN: Final = b"tr-connect-v2"
 PAYLOAD_TYPE: Final = "derived-bundle-v1"
+# With session keys: the proof also covers the address of this sign-in's key, and
+# the page sends the vault keys without a key that can sign.
+KEY_REPORT_DATA_DOMAIN: Final = b"tr-connect-v3"
+KEY_PAYLOAD_TYPE: Final = "vault-keys-v1"
+_KEYS_TABLE: Final = "connect_session_keys"
 MAX_COMPLETE_BYTES: Final = 16 * 1024
 # A quote takes the machine some time; more requests wait, and above the second get 503.
 MAX_QUOTES_AT_ONCE: Final = 4
 MAX_QUOTES_WAITING: Final = 32
 MAX_PROOFS_KEPT: Final = 256
 PROOF_TTL_S: Final = 600
+CHAIN_TIMEOUT_S: Final = 10.0
+# The public node also serves every write: few reads at once, and above the second number 503.
+MAX_CHAIN_READS_AT_ONCE: Final = 4
+MAX_CHAIN_READS_WAITING: Final = 16
 # A quote or collateral that takes longer counts as failed, and gives its place back.
 PROOF_TIMEOUT_S: float = 30
 _B64URL_32: Final = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -109,6 +120,7 @@ class Offer:
     eph_pub: bytes
     nonce: bytes
     assistant: str
+    session_key: str | None = None  # the address
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,8 +138,11 @@ def _b64url(raw: bytes) -> str:
 
 def report_data(session_id: str, offer: Offer) -> bytes:
     """The 64 bytes that the quote covers."""
+    domain, key = REPORT_DATA_DOMAIN, b""
+    if offer.session_key is not None:
+        domain, key = KEY_REPORT_DATA_DOMAIN, bytes.fromhex(offer.session_key.removeprefix("0x"))
     bound = hashlib.sha256(
-        REPORT_DATA_DOMAIN + session_id.encode("ascii") + offer.eph_pub + offer.assistant.encode("ascii")
+        domain + session_id.encode("ascii") + offer.eph_pub + key + offer.assistant.encode("ascii")
     ).digest()
     return bound + offer.nonce
 
@@ -151,6 +166,54 @@ def check_bundle(plaintext: bytes, *, chain_id: int, allow_owner_eoa: bool) -> V
     if chain != chain_id or named.lower() != vault_id:
         raise Refused(422, "account_not_accepted")
     return VaultKeys(vault_id, kind, plaintext)
+
+
+def check_vault_keys(plaintext: bytes, key: bytes, *, chain_id: int) -> VaultKeys:
+    """The bundle made of the vault keys and this sign-in's key. Raises ``Refused``.
+
+    The account is only claimed here: ``complete`` asks the chain whether its
+    owner added the key before anything is stored.
+    """
+    try:
+        made = totalreclaw_core.session_key_bundle(plaintext.decode("utf-8"), key)
+        account = totalreclaw_core.parse_bundle_v1(made)["account"]
+        named, chain = account["smart_account"], account["chain_id"]
+    except Exception:
+        raise Refused(422, "bundle_not_valid") from None
+    if chain != chain_id:
+        raise Refused(422, "account_not_accepted")
+    return VaultKeys(named.lower(), "session-key", made.encode("utf-8"))
+
+
+def keys_text(
+    server: str, session_id: str, key_address: str, account: str, chain_id: int, vault_keys: str
+) -> str:
+    """What the owner signs in the last step. Fixture ``connect-keys-signature-v1.json``."""
+    return (
+        f"totalreclaw-connect-keys-v1\nserver: {server}\nsession: {session_id}\n"
+        f"key: {key_address}\naccount: {account}\nchain: {chain_id}\n"
+        f"vault-keys-sha256: {hashlib.sha256(vault_keys.encode('utf-8')).hexdigest()}"
+    )
+
+
+def parse_signed_keys(plaintext: bytes) -> tuple[str, str]:
+    """The vault keys, as the text that was signed, and the owner's signature."""
+    try:
+        body: Any = loads_json_strict(plaintext)
+        if (
+            isinstance(body, dict)
+            and body.keys() == {"v", "vault_keys", "owner_signature"}
+            and type(body["v"]) is int
+            and body["v"] == 1
+            and isinstance(body["vault_keys"], str)
+            and isinstance(body["owner_signature"], str)
+            and _SIGNATURE.fullmatch(body["owner_signature"])
+        ):
+            body["vault_keys"].encode("utf-8")  # no lone surrogate
+            return body["vault_keys"], body["owner_signature"]
+    except (ValueError, RecursionError):
+        pass
+    raise Refused(422, "bundle_not_valid")
 
 
 def bundle_aad(vault_id: str) -> bytes:
@@ -202,6 +265,7 @@ class ConnectFlow:
         max_vaults: int,
         require_invitation: bool,
         host: str,
+        key_active: Callable[[str, str], Awaitable[bool]] | None = None,
     ) -> None:
         self._db = db
         self._clock = clock
@@ -214,7 +278,11 @@ class ConnectFlow:
         self._max_vaults = max_vaults
         self._require_invitation = require_invitation
         self._host = host
+        # With session keys: does this account take the key now? (account, address)
+        self._key_active = key_active
         self._signatures = SignatureChecks()
+        self._chain_reads = asyncio.Semaphore(MAX_CHAIN_READS_AT_ONCE)
+        self._chain_asked = 0
         # session -> wrong codes it has sent; the oldest entry goes first
         self._tries: OrderedDict[str, int] = OrderedDict()
 
@@ -238,48 +306,128 @@ class ConnectFlow:
             if assistant is None:  # a callback that is not allowed any more
                 return Refused(404, "no_such_session")
             if row["eph_pub"] is not None:
-                return Offer(row["eph_pub"], row["nonce"], assistant)
+                return Offer(row["eph_pub"], row["nonce"], assistant, self._session_key(conn, session_id))
             pair = generate_gateway_keypair()
             offer = Offer(_from_b64url(pair.pk_b64), secrets.token_bytes(32), assistant)
             sealed = self._sealer.seal_for_instance(pair.sk_b64.encode("ascii"), aad=_key_aad(session_id))
             self._rows.update(
                 conn, SESSIONS, row, eph_pub=offer.eph_pub, nonce=offer.nonce, sealed_eph_priv=sealed
             )
-            return offer
+            return replace(offer, session_key=self._session_key(conn, session_id))
 
         return _raised(await self._db.run(tx))
+
+    def _session_key(self, conn: sqlite3.Connection, session_id: str) -> str | None:
+        """The address of the key of this sign-in; made at the first call."""
+        if self._key_active is None:
+            return None
+        key = self._stored_key(conn, session_id)
+        if key is None:
+            key = secrets.token_bytes(32)
+            sealed = self._sealer.seal_for_instance(key, aad=_session_key_aad(session_id))
+            conn.execute(f"INSERT INTO {_KEYS_TABLE} VALUES (?, ?)", (session_id, sealed))
+        return str(Account.from_key(key).address).lower()
+
+    def _stored_key(self, conn: sqlite3.Connection, session_id: str) -> bytes | None:
+        row = conn.execute(
+            f"SELECT sealed_key FROM {_KEYS_TABLE} WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return self._sealer.open_for_instance(bytes(row[0]), aad=_session_key_aad(session_id))
 
     async def complete(self, session_id: str, envelope: dict[str, str]) -> str:
         """Store the keys and return the continue token. Raises ``Refused``.
 
-        One transaction from the first check to the last write: the one-time key
-        opens one envelope that is accepted, and no other.
+        The transaction that stores is the one that ends the sign-in, so its
+        one-time key opens one envelope that is accepted, and no other. With
+        session keys the chain is asked first, and a refusal writes nothing.
         """
+        keys = None
+        if self._key_active is not None:
+            keys = await self._checked_on_chain(session_id, envelope, self._key_active)
 
         def tx(conn: sqlite3.Connection) -> str | Refused:
             try:
-                keys, known, invited = self._check(conn, session_id, envelope)
+                found = keys if keys is not None else self._open_envelope(conn, session_id, envelope)
+                known, invited = self._may_store(conn, session_id, found)
             except Refused as exc:
                 return exc
-            self._store(conn, keys, known)
+            self._store(conn, found, known)
+            conn.execute(f"DELETE FROM {_KEYS_TABLE} WHERE session_id = ?", (session_id,))  # in the bundle
             if invited is not None:
                 invitations.use_up(conn, invited)
-                invited_as = self._audit.vault_hash(keys.vault_id)
+                invited_as = self._audit.vault_hash(found.vault_id)
                 invitations.remember(conn, self._rows, invited_as, self._clock.now())
-                self._audit.write(conn, "vault.invitation.used", vault_id=keys.vault_id)
-            token = self._sessions.complete(conn, session_id, keys.vault_id)
+                self._audit.write(conn, "vault.invitation.used", vault_id=found.vault_id)
+            token = self._sessions.complete(conn, session_id, found.vault_id)
             if token is None:  # the time ended just now; raised, so nothing is stored
                 raise Refused(404, "no_such_session")
-            self._audit.write(conn, "vault.keys.stored", vault_id=keys.vault_id)
+            self._audit.write(conn, "vault.keys.stored", vault_id=found.vault_id)
             return token
 
         return _raised(await self._db.run(tx))
 
-    def _check(
+    async def _checked_on_chain(
+        self, session_id: str, envelope: dict[str, str], key_active: Callable[[str, str], Awaitable[bool]]
+    ) -> VaultKeys:
+        """The keys, if the owner signed them for this sign-in and the account takes
+        its key. Everything that can refuse comes before the chain is asked."""
+
+        def opened(conn: sqlite3.Connection) -> tuple[VaultKeys, str, str, str] | Refused:
+            try:
+                plaintext = self._plaintext(conn, session_id, envelope)
+                key = self._stored_key(conn, session_id)
+                if key is None:
+                    raise Refused(400, "no_attestation_yet")
+                vault_keys, signature = parse_signed_keys(plaintext)
+                keys = check_vault_keys(vault_keys.encode("utf-8"), key, chain_id=self._chain_id)
+            except Refused as exc:
+                return exc
+            address = str(Account.from_key(key).address).lower()
+            text = keys_text(self._host, session_id, address, keys.vault_id, self._chain_id, vault_keys)
+            return keys, address, text, signature
+
+        keys, address, text, signature = _raised(await self._db.run(opened))
+        # Before anything is said about the account: did its owner send this?
+        signer = await self._signatures.signer(text, signature, most=MAX_CHECKS_WAITING)
+        if signer is None or str(totalreclaw_core.smart_account_address(signer)).lower() != keys.vault_id:
+            raise Refused(403, "not_signed_by_the_owner")
+
+        def may(conn: sqlite3.Connection) -> Refused | None:
+            try:
+                self._may_store(conn, session_id, keys)
+            except Refused as exc:
+                return exc
+            return None
+
+        refused = await self._db.run(may)
+        if refused is not None:
+            raise refused
+        if self._chain_asked >= MAX_CHAIN_READS_WAITING:
+            raise Refused(503, "busy")
+        self._chain_asked += 1
+        try:
+            async with self._chain_reads:
+                active = await key_active(keys.vault_id, address)
+        except Exception as exc:
+            logger.warning("connect.chain_unreachable", extra={"error": type(exc).__name__})
+            raise Refused(503, "chain_unreachable") from None
+        finally:
+            self._chain_asked -= 1
+        if not active:
+            raise Refused(409, "key_not_on_chain")
+        return keys
+
+    def _open_envelope(
         self, conn: sqlite3.Connection, session_id: str, envelope: dict[str, str]
-    ) -> tuple[VaultKeys, Row | None, str | None]:
-        """The keys in ``envelope``, the stored row of their vault and the invitation
-        to use up. Writes nothing."""
+    ) -> VaultKeys:
+        """The bundle with the owner's key in ``envelope``. Writes nothing."""
+        plaintext = self._plaintext(conn, session_id, envelope)
+        return check_bundle(plaintext, chain_id=self._chain_id, allow_owner_eoa=self._allow_owner_eoa)
+
+    def _plaintext(self, conn: sqlite3.Connection, session_id: str, envelope: dict[str, str]) -> bytes:
+        """What the page sealed to this sign-in. Writes nothing."""
         row = self._open_session(conn, session_id)
         if row["status"] != SESSION_PENDING:
             raise Refused(409, "already_connected")
@@ -287,7 +435,7 @@ class ConnectFlow:
             raise Refused(400, "no_attestation_yet")
         key = self._sealer.open_for_instance(bytes(row["sealed_eph_priv"]), aad=_key_aad(session_id))
         try:
-            plaintext = decrypt_pairing_payload(
+            return decrypt_pairing_payload(
                 key.decode("ascii"),
                 envelope["client_pubkey"],
                 session_id,
@@ -296,7 +444,13 @@ class ConnectFlow:
             )
         except Exception:
             raise Refused(400, "not_readable") from None
-        keys = check_bundle(plaintext, chain_id=self._chain_id, allow_owner_eoa=self._allow_owner_eoa)
+
+    def _may_store(
+        self, conn: sqlite3.Connection, session_id: str, keys: VaultKeys
+    ) -> tuple[Row | None, str | None]:
+        """The stored row of the vault and the invitation to use up. Writes nothing."""
+        if self._open_session(conn, session_id)["status"] != SESSION_PENDING:
+            raise Refused(409, "already_connected")
         known = self._rows.read_one(conn, "vaults", keys.vault_id)
         stored = conn.execute("SELECT 1 FROM vaults WHERE vault_id = ?", (keys.vault_id,)).fetchone()
         # A row that this server did not write: nobody can tell whether it was a stop.
@@ -310,7 +464,7 @@ class ConnectFlow:
             invited = invitations.held_by(conn, self._rows, session_id)
             if invited is None:
                 raise Refused(403, "invitation_needed")
-        return keys, known, invited
+        return known, invited
 
     def _is_invited(self, conn: sqlite3.Connection, vault_id: str) -> bool:
         return invitations.is_invited(conn, self._rows, self._audit.vault_hash(vault_id))
@@ -440,11 +594,15 @@ def _from_b64url(text: str) -> bytes:
     return urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
+def _session_key_aad(session_id: str) -> bytes:
+    return aad_for(_KEYS_TABLE, "sealed_key", session_id)
+
+
 def _key_aad(session_id: str) -> bytes:
     return aad_for(SESSIONS, "sealed_eph_priv", session_id)
 
 
-def parse_envelope(raw: bytes) -> dict[str, str]:
+def parse_envelope(raw: bytes, payload_type: str = PAYLOAD_TYPE) -> dict[str, str]:
     """The body of ``/complete``, with exactly the fields of the contract."""
     try:
         body: Any = loads_json_strict(raw)
@@ -455,7 +613,7 @@ def parse_envelope(raw: bytes) -> dict[str, str]:
         not isinstance(body, dict)
         or body.keys() != {"v", "payload_type", *shapes}
         or body["v"] != 2
-        or body["payload_type"] != PAYLOAD_TYPE
+        or body["payload_type"] != payload_type
         or not all(
             isinstance(body[name], str) and rule.fullmatch(body[name]) for name, rule in shapes.items()
         )
@@ -526,8 +684,10 @@ def _routes(
         offer = await flow.offer(session_id)
         data = report_data(session_id, offer)
         quote = await proofs.get(data, lambda: attestor.quote(data))
+        key = {} if offer.session_key is None else {"session_key": offer.session_key}
         return JSONResponse(
             {
+                **key,
                 "quote": quote.quote.hex(),
                 "event_log": quote.event_log,
                 "compose_hash": settings.compose_hash,
@@ -560,7 +720,8 @@ def _routes(
         raw = await read_body(request, MAX_COMPLETE_BYTES)
         if raw is None:
             raise Refused(413, "too_large")
-        token = await flow.complete(request.path_params["cs"], parse_envelope(raw))
+        payload_type = KEY_PAYLOAD_TYPE if settings.session_keys else PAYLOAD_TYPE
+        token = await flow.complete(request.path_params["cs"], parse_envelope(raw, payload_type))
         logger.info("connect.completed")
         return JSONResponse({"v": 1, "continue_token": token})
 
@@ -604,8 +765,19 @@ def connect_flow(deps: Deps) -> tuple[ConnectFlow, ConnectSessions]:
         max_vaults=deps.settings.max_vaults,
         require_invitation=deps.settings.require_invitation,
         host=urlsplit(deps.settings.public_url).netloc,
+        key_active=_key_check(deps.settings) if deps.settings.session_keys else None,
     )
     return flow, sessions
+
+
+def _key_check(settings: Settings) -> Callable[[str, str], Awaitable[bool]]:
+    """Core's "is this key valid now", on the entry the account holds."""
+
+    async def active(account: str, address: str) -> bool:
+        async with httpx.AsyncClient(timeout=CHAIN_TIMEOUT_S) as http:
+            return await session_key_active(http, account, address, settings.chain_id, settings.data_edge)
+
+    return active
 
 
 def connect_subsystem(attestor: Attestor) -> Subsystem:
