@@ -6,6 +6,7 @@ import sys
 
 import uvicorn
 
+from totalreclaw_enclave.attestation import AttestorError, attestor_for
 from totalreclaw_enclave.logs import configure_logging
 from totalreclaw_enclave.sealing import RootProviderError, root_provider_for
 from totalreclaw_enclave.service import service_app
@@ -16,13 +17,14 @@ def main() -> int:
     try:
         settings = load_settings()
         root_provider = root_provider_for(settings)
-    except (SettingsError, RootProviderError) as exc:
+        attestor = attestor_for(settings)
+    except (SettingsError, RootProviderError, AttestorError) as exc:
         # Before logging is configured; the message never contains a value.
         print(f"totalreclaw-enclave: configuration error: {exc}", file=sys.stderr)
         return 2
     configure_logging(settings.log_level)
     uvicorn.run(
-        service_app(settings, root_provider),
+        service_app(settings, root_provider, attestor),
         host=settings.bind_host,
         port=settings.bind_port,
         log_config=None,  # keep configure_logging's single redacting handler

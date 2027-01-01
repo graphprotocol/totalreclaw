@@ -10,7 +10,7 @@ proofs at ``/oauth/authorize/continue``:
   the browser that started the flow. ``connect_sessions.browser_binding_hash``
   stores its SHA-256.
 * the one-time **continue token** (32 random bytes, unpadded base64url),
-  returned once by ENC-12's ``/connect/{id}/complete`` to the browser that
+  returned once by ``/connect/{id}/complete`` to the browser that
   completed the flow. ``connect_sessions.continue_token_hash`` stores its
   SHA-256.
 
@@ -21,9 +21,9 @@ comparisons every time, so its timing does not reveal which proof failed.
 Who calls what:
 
 * ENC-5 ``/oauth/authorize``: ``new_browser_binding`` + ``browser_binding_cookie``.
-* ENC-12 ``/connect/{id}/complete``: ``new_continue_token`` (store the hash,
+* ``/connect/{id}/complete``: ``new_continue_token`` (store the hash,
   return the token once).
-* ENC-12 ``/oauth/authorize/continue``: ``browser_binding_from_headers`` (the
+* ``/oauth/authorize/continue``: ``browser_binding_from_headers`` (the
   ASGI ``scope["headers"]``) and ``sessions.redeem_continue``, which calls
   ``verify_continue`` and issues the authorization code; on success it may
   send ``expired_browser_binding_cookie()``.

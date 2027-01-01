@@ -5,7 +5,7 @@
 * ``pending``: ``create`` (``/oauth/authorize``) writes the client, exact
   redirect URI, ``state``, S256 challenge, resource, scopes and the
   browser-binding hash. The session expires 10 minutes after creation.
-* ``completed``: ``complete`` sets ``vault_id`` and ``continue_token_hash``. The
+* ``completed``: ``complete`` sets ``vault_id`` and ``continue_token_hash`` and drops the one-time key. The
   connect flow calls it in the transaction that stores the vault.
 * ``code_issued``: ``redeem_continue`` (``/oauth/authorize/continue``) matched
   both proofs. The continue token is spent and one authorization code is issued.
@@ -170,7 +170,13 @@ class ConnectSessions:
             return None
         token, token_hash = new_continue_token()
         self._rows.update(
-            conn, SESSIONS, row, status=SESSION_COMPLETED, vault_id=vault_id, continue_token_hash=token_hash
+            conn,
+            SESSIONS,
+            row,
+            status=SESSION_COMPLETED,
+            vault_id=vault_id,
+            continue_token_hash=token_hash,
+            sealed_eph_priv=None,
         )
         return token
 

@@ -11,7 +11,7 @@ place. Later leaves append theirs:
 
 * ENC-5  ``totalreclaw_enclave.oauth.routes.oauth_subsystem()`` (/.well-known/oauth-*, /oauth/*)
 * ENC-4  ``totalreclaw_enclave.mcp.endpoint.mcp_subsystem()`` (/mcp)
-* ENC-12 ``totalreclaw_enclave.connect.SUBSYSTEM`` (/connect/*, /attestation)
+* ENC-12 ``totalreclaw_enclave.connect.connect_subsystem(attestor)`` (/connect/*; ``service.py`` adds it)
 
 A factory call gives a new value per app, because its lifespan uses what its
 routes built.

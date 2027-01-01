@@ -42,6 +42,7 @@ from tests.mcp_support import (
 )
 from tests.support import FAKE_TOKEN, MEMORY_TEXT, VAULT_A, VAULT_B, staging_env
 from totalreclaw_enclave import __version__
+from totalreclaw_enclave.attestation import DevAttestor
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.deps import build_deps
 from totalreclaw_enclave.logs import configure_logging
@@ -540,7 +541,7 @@ async def test_parallel_users_each_get_their_own_answer(dev_settings: Settings, 
 
 def test_the_endpoint_is_the_only_route_under_mcp(dev_settings: Settings) -> None:
     """Anything else mounted under /mcp would bypass BearerAuthMiddleware."""
-    app = service_app(dev_settings, DevRootProvider(dev_settings))
+    app = service_app(dev_settings, DevRootProvider(dev_settings), DevAttestor(dev_settings))
     under_mcp = [route for route in app.routes if getattr(route, "path", "").startswith("/mcp")]
     assert len(under_mcp) == 1
     route = under_mcp[0]
@@ -558,6 +559,6 @@ def test_an_mcp_subsystem_value_serves_one_app(dev_settings: Settings, clock: Fi
 
 def test_default_subsystems_build_a_fresh_endpoint_per_app(dev_settings: Settings) -> None:
     for _ in range(2):
-        app = service_app(dev_settings, DevRootProvider(dev_settings))
+        app = service_app(dev_settings, DevRootProvider(dev_settings), DevAttestor(dev_settings))
         with TestClient(app, base_url=dev_settings.public_url) as client:
             assert client.post("/mcp", json=initialize_body(), headers=auth()).status_code == 401

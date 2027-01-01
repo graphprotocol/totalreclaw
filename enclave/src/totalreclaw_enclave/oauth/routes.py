@@ -86,6 +86,7 @@ async def sweep_once(server: OAuthServer) -> dict[str, int]:
         "clients": await server.clients.sweep(),
         "sessions": await server.sessions.sweep(),
         "grants": await server.tokens.sweep(),
+        "vaults": await server.tokens.sweep_vaults(),
     }
 
 

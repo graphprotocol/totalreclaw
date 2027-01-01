@@ -339,6 +339,37 @@ class TokenService:
 
         return await self._db.run(tx)
 
+    async def sweep_vaults(self) -> int:
+        """Delete the keys of every vault that no connection and no open sign-in uses. Returns the count.
+
+        The row of a stopped vault stays, without its keys: the stop must hold. So
+        does a row that this server did not write: it could have been a stop.
+        """
+        unused = (
+            "sealed_bundle <> x''"
+            " AND vault_id NOT IN (SELECT vault_id FROM grants WHERE ended_at IS NULL"
+            " AND expires_at > :now AND started_at + :max_age > :now)"
+            " AND vault_id NOT IN (SELECT vault_id FROM auth_codes WHERE used = 0 AND expires_at > :now)"
+            " AND vault_id NOT IN (SELECT vault_id FROM connect_sessions"
+            " WHERE vault_id IS NOT NULL AND status = 'completed' AND expires_at > :now)"
+        )
+        params = {"now": self._clock.now(), "max_age": self._max_age_s}
+
+        def tx(conn: sqlite3.Connection) -> int:
+            found = self._rows.read(conn, "vaults", {}, unused, params)
+            for row in found:
+                if row["stopped_at"] is None:
+                    conn.execute("DELETE FROM vaults WHERE vault_id = ?", (row["vault_id"],))
+                    continue
+                self._rows.update(conn, "vaults", row, sealed_bundle=b"")
+                for table in ("conversations", "ingest_queue", "usage_local"):
+                    conn.execute(f"DELETE FROM {table} WHERE vault_id = ?", (row["vault_id"],))
+            if found:
+                self._audit.write(conn, "vault.keys.deleted", details={"count": len(found)})
+            return len(found)
+
+        return await self._db.run(tx)
+
     async def sweep(self) -> int:
         """Delete expired access tokens, and connections that ended more than a day ago."""
         now = self._clock.now()
