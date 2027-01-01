@@ -895,6 +895,16 @@ class SessionKeyInactiveError(RuntimeError):
     """The account no longer takes this key: it ended or was revoked."""
 
 
+#: account -> the session key that the chain refused, until it is taken
+_ended_session_keys: dict[str, str] = {}
+
+
+def take_ended_session_key(sender: str) -> Optional[str]:
+    """The address of a session key of *sender* that a write found ended, once.
+    For a server: an operation can turn the error into its own answer."""
+    return _ended_session_keys.pop(sender.lower(), None)
+
+
 #: account -> address of the session key whose nonce counter its writes use
 _session_counters: dict[str, str] = {}
 
@@ -2180,6 +2190,7 @@ async def _submit_userop_once(
                                 raise
                             logger.warning("session key read failed (%s)", type(read).__name__)
                     if ended:
+                        _ended_session_keys[key] = _session_counters[key]
                         refused = "This connection has ended. Connect again."
                         if in_flight and not gone_confirmed:
                             raise _ambiguous(f"An earlier send may have been stored. {refused}") from e

@@ -15,6 +15,7 @@ from totalreclaw.agent.recall import RECALL_DATA_NOTE, RECALL_DATA_SOURCE, _fmt_
 from totalreclaw.memory_types import VALID_MEMORY_SCOPES, VALID_MEMORY_TYPES
 from totalreclaw.pin_confirm import confirm_or_notice, pinned_change_notice
 from totalreclaw.unreachable import one_call, watch_search
+from totalreclaw.userop import take_ended_session_key
 
 from totalreclaw_enclave.mcp.registry import ToolCall, ToolError, ToolHandler, ToolSpec
 from totalreclaw_enclave.memory import descriptions as say
@@ -96,11 +97,11 @@ class MemoryTools:
                             raise ToolError(NOT_CONNECTED)
                         if "memory.read" not in call.grant.scopes:
                             answer = without_stored_text(answer)
-                        return _result(answer)
+                        return _result(await self._told_of_key(session, answer))
                     except ToolError:
                         raise
                     except Exception as exc:
-                        return _result(failure(exc))
+                        return _result(await self._told_of_key(session, failure(exc)))
 
         async def handler(call: ToolCall) -> types.CallToolResult:
             # A host that hangs up must not stop a change half way.
@@ -110,6 +111,16 @@ class MemoryTools:
             return await asyncio.shield(task)
 
         return handler
+
+    async def _told_of_key(self, session: VaultSession, answer: Any) -> Any:
+        """Adds a notice when a write found that the chain no longer takes the key."""
+        ended = take_ended_session_key(session.vault_id)
+        if ended is None:
+            return answer
+        other = await self.sessions.key_ended(session.vault_id, ended)
+        logger.info("memory.key.ended", extra={"another": other})
+        notice = say.TRY_AGAIN if other else say.CONNECT_AGAIN
+        return answer | {"notice": notice} if isinstance(answer, dict) else answer
 
     def _finished(self, task: asyncio.Task[types.CallToolResult]) -> None:
         self._calls.discard(task)

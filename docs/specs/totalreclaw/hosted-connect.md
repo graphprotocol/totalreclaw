@@ -172,6 +172,12 @@ for the account. Sections 1 and 2 change as follows.
   `409 key_not_on_chain`, `503 chain_unreachable` and `503 busy` send again
   while the sign-in lasts.
 
+Each connection keeps its own key. The vault is written with the newest key of a
+live connection. `GET /connections` gives each such entry `"key": "0x…"`, the
+address that the owner removes on the chain. A write that finds its key refused
+leaves that key out and adds `notice` to the tool answer: make the call again,
+or connect again if no key is left. Reading goes on.
+
 ## 3. The way back
 
 The browser goes to

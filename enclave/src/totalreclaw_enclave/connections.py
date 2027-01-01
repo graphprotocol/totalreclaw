@@ -33,7 +33,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute
 
-from totalreclaw_enclave import invitations
+from totalreclaw_enclave import connection_keys, invitations
 from totalreclaw_enclave.connect import Refused, SignatureChecks, answers, page_route
 from totalreclaw_enclave.oauth.grants import GRANTS, live_grants, remove_vault
 from totalreclaw_enclave.oauth.http import (
@@ -170,6 +170,7 @@ class Connections:
                         "assistant": _assistant_of(conn, grant["client_id"]),
                         "connected_at": grant["started_at"],
                         "last_used_at": grant["refreshed_at"],
+                        **_key_of(conn, grant["grant_id"]),
                     }
                     for grant in newest_first
                 ]
@@ -187,6 +188,7 @@ class Connections:
             if grant is None:
                 return None
             self._rows.update(conn, GRANTS, grant, ended_at=now)
+            connection_keys.remove(conn, grant_id)
             self._deps.audit.write(conn, "oauth.grant.ended", vault_id=account, details={"reason": "owner"})
             if len(live) == 1:
                 remove_vault(conn, self._rows, account)
@@ -262,6 +264,12 @@ class Connections:
             conn.execute("DELETE FROM vaults WHERE vault_id = ?", (account,))
         self._deps.audit.write(conn, "vault.resumed", vault_id=account)
         return {"stopped": False}
+
+
+def _key_of(conn: sqlite3.Connection, grant_id: str) -> dict[str, str]:
+    """The address of the connection's own key, if it has one: the owner removes it on the chain."""
+    address = connection_keys.address_of(conn, grant_id)
+    return {} if address is None else {"key": address}
 
 
 def _b64url(raw: bytes) -> str:

@@ -26,6 +26,7 @@ from totalreclaw.bundle import parse_bundle_v1
 from totalreclaw.relay import BillingStatus
 from totalreclaw.userop import AccountNotSettledError, drop_account, pending_records
 
+from totalreclaw_enclave import connection_keys
 from totalreclaw_enclave.connect import bundle_aad
 from totalreclaw_enclave.mcp.registry import ToolError
 from totalreclaw_enclave.rows import SignedRows
@@ -130,6 +131,10 @@ class Sessions:
     @contextlib.asynccontextmanager
     async def use(self, vault_id: str) -> AsyncIterator[VaultSession]:
         session = self._open.get(vault_id)
+        if session is not None and not session.users and not session.ending:
+            if await self._sealed(vault_id) not in (None, session.sealed):  # another key now
+                await self._end_in_time(session)
+            session = self._open.get(vault_id)
         if session is None:
             async with self._starting:
                 session = self._open.get(vault_id) or await self._start(vault_id)
@@ -172,12 +177,23 @@ class Sessions:
         with self._one_vault():
             await self._delete_folders()
 
+    async def key_ended(self, vault_id: str, key_address: str) -> bool:
+        """The chain refuses this key. Whether another connection's key is left."""
+        now, max_age_s = self._deps.clock.now(), self._settings.grant_max_age_days * 86400
+        return await self._deps.db.run(
+            lambda conn: connection_keys.mark_ended(conn, self._rows, vault_id, key_address, now, max_age_s)
+        )
+
     async def _sealed(self, vault_id: str) -> bytes | None:
         """The sealed keys of a vault that may be used."""
 
         def read(conn: sqlite3.Connection) -> bytes | None:
             row = self._rows.read_one(conn, "vaults", vault_id)
-            return row["sealed_bundle"] if row is not None and row["stopped_at"] is None else None
+            if row is None or row["stopped_at"] is not None or not row["sealed_bundle"]:
+                return None
+            now, max_age_s = self._deps.clock.now(), self._settings.grant_max_age_days * 86400
+            own = connection_keys.in_use(conn, self._rows, vault_id, now, max_age_s)
+            return own or row["sealed_bundle"]
 
         return await self._deps.db.run(read) or None
 

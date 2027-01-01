@@ -45,7 +45,7 @@ from starlette.routing import BaseRoute, Route
 from totalreclaw.pair.crypto import decrypt_pairing_payload, generate_gateway_keypair
 from totalreclaw.userop import session_key_active
 
-from totalreclaw_enclave import invitations
+from totalreclaw_enclave import connection_keys, invitations
 from totalreclaw_enclave.audit import AuditLogger
 from totalreclaw_enclave.clock import Clock
 from totalreclaw_enclave.db import Database
@@ -130,6 +130,7 @@ class VaultKeys:
     vault_id: str = field(repr=False)
     signing_kind: str
     bundle: bytes = field(repr=False)
+    key_address: str | None = None  # of a key made here
 
 
 def _b64url(raw: bytes) -> str:
@@ -182,7 +183,8 @@ def check_vault_keys(plaintext: bytes, key: bytes, *, chain_id: int) -> VaultKey
         raise Refused(422, "bundle_not_valid") from None
     if chain != chain_id:
         raise Refused(422, "account_not_accepted")
-    return VaultKeys(named.lower(), "session-key", made.encode("utf-8"))
+    address = str(Account.from_key(key).address).lower()
+    return VaultKeys(named.lower(), "session-key", made.encode("utf-8"), address)
 
 
 def keys_text(
@@ -353,7 +355,16 @@ class ConnectFlow:
                 known, invited = self._may_store(conn, session_id, found)
             except Refused as exc:
                 return exc
-            self._store(conn, found, known)
+            sealed = self._store(conn, found, known)
+            if found.key_address is not None:
+                connection_keys.add(
+                    conn,
+                    session_id=session_id,
+                    vault_id=found.vault_id,
+                    key_address=found.key_address,
+                    sealed_bundle=sealed,
+                    now=self._clock.now(),
+                )
             conn.execute(f"DELETE FROM {_KEYS_TABLE} WHERE session_id = ?", (session_id,))  # in the bundle
             if invited is not None:
                 invitations.use_up(conn, invited)
@@ -536,7 +547,7 @@ class ConnectFlow:
         [count] = conn.execute("SELECT count(*) FROM vaults WHERE sealed_bundle <> x''").fetchone()
         return int(count)
 
-    def _store(self, conn: sqlite3.Connection, keys: VaultKeys, known: Row | None) -> None:
+    def _store(self, conn: sqlite3.Connection, keys: VaultKeys, known: Row | None) -> bytes:
         now = self._clock.now()
         sealed = self._sealer.seal_for_vault(keys.vault_id, keys.bundle, aad=bundle_aad(keys.vault_id))
         values = {"sealed_bundle": sealed, "signing_kind": keys.signing_kind, "last_seen_at": now}
@@ -544,6 +555,7 @@ class ConnectFlow:
             self._rows.update(conn, "vaults", known, **values)
         else:
             self._rows.insert(conn, "vaults", {"vault_id": keys.vault_id, "created_at": now, **values})
+        return sealed
 
 
 def _raised[T](result: T | Refused) -> T:

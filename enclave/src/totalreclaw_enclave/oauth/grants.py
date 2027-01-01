@@ -10,7 +10,8 @@ from totalreclaw_enclave.rows import Row, RowNotWritten, SignedRows
 GRANTS: Final = "grants"
 TOKENS: Final = "tokens"
 _OF_A_VAULT: Final = (
-    "connect_sessions", "auth_codes", GRANTS, "conversations", "ingest_queue", "usage_local",
+    "connect_sessions", "auth_codes", "connection_keys", GRANTS, "conversations", "ingest_queue",
+    "usage_local",
 )  # fmt: skip
 
 

@@ -8,7 +8,9 @@ import json
 from base64 import urlsafe_b64decode
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import totalreclaw_core
@@ -16,12 +18,20 @@ from eth_account import Account
 from eth_account.messages import encode_defunct
 from starlette.testclient import TestClient
 
-from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, envelope
+from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, envelope, session_of
+from tests.oauth_support import authorize_params, code_form, pkce_pair
+from tests.test_connect import browser
+from tests.test_connections import listed, signed_in
 from tests.test_invitations import HOST, key_of, new_session, said
 from tests.test_oauth_flow import build_oauth_app
 from totalreclaw_enclave import connect as connect_module
+from totalreclaw_enclave import connection_keys
 from totalreclaw_enclave.clock import FixedClock
-from totalreclaw_enclave.connect import keys_text, parse_signed_keys, signer_of
+from totalreclaw_enclave.connect import bundle_aad, keys_text, parse_signed_keys, signer_of
+from totalreclaw_enclave.memory import descriptions as say
+from totalreclaw_enclave.memory import tools as tools_module
+from totalreclaw_enclave.memory.tools import MemoryTools
+from totalreclaw_enclave.rows import SignedRows
 from totalreclaw_enclave.settings import Settings
 
 
@@ -50,9 +60,7 @@ def chain(monkeypatch: pytest.MonkeyPatch) -> Chain:
 @pytest.fixture
 def client(dev_settings: Settings, clock: FixedClock, chain: Chain) -> Iterator[TestClient]:
     settings = dataclasses.replace(dev_settings, session_keys=True, max_vaults=1)
-    with TestClient(
-        build_oauth_app(settings, clock), base_url=settings.public_url, follow_redirects=False
-    ) as http:
+    with browser(settings, clock) as http:
         yield http
 
 
@@ -215,3 +223,82 @@ def test_the_shared_vector_of_the_signature() -> None:
     assert signer_of(text, v["signature"]) == v["owner"]
     assert parse_signed_keys(v["plaintext"].encode()) == (v["vault_keys"], v["signature"])
     assert str(totalreclaw_core.smart_account_address(v["owner"])).lower() == v["smart_account"].lower()
+
+
+def connection(client: TestClient, chain: Chain, phrase: str = PHRASE_A) -> tuple[dict[str, Any], str]:
+    """A whole connect. Returns the tokens and the address of the connection's key."""
+    verifier, challenge = pkce_pair()
+    link = client.get("/oauth/authorize", params=authorize_params("grok", challenge)).headers["location"]
+    session_id = session_of(link)
+    offer = offer_of(client, session_id)
+    session = (session_id, offer["eph_pub"])
+    chain.added.add((account_of(phrase), offer["session_key"]))
+    sealed = signed(client, session, vault_keys(phrase), owner=phrase)
+    token = send(client, session, sealed, "vault-keys-v1").json()["continue_token"]
+    back = client.get("/oauth/authorize/continue", params={"cs": session_id, "ct": token})
+    code = parse_qs(urlsplit(back.headers["location"]).query)["code"][0]
+    return client.post("/oauth/token", data=code_form(code, verifier)).json(), offer["session_key"]
+
+
+def key_in_use(client: TestClient) -> str | None:
+    """The address of the key that the vault of PHRASE_A is written with."""
+    deps = client.app.state.deps  # type: ignore[attr-defined]
+    rows = SignedRows(deps.require_sealer(), deps.audit)
+    account = account_of(PHRASE_A)
+
+    def read(conn: Any) -> str | None:
+        sealed = connection_keys.in_use(conn, rows, account, deps.clock.now(), 90 * 86400)
+        if sealed is None:
+            return None
+        bundle = deps.require_sealer().open_for_vault(account, sealed, aad=bundle_aad(account))
+        return str(totalreclaw_core.parse_bundle_v1(bundle.decode())["signing"]["address"]).lower()
+
+    return client.portal.call(deps.db.run, read)  # type: ignore[union-attr, no-any-return]
+
+
+def test_each_connection_has_its_own_key(client: TestClient, chain: Chain, clock: FixedClock) -> None:
+    _, first = connection(client, chain)
+    clock.advance(60)
+    _, second = connection(client, chain)
+    assert first != second and key_in_use(client) == second
+    header = signed_in(client, PHRASE_A)
+    newest, oldest = listed(client, header)
+    assert (newest["key"], oldest["key"]) == (second, first)
+    assert client.delete(f"/connections/{newest['id']}", headers=header).status_code == 204
+    assert key_in_use(client) == first
+
+
+def test_a_refused_key_is_left_out(client: TestClient, chain: Chain, clock: FixedClock) -> None:
+    _, first = connection(client, chain)
+    clock.advance(60)
+    _, second = connection(client, chain)
+    deps = client.app.state.deps  # type: ignore[attr-defined]
+    rows = SignedRows(deps.require_sealer(), deps.audit)
+
+    def refuse(key: str) -> bool:
+        return client.portal.call(  # type: ignore[union-attr, no-any-return]
+            deps.db.run,
+            lambda conn: connection_keys.mark_ended(
+                conn, rows, account_of(PHRASE_A), key, clock.now(), 90 * 86400
+            ),
+        )
+
+    assert refuse(second) is True and key_in_use(client) == first
+    assert refuse(first) is False and key_in_use(client) is None  # reading goes on with the vault's
+
+
+@pytest.mark.parametrize("other, notice", [(True, say.TRY_AGAIN), (False, say.CONNECT_AGAIN)])
+async def test_a_write_says_that_its_key_ended(
+    monkeypatch: pytest.MonkeyPatch, other: bool, notice: str
+) -> None:
+    async def key_ended(vault_id: str, key: str) -> bool:
+        assert (vault_id, key) == ("0xacc", "0xkey")
+        return other
+
+    monkeypatch.setattr(tools_module, "take_ended_session_key", lambda sender: "0xkey")
+    told = await MemoryTools._told_of_key(
+        SimpleNamespace(sessions=SimpleNamespace(key_ended=key_ended)),  # type: ignore[arg-type]
+        SimpleNamespace(vault_id="0xacc"),  # type: ignore[arg-type]
+        {"error": "x"},
+    )
+    assert told == {"error": "x", "notice": notice}

@@ -83,3 +83,10 @@ FORCE: Final = (
     "Store it although a similar memory exists. Only after possible_duplicate, and only for a separate fact."
 )
 NOT_CHANGED: Final = "Nothing was changed. Look the memory up again with totalreclaw_recall."
+
+# A write found that the chain no longer takes the key it used.
+TRY_AGAIN: Final = "The key of this write has ended; another one is there. Make the same call again."
+CONNECT_AGAIN: Final = (
+    "This connection has ended: the account no longer takes its key. The user can connect "
+    "TotalReclaw again in the settings of this app."
+)

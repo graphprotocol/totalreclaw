@@ -172,7 +172,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens`, `invitat
 - The keys are stored sealed, and deleted within about 40 minutes when no connection and no open sign-in uses them.
 - A new vault is refused with `503` when `ENCLAVE_MAX_VAULTS` vaults have keys here.
 - With `ENCLAVE_REQUIRE_INVITATION`, a new vault needs a code, which the page sends before the keys (`/connect/{cs}/invitation`, signed by the owner). The account then stays invited until `operator_cli ... uninvite 0x<account>`. The operator makes one with `python -m totalreclaw_enclave.operator_cli https://<service> invite`. It counts once, for 14 days; only its hash is stored.
-- With `ENCLAVE_SESSION_KEYS`, the keys are stored only once the chain says that the account takes the key of this sign-in. Not done yet: a key per connection, and "connect again" when a key ends.
+- With `ENCLAVE_SESSION_KEYS`, the keys are stored only once the chain says that the account takes the key of this sign-in. Each connection keeps its own key; the vault is written with the newest key of a live connection, `/connections` names it (`key`), and a write that finds its key refused says so.
 - `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Elsewhere it is the quote of the machine.
 - `machine.py` is the client of the machine's local socket (dstack 0.6, guest API v0): which compose file and OS image run here, quotes, and the staging root. Without the socket `staging` does not start. `tests/fake_machine.py` stands in for it; no test has run on a real machine yet.
 
