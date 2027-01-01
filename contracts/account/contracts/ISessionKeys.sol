@@ -4,6 +4,9 @@ pragma solidity ^0.8.24;
 /// @notice Session keys of a `TotalReclawAccount`: extra keys that may only call one contract,
 ///         without value, until an end date, with a paymaster paying the fee. The owner adds and
 ///         revokes them on the chain.
+///
+///         A key's operation must use the key's own counter: read the nonce with
+///         `EntryPoint.getNonce(account, uint192(uint160(key)))`.
 interface ISessionKeys {
     /// @notice One entry of the key list. `validUntil` is the last second (Unix time) at which
     ///         the key works; an entry past that time stays listed until revoked or replaced.
@@ -29,7 +32,7 @@ interface ISessionKeys {
     ///         A key for the last two would have the owner's power.
     error InvalidSessionTarget();
 
-    /// @notice The end date is not in the future.
+    /// @notice The end date is not in the future, or more than 365 days ahead.
     ///         A key without an end date is not possible.
     error InvalidEndDate();
 

@@ -22,7 +22,8 @@ import {ISessionKeys} from "./ISessionKeys.sol";
  *
  *         The owner signs as before. A session key is added by the owner on the chain and may only
  *         call `execute` / `executeBatch` to its one target, without value, until its end date,
- *         and only in an operation that a paymaster pays for.
+ *         and only in an operation that a paymaster pays for, on the key's own nonce counter
+ *         (`nonce key = uint192(uint160(key))`).
  *         The list is public (`getSessionKeys`) and a revoked key can never return.
  *
  *         LIMITS: this restricts who may WRITE. It does not protect what a host can read: the vault
@@ -37,6 +38,9 @@ contract TotalReclawAccount is SimpleAccount, ISessionKeys {
     /// @dev The canonical v0.7 EntryPoint, fixed so the creation code has no constructor
     ///      arguments.
     address internal constant ENTRY_POINT_V07 = 0x0000000071727De22E5E9d8BAf0edAc6f37da032;
+
+    /// @dev The furthest end date `addSessionKey` accepts.
+    uint256 internal constant MAX_SESSION_LIFETIME = 365 days;
 
     /// @inheritdoc ISessionKeys
     uint256 public constant MAX_SESSION_KEYS = 8;
@@ -74,7 +78,9 @@ contract TotalReclawAccount is SimpleAccount, ISessionKeys {
         if (target == address(0) || target == address(this) || target == address(entryPoint())) {
             revert InvalidSessionTarget();
         }
-        if (validUntil <= block.timestamp) revert InvalidEndDate();
+        if (validUntil <= block.timestamp || validUntil > block.timestamp + MAX_SESSION_LIFETIME) {
+            revert InvalidEndDate();
+        }
 
         SessionKeyStorage storage $ = _sessionKeyStorage();
         if ($.revoked[key]) revert SessionKeyWasRevoked();
@@ -169,8 +175,7 @@ contract TotalReclawAccount is SimpleAccount, ISessionKeys {
         if (userOp.signature.length != 65) return SIG_VALIDATION_FAILED;
 
         address target = _onlyTarget(userOp.callData);
-        // A paymaster must pay. Otherwise the account pays the fee, at a price the key chooses.
-        // The EntryPoint reads a zero address as "no paymaster" too.
+        // Sponsored gas only. The EntryPoint reads a zero address as "no paymaster".
         bool sponsored = userOp.paymasterAndData.length >= 20
             && bytes20(userOp.paymasterAndData[:20]) != bytes20(0);
         (address signer, ECDSA.RecoverError err,) =
@@ -179,7 +184,7 @@ contract TotalReclawAccount is SimpleAccount, ISessionKeys {
 
         if (
             err != ECDSA.RecoverError.NoError || entry.validUntil == 0 || target == address(0)
-                || entry.target != target || !sponsored
+                || entry.target != target || !sponsored || userOp.nonce >> 64 != uint160(signer)
         ) {
             return SIG_VALIDATION_FAILED;
         }

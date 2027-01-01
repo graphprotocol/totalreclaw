@@ -118,7 +118,7 @@ contract TotalReclawAccountTest is Test {
     function test_pinned_implementation_create2_address() public pure {
         assertEq(
             _predictImplAddress(TOTAL_RECLAW_ACCOUNT_SALT_V1),
-            0xae62E9e882E8770f0aBf3853523B30F6E2f6133c,
+            0x41Ac7228DFD8C3E1b237355C575c3E41116B5FC7,
             "TotalReclawAccount predicted implementation address drifted - update the deployment plan's pinned value if intentional"
         );
     }
@@ -284,8 +284,8 @@ contract TotalReclawAccountTest is Test {
         assertEq(_validate("", "empty"), 1);
     }
 
-    /// @dev Without a paymaster the account pays the fee, and whoever signs sets its price.
-    function test_key_is_refused_when_the_account_would_pay() public {
+    /// @dev Sponsored gas only.
+    function test_key_needs_a_paymaster() public {
         _add(signer, _end());
         bytes[3] memory unpaid = [
             bytes(""),
@@ -302,13 +302,39 @@ contract TotalReclawAccountTest is Test {
         }
     }
 
-    function test_owner_may_pay_from_the_account() public {
+    function test_owner_needs_no_paymaster() public {
         bytes32 h = keccak256("owner-pays");
         PackedUserOperation memory op =
             _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), _signOwnerStyle(ownerPriv, h));
         op.paymasterAndData = "";
         vm.prank(ENTRY_POINT);
         assertEq(account.validateUserOp(op, h, 0), 0);
+    }
+
+    function test_key_works_only_on_its_own_counter() public {
+        _add(signer, _end());
+        uint256 own = uint256(uint160(signer)) << 64;
+        assertEq(_validateNonce(own + 5), _until(_end()), "any sequence number");
+        assertEq(_validateNonce(0), 1, "the owner's counter");
+        assertEq(_validateNonce(uint256(uint160(owner)) << 64), 1, "another counter");
+        assertEq(_validateNonce(own | (1 << 255)), 1, "high bits set");
+    }
+
+    function _validateNonce(uint256 nonce) internal returns (uint256) {
+        bytes32 h = keccak256(abi.encode("nonce", nonce));
+        PackedUserOperation memory op =
+            _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), _signWithKey(signerPriv, h));
+        op.nonce = nonce;
+        vm.prank(ENTRY_POINT);
+        return account.validateUserOp(op, h, 0);
+    }
+
+    function test_end_date_is_at_most_one_year_ahead() public {
+        uint48 year = uint48(block.timestamp + 365 days);
+        vm.prank(owner);
+        vm.expectRevert(ISessionKeys.InvalidEndDate.selector);
+        account.addSessionKey(signer, DATA_EDGE, year + 1);
+        _add(signer, year);
     }
 
     function test_add_is_owner_only() public {
@@ -1003,7 +1029,8 @@ contract TotalReclawAccountTest is Test {
         returns (PackedUserOperation memory op)
     {
         op.sender = address(account);
-        op.nonce = 0;
+        // A key uses its own counter: the nonce key is its address. The owner may use any.
+        op.nonce = uint256(uint160(signer)) << 64;
         op.initCode = "";
         op.callData = callData;
         op.accountGasLimits = 0;

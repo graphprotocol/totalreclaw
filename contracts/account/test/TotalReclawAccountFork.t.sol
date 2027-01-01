@@ -102,7 +102,7 @@ contract TotalReclawAccountForkTest is Test {
         _sendAsOwner(op);
 
         _assertConnected(end);
-        _sendAsKey(_op(_rawBatch(3)));
+        _sendAsKey(_keyOp(_rawBatch(3)));
     }
 
     function test_used_account_is_upgraded_and_given_a_key_in_one_operation() public {
@@ -116,7 +116,7 @@ contract TotalReclawAccountForkTest is Test {
 
         _assertConnected(end);
         vm.recordLogs();
-        _sendAsKey(_op(_rawBatch(15)));
+        _sendAsKey(_keyOp(_rawBatch(15)));
         assertEq(_writes(), 15);
         vm.recordLogs();
         _sendAsOwner(_op(_write(hex"0a02")));
@@ -130,9 +130,23 @@ contract TotalReclawAccountForkTest is Test {
             _op(_self(abi.encodeCall(TotalReclawAccount.addSessionKey, (key2, DATA_EDGE, _end()))))
         );
         vm.recordLogs();
-        _send(_op(_rawBatch(2)), key2Priv);
-        _sendAsKey(_op(_rawBatch(2)));
+        _send(_opFor(key2, _rawBatch(2)), key2Priv);
+        _sendAsKey(_keyOp(_rawBatch(2)));
         assertEq(_writes(), 4);
+    }
+
+    // ---- the key's own counter ----------------------------------------------
+
+    function test_the_key_uses_only_its_own_counter() public {
+        _connect();
+        PackedUserOperation memory revoke =
+            _op(_self(abi.encodeCall(TotalReclawAccount.revokeSessionKey, (key))));
+        _expectRefused(_op(_rawBatch(2)), keyPriv, "AA24 signature error");
+        _sendAsKey(_keyOp(_rawBatch(2)));
+        _sendAsKey(_keyOp(_rawBatch(2)));
+        assertEq(ENTRY_POINT.getNonce(account, uint192(uint160(key))) & type(uint64).max, 2);
+        _sendAsOwner(revoke);
+        assertFalse(TotalReclawAccount(account).isSessionKeyActive(key));
     }
 
     // ---- end date and revoke ------------------------------------------------
@@ -140,10 +154,10 @@ contract TotalReclawAccountForkTest is Test {
     function test_the_chain_refuses_a_key_after_its_end_date() public {
         uint48 end = _connect();
         vm.warp(end);
-        _sendAsKey(_op(_rawBatch(2)));
+        _sendAsKey(_keyOp(_rawBatch(2)));
 
         vm.warp(uint256(end) + 1);
-        _expectRefused(_op(_rawBatch(2)), keyPriv, "AA22 expired or not due");
+        _expectRefused(_keyOp(_rawBatch(2)), keyPriv, "AA22 expired or not due");
         _sendAsOwner(_op(_write(hex"0a03")));
     }
 
@@ -152,7 +166,7 @@ contract TotalReclawAccountForkTest is Test {
         _sendAsOwner(_op(_self(abi.encodeCall(TotalReclawAccount.revokeSessionKey, (key)))));
 
         assertEq(TotalReclawAccount(account).getSessionKeys().length, 0);
-        _expectRefused(_op(_rawBatch(2)), keyPriv, "AA24 signature error");
+        _expectRefused(_keyOp(_rawBatch(2)), keyPriv, "AA24 signature error");
     }
 
     function test_the_key_cannot_do_anything_but_write() public {
@@ -166,22 +180,23 @@ contract TotalReclawAccountForkTest is Test {
         calls[5] = abi.encodeCall(SimpleAccount.execute, (key, 0, ""));
         calls[6] = abi.encodeCall(impl.withdrawDepositTo, (payable(key), 1));
         for (uint256 i = 0; i < calls.length; i++) {
-            _expectRefused(_op(calls[i]), keyPriv, "AA24 signature error");
+            _expectRefused(_keyOp(calls[i]), keyPriv, "AA24 signature error");
         }
     }
 
-    function test_the_key_cannot_make_the_account_pay() public {
+    function test_the_key_needs_a_paymaster() public {
         _connect();
         uint256 balance = account.balance;
-        PackedUserOperation memory op = _op(_rawBatch(2));
+        PackedUserOperation memory op = _keyOp(_rawBatch(2));
         op.paymasterAndData = "";
         _expectRefused(op, keyPriv, "AA24 signature error");
-        // 52 zero bytes: the EntryPoint reads them as "the account pays" too.
+        // 52 zero bytes: the EntryPoint reads them as "no paymaster" too.
         op.paymasterAndData = new bytes(52);
         _expectRefused(op, keyPriv, "AA24 signature error");
         assertEq(account.balance, balance);
         assertEq(ENTRY_POINT.balanceOf(account), 0, "nothing moved to the deposit");
 
+        op = _op(_rawBatch(2));
         op.paymasterAndData = "";
         _sendAsOwner(op); // the owner may pay from the account
     }
@@ -194,7 +209,7 @@ contract TotalReclawAccountForkTest is Test {
 
         _sendAsOwner(_op(_self(abi.encodeCall(impl.upgradeToAndCall, (stock, "")))));
         assertEq(_implOf(account), stock);
-        _expectRefused(_op(_rawBatch(2)), keyPriv, "AA24 signature error");
+        _expectRefused(_keyOp(_rawBatch(2)), keyPriv, "AA24 signature error");
         vm.recordLogs();
         _sendAsOwner(_op(_write(hex"0a04")));
         assertEq(_writes(), 1);
@@ -202,7 +217,7 @@ contract TotalReclawAccountForkTest is Test {
         // Back again: the key list was kept in the account's storage.
         _sendAsOwner(_op(_self(abi.encodeCall(impl.upgradeToAndCall, (address(impl), "")))));
         assertTrue(TotalReclawAccount(account).isSessionKeyActive(key));
-        _sendAsKey(_op(_rawBatch(2)));
+        _sendAsKey(_keyOp(_rawBatch(2)));
 
         // And without a bundler: the owner calls the account directly.
         vm.prank(owner);
@@ -217,7 +232,7 @@ contract TotalReclawAccountForkTest is Test {
     function test_validation_reads_only_own_storage_and_no_block_data() public {
         _connect();
         // A small batch: the trace keeps a copy of memory for every step.
-        PackedUserOperation memory op = _op(_rawBatch(2));
+        PackedUserOperation memory op = _keyOp(_rawBatch(2));
         bytes32 h = ENTRY_POINT.getUserOpHash(op);
         op.signature = _sign(keyPriv, h);
 
@@ -275,7 +290,7 @@ contract TotalReclawAccountForkTest is Test {
     // ---- helpers ------------------------------------------------------------
 
     function _assertDummyCovers(bytes memory callData, string memory label) internal {
-        PackedUserOperation memory op = _op(callData);
+        PackedUserOperation memory op = _keyOp(callData);
         bytes32 h = ENTRY_POINT.getUserOpHash(op);
         uint256 dummy = _validationGas(op, h, DUMMY_SIGNATURE);
         uint256 real = _validationGas(op, h, _sign(keyPriv, h));
@@ -359,6 +374,20 @@ contract TotalReclawAccountForkTest is Test {
         op.gasFees = bytes32((uint256(1 gwei) << 128) | 2 gwei);
         op.paymasterAndData =
             abi.encodePacked(paymaster, uint128(100_000), uint128(100_000));
+    }
+
+    /// @dev A session key has its own counter: the nonce key is its address.
+    function _opFor(address signer, bytes memory callData)
+        internal
+        view
+        returns (PackedUserOperation memory op)
+    {
+        op = _op(callData);
+        op.nonce = ENTRY_POINT.getNonce(account, uint192(uint160(signer)));
+    }
+
+    function _keyOp(bytes memory callData) internal view returns (PackedUserOperation memory) {
+        return _opFor(key, callData);
     }
 
     function _send(PackedUserOperation memory op, uint256 priv) internal {
