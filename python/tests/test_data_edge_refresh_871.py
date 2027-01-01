@@ -74,7 +74,6 @@ def stack(monkeypatch, tmp_path):
     w.relay_rpc = spy
     _Billing.address, _Billing.status, _Billing.fail, _Billing.calls = NEW, 200, False, 0
     monkeypatch.setattr(client_mod, "_httpx", types.SimpleNamespace(AsyncClient=_Billing))
-    monkeypatch.setattr(client_mod, "_LAST_DATA_EDGE_REFETCH", None)
     client = TotalReclaw(mnemonic=MNEMONIC, wallet_address=SA)
     client._ensure_registered = AsyncMock()
     client._ensure_chain_id = AsyncMock(return_value=100)
@@ -207,7 +206,7 @@ async def test_refetch_at_most_once_per_60s(stack, monkeypatch):
     assert _Billing.calls == 1          # the second failure is inside the window
     # Window over: the relay now reports the new address and the write lands.
     _Billing.address = NEW
-    t = client_mod._LAST_DATA_EDGE_REFETCH
+    t = client._last_data_edge_refetch
     monkeypatch.setattr(client_mod.time, "monotonic", lambda: t + 61)
     await client.remember("a fact", importance=7)
     assert _Billing.calls == 2 and client._data_edge_address == NEW

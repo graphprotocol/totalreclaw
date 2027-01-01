@@ -761,7 +761,7 @@ def _clamp(value: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, value))
 
 
-def _pause_seconds(err: RelayReadBlocked) -> float:
+def _pause_seconds(err: RelayReadBlocked, reprobe_s: Optional[float] = None) -> float:
     """How long to pause reads for *err*. See §4.3 of the read-error-surfacing
     spec for the re-probe rationale (a fixed pause-until-``resets_at`` would
     stay stuck past a mid-episode cap raise, upgrade, or transient DB blip)."""
@@ -771,13 +771,13 @@ def _pause_seconds(err: RelayReadBlocked) -> float:
         base = err.retry_after_s if err.retry_after_s is not None else 300.0
         return _clamp(base, 30.0, 3600.0)
     if isinstance(err, RelayReadQuotaExceeded):
-        reprobe = _reprobe_seconds()
+        reprobe = _reprobe_seconds() if reprobe_s is None else reprobe_s
         if err.resets_at is not None:
             remaining = (err.resets_at - datetime.now(timezone.utc)).total_seconds()
             if remaining > 0:
                 return min(reprobe, remaining)
         return reprobe
-    return _reprobe_seconds()
+    return _reprobe_seconds() if reprobe_s is None else reprobe_s
 
 
 @dataclass
@@ -872,6 +872,8 @@ _SESSION_OVERRIDE: "contextvars.ContextVar[Optional[tuple]]" = contextvars.Conte
 class RelayClient:
     #: Set for each instance; named here so that a mock of the class has it.
     auth: "RelayLogin" = None  # type: ignore[assignment]
+    #: See ``TotalReclaw.from_bundle``: no environment, no recovery key.
+    _strict = False
 
     def __init__(
         self,
@@ -881,16 +883,21 @@ class RelayClient:
         is_test: bool = False,
         session_id: Optional[str] = None,
         signing_key: Optional[bytes] = None,
+        strict: bool = False,
     ):
+        self._strict = strict
         # Resolve the default at construction (not import) so a runtime change
         # to ``TOTALRECLAW_SERVER_URL`` after this module is imported takes
         # effect. An import-time snapshot as a default param would silently pin
         # a stale URL.
         self._relay_url = (relay_url or _default_relay_url()).rstrip("/")
-        log_tls_notice_once()  # #925: one line on a classical-TLS host
+        if not strict:
+            log_tls_notice_once()  # #925: one line on a classical-TLS host
         self._wallet_address = wallet_address
         self._client_id = _detect_client_id()
-        self._is_test = is_test or os.environ.get("TOTALRECLAW_TEST", "").lower() == "true"
+        self._is_test = is_test or (
+            not strict and os.environ.get("TOTALRECLAW_TEST", "").lower() == "true"
+        )
         # Optional session tag forwarded to the relay as ``X-TotalReclaw-Session``
         # for Axiom log tracing. Resolves at construction in this priority:
         #
@@ -902,7 +909,7 @@ class RelayClient:
         # Axiom session-scoped log queries — QA-V1CLEAN-VPS-20260418 Bug #1.
         # Restored in v2.0.2.
         resolved_session = session_id
-        if resolved_session is None:
+        if resolved_session is None and not strict:
             env_session = os.environ.get("TOTALRECLAW_SESSION_ID")
             resolved_session = env_session if env_session else None
         self._base_session_id: Optional[str] = resolved_session or None
@@ -924,7 +931,8 @@ class RelayClient:
         #: Every request takes its ``Authorization`` header from here.
         self.auth = RelayLogin(
             self._relay_url,
-            auth_key_hex,
+            None if strict else auth_key_hex,
+            strict=strict,
             signing_key=signing_key,
             smart_account=wallet_address,
             headers=self._login_headers,
@@ -1131,7 +1139,7 @@ class RelayClient:
 
     def _set_read_block(self, err: RelayReadBlocked) -> None:
         now_utc = datetime.now(timezone.utc)
-        pause_s = _pause_seconds(err)
+        pause_s = _pause_seconds(err, _REPROBE_DEFAULT_S if self._strict else None)
         paused_until_utc = now_utc + timedelta(seconds=pause_s)
         with self._read_block_lock:
             with _refused_lock:
@@ -1404,6 +1412,8 @@ class RelayClient:
 
         ``aclose`` is loop-bound, so other loops' clients stay with their loops.
         """
+        if self._strict:
+            await self.auth.close()
         # Taken out before the await: a call made meanwhile gets a new client.
         own = self._http_per_loop.pop(asyncio.get_running_loop(), None)
         override, self._http_override = self._http_override, None

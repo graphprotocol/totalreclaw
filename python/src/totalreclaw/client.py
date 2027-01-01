@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import httpx as _httpx
@@ -37,6 +38,7 @@ from .crypto import (
 from . import blind_tags
 from .lsh import LSHHasher
 from .phrase_account import account_from_phrase, phrase_problem
+from . import relay_login
 from .relay_login import SignInFailed
 from .relay import (
     RelayClient,
@@ -144,9 +146,8 @@ def _chain_id_from_billing(payload: object) -> int:
     return DEFAULT_CHAIN_ID_FREE
 
 
-#: Process-wide: at most one DataEdge re-read per this many seconds (internal#871).
+#: Per client: at most one DataEdge re-read per this many seconds (internal#871).
 DATA_EDGE_REFETCH_MIN_INTERVAL_S: float = 60.0
-_LAST_DATA_EDGE_REFETCH: Optional[float] = None
 
 
 def _data_edge_from_billing(payload: object) -> Optional[str]:
@@ -454,6 +455,13 @@ class TotalReclaw:
         session-scoped relay logs.
     """
 
+    # For clients built without ``__init__`` too.
+    #: See :meth:`from_bundle`.
+    _strict: bool = False
+    #: Folder of the local state files; ``None``: ``TOTALRECLAW_STATE_DIR`` or ``~/.totalreclaw``.
+    _state_dir: Optional[Path] = None
+    _last_data_edge_refetch: Optional[float] = None
+
     def __init__(
         self,
         recovery_phrase: Optional[str] = None,
@@ -552,6 +560,8 @@ class TotalReclaw:
         server_url: Optional[str] = None,
         is_test: bool = False,
         session_id: Optional[str] = None,
+        strict: bool = False,
+        state_dir: Optional[Path] = None,
     ) -> "TotalReclaw":
         """Construct a client from a ``derived-bundle-v1`` credential bundle.
 
@@ -594,6 +604,13 @@ class TotalReclaw:
         (network-resilient, same as mnemonic mode) rather than picking a
         wrong DEFAULT on a billing-endpoint failure.
 
+        ``strict=True`` is for a service that holds several vaults in one
+        process. ``server_url`` and ``state_dir`` (the folder of this vault's
+        local state files) must be given, no ``TOTALRECLAW_*`` variable is
+        read, and the client only signs in: when the relay or the installed
+        core has no sign-in it raises instead of sending the recovery key.
+        :meth:`close` signs out.
+
         Only ``signing.kind == "owner-eoa"`` is supported — Phase 2's
         shipping configuration. ``session-key`` bundles are parsed and
         validated fine at the core layer (forward-compatible schema), but
@@ -601,6 +618,16 @@ class TotalReclaw:
         signing-delegation phase. Raises ``ValueError`` rather than
         guessing or silently downgrading to ``owner-eoa`` semantics.
         """
+        if strict:
+            if not server_url:
+                raise ValueError("TotalReclaw.from_bundle(strict=True) needs server_url")
+            if not state_dir:
+                raise ValueError("TotalReclaw.from_bundle(strict=True) needs state_dir")
+            if not relay_login.can_sign():
+                raise RuntimeError(
+                    "TotalReclaw.from_bundle(strict=True): the installed "
+                    "totalreclaw-core cannot sign in; update it"
+                )
         if bundle.signing.kind != "owner-eoa":
             raise ValueError(
                 f"TotalReclaw.from_bundle: signing.kind={bundle.signing.kind!r} "
@@ -613,6 +640,8 @@ class TotalReclaw:
 
         self = cls.__new__(cls)
 
+        self._strict = strict
+        self._state_dir = Path(state_dir) if state_dir else None
         self._mnemonic = None
         # Bundle mode never carries `salt` (derived-bundle-v1.md §4.5 — it
         # is an intermediate of derivation with no consumer once the four
@@ -653,6 +682,7 @@ class TotalReclaw:
             is_test=is_test,
             session_id=session_id,
             signing_key=self._signing_priv_key,
+            strict=strict,
         )
         self._registered = False
 
@@ -698,7 +728,7 @@ class TotalReclaw:
         * A re-read of this client is in flight (another write's rejection):
           await it and use its result.
         * Otherwise re-read ``/v1/billing/status`` (never cached), at most once
-          per 60 s per process, store the new address on the client (the Hermes
+          per 60 s per client, store the new address on the client (the Hermes
           shared state holds this client, so every later write uses it) and
           return it. ``None`` (original error stands): address unchanged, fetch
           failed, or the 60 s window is still open.
@@ -711,14 +741,13 @@ class TotalReclaw:
         loop = asyncio.get_running_loop()
         task = self._data_edge_refetch
         if task is None or task.done() or task.get_loop() is not loop:
-            global _LAST_DATA_EDGE_REFETCH
             now = time.monotonic()
             if (
-                _LAST_DATA_EDGE_REFETCH is not None
-                and now - _LAST_DATA_EDGE_REFETCH < DATA_EDGE_REFETCH_MIN_INTERVAL_S
+                self._last_data_edge_refetch is not None
+                and now - self._last_data_edge_refetch < DATA_EDGE_REFETCH_MIN_INTERVAL_S
             ):
                 return None
-            _LAST_DATA_EDGE_REFETCH = now
+            self._last_data_edge_refetch = now
             task = self._data_edge_refetch = loop.create_task(self._fetch_data_edge_address(used))
         new = await asyncio.shield(task)
         if new is None or (used and new.lower() == used.lower()):
@@ -900,7 +929,7 @@ class TotalReclaw:
             if self._mnemonic is None:
                 # Bundle mode (#619): fail closed unless the operator has
                 # set an explicit escape-hatch override.
-                env_override = _data_edge_address_env_override()
+                env_override = None if self._strict else _data_edge_address_env_override()
                 if env_override is not None:
                     self._data_edge_address = env_override
                     self._data_edge_from_env = True
@@ -917,12 +946,14 @@ class TotalReclaw:
                         "proceeding here is exactly how the S1 junk-fact "
                         "class happens (facts written to the prod vault "
                         "from a staging/self-hosted host). To proceed: "
-                        f"(1) make the relay at {self._relay_url} "
+                        f"make the relay at {self._relay_url} "
                         "reachable so billing can resolve the correct "
-                        "DataEdge, or (2) set the "
-                        "TOTALRECLAW_DATA_EDGE_ADDRESS environment "
-                        "variable to the correct contract address for "
-                        "this environment."
+                        "DataEdge"
+                        + ("." if self._strict else (
+                            ", or set the TOTALRECLAW_DATA_EDGE_ADDRESS "
+                            "environment variable to the correct contract "
+                            "address for this environment."
+                        ))
                     )
             else:
                 # Mnemonic mode (#439): behavior is UNCHANGED — proceed
@@ -1103,6 +1134,7 @@ class TotalReclaw:
             eoa_address=self._eoa_address,
             sender=self._wallet_address,
             chain_id=chain_id,
+            env_agent_name=not self._strict,
         )
 
     async def register(self) -> str:
@@ -1566,6 +1598,7 @@ class TotalReclaw:
             MAX_BATCH_GROUP_COUNT,
             max_batch_bytes,
             tag_count=blind_tags.tag_counter(getattr(self, "_keys", None)),
+            env_agent_name=not self._strict,
         )
         results = [stored_at.get(i) for i in range(len(facts))]
         # A fact that was not stored and is not in flight leaves no note of a write.
@@ -1661,7 +1694,8 @@ class TotalReclaw:
         # ``from_bundle`` bypasses ``__init__``, so read the cache defensively.
         ledger = getattr(self, "_forget_ledger", None)
         if ledger is None:
-            ledger = ForgetLedger.for_owner(self._eoa_address, self._keys.encryption_key)
+            ledger = ForgetLedger.for_owner(
+                self._eoa_address, self._keys.encryption_key, self._state_dir)
             self._forget_ledger = ledger
         # Entries an older version wrote can hold V2 subgraph ids.
         ledger.set_account(getattr(self, "_wallet_address", None))
@@ -1676,7 +1710,8 @@ class TotalReclaw:
 
         queue = getattr(self, "_pending_store", None)
         if queue is None:
-            queue = PendingStoreQueue.for_owner(self._eoa_address, self._keys.encryption_key)
+            queue = PendingStoreQueue.for_owner(
+                self._eoa_address, self._keys.encryption_key, self._state_dir)
             self._pending_store = queue
         return queue
 
@@ -1762,6 +1797,7 @@ class TotalReclaw:
                 self._wallet_address,
                 snapshot["text"] if snapshot else None,
                 lambda enc: decrypt(enc, self._keys.encryption_key),
+                self._state_dir,
             )
             if unopened:
                 logger.warning("forget: %d decision log rows could not be opened and stay", unopened)
@@ -1831,6 +1867,7 @@ class TotalReclaw:
             recent=ledger_for(self),
             lsh_hasher=self._get_lsh_hasher(),
             wrote_here=keyed_writes_for(self).contains,
+            state_dir=self._state_dir,
         )
         _ledger_rename(self, fact_id, result, pinned=True)
         return result
@@ -1862,6 +1899,7 @@ class TotalReclaw:
             recent=ledger_for(self),
             lsh_hasher=self._get_lsh_hasher(),
             wrote_here=keyed_writes_for(self).contains,
+            state_dir=self._state_dir,
         )
         _ledger_rename(self, fact_id, result, pinned=False)
         return result

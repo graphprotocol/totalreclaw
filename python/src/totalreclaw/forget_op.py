@@ -370,6 +370,7 @@ async def _clean_decision_log(client: Any, fact_ids: list[str], text: Optional[s
     unopened = await asyncio.to_thread(
         remove_decision_rows, fact_ids, client._wallet_address, text,
         lambda enc: decrypt(enc, client._keys.encryption_key),
+        getattr(client, "_state_dir", None),
     )
     if unopened:
         logger.warning("forget: %d decision log rows could not be opened and stay", unopened)

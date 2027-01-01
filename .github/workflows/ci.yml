@@ -4,11 +4,13 @@ on:
   push:
     branches:
       - main
+      - hosted
       - v1-keyed
       - v1-login
   pull_request:
     branches:
       - main
+      - hosted
       # Integration branch of the keyed-search-tags release (internal#573).
       - v1-keyed
       # Integration branch of the relay login.

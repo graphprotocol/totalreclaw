@@ -608,11 +608,14 @@ class ForgetLedger:
             return fact_id
 
     @classmethod
-    def for_owner(cls, owner: str, encryption_key: bytes) -> "ForgetLedger":
+    def for_owner(
+        cls, owner: str, encryption_key: bytes, state_dir: Optional[Path] = None
+    ) -> "ForgetLedger":
         name = re.sub(r"[^0-9a-z]", "", (owner or "default").lower()) or "default"
+        directory = state_dir or _state_dir()
         return cls(
-            _state_dir() / f"forget-ledger-{name}.sealed", encryption_key, owner,
-            legacy_path=_state_dir() / f"forgotten-{name}.enc",
+            directory / f"forget-ledger-{name}.sealed", encryption_key, owner,
+            legacy_path=directory / f"forgotten-{name}.enc",
         )
 
     @property

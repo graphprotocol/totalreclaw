@@ -14,6 +14,7 @@ import re
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Iterator, Optional
@@ -309,6 +310,8 @@ class WalletContext:
     eoa_address: Optional[str] = None
     sender: Optional[str] = None
     chain_id: int = 84532
+    #: ``False``: ``TOTALRECLAW_AGENT_NAME`` is not read.
+    env_agent_name: bool = True
 
     @property
     def smart_account(self) -> str:
@@ -481,6 +484,7 @@ async def store_fact(
         # inside build_canonical_claim_v1; None omits the key entirely.
         agent_name=agent_name,
         pin_status="pinned" if pinned else None,
+        env_agent_name=wallet.env_agent_name,
     )
 
     encrypted_blob = encrypt(blob_plaintext, keys.encryption_key)
@@ -606,7 +610,8 @@ def _json_bytes(value: Any) -> int:
 
 
 def estimate_payload_bytes(
-    payload: dict, tag_count: Optional[Callable[[dict], int]] = None
+    payload: dict, tag_count: Optional[Callable[[dict], int]] = None,
+    env_agent_name: bool = True,
 ) -> int:
     """Estimate a single fact's on-chain executeBatch calldata contribution.
 
@@ -637,7 +642,7 @@ def estimate_payload_bytes(
     # Stored in the same blob. Core cuts the reason and the entity list, so
     # counting all of them can only give a smaller batch.
     extra = {k: payload[k] for k in ("reasoning", "entities", "agent_name") if payload.get(k)}
-    if "agent_name" not in extra and os.environ.get("TOTALRECLAW_AGENT_NAME"):
+    if env_agent_name and "agent_name" not in extra and os.environ.get("TOTALRECLAW_AGENT_NAME"):
         extra["agent_name"] = os.environ["TOTALRECLAW_AGENT_NAME"]
     if extra:
         est += int(_json_bytes(extra) * 1.5)
@@ -669,6 +674,7 @@ def group_payloads_by_size(
     max_count: int,
     max_bytes: int,
     tag_count: Optional[Callable[[dict], int]] = None,
+    env_agent_name: bool = True,
 ):
     """Yield successive batch groups respecting BOTH a count and a byte cap.
 
@@ -680,7 +686,7 @@ def group_payloads_by_size(
     group: list = []
     group_bytes = 0
     for p in payloads:
-        est = estimate_payload_bytes(p, tag_count)
+        est = estimate_payload_bytes(p, tag_count, env_agent_name)
         if group and (len(group) >= max_count or group_bytes + est > max_bytes):
             yield group
             group = []
@@ -790,6 +796,7 @@ async def group_and_store_adaptive(
     max_errors: Optional[int] = None,
     error_limit_msg: Optional[str] = None,
     tag_count: Optional[Callable[[dict], int]] = None,
+    env_agent_name: bool = True,
 ) -> tuple[list[str], list[str]]:
     """Single source of truth for byte-capped batching + halve-on-simfail.
 
@@ -813,7 +820,7 @@ async def group_and_store_adaptive(
     all_ids: list[str] = []
     all_errors: list[str] = []
     for group in group_payloads_by_size(
-        payloads, max_count, max_bytes, tag_count
+        payloads, max_count, max_bytes, tag_count, env_agent_name
     ):
         ids, errs = await _store_group_adaptive(store_fn, group)
         all_ids.extend(ids)
@@ -980,7 +987,7 @@ async def store_fact_batch(
                 # name from this process.
                 pin_status=raw.get("pin_status"),
                 expires_at=raw.get("expires_at"),
-                env_agent_name=raw.get("env_agent_name", True),
+                env_agent_name=wallet.env_agent_name and raw.get("env_agent_name", True),
                 # An imported reason is the user's, not a model's: never cut.
                 whole_reason=raw.get("whole_reason", False),
             )
@@ -2291,6 +2298,7 @@ async def _change_claim_status(
     deadline_s: Optional[float] = None,
     recent: Any = None,
     wrote_here: Optional[Callable[[str], bool]] = None,
+    state_dir: Optional[Path] = None,
 ) -> dict:
     """Shared implementation for ``pin_fact`` / ``unpin_fact``.
 
@@ -2539,6 +2547,7 @@ async def _change_claim_status(
             "pinned" if target_status == "p" else "active",
             int(datetime.now(timezone.utc).timestamp()),
             owner=smart_account,
+            state_dir=state_dir,
         )
     except Exception:
         # Feedback wiring is best-effort — never block the pin operation.
@@ -2648,6 +2657,7 @@ async def pin_fact(
     deadline_s: Optional[float] = None,
     recent: Any = None,
     wrote_here: Optional[Callable[[str], bool]] = None,
+    state_dir: Optional[Path] = None,
 ) -> dict:
     """Pin a claim so auto-resolution cannot supersede it.
 
@@ -2703,6 +2713,7 @@ async def pin_fact(
         deadline_s=deadline_s,
         recent=recent,
         wrote_here=wrote_here,
+        state_dir=state_dir,
     )
 
 
@@ -2721,6 +2732,7 @@ async def unpin_fact(
     deadline_s: Optional[float] = None,
     recent: Any = None,
     wrote_here: Optional[Callable[[str], bool]] = None,
+    state_dir: Optional[Path] = None,
 ) -> dict:
     """Inverse of :func:`pin_fact` — move a pinned claim back to ``active``.
 
@@ -2744,6 +2756,7 @@ async def unpin_fact(
         deadline_s=deadline_s,
         recent=recent,
         wrote_here=wrote_here,
+        state_dir=state_dir,
     )
 
 
