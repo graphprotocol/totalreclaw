@@ -29,7 +29,7 @@ from tests.memory_support import Host
 from tests.oauth_support import refresh_form
 from tests.support import T0
 from tests.test_connect import rows, start
-from tests.test_connections import listed, signed_in
+from tests.test_connections import end, listed, signed_in
 from totalreclaw_enclave import memory
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.logs import configure_logging
@@ -641,7 +641,7 @@ def eventually(check: Callable[[], bool]) -> None:
 def end_all(server: TestClient, phrase: str) -> None:
     header = signed_in(server, phrase)
     for entry in listed(server, header):
-        assert server.delete(f"/connections/{entry['id']}", headers=header).status_code == 204
+        assert end(server, header, entry["id"]).status_code == 204
 
 
 def test_the_end_of_the_last_connection_closes_the_session_at_once(

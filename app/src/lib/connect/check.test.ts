@@ -4,7 +4,7 @@ vi.mock("./dcap", () => ({ verifyQuote: vi.fn(), fetchCollateral: vi.fn(async ()
 
 import { fetchCollateral, verifyQuote } from "./dcap";
 import { findApproved } from "./approved";
-import { runAttestationCheck, assertVerified } from "./check";
+import { runAttestationCheck, runSettingsCheck, assertVerified, assertVerifiedServer } from "./check";
 import { STAGING_PROFILE } from "./config";
 import {
   buildMockEnclave,
@@ -16,7 +16,8 @@ import {
   MOCK_PROFILE,
   stubEnclaveFetch,
 } from "./mock-enclave.test-util";
-import type { Verified, VerifiedEnclave } from "./types";
+import { mockConnections, quoteCheckOf } from "./mock-connections.test-util";
+import type { Verified, VerifiedEnclave, VerifiedServer } from "./types";
 
 const TARGET = { cs: MOCK_CS, host: MOCK_HOST };
 const mock = buildMockEnclave();
@@ -130,4 +131,75 @@ describe("a server with a key of its own", () => {
     const r = await check(buildMockEnclave({ sessionKey: SESSION_KEY }), MOCK_PROFILE);
     expect(r).toMatchObject({ ok: false, error: { code: "attestation-malformed", detail: "session_key" } });
   });
+});
+
+describe("runSettingsCheck", () => {
+  const check = (answers: Parameters<typeof mockConnections>[1] = {}, profile = MOCK_PROFILE) => {
+    const server = mockConnections([], answers);
+    vi.mocked(verifyQuote).mockImplementation(quoteCheckOf);
+    return runSettingsCheck(MOCK_HOST, profile, 1790000000).then((result) => ({ result, calls: server.calls }));
+  };
+
+  it("gives a checked server for an approved version, from a proof over its own nonce", async () => {
+    const first = await check();
+    const second = await check();
+    expect(first.result.ok && first.result.value.base).toBe(`https://${MOCK_HOST}`);
+    expect(first.result.ok && first.result.value.host).toBe(MOCK_HOST);
+    const nonces = [first, second].map(({ calls }) => new URL(calls[0].url).searchParams.get("nonce")!);
+    expect(nonces.map((n) => Buffer.from(n, "base64url").length)).toEqual([32, 32]);
+    expect(nonces[0]).not.toBe(nonces[1]);
+    // A copy is not the checked server.
+    expect(() => assertVerifiedServer((first.result as { value: VerifiedServer }).value)).not.toThrow();
+    expect(() => assertVerifiedServer({ ...(first.result as { value: VerifiedServer }).value })).toThrow();
+  });
+
+  it("asks for the collateral without a connect link", async () => {
+    await check();
+    expect(vi.mocked(fetchCollateral).mock.lastCall?.[1]).toBe(`https://${MOCK_HOST}/connections/collateral`);
+  });
+
+  it("refuses with the staging profile as shipped: nothing is approved yet", async () => {
+    const { result } = await check({}, STAGING_PROFILE);
+    expect(result.ok === false && result.error.code).toBe("measurement-not-approved");
+  });
+
+  it("refuses the proof of a connect session", async () => {
+    const { att } = buildMockEnclave();
+    const proof = { ...att, quote: att.quote + Buffer.from(mock.quoteCheck.reportData).toString("hex") };
+    const { result } = await check({ proof: () => new Response(JSON.stringify(proof)) });
+    expect(result.ok === false && result.error.code).toBe("report-data-mismatch");
+  });
+
+  it("refuses a proof that was made for another nonce", async () => {
+    let first: string | undefined;
+    mockConnections([]);
+    vi.mocked(verifyQuote).mockImplementation(quoteCheckOf);
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await real(input, init);
+      const text = await res.text();
+      first ??= text;
+      return new Response(first);
+    });
+    expect((await runSettingsCheck(MOCK_HOST, MOCK_PROFILE, 1790000000)).ok).toBe(true);
+    const again = await runSettingsCheck(MOCK_HOST, MOCK_PROFILE, 1790000000);
+    expect(again.ok === false && again.error.code).toBe("report-data-mismatch");
+  });
+
+  it.each([
+    ["no proof route", () => new Response("no", { status: 404 }), "attestation-unreachable"],
+    ["a busy server", () => new Response("no", { status: 503 }), "attestation-unreachable"],
+    ["a body that is not JSON", () => new Response("<html>"), "attestation-malformed"],
+    ["a proof without a quote", () => new Response("{}"), "attestation-malformed"],
+  ])("gives no server for %s", async (_name, proof, code) => {
+    const { result } = await check({ proof });
+    expect(result.ok === false && result.error.code).toBe(code);
+  });
+
+  it("stops when Intel's collateral cannot be fetched", async () => {
+    vi.mocked(fetchCollateral).mockResolvedValueOnce({ ok: false, error: { code: "collateral-unavailable" } });
+    const { result } = await check();
+    expect(result).toEqual({ ok: false, error: { code: "collateral-unavailable" } });
+  });
+
 });

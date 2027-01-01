@@ -24,7 +24,7 @@ import { gcm } from "@noble/ciphers/aes";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
 import { b64urlEncode } from "../base64url";
-import { isAllZero } from "./bytes";
+import { b64urlToBytesStrict, isAllZero } from "./bytes";
 
 export const PAIR_V2_HKDF_INFO = "totalreclaw-pair-v2";
 export const PAIR_V2_KEY_BYTES = 32;
@@ -73,6 +73,52 @@ export function sealPairV2WithKeys(opts: {
     shared?.fill(0);
     kEnc?.fill(0);
   }
+}
+
+/**
+ * `sealPairV2` for a request that is answered: `open` reads the one reply that
+ * the server seals with the same keys under `replySid`, then wipes the device
+ * key. Only the holder of the private key of `enclavePublicKey` can make it.
+ */
+export function sealForReply(opts: {
+  enclavePublicKey: Uint8Array;
+  sid: string;
+  replySid: string;
+  plaintext: Uint8Array;
+}): { sealed: SealedPairV2; open: (reply: { nonce: unknown; ciphertext: unknown }) => Uint8Array } {
+  const devicePrivateKey = x25519.utils.randomPrivateKey();
+  const nonce = crypto.getRandomValues(new Uint8Array(PAIR_V2_NONCE_BYTES));
+  const { enclavePublicKey, sid, replySid } = opts;
+  let sealed: SealedPairV2;
+  try {
+    sealed = sealPairV2WithKeys({ devicePrivateKey, enclavePublicKey, sid, nonce, plaintext: opts.plaintext });
+  } catch (e) {
+    devicePrivateKey.fill(0);
+    throw e;
+  } finally {
+    opts.plaintext.fill(0);
+  }
+  return {
+    sealed,
+    open(reply) {
+      let shared: Uint8Array | null = null;
+      let kDec: Uint8Array | null = null;
+      try {
+        if (typeof reply.nonce !== "string" || typeof reply.ciphertext !== "string") throw new Error("pair-v2: no reply");
+        const replyNonce = b64urlToBytesStrict(reply.nonce, PAIR_V2_NONCE_BYTES);
+        const ciphertext = b64urlToBytesStrict(reply.ciphertext);
+        if (!replyNonce || !ciphertext) throw new Error("pair-v2: unreadable reply");
+        shared = x25519.getSharedSecret(devicePrivateKey, enclavePublicKey);
+        const sidBytes = new TextEncoder().encode(replySid);
+        kDec = hkdf(sha256, shared, sidBytes, new TextEncoder().encode(PAIR_V2_HKDF_INFO), PAIR_V2_KEY_BYTES);
+        return gcm(kDec, replyNonce, sidBytes).decrypt(ciphertext);
+      } finally {
+        devicePrivateKey.fill(0);
+        shared?.fill(0);
+        kDec?.fill(0);
+      }
+    },
+  };
 }
 
 /**

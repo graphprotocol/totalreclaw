@@ -3,8 +3,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { STAGING_PROFILE } from "../lib/connect/config";
+import { verifyQuote } from "../lib/connect/dcap";
+import { MOCK_PROFILE } from "../lib/connect/mock-enclave.test-util";
 import * as T from "../lib/connect/texts";
-import { mockConnections } from "../lib/connect/mock-connections.test-util";
+import { PageError } from "../lib/pageError";
+import { mockConnections, quoteCheckOf } from "../lib/connect/mock-connections.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -14,6 +17,7 @@ const h = vi.hoisted(() => ({
   readServerKeys: vi.fn(),
   revokeServerKey: vi.fn(),
 }));
+vi.mock("../lib/connect/dcap", () => ({ verifyQuote: vi.fn(), fetchCollateral: vi.fn(async () => ({ ok: true, value: {} })) }));
 vi.mock("../contexts/CryptoContext", () => ({
   useCrypto: () => ({ keys: h.vaultKeys, withMasterKey: h.withMasterKey }),
 }));
@@ -40,13 +44,14 @@ async function press(label: string, nth = 0) {
 }
 async function open(connections = [GROK], answers: Parameters<typeof mockConnections>[1] = {}) {
   const server = mockConnections(connections, answers);
-  await act(async () => root.render(<ConnectionsSection profile={STAGING_PROFILE} />));
+  await act(async () => root.render(<ConnectionsSection profile={MOCK_PROFILE} />));
   return server;
 }
 
 beforeEach(() => {
   h.withMasterKey.mockReset().mockImplementation((fn: (k: Uint8Array) => Promise<unknown>) => fn(new Uint8Array(32).fill(7)));
   confirmed.mockReset().mockReturnValue(true);
+  vi.mocked(verifyQuote).mockReset().mockImplementation(quoteCheckOf);
   vi.stubGlobal("confirm", confirmed);
   host = document.createElement("div");
   document.body.append(host);
@@ -103,7 +108,7 @@ describe("connected assistants in Settings", () => {
     await press(T.SHOW_CONNECTIONS);
     await press(T.DISCONNECT);
     expect(server.left()).toEqual([GROK]);
-    expect(server.calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(server.asked.some((a) => a.action === "end")).toBe(false);
   });
 
   it("says the keys are deleted only when the last connection ends", async () => {
@@ -139,19 +144,43 @@ describe("connected assistants in Settings", () => {
     ["expired", 401, T.SHOW_AGAIN],
     ["refused", 500, T.CONNECTIONS_FAILED],
   ])("a disconnect that is %s says so and claims nothing", async (_name, status, sentence) => {
-    await open([GROK], { end: () => new Response("x", { status }) });
+    await open([GROK], { end: () => ({ status }) });
     await press(T.SHOW_CONNECTIONS);
     await press(T.DISCONNECT);
     expect(text()).toContain(sentence);
     expect(text()).not.toContain(T.disconnected("Grok"));
   });
 
+  // Safari can refuse a question that comes some seconds after the click. The
+  // browser says the same for a question the user closed.
+  it("a refused passkey question is asked again in a press, with the same proof", async () => {
+    h.withMasterKey.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
+    const server = await open();
+    await press(T.SHOW_CONNECTIONS);
+    expect(text()).toContain(T.PASSKEY_ONE_MORE);
+    expect(server.asked).toHaveLength(0);
+    // The question is asked while the press is handled, not after it.
+    await act(async () => {
+      buttons(T.CONTINUE_WITH_PASSKEY)[0].click();
+      expect(h.withMasterKey).toHaveBeenCalledTimes(2);
+    });
+    await settle();
+    expect(text()).toContain("Connected to Grok");
+    expect(text()).not.toContain(T.PASSKEY_ONE_MORE);
+    expect(buttons(T.CONTINUE_WITH_PASSKEY)).toHaveLength(0);
+    expect(server.calls.filter((c) => c.url.includes("/connections/proof?"))).toHaveLength(1);
+  });
+
   it("a cancelled passkey step says so and sends nothing", async () => {
     h.withMasterKey.mockRejectedValue(new DOMException("no", "NotAllowedError"));
     const server = await open();
     await press(T.SHOW_CONNECTIONS);
+    await press(T.CANCEL);
     expect(text()).toContain("The passkey step was cancelled.");
-    expect(server.calls).toHaveLength(0);
+    expect(text()).not.toContain(T.PASSKEY_ONE_MORE);
+    // The proof was read; nothing was signed or asked for.
+    expect(server.calls.map((c) => c.url.split("?")[0].split("/").pop())).toEqual(["proof"]);
+    expect(server.asked).toHaveLength(0);
   });
 
   it("an unreachable server says so", async () => {
@@ -163,8 +192,50 @@ describe("connected assistants in Settings", () => {
   });
 });
 
+describe("the server's proof", () => {
+  const REFUSED = { ok: false as const, error: { code: "quote-invalid" as const } };
+  const paths = (server: ReturnType<typeof mockConnections>) =>
+    server.calls.map((c) => c.url.split("?")[0].split("/").pop());
+
+  beforeEach(() => vi.spyOn(console, "warn").mockImplementation(() => {}));
+
+  it("is checked before anything signed goes out, and once", async () => {
+    const server = await open();
+    await press(T.SHOW_CONNECTIONS);
+    await press(T.DISCONNECT);
+    expect(paths(server).slice(0, 3)).toEqual(["proof", "challenge", "sealed"]);
+    expect(paths(server).filter((p) => p === "proof")).toHaveLength(1);
+    expect(verifyQuote).toHaveBeenCalledTimes(1);
+    expect(server.left()).toEqual([]);
+  });
+
+  it("that fails: nothing more goes out, and a sentence says so", async () => {
+    vi.mocked(verifyQuote).mockResolvedValue(REFUSED);
+    const server = await open();
+    await press(T.SHOW_CONNECTIONS);
+    expect(text()).toContain(T.CHECK_FAILED);
+    expect(text()).not.toContain(T.NO_CONNECTIONS);
+    expect(paths(server)).toEqual(["proof"]);
+    expect(h.withMasterKey).not.toHaveBeenCalled();
+    // The button checks again.
+    vi.mocked(verifyQuote).mockImplementation(quoteCheckOf);
+    await press(T.SHOW_CONNECTIONS);
+    expect(text()).toContain("Connected to Grok");
+    expect(text()).not.toContain(T.CHECK_FAILED);
+  });
+
+  it("is checked again once the server has started again", async () => {
+    const server = await open([GROK], { end: () => new Response("{}", { status: 409 }) });
+    await press(T.SHOW_CONNECTIONS);
+    await press(T.DISCONNECT);
+    expect(text()).toContain(T.SHOW_AGAIN);
+    await press(T.SHOW_CONNECTIONS);
+    expect(paths(server).filter((p) => p === "proof")).toHaveLength(2);
+  });
+});
+
 describe("assistants with their own server key", () => {
-  const PROFILE = { ...STAGING_PROFILE, accountImplementation: "0x2222222222222222222222222222222222222222" };
+  const PROFILE = { ...MOCK_PROFILE, accountImplementation: "0x2222222222222222222222222222222222222222" };
   const KEY = `0x${"ab".repeat(20)}`;
   const OTHER = `0x${"cd".repeat(20)}`;
   const LATER = Math.floor(Date.now() / 1000) + 86_400;
@@ -201,7 +272,7 @@ describe("assistants with their own server key", () => {
   it("revokes on the chain first, then ends the connection at the server", async () => {
     const server = await openKeyed();
     h.revokeServerKey.mockImplementationOnce(async () => {
-      order.push(server.calls.some((c) => c.method === "DELETE") ? "server first" : "revoke");
+      order.push(server.asked.some((a) => a.action === "end") ? "server first" : "revoke");
       chain = [];
     });
     await press(T.DISCONNECT);
@@ -222,7 +293,7 @@ describe("assistants with their own server key", () => {
   });
 
   it("says when the key is off but the server did not confirm the end", async () => {
-    await openKeyed([KEYED], { end: () => new Response("x", { status: 500 }) });
+    await openKeyed([KEYED], { end: () => ({ status: 500 }) });
     await press(T.DISCONNECT);
     expect(text()).toContain(T.savingStopped("Grok"));
     expect(text()).not.toContain(T.disconnected("Grok"));
@@ -277,7 +348,7 @@ describe("assistants with their own server key", () => {
     const prompts = h.withMasterKey.mock.calls.length;
     await press(T.DISCONNECT);
     expect(confirmed).toHaveBeenCalledWith(T.revokeQuestion(T.serverKey(KEY)));
-    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, h.withMasterKey, KEY, 100);
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, expect.any(Function), KEY, 100);
     expect(text()).toContain(T.savingStopped(T.serverKey(KEY)));
     // No passkey step for a server that just could not be reached, and no
     // word that nothing is connected; the button asks it again.
@@ -290,13 +361,171 @@ describe("assistants with their own server key", () => {
     expect(text()).not.toContain(T.SERVER_NOT_REACHED);
   });
 
+  it("turns a key off on the chain when the server fails the check", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(verifyQuote).mockResolvedValue({ ok: false, error: { code: "quote-invalid" } });
+    const server = await openKeyed();
+    expect(text()).toContain(T.SERVER_NOT_CHECKED);
+    expect(text()).not.toContain(T.SERVER_NOT_REACHED);
+    expect(text()).toContain(T.serverKey(KEY));
+    await press(T.DISCONNECT);
+    expect(confirmed).toHaveBeenCalledWith(T.revokeQuestion(T.serverKey(KEY)));
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, expect.any(Function), KEY, 100);
+    expect(text()).toContain(T.savingStopped(T.serverKey(KEY)));
+    // Only the proof was ever asked for, and the owner key signed nothing for the server.
+    expect(server.calls.every((c) => c.url.includes("/connections/proof?"))).toBe(true);
+    expect(h.withMasterKey).not.toHaveBeenCalled();
+    expect(server.left()).toEqual([KEYED]);
+  });
+
+  // Neither a reply without the seal nor a server that refuses its own token
+  // may keep the keys of the chain out of sight.
+  const ALWAYS_409 = () => new Response("{}", { status: 409 });
+  it.each<[string, Parameters<typeof mockConnections>[1]]>([
+    ["a 409 to every sealed request", { session: ALWAYS_409, list: ALWAYS_409 }],
+    ["a 401 to every list", { list: () => ({ status: 401 }) }],
+  ])("lists and turns off the keys of the chain despite %s", async (_name, answers) => {
+    await openKeyed([KEYED], answers);
+    expect(text()).toContain(T.serverKey(KEY));
+    expect(text()).toContain(T.SERVER_NOT_REACHED);
+    expect(text()).not.toContain(T.SHOW_AGAIN);
+    await press(T.DISCONNECT);
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, expect.any(Function), KEY, 100);
+    expect(text()).toContain(T.savingStopped(T.serverKey(KEY)));
+  });
+
+  // The list is read again before the question, so a server can take the
+  // first one and refuse the next.
+  it.each<[string, () => { status: number } | Response]>([
+    ["a sealed 401", () => ({ status: 401 })],
+    ["a plain 409", ALWAYS_409],
+  ])("turns the key off although the next list gets %s", async (_name, refusal) => {
+    let refuse = false;
+    await openKeyed([KEYED], { list: () => (refuse ? refusal() : { status: 200, connections: [KEYED] }) });
+    refuse = true;
+    await press(T.DISCONNECT);
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, expect.any(Function), KEY, 100);
+    expect(text()).toContain(T.savingStopped(T.serverKey(KEY)));
+    expect(text()).not.toContain(T.SHOW_AGAIN);
+  });
+
+  it("asks for the button again for a token that is five minutes old, and checks the server anew", async () => {
+    let refuse = false;
+    const server = await openKeyed([KEYED], {
+      list: () => (refuse ? { status: 401 } : { status: 200, connections: [KEYED] }),
+    });
+    const later = Date.now() + 301_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    refuse = true;
+    await press(T.DISCONNECT);
+    expect(text()).toContain(T.SHOW_AGAIN);
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(h.revokeServerKey).not.toHaveBeenCalled();
+    // The keys of the chain are listed meanwhile, each with its button.
+    expect(text()).toContain(T.serverKey(KEY));
+    expect(buttons(T.DISCONNECT)).toHaveLength(1);
+    refuse = false;
+    await press(T.SHOW_CONNECTIONS);
+    expect(text()).toContain("Connected to Grok");
+    expect(server.calls.filter((c) => c.url.includes("/connections/proof?"))).toHaveLength(2);
+  });
+
+  it("after an old token, turns a key off without the server", async () => {
+    let refuse = false;
+    const server = await openKeyed([KEYED], {
+      list: () => (refuse ? { status: 401 } : { status: 200, connections: [KEYED] }),
+    });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301_000);
+    refuse = true;
+    await press(T.DISCONNECT);
+    const sent = server.calls.length;
+    await press(T.DISCONNECT);
+    expect(confirmed).toHaveBeenCalledWith(T.revokeQuestion(T.serverKey(KEY)));
+    expect(h.revokeServerKey).toHaveBeenCalledTimes(1);
+    expect(server.calls).toHaveLength(sent);
+  });
+
+  it("still lists the keys when the server refuses to end a connection without one", async () => {
+    chain = [OTHER];
+    await openKeyed([GROK], { end: () => ({ status: 401 }) });
+    await press(T.DISCONNECT, 0);
+    expect(text()).toContain(T.SHOW_AGAIN);
+    expect(text()).toContain(T.serverKey(OTHER));
+    await press(T.DISCONNECT);
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, expect.any(Function), OTHER, 100);
+  });
+
+  it("lists and turns off the keys of the chain without the passkey step for the server", async () => {
+    h.withMasterKey.mockRejectedValue(new DOMException("no", "NotAllowedError"));
+    const server = await openKeyed();
+    await press(T.CANCEL);
+    expect(text()).toContain("The passkey step was cancelled.");
+    expect(text()).toContain(T.serverKey(KEY));
+    await press(T.DISCONNECT);
+    expect(confirmed).toHaveBeenCalledWith(T.revokeQuestion(T.serverKey(KEY)));
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, expect.any(Function), KEY, 100);
+    expect(server.asked).toHaveLength(0);
+  });
+
+  it("lists the keys of the chain after a failure of any other kind", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    h.withMasterKey.mockRejectedValue(new PageError("No vault on this device."));
+    await openKeyed();
+    expect(text()).toContain("No vault on this device.");
+    expect(text()).toContain(T.serverKey(KEY));
+    expect(buttons(T.DISCONNECT)).toHaveLength(1);
+  });
+
+  // The signature for the chain comes after several requests to the relay.
+  it("asks for the signature that turns a key off again in a press", async () => {
+    let signed = 0;
+    h.revokeServerKey.mockImplementation(async (_keys, withOwnerKey, key: string) => {
+      await withOwnerKey(async () => signed++);
+      chain = chain.filter((k) => k !== key);
+    });
+    const server = await openKeyed();
+    h.withMasterKey.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
+    await press(T.DISCONNECT);
+    expect(signed).toBe(0);
+    expect(server.left()).toEqual([KEYED]);
+    await press(T.CONTINUE_WITH_PASSKEY);
+    expect(signed).toBe(1);
+    expect(h.revokeServerKey).toHaveBeenCalledTimes(1);
+    expect(server.left()).toEqual([]);
+    expect(text()).toContain(T.disconnected("Grok"));
+  });
+
+  it("ends a passkey step that waits when the page goes away", async () => {
+    let ended: unknown;
+    h.revokeServerKey.mockImplementation(async (_keys, withOwnerKey) => {
+      await withOwnerKey(async () => {}).catch((e: unknown) => {
+        ended = e;
+        throw e;
+      });
+    });
+    await openKeyed();
+    h.withMasterKey.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
+    await press(T.DISCONNECT);
+    expect(ended).toBeUndefined();
+    await act(async () => root.unmount());
+    await settle();
+    expect(ended).toMatchObject({ name: "NotAllowedError" });
+  });
+
+  it("with no key on the chain, a server that refuses its own token is a failure", async () => {
+    chain = [];
+    await openKeyed([KEYED], { list: () => ({ status: 401 }) });
+    expect(text()).toContain(T.CONNECTIONS_FAILED);
+    expect(text()).not.toContain(T.NO_CONNECTIONS);
+  });
+
   it("shows a key the server does not name, and revokes it without a server call", async () => {
     chain = [KEY, OTHER];
     const server = await openKeyed();
     expect(text()).toContain(T.serverKey(OTHER));
     await press(T.DISCONNECT, 1);
-    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, h.withMasterKey, OTHER, 100);
-    expect(server.calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, expect.any(Function), OTHER, 100);
+    expect(server.asked.some((a) => a.action === "end")).toBe(false);
     expect(text()).toContain("Connected to Grok");
     expect([...host.querySelectorAll("li")]).toHaveLength(1);
     expect(text()).toContain(T.keyOff(T.serverKey(OTHER)));
@@ -325,7 +554,7 @@ describe("assistants with their own server key", () => {
     expect(text()).not.toContain(T.NO_CONNECTIONS);
     expect(confirmed).not.toHaveBeenCalled();
     expect(h.revokeServerKey).not.toHaveBeenCalled();
-    expect(server.calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(server.asked.some((a) => a.action === "end")).toBe(false);
   });
 
   it("shows nothing when the server names a key and the account reads as one without keys", async () => {
@@ -349,7 +578,7 @@ describe("assistants with their own server key", () => {
     server.add({ ...GROK, key: undefined });
     server.remove(KEYED);
     await press(T.DISCONNECT);
-    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, h.withMasterKey, KEY, 100);
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, expect.any(Function), KEY, 100);
     expect(text()).not.toContain(T.serverKey(KEY));
     expect(text()).toContain(T.NO_CONNECTIONS);
   });

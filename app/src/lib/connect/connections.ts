@@ -5,11 +5,24 @@
  * The owner key signs the server's one-time nonce and stays in the browser.
  * The server answers with a short-lived token, kept in memory only, that can
  * list connections and end them; it opens no memory.
+ *
+ * Nothing signed and no token goes out before the server's proof passed
+ * (`runSettingsCheck`). Both go sealed to the key of that proof, and only a
+ * sealed reply says that something happened.
  */
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { toHex } from "./bytes";
+import { assertVerifiedServer } from "./check";
 import { assistantName } from "./config";
+import { sealForReply } from "./pair";
+import type { VerifiedServer } from "./types";
+
+const REQUEST_SID = "totalreclaw-settings-request-v1";
+const REPLY_SID = "totalreclaw-settings-reply-v1";
+
+/** How long the server takes its token (`expires_in`). */
+export const TOKEN_LIFE_MS = 300_000;
 
 export interface Connection {
   id: string;
@@ -23,8 +36,8 @@ export interface Connection {
   key?: string;
 }
 
-/** `expired`: the token is not accepted any more. */
-export type ConnectionsFailure = "unreachable" | "expired" | "failed";
+/** `expired`: the token is not accepted any more. `unchecked`: the server's proof did not pass. */
+export type ConnectionsFailure = "unreachable" | "expired" | "failed" | "unchecked";
 
 export class ConnectionsError extends Error {
   constructor(readonly failure: ConnectionsFailure) {
@@ -82,13 +95,10 @@ async function request(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
-/** `refused` is what a 401 means here: a token that ran out, or a proof that was not taken. */
-async function answerOf(res: Response, refused: ConnectionsFailure): Promise<Record<string, unknown>> {
-  if (res.status === 401) throw new ConnectionsError(refused);
-  const body: unknown = res.ok ? await res.json().catch(() => null) : null;
-  if (typeof body !== "object" || body === null) throw new ConnectionsError("failed");
-  return body as Record<string, unknown>;
-}
+const objectOf = (value: unknown): Record<string, unknown> => {
+  if (typeof value !== "object" || value === null) throw new ConnectionsError("failed");
+  return value as Record<string, unknown>;
+};
 
 const opaque = (value: unknown): string => {
   if (typeof value !== "string" || !OPAQUE.test(value)) throw new ConnectionsError("failed");
@@ -98,7 +108,32 @@ const opaque = (value: unknown): string => {
 const post = (url: string, body: unknown) =>
   request(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
+/** One request, sealed to the key of the checked proof, and what its sealed reply says. */
+async function ask(server: VerifiedServer, action: string, fields: object): Promise<Record<string, unknown>> {
+  assertVerifiedServer(server);
+  const { sealed, open } = sealForReply({
+    enclavePublicKey: server.ephPub,
+    sid: REQUEST_SID,
+    replySid: REPLY_SID,
+    plaintext: utf8(JSON.stringify({ v: 1, action, ...fields })),
+  });
+  const res = await post(`${server.base}/connections/sealed`, sealed);
+  // The key of the proof is gone: the server has started again.
+  if (res.status === 409) throw new ConnectionsError("expired");
+  if (!res.ok) throw new ConnectionsError("failed");
+  try {
+    return objectOf(JSON.parse(new TextDecoder().decode(open(objectOf(await res.json()) as { nonce: unknown; ciphertext: unknown }))));
+  } catch {
+    throw new ConnectionsError("failed");
+  }
+}
+
+/** `expired` for a token that ran out, `failed` for every other status but `done`. */
+function check(reply: Record<string, unknown>, ...done: number[]): Record<string, unknown> {
+  if (reply.status === 401) throw new ConnectionsError("expired");
+  if (!done.includes(reply.status as number)) throw new ConnectionsError("failed");
+  return reply;
+}
 
 /** Gives `fn` the owner key for as long as it runs (CryptoContext.withMasterKey). */
 export type WithOwnerKey = <T>(fn: (ownerKey: Uint8Array) => Promise<T>) => Promise<T>;
@@ -107,24 +142,28 @@ export type WithOwnerKey = <T>(fn: (ownerKey: Uint8Array) => Promise<T>) => Prom
  * Prove ownership and get the short-lived token. The key is held for the nonce
  * and the signature only.
  */
-export async function openConnections(base: string, server: string, withOwnerKey: WithOwnerKey): Promise<string> {
+export async function openConnections(server: VerifiedServer, withOwnerKey: WithOwnerKey): Promise<string> {
+  assertVerifiedServer(server);
   // Inside the key's scope: the passkey prompt should come right after the click.
   const proof = await withOwnerKey(async (ownerKey) => {
-    const challenge = await post(`${base}/connections/challenge`, {});
-    const nonce = opaque((await answerOf(challenge, "failed")).nonce);
-    const { signature } = signConnections(ownerKey, server, nonce);
-    return { v: 1, owner: ownerAddress(ownerKey), nonce, signature };
+    const challenge = await post(`${server.base}/connections/challenge`, {});
+    if (!challenge.ok) throw new ConnectionsError("failed");
+    const nonce = opaque(objectOf(await challenge.json().catch(() => null)).nonce);
+    const { signature } = signConnections(ownerKey, server.host, nonce);
+    return { owner: ownerAddress(ownerKey), nonce, signature };
   });
-  return opaque((await answerOf(await post(`${base}/connections/session`, proof), "failed")).token);
+  const reply = await ask(server, "session", proof);
+  // A 401 here is a refused signature, not a token that ran out.
+  if (reply.status !== 200) throw new ConnectionsError("failed");
+  return opaque(reply.token);
 }
 
 /** A time in seconds, not in milliseconds. */
 const isSeconds = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < 1e11;
 
-export async function listConnections(base: string, token: string): Promise<Connection[]> {
-  const res = await request(`${base}/connections`, { method: "GET", headers: bearer(token) });
-  const body = await answerOf(res, "expired");
+export async function listConnections(server: VerifiedServer, token: string): Promise<Connection[]> {
+  const body = check(await ask(server, "list", { token }), 200);
   if (!Array.isArray(body.connections)) throw new ConnectionsError("failed");
   const ids = new Set<string>();
   return body.connections.map((entry) => {
@@ -139,10 +178,8 @@ export async function listConnections(base: string, token: string): Promise<Conn
 }
 
 /** A connection that is already gone counts as ended. */
-export async function endConnection(base: string, token: string, id: string): Promise<void> {
-  const res = await request(`${base}/connections/${encodeURIComponent(id)}`, { method: "DELETE", headers: bearer(token) });
-  if (res.status === 401) throw new ConnectionsError("expired");
-  if (res.status !== 204 && res.status !== 404) throw new ConnectionsError("failed");
+export async function endConnection(server: VerifiedServer, token: string, id: string): Promise<void> {
+  check(await ask(server, "end", { token, id }), 204, 404);
 }
 
 /** One entry of the account's key list, as core decodes it. */

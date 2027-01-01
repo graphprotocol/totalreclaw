@@ -28,7 +28,7 @@ import {
 } from "../lib/crypto";
 import { assessPasskeySupport } from "../lib/auth/prf-support";
 import { passkeyUserName } from "../lib/auth/passkeyName";
-import { enrolPasskey, getPrfSecret, PrfUnsupportedError } from "../lib/auth/passkey";
+import { enrolPasskey, getPrfSecret, PrfUnsupportedError, type AskPasskey } from "../lib/auth/passkey";
 import { wrapKey, unwrapKey, deriveMasterWrapSecret } from "../lib/auth/wrap";
 import { runWithMasterKey } from "../lib/auth/master";
 import {
@@ -92,6 +92,8 @@ interface CryptoContextValue {
     mnemonic: string;
     chainId?: number;
     userName?: string;
+    /** Runs each passkey question; a page can ask a refused one again. */
+    ask?: AskPasskey;
   }) => Promise<void>;
   /** Why the session ended, for the locked screen. Null after a Lock. */
   endedReason: string | null;
@@ -242,7 +244,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
   const generatePhrase = useCallback(() => generateRecoveryPhrase(), []);
 
   const bootstrap = useCallback<CryptoContextValue["bootstrap"]>(
-    async ({ mnemonic, chainId: cid = DEFAULT_CHAIN_ID, userName }) => {
+    async ({ mnemonic, chainId: cid = DEFAULT_CHAIN_ID, userName, ask = (question) => question() }) => {
       // Same pre-gate as BootstrapPage (support matrix §5.2): refuse only on a
       // definitive "no PRF"; an advisory is the user's call. PRF is confirmed
       // authoritatively in enrolPasskey.
@@ -263,11 +265,10 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
         // The passkey prompt comes before the sign-in requests: a browser
         // (Safari) may want it close to the click.
         const userId = crypto.getRandomValues(new Uint8Array(16));
-        const { credentialId } = await enrolPasskey({
-          userId,
-          userName: userName ?? passkeyUserName(sk.walletAddress),
-        });
-        prfSecret = (await getPrfSecret({ credentialId })).prfSecret;
+        const { credentialId } = await ask(() =>
+          enrolPasskey({ userId, userName: userName ?? passkeyUserName(sk.walletAddress) }),
+        );
+        prfSecret = (await ask(() => getPrfSecret({ credentialId }))).prfSecret;
         masterWrapSecret = deriveMasterWrapSecret(prfSecret);
 
         // Sign in (or register) BEFORE any local persistence so a relay failure

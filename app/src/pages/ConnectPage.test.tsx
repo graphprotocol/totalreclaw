@@ -539,11 +539,32 @@ describe("without a vault", () => {
     await open({ profile: NO_LIST });
     const phrase = await backUp();
     await press("Continue");
+    await until(T.PASSKEY_ONE_MORE);
+    await press(T.CANCEL);
     await until("The passkey step was cancelled.");
     expect(completes()).toBe(0);
     await press("Continue");
     await arrived();
     await expectBundleOf(phrase);
+  });
+
+  // The account's address is read from the relay before the passkey is made,
+  // and the second question follows the first: Safari can refuse either.
+  it.each([
+    ["making the passkey", () => h.enrolPasskey],
+    ["the passkey's first use", () => h.getPrfSecret],
+  ])("%s, refused, is asked again in a press", async (_name, step) => {
+    step().mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
+    await open({ profile: NO_LIST });
+    const phrase = await backUp();
+    await press("Continue");
+    await until(T.PASSKEY_ONE_MORE);
+    expect(completes()).toBe(0);
+    await press(T.CONTINUE_WITH_PASSKEY);
+    await arrived();
+    await expectBundleOf(phrase);
+    expect(step()).toHaveBeenCalledTimes(2);
+    expect(await hasAnyVault()).toBe(true);
   });
 
   it("without the passkey step the user can still connect, saving nothing", async () => {
@@ -552,6 +573,8 @@ describe("without a vault", () => {
     const phrase = await backUp();
     expect(button(T.CONNECT_WITHOUT_SAVING)).toBeUndefined();
     await press("Continue");
+    await until(T.PASSKEY_ONE_MORE);
+    await press(T.CANCEL);
     await until("The passkey step was cancelled.");
     await press(T.CONNECT_WITHOUT_SAVING);
     await arrived();

@@ -58,8 +58,8 @@ export interface VerifyError {
   detail?: string;
 }
 
-/** `GET https://{host}/connect/{cs}/attestation`. */
-export interface AttestationResp {
+/** A quote of the server's machine and what it is compared with. */
+export interface MachineProof {
   /** TDX quote, hex (dstack GetQuote form). */
   quote: Hex;
   /** JSON string: array of TDX events (dstack GetQuote `event_log`). */
@@ -68,10 +68,14 @@ export interface AttestationResp {
   compose_hash: Hex;
   /** 32-byte OS image hash. */
   os_image_hash: Hex;
-  /** Per-session X25519 public key, base64url without padding, 32 bytes. */
+  /** X25519 public key of the server, base64url without padding, 32 bytes. */
   eph_pub: string;
-  /** Per-session report_data nonce, base64url without padding, 32 bytes. */
+  /** The nonce in the report_data, base64url without padding, 32 bytes. */
   nonce: string;
+}
+
+/** `GET https://{host}/connect/{cs}/attestation`: `eph_pub` and `nonce` are per session. */
+export interface AttestationResp extends MachineProof {
   /** Which assistant connects: an id from the page's own list (config.ts). */
   assistant: string;
   /** The address of the server's key for this session, from a server that has one. */
@@ -177,3 +181,17 @@ export type VerifiedEnclave = {
    */
   readonly sessionKey: string | null;
 } & { readonly [verifiedEnclaveBrand]: true };
+
+declare const verifiedServerBrand: unique symbol;
+
+/**
+ * A server whose proof for Settings passed every check. Only `runSettingsCheck`
+ * (check.ts) creates it, and nothing signed is sent without it.
+ */
+export type VerifiedServer = {
+  /** `https://host`, or the local server of a local build. */
+  readonly base: string;
+  readonly host: string;
+  /** The X25519 key bound into the checked quote's report_data. */
+  readonly ephPub: Uint8Array;
+} & { readonly [verifiedServerBrand]: true };

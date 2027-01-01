@@ -4,6 +4,8 @@
  * Intel signature); the real DCAP path is covered by dcap.test.ts.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 vi.mock("./dcap", () => ({ verifyQuote: vi.fn() }));
 
@@ -13,6 +15,7 @@ import {
   expectedReportData,
   fetchAttestation,
   parseAttestationResp,
+  settingsReportData,
   verifyEnclaveAttestation,
 } from "./attestation";
 import { STAGING_PROFILE } from "./config";
@@ -74,6 +77,17 @@ describe("parseAttestationResp", () => {
     const r = parseAttestationResp({ ...att, [field]: value });
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toEqual({ code: "attestation-malformed", detail: field });
+  });
+});
+
+describe("settingsReportData", () => {
+  it("is what the server puts into the quote of its proof for Settings", () => {
+    const vector = JSON.parse(
+      readFileSync(resolve(__dirname, "../../../../tests/parity/fixtures/settings-proof-v1.json"), "utf8"),
+    ) as { eph_pub: string; nonce: string; report_data: string };
+    const bytes = (text: string) => new Uint8Array(Buffer.from(text, "base64url"));
+    const data = settingsReportData(bytes(vector.eph_pub), bytes(vector.nonce));
+    expect(Buffer.from(data).toString("hex")).toBe(vector.report_data);
   });
 });
 

@@ -58,7 +58,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAu
 from tests.connect_page import PHRASE_B, PHRASE_C, bundle_of, send_keys, session_of
 from tests.fake_relay import FakeRelay, account_of
 from tests.oauth_support import authorize_params, pkce_pair
-from tests.test_connections import PHRASE_OPERATOR, key_of, sign
+from tests.test_connections import PHRASE_OPERATOR, ask, end, key_of, listed, sign
 from totalreclaw_enclave import operator_cli
 from totalreclaw_enclave.attestation import DEV_QUOTE_PREFIX
 from totalreclaw_enclave.connect import invitation_text
@@ -298,13 +298,12 @@ def end_connection(url: str, phrase: str, host: Host) -> None:
     with httpx.Client(base_url=url) as app:
         nonce = app.post("/connections/challenge", json={}).raise_for_status().json()["nonce"]
         owner, signature = sign(urlsplit(url).netloc, phrase, nonce)
-        proof = {"v": 1, "owner": owner, "nonce": nonce, "signature": signature}
-        token = app.post("/connections/session", json=proof).raise_for_status().json()["token"]
-        app.headers["authorization"] = f"Bearer {token}"
-        [entry] = app.get("/connections").raise_for_status().json()["connections"]
+        answer = ask(app, "session", owner=owner, nonce=nonce, signature=signature)
+        token = answer.json()["token"]
+        [entry] = listed(app, token)
         assert entry["assistant"] == "grok" and entry["last_used_at"] >= entry["connected_at"]
-        assert app.delete(f"/connections/{entry['id']}").status_code == 204
-        assert app.get("/connections").json() == {"connections": []}
+        assert end(app, token, entry["id"]).status_code == 204
+        assert listed(app, token) == []
     late = httpx.post(url + "/mcp", json={}, headers={"authorization": f"Bearer {host.tokens.access_token}"})
     assert late.status_code == 401
 

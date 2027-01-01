@@ -7,26 +7,37 @@
  * what is there now.
  * The token it gets lives in this component's memory only.
  *
+ * The server's proof is checked first, as on the connect page. Until it passes,
+ * nothing is signed for the server and nothing more is sent to it.
+ *
  * In a build with server keys the account on the chain says which keys work,
- * and Disconnect turns the key off there first. That needs no server.
+ * and Disconnect turns the key off there first. That needs no server: after
+ * any failure of the server's part the keys of the chain are still listed.
+ *
+ * A passkey question that the browser refuses is asked again in a press
+ * (usePasskeyPress); the proof and what was prepared stand meanwhile.
  */
 import { useRef, useState } from "react";
 import { useCrypto } from "../contexts/CryptoContext";
 import { getServerUrl } from "../lib/api";
-import { connectProfileFor, enclaveBaseUrl } from "../lib/connect/config";
+import { runSettingsCheck } from "../lib/connect/check";
+import { connectProfileFor } from "../lib/connect/config";
 import {
   assistantRows,
   ConnectionsError,
   endConnection,
   listConnections,
   openConnections,
+  TOKEN_LIFE_MS,
   type AssistantRow,
   type Connection,
   type SessionKeyEntry,
+  type WithOwnerKey,
 } from "../lib/connect/connections";
 import * as T from "../lib/connect/texts";
-import type { ConnectProfile } from "../lib/connect/types";
+import type { ConnectProfile, VerifiedServer } from "../lib/connect/types";
 import { PageError, shownText } from "../lib/pageError";
+import { usePasskeyPress } from "./usePasskeyPress";
 
 const button =
   "rounded-control bg-surface px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline hover:ring-clay disabled:opacity-40";
@@ -47,6 +58,17 @@ const sameRow = (a: AssistantRow, b: AssistantRow) => (a.id !== null ? a.id === 
 interface Listing {
   rows: AssistantRow[];
   server: Connection[] | null;
+  /** Why it cannot, as the page says it. */
+  why?: string;
+  /** Its token ran out: the button gets a new one. */
+  ranOut?: boolean;
+}
+
+/** What the page says about a server that it could not ask. */
+function whyNot(error: unknown, ranOut: boolean): string {
+  if (ranOut) return `${T.SHOW_AGAIN} ${T.CAN_STILL_STOP}`;
+  if (!(error instanceof ConnectionsError)) return `${shownText(error)} ${T.CAN_STILL_STOP}`;
+  return error.failure === "unchecked" ? T.SERVER_NOT_CHECKED : T.SERVER_NOT_REACHED;
 }
 
 export default function ConnectionsSection({ profile = connectProfileFor(getServerUrl()) }: Props) {
@@ -56,17 +78,33 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const token = useRef<string | null>(null);
+  /** When the token was got, by this device's clock. */
+  const tokenSince = useRef(0);
+  /** The server once its proof passed. */
+  const proven = useRef<VerifiedServer | null>(null);
   /** A key was seen on the chain: "no key list" is then not an answer. */
   const seenKey = useRef(false);
+  const { ask, prompt } = usePasskeyPress();
 
   const host = profile?.enclaveHosts[0];
   if (!host) return null;
-  const base = enclaveBaseUrl({ cs: "", host });
   const withServerKeys = profile.accountImplementation !== null;
+  const withOwnerKey: WithOwnerKey = (fn) => ask(() => withMasterKey(fn));
 
   const forget = () => {
     token.current = null;
+    proven.current = null;
     setList(null);
+  };
+
+  const checkedServer = async (): Promise<VerifiedServer> => {
+    if (proven.current) return proven.current;
+    const result = await runSettingsCheck(host, profile);
+    if (!result.ok) {
+      console.warn(`server proof: ${result.error.code}`, result.error.detail ?? "");
+      throw new ConnectionsError(result.error.code === "attestation-unreachable" ? "unreachable" : "unchecked");
+    }
+    return (proven.current = result.value);
   };
 
   const run = async (fn: () => Promise<void>) => {
@@ -79,9 +117,13 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
       if (!(e instanceof ConnectionsError)) setError(shownText(e));
       else if (e.failure === "unreachable") setError(T.UNREACHABLE);
       else if (e.failure === "failed") setError(T.CONNECTIONS_FAILED);
+      else if (e.failure === "unchecked") setError(T.CHECK_FAILED);
       else {
         forget();
-        setError(T.SHOW_AGAIN);
+        // "Press again" must not be all that is left of the keys on the chain.
+        const chain = withServerKeys ? await read(false).catch(() => null) : null;
+        if (chain?.rows.length) setList({ ...chain, why: whyNot(e, true) });
+        else setError(T.SHOW_AGAIN);
       }
     } finally {
       setBusy(false);
@@ -90,20 +132,31 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
 
   /**
    * Server first: its passkey step comes right after the click. `askServer` is
-   * false after it could not be reached: only the button asks it again.
+   * false after it could not be reached: only the button asks it again, and
+   * `last` is then what the page said about it.
    */
-  const read = async (askServer = true): Promise<Listing> => {
+  const read = async (askServer = true, last = list?.why): Promise<Listing> => {
     let server: Connection[] | null = null;
-    let down: ConnectionsError | null = null;
+    let down: { error: unknown; ranOut: boolean } | null = null;
     if (askServer) {
       try {
-        token.current ??= await openConnections(base, host, withMasterKey);
-        server = await listConnections(base, token.current);
+        const checked = await checkedServer();
+        if (token.current === null) {
+          token.current = await openConnections(checked, withOwnerKey);
+          tokenSince.current = Date.now();
+        }
+        server = await listConnections(checked, token.current);
       } catch (e) {
-        // An expired token is asked for again by the button; other failures of
-        // the server leave the chain, where there is one.
-        if (!withServerKeys || !(e instanceof ConnectionsError) || e.failure === "expired") throw e;
-        down = e;
+        // Whatever failed, the chain is still listed, where there is one.
+        if (!withServerKeys) throw e;
+        const expired = e instanceof ConnectionsError && e.failure === "expired";
+        // Only a token that is old by this device's clock is got again. A server
+        // that refuses one still in its time counts as failed.
+        const ranOut = expired && token.current !== null && Date.now() - tokenSince.current >= TOKEN_LIFE_MS;
+        down = { error: expired && !ranOut ? new ConnectionsError("failed") : e, ranOut };
+        token.current = null;
+        // A passkey step that did not happen says nothing about the proof.
+        if (e instanceof ConnectionsError) proven.current = null;
       }
     }
     let chain: SessionKeyEntry[] = [];
@@ -119,8 +172,9 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
     }
     const rows = assistantRows(chain, server);
     // Nothing on the chain does not mean that nothing is connected.
-    if (down && rows.length === 0) throw down;
-    return { rows, server };
+    if (down && rows.length === 0) throw down.error;
+    if (!askServer) return { rows, server, why: last };
+    return { rows, server, why: down ? whyNot(down.error, down.ranOut) : undefined, ranOut: down?.ranOut };
   };
 
   const show = () =>
@@ -134,6 +188,8 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
       const askServer = list!.server !== null;
       const now = await read(askServer);
       setList(now);
+      // Its token ran out: the page says so, and asks nothing yet.
+      if (now.ranOut) return;
       // The server can stop naming a key. The key that was asked about is then
       // still the one to turn off.
       const listed = row.key ? now.rows.find((r) => r.key === row.key) : undefined;
@@ -156,13 +212,13 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
       if (!confirm(question)) return;
       if (key) {
         const { revokeServerKey } = await import("../lib/connect/serverKeys");
-        await revokeServerKey(keys!, withMasterKey, key, profile.chainId);
+        await revokeServerKey(keys!, withOwnerKey, key, profile.chainId);
       }
       // Without the server, only the key is off.
       let ended = now.server !== null;
       if (id !== null) {
         try {
-          await endConnection(base, token.current!, id);
+          await endConnection(await checkedServer(), token.current!, id);
         } catch (e) {
           // The key is off; say that, and what is not known.
           if (!key) throw e;
@@ -173,9 +229,9 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
       // A row without a connection at the server ends with its key.
       const left = ended || current.id === null ? [] : [{ ...current, key: null, validUntil: null }];
       const rows = now.rows.flatMap((r) => (sameRow(r, current) ? left : key && r.key === key ? [] : [r]));
-      setList({ rows, server: now.server });
+      setList({ ...now, rows });
       // Best effort: the end has happened, whatever this read says.
-      await read(now.server !== null).then(setList, forget);
+      await read(now.server !== null, now.why).then(setList, forget);
     });
 
   return (
@@ -190,12 +246,15 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
             {error}
           </p>
         )}
+        {prompt}
         {note && (
           <p role="status" className="mt-3 font-semibold text-ink">
             {note}
           </p>
         )}
-        {list !== null && list.server === null && <p className="mt-3 text-clay-deep">{T.SERVER_NOT_REACHED}</p>}
+        {list !== null && list.server === null && (
+          <p className="mt-3 text-clay-deep">{list.why ?? T.SERVER_NOT_REACHED}</p>
+        )}
         {list !== null && list.server !== null && list.rows.some((r) => r.id === null) && (
           <p className="mt-3 text-clay-deep">{T.UNNAMED_KEY}</p>
         )}

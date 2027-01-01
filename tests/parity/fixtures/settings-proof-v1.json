@@ -1,0 +1,6 @@
+{
+  "description": "report_data of the server's proof for Settings: SHA-256('tr-settings-v1' || eph_pub) || nonce",
+  "eph_pub": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+  "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+  "report_data": "30be6bad7570f5b3df02b913d62422a13e4bbfef46b5692c1cf5be5d1e5971f50707070707070707070707070707070707070707070707070707070707070707"
+}

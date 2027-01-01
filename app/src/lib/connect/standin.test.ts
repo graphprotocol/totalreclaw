@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { x25519 } from "@noble/curves/ed25519";
-import { expectedReportData } from "./attestation";
+import { expectedReportData, settingsReportData } from "./attestation";
 import { concatBytes, toHex } from "./bytes";
 import { hasStandIn } from "./config";
-import { verifyStandIn } from "./standin";
+import { verifyStandIn, verifyStandInQuote } from "./standin";
 import { buildMockEnclave, MOCK_CS, MOCK_ENCLAVE_SECRET, MOCK_NONCE } from "./mock-enclave.test-util";
 
 describe("which builds take the stand-in proof", () => {
@@ -51,5 +51,18 @@ describe("verifyStandIn", () => {
     ["extra bytes", att(good + "00")],
   ])("refuses %s", (_name, response) => {
     expect(verifyStandIn(response, expect_)).toEqual({ ok: false, error: { code: "report-data-mismatch" } });
+  });
+});
+
+describe("verifyStandInQuote", () => {
+  const ephPub = x25519.getPublicKey(MOCK_ENCLAVE_SECRET);
+  const want = settingsReportData(ephPub, MOCK_NONCE);
+  const att = buildMockEnclave().att;
+  const quote = (data: Uint8Array) => toHex(concatBytes(new TextEncoder().encode("tr-dev-quote"), data));
+
+  it("accepts only the local server's quote over exactly this report_data", () => {
+    expect(verifyStandInQuote({ ...att, quote: quote(want) }, want).ok).toBe(true);
+    const other = settingsReportData(ephPub, new Uint8Array(32));
+    expect(verifyStandInQuote({ ...att, quote: quote(other) }, want)).toEqual({ ok: false, error: { code: "report-data-mismatch" } });
   });
 });

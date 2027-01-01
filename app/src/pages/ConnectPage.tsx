@@ -12,6 +12,7 @@ import { CHECKED_WORDS, ConfirmPhrase, PHRASE_WORDS, ShowPhrase } from "../compo
 import { useCrypto } from "../contexts/CryptoContext";
 import { getServerUrl } from "../lib/api";
 import { PrfUnsupportedError } from "../lib/auth/passkey";
+import { usePasskeyPress } from "../components/usePasskeyPress";
 import { runAttestationCheck } from "../lib/connect/check";
 import { connectProfileFor, mayReceiveOwnerKey, parseConnectFragment } from "../lib/connect/config";
 import { normalizeMnemonic } from "../lib/connect/bundle";
@@ -94,6 +95,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
   /** Saving the new vault failed: connecting without it is offered. */
   const [saveFailed, setSaveFailed] = useState(false);
   const { generatePhrase, bootstrap } = useCrypto();
+  const { ask, prompt } = usePasskeyPress();
   const checked = useRef<{
     enclave: VerifiedEnclave;
     target: ConnectTarget;
@@ -294,7 +296,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       // but never without saying that nothing was saved.
       setSaveFailed(false);
       try {
-        await bootstrap({ mnemonic: phrase, chainId: checked.current!.chainId });
+        await bootstrap({ mnemonic: phrase, chainId: checked.current!.chainId, ask });
       } catch (e) {
         if (e instanceof PrfUnsupportedError) return setView({ step: "new-ready", notSaved: true });
         setSaveFailed(true);
@@ -362,6 +364,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       <p className="mt-3 text-sm text-ink-muted">{T.howToEnd(name)}</p>
 
       {error && <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">{error}</p>}
+      {prompt}
 
       {view.step === "connecting" && (
         <p role="status" className="mt-8 text-center text-ink-muted">

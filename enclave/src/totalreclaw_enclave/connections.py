@@ -5,7 +5,8 @@ and "The operator".
 
 The owner signs a nonce of this server with the owner key and gets a token of five
 minutes that lists the connections of that vault and ends them. It opens nothing
-else. The operator signs each order on its own, action and vault included, with the
+else. The routes that the vault app calls for this are in ``connections_page.py``.
+The operator signs each order on its own, action and vault included, with the
 key of ``ENCLAVE_OPERATOR_ADDRESS``, and gets no keys and no memories by it. The
 orders are: stop a vault, lift the stop, and make an invitation code.
 
@@ -35,7 +36,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute
 
 from totalreclaw_enclave import connection_keys, invitations
-from totalreclaw_enclave.connect import Refused, SignatureChecks, answers, page_route
+from totalreclaw_enclave.connect import Refused, SignatureChecks, answers
 from totalreclaw_enclave.oauth.grants import end_connection, live_grants
 from totalreclaw_enclave.oauth.http import (
     JSON_MEDIA_TYPE,
@@ -64,7 +65,7 @@ logger = logging.getLogger(__name__)
 
 _SIGNATURE: Final = re.compile(r"0x[0-9a-fA-F]{130}")
 NONCE: Final = re.compile(r"[A-Za-z0-9_-]{62}")  # 46 bytes
-_TOKEN: Final = re.compile(r"Bearer ([A-Za-z0-9_-]{62})", re.IGNORECASE)
+_TOKEN: Final = re.compile(r"[A-Za-z0-9_-]{62}")
 _TOKEN_CODE_BYTES: Final = 20
 # Owners' checks that may wait, above it 503. The operator's checks have their own thread
 # and no such number, so what strangers send never turns an order away.
@@ -151,10 +152,9 @@ class Connections:
         token = _b64url(bytes.fromhex(account[2:]) + end.to_bytes(6, "big") + code)
         return {"v": 1, "token": token, "expires_in": SESSION_TTL_S}
 
-    def account_of(self, authorization: str) -> str:
+    def account_of(self, token: str) -> str:
         """The vault that a token is for. Raises ``Refused`` (401)."""
-        given = _TOKEN.fullmatch(authorization)
-        raw = _from_b64url(given[1]) if given is not None else b""
+        raw = _from_b64url(token) if _TOKEN.fullmatch(token) else b""
         account, end = "0x" + raw[:20].hex(), int.from_bytes(raw[20:26], "big")
         code = self._code("token", account, end)[:_TOKEN_CODE_BYTES]
         if not hmac.compare_digest(raw[26:], code) or end <= self._deps.clock.now():
@@ -333,6 +333,10 @@ async def _body(request: Request, **rules: Callable[[Any], bool]) -> dict[str, A
     raw = await read_body(request, MAX_BODY_BYTES)
     if raw is None:
         raise Refused(413, "too_large")
+    return _fields(raw, rules)
+
+
+def _fields(raw: bytes, rules: dict[str, Callable[[Any], bool]]) -> dict[str, Any]:
     try:
         body: Any = loads_json_strict(raw)
     except (ValueError, RecursionError):
@@ -359,34 +363,10 @@ def _is_version(value: Any) -> bool:
 
 
 def connections_subsystem() -> Subsystem:
+    """The operator's routes. Those of the vault app's Settings are in ``connections_page.py``."""
+
     def routes(settings: Settings, deps: Deps) -> Sequence[BaseRoute]:
         connections = Connections(settings, deps)
-
-        async def challenge(request: Request) -> Response:
-            await _body(request)
-            return JSONResponse(connections.challenge("owner"))
-
-        async def session(request: Request) -> Response:
-            body = await _body(
-                request,
-                v=_is_version,
-                owner=_text(_ACCOUNT),
-                nonce=_text(NONCE),
-                signature=_text(_SIGNATURE),
-            )
-            return JSONResponse(
-                await connections.session(body["owner"].lower(), body["nonce"], body["signature"])
-            )
-
-        def account_of(request: Request) -> str:
-            return connections.account_of(request.headers.get("authorization", ""))
-
-        async def listing(request: Request) -> Response:
-            return JSONResponse(await connections.list(account_of(request)))
-
-        async def end(request: Request) -> Response:
-            await connections.end(account_of(request), request.path_params["id"])
-            return Response(status_code=204)
 
         async def operator_challenge(request: Request) -> Response:
             await _body(request)
@@ -411,12 +391,7 @@ def connections_subsystem() -> Subsystem:
             body = await _body(request, v=_is_version, nonce=_text(NONCE), signature=_text(_SIGNATURE))
             return JSONResponse(await connections.invite(body["nonce"], body["signature"]))
 
-        page = settings.spa_origin
         return [
-            page_route("/connections/challenge", challenge, ["POST"], page),
-            page_route("/connections/session", session, ["POST"], page),
-            page_route("/connections", listing, ["GET"], page),
-            page_route("/connections/{id}", end, ["DELETE"], page),
             oauth_route(OPERATOR_CHALLENGE_PATH, answers(operator_challenge), methods=["POST"]),
             oauth_route(OPERATOR_PATH, answers(operate), methods=["POST"]),
             oauth_route(INVITATION_PATH, answers(invite), methods=["POST"]),

@@ -174,13 +174,13 @@ for the account. Sections 1 and 2 change as follows.
 
 Each connection has its own key. It is kept only with that connection and is
 deleted with it; the keys of the vault, which reading needs, are kept with the
-vault, without any key that an account knows. `GET /connections` gives each such
+vault, without any key that an account knows. The list of connections gives each such
 entry `"key": "0x…"`, the address that the owner removes on the chain.
 
 **A key that the chain does not take ends its connection.** At the first call of a
 connection after 5 minutes the server asks the chain whether its key is valid. If
 the key is turned off, ended by its date or not listed, the connection ends as by
-`DELETE /connections/{id}`: its tokens stop, its key is deleted, and with the last
+`end` in Settings: its tokens stop, its key is deleted, and with the last
 connection the keys of the vault. So turning a key off on the chain stops that
 assistant, for reading too, within 5 minutes, also when this server was not told.
 Without a usable answer of the chain a connection goes on for at most 1 hour after
@@ -233,24 +233,51 @@ Settings lists the connections of a vault and ends them. The server knows a
 vault by its account and computes the account from `owner`, so this does not
 depend on which key the bundle carries.
 
-Known limit: Settings does not check the server's proof before it talks to it,
-so what it shows is the server's word. The owner key stays in the browser. To
-be closed before invited users.
-All routes are under `https://<host>`, with CORS for the app's origin including
-the `Authorization` header and `DELETE`.
+**Settings checks the server first, as the connect page does.** It asks for a
+proof over a nonce of its own and applies the five checks of "The proof", with
+the same list of approved versions. Until they pass, it signs nothing for the
+server and sends nothing more. The signature and the token then go only sealed to
+the key of that proof, and only a sealed reply says that something happened. If
+the proof fails, Settings says that the server could not be checked; with server
+keys it still lists the keys of the chain and turns one off, which needs no server.
+
+With server keys, every failure of the server's part leaves that list: no answer,
+a refused or unsealed reply, and a passkey step that did not happen. A token of 5
+minutes or more that the server refuses is got again with the button, and the
+keys are listed meanwhile; a younger one that it refuses counts as a failure.
+
+**A refused passkey question** (both pages). A browser can refuse one that comes
+some seconds after the press that led to it. The page then shows "Continue with
+passkey", which asks in that press; what ran before stands: the checked proof,
+and on Settings the change that waits for its signature. The browser says the
+same for a question the user closed, so "Cancel" is there too.
+
+All routes are under `https://<host>`, with CORS for the app's origin.
 
 | Request | Answer |
 |---|---|
+| `GET /connections/proof?nonce=<base64url, 32 bytes>` | 200 `{"quote","event_log","compose_hash","os_image_hash","eph_pub","nonce"}`, as for a connect session. The quote's `report_data` is `SHA-256("tr-settings-v1" ‖ eph_pub) ‖ nonce`. 503: try again |
+| `GET /connections/collateral` | as `GET /connect/<cs>/collateral` |
 | `POST /connections/challenge` `{}` | 200 `{"v":1,"nonce":"<base64url, 22 to 64 characters, one use, 5 minutes>"}` |
-| `POST /connections/session` `{"v":1,"owner":"0x…","nonce":"…","signature":"0x…"}` | 200 `{"v":1,"token":"<base64url>","expires_in":300}`, else 401; 503 `{"error":"busy"}`: try again in a moment |
-| `GET /connections` with `Authorization: Bearer <token>` | 200 `{"connections":[{"id":"…","assistant":"grok","connected_at":<unix seconds>,"last_used_at":<unix seconds>}]}`, newest first, else 401. `last_used_at` is the last refresh of its token, up to an hour old |
-| `DELETE /connections/<id>` with the same header | 204; 404 if it is gone; else 401 |
+| `POST /connections/sealed` `{"client_pubkey","nonce","ciphertext"}` | 200 `{"nonce","ciphertext"}`, the sealed reply; 409 `{"error":"proof_again"}` if the message cannot be opened: check the server again |
 
-When a nonce was used for a vault, every older one is void for it.
+`eph_pub` is a key that the server makes when it starts and never stores. The
+sealing is that of "The way back" (`totalreclaw-pair-v2`) with
+`totalreclaw-settings-request-v1` as `sid`; the reply uses the same shared secret
+with `totalreclaw-settings-reply-v1` as `sid` and a new nonce. Inside:
+
+| Message | Reply |
+|---|---|
+| `{"v":1,"action":"session","owner":"0x…","nonce":"…","signature":"0x…"}` | `{"status":200,"token":"<base64url>","expires_in":300}`, else 401; 503 `busy`: try again in a moment |
+| `{"v":1,"action":"list","token":"…"}` | `{"status":200,"connections":[{"id":"…","assistant":"grok","connected_at":<unix seconds>,"last_used_at":<unix seconds>}]}`, newest first, else 401. `last_used_at` is the last refresh of its token, up to an hour old |
+| `{"v":1,"action":"end","token":"…","id":"…"}` | `{"status":204}`; 404 if it is gone; else 401 |
+
+A reply other than success is `{"status":<code>,"error":"<reason>"}`. When a nonce
+was used for a vault, every older one is void for it.
 
 `id` is 1 to 64 characters of base64url, `token` 22 to 64. Each `id` is listed
-once; the times are in seconds. A delete that worked answers 204, no other
-2xx. The signature is `0x` + r, s, v of the
+once; the times are in seconds. An end that worked replies 204, no other
+status. The signature is `0x` + r, s, v of the
 EIP-191 `personal_sign` of exactly these four lines, with `owner` in lowercase
 and `server` the `host` of the link, with its port if it has one:
 
@@ -259,7 +286,8 @@ and `server` the `host` of the link, with its port if it has one:
     owner: <owner address>
     nonce: <nonce>
 
-Vector: `tests/parity/fixtures/connections-signature-v1.json`.
+Vectors: `tests/parity/fixtures/connections-signature-v1.json` (the signature) and
+`settings-proof-v1.json` (the report_data).
 
 The server must:
 

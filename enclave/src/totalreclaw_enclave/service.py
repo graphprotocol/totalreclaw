@@ -8,6 +8,7 @@ from starlette.applications import Starlette
 
 from totalreclaw_enclave.connect import connect_subsystem
 from totalreclaw_enclave.connections import connections_subsystem
+from totalreclaw_enclave.connections_page import connections_page_subsystem
 from totalreclaw_enclave.deps import build_deps
 from totalreclaw_enclave.sealing import EnclaveSealer, sealing_subsystem
 from totalreclaw_enclave.subsystems import default_subsystems
@@ -33,6 +34,7 @@ def service_app(
         sealing_subsystem(sealer),
         *default_subsystems(),
         connect_subsystem(attestor),
+        connections_page_subsystem(attestor),
         connections_subsystem(),
     )
     return create_app(settings, deps, subsystems=parts)
