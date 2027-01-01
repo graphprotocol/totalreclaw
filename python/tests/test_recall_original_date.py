@@ -72,3 +72,9 @@ async def test_the_date_that_is_shown(inside, day):
     assert day in block
     if day != RECORD_DAY:
         assert f"({RECORD_DAY}" not in block and f"[{RECORD_DAY}" not in block
+
+
+@pytest.mark.parametrize("scope,carried", [("work", {"scope": "work"}), ("unspecified", None), (None, None)])
+async def test_a_search_result_carries_the_scope(scope, carried):
+    [found] = await _search({"scope": scope} if scope else {})
+    assert found.metadata == carried

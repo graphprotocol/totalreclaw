@@ -42,8 +42,8 @@ class Subsystem:
 
 
 def default_subsystems() -> tuple[Subsystem, ...]:
-    from totalreclaw_enclave.mcp.endpoint import mcp_subsystem
+    from totalreclaw_enclave.memory.subsystem import memory_subsystems
     from totalreclaw_enclave.oauth.routes import oauth_subsystem
     from totalreclaw_enclave.wellknown import SUBSYSTEM as WELLKNOWN
 
-    return (WELLKNOWN, oauth_subsystem(), mcp_subsystem())
+    return (WELLKNOWN, oauth_subsystem(), *memory_subsystems())

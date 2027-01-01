@@ -334,6 +334,50 @@ class TestExecuteRetype:
 
     @pytest.mark.asyncio
     @patch("totalreclaw.retype_setscope.build_and_send_userop_batch", new_callable=AsyncMock)
+    async def test_a_change_that_may_be_stored_is_not_reported_as_failed(self, mock_send, keys):
+        """Like pin: the caller must not read it as "nothing was changed"."""
+        from totalreclaw.userop import UserOpAmbiguousError
+
+        mock_send.side_effect = UserOpAmbiguousError("sent", fact_ids=["new"], hashes=["0x1"])
+        blob = _build_v1_blob(fact_id="old-fact-id", text="User lives in Lisbon", fact_type="claim")
+        with pytest.raises(UserOpAmbiguousError):
+            await execute_retype(
+                fact_id="old-fact-id",
+                new_type="preference",
+                keys=keys,
+                owner=OWNER,
+                relay=_build_relay_mock(keys, fact_id="old-fact-id", blob=blob),
+                eoa_private_key=EOA_PRIVATE_KEY,
+                eoa_address=EOA_ADDRESS,
+                sender=OWNER,
+            )
+
+    @pytest.mark.asyncio
+    @patch("totalreclaw.retype_setscope.build_and_send_userop_batch", new_callable=AsyncMock)
+    async def test_the_model_does_not_run_on_the_event_loop(self, mock_send, keys, monkeypatch):
+        import threading
+
+        mock_send.return_value = "0xfeed"
+        used = []
+        monkeypatch.setattr(
+            "totalreclaw.retype_setscope.get_embedding",
+            lambda _text: used.append(threading.get_ident()),
+        )
+        blob = _build_v1_blob(fact_id="old-fact-id", text="User lives in Lisbon", fact_type="claim")
+        await execute_retype(
+            fact_id="old-fact-id",
+            new_type="preference",
+            keys=keys,
+            owner=OWNER,
+            relay=_build_relay_mock(keys, fact_id="old-fact-id", blob=blob),
+            eoa_private_key=EOA_PRIVATE_KEY,
+            eoa_address=EOA_ADDRESS,
+            sender=OWNER,
+        )
+        assert used and used[0] != threading.get_ident()
+
+    @pytest.mark.asyncio
+    @patch("totalreclaw.retype_setscope.build_and_send_userop_batch", new_callable=AsyncMock)
     async def test_retype_returns_error_on_missing_fact(self, mock_send, keys):
         relay = _build_relay_mock(
             keys, fact_id="missing", blob="", fetch_returns_null=True

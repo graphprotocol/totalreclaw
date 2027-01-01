@@ -1,0 +1,257 @@
+"""The whole service on this machine, from a host's first request to a restart. Made-up vaults only.
+
+    PYTHONPATH=src:../python/src python -m tests.local_run
+
+The server is a real process with the real embedding model. The host is the MCP
+SDK with its own sign-in client (discovery, registration, PKCE, refresh). The
+memory service and the chain are ``tests/fake_relay.py``, with a block every few
+seconds; the connect page is ``tests/connect_page.py``. Nothing leaves the
+machine, except that the model is downloaded when it is not in the cache.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+from mcp import Client
+from mcp.client.auth import OAuthClientProvider
+from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
+
+from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, send_keys
+from tests.fake_relay import FakeRelay, account_of
+from totalreclaw_enclave.attestation import DEV_QUOTE_PREFIX
+from totalreclaw_enclave.oauth.policy import GROK_REDIRECT_URIS
+
+# The chain node has no setting, so that no start can move it: changed here, in the process only.
+LAUNCH = """
+import sys
+from totalreclaw import userop
+userop._CHAIN_RPCS[100] = sys.argv.pop(1)
+from totalreclaw_enclave.__main__ import main
+raise SystemExit(main())
+"""
+
+
+class Server:
+    def __init__(self, folder: Path, relay: FakeRelay) -> None:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        self.url = f"http://127.0.0.1:{port}"
+        self.log = folder / "server.log"
+        self._relay = relay
+        kept = {k: v for k, v in os.environ.items() if not k.startswith(("TOTALRECLAW_", "ENCLAVE_"))}
+        self._env = {
+            **kept,
+            "ENCLAVE_ENV": "dev",
+            "ENCLAVE_PUBLIC_URL": self.url,
+            "ENCLAVE_PORT": str(port),
+            "ENCLAVE_DB_PATH": str(folder / "enclave.sqlite3"),
+            "ENCLAVE_RELAY_URL": relay.url,
+            "ENCLAVE_ALLOW_OWNER_EOA": "1",
+        }
+
+    @contextlib.contextmanager
+    def running(self) -> Iterator[subprocess.Popen[bytes]]:
+        with self.log.open("ab") as log:
+            process = subprocess.Popen(
+                [sys.executable, "-c", LAUNCH, self._relay.url + "/rpc"],
+                env=self._env,
+                stdout=log,
+                stderr=log,
+            )
+        try:
+            self._wait(process)
+            yield process
+        finally:
+            began = time.monotonic()
+            process.send_signal(signal.SIGTERM)
+            code = process.wait(60)
+            say(f"server stopped with code {code} after {time.monotonic() - began:.1f} s")
+
+    def _wait(self, process: subprocess.Popen[bytes]) -> None:
+        for _ in range(300):
+            if process.poll() is not None:
+                raise SystemExit(self.log.read_text()[-2000:])
+            with contextlib.suppress(httpx.TransportError):
+                if httpx.get(self.url + "/healthz").status_code == 200:
+                    return
+            time.sleep(0.1)
+        raise SystemExit("the server does not answer")
+
+
+class Host:
+    """A chat app of one user. It keeps its tokens, as a real one does."""
+
+    def __init__(self, url: str, phrase: str) -> None:
+        self._url, self._phrase = url, phrase
+        self.signed_in = 0
+        self.tokens: OAuthToken | None = None
+        self._registered: OAuthClientInformationFull | None = None
+        self._callback: dict[str, list[str]] = {}
+        self._auth = OAuthClientProvider(
+            url + "/mcp",
+            OAuthClientMetadata(
+                redirect_uris=[GROK_REDIRECT_URIS[0]],  # type: ignore[list-item]
+                token_endpoint_auth_method="none",
+                client_name="local run",
+            ),
+            self,
+            redirect_handler=self._browser,
+            callback_handler=self._code,
+        )
+
+    async def get_tokens(self) -> OAuthToken | None:
+        return self.tokens
+
+    async def set_tokens(self, tokens: OAuthToken) -> None:
+        self.tokens = tokens
+
+    async def get_client_info(self) -> OAuthClientInformationFull | None:
+        return self._registered
+
+    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        self._registered = client_info
+
+    async def _browser(self, address: str) -> None:
+        self.signed_in += 1
+        await asyncio.to_thread(self._visit, address)
+
+    def _visit(self, address: str) -> None:
+        """The user's browser. It keeps the cookie, which needs https anywhere but here."""
+        with httpx.Client(base_url=self._url) as http:
+            opened = http.get(address)
+            assert opened.status_code == 302, opened.text
+            cookie = opened.headers["set-cookie"].split(";", 1)[0]
+            path = send_keys(
+                http, opened.headers["location"], bundle_of(self._phrase), prefix=DEV_QUOTE_PREFIX
+            )
+            back = http.get(path, headers={"cookie": cookie})
+        assert back.status_code == 302, back.text
+        self._callback = parse_qs(urlsplit(back.headers["location"]).query)
+
+    async def _code(self) -> Any:
+        from mcp.client.auth import AuthorizationCodeResult
+
+        found = {name: values[0] for name, values in self._callback.items()}
+        return AuthorizationCodeResult(**found)
+
+    def expire(self) -> str:
+        """The access token ran out meanwhile. Returns it."""
+        assert self.tokens is not None
+        self._auth.context.token_expiry_time = 1
+        return self.tokens.access_token
+
+    @contextlib.asynccontextmanager
+    async def open(self, mode: str) -> AsyncIterator[Client]:
+        async with Client(self._url + "/mcp", auth=self._auth, mode=mode) as client:  # type: ignore[arg-type]
+            yield client
+
+
+def say(text: str) -> None:
+    print(text, flush=True)
+
+
+async def call(client: Client, tool: str, **arguments: Any) -> dict[str, Any]:
+    began = time.monotonic()
+    result = await client.call_tool(f"totalreclaw_{tool}", arguments)
+    say(f"  {tool:<9} {time.monotonic() - began:5.1f} s")
+    assert result.structured_content is not None, result
+    return dict(result.structured_content)
+
+
+async def first_day(host: Host, mode: str, city: str, drink: str) -> None:
+    async with host.open(mode) as client:
+        assert len((await client.list_tools()).tools) == 10
+        assert (await call(client, "recall", query="What do you know about me?"))["count"] == 0
+        facts = [
+            {"text": f"User lives in {city} with two cats", "scope": "personal"},
+            {"text": f"User drinks {drink} after lunch", "type": "preference"},
+            {"text": "User is allergic to peanuts", "scope": "health"},
+        ]
+        saved = await call(client, "remember", facts=facts)
+        assert saved["stored_count"] == 3, saved
+        ids = [one["memory_id"] for one in saved["results"]]
+        # No word in common: only the real model finds it.
+        found = await call(client, "recall", query="favourite beverage")
+        assert drink in found["memories"][0]["text"], found
+        pinned = await call(client, "pin", memory_id=ids[2])
+        assert (await call(client, "forget", memory_id=pinned["memory_id"]))["refused"] == "pinned_forget"
+        assert (await call(client, "forget", memory_id=ids[1]))["deleted"] is True
+        card = await call(client, "remember", facts=[{"text": "My card is 4111 1111 1111 1111"}])
+        assert card["results"][0]["refused"] == "sensitive"
+        texts = [memory["text"] for memory in (await call(client, "export"))["memories"]]
+        assert sorted(texts) == sorted([facts[0]["text"], facts[2]["text"]]), texts
+        assert (await call(client, "status"))["memories_used_this_month"] >= 3
+
+
+async def next_day(host: Host, mode: str, city: str, drink: str) -> None:
+    """After a restart: the same connection, the same memories, and the forgotten fact stays away."""
+    before = host.expire()
+    async with host.open(mode) as client:
+        [home] = [
+            memory["text"]
+            for memory in (await call(client, "recall", query="home town"))["memories"]
+            if "lives in" in memory["text"]
+        ]
+        assert city in home
+        again = await call(client, "remember", facts=[{"text": f"User drinks {drink} after lunch"}])
+        assert again["results"][0]["refused"] == "restates_forgotten", again
+    assert host.signed_in == 1 and host.tokens is not None
+    assert host.tokens.access_token != before, "the host refreshed its token"
+
+
+def memory_of(process: subprocess.Popen[bytes]) -> int:
+    status = Path(f"/proc/{process.pid}/status").read_text()
+    return int(status.split("VmRSS:")[1].split()[0]) // 1024
+
+
+async def run(folder: Path) -> None:
+    relay = FakeRelay(mine_delay=3.0)
+    server = Server(folder, relay)
+    hosts = [
+        (Host(server.url, PHRASE_A), "2026-07-28", "Lisbon", "espresso"),
+        (Host(server.url, PHRASE_B), "legacy", "Oslo", "green tea"),
+    ]
+    for name, day in (("first day", first_day), ("after a restart", next_day)):
+        say(name)
+        with server.running() as process:
+            await asyncio.gather(*(day(*host) for host in hosts))
+            say(f"server memory: {memory_of(process)} MB")
+    accounts = {account_of(PHRASE_A), account_of(PHRASE_B)}
+    assert relay.mixed == [], relay.mixed
+    assert set(relay.signed_out) == accounts, "every session is signed out at the end"
+    log = server.log.read_text().lower()
+    for secret in ("lisbon", "oslo", "espresso", "peanuts", "4111", *(account[2:] for account in accounts)):
+        assert secret not in log, secret
+    levels = [json.loads(line).get("level") for line in log.splitlines() if line.startswith("{")]
+    say(
+        f"log: {len(levels)} lines, {sum(level in ('warning', 'error') for level in levels)} warnings or errors"
+    )
+    relay.close()
+    say("all good")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as name:
+        folder = Path(name)
+        try:
+            asyncio.run(run(folder))
+        except BaseException:
+            if (folder / "server.log").exists():
+                say((folder / "server.log").read_text()[-4000:])
+            raise

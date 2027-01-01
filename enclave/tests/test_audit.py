@@ -71,6 +71,7 @@ async def test_rejects_denied_or_malformed_keys(db: Database, clock: FixedClock,
         "0x" + "ab" * 32,  # private-key shape
         VAULT_A,  # an address in details defeats vault_hash
         "a" * 24,  # 24-char alnum run
+        "3f2504e0-4f89-41d3-9a0c-0305e82c3301",  # the id of a memory
         '{"k":"v"}',
         "x" * 65,
         "line\nbreak",

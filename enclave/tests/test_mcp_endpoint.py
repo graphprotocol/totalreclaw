@@ -14,6 +14,7 @@ import dataclasses
 import io
 import json
 import os
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ from tests.mcp_support import (
     modern_body,
     modern_headers,
 )
+from tests.oauth_support import SEALER
 from tests.support import FAKE_TOKEN, MEMORY_TEXT, VAULT_A, VAULT_B, staging_env
 from totalreclaw_enclave import __version__
 from totalreclaw_enclave.attestation import DevAttestor
@@ -57,6 +59,7 @@ from totalreclaw_enclave.mcp.instructions import INSTRUCTIONS
 from totalreclaw_enclave.mcp.limits import CallLimit
 from totalreclaw_enclave.mcp.registry import ToolCall, ToolRegistry, ToolSpec
 from totalreclaw_enclave.mcp.server import build_mcp_server
+from totalreclaw_enclave.memory.subsystem import memory_subsystems
 from totalreclaw_enclave.sealing import DevRootProvider
 from totalreclaw_enclave.service import service_app
 from totalreclaw_enclave.settings import Settings, load_settings
@@ -303,10 +306,10 @@ def test_tools_list_is_identical_in_both_eras(client: TestClient) -> None:
 def test_default_app_serves_the_golden_tool_list_in_both_eras(
     dev_settings: Settings, clock: FixedClock
 ) -> None:
-    """The shipped tool set, pinned (ENC-4: none). After changing the tools, ENC-7
-    regenerates the fixture: UPDATE_GOLDEN=1 python -m pytest tests/test_mcp_endpoint.py -k golden"""
-    deps = build_deps(dev_settings, clock=clock, token_resolver=FakeTokenResolver())
-    app = create_app(dev_settings, deps, subsystems=(WELLKNOWN, mcp_subsystem()))
+    """The shipped tool set, pinned. After a change:
+    UPDATE_GOLDEN=1 python -m pytest tests/test_mcp_endpoint.py -k golden"""
+    deps = build_deps(dev_settings, clock=clock, token_resolver=FakeTokenResolver(), sealer=SEALER)
+    app = create_app(dev_settings, deps, subsystems=(WELLKNOWN, *memory_subsystems()))
     with TestClient(app, base_url=dev_settings.public_url) as client:
         legacy = rpc(client.post("/mcp", json=legacy_body("tools/list"), headers=legacy_headers()))["result"]
         modern = rpc(
@@ -316,6 +319,10 @@ def test_default_app_serves_the_golden_tool_list_in_both_eras(
     if os.environ.get("UPDATE_GOLDEN") == "1":
         GOLDEN.write_text(json.dumps(legacy["tools"], indent=2, sort_keys=True) + "\n", encoding="utf-8")
     assert legacy["tools"] == json.loads(GOLDEN.read_text(encoding="utf-8"))
+    assert (
+        len(json.dumps(legacy["tools"], ensure_ascii=False)) < 20_000
+    )  # every chat of every host pays for it
+    assert not re.search("confirm_token|allow_sensitive", json.dumps(legacy["tools"]))
 
 
 def test_tools_call_reaches_the_handler_with_the_grant_in_both_eras(client: TestClient) -> None:

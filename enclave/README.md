@@ -94,6 +94,17 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 - `GET` and `DELETE` get `405`; a body over 1 MiB gets `413`; another `Host` or `Origin` is refused.
 - A body that is not complete after 15 seconds of waiting gets `408`, on every route. More than 8 open requests of one connection, or 128 in total, get `503`. The server itself has no time limit for request headers: the proxy in front of it must have one.
 
+## Memory tools
+
+`memory/` has the ten tools of `/mcp` (`tools.py`, texts in `descriptions.py`). `tests/fixtures/tools-list.golden.json` pins the list; `UPDATE_GOLDEN=1` writes it again.
+
+- **One client per vault** (`sessions.py`). A tool gets the session of the vault that its token names; nothing in the process is "the current account". A session ends after 30 minutes without use, or when the vault has no keys, is stopped or was connected again. Then the client signs out and the client library drops what it holds for the account. That waits while a write is not settled.
+- **Local files** of a vault are in `vaults/<vault hash>` beside the database, mode 0700, and are deleted with its keys. A vault without keys does not wait for the outcome of a write, and a lost write of it is not sent again.
+- **No yes from a host.** What only the user may decide (sensitive data, a change of a pinned memory, a forgotten fact) is refused, never asked (`refusals.py`). The answer says what the user can do and where. The log gets the numbers by reason.
+- **`totalreclaw_remember`** (`remember.py`) makes the checks of the Hermes tool in the same order. `tests/parity/fixtures/remember-cases-v1.json` is run against both.
+- **Errors** (`answers.py`) are fixed sentences, never the text of an exception.
+- **Tests** use the real client library against `tests/fake_relay.py`: sign-in, plan, bundler, chain and subgraph on this machine. `PYTHONPATH=src:../python/src python -m tests.local_run` starts the service as its own process with the real model and connects two users with the MCP SDK.
+
 ## Sign-in
 
 `oauth/` is the OAuth 2.1 server for hosts that connect to `/mcp`: authorization code with PKCE (S256), public clients only.
