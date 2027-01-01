@@ -200,6 +200,17 @@ async function connected(who, verifier, label) {
     }),
   });
   check(`${label}: the assistant gets its tokens`, response.ok);
+  return response.ok ? (await response.json()).refresh_token : undefined;
+}
+
+/** True while the assistant can go on with its sign-in; the next token replaces the one given. */
+async function stillSignedIn(grant) {
+  const response = await fetch(`${ENCLAVE}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: grant, client_id: CLIENT_ID }),
+  });
+  return response.ok;
 }
 
 /** The keys that the account lists on the chain. */
@@ -228,10 +239,11 @@ try {
   check("new vault: and that it stays, with the new key", await seen(first.page, `This upgrade stays. ${NEW_KEY}`));
   check("new vault: nothing is on the chain before the agreement", relay.seen.operations.length === 0);
   await press(first.page, "Connect");
-  await connected(first, verifier, "new vault");
+  const olderGrant = await connected(first, verifier, "new vault");
   check("new vault: one operation, and it succeeded", relay.seen.operations.length === 1 && relay.seen.operations[0].success);
   const account = await accountOf(relay.seen.owners.at(-1));
-  check("new vault: the account lists one key", (await keysOf(account)).length === 1);
+  const [olderKey, ...more] = await keysOf(account);
+  check("new vault: the account lists one key", olderKey !== undefined && more.length === 0);
 
   // 2. The same vault with its passkey: upgraded already, asked for the key only.
   verifier = await startSignIn(first.page);
@@ -239,8 +251,29 @@ try {
   check("passkey: the new key is asked for", await seen(first.page, NEW_KEY, 60_000));
   check("passkey: no upgrade is spoken of", !(await seen(first.page, UPGRADE, 1_000)));
   await press(first.page, "Connect");
-  await connected(first, verifier, "passkey");
-  check("passkey: the account lists two keys", (await keysOf(account)).length === 2);
+  const newerGrant = await connected(first, verifier, "passkey");
+  const both = await keysOf(account);
+  check("passkey: the account lists two keys", both.length === 2);
+
+  // Settings: turning one connection off ends that one and no other. The list
+  // has the newest first, so the second Disconnect is the older connection.
+  await first.page.goto(`${APP_URL}/`);
+  const settings = first.page.locator('a[href="/settings"]');
+  await settings.or(first.page.getByRole("button", { name: "Unlock with passkey" })).first().waitFor({ timeout: 60_000 });
+  if (!(await settings.count())) await press(first.page, "Unlock with passkey");
+  await settings.first().click({ timeout: 60_000 });
+  await press(first.page, "Show connected assistants");
+  check("Settings: lists both connections", await seen(first.page, "Connected to Grok"));
+  const buttons = first.page.getByRole("button", { name: "Disconnect", exact: true });
+  check("Settings: one Disconnect for each", (await buttons.count()) === 2);
+  first.page.on("dialog", (dialog) => void dialog.accept());
+  await buttons.nth(1).click();
+  check("Settings: says it is disconnected", await seen(first.page, "Disconnected Grok.", 90_000));
+  const left = await keysOf(account);
+  check("Settings: the chain no longer lists the older key, and still lists the newer", left.length === 1 &&
+    left[0].key !== olderKey.key && both.some((e) => e.key === left[0].key));
+  check("Settings: the older assistant is signed out", !(await stillSignedIn(olderGrant)));
+  check("Settings: the newer assistant goes on", await stillSignedIn(newerGrant));
 
   // 3. A typed phrase whose account is of the old kind.
   const second = await person();
