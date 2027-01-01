@@ -21,6 +21,9 @@ import type { VerifiedServer } from "./types";
 const REQUEST_SID = "totalreclaw-settings-request-v1";
 const REPLY_SID = "totalreclaw-settings-reply-v1";
 
+/** How long the server takes its token (`expires_in`). */
+export const TOKEN_LIFE_MS = 300_000;
+
 export interface Connection {
   id: string;
   /** From the page's own list; null for an assistant it does not know. */

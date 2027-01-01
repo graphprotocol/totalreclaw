@@ -24,6 +24,7 @@ import {
   endConnection,
   listConnections,
   openConnections,
+  TOKEN_LIFE_MS,
   type AssistantRow,
   type Connection,
   type SessionKeyEntry,
@@ -62,6 +63,8 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const token = useRef<string | null>(null);
+  /** When the token was got, by this device's clock. */
+  const tokenSince = useRef(0);
   /** The server once its proof passed. */
   const proven = useRef<VerifiedServer | null>(null);
   /** A key was seen on the chain: "no key list" is then not an answer. */
@@ -117,13 +120,20 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
     if (askServer) {
       try {
         const checked = await checkedServer();
-        token.current ??= await openConnections(checked, withMasterKey);
+        if (token.current === null) {
+          token.current = await openConnections(checked, withMasterKey);
+          tokenSince.current = Date.now();
+        }
         server = await listConnections(checked, token.current);
       } catch (e) {
-        // An expired token is asked for again by the button; other failures of
-        // the server leave the chain, where there is one.
-        if (!withServerKeys || !(e instanceof ConnectionsError) || e.failure === "expired") throw e;
-        down = e;
+        // A token that ran out is got again by the button. Other failures of the
+        // server leave the chain, where there is one; so does a server that
+        // refuses a token still in its time, which would else hide the keys.
+        const ranOut = token.current !== null && Date.now() - tokenSince.current >= TOKEN_LIFE_MS;
+        if (!withServerKeys || !(e instanceof ConnectionsError) || (e.failure === "expired" && ranOut)) throw e;
+        down = e.failure === "expired" ? new ConnectionsError("failed") : e;
+        token.current = null;
+        proven.current = null;
       }
     }
     let chain: SessionKeyEntry[] = [];

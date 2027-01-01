@@ -235,6 +235,8 @@ server and sends nothing more. The signature and the token then go only sealed t
 the key of that proof, and only a sealed reply says that something happened. If
 the proof fails, Settings says that the server could not be checked; with server
 keys it still lists the keys of the chain and turns one off, which needs no server.
+The same holds for a server that refuses a token of less than 5 minutes: only an
+older token is got again with the button.
 
 All routes are under `https://<host>`, with CORS for the app's origin.
 

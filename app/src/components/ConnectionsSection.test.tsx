@@ -355,6 +355,61 @@ describe("assistants with their own server key", () => {
     expect(server.left()).toEqual([KEYED]);
   });
 
+  // Neither a reply without the seal nor a server that refuses its own token
+  // may keep the keys of the chain out of sight.
+  const ALWAYS_409 = () => new Response("{}", { status: 409 });
+  it.each<[string, Parameters<typeof mockConnections>[1]]>([
+    ["a 409 to every sealed request", { session: ALWAYS_409, list: ALWAYS_409 }],
+    ["a 401 to every list", { list: () => ({ status: 401 }) }],
+  ])("lists and turns off the keys of the chain despite %s", async (_name, answers) => {
+    await openKeyed([KEYED], answers);
+    expect(text()).toContain(T.serverKey(KEY));
+    expect(text()).toContain(T.SERVER_NOT_REACHED);
+    expect(text()).not.toContain(T.SHOW_AGAIN);
+    await press(T.DISCONNECT);
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, h.withMasterKey, KEY, 100);
+    expect(text()).toContain(T.savingStopped(T.serverKey(KEY)));
+  });
+
+  // The list is read again before the question, so a server can take the
+  // first one and refuse the next.
+  it.each<[string, () => { status: number } | Response]>([
+    ["a sealed 401", () => ({ status: 401 })],
+    ["a plain 409", ALWAYS_409],
+  ])("turns the key off although the next list gets %s", async (_name, refusal) => {
+    let refuse = false;
+    await openKeyed([KEYED], { list: () => (refuse ? refusal() : { status: 200, connections: [KEYED] }) });
+    refuse = true;
+    await press(T.DISCONNECT);
+    expect(h.revokeServerKey).toHaveBeenCalledWith(h.vaultKeys, h.withMasterKey, KEY, 100);
+    expect(text()).toContain(T.savingStopped(T.serverKey(KEY)));
+    expect(text()).not.toContain(T.SHOW_AGAIN);
+  });
+
+  it("asks for the button again for a token that is five minutes old, and checks the server anew", async () => {
+    let refuse = false;
+    const server = await openKeyed([KEYED], {
+      list: () => (refuse ? { status: 401 } : { status: 200, connections: [KEYED] }),
+    });
+    const later = Date.now() + 301_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    refuse = true;
+    await press(T.DISCONNECT);
+    expect(text()).toContain(T.SHOW_AGAIN);
+    expect(h.revokeServerKey).not.toHaveBeenCalled();
+    refuse = false;
+    await press(T.SHOW_CONNECTIONS);
+    expect(text()).toContain("Connected to Grok");
+    expect(server.calls.filter((c) => c.url.includes("/connections/proof?"))).toHaveLength(2);
+  });
+
+  it("with no key on the chain, a server that refuses its own token is a failure", async () => {
+    chain = [];
+    await openKeyed([KEYED], { list: () => ({ status: 401 }) });
+    expect(text()).toContain(T.CONNECTIONS_FAILED);
+    expect(text()).not.toContain(T.NO_CONNECTIONS);
+  });
+
   it("shows a key the server does not name, and revokes it without a server call", async () => {
     chain = [KEY, OTHER];
     const server = await openKeyed();
