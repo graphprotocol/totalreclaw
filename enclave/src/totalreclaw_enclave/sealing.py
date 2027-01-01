@@ -8,7 +8,7 @@ by ``totalreclaw_core.SealingKeyring`` (Rust). Its keys are derived from one
   The value is public, so anything sealed under it is readable by anyone.
   It is refused unless ``ENCLAVE_ENV=dev``.
 * ``DstackRootProvider`` (``kind = "dstack-kms"``): a key that the key service of
-  dstack gives to this program only. ``ENCLAVE_ENV=staging`` only.
+  dstack gives to each approved version of this program. ``ENCLAVE_ENV=staging`` only.
 * The NEAR MPC CKD provider (``kind = "ckd"``) for prod (ENC-11, which also
   extends ``root_provider_for``).
 
