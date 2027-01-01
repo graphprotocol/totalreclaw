@@ -24,7 +24,7 @@ from starlette.routing import BaseRoute, Mount, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from totalreclaw_enclave import __version__
-from totalreclaw_enclave.deps import Deps, build_deps
+from totalreclaw_enclave.deps import Deps, NotConfiguredError, build_deps
 from totalreclaw_enclave.settings import Settings
 from totalreclaw_enclave.subsystems import Subsystem, default_subsystems
 
@@ -177,6 +177,8 @@ def create_app(
     subsystems: Sequence[Subsystem] | None = None,
 ) -> Starlette:
     deps = deps if deps is not None else build_deps(settings)
+    if settings.env != "dev" and deps.sealer is None:
+        raise NotConfiguredError("outside ENCLAVE_ENV=dev the app needs a sealer")
     chosen = tuple(subsystems) if subsystems is not None else default_subsystems()
 
     names = [s.name for s in chosen]

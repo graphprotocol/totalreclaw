@@ -1,0 +1,69 @@
+"""``python -m totalreclaw_enclave`` wires sealing (ENC-3).
+
+The entry point refuses to boot without a root provider (staging and prod
+until ENC-11), registers the sealing subsystem first, and keys the audit
+``vault_hash`` from the root. ``uvicorn.run`` is replaced so no server starts.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from starlette.applications import Starlette
+from starlette.testclient import TestClient
+
+from tests.support import VAULT_A, staging_env
+from totalreclaw_enclave import __main__ as entry
+from totalreclaw_enclave.audit import unkeyed_vault_hash
+from totalreclaw_enclave.deps import Deps
+from totalreclaw_enclave.sealing import DevRootProvider, EnclaveSealer
+
+
+@pytest.fixture(autouse=True)
+def _no_client_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TOTALRECLAW_SERVER_URL")  # set by conftest.py; the service refuses it
+
+
+def test_main_refuses_to_boot_with_a_client_setting(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TOTALRECLAW_RECOVERY_PHRASE", "SENTINELVALUE")
+    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: pytest.fail("uvicorn must not start"))
+    assert entry.main() == 2
+    err = capsys.readouterr().err
+    assert "TOTALRECLAW_RECOVERY_PHRASE" in err and "SENTINELVALUE" not in err
+
+
+def test_main_refuses_to_boot_without_a_root_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name, value in staging_env(tmp_path).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: pytest.fail("uvicorn must not start"))
+    assert entry.main() == 2
+    assert "ENC-11" in capsys.readouterr().err
+    assert not (tmp_path / "staging.sqlite3").exists()
+
+
+def test_main_wires_the_sealer_and_keys_the_audit_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], restore_logging: None
+) -> None:
+    monkeypatch.setenv("ENCLAVE_DB_PATH", str(tmp_path / "main.sqlite3"))
+    started: list[Starlette] = []
+    monkeypatch.setattr(entry.uvicorn, "run", lambda app, **_kwargs: started.append(app))
+    assert entry.main() == 0
+    (app,) = started
+    deps: Deps = app.state.deps
+    sealer = deps.require_sealer()
+    assert isinstance(sealer, EnclaveSealer) and sealer.root_kind == "dev"
+    assert isinstance(deps.require_root_provider(), DevRootProvider)
+    with TestClient(app):
+        assert sealer.ready
+        root_id = sealer.root_id()
+        assert deps.audit.vault_hash(VAULT_A) == sealer.vault_hash(VAULT_A) != unkeyed_vault_hash(VAULT_A)
+    assert not sealer.ready
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    (ready,) = [line for line in lines if line["msg"] == "sealing.ready"]
+    assert ready["fields"] == {"root_kind": "dev", "root_id": root_id}

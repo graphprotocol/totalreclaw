@@ -163,6 +163,13 @@ _V1_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (vault_id, month)
     ) STRICT
     """,
+    # enclave_root: the public id of the root that this database belongs to. One row.
+    """
+    CREATE TABLE IF NOT EXISTS enclave_root (
+        only    INTEGER NOT NULL PRIMARY KEY CHECK (only = 1),
+        root_id TEXT    NOT NULL CHECK (length(root_id) = 16)
+    ) STRICT
+    """,
     # audit_log — never plaintext, tokens or keys (writer: totalreclaw_enclave.audit).
     # No FK: audit rows outlive an unpaired vault; vault_hash is not the vault id.
     """

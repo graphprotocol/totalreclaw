@@ -4,10 +4,10 @@
 ``Subsystem.routes`` / ``Subsystem.lifespan`` factory. Later leaves add
 fields with defaults (never reorder existing ones).
 
-``RootProvider`` and ``Sealer`` are typed placeholders: ENC-2 ships no
-implementation and no caller. ENC-3 owns their final shape (it may extend
-these Protocols in its PR), ships the dev root provider and the sealer, and
-passes them to ``build_deps``; ENC-11 adds the CKD root provider.
+``RootProvider`` and ``Sealer`` are the sealing interfaces. ENC-3 implements
+them in ``totalreclaw_enclave.sealing`` (``DevRootProvider``,
+``EnclaveSealer``) and ``__main__`` passes them to ``build_deps``; ENC-11 adds
+the CKD root provider.
 
 ``create_app`` calls every ``routes(settings, deps)`` factory before the
 lifespan runs, so ``Deps`` exists before any root does. A ``Sealer`` (and a
@@ -40,11 +40,13 @@ class RootProvider(Protocol):
 
     ``kind`` is ``"dev"`` (deterministic test root, ``ENCLAVE_ENV=dev`` only;
     ENC-3) or ``"ckd"`` (NEAR MPC CKD; ENC-11). The root lives in memory only.
+    ``get_root`` returns a fresh ``bytearray`` on every call; the caller copies
+    it into ``totalreclaw_core.SealingKeyring``, which overwrites it in place.
     """
 
     kind: str
 
-    async def get_root(self) -> bytes: ...
+    async def get_root(self) -> bytearray: ...
 
 
 @runtime_checkable
@@ -52,8 +54,9 @@ class Sealer(Protocol):
     """XChaCha20-Poly1305 app sealing (spec §3.1; ENC-3).
 
     Per-vault key = HKDF(root, "tr-enclave-seal-v1" || vault_id); per-instance
-    key for ``connect_sessions.sealed_eph_priv``. ``open_*`` raises on any
-    AEAD failure (wrong root, tampered blob, wrong ``aad``).
+    key = HKDF(root, "tr-enclave-seal-v1" || "instance"). ``open_*`` raises
+    ``sealing.SealOpenError`` on any AEAD failure (wrong root, tampered blob,
+    wrong ``aad``).
     """
 
     def seal_for_vault(self, vault_id: str, plaintext: bytes, *, aad: bytes) -> bytes: ...
@@ -63,6 +66,10 @@ class Sealer(Protocol):
     def seal_for_instance(self, plaintext: bytes, *, aad: bytes) -> bytes: ...
 
     def open_for_instance(self, sealed: bytes, *, aad: bytes) -> bytes: ...
+
+    def row_mac(self, message: bytes) -> bytes: ...
+
+    def token_mac(self, message: bytes) -> bytes: ...
 
 
 @dataclass(frozen=True, slots=True)

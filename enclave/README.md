@@ -67,6 +67,17 @@ Relay and DataEdge are fixed per environment: dev and staging use the staging re
 
 The process also refuses to start while any `TOTALRECLAW_*` variable is set. Those settings belong to a personal install of the client; this service passes each setting to the client itself.
 
+## Sealing
+
+- **What is sealed.** Key bundles and conversation buffers are sealed with XChaCha20-Poly1305 (`sealing.py`). Every key comes from one 32-byte root that stays in Rust (`totalreclaw_core.SealingKeyring`).
+- **Roots.** `dev` uses a public constant, so anything sealed in `dev` is readable by anyone: use made-up vaults only. `staging` and `prod` do not start until the NEAR root provider is merged.
+- **Lifecycle.** `__main__` registers the `sealing` subsystem first. It loads the root before any other subsystem starts, writes an audit row with the root's public 16-hex `root_id`, and wipes the root at shutdown.
+- **Place.** Seal every value with `aad=aad_for(table, column, row_key)`, so that it opens only in its own row and column.
+- **One root per database.** The first start writes the `root_id` into the database. A start with another root stops.
+- **Clear columns.** A column that is not sealed is not protected by the seal next to it. Take the chain and the contract from the settings and the opened bundle, never from such a column.
+
+`SealingKeyring` is newer than the `totalreclaw-core` on PyPI. Build core from `rust/totalreclaw-core`, as CI does.
+
 ## MCP endpoint
 
 `POST /mcp` speaks MCP over Streamable HTTP, without sessions, in both protocol versions (2025-11-25 and 2026-07-28; `docs/specs/totalreclaw/mcp-dual-era.md` §6).
