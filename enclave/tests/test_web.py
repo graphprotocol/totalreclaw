@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Mount, Route
 from starlette.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 
 from tests.support import MEMORY_TEXT, SENTINELS, VAULT_A, staging_env
 from totalreclaw_enclave import __version__
@@ -20,7 +23,7 @@ from totalreclaw_enclave.logs import configure_logging
 from totalreclaw_enclave.sealing import DevRootProvider, EnclaveSealer
 from totalreclaw_enclave.settings import Settings, load_settings
 from totalreclaw_enclave.subsystems import Subsystem, default_subsystems
-from totalreclaw_enclave.web import create_app
+from totalreclaw_enclave.web import BodyDeadline, create_app
 from totalreclaw_enclave.wellknown import SUBSYSTEM as WELLKNOWN
 
 SPEC_4_1_KEYS = {
@@ -248,44 +251,38 @@ def test_route_template_comes_from_route_definitions(dev_settings: Settings, dep
     ]
 
 
-@pytest.mark.usefixtures("restore_logging")
-def test_mcp_sdk_streamable_http_mounts_as_a_subsystem(dev_settings: Settings, deps: Deps) -> None:
-    """Proves the ENC-4 extension point against the MCP SDK we depend on:
-    a Route whose endpoint is the SDK's ASGI app, plus a lifespan that runs
-    the session manager. ENC-2 ships no /mcp route; this probe is test-only."""
-    configure_logging("INFO", stream=io.StringIO())
-    from mcp.server import MCPServer
-    from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
-
-    server = MCPServer(name="probe")
-    server.streamable_http_app(stateless_http=True, json_response=True, host="0.0.0.0")
-    probe = Subsystem(
-        name="mcp-probe",
-        routes=lambda _s, _d: [Route("/mcp", StreamableHTTPASGIApp(server.session_manager))],
-        lifespan=lambda _s, _d: server.session_manager.run(),
-    )
-    app = create_app(dev_settings, deps, subsystems=(*default_subsystems(), probe))
-    initialize = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-11-25",
-            "capabilities": {},
-            "clientInfo": {"name": "enc2-test", "version": "0"},
-        },
-    }
-    with TestClient(app) as client:
-        response = client.post(
-            "/mcp",
-            json=initialize,
-            headers={"Accept": "application/json, text/event-stream"},
-        )
-    assert response.status_code == 200
-    assert response.json()["result"]["serverInfo"]["name"] == "probe"
-    assert "mcp-session-id" not in {k.lower() for k in response.headers}
-
-
 def test_build_deps_uses_settings_db_path(tmp_path: Path) -> None:
     settings = load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_DB_PATH": str(tmp_path / "x" / "e.sqlite3")})
     assert build_deps(settings).db.path == tmp_path / "x" / "e.sqlite3"
+
+
+def test_a_body_that_does_not_end_gets_408(dev_settings: Settings) -> None:
+    async def run() -> tuple[int, float]:
+        async def read_all(scope: Scope, receive: Receive, send: Send) -> None:
+            await Request(scope, receive).body()
+            await JSONResponse({})(scope, receive, send)
+
+        first = True
+
+        async def receive() -> Message:
+            nonlocal first
+            if first:
+                first = False
+                return {"type": "http.request", "body": b"{", "more_body": True}
+            await asyncio.sleep(60)
+            raise AssertionError("the deadline did not stop the read")
+
+        statuses: list[int] = []
+
+        async def send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                statuses.append(message["status"])
+
+        began = time.monotonic()
+        scope = {"type": "http", "method": "POST", "path": "/", "headers": []}
+        await BodyDeadline(read_all, seconds=0.05)(scope, receive, send)
+        [status] = statuses
+        return status, time.monotonic() - began
+
+    status, took = asyncio.run(run())
+    assert status == 408 and took < 5

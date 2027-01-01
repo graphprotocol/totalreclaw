@@ -18,13 +18,16 @@ and fetch the root lazily, never at construction.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from totalreclaw_enclave.audit import AuditLogger, VaultHasher, unkeyed_vault_hash
 from totalreclaw_enclave.clock import Clock, SystemClock
 from totalreclaw_enclave.db import Database
 from totalreclaw_enclave.errors import SafeMessageError
 from totalreclaw_enclave.settings import Settings
+
+if TYPE_CHECKING:
+    from totalreclaw_enclave.mcp.auth import TokenResolver
 
 
 class NotConfiguredError(SafeMessageError):
@@ -77,6 +80,8 @@ class Deps:
     audit: AuditLogger
     root_provider: RootProvider | None = None
     sealer: Sealer | None = None
+    # Access token -> vault for POST /mcp. None: every /mcp request gets 401.
+    token_resolver: TokenResolver | None = None
 
     def require_root_provider(self) -> RootProvider:
         if self.root_provider is None:
@@ -96,6 +101,7 @@ def build_deps(
     root_provider: RootProvider | None = None,
     sealer: Sealer | None = None,
     vault_hasher: VaultHasher = unkeyed_vault_hash,
+    token_resolver: TokenResolver | None = None,
 ) -> Deps:
     """Construct (not open) the process dependencies. ``create_app`` opens the DB.
 
@@ -111,4 +117,5 @@ def build_deps(
         audit=AuditLogger(db, clock, vault_hasher),
         root_provider=root_provider,
         sealer=sealer,
+        token_resolver=token_resolver,
     )
