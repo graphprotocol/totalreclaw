@@ -159,6 +159,7 @@ export function UnlockPage() {
     <div className="mt-4">
       {prompt}
       <textarea
+        disabled={busy}
         value={phrase}
         onChange={(e) => setPhrase(e.target.value)}
         rows={3}

@@ -572,6 +572,8 @@ describe("phrase recovery on a device with no vault", () => {
     await click("I already have one");
     await type(host.querySelector("textarea")!, A);
     await click("Restore & enrol passkey");
+    // What goes on is the phrase that was sent: the box cannot say otherwise.
+    expect(host.querySelector("textarea")!.disabled).toBe(true);
     await act(async () => {
       button("Continue with passkey").click();
       expect(question).toHaveBeenCalledTimes(2);
