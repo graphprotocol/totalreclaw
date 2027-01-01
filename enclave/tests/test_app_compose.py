@@ -19,7 +19,7 @@ from totalreclaw_enclave.settings import GNOSIS_CHAIN_ID, STAGING_RELAY_URL
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "deploy" / "staging.example.json"
 INIT = EXAMPLE.with_name("init.sh")
-EXAMPLE_HASH = "456a997244d20e1b5d34df043c04e305ff58ca5477f5ee1127b72100bc5d61c8"
+EXAMPLE_HASH = "a3aaaf23c5f71d0ca6085bb83f36fa7475a1e94648217f56016824a01d03910c"
 
 
 def inputs(**change: Any) -> dict[str, Any]:

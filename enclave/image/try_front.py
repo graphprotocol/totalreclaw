@@ -79,6 +79,7 @@ def main() -> None:
     flood = [ask("GET /connect/x", "192.0.2.2", f"X-Forwarded-For: 192.0.2.{n}\r\n")[0] for n in range(100)]
     assert 429 in flood and flood[0] != 429, flood
     assert ask("GET /connect/x", "192.0.2.3")[0] != 429
+    assert 429 in [ask("GET /oauth/authorize", "192.0.2.9")[0] for _ in range(100)]
     assert ask("GET /healthz", "192.0.2.2")[0] == 200
     # One IPv6 user is a whole /64.
     flood = [ask("GET /connect/x", f"2001:db8:1:2::{n:x}")[0] for n in range(100)]
