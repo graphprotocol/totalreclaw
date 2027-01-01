@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { BootstrapPage } from "./pages/BootstrapPage";
 import { UnlockPage } from "./pages/UnlockPage";
@@ -14,8 +14,24 @@ const LineagePage = lazy(() =>
   import("./pages/LineagePage").then((m) => ({ default: m.LineagePage })),
 );
 
+// Only a staging build has the connect page. With the flag off the bundler drops
+// the import, and with it the whole page (src/connectBuild.test.ts).
+const ConnectPage = __CONNECT_PAGE__
+  ? lazy(() => import("./pages/ConnectPage").then((m) => ({ default: m.ConnectPage })))
+  : null;
+
 export function App() {
   const { status } = useCrypto();
+  const { pathname } = useLocation();
+
+  // Before the vault's states: this page reads the saved vault itself.
+  if (ConnectPage && pathname.replace(/\/+$/, "") === "/connect") {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-warm-white" />}>
+        <ConnectPage />
+      </Suspense>
+    );
+  }
 
   if (status === "loading") {
     return (

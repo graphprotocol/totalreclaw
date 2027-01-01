@@ -1,0 +1,69 @@
+import { describe, it, expect } from "vitest";
+import {
+  ASSISTANT_NAME,
+  connectProfileFor,
+  enclaveBaseUrl,
+  hasConnectPage,
+  parseConnectFragment,
+  STAGING_PROFILE,
+} from "./config";
+
+const CS = "Q0FGRUNBRkVDQUZFQ0FGRQ"; // 22 chars = 16 bytes base64url
+const HOST = "enclave-staging.totalreclaw.xyz";
+
+describe("which builds have the page", () => {
+  it("only the staging build", () => {
+    for (const url of ["https://api-staging.totalreclaw.xyz", "https://api-staging.totalreclaw.xyz/"]) {
+      expect(hasConnectPage(url)).toBe(true);
+      expect(connectProfileFor(url)).toBe(STAGING_PROFILE);
+    }
+  });
+
+  it.each([["https://api.totalreclaw.xyz"], ["http://localhost:8080"], [""], [undefined]])("not for %s", (url) => {
+    expect(hasConnectPage(url)).toBe(false);
+    expect(connectProfileFor(url)).toBeNull();
+  });
+});
+
+describe("the staging profile", () => {
+  it("has no approved version yet, so nothing can be sent", () => {
+    expect(STAGING_PROFILE.approved).toEqual([]);
+    expect(STAGING_PROFILE.policy.allowedTcb).toEqual(["UpToDate", "SWHardeningNeeded"]);
+    expect(STAGING_PROFILE.chainId).toBe(100);
+  });
+
+  it("names the assistant in one setting", () => {
+    expect(ASSISTANT_NAME).toBe("Grok");
+  });
+});
+
+describe("parseConnectFragment", () => {
+  it("accepts the server's link", () => {
+    const r = parseConnectFragment(`#cs=${CS}&host=${HOST}`, STAGING_PROFILE);
+    expect(r).toEqual({ ok: true, value: { cs: CS, host: HOST } });
+    expect(enclaveBaseUrl({ cs: CS, host: HOST })).toBe(`https://${HOST}`);
+  });
+
+  it("lower-cases the host", () => {
+    const r = parseConnectFragment(`cs=${CS}&host=${HOST.toUpperCase()}`, STAGING_PROFILE);
+    expect(r.ok && r.value.host).toBe(HOST);
+  });
+
+  it.each([
+    ["missing cs", `#host=${HOST}`],
+    ["missing host", `#cs=${CS}`],
+    ["short cs", `#cs=abc&host=${HOST}`],
+    ["cs with bad characters", `#cs=${CS.slice(0, 21)}!&host=${HOST}`],
+    ["doubled cs", `#cs=${CS}&cs=${CS}&host=${HOST}`],
+    ["host with a port", `#cs=${CS}&host=${HOST}:444`],
+    ["host with a path", `#cs=${CS}&host=${HOST}/x`],
+    ["nothing", ""],
+  ])("refuses %s", (_name, hash) => {
+    expect(parseConnectFragment(hash, STAGING_PROFILE)).toEqual({ ok: false, error: { code: "bad-link" } });
+  });
+
+  it.each([["enclave.evil.example"], ["enclave.totalreclaw.xyz"]])("refuses the unlisted host %s", (host) => {
+    const r = parseConnectFragment(`#cs=${CS}&host=${host}`, STAGING_PROFILE);
+    expect(r).toEqual({ ok: false, error: { code: "host-not-allowed", detail: host } });
+  });
+});
