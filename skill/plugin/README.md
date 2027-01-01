@@ -1,6 +1,6 @@
 # TotalReclaw for OpenClaw
 
-End-to-end encrypted memory for [OpenClaw](https://github.com/openclaw/openclaw) agents. Memories are encrypted on your machine with a key from your 12-word recovery phrase; the server cannot decrypt them. Search tags are keyed with a key from the same phrase, so words cannot be read back from them; the service still sees which memories share a tag ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
+End-to-end encrypted memory for [OpenClaw](https://github.com/openclaw/openclaw) agents. Memories are encrypted on your machine with a key from your 12-word recovery phrase; the server cannot decrypt them. Search tags are keyed with a key from the same phrase, so words cannot be read back from them; the service still sees which memories share a tag ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)). The embedding library's usage reports are switched off.
 
 ## Install
 
