@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -137,3 +138,28 @@ async def test_failed_open_releases_the_db_thread_and_connection(tmp_path: Path)
         assert db_threads() == before
         with pytest.raises(DatabaseClosedError):
             await older.fetchone("SELECT 1")
+
+
+async def test_an_order_of_the_operator_goes_before_what_waits(db: Database) -> None:
+    hold, done = threading.Event(), []
+
+    def note(name: str) -> Callable[[sqlite3.Connection], None]:
+        return lambda _conn: done.append(name)
+
+    running = asyncio.create_task(db.run(lambda _conn: hold.wait(10)))
+    waiting = [asyncio.create_task(db.run(note("other"))) for _ in range(50)]
+    await asyncio.sleep(0.05)
+    order = asyncio.create_task(db.run(note("order"), first=True))
+    await asyncio.sleep(0.05)
+    hold.set()
+    await order
+    await asyncio.gather(running, *waiting)
+    assert done == ["order"] + ["other"] * 50
+    await db.run(note("alone"), first=True)
+    assert done[-1] == "alone"
+
+
+async def test_an_order_that_fails_is_rolled_back_and_says_so(db: Database) -> None:
+    with pytest.raises(sqlite3.OperationalError):
+        await db.run(lambda conn: conn.execute("SELECT * FROM nothing"), first=True)
+    assert await db.run(lambda conn: conn.in_transaction) is True

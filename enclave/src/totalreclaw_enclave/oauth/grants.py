@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Final
 
-from totalreclaw_enclave.rows import Row, SignedRows
+from totalreclaw_enclave.rows import Row, RowNotWritten, SignedRows
 
 GRANTS: Final = "grants"
 TOKENS: Final = "tokens"
@@ -48,7 +48,9 @@ def remove_vault(conn: sqlite3.Connection, rows: SignedRows, vault_id: str) -> N
     """
     row = rows.read_one(conn, "vaults", vault_id)
     if row is not None and row["stopped_at"] is None:
-        conn.execute("DELETE FROM vaults WHERE vault_id = ?", (vault_id,))  # the other tables follow
+        gone = conn.execute("DELETE FROM vaults WHERE vault_id = ?", (vault_id,))  # the other tables follow
+        if gone.rowcount != 1:
+            raise RowNotWritten("the keys of a vault are still there")
         return
     for table in _OF_A_VAULT:
         conn.execute(f"DELETE FROM {table} WHERE vault_id = ?", (vault_id,))
