@@ -54,7 +54,7 @@ from .relay import (
 from .reranker import RerankerResult
 from .forget_guard import ForgetLedger
 from .tuning_loop import remove_decision_rows
-from .local_files import LocalVault
+from .local_files import LocalVault, note_account_file
 from .operations import (
     ForgetResult,
     WalletContext,
@@ -1754,6 +1754,8 @@ class TotalReclaw:
             queue = PendingStoreQueue.for_owner(
                 self._eoa_address, self._keys.encryption_key, self._state_dir)
             self._pending_store = queue
+            if account := getattr(self, "_wallet_address", None):
+                note_account_file(account, queue._file)
         return queue
 
     async def payload_fact_id(self, fact_id: str) -> str:
@@ -1865,13 +1867,17 @@ class TotalReclaw:
         fact_id: str,
         *,
         confirm_pinned: Optional[Callable[[str], Optional[dict]]] = None,
+        embed: Optional[Callable[[str], Any]] = None,
     ) -> dict:
         """The forget the user asks for (#934): the memory, its exact copies
         and the parts of session summaries that state it, in one batch. The
         result says what is left. See :mod:`totalreclaw.forget_op`.
 
-        :meth:`forget` removes one row and is for internal replacements."""
-        return await forget_memory(self, fact_id, confirm_pinned=confirm_pinned)
+        :meth:`forget` removes one row and is for internal replacements.
+
+        ``embed``: an async function for the vectors the forget needs, for a
+        service that runs its own model workers."""
+        return await forget_memory(self, fact_id, confirm_pinned=confirm_pinned, embed=embed)
 
     async def pin_fact(
         self, fact_id: str, *, profile: str = "background", deadline_s: Optional[float] = None

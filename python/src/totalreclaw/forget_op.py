@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Awaitable, Callable, NamedTuple, Optional
 
 from totalreclaw_core import (
     clean_summary,
@@ -114,6 +114,15 @@ _STATE_CHUNK = 400  # two subgraph id forms per id
 
 #: One forget at a time per account, across threads and event loops.
 _ACCOUNT_LOCKS: dict[str, threading.Lock] = {}
+
+
+def account_busy(account: str) -> bool:
+    lock = _ACCOUNT_LOCKS.get(account)
+    return lock is not None and lock.locked()
+
+
+def drop_account(account: str) -> None:
+    _ACCOUNT_LOCKS.pop(account, None)
 
 _SUMMARY_NOTE = (
     " A session summary in `remaining` was not changed. If the user wants, forget "
@@ -281,12 +290,22 @@ def _awaitable(call: concurrent.futures.Future) -> "asyncio.Future":
     return running
 
 
-async def _embed_forgotten(text: str) -> Optional[list]:
+#: ``await embed(text)`` of a caller with its own model workers.
+Embed = Callable[[str], Awaitable[Optional[list]]]
+
+
+async def _embed_forgotten(text: str, embed: Optional[Embed] = None) -> Optional[list]:
     """The vector of a text a forget writes about, or None (word rules only) when
     the model is not on this computer, fails or is too slow. Never starts the
-    model download."""
+    model download.
+
+    With ``embed``, the caller's function is used under the same time limit and
+    the one-call-at-a-time slot of this module is not."""
     global _embed_call
     try:
+        if embed is not None:
+            vector = await asyncio.wait_for(embed(text), _EMBED_TIMEOUT_S)
+            return vector if vector and all(math.isfinite(x) for x in vector) else None
         from . import embedding
         from .agent.recall import _run_daemon
 
@@ -383,7 +402,9 @@ def _nothing_removed(fact_id: str, reason: str, **extra) -> dict:
     )
 
 
-async def _replacement(client: Any, old_id: str, blob: str, old: _Row) -> tuple[str, str, bytes, Optional[list]]:
+async def _replacement(
+    client: Any, old_id: str, blob: str, old: _Row, embed: Optional[Embed] = None
+) -> tuple[str, str, bytes, Optional[list]]:
     """The new row for a cleaned summary: ``(id, blob, payload, embedding)``.
     Core kept every field; only the id, the link to the old row and what is
     derived from the text change."""
@@ -397,7 +418,7 @@ async def _replacement(client: Any, old_id: str, blob: str, old: _Row) -> tuple[
     entities = claim.get("entities") or []
     embedding = None
     if old.embedding is not None:
-        embedding = await _embed_forgotten(text)
+        embedding = await _embed_forgotten(text, embed)
     names = blind_tags.entity_names(entities)
     try:
         tags = blind_tags.fact_tags(
@@ -571,6 +592,7 @@ async def forget_memory(
     fact_id: str,
     *,
     confirm_pinned: Optional[Callable[[str], Optional[dict]]] = None,
+    embed: Optional[Embed] = None,
 ) -> dict:
     """:func:`_forget`, one at a time per account."""
     await client._ensure_address()
@@ -583,7 +605,7 @@ async def forget_memory(
         target = _fact_ids.own_payload_id(client._wallet_address, fact_id)
         writes.start_forgetting([target])
         try:
-            return await _forget(client, fact_id, confirm_pinned=confirm_pinned)
+            return await _forget(client, fact_id, confirm_pinned=confirm_pinned, embed=embed)
         finally:
             writes.stop_forgetting([target])
     finally:
@@ -595,6 +617,7 @@ async def _forget(
     fact_id: str,
     *,
     confirm_pinned: Optional[Callable[[str], Optional[dict]]] = None,
+    embed: Optional[Embed] = None,
 ) -> dict:
     """Forget ``fact_id`` and everything that certainly states the same.
 
@@ -740,7 +763,7 @@ async def _forget(
         if not text.strip():
             return _nothing_removed(fact_id, "unreadable")
         if not embedding or len(embedding) != get_embedding_dims():
-            embedding = await _embed_forgotten(text)
+            embedding = await _embed_forgotten(text, embed)
         added = saved is None
         if added and ledger is not None:
             dropped = max(len(ledger.entries()) + 1 - ledger.MAX_ENTRIES, 0)
@@ -817,7 +840,7 @@ async def _forget(
     payloads = [encode_tombstone_protobuf_keyed(i, client._wallet_address) for i in tombstones]
     replaced: dict[str, tuple] = {}
     for item in plan["rewrite"]:
-        new_id, blob, payload, emb = await _replacement(client, item["id"], item["blob"], rows[item["id"]])
+        new_id, blob, payload, emb = await _replacement(client, item["id"], item["blob"], rows[item["id"]], embed)
         replaced[item["id"]] = (new_id, blob, emb, item["dropped"])
         payloads += [encode_tombstone_protobuf_keyed(item["id"], client._wallet_address), payload]
 
