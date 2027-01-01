@@ -42,6 +42,8 @@ async function fillCheck(wrong = false) {
     await type(label.querySelector("input")!, wrong ? "zoo" : words[n - 1]);
   }
 }
+/** What the page hands to `bootstrap`. */
+const call = (mnemonic: string) => ({ mnemonic, ask: expect.any(Function) });
 async function toCheck() {
   await click("Create a new vault");
   await click("I’ve written it down");
@@ -79,6 +81,46 @@ const right = (i: number) => B.split(" ")[asked()[i] - 1];
 const leave = (i: number) => act(async () => inputs()[i].dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
 const MISMATCH = "At least one word doesn’t match";
 const ONE_WORD = "Each box takes one word. Nothing was filled in.";
+
+// Safari can refuse a passkey question that comes some seconds after the click,
+// and the account's address is read from the relay before this one.
+describe("a refused passkey question", () => {
+  const ONE_MORE = "The passkey step did not open, or it was closed. Press the button to go on.";
+  const refused = () => Promise.reject(new DOMException("no", "NotAllowedError"));
+  let question: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    question = vi.fn().mockImplementationOnce(refused).mockResolvedValue(undefined);
+    bootstrap.mockImplementation(async ({ ask }) => ask(question));
+  });
+  async function toRefusal() {
+    await toCheck();
+    await fillCheck();
+    await click("Continue");
+  }
+
+  it("is asked again in a press, without setting up anew", async () => {
+    await toRefusal();
+    expect(text()).toContain(ONE_MORE);
+    // The question is asked while the press is handled, not after it.
+    await act(async () => {
+      button("Continue with passkey").click();
+      expect(question).toHaveBeenCalledTimes(2);
+    });
+    expect(bootstrap).toHaveBeenCalledTimes(1);
+    expect(text()).not.toContain(ONE_MORE);
+    expect(text()).not.toContain("isn’t set up");
+  });
+
+  it("can be left with Cancel, and the phrase stays", async () => {
+    await toRefusal();
+    await click("Cancel");
+    expect(text()).toContain("Your vault isn’t set up yet");
+    expect(text()).toContain("The passkey step was cancelled.");
+    expect(question).toHaveBeenCalledTimes(1);
+    await click("Try again");
+    expect(bootstrap).toHaveBeenLastCalledWith(expect.objectContaining({ mnemonic: B }));
+  });
+});
 
 describe("four words at random positions are confirmed", () => {
   it("asks for four distinct positions, ascending, labelled by position", async () => {
@@ -283,7 +325,7 @@ describe("a checked phrase", () => {
     await toCheck();
     await fillCheck();
     await click("Continue");
-    expect(bootstrap.mock.calls).toEqual([[{ mnemonic: B }]]);
+    expect(bootstrap.mock.calls).toEqual([[call(B)]]);
   });
 });
 
@@ -300,7 +342,7 @@ describe("a failed setup keeps the phrase", () => {
       await click("Continue");
       await click(retry);
       await click(retry);
-      expect(bootstrap.mock.calls).toEqual([[{ mnemonic: B }], [{ mnemonic: B }], [{ mnemonic: B }]]);
+      expect(bootstrap.mock.calls).toEqual([[call(B)], [call(B)], [call(B)]]);
       expect(generatePhrase).toHaveBeenCalledTimes(1);
     });
 
@@ -308,7 +350,7 @@ describe("a failed setup keeps the phrase", () => {
       bootstrap.mockRejectedValueOnce(error);
       await importPhrase();
       await click(retry);
-      expect(bootstrap.mock.calls).toEqual([[{ mnemonic: A }], [{ mnemonic: A }]]);
+      expect(bootstrap.mock.calls).toEqual([[call(A)], [call(A)]]);
     });
   }
 
@@ -359,7 +401,7 @@ describe("a failed setup keeps the phrase", () => {
     await click("Start over");
     expect(confirmFn).toHaveBeenCalledWith(START_OVER_NEW_PHRASE_CONFIRM);
     await click("Try again");
-    expect(bootstrap).toHaveBeenLastCalledWith({ mnemonic: B });
+    expect(bootstrap).toHaveBeenLastCalledWith(call(B));
   });
 
   it("a confirmed start over discards it, and says the written phrase was not used", async () => {
