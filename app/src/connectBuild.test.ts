@@ -26,6 +26,10 @@ const MARKS = [
   "totalreclaw-pair-v2",
   "/oauth/authorize/continue",
   "mr_service_td is not zero",
+  // Settings: connected assistants.
+  T.SHOW_CONNECTIONS,
+  "/connections/challenge",
+  "totalreclaw-connections-v1",
   // From the proof-checking library.
   "SGX-PCK-CRL-Issuer-Chain",
 ];

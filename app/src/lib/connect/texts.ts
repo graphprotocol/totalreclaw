@@ -38,3 +38,28 @@ export const TEST_PAGE = "This is a test page. Nothing was sent.";
 export const UNREACHABLE = "We can’t reach TotalReclaw right now.";
 export const NOT_A_PHRASE = "That isn’t a valid recovery phrase. Check each word and try again.";
 export const CANNOT_UNLOCK = "Couldn’t unlock on this device. Try your recovery phrase.";
+
+/** On the connect page, under the warnings. */
+export const howToEnd = (name: string) =>
+  `To end it, press Disconnect in Settings in this web app. Removing the connector in ${name} alone does not delete our server’s copy of your keys.`;
+
+// ── Settings: connected assistants ──────────────────────────────────────────
+
+export const CONNECTIONS_TITLE = "Connected assistants";
+export const CONNECTIONS_ABOUT = "Assistants that reach this vault through our server.";
+export const REMOVING_IS_NOT_ENOUGH =
+  "Removing the connector in your assistant does not delete our server’s copy of your keys. Disconnect here.";
+export const KEYS_CANNOT_CHANGE =
+  "Vault keys cannot be changed. If they ever leak from our server, only a new vault protects your memories.";
+export const SHOW_CONNECTIONS = "Show connected assistants";
+export const NO_CONNECTIONS = "No assistant is connected.";
+export const DISCONNECT = "Disconnect";
+export const UNKNOWN_ASSISTANT = "an assistant";
+export const connectedTo = (name: string) => `Connected to ${name}`;
+export const disconnected = (name: string) => `Disconnected ${name}.`;
+export function disconnectQuestion(name: string, last: boolean): string {
+  const deletes = last ? " Our server deletes your keys." : "";
+  return `Disconnect ${name}?\n\nIt can no longer save or read your memories.${deletes} This does not undo what was already read.`;
+}
+export const CONNECTIONS_FAILED = "That did not work. Try again.";
+export const SHOW_AGAIN = "This took too long. Press the button to show your connections again.";

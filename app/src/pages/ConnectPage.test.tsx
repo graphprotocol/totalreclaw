@@ -205,7 +205,7 @@ describe("before anything is asked", () => {
   it("shows what the assistant will be able to do, always", async () => {
     await open();
     await until(T.CONNECT);
-    for (const s of [T.title("Grok"), T.whatItCanDo("Grok"), T.notEndToEnd("Grok"), T.onlyIfYouStarted("Grok")]) {
+    for (const s of [T.title("Grok"), T.whatItCanDo("Grok"), T.notEndToEnd("Grok"), T.onlyIfYouStarted("Grok"), T.howToEnd("Grok")]) {
       expect(host.textContent).toContain(s);
     }
     expect(h.getPrfSecret).not.toHaveBeenCalled();

@@ -252,6 +252,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       <p className="mt-4 text-ink">{T.whatItCanDo(name)}</p>
       <p className="mt-3 text-ink">{T.notEndToEnd(name)}</p>
       <p className="mt-3 font-semibold text-ink">{T.onlyIfYouStarted(name)}</p>
+      <p className="mt-3 text-sm text-ink-muted">{T.howToEnd(name)}</p>
 
       {error && <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">{error}</p>}
 

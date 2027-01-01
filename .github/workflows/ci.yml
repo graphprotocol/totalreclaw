@@ -16,6 +16,8 @@ on:
       - v1-login
       # Integration branch of the remote MCP service (enclave/).
       - hosted
+      # Pull requests stacked on one of its branches.
+      - 'hosted-*'
 
 jobs:
   # Path filter — lets the heavy JS workspace jobs (client, mcp, app) run ONLY
@@ -62,6 +64,7 @@ jobs:
               - 'app/**'
               - 'tests/parity/fixtures/login-session-v1.json'
               - 'tests/parity/fixtures/pair-v2-seal-v1.json'
+              - 'tests/parity/fixtures/connections-signature-v1.json'
             plugin:
               - 'skill/**'
               - 'mcp/src/**'
