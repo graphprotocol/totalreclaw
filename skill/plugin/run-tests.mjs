@@ -19,8 +19,13 @@
 // 33 *.test.ts files existed but were never listed, so CI never ran them.
 //
 // Run a single file the same way it always worked: `npx tsx <file>.test.ts`.
+//
+// CI runs the files in parts on separate runners: `TEST_SHARD=2/4` runs part 2
+// of 4. `--list` prints the files of a run (all, or one part) and runs none.
+// `TEST_SHARD_LIST=<path>` writes the files that did run, which CI compares
+// with `--list` so that no file is lost between the parts.
 
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -91,6 +96,65 @@ for (const f of all) {
   else toRun.push(f);
 }
 
+// Seconds for the slow files, from a CI run. Only balance depends on them: a file
+// that is not named, or a name that no longer exists, changes nothing else.
+const SECONDS = {
+  'subgraph/userop-built-call.test.ts': 85,
+  'start-silent-returning.test.ts': 77,
+  'memory/save-after-remove-2.test.ts': 76,
+  'memory/save-after-remove.test.ts': 67,
+  'import/import-resume.test.ts': 46,
+  'memory/auto-recall.test.ts': 42,
+  'billing/sign-in-capture.test.ts': 38,
+  'memory/sensitive-store.test.ts': 30,
+  'extraction/agent-end.test.ts': 22,
+  'start-silent-new.test.ts': 21,
+  'embedding/test_issue_92_onnx_download_ux.test.ts': 21,
+  'extraction/extraction-failure.test.ts': 20,
+  'subgraph/initcode-lifecycle.test.ts': 18,
+  'billing/sign-in-write.test.ts': 15,
+  'memory/recall-slow-model.test.ts': 15,
+  'start-owner.test.ts': 13,
+  'subgraph/failed-reads.test.ts': 13,
+  'subgraph/batch-grouping-integration.test.ts': 13,
+  'cli/openclaw-actions.test.ts': 13,
+  'cli/routing-sync.test.ts': 12,
+  'subgraph/refused-write.test.ts': 9,
+};
+
+// The files of one part: slowest first, each into the part with the least time.
+function partOf(files, spec) {
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(spec);
+  const [index, count] = match ? [Number(match[1]), Number(match[2])] : [0, 0];
+  if (index < 1 || index > count) {
+    console.error(`FATAL: TEST_SHARD must be "<part>/<parts>", for example "2/4"; got ${JSON.stringify(spec)}`);
+    process.exit(1);
+  }
+  const parts = Array.from({ length: count }, () => ({ seconds: 0, files: [] }));
+  const weight = (f) => SECONDS[f] ?? 1;
+  for (const f of [...files].sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : 1))) {
+    const least = parts.reduce((best, part) => (part.seconds < best.seconds ? part : best));
+    least.seconds += weight(f);
+    least.files.push(f);
+  }
+  return parts[index - 1].files.sort();
+}
+
+const shard = process.env.TEST_SHARD;
+const selected = shard === undefined || shard === '' ? toRun : partOf(toRun, shard);
+
+if (process.argv.includes('--list')) {
+  for (const f of selected) console.log(f);
+  process.exit(0);
+}
+if (selected.length === 0) {
+  console.error('FATAL: no test file to run');
+  process.exit(1);
+}
+const ranList = process.env.TEST_SHARD_LIST;
+if (ranList) writeFileSync(ranList, '');
+
+if (shard) console.log(`Part ${shard}: ${selected.length} of ${toRun.length} file(s).`);
 console.log(`Discovered ${all.length} test file(s): ${toRun.length} to run, ${excluded.length} excluded.`);
 if (excluded.length) {
   console.log('Excluded:');
@@ -101,9 +165,9 @@ console.log('');
 const failures = [];
 const started = Date.now();
 
-for (let i = 0; i < toRun.length; i++) {
-  const file = toRun[i];
-  const label = `[${i + 1}/${toRun.length}] ${file}`;
+for (let i = 0; i < selected.length; i++) {
+  const file = selected[i];
+  const label = `[${i + 1}/${selected.length}] ${file}`;
   const t0 = Date.now();
   const res = spawnSync('npx', ['tsx', file], {
     cwd: ROOT,
@@ -125,12 +189,13 @@ for (let i = 0; i < toRun.length; i++) {
     );
     failures.push({ file, status: res.status });
   }
+  if (ranList) appendFileSync(ranList, `${file}\n`);
   console.log('');
 }
 
 const total = ((Date.now() - started) / 1000).toFixed(1);
 console.log('='.repeat(60));
-console.log(`Ran ${toRun.length} file(s) in ${total}s. ${toRun.length - failures.length} passed, ${failures.length} failed.`);
+console.log(`Ran ${selected.length} file(s) in ${total}s. ${selected.length - failures.length} passed, ${failures.length} failed.`);
 if (failures.length) {
   console.log('Failures:');
   for (const { file, status } of failures) console.log(`  - ${file} (exit ${status})`);
