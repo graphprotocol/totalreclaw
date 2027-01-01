@@ -113,6 +113,20 @@ def main() -> None:
         s.sendall(b"GET /connect/x?other=1 HTTP/1.1\r\nHost: other.example.org\r\n\r\n")
         assert s.recv(100) == b"", "another name in the request got an answer"
 
+    # A body that comes byte by byte holds its place for some seconds only, and nobody needs a token for it.
+    for path, longest in (("/mcp", 12), ("/operator", 28)):
+        started = time.monotonic()
+        with tls(connect("192.0.2.10")) as slow, contextlib.suppress(OSError):
+            slow.sendall(f"POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 1000\r\n".encode())
+            slow.sendall(b"Content-Type: application/json\r\n\r\n")
+            slow.settimeout(1)
+            while time.monotonic() - started < 60:
+                slow.sendall(b"x")
+                with contextlib.suppress(TimeoutError):
+                    if not slow.recv(4096):
+                        break
+        assert time.monotonic() - started < longest, f"a slow body on {path} was not cut off"
+
     # A header that never ends.
     started = time.monotonic()
     with tls(connect("192.0.2.7")) as slow, contextlib.suppress(OSError):

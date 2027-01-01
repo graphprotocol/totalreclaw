@@ -154,7 +154,7 @@ def _front(inputs: Inputs) -> dict[str, Any]:
         "ports": ["443:8443"],
         "restart": "unless-stopped",
         "read_only": True,
-        "tmpfs": ["/tmp:size=128m"],  # bodies wait here before the service sees them
+        "tmpfs": ["/tmp:size=16m"],  # its configuration and two sockets; no body waits here
         "cap_drop": ["ALL"],
         # For the main process, which reads no traffic; the worker is user nginx and has none.
         "cap_add": ["CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID"],
