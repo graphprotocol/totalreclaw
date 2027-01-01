@@ -38,10 +38,21 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 
-const ownerAddress = (ownerKey: Uint8Array): string =>
+export const ownerAddress = (ownerKey: Uint8Array): string =>
   `0x${toHex(keccak_256(secp256k1.getPublicKey(ownerKey, false).slice(1)).slice(-20))}`;
 
-/** The four signed lines and their EIP-191 `personal_sign`, as `0x` + r, s, v. */
+/** EIP-191 `personal_sign` of `message`, as `0x` + r, s, v. */
+export function personalSign(ownerKey: Uint8Array, message: string): string {
+  const bytes = utf8(message);
+  const prefix = utf8(`\x19Ethereum Signed Message:\n${bytes.length}`);
+  const prefixed = new Uint8Array(prefix.length + bytes.length);
+  prefixed.set(prefix);
+  prefixed.set(bytes, prefix.length);
+  const sig = secp256k1.sign(keccak_256(prefixed), ownerKey, { lowS: true });
+  return `0x${toHex(sig.toCompactRawBytes())}${(27 + sig.recovery).toString(16)}`;
+}
+
+/** The four signed lines and their signature. */
 export function signConnections(ownerKey: Uint8Array, server: string, nonce: string): { message: string; signature: string } {
   if (!OPAQUE.test(nonce)) throw new ConnectionsError("failed");
   const message = [
@@ -50,13 +61,7 @@ export function signConnections(ownerKey: Uint8Array, server: string, nonce: str
     `owner: ${ownerAddress(ownerKey)}`,
     `nonce: ${nonce}`,
   ].join("\n");
-  const bytes = utf8(message);
-  const prefix = utf8(`\x19Ethereum Signed Message:\n${bytes.length}`);
-  const prefixed = new Uint8Array(prefix.length + bytes.length);
-  prefixed.set(prefix);
-  prefixed.set(bytes, prefix.length);
-  const sig = secp256k1.sign(keccak_256(prefixed), ownerKey, { lowS: true });
-  return { message, signature: `0x${toHex(sig.toCompactRawBytes())}${(27 + sig.recovery).toString(16)}` };
+  return { message, signature: personalSign(ownerKey, message) };
 }
 
 async function request(url: string, init: RequestInit): Promise<Response> {

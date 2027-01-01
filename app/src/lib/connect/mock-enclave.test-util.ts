@@ -1,8 +1,8 @@
 /**
  * Test-only stand-in for the server (imported by *.test.ts only).
  *
- * It serves `/connect/{cs}/attestation` and `/complete`, and opens what is
- * sent with its own private key, as the server would. A real Intel signature
+ * It serves `/connect/{cs}/attestation`, `/invitation` and `/complete`, and
+ * opens what is sent with its own private key, as the server would. A real Intel signature
  * cannot be made here, so tests that use it also mock `./dcap`'s
  * `verifyQuote` to return `mock.quoteCheck`; the real path is covered by
  * dcap.test.ts with Intel's sample quote.
@@ -117,7 +117,7 @@ export interface MockServer {
   calls: { url: string; method: string; body: string }[];
 }
 
-/** Answer the server's two requests; every other URL goes to `rest` (404 without it). */
+/** Answer the server's requests; every other URL goes to `rest` (404 without it). */
 export function stubEnclaveFetch(
   mock: MockEnclave,
   opts: {
@@ -127,10 +127,13 @@ export function stubEnclaveFetch(
     attestation?: () => Response;
     /** One answer per /complete, in order; null or past the end: as usual. */
     completes?: (Response | null)[];
+    /** One answer per /invitation, in order; null or past the end: 204, go on. */
+    admits?: (Response | null)[];
     rest?: (url: string, init?: RequestInit) => Response | Promise<Response>;
   } = {},
 ): MockServer {
   const server: MockServer = { received: [], calls: [] };
+  let asked = 0;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -140,6 +143,9 @@ export function stubEnclaveFetch(
       const base = `https://${MOCK_HOST}/connect/${MOCK_CS}`;
       if (url === `${base}/attestation`) {
         return opts.attestation ? opts.attestation() : new Response(JSON.stringify(mock.att), { status: 200 });
+      }
+      if (url === `${base}/invitation`) {
+        return opts.admits?.[asked++]?.clone() ?? new Response(null, { status: 204 });
       }
       if (url === `${base}/complete`) {
         const sent = JSON.parse(body) as { client_pubkey: string; nonce: string; ciphertext: string };

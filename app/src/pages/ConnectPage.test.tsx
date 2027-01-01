@@ -38,6 +38,7 @@ import { ConnectPage } from "./ConnectPage";
 import { CryptoProvider } from "../contexts/CryptoContext";
 import { PrfUnsupportedError } from "../lib/auth/passkey";
 import * as T from "../lib/connect/texts";
+import { ownerOfAdmission } from "../lib/connect/admission.test-util";
 import { verifyQuote } from "../lib/connect/dcap";
 import { STAGING_PROFILE } from "../lib/connect/config";
 import {
@@ -630,7 +631,20 @@ describe("an invitation code", () => {
   const NOT_VALID = () => refusal(403, "invitation_not_valid");
   const CODE = "ABCD-EFGH-JKMN-PQRS";
   const codeBox = () => host.querySelector<HTMLInputElement>("#connect-invitation");
-  const sent = () => requests("/complete").map((c) => JSON.parse(c.body) as Record<string, unknown>);
+  const firstCalls = () => requests("/invitation").map((c) => JSON.parse(c.body) as Record<string, string>);
+  const arrived = async () => {
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+  };
+  /** The next requests to `path` get no answer, until the returned call. */
+  function cut(path: string) {
+    const answer = globalThis.fetch;
+    let down = true;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      down && String(input).endsWith(path) ? Promise.reject(new TypeError("Failed to fetch")) : answer(input, init),
+    );
+    return () => void (down = false);
+  }
 
   async function typeCode(value: string) {
     await act(async () => {
@@ -638,85 +652,157 @@ describe("an invitation code", () => {
       codeBox()!.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }
-  async function toTheCode(completes: (Response | null)[]) {
-    await open({ server: { completes } });
+  async function connect(server_: Parameters<typeof stubEnclaveFetch>[1] = {}) {
+    await open({ server: server_ });
     await until(T.PHRASE_LABEL);
     await type(PHRASE);
     await press(T.CONNECT);
+  }
+  async function toTheCode(admits: (Response | null)[], completes: (Response | null)[] = []) {
+    await connect({ admits: [NEEDED(), ...admits], completes });
     await until(T.INVITATION_NEEDED);
   }
 
-  it("is asked for only when the server does, and the keys are sent again with it", async () => {
-    await toTheCode([NEEDED()]);
+  it("is not asked for when the server does not: the first call is signed, the keys follow", async () => {
+    await connect();
+    await arrived();
+    const [first] = firstCalls();
+    expect(Object.keys(first).sort()).toEqual(["owner", "signature", "v"]);
+    expect(ownerOfAdmission(first as never, MOCK_HOST, MOCK_CS)).toBe(first.owner);
+    expect(server.calls.findIndex((c) => c.url.endsWith("/invitation"))).toBeLessThan(
+      server.calls.findIndex((c) => c.url.endsWith("/v1/register")),
+    );
+    expect(completes()).toBe(1);
+  });
+
+  it("is asked for when the server does, before anything else; the keys come last", async () => {
+    await toTheCode([]);
+    expect(completes()).toBe(0);
+    expect(requests("/v1/register")).toHaveLength(0);
     expect(button(T.CONNECT)!.disabled).toBe(true);
     await typeCode(" abcd-efgh-jkmn-pqrs ");
     await press(T.CONNECT);
-    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
-    expect(goTo).toHaveBeenCalledWith(CONTINUE);
-    expect(sent()[0]).not.toHaveProperty("invitation");
-    expect(sent()[1].invitation).toBe("ABCDEFGHJKMNPQRS");
-    expect(server.received[1]).toBe(server.received[0]);
+    await arrived();
+    const [first, second] = firstCalls();
+    expect(first).not.toHaveProperty("invitation");
+    expect(second).toEqual({ ...first, invitation: "ABCDEFGHJKMNPQRS" });
+    expect(requests("/complete").map((c) => Object.keys(JSON.parse(c.body)).includes("invitation"))).toEqual([false]);
     expect(requests("/v1/register")).toHaveLength(1);
+    await expectReceivedBundle();
   });
 
   it("a code that is not accepted can be corrected", async () => {
-    await toTheCode([NEEDED(), NOT_VALID()]);
+    await toTheCode([NOT_VALID()]);
     await typeCode("0000-0000-0000-0000");
     await press(T.CONNECT);
     await until(T.INVITATION_NOT_VALID);
+    expect(completes()).toBe(0);
     await typeCode(CODE);
     await press(T.CONNECT);
-    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
-    expect(goTo).toHaveBeenCalledWith(CONTINUE);
-    expect(server.received[2]).toBe(server.received[0]);
+    await arrived();
   });
 
   it.each([
     [429, "too_many_tries", T.tooManyTries("Grok")],
     [503, "full", T.FULL],
     [500, "broken", T.connectFailed("Grok")],
-  ])("a %i %s after a code ends with its sentence", async (status, error, sentence) => {
-    await toTheCode([NEEDED(), refusal(status, error)]);
+  ])("a %i %s after a code ends with its sentence, and no keys are sent", async (status, error, sentence) => {
+    await toTheCode([refusal(status, error)]);
     await typeCode(CODE);
     await press(T.CONNECT);
     await until(sentence);
     expect(codeBox()).toBeNull();
     expect(goTo).not.toHaveBeenCalled();
+    expect(completes()).toBe(0);
   });
 
-  it("stays when the server cannot be reached, and keeps the keys for another try", async () => {
-    await toTheCode([NEEDED()]);
-    const answer = globalThis.fetch;
-    let drop = true;
-    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
-      drop && String(input).endsWith("/complete") ? Promise.reject(new TypeError("Failed to fetch")) : answer(input, init),
-    );
+  it.each(["the first call", "the keys"])("a stopped vault is told at %s, not to start again", async (at) => {
+    const stopped = refusal(403, "vault_stopped");
+    await connect(at === "the keys" ? { completes: [stopped] } : { admits: [stopped] });
+    await until(T.VAULT_STOPPED);
+    expect(host.textContent).not.toContain(T.connectFailed("Grok"));
+    expect(completes()).toBe(at === "the keys" ? 1 : 0);
+  });
+
+  it.each(["/invitation", "/v1/register", "/complete"])(
+    "goes nowhere when the page is left while %s runs",
+    async (path) => {
+      await open();
+      await until(T.PHRASE_LABEL);
+      const answer = globalThis.fetch;
+      let reply!: () => void;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith(path)) await new Promise<void>((r) => (reply = r));
+        return answer(input, init);
+      });
+      await type(PHRASE);
+      await press(T.CONNECT);
+      for (let i = 0; i < 100 && !reply; i++) await settle();
+      await act(async () => root.render(<></>));
+      await act(async () => reply());
+      for (let i = 0; i < 20; i++) await settle();
+      expect(completes()).toBe(path === "/complete" ? 1 : 0);
+      expect(goTo).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a full server says so without asking for a code", async () => {
+    await connect({ admits: [refusal(503, "full")] });
+    await until(T.FULL);
+    expect(completes()).toBe(0);
+  });
+
+  it.each(["/invitation", "/complete"])("stays when %s gets no answer, and keeps the keys", async (path) => {
+    await toTheCode([]);
+    const restore = cut(path);
     await typeCode(CODE);
     await press(T.CONNECT);
     await until(T.UNREACHABLE);
     expect(codeBox()!.value).toBe(CODE);
-    drop = false;
+    restore();
     await press(T.CONNECT);
-    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
-    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    await arrived();
+    await expectReceivedBundle();
+  });
+
+  it("an unanswered first call is not a lost answer: nothing of the keys was sent", async () => {
+    await open({ server: { completeStatus: 409 } });
+    const restore = cut("/invitation");
+    await until(T.PHRASE_LABEL);
+    await type(PHRASE);
+    await press(T.CONNECT);
+    await until(T.UNREACHABLE);
+    restore();
+    await press(T.CONNECT);
+    await until(T.alreadyConnected("Grok"));
+  });
+
+  it("is asked for again when the keys find no code held", async () => {
+    await toTheCode([], [NEEDED()]);
+    await typeCode(CODE);
+    await press(T.CONNECT);
+    await until(T.INVITATION_NEEDED);
+    for (let i = 0; i < 100 && completes() < 1; i++) await settle();
+    await until(T.INVITATION_NEEDED);
+    await press(T.CONNECT);
+    await arrived();
     expect(server.received[1]).toBe(server.received[0]);
+    expect(requests("/v1/register")).toHaveLength(1);
   });
 
   it("sends nothing when a recovery phrase is put into the code field", async () => {
-    await toTheCode([NEEDED()]);
+    await toTheCode([]);
     await typeCode(PHRASE);
     await press(T.CONNECT);
     await until(T.INVITATION_FORM);
-    expect(completes()).toBe(1);
+    expect(requests("/invitation")).toHaveLength(1);
     expect(server.calls.some((c) => c.body.includes("abandon"))).toBe(false);
     await typeCode(CODE);
     await press(T.CONNECT);
-    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
-    expect(goTo).toHaveBeenCalledWith(CONTINUE);
-    expect(server.received[1]).toBe(server.received[0]);
+    await arrived();
   });
 
-  it("drops the keys when the page is closed while they are being sent", async () => {
+  it("drops the keys when the page is closed while the first call runs", async () => {
     const handover = await import("../lib/connect/handover");
     const dropped = vi.spyOn(handover, "drop");
     await open();
@@ -724,7 +810,7 @@ describe("an invitation code", () => {
     const answer = globalThis.fetch;
     let reply!: (r: Response) => void;
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
-      String(input).endsWith("/complete") ? new Promise<Response>((r) => (reply = r)) : answer(input, init),
+      String(input).endsWith("/invitation") ? new Promise<Response>((r) => (reply = r)) : answer(input, init),
     );
     await type(PHRASE);
     await press(T.CONNECT);
@@ -732,8 +818,31 @@ describe("an invitation code", () => {
     await act(async () => root.render(<></>));
     await act(async () => reply(NEEDED()));
     for (let i = 0; i < 100 && !dropped.mock.calls.length; i++) await settle();
-    expect(dropped).toHaveBeenCalledTimes(1);
     expect(dropped.mock.calls[0][0].bundle.every((b) => b === 0)).toBe(true);
+    expect(completes()).toBe(0);
+    dropped.mockRestore();
+  });
+
+  it("sends nothing when the page is left while the keys are made", async () => {
+    const handover = await import("../lib/connect/handover");
+    const dropped = vi.spyOn(handover, "drop");
+    await open();
+    await until(T.PHRASE_LABEL);
+    const answer = globalThis.fetch;
+    let reply!: () => void;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/v1/subgraph")) await new Promise<void>((r) => (reply = r));
+      return answer(input, init);
+    });
+    await type(PHRASE);
+    await press(T.CONNECT);
+    for (let i = 0; i < 100 && !reply; i++) await settle();
+    await act(async () => root.render(<></>));
+    await act(async () => reply());
+    for (let i = 0; i < 100 && !dropped.mock.calls.length; i++) await settle();
+    expect(dropped.mock.calls[0][0].bundle.every((b) => b === 0)).toBe(true);
+    expect(requests("/invitation")).toHaveLength(0);
+    expect(goTo).not.toHaveBeenCalled();
     dropped.mockRestore();
   });
 
@@ -741,7 +850,7 @@ describe("an invitation code", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     const handover = await import("../lib/connect/handover");
     const dropped = vi.spyOn(handover, "drop");
-    await toTheCode([NEEDED()]);
+    await toTheCode([]);
     await act(async () => void (await vi.advanceTimersByTimeAsync(30 * 60_000)));
     await until(T.tookTooLong("Grok"));
     expect(codeBox()).toBeNull();
@@ -753,7 +862,7 @@ describe("an invitation code", () => {
   it("drops the waiting keys when the page is closed", async () => {
     const handover = await import("../lib/connect/handover");
     const dropped = vi.spyOn(handover, "drop");
-    await toTheCode([NEEDED()]);
+    await toTheCode([]);
     await act(async () => root.render(<></>));
     expect(dropped).toHaveBeenCalledTimes(1);
     expect(dropped.mock.calls[0][0].bundle.every((b) => b === 0)).toBe(true);
