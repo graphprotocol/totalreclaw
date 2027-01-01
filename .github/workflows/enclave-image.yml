@@ -3,7 +3,7 @@ name: Enclave image
 # Builds the image of the remote MCP service twice and compares the digests,
 # then starts it against a fake machine. A push or a pull request uploads nothing.
 # To upload the image: set the variable ENCLAVE_IMAGE of the repository to its name
-# (ghcr.io/<owner>/<image>), then run this workflow by hand on "hosted".
+# (ghcr.io/graphprotocol/<image>), then run this workflow by hand on "hosted".
 # Actions are named by commit. tests/test_packaging.py of enclave/ checks this and the rights.
 
 on:

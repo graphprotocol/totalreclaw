@@ -14,6 +14,9 @@ docker pull --quiet "$at/enclave@$2"
 
 refused() { if "$@"; then echo "it uploaded: ${*: -1}"; exit 1; fi; }
 refused "$here/upload.sh" "$1" "sha256:$(printf '0%.0s' {1..64})" "$at/enclave:other"
-refused "$here/upload.sh" "$1" "$2" registry.example.org/enclave:trial
+refused "$here/upload.sh" "$1" "$2" ghcr.io/graphprotocol/enclave:trial
+for other in "$at/enclave:other" ghcr.io/example/enclave:trial ghcr.io.example.org/graphprotocol/enclave:trial; do
+  refused env REGISTRY_USER=nobody REGISTRY_TOKEN=none "$here/upload.sh" "$1" "$2" "$other"
+done
 test "$(curl --silent "http://$at/v2/enclave/tags/list")" = '{"name":"enclave","tags":["trial"]}'
 echo "upload: good"
