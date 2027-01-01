@@ -15,7 +15,7 @@ from totalreclaw.embedding import get_embedding
 assert len(get_embedding("hello")) == 640'
 
 echo "== the test suite, on the packages of the image"
-pip install --quiet --target "$work/pytest" "pytest>=8.3,<10" "pytest-asyncio>=1.0,<2"
+pip install --quiet --target "$work/pytest" pytest==9.2.0 pytest-asyncio==1.5.0
 chmod -R go+rX "$work/pytest"
 docker run --rm --tmpfs /tmp --volume "$PWD/..:/repo:ro" --volume "$work/pytest:/pytest:ro" --workdir /repo/enclave \
   --env PYTHONPATH=/app/lib:/pytest enclave:built python -m pytest -q -p no:cacheprovider tests

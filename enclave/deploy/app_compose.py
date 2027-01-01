@@ -208,7 +208,7 @@ def render(inputs: Inputs) -> bytes:
         "public_sysinfo": False,
         "public_tcbinfo": True,  # nothing in this file is a secret
         "secure_time": True,
-        "storage_discard": False,
+        "storage_discard": False,  # the host does not learn which parts of the disk are free
         "storage_fs": "zfs",
     }
     return json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()

@@ -110,6 +110,7 @@ crates and the embedding model are fixed by hash, and the image starts without a
 `enclave-image.yml` builds it on two machines and compares the digests, runs the tests with the packages of the image,
 and starts it from the measured file against a fake machine, with a test certificate server and a
 stand-in for the gateway (`image/try.sh`, `image/try_front.py`). It uploads nothing.
+An upload must keep the digest: copy the file as it is (`skopeo copy oci-archive:…`), because `docker push` may pack it again.
 
 To take newer packages, run the command at the top of `image/run.lock` or `image/build.lock`.
 
