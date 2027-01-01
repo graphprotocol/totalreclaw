@@ -4,7 +4,7 @@ vi.mock("./dcap", () => ({ verifyQuote: vi.fn(), fetchCollateral: vi.fn(async ()
 
 import { verifyQuote } from "./dcap";
 import { runAttestationCheck } from "./check";
-import { continueUrl, parseContinueToken, sendAdmission, sendBundle } from "./send";
+import { continueUrl, parseContinueToken, sendAdmission, sendBundle, signAdmission } from "./send";
 import {
   buildMockEnclave,
   MOCK_CONTINUE_TOKEN,
@@ -79,6 +79,7 @@ describe("sendBundle", () => {
     [503, "full", "full"],
     [503, "busy", "rejected"],
     [403, "account_not_accepted", "rejected"],
+    [403, "vault_stopped", "stopped"],
     [403, undefined, "rejected"],
     [400, "invitation_needed", "rejected"],
   ])("reads a %i %s to the keys as %s", async (status, error, failure) => {
@@ -137,6 +138,7 @@ describe("sendAdmission", () => {
     [403, "invitation_needed", "invitation-needed"],
     [403, "invitation_not_valid", "invitation-refused"],
     [403, "not_signed_by_the_owner", "rejected"],
+    [403, "vault_stopped", "stopped"],
     [429, "too_many_tries", "too-many-tries"],
     [503, "full", "full"],
     [503, "busy", "unreachable"],
@@ -154,6 +156,15 @@ describe("sendAdmission", () => {
     const { enclave } = await checked();
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
     expect(await sendAdmission(enclave, ADMISSION)).toEqual({ ok: false, failure: "unreachable" });
+  });
+});
+
+describe("signAdmission", () => {
+  it("signs for a checked server only", async () => {
+    const key = new Uint8Array(32).fill(7);
+    const { enclave } = await checked();
+    expect(signAdmission(key, enclave).signature).toMatch(/^0x[0-9a-f]{130}$/);
+    expect(() => signAdmission(key, { ...enclave } as VerifiedEnclave)).toThrow("nothing was sent");
   });
 });
 

@@ -716,6 +716,36 @@ describe("an invitation code", () => {
     expect(completes()).toBe(0);
   });
 
+  it.each(["the first call", "the keys"])("a stopped vault is told at %s, not to start again", async (at) => {
+    const stopped = refusal(403, "vault_stopped");
+    await connect(at === "the keys" ? { completes: [stopped] } : { admits: [stopped] });
+    await until(T.VAULT_STOPPED);
+    expect(host.textContent).not.toContain(T.connectFailed("Grok"));
+    expect(completes()).toBe(at === "the keys" ? 1 : 0);
+  });
+
+  it.each(["/invitation", "/v1/register", "/complete"])(
+    "goes nowhere when the page is left while %s runs",
+    async (path) => {
+      await open();
+      await until(T.PHRASE_LABEL);
+      const answer = globalThis.fetch;
+      let reply!: () => void;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith(path)) await new Promise<void>((r) => (reply = r));
+        return answer(input, init);
+      });
+      await type(PHRASE);
+      await press(T.CONNECT);
+      for (let i = 0; i < 100 && !reply; i++) await settle();
+      await act(async () => root.render(<></>));
+      await act(async () => reply());
+      for (let i = 0; i < 20; i++) await settle();
+      expect(completes()).toBe(path === "/complete" ? 1 : 0);
+      expect(goTo).not.toHaveBeenCalled();
+    },
+  );
+
   it("a full server says so without asking for a code", async () => {
     await connect({ admits: [refusal(503, "full")] });
     await until(T.FULL);

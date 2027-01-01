@@ -36,6 +36,10 @@ export type SendFailure =
   | "invitation-refused"
   | "too-many-tries"
   | "full"
+  /** The operator stopped this vault. */
+  | "stopped"
+  /** The page was left, so the keys were not sent. */
+  | "left"
   /** What was typed does not have the form of a code. Nothing was sent. */
   | "not-a-code";
 export type SendOutcome =
@@ -48,6 +52,7 @@ const REFUSALS: Record<string, SendFailure> = {
   "403 invitation_not_valid": "invitation-refused",
   "429 too_many_tries": "too-many-tries",
   "503 full": "full",
+  "403 vault_stopped": "stopped",
 };
 
 /** The owner's signed word that this account is the one of this sign-in. */
@@ -58,7 +63,9 @@ export interface Admission {
   signature: string;
 }
 
-export function signAdmission(ownerKey: Uint8Array, { host, cs }: ConnectTarget): Admission {
+export function signAdmission(ownerKey: Uint8Array, enclave: VerifiedEnclave): Admission {
+  assertVerified(enclave);
+  const { host, cs } = enclave.target;
   const owner = ownerAddress(ownerKey);
   const message = ["totalreclaw-invitation-v1", `server: ${host}`, `session: ${cs}`, `owner: ${owner}`].join("\n");
   return { v: 1, owner, signature: personalSign(ownerKey, message) };

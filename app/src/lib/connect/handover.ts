@@ -27,7 +27,7 @@ import {
   type SendOutcome,
 } from "./send";
 import { CANNOT_UNLOCK } from "./texts";
-import type { ConnectTarget, VerifiedEnclave } from "./types";
+import type { VerifiedEnclave } from "./types";
 
 const REGISTER_WAIT_MS = 5_000;
 
@@ -56,7 +56,7 @@ export async function savedVault(): Promise<SavedVault | null> {
   return { record, usable: hasAllKeys && (await assessPasskeySupport()) !== "blocked" };
 }
 
-export async function fromSavedVault(record: VaultRecord, target: ConnectTarget): Promise<Handover> {
+export async function fromSavedVault(record: VaultRecord, enclave: VerifiedEnclave): Promise<Handover> {
   const { prfSecret } = await getPrfSecret({ credentialId: b64urlDecode(record.credential_id) });
   const opened: Uint8Array[] = [];
   const open = (wrapped: VaultRecord["wrapped_vault_key"]) => {
@@ -78,7 +78,7 @@ export async function fromSavedVault(record: VaultRecord, target: ConnectTarget)
       authKey = auth;
       bundle = await runWithMasterKey(record.wrapped_master_key, prfSecret, async (ownerKey) => {
         // The record's own account field is not used: the key says which it is.
-        admission = signAdmission(ownerKey, target);
+        admission = signAdmission(ownerKey, enclave);
         smartAccount = await accountOf(admission.owner);
         return bundleFromKeys({
           encryptionKey,
@@ -125,12 +125,12 @@ function wipe(keys: Awaited<ReturnType<typeof deriveSessionKeys>>): void {
 }
 
 /** For a phrase this page has just made: its vault is empty, so nothing is counted. */
-export async function fromNewPhrase(phrase: string, chainId: number, target: ConnectTarget): Promise<Handover> {
+export async function fromNewPhrase(phrase: string, chainId: number, enclave: VerifiedEnclave): Promise<Handover> {
   const keys = await keysOf(phrase, chainId);
   let ownerKey: Uint8Array | undefined;
   try {
     ownerKey = await deriveEoaPrivateKey(phrase);
-    const admission = signAdmission(ownerKey, target);
+    const admission = signAdmission(ownerKey, enclave);
     const bundle = await bundleFromPhrase(phrase, keys.walletAddress, chainId);
     return { bundle, authKey: keys.authKey.slice(), smartAccount: keys.walletAddress, admission };
   } finally {
@@ -148,7 +148,7 @@ export interface FromPhrase extends Handover {
  * holds a memory, so that a mistyped but valid phrase does not go unnoticed,
  * and signs out again.
  */
-export async function fromPhrase(phrase: string, chainId: number, target: ConnectTarget): Promise<FromPhrase> {
+export async function fromPhrase(phrase: string, chainId: number, enclave: VerifiedEnclave): Promise<FromPhrase> {
   const serverUrl = getServerUrl();
   const keys = await keysOf(phrase, chainId);
   let ownerKey: Uint8Array | undefined;
@@ -156,7 +156,7 @@ export async function fromPhrase(phrase: string, chainId: number, target: Connec
   try {
     const owner = await deriveEoaPrivateKey(phrase);
     ownerKey = owner;
-    const admission = signAdmission(owner, target);
+    const admission = signAdmission(owner, enclave);
     signedIn = await signIn({
       serverUrl,
       smartAccount: keys.walletAddress,
@@ -221,13 +221,15 @@ export type HandOutcome = SendOutcome & {
  * Ask the server whether this account may come, register it with the relay and
  * send the bundle, in this order. CONSUMES the handover, except while the
  * server waits for an invitation code (`waits`). An account that is not in
- * `ownerKeyAccounts` is refused before any request.
+ * `ownerKeyAccounts` is refused before any request. `left` says that the page
+ * is gone: then no keys are sent.
  */
 export async function hand(
   enclave: VerifiedEnclave,
   handover: Handover,
   ownerKeyAccounts: readonly string[] | null,
   invitation?: string,
+  left: () => boolean = () => false,
 ): Promise<HandOutcome> {
   if (!mayReceiveOwnerKey(ownerKeyAccounts, handover.smartAccount)) {
     drop(handover);
@@ -241,6 +243,8 @@ export async function hand(
       return { ...admitted, waits };
     }
     await register(handover);
+    // The last moment before the keys leave.
+    if (left()) return { ok: false, failure: "left" };
     const outcome = await sendBundle(enclave, handover.bundle.slice());
     waits = !outcome.ok && waitsForCode(outcome.failure, invitation);
     return { ...outcome, waits, keysSent: true };
