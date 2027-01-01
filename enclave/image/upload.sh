@@ -10,12 +10,17 @@ same() {
   found=$(skopeo inspect --raw "$@" | sha256sum)
   [ "sha256:${found%% *}" = "$digest" ] || { echo "not the image $digest: ${*: -1}" >&2; return 1; }
 }
+# The token goes to this registry only, whatever name somebody sets.
+if [ -n "${REGISTRY_TOKEN:-}" ]; then
+  [[ $target == ghcr.io/graphprotocol/* ]] || { echo "not a name of ours: $target" >&2; exit 2; }
+else
+  [[ $target == 127.0.0.1:* ]] || { echo "no REGISTRY_TOKEN" >&2; exit 2; }
+fi
 same "oci-archive:$tar"
 to=(--dest-tls-verify=true) from=(--tls-verify=true)
 if [ -n "${REGISTRY_TOKEN:-}" ]; then
-  skopeo login --username "$REGISTRY_USER" --password-stdin "${target%%/*}" <<< "$REGISTRY_TOKEN"
+  skopeo login --username "$REGISTRY_USER" --password-stdin ghcr.io <<< "$REGISTRY_TOKEN"
 else
-  [[ $target == 127.0.0.1:* ]] || { echo "no REGISTRY_TOKEN" >&2; exit 2; }
   to=(--dest-tls-verify=false) from=(--tls-verify=false)
 fi
 skopeo copy --preserve-digests "${to[@]}" "oci-archive:$tar" "docker://$target"
