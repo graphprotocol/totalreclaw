@@ -1,0 +1,6 @@
+# The last step of image/try.sh: the service trusts one certificate only, the one of
+# the stand-in for the memory service and the chain (tests/local_run.py --front).
+services:
+  enclave:
+    environment: { SSL_CERT_FILE: /trial/ca.pem }
+    volumes: ["${TRIAL:?}/ca.pem:/trial/ca.pem:ro"]
