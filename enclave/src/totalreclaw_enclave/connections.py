@@ -16,7 +16,6 @@ Once a nonce was used for a vault, every older one is void for it.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import itertools
@@ -30,14 +29,12 @@ from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit
 
 import totalreclaw_core
-from eth_account import Account
-from eth_account.messages import encode_defunct
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute
 
 from totalreclaw_enclave import invitations
-from totalreclaw_enclave.connect import Refused, answers, page_route
+from totalreclaw_enclave.connect import Refused, SignatureChecks, answers, page_route
 from totalreclaw_enclave.oauth.grants import GRANTS, live_grants, remove_vault
 from totalreclaw_enclave.oauth.http import (
     JSON_MEDIA_TYPE,
@@ -58,7 +55,7 @@ CHALLENGE_TTL_S: Final = 300
 SESSION_TTL_S: Final = 300
 OPERATOR_PATH: Final = "/operator"
 OPERATOR_CHALLENGE_PATH: Final = "/operator/challenge"
-OPERATOR_ACTIONS: Final = frozenset({"stop", "resume"})
+OPERATOR_ACTIONS: Final = frozenset({"stop", "resume", "uninvite"})
 INVITATION_PATH: Final = "/operator/invitation"
 MAX_BODY_BYTES: Final = 2 * 1024
 _ACCOUNT: Final = re.compile(r"0x[0-9a-fA-F]{40}")
@@ -83,14 +80,6 @@ def invitation_order(server: str, nonce: str) -> str:
     return f"totalreclaw-operator-v1\nserver: {server}\naction: invite\nnonce: {nonce}"
 
 
-def signer_of(text: str, signature: str) -> str | None:
-    """Who signed this text (EIP-191), or ``None``."""
-    try:
-        return str(Account.recover_message(encode_defunct(text=text), signature=signature)).lower()
-    except Exception:  # the library has no common error for a signature that fits no key
-        return None
-
-
 class Connections:
     def __init__(self, settings: Settings, deps: Deps) -> None:
         self._deps = deps
@@ -102,8 +91,7 @@ class Connections:
         self._numbers = itertools.count(1)
         # For what -> vault -> (number of the newest nonce used, when this can be forgotten), oldest first.
         self._used: dict[str, dict[str, tuple[int, int]]] = {"owner": {}, "operator": {}}
-        self._checking = asyncio.Lock()
-        self._checks = 0
+        self._signatures = SignatureChecks()
 
     def _code(self, *parts: str | int) -> bytes:
         return hmac.new(self._key, "|".join(map(str, parts)).encode("ascii"), hashlib.sha256).digest()
@@ -135,14 +123,7 @@ class Connections:
 
     async def _signer_of(self, text: str, signature: str) -> str | None:
         """Raises ``Refused`` (503) when too many wait."""
-        if self._checks >= MAX_CHECKS_WAITING:
-            raise Refused(503, "busy")
-        self._checks += 1
-        try:
-            async with self._checking:
-                return await asyncio.to_thread(signer_of, text, signature)
-        finally:
-            self._checks -= 1
+        return await self._signatures.signer(text, signature, most=MAX_CHECKS_WAITING)
 
     # -- the owner ---------------------------------------------------------------------------
 
@@ -225,6 +206,8 @@ class Connections:
             raise Refused(403, "ask_again")
         if action == "resume":
             return await self._deps.db.run(lambda conn: self._resume(conn, account))
+        if action == "uninvite":
+            return await self._deps.db.run(lambda conn: self._uninvite(conn, account))
         stopped = await self._deps.db.run(lambda conn: self._stop(conn, account))
         self._deps.vault_removed(account)
         return stopped
@@ -258,6 +241,12 @@ class Connections:
             self._rows.insert(conn, "vaults", stop)
         self._deps.audit.write(conn, "vault.stopped", vault_id=account, details={"count": ended})
         return {"stopped": True, "ended": ended}
+
+    def _uninvite(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
+        """The account needs a new code next time. Connections stay; ``stop`` ends them."""
+        invitations.forget(conn, self._deps.audit.vault_hash(account))
+        self._deps.audit.write(conn, "vault.invitation.removed", vault_id=account)
+        return {"invited": False}
 
     def _resume(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
         """Also for a row that this server did not write: it could have been a stop."""

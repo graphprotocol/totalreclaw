@@ -19,7 +19,8 @@ from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, send_keys
 from tests.oauth_support import refresh_form
 from tests.test_connect import ACCOUNT_A, browser, connect, post_bundle, rows, start
 from totalreclaw_enclave.clock import FixedClock
-from totalreclaw_enclave.connections import CHALLENGE_TTL_S, SESSION_TTL_S, owner_text, signer_of
+from totalreclaw_enclave.connect import signer_of
+from totalreclaw_enclave.connections import CHALLENGE_TTL_S, SESSION_TTL_S, owner_text
 from totalreclaw_enclave.operator_cli import send
 from totalreclaw_enclave.settings import Settings
 
