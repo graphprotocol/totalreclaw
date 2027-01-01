@@ -56,6 +56,19 @@ def _hf_cache_has_model() -> bool:
         return False
 
 
+_banner_silenced = False
+
+
+def silence_download_banner() -> None:
+    """No download banner, and no read of the variable that turns it off."""
+    global _banner_silenced
+    _banner_silenced = True
+
+
+def _banner_off() -> bool:
+    return _banner_silenced or os.environ.get("TOTALRECLAW_QUIET_EMBEDDING_BANNER") == "1"
+
+
 def _emit_download_banner() -> None:
     """Print a single-line banner BEFORE the (potentially slow) download.
 
@@ -63,7 +76,7 @@ def _emit_download_banner() -> None:
     ``TOTALRECLAW_QUIET_EMBEDDING_BANNER=1`` for silent mode (useful in
     CI / tests that don't want the line noise).
     """
-    if os.environ.get("TOTALRECLAW_QUIET_EMBEDDING_BANNER") == "1":
+    if _banner_off():
         return
     try:
         sys.stderr.write(
@@ -76,7 +89,7 @@ def _emit_download_banner() -> None:
 
 
 def _emit_download_done() -> None:
-    if os.environ.get("TOTALRECLAW_QUIET_EMBEDDING_BANNER") == "1":
+    if _banner_off():
         return
     try:
         sys.stderr.write("[TotalReclaw] Embedding model ready.\n\n")

@@ -45,7 +45,7 @@ from typing import Any, ClassVar, Optional
 import httpx
 
 from . import read_backoff
-from .relay_login import RelayLogin
+from .relay_login import RelayLogin, SignInClosed
 from .unreachable import ask, stop_if_silent
 from .tls_info import log_tls_notice_once
 
@@ -952,6 +952,8 @@ class RelayClient:
 
         A client is never carried to another loop.
         """
+        if self._strict and self.auth.closed:
+            raise SignInClosed("TotalReclaw: this client is closed")
         if self._http_override is not None and not self._http_override.is_closed:
             return self._http_override
         loop = asyncio.get_running_loop()

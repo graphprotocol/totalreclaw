@@ -51,7 +51,7 @@ from .lsh import LSHHasher
 from .protobuf import FactPayload, encode_fact_protobuf_keyed, encode_tombstone_protobuf_keyed
 from .subgraph_time import parse_subgraph_timestamp
 from .unreachable import follow_up, note_lost
-from .relay_login import SignInFailed
+from .relay_login import SignInClosed, SignInFailed
 from .relay import RelayClient, RelayReadBlocked, RelayReadError, SubgraphQueryError, log_rate_limited, parse_subgraph_data
 from .reranker import RerankerCandidate, RerankerResult, default_pin_boost, rerank
 from .tuning_loop import maybe_write_feedback_for_pin
@@ -1150,7 +1150,7 @@ async def search_facts(
 
     def _is_refusal(e: Exception) -> bool:
         # SignInFailed: the sign-in stands in the way, the request never left.
-        return isinstance(e, (RelayReadBlocked, SignInFailed)) or (
+        return isinstance(e, (RelayReadBlocked, SignInFailed, SignInClosed)) or (
             isinstance(e, RelayReadError) and e.status_code in (401, 403, 426, 429)
         )
 

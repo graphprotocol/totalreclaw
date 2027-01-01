@@ -8,15 +8,18 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
+import sys
 import types
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from tests.fakes.fake_erc4337 import VirtualClock, World
 from totalreclaw import client as client_mod
-from totalreclaw import relay_login, tuning_loop, userop
+from totalreclaw import embedding, relay_login, tuning_loop, userop
 from totalreclaw.bundle import derive_bundle_from_mnemonic
 from totalreclaw.client import BundleDataEdgeUnresolvedError, TotalReclaw
 from totalreclaw.relay import reset_refusals
@@ -44,6 +47,7 @@ class Relay:
         self.tokens = 0
         self.challenge: tuple[int, dict] = (200, CHALLENGE)
         self.billing_status = 200
+        self.reads_refused = False
         self.login_gate: asyncio.Event | None = None
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
@@ -60,6 +64,8 @@ class Relay:
         if path == "/v1/billing/status":
             return httpx.Response(self.billing_status, json={
                 "tier": "free", "chain_id": 100, "data_edge_address": EDGE})
+        if self.reads_refused and path == "/v1/subgraph":
+            return httpx.Response(403, json={"error_code": "read_quota_exceeded"})
         return httpx.Response(200, json={"data": {"facts": []}, "user_id": "u"})
 
     def paths(self, path: str) -> list[str]:
@@ -156,12 +162,137 @@ async def test_a_sign_in_that_ends_after_close_leaves_no_token(relay, tmp_path):
     call = asyncio.ensure_future(client._relay.auth.header())
     while not relay.paths("/v1/auth/login"):
         await asyncio.sleep(0)
-    await client.close()
+    closing = asyncio.ensure_future(client.close())  # waits for the sign-in
+    await asyncio.sleep(0.05)
+    assert not closing.done()
     relay.login_gate.set()
+    await closing
     with pytest.raises(relay_login.SignInClosed):
         await call
     assert relay_login._open == {}
     assert relay.paths("/v1/auth/logout") == ["Bearer tra_stg_1"]
+
+
+async def test_close_during_a_renewal_gives_the_old_token_to_nobody(relay, tmp_path):
+    client = _client(relay, tmp_path)
+    await client._relay.auth.header()
+    now = client._relay.auth._clock()
+    client._relay.auth._clock = lambda: now + 80_000  # renew early
+    relay.login_gate = asyncio.Event()
+    renewal = asyncio.ensure_future(client._relay.auth.header())
+    while len(relay.paths("/v1/auth/login")) < 2:
+        await asyncio.sleep(0)
+    closing = asyncio.ensure_future(client.close())
+    await asyncio.sleep(0.05)
+    relay.login_gate.set()
+    await closing
+    with pytest.raises(relay_login.SignInClosed):
+        await renewal
+    assert relay_login._open == {}
+    assert sorted(relay.paths("/v1/auth/logout")) == ["Bearer tra_stg_1", "Bearer tra_stg_2"]
+
+
+async def test_a_closed_client_opens_no_connection_and_says_so(relay, tmp_path):
+    client = TotalReclaw.from_bundle(
+        _bundle(), server_url=RELAY, strict=True, state_dir=tmp_path)
+    await client.close()
+    for call in (client.resolve_chain_id, client._relay._get_http, client.status):
+        with pytest.raises(relay_login.SignInClosed):
+            await call()
+    assert len(client._relay._http_per_loop) == 0 and relay.requests == []
+
+
+async def test_pin_and_forget_use_the_given_folder(relay, monkeypatch, tmp_path):
+    seen = []
+
+    async def pin(**kwargs):
+        seen.append(kwargs["state_dir"])
+        return {}
+
+    monkeypatch.setattr(client_mod, "pin_fact", pin)
+    monkeypatch.setattr(client_mod, "unpin_fact", pin)
+    client = _client(relay, tmp_path)
+    client._ensure_registered = AsyncMock()
+    await client.pin_fact("00000000-0000-0000-0000-000000000000")
+    await client.unpin_fact("00000000-0000-0000-0000-000000000000")
+    assert seen == [tmp_path, tmp_path]
+
+
+def test_a_cold_model_download_reads_no_variable(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(embedding, "_banner_silenced", False)
+    TotalReclaw.from_bundle(_bundle(), server_url=RELAY, strict=True, state_dir=tmp_path)
+    embedding._emit_download_banner()
+    embedding._emit_download_done()
+    assert capsys.readouterr() == ("", "")
+
+
+def test_in_a_fresh_process_no_totalreclaw_variable_is_read(tmp_path):
+    """The other tests run after the imports; a module can read at import, and
+    once per process."""
+    code = (
+        "import os, sys, json\n"
+        "os.environ.update({f'TOTALRECLAW_{n}': sys.argv[1] + '/from-env' for n in sys.argv[2:]})\n"
+        "read = set()\n"
+        "real = type(os.environ).__getitem__\n"
+        "def spy(self, key):\n"
+        "    if str(key).startswith('TOTALRECLAW_'): read.add(key)\n"
+        "    return real(self, key)\n"
+        "type(os.environ).__getitem__ = spy\n"
+        "from tests.test_strict_client import fresh_process_run\n"
+        "fresh_process_run(sys.argv[1])\n"
+        "print('READ', json.dumps(sorted(read)))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TOTALRECLAW_")}
+    env["HOME"] = str(tmp_path)
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path), *_VARIABLES], env=env, timeout=120,
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True,
+    )
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert done.stdout.strip().splitlines()[-1] == "READ []"
+    assert not (tmp_path / "from-env").exists()
+
+
+def fresh_process_run(folder: str) -> None:
+    """For the test above: a strict client's whole life, imports included."""
+    patch = pytest.MonkeyPatch()
+    server = Relay()
+    transport = httpx.MockTransport(server.handle)
+    patch.setattr(client_mod, "_httpx", types.SimpleNamespace(
+        AsyncClient=lambda *a, **kw: RealAsyncClient(transport=transport)))
+    patch.setattr(relay_login.httpx, "post", lambda *a, **kw: httpx.Response(200))
+    world = World()
+    VirtualClock(patch, world)
+    patch.setattr("totalreclaw.embedding.model_files_cached", lambda: False)
+    client = _client(server, Path(folder) / "state")
+    asyncio.run(_whole_life(client, server))
+
+
+async def _whole_life(client: TotalReclaw, server: Relay) -> None:
+    await client.status()
+    await client.remember("I moved to Lisbon", importance=7)
+    await client.remember_batch([{"text": "I like tea", "importance": 7}])
+    await client.recall("tea", query_embedding=[0.1] * 640)
+    await client.export_all()
+    await client.forget("00000000-0000-0000-0000-000000000000", suppress_reextraction=True)
+    await client.complete_forget("00000000-0000-0000-0000-000000000002")
+    for change in (client.pin_fact, client.unpin_fact):
+        with contextlib.suppress(Exception):  # no such memory
+            await change("00000000-0000-0000-0000-000000000003")
+    client.forget_ledger.record("00000000-0000-0000-0000-000000000001", "gone", None)
+    assert client.pending_store.count() == 0
+    server.reads_refused = True
+    with contextlib.suppress(Exception):
+        await client.recall("tea", query_embedding=[0.1] * 640)
+    assert client._relay.read_block is not None, "the read pause was not reached"
+    await client.close()
+
+
+_VARIABLES = (
+    "SERVER_URL", "DATA_EDGE_ADDRESS", "SESSION_ID", "TEST", "STATE_DIR", "AGENT_NAME",
+    "READ_PAUSE_REPROBE_SECONDS", "TLS_NOTICE", "QUIET_EMBEDDING_BANNER", "CHAIN_ID",
+    "EMBEDDING_MODEL",
+)
 
 
 async def test_a_token_that_ran_out_is_not_kept(relay, tmp_path):
@@ -213,7 +344,7 @@ async def test_no_totalreclaw_variable_is_read_and_nothing_goes_to_the_home_fold
     assert list(Path(os.environ["HOME"]).rglob("*")) == []
     assert not (tmp_path / "from-env").exists()
     sent = [auth for path, auth in relay.requests if not path.startswith("/v1/auth/")]
-    assert sent and all(auth == "" or auth.startswith("Bearer tra_stg_") for auth in sent)
+    assert sent and all(auth.startswith("Bearer tra_stg_") for auth in sent)
     assert len(world.executed_payloads) >= 1
 
 

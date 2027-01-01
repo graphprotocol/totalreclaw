@@ -37,9 +37,10 @@ from .crypto import (
 )
 from . import blind_tags
 from .lsh import LSHHasher
+from .embedding import silence_download_banner
 from .phrase_account import account_from_phrase, phrase_problem
 from . import relay_login
-from .relay_login import SignInFailed
+from .relay_login import SignInClosed, SignInFailed
 from .relay import (
     RelayClient,
     BillingStatus,
@@ -638,6 +639,9 @@ class TotalReclaw:
 
         from eth_account import Account
 
+        if strict:
+            silence_download_banner()  # it reads the environment
+
         self = cls.__new__(cls)
 
         self._strict = strict
@@ -908,6 +912,8 @@ class TotalReclaw:
         except (SignInFailed, RelayClientTooOld) as exc:
             # Not a billing failure: the user must see it; asked again later.
             exc.nothing_sent = True  # so a 429 here is waited for like any other
+            raise
+        except SignInClosed:
             raise
         except Exception:
             # Best-effort — network, timeout, or auth issues all fall back
