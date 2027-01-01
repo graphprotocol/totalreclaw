@@ -1186,7 +1186,9 @@ async def _fate_once(
     #    fake "dead".
     try:
         block = await _eth_block_number(http, ctx.rpc_url)
-        chain_nonce = await get_nonce(http, ctx.sender, ctx.chain_id, block=block, key_of=nonce)
+        # The counter of this record's own key, which may not be the one in use now.
+        own = {"key_of": nonce} if nonce >> 64 or ctx.sender.lower() in _session_counters else {}
+        chain_nonce = await get_nonce(http, ctx.sender, ctx.chain_id, block=block, **own)
     except Exception as e:
         if _is_shutdown_error(e):
             raise
