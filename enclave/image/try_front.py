@@ -97,6 +97,20 @@ def main() -> None:
     assert ask("GET /healthz", "192.0.2.6")[0] == 200
     for one in silent:
         one.close()
+    # One customer with many networks, and one that is silent for some seconds.
+    for name in ("2001:db8:9:{:x}::1", "198.51.100.{}"):
+        many = [connect(name.format(n)) for n in range(1, 201)]
+        time.sleep(1)
+        assert refused(connect(name.format(250))), "no limit for the connections of one network"
+        assert ask("GET /healthz", "192.0.2.6")[0] == 200
+        time.sleep(4)
+        assert ask("GET /healthz", name.format(250))[0] == 200, "silent connections keep their places"
+        for one in many:
+            one.close()
+    # Our name in the greeting, another one in the request. try.sh looks for the path in the log.
+    with tls(connect("192.0.2.8")) as s, contextlib.suppress(OSError):
+        s.sendall(b"GET /connect/x?other=1 HTTP/1.1\r\nHost: other.example.org\r\n\r\n")
+        assert s.recv(100) == b"", "another name in the request got an answer"
 
     # A header that never ends.
     started = time.monotonic()

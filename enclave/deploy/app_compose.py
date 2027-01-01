@@ -40,6 +40,7 @@ _FRONT_ADDRESS: Final = "172.31.250.2"
 _TRUSTED: Final = re.compile(r"set_real_ip_from ([0-9./]+);")
 _IMAGE: Final = re.compile(r"[a-z0-9.-]+\.[a-z]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}")
 _INIT: Final = Path(__file__).with_name("init.sh").read_text("utf-8")
+_PUBLIC_URL: Final = re.compile(r"https://[a-z0-9-]+(\.[a-z0-9-]+)+")
 _KEY_PROVIDER_ID: Final = re.compile(r"(?:[0-9a-f]{2}){16,1024}")
 _LOGGING: Final = {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}}
 _FIXED: Final = {
@@ -104,6 +105,8 @@ class Inputs:
             raise ComposeError("environment values are text without $")
         if environment.get("ENCLAVE_ENV") != "staging":
             raise ComposeError("ENCLAVE_ENV must be staging")
+        if not _PUBLIC_URL.fullmatch(environment.get("ENCLAVE_PUBLIC_URL", "")):
+            raise ComposeError("ENCLAVE_PUBLIC_URL must be https:// and a host name, nothing more")
         if environment.get("ENCLAVE_LOG_LEVEL", "").strip().upper() == "DEBUG":
             raise ComposeError("ENCLAVE_LOG_LEVEL must not be DEBUG")
         measured = {
@@ -151,7 +154,7 @@ def _front(inputs: Inputs) -> dict[str, Any]:
         "ports": ["443:8443"],
         "restart": "unless-stopped",
         "read_only": True,
-        "tmpfs": ["/tmp"],
+        "tmpfs": ["/tmp:size=128m"],  # bodies wait here before the service sees them
         "cap_drop": ["ALL"],
         # For the main process, which reads no traffic; the worker is user nginx and has none.
         "cap_add": ["CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID"],

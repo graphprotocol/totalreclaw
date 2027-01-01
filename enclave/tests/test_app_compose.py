@@ -19,7 +19,7 @@ from totalreclaw_enclave.settings import GNOSIS_CHAIN_ID, STAGING_RELAY_URL
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "deploy" / "staging.example.json"
 INIT = EXAMPLE.with_name("init.sh")
-EXAMPLE_HASH = "545a9de90f1c3c6f58f65f8b040aedbf72be51142f0792c2b39fee0c17728855"
+EXAMPLE_HASH = "456a997244d20e1b5d34df043c04e305ff58ca5477f5ee1127b72100bc5d61c8"
 
 
 def inputs(**change: Any) -> dict[str, Any]:
@@ -168,6 +168,8 @@ def test_the_same_content_in_other_bytes_is_refused() -> None:
         {"environment": {"ENCLAVE_MAX_VAULTS": "5000"}},
         {"environment": {"ENCLAVE_MAX_VAULTS": 5}},
         {"environment": {"ENCLAVE_PUBLIC_URL": "http://enclave-staging.example.org"}},
+        {"environment": {"ENCLAVE_PUBLIC_URL": "https://enclave-staging.example.org:8443"}},
+        {"environment": {"ENCLAVE_PUBLIC_URL": "https://enclave-staging.exam\nple.org"}},
         {"environment": {"ENCLAVE_MEASUREMENT_ID": "$X"}},
         {"environment": {"ENCLAVE_TRANSPARENCY_URL": "https://example.org/$X"}},
         {"environment": {"PATH": "/"}},
