@@ -5,7 +5,8 @@ Contract: ``docs/specs/totalreclaw/hosted-connect.md``.
 * ``GET /connect/{cs}/attestation``: a quote over the one-time key of this
   session and the assistant that connects, which comes from its callback address. The key is made at the first call and stays the same after it.
 * ``GET /connect/{cs}/collateral``: what the page needs to check the quote.
-* ``POST /connect/{cs}/invitation``: an invitation code, held for this sign-in.
+* ``POST /connect/{cs}/invitation``: signed by the owner of the account. An invited
+  account goes on; for another one an invitation code is held for this sign-in.
 * ``POST /connect/{cs}/complete``: the vault's keys as a ``derived-bundle-v1``,
   encrypted to the one-time key (``totalreclaw-pair-v2``). Stores them sealed and
   returns the continue token. A new vault needs a held code
@@ -28,10 +29,14 @@ import sqlite3
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections import OrderedDict
 from collections.abc import Callable, Coroutine, Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
+from urllib.parse import urlsplit
 
 import totalreclaw_core
+from eth_account import Account
+from eth_account.messages import encode_defunct
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
@@ -83,6 +88,9 @@ _B64URL_32: Final = re.compile(r"[A-Za-z0-9_-]{43}")
 _B64URL_12: Final = re.compile(r"[A-Za-z0-9_-]{16}")
 _B64URL: Final = re.compile(r"[A-Za-z0-9_-]+")
 MAX_INVITATION_BYTES: Final = 1024
+_ACCOUNT: Final = re.compile(r"0x[0-9a-fA-F]{40}")
+_SIGNATURE: Final = re.compile(r"0x[0-9a-fA-F]{130}")
+MAX_CHECKS_WAITING: Final = 16
 _INVITATION: Final = re.compile(r"[A-Za-z0-9 -]{1,64}")
 START_AGAIN: Final = "This connection could not be completed. Start again in your assistant.\n"
 
@@ -149,6 +157,36 @@ def bundle_aad(vault_id: str) -> bytes:
     return aad_for("vaults", "sealed_bundle", vault_id)
 
 
+def invitation_text(server: str, session_id: str, owner: str) -> str:
+    return f"totalreclaw-invitation-v1\nserver: {server}\nsession: {session_id}\nowner: {owner}"
+
+
+def signer_of(text: str, signature: str) -> str | None:
+    """Who signed this text (EIP-191), or ``None``."""
+    try:
+        return str(Account.recover_message(encode_defunct(text=text), signature=signature)).lower()
+    except Exception:  # the library has no common error for a signature that fits no key
+        return None
+
+
+class SignatureChecks:
+    """One check at a time, in a thread of its own, so no other work holds it up."""
+
+    def __init__(self) -> None:
+        self._thread = ThreadPoolExecutor(1, "signature-check")
+        self._waiting = 0
+
+    async def signer(self, text: str, signature: str, *, most: int | None = None) -> str | None:
+        """Raises ``Refused`` (503) when ``most`` already wait."""
+        if most is not None and self._waiting >= most:
+            raise Refused(503, "busy")
+        self._waiting += 1
+        try:
+            return await asyncio.get_running_loop().run_in_executor(self._thread, signer_of, text, signature)
+        finally:
+            self._waiting -= 1
+
+
 class ConnectFlow:
     def __init__(
         self,
@@ -163,6 +201,7 @@ class ConnectFlow:
         allow_owner_eoa: bool,
         max_vaults: int,
         require_invitation: bool,
+        host: str,
     ) -> None:
         self._db = db
         self._clock = clock
@@ -174,6 +213,8 @@ class ConnectFlow:
         self._allow_owner_eoa = allow_owner_eoa
         self._max_vaults = max_vaults
         self._require_invitation = require_invitation
+        self._host = host
+        self._signatures = SignatureChecks()
         # session -> wrong codes it has sent; the oldest entry goes first
         self._tries: OrderedDict[str, int] = OrderedDict()
 
@@ -223,6 +264,8 @@ class ConnectFlow:
             self._store(conn, keys, known)
             if invited is not None:
                 invitations.use_up(conn, invited)
+                invited_as = self._audit.vault_hash(keys.vault_id)
+                invitations.remember(conn, self._rows, invited_as, self._clock.now())
                 self._audit.write(conn, "vault.invitation.used", vault_id=keys.vault_id)
             token = self._sessions.complete(conn, session_id, keys.vault_id)
             if token is None:  # the time ended just now; raised, so nothing is stored
@@ -263,18 +306,36 @@ class ConnectFlow:
             if self._vaults_with_keys(conn) >= self._max_vaults:
                 raise Refused(503, "full")
         invited = None
-        if known is None and self._require_invitation:
+        if known is None and self._require_invitation and not self._is_invited(conn, keys.vault_id):
             invited = invitations.held_by(conn, self._rows, session_id)
             if invited is None:
                 raise Refused(403, "invitation_needed")
         return keys, known, invited
 
-    async def invite(self, session_id: str, typed: str) -> None:
-        """Hold the code for this sign-in, before anything else is done. Raises ``Refused``."""
+    def _is_invited(self, conn: sqlite3.Connection, vault_id: str) -> bool:
+        return invitations.is_invited(conn, self._rows, self._audit.vault_hash(vault_id))
+
+    async def invite(self, session_id: str, owner: str, signature: str, typed: str | None) -> None:
+        """Before anything else is done: may the account of ``owner`` come? Holds the
+        code for this sign-in if the account needs one. Raises ``Refused``."""
+
+        # First the sign-in: a made-up one costs no signature check.
+        def there(conn: sqlite3.Connection) -> Refused | None:
+            try:
+                self._open_session(conn, session_id)
+            except Refused as exc:
+                return exc  # not raised here: the report of an altered row is kept
+            return None
+
+        _raised(await self._db.run(there))
+        text = invitation_text(self._host, session_id, owner)
+        if await self._signatures.signer(text, signature, most=MAX_CHECKS_WAITING) != owner:
+            raise Refused(403, "not_signed_by_the_owner")  # says nothing about the account
+        account = str(totalreclaw_core.smart_account_address(owner)).lower()
 
         def tx(conn: sqlite3.Connection) -> Refused | None:
             try:
-                self._reserve(conn, session_id, typed)
+                self._admit(conn, session_id, account, typed)
             except Refused as exc:
                 return exc
             return None
@@ -283,13 +344,22 @@ class ConnectFlow:
         if refused is not None:
             raise refused
 
-    def _reserve(self, conn: sqlite3.Connection, session_id: str, typed: str) -> None:
+    def _admit(self, conn: sqlite3.Connection, session_id: str, account: str, typed: str | None) -> None:
         if self._open_session(conn, session_id)["status"] != SESSION_PENDING:
             raise Refused(409, "already_connected")
+        known = self._rows.read_one(conn, "vaults", account)
+        if known is not None and known["stopped_at"] is not None:
+            raise Refused(403, "vault_stopped")  # before it sends its keys
         if not self._require_invitation:
             return
-        if self._tries.get(session_id, 0) >= invitations.MAX_INVITATION_TRIES:
-            raise Refused(429, "too_many_tries")
+        if known is not None and known["sealed_bundle"]:
+            return  # connected: no code and no new place
+        invited = self._is_invited(conn, account)
+        if not invited:
+            if self._tries.get(session_id, 0) >= invitations.MAX_INVITATION_TRIES:
+                raise Refused(429, "too_many_tries")
+            if typed is None:
+                raise Refused(403, "invitation_needed")
         now = self._clock.now()
 
         def is_open(other: str) -> bool:
@@ -300,6 +370,8 @@ class ConnectFlow:
         taken = self._vaults_with_keys(conn) + invitations.held_by_others(conn, session_id, is_open)
         if taken >= self._max_vaults:
             raise Refused(503, "full")
+        if invited or typed is None:
+            return
         if not invitations.reserve(conn, self._rows, typed, session_id, now, is_open):
             self._tries[session_id] = self._tries.get(session_id, 0) + 1
             while len(self._tries) > MAX_OPEN_SESSIONS:
@@ -392,18 +464,26 @@ def parse_envelope(raw: bytes) -> dict[str, str]:
     return {name: body[name] for name in shapes}
 
 
-def parse_invitation(raw: bytes) -> str:
-    """The body of ``/invitation``."""
+def parse_invitation(raw: bytes) -> tuple[str, str, str | None]:
+    """The body of ``/invitation``: owner, signature and, if the account needs one, the code."""
     try:
         body: Any = loads_json_strict(raw)
     except (ValueError, RecursionError):
         raise Refused(400, "not_readable") from None
-    if not isinstance(body, dict) or body.keys() != {"invitation"}:
+    shapes = {"owner": _ACCOUNT, "signature": _SIGNATURE}
+    if isinstance(body, dict) and "invitation" in body:
+        shapes["invitation"] = _INVITATION
+    if (
+        not isinstance(body, dict)
+        or body.keys() != {"v", *shapes}
+        or type(body["v"]) is not int
+        or body["v"] != 1
+        or not all(
+            isinstance(body[name], str) and shape.fullmatch(body[name]) for name, shape in shapes.items()
+        )
+    ):
         raise Refused(400, "not_readable")
-    typed = body["invitation"]
-    if not isinstance(typed, str) or not _INVITATION.fullmatch(typed):
-        raise Refused(400, "not_readable")
-    return typed
+    return body["owner"].lower(), body["signature"], body.get("invitation")
 
 
 def answers(endpoint: Callable[[Request], Any]) -> Endpoint:
@@ -471,7 +551,7 @@ def _routes(
         raw = await read_body(request, MAX_INVITATION_BYTES)
         if raw is None:
             raise Refused(413, "too_large")
-        await flow.invite(request.path_params["cs"], parse_invitation(raw))
+        await flow.invite(request.path_params["cs"], *parse_invitation(raw))
         return Response(status_code=204)
 
     async def complete(request: Request) -> Response:
@@ -523,6 +603,7 @@ def connect_flow(deps: Deps) -> tuple[ConnectFlow, ConnectSessions]:
         allow_owner_eoa=deps.settings.allow_owner_eoa,
         max_vaults=deps.settings.max_vaults,
         require_invitation=deps.settings.require_invitation,
+        host=urlsplit(deps.settings.public_url).netloc,
     )
     return flow, sessions
 

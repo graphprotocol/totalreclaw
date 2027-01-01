@@ -57,7 +57,7 @@ All configuration comes from environment variables, parsed once at boot into a f
 | `ENCLAVE_ALLOW_OWNER_EOA` | `0` or `1` | `1` allowed in staging only; refused in prod and on the production derivation root |
 | `ENCLAVE_DERIVATION_ROOT` | optional; must equal `totalreclaw-enclave-v1/dev` | optional; must equal the environment's root |
 | `ENCLAVE_RELAY_URL` | optional override: a fake relay on this machine (loopback); any other address is refused | not overridable |
-| `ENCLAVE_NEAR_CONTRACT` | must be unset | required; `.testnet` account in staging, `.near` in prod |
+| `ENCLAVE_NEAR_CONTRACT` | must be unset | staging: optional, a `.testnet` account; prod: required, a `.near` account |
 | `ENCLAVE_MEASUREMENT_ID` | default `dev` | required |
 | `ENCLAVE_COMPOSE_HASH` / `ENCLAVE_OS_IMAGE_HASH` | default 64 zeros | must be unset; the server asks the machine |
 | `ENCLAVE_INFERENCE_POLICY_VERSION` | default `dev` | required |
@@ -72,6 +72,25 @@ Relay and DataEdge are fixed per environment: dev and staging use the staging re
 
 The process also refuses to start while any `TOTALRECLAW_*` variable is set. Those settings belong to a personal install of the client; this service passes each setting to the client itself.
 
+## The measured file
+
+`deploy/app_compose.py` makes `app-compose.json`, the file that fixes what runs in the staging machine, and prints
+its SHA-256 (the `compose_hash` that the connect page checks). Run it from `enclave/`:
+
+```bash
+python -m deploy.app_compose make deploy/staging.example.json app-compose.json
+python -m deploy.app_compose check app-compose.json
+```
+
+The inputs are the image with its digest, the id of the key service and the settings above that may differ. Image
+registry and host name are only in the inputs. `check` accepts only the exact bytes that `make` makes, so it refuses
+a variable from outside, another start script, public logs, a second container and an image without a digest.
+It does not say that the inputs are ours: compare them too. `deploy/staging.example.json` holds made-up values.
+
+- **Start.** `deploy/init.sh` is part of the file and runs before Docker. It empties Docker's folders at each start, so only what this file names runs. The images are loaded again each time: without the registry the machine does not start.
+- **Data.** The database is in `/dstack/persistent/enclave`, outside Docker's folders, on the encrypted disk.
+- **Limit.** Nothing proves that the disk is the newest one. If an older copy of it comes back, connections that were ended since then are in it again.
+
 ## Sealing
 
 - **What is sealed.** Key bundles and conversation buffers are sealed with XChaCha20-Poly1305 (`sealing.py`). Every key comes from one 32-byte root that stays in Rust (`totalreclaw_core.SealingKeyring`).
@@ -85,7 +104,7 @@ The process also refuses to start while any `TOTALRECLAW_*` variable is set. Tho
 
 ## Signed rows
 
-Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens` and `invitations` carry `row_mac`, a code over every other column, with a key of the root (`rows.py`). Write these tables through `SignedRows` only. A row with a wrong code is treated as unknown, and noted once in the audit log. The code does not tell a row from an older copy of the same row: whoever can write the file can put one back.
+Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens`, `invitations` and `invited_accounts` carry `row_mac`, a code over every other column, with a key of the root (`rows.py`). Write these tables through `SignedRows` only. A row with a wrong code is treated as unknown, and noted once in the audit log. The code does not tell a row from an older copy of the same row: whoever can write the file can put one back.
 
 ## MCP endpoint
 
@@ -128,7 +147,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens` and `invi
 - The vault is calculated from the signing key. The chain must be the one of the environment. A bundle with the owner key needs `ENCLAVE_ALLOW_OWNER_EOA=1`.
 - The keys are stored sealed, and deleted within about 40 minutes when no connection and no open sign-in uses them.
 - A new vault is refused with `503` when `ENCLAVE_MAX_VAULTS` vaults have keys here.
-- With `ENCLAVE_REQUIRE_INVITATION`, a new vault needs a code, which the page sends before the keys (`/connect/{cs}/invitation`). The operator makes one with `python -m totalreclaw_enclave.operator_cli https://<service> invite`. It counts once, for 14 days; only its hash is stored.
+- With `ENCLAVE_REQUIRE_INVITATION`, a new vault needs a code, which the page sends before the keys (`/connect/{cs}/invitation`, signed by the owner). The account then stays invited until `operator_cli ... uninvite 0x<account>`. The operator makes one with `python -m totalreclaw_enclave.operator_cli https://<service> invite`. It counts once, for 14 days; only its hash is stored.
 - `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Elsewhere it is the quote of the machine.
 - `machine.py` is the client of the machine's local socket (dstack 0.6, guest API v0): which compose file and OS image run here, quotes, and the staging root. Without the socket `staging` does not start. `tests/fake_machine.py` stands in for it; no test has run on a real machine yet.
 
@@ -136,7 +155,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens` and `invi
 
 `connections.py`, contract in `docs/specs/totalreclaw/hosted-connect.md` ("Connected assistants" and "The operator").
 
-- **The owner** signs a nonce of this server with the owner key and gets a token of 5 minutes that lists the connections of that vault and ends them one by one. It opens nothing else. With the last connection the keys, open sign-ins and everything else of the vault are deleted. An open session of the memory tools takes no new call and closes at once, or when its running calls are done.
+- **The owner** signs a nonce of this server with the owner key and gets a token of 5 minutes that lists the connections of that vault and ends them one by one. It opens nothing else. With the last connection the keys, open sign-ins and everything else of the vault are deleted. The keyed hash of an invited account stays until the operator removes it. An open session of the memory tools takes no new call and closes at once, or when its running calls are done.
 - **The operator** can stop one vault and lift the stop, with the key of `ENCLAVE_OPERATOR_ADDRESS`: `python -m totalreclaw_enclave.operator_cli https://<service> stop 0x<account>`. A stop ends the connections, deletes the keys and refuses new ones. It gives no access to keys or memories, and each use is in the audit log.
 - Nonces and tokens are not stored. A restart voids them.
 - `totalreclaw_status` shows when each connection began and was last used. No tool can end one.

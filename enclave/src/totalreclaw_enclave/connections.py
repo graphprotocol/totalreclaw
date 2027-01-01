@@ -16,7 +16,6 @@ Once a nonce was used for a vault, every older one is void for it.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import itertools
@@ -26,19 +25,16 @@ import secrets
 import sqlite3
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit
 
 import totalreclaw_core
-from eth_account import Account
-from eth_account.messages import encode_defunct
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute
 
 from totalreclaw_enclave import invitations
-from totalreclaw_enclave.connect import Refused, answers, page_route
+from totalreclaw_enclave.connect import Refused, SignatureChecks, answers, page_route
 from totalreclaw_enclave.oauth.grants import GRANTS, live_grants, remove_vault
 from totalreclaw_enclave.oauth.http import (
     JSON_MEDIA_TYPE,
@@ -59,7 +55,7 @@ CHALLENGE_TTL_S: Final = 300
 SESSION_TTL_S: Final = 300
 OPERATOR_PATH: Final = "/operator"
 OPERATOR_CHALLENGE_PATH: Final = "/operator/challenge"
-OPERATOR_ACTIONS: Final = frozenset({"stop", "resume"})
+OPERATOR_ACTIONS: Final = frozenset({"stop", "resume", "uninvite"})
 INVITATION_PATH: Final = "/operator/invitation"
 MAX_BODY_BYTES: Final = 2 * 1024
 _ACCOUNT: Final = re.compile(r"0x[0-9a-fA-F]{40}")
@@ -67,8 +63,8 @@ _SIGNATURE: Final = re.compile(r"0x[0-9a-fA-F]{130}")
 NONCE: Final = re.compile(r"[A-Za-z0-9_-]{62}")  # 46 bytes
 _TOKEN: Final = re.compile(r"Bearer ([A-Za-z0-9_-]{62})", re.IGNORECASE)
 _TOKEN_CODE_BYTES: Final = 20
-# Owners' checks: one at a time, and above this number 503. The operator's checks have their own
-# thread and no such number, so what strangers send never turns an order away.
+# Owners' checks that may wait, above it 503. The operator's checks have their own thread
+# and no such number, so what strangers send never turns an order away.
 MAX_CHECKS_WAITING: Final = 16
 MAX_USED_KEPT: Final = 10_000
 
@@ -85,14 +81,6 @@ def invitation_order(server: str, nonce: str) -> str:
     return f"totalreclaw-operator-v1\nserver: {server}\naction: invite\nnonce: {nonce}"
 
 
-def signer_of(text: str, signature: str) -> str | None:
-    """Who signed this text (EIP-191), or ``None``."""
-    try:
-        return str(Account.recover_message(encode_defunct(text=text), signature=signature)).lower()
-    except Exception:  # the library has no common error for a signature that fits no key
-        return None
-
-
 class Connections:
     def __init__(self, settings: Settings, deps: Deps) -> None:
         self._deps = deps
@@ -104,9 +92,8 @@ class Connections:
         self._numbers = itertools.count(1)
         # For what -> vault -> (number of the newest nonce used, when this can be forgotten), oldest first.
         self._used: dict[str, dict[str, tuple[int, int]]] = {"owner": {}, "operator": {}}
-        self._owner_checks = ThreadPoolExecutor(1, "owner-check")
-        self._operator_checks = ThreadPoolExecutor(1, "operator-check")
-        self._waiting = 0
+        self._owner_checks = SignatureChecks()
+        self._operator_checks = SignatureChecks()
 
     def _code(self, *parts: str | int) -> bytes:
         return hmac.new(self._key, "|".join(map(str, parts)).encode("ascii"), hashlib.sha256).digest()
@@ -138,21 +125,12 @@ class Connections:
 
     async def _owner_of(self, text: str, signature: str) -> str | None:
         """Raises ``Refused`` (503) when too many wait."""
-        if self._waiting >= MAX_CHECKS_WAITING:
-            raise Refused(503, "busy")
-        self._waiting += 1
-        try:
-            return await self._check(self._owner_checks, text, signature)
-        finally:
-            self._waiting -= 1
+        return await self._owner_checks.signer(text, signature, most=MAX_CHECKS_WAITING)
 
     async def _by_operator(self, text: str, signature: str) -> bool:
         if self._operator is None:
             return False
-        return await self._check(self._operator_checks, text, signature) == self._operator
-
-    async def _check(self, line: ThreadPoolExecutor, text: str, signature: str) -> str | None:
-        return await asyncio.get_running_loop().run_in_executor(line, signer_of, text, signature)
+        return await self._operator_checks.signer(text, signature) == self._operator
 
     # -- the owner ---------------------------------------------------------------------------
 
@@ -235,6 +213,8 @@ class Connections:
             raise Refused(403, "ask_again")
         if action == "resume":
             return await self._deps.db.run(lambda conn: self._resume(conn, account))
+        if action == "uninvite":
+            return await self._deps.db.run(lambda conn: self._uninvite(conn, account))
         stopped = await self._deps.db.run(lambda conn: self._stop(conn, account))
         self._deps.vault_removed(account)
         return stopped
@@ -267,6 +247,12 @@ class Connections:
             self._rows.insert(conn, "vaults", stop)
         self._deps.audit.write(conn, "vault.stopped", vault_id=account, details={"count": ended})
         return {"stopped": True, "ended": ended}
+
+    def _uninvite(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
+        """The account needs a new code next time. Connections stay; ``stop`` ends them."""
+        invitations.forget(conn, self._deps.audit.vault_hash(account))
+        self._deps.audit.write(conn, "vault.invitation.removed", vault_id=account)
+        return {"invited": False}
 
     def _resume(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
         """Also for a row that this server did not write: it could have been a stop."""

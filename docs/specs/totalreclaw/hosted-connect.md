@@ -65,28 +65,48 @@ strings, binary ones hex). Intel's signatures are checked either way.
 ## The invitation code
 
 A new vault needs a single-use code where the server asks for one (staging and
-production, unless the server says otherwise). It is the first thing the page
-sends, once the proof holds, so that a person without a code is refused before
-anything is done for them. The keys come last.
+production, unless the server says otherwise). The code admits one account. The
+server then knows the account as invited: it may connect again without a code
+(closed browser, Disconnect, after 90 days) until the operator takes that back.
+**What stays:** a keyed hash of the account, also after Disconnect and after its
+keys are deleted, until the operator removes it. A privacy text for users must say
+this.
+
+Before anything else the page tells the server which account comes, signed with
+its owner key, so that a person who may not come is refused before anything is
+done for them. The keys come last.
 
 `POST https://<host>/connect/<cs>/invitation`
 
-    {"invitation":"ABCD-EFGH-JKMN-PQRS"}
+    {"v":1,"owner":"0x…","signature":"0x…","invitation":"ABCD-EFGH-JKMN-PQRS"}
 
-Case, spaces and hyphens do not matter; at most 64 characters.
+The signature (EIP-191, hex, 65 bytes, the owner's key) is over these lines,
+joined by a newline, with the host as in the link and the owner in lower case:
+
+    totalreclaw-invitation-v1
+    server: <host>
+    session: <cs>
+    owner: <owner>
+
+Send it without `invitation` first; ask for a code on `invitation_needed`. Case,
+spaces and hyphens in a code do not matter; at most 64 characters.
 
 | Answer | Meaning |
 |---|---|
-| 204 | held for this sign-in (also where the server asks for no codes) |
+| 204 | go on: connected or invited already, or the code is now held for this sign-in (also where the server asks for no codes) |
+| 403 `{"error":"not_signed_by_the_owner"}` | says nothing about the account |
+| 403 `{"error":"vault_stopped"}` | the operator stopped this vault; send nothing more |
+| 403 `{"error":"invitation_needed"}` | this account needs a code |
 | 403 `{"error":"invitation_not_valid"}` | the code is wrong, used, run out or held by another sign-in |
 | 429 `{"error":"too_many_tries"}` | 5 wrong codes in this session: start again in the assistant |
-| 503 `{"error":"full"}` | the server takes no more new vaults now; `/complete` without a code still takes a vault that the server has |
+| 503 `{"error":"full"}` | the server takes no more vaults now |
+| 503 `{"error":"busy"}` | try again in a moment |
 | 404, 409 | as for `/complete` |
 
-A sign-in holds one code; a second valid one replaces it. A code is used up when a
-new vault's keys are taken, and is free again if the sign-in ends without that. It
-runs out after 14 days. A vault that the server still has needs none and uses
-none up. One whose last connection ended was deleted there and counts as new.
+A sign-in holds one code; a second valid one replaces it. A code is used up when
+the keys of its account arrive at `/complete`, and is free again if the sign-in
+ends without that. It runs out after 14 days. An account that the server has or
+has admitted uses none up.
 
 ## 2. The keys
 
@@ -112,7 +132,7 @@ account is never on it.
 | Answer | Meaning |
 |---|---|
 | 200 `{"v":1,"continue_token":"<base64url, 32 bytes>"}` | taken |
-| 403 `{"error":"invitation_needed"}` | a new vault, and this sign-in holds no invitation code |
+| 403 `{"error":"invitation_needed"}` | a new vault of an account that is not invited, and no code is held |
 | 409 | this session is already connected |
 | 404, 410 | no such session |
 | 503 `{"error":"full"}` | the server takes no more vaults now |
@@ -199,19 +219,21 @@ read their answers.
 
 1. `POST /operator/challenge` `{}` answers `{"v":1,"nonce"}`.
 2. `POST /operator` with `{"v":1,"action","account","nonce","signature"}`;
-   `action` is `stop` or `resume`. The signature (EIP-191, hex, 65 bytes, the
+   `action` is `stop`, `resume` or `uninvite`. The signature (EIP-191, hex, 65 bytes, the
    operator's key) is over these lines, joined by a newline, with the host as in
    the link and the account in lower case:
 
    ```
    totalreclaw-operator-v1
    server: <host>
-   action: <stop or resume>
+   action: <stop, resume or uninvite>
    account: <0x…>
    nonce: <nonce>
    ```
 
-   Answers: `{"stopped":true,"ended":<number>}` and `{"stopped":false}`.
+   Answers: `{"stopped":true,"ended":<number>}`, `{"stopped":false}` and
+   `{"invited":false}`. `uninvite` means the account needs a new code the next
+   time it is new here; it ends no connection.
 
 A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
 `not_signed_by_the_operator`. The checks of these orders have their own line, so

@@ -22,7 +22,8 @@ from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, send_keys
 from tests.oauth_support import refresh_form
 from tests.test_connect import ACCOUNT_A, browser, connect, post_bundle, rows, start
 from totalreclaw_enclave.clock import FixedClock
-from totalreclaw_enclave.connections import CHALLENGE_TTL_S, SESSION_TTL_S, owner_text, signer_of
+from totalreclaw_enclave.connect import signer_of
+from totalreclaw_enclave.connections import CHALLENGE_TTL_S, SESSION_TTL_S, owner_text
 from totalreclaw_enclave.operator_cli import Busy, patiently, send
 from totalreclaw_enclave.settings import Settings
 
@@ -427,7 +428,7 @@ def test_a_check_that_hangs_does_not_hold_the_operator(
             assert go_on.wait(10)
         return signer_of(text, signature)
 
-    monkeypatch.setattr("totalreclaw_enclave.connections.signer_of", check)
+    monkeypatch.setattr("totalreclaw_enclave.connect.signer_of", check)
     nonce = new_nonce(client)
     with ThreadPoolExecutor(1) as pool:
         owner = pool.submit(prove, client, PHRASE_A, nonce)

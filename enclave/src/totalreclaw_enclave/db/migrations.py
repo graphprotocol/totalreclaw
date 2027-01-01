@@ -248,10 +248,22 @@ _V3_STATEMENTS: tuple[str, ...] = (
     """,
 )
 
+# invited_accounts: who a code has admitted, by a keyed hash of the account.
+_V4_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS invited_accounts (
+        account_hash TEXT    NOT NULL PRIMARY KEY CHECK (length(account_hash) = 16),
+        invited_at   INTEGER NOT NULL,
+        row_mac      BLOB    NOT NULL CHECK (length(row_mac) = 32)
+    ) STRICT
+    """,
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial_schema", _V1_STATEMENTS),
     Migration(2, "refresh_repeats", _V2_STATEMENTS),
     Migration(3, "invitations", _V3_STATEMENTS),
+    Migration(4, "invited_accounts", _V4_STATEMENTS),
 )
 
 

@@ -1,5 +1,21 @@
 """TotalReclaw — End-to-end encrypted memory for AI agents."""
 
+import logging as _logging
+import os as _os
+import sys as _sys
+
+# The embedding library (onnxruntime) sends usage reports unless this is set
+# before it loads. Here, so that it is set before any way into this package can
+# load it. A value that is already set is kept.
+if not _os.environ.get("ORT_DISABLE_TELEMETRY"):
+    _os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+    # Too late for a library that is loaded already.
+    if "onnxruntime" in _sys.modules:
+        _logging.getLogger(__name__).warning(
+            "The embedding library was loaded before TotalReclaw, so its usage reports may be on. "
+            "Set ORT_DISABLE_TELEMETRY=1 where this program is started."
+        )
+
 try:
     from importlib.metadata import version as _pkg_version
 

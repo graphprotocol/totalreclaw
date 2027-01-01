@@ -29,7 +29,6 @@ RETIRED_STAGING_DATA_EDGE = "0xe7a4d2677b686e13775ba9092631089e35f0bb91"
 STAGING_REQUIRED = (
     "ENCLAVE_PUBLIC_URL",
     "ENCLAVE_DB_PATH",
-    "ENCLAVE_NEAR_CONTRACT",
     "ENCLAVE_MEASUREMENT_ID",
     "ENCLAVE_COMPOSE_HASH",
     "ENCLAVE_OS_IMAGE_HASH",
@@ -355,6 +354,12 @@ def test_near_contract_network_matches_env(tmp_path: Path) -> None:
         load_settings(prod_env(tmp_path, ENCLAVE_NEAR_CONTRACT="enclave-staging.totalreclaw.testnet"))
     with pytest.raises(SettingsError, match="NEAR account id"):
         load_settings(staging_env(tmp_path, ENCLAVE_NEAR_CONTRACT="Bad Account.testnet"))
+
+
+def test_only_staging_may_go_without_a_near_contract(tmp_path: Path) -> None:
+    assert load_settings(staging_env(tmp_path, ENCLAVE_NEAR_CONTRACT="")).near_contract is None
+    with pytest.raises(SettingsError, match="NEAR account id"):
+        load_settings(prod_env(tmp_path, ENCLAVE_NEAR_CONTRACT=""))
 
 
 def test_dev_refuses_a_near_contract() -> None:

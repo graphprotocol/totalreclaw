@@ -92,6 +92,7 @@ SIGNED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
     ),
     "tokens": ("token_hash", "grant_id", "scopes", "created_at", "expires_at", "revoked_at"),
     "invitations": ("code_hash", "expires_at", "session_id"),
+    "invited_accounts": ("account_hash", "invited_at"),
 }
 _KEY_COLUMN: Final = {
     "vaults": "vault_id",
@@ -100,6 +101,7 @@ _KEY_COLUMN: Final = {
     "grants": "grant_id",
     "tokens": "token_hash",
     "invitations": "code_hash",
+    "invited_accounts": "account_hash",
 }
 # An altered row is reported once per process, not once per request.
 _MAX_REPORTED: Final = 1_000
