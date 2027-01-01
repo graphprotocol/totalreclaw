@@ -233,11 +233,13 @@ def _assert_deployed(s: Settings) -> None:
 
 
 def _assert_near_contract(env: Env, account: str | None) -> None:
-    """Staging uses a contract on the NEAR testnet, prod one on the mainnet, dev none."""
+    """Staging may use a contract on the NEAR testnet, prod needs one on the mainnet, dev has none."""
     if env == "dev":
         if account is not None:
             raise SettingsError("ENCLAVE_NEAR_CONTRACT must be unset when ENCLAVE_ENV=dev (no NEAR network)")
         return
+    if account is None and env == "staging":
+        return  # its root comes from the machine's key service until ENC-11
     if account is None or not (2 <= len(account) <= 64 and _NEAR_ACCOUNT.fullmatch(account)):
         raise SettingsError("ENCLAVE_NEAR_CONTRACT must be a NEAR account id")
     suffix = ".testnet" if env == "staging" else ".near"
@@ -386,7 +388,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     else:
         public_url = _https_origin("ENCLAVE_PUBLIC_URL", _require(environ, "ENCLAVE_PUBLIC_URL", env))
         db_path = Path(_require(environ, "ENCLAVE_DB_PATH", env))
-        near_contract = _require(environ, "ENCLAVE_NEAR_CONTRACT", env)
+        near_contract = _get(environ, "ENCLAVE_NEAR_CONTRACT")
         measurement_id = _require(environ, "ENCLAVE_MEASUREMENT_ID", env)
         compose_hash = _require(environ, "ENCLAVE_COMPOSE_HASH", env).lower()
         os_image_hash = _require(environ, "ENCLAVE_OS_IMAGE_HASH", env).lower()

@@ -57,7 +57,7 @@ All configuration comes from environment variables, parsed once at boot into a f
 | `ENCLAVE_ALLOW_OWNER_EOA` | `0` or `1` | `1` allowed in staging only; refused in prod and on the production derivation root |
 | `ENCLAVE_DERIVATION_ROOT` | optional; must equal `totalreclaw-enclave-v1/dev` | optional; must equal the environment's root |
 | `ENCLAVE_RELAY_URL` | optional override: a fake relay on this machine (loopback); any other address is refused | not overridable |
-| `ENCLAVE_NEAR_CONTRACT` | must be unset | required; `.testnet` account in staging, `.near` in prod |
+| `ENCLAVE_NEAR_CONTRACT` | must be unset | staging: optional, a `.testnet` account; prod: required, a `.near` account |
 | `ENCLAVE_MEASUREMENT_ID` | default `dev` | required |
 | `ENCLAVE_COMPOSE_HASH` / `ENCLAVE_OS_IMAGE_HASH` | default 64 zeros | must be unset; the server asks the machine |
 | `ENCLAVE_INFERENCE_POLICY_VERSION` | default `dev` | required |
@@ -70,6 +70,21 @@ All configuration comes from environment variables, parsed once at boot into a f
 Relay and DataEdge are fixed per environment: dev and staging use the staging relay (`https://api-staging.totalreclaw.xyz`) and the staging DataEdge (`0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6`); only prod uses the production ones. The process does not start, and no `Settings` object can be made, with a relay, DataEdge, chain or derivation root of another environment.
 
 The process also refuses to start while any `TOTALRECLAW_*` variable is set. Those settings belong to a personal install of the client; this service passes each setting to the client itself.
+
+## The measured file
+
+`deploy/app_compose.py` makes `app-compose.json`, the file that fixes what runs in the staging machine, and prints
+its SHA-256 (the `compose_hash` that the connect page checks). Run it from `enclave/`:
+
+```bash
+python -m deploy.app_compose make deploy/staging.example.json app-compose.json
+python -m deploy.app_compose check app-compose.json
+```
+
+The inputs are the image with its digest, the id of the key service and the settings above that may differ. Image
+registry and host name are only in the inputs. `check` accepts only the exact bytes that `make` makes, so it refuses
+a variable from outside, a start script, public logs, a second container and an image without a digest.
+`deploy/staging.example.json` holds made-up values.
 
 ## Sealing
 
