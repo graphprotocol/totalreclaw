@@ -7,6 +7,7 @@ import {
   hasConnectPage,
   mayReceiveOwnerKey,
   parseConnectFragment,
+  standInAccount,
   STAGING_PROFILE,
 } from "./config";
 
@@ -80,5 +81,22 @@ describe("parseConnectFragment", () => {
   it.each([["enclave.evil.example"], ["enclave.totalreclaw.xyz"]])("refuses the unlisted host %s", (host) => {
     const r = parseConnectFragment(`#cs=${CS}&host=${host}`, STAGING_PROFILE);
     expect(r).toEqual({ ok: false, error: { code: "host-not-allowed", detail: host } });
+  });
+});
+
+describe("the account code of a local build", () => {
+  const ADDRESS = `0x${"aB".repeat(20)}`;
+
+  it("is taken with a stand-in server only", () => {
+    expect(standInAccount("127.0.0.1:8090", ADDRESS)).toBe(ADDRESS);
+    expect(standInAccount("", ADDRESS)).toBe("");
+  });
+
+  it.each([undefined, "", "0x12", "aa".repeat(20), `${ADDRESS}00`])("is nothing for %j", (value) => {
+    expect(standInAccount("127.0.0.1:8090", value)).toBe("");
+  });
+
+  it("is not in the staging build", () => {
+    expect(STAGING_PROFILE.accountImplementation).toBeNull();
   });
 });

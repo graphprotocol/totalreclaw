@@ -15,7 +15,7 @@ import type { Core } from "./wasm";
 let core: Core;
 vi.mock("./wasm", () => ({ loadCore: async () => core }));
 
-import { submitUserOp } from "./userop";
+import { submitCall, submitUserOp } from "./userop";
 
 beforeAll(async () => {
   const require = createRequire(import.meta.url);
@@ -253,5 +253,63 @@ describe.each([
   it("a null field leaves the client's own value", async () => {
     const { sent } = await write(payloads, { sponsor: { ...SPONSOR, maxFeePerGas: null } });
     expect(sent[0].maxFeePerGas).toBe("0x3b9aca00");
+  });
+});
+
+describe("submitCall", () => {
+  const FACTORY = "0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985";
+  const FACTORY_DATA = "0x5fbfb9cf" + "00".repeat(64);
+
+  async function call(factory: boolean, code = "0x") {
+    const sent: Record<string, string>[] = [];
+    const answers: Record<string, unknown> = {
+      pimlico_getUserOperationGasPrice: { fast: { maxFeePerGas: "0x1", maxPriorityFeePerGas: "0x1" } },
+      eth_getCode: code,
+      eth_call: "0x0",
+      pm_sponsorUserOperation: SPONSOR,
+      eth_sendUserOperation: `0x${"e".repeat(64)}`,
+      eth_getUserOperationReceipt: { success: true, receipt: { transactionHash: "0xabc" } },
+    };
+    vi.stubGlobal("fetch", async (_url: unknown, init: { body: string }) => {
+      const req = JSON.parse(init.body);
+      if (req.method === "eth_sendUserOperation") sent.push(req.params[0]);
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: answers[req.method] }));
+    });
+    vi.useFakeTimers();
+    const hashed: string[] = [];
+    const done = submitCall(
+      { callData: "0x12345678", ...(factory ? { factory: FACTORY, factoryData: FACTORY_DATA } : {}) },
+      {
+        keys: { walletAddress: SENDER, bearer: "ab".repeat(32) } as never,
+        chainId: 100,
+        sign: async (hash) => {
+          hashed.push(hash);
+          return "11".repeat(65);
+        },
+      },
+    ).then((r) => ({ ok: r }), (e: Error) => ({ error: e }));
+    await vi.advanceTimersByTimeAsync(5000);
+    return { result: await done, sent, hashed };
+  }
+
+  it("creates the account in the same operation, and signs the factory too", async () => {
+    const { result, sent, hashed } = await call(true);
+    expect("ok" in result && result.ok.success).toBe(true);
+    expect(sent[0]).toMatchObject({ sender: SENDER, callData: "0x12345678", factory: FACTORY, factoryData: FACTORY_DATA });
+    const op = sent[0];
+    const entryPoint = core.getEntryPointAddress();
+    expect(hashed[0]).toBe(core.hashUserOp(JSON.stringify(op), entryPoint, 100n));
+    expect(hashed[0]).not.toBe(
+      core.hashUserOp(JSON.stringify({ ...op, factory: undefined, factoryData: undefined }), entryPoint, 100n),
+    );
+  });
+
+  it("without a factory, sends none and needs an account that exists", async () => {
+    const missing = await call(false);
+    expect("error" in missing.result).toBe(true);
+    expect(missing.sent).toEqual([]);
+    const there = await call(false, "0x6001");
+    expect(there.sent[0]).not.toHaveProperty("factory");
+    expect(there.sent[0].callData).toBe("0x12345678");
   });
 });
