@@ -74,6 +74,22 @@ def test_root_must_be_a_bytearray_and_is_wiped_in_place() -> None:
     assert buffer == bytearray(32)
 
 
+def test_a_subclass_that_could_skip_the_wipe_is_refused() -> None:
+    class Sticky(bytearray):
+        def __setitem__(self, *_args: object) -> None:
+            return None
+
+    with pytest.raises(TypeError, match="bytearray"):
+        totalreclaw_core.SealingKeyring(Sticky(ROOT))
+
+
+def test_a_vault_id_that_is_not_unicode_is_not_repeated() -> None:
+    with pytest.raises(ValueError) as excinfo:
+        totalreclaw_core.SealingKeyring(bytearray(ROOT)).vault_hash("0xSECRET\ud800")
+    assert type(excinfo.value) is ValueError and code_of(excinfo.value) == "invalid_vault_id"
+    assert "SECRET" not in str(excinfo.value)
+
+
 @pytest.mark.parametrize("bad", [bytes(31), bytes([7]) * 31, bytes([7]) * 33, bytes(32)])
 def test_invalid_roots_are_refused_and_still_wiped(bad: bytes) -> None:
     buffer = bytearray(bad)

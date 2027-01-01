@@ -40,7 +40,7 @@ import logging
 import re
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NoReturn
 
 from totalreclaw_core import SealingKeyring
 
@@ -77,7 +77,7 @@ class SealOpenError(SealingError):
 
 
 class SealFormatError(SealingError):
-    """The sealed value is truncated or carries an unknown version."""
+    """The sealed value has a wrong length or an unknown version."""
 
 
 class RootProviderError(SealingError):
@@ -89,7 +89,7 @@ _CODES: Final[dict[str, tuple[type[SealingError], str]]] = {
     "invalid_vault_id": (SealingError, "vault_id must be 0x followed by 40 lowercase hex characters"),
     "invalid_aad": (SealingError, "aad must be 1 to 1024 bytes"),
     "invalid_plaintext": (SealingError, "plaintext exceeds the 16 MiB sealing limit"),
-    "seal_malformed": (SealFormatError, "sealed value is truncated or has an unknown version"),
+    "seal_malformed": (SealFormatError, "sealed value has a wrong length or an unknown version"),
     "seal_open_failed": (
         SealOpenError,
         "sealed value failed authentication (wrong root, scope or aad, or tampered)",
@@ -154,6 +154,7 @@ class EnclaveSealer:
         self._provider = root_provider
         self._keyring: SealingKeyring | None = None
         self._lock = asyncio.Lock()
+        self._closed_times = 0
 
     @property
     def root_kind(self) -> str:
@@ -164,19 +165,28 @@ class EnclaveSealer:
         return self._keyring is not None
 
     async def load(self) -> None:
+        """Fetch the root. A ``close()`` while this waits wins: the root is wiped, not kept."""
+        closed_times = self._closed_times
         async with self._lock:
             if self._keyring is not None:
                 return
+            self._still_open(closed_times)
             root = await self._provider.get_root()
-            if not isinstance(root, bytearray):
+            if type(root) is not bytearray:
                 raise RootProviderError("RootProvider.get_root must return a bytearray")
             try:
+                self._still_open(closed_times)
                 with _translated():
                     self._keyring = SealingKeyring(root)
             finally:
                 root[:] = bytes(len(root))
 
+    def _still_open(self, closed_times: int) -> None:
+        if self._closed_times != closed_times:
+            raise SealingNotReady("the sealer was closed while the root was loading")
+
     def close(self) -> None:
+        self._closed_times += 1
         keyring, self._keyring = self._keyring, None
         if keyring is not None:
             keyring.close()
@@ -230,6 +240,10 @@ class EnclaveSealer:
         with _translated():
             return self._require().root_id()
 
+    def __reduce_ex__(self, _protocol: object) -> NoReturn:
+        # Also what copy.copy and copy.deepcopy use.
+        raise TypeError("EnclaveSealer cannot be pickled or copied")
+
     def __repr__(self) -> str:
         return f"EnclaveSealer(root_kind={self.root_kind!r}, ready={self.ready})"
 
@@ -244,7 +258,7 @@ def sealing_subsystem(sealer: EnclaveSealer) -> Subsystem:
     async def lifespan(settings: Settings, deps: Deps) -> AsyncIterator[None]:
         if deps.sealer is not sealer:
             raise NotConfiguredError("deps.sealer must be the sealer the sealing subsystem loads")
-        if sealer.root_kind == "dev" and settings.env != "dev":
+        if sealer.root_kind != "ckd" and settings.env != "dev":
             raise RootProviderError(_DEV_ROOT_REFUSED)
         await sealer.load()
         try:

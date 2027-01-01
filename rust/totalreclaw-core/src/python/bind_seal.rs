@@ -10,8 +10,8 @@
 use super::*;
 use crate::enclave_seal::{self, SealError};
 use pyo3::exceptions::PyTypeError;
-use pyo3::types::{PyByteArray, PySlice};
-use zeroize::Zeroizing;
+use pyo3::types::PyByteArray;
+use zeroize::{Zeroize, Zeroizing};
 
 fn seal_err(e: SealError) -> PyErr {
     PyValueError::new_err(e.to_string())
@@ -21,8 +21,16 @@ fn refuse_copy() -> PyErr {
     PyTypeError::new_err("SealingKeyring holds the sealing root and cannot be pickled or copied")
 }
 
-/// Copy caller data (`bytes` or `bytearray`) into a zeroizing buffer.
+fn vault_str<'a>(vault_id: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
+    secret_str(vault_id, "invalid_vault_id: not valid Unicode")
+}
+
+/// Copy caller data (`bytes` or `bytearray`) into a zeroizing buffer. Data over
+/// the limit is refused before it is copied.
 fn data_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Zeroizing<Vec<u8>>> {
+    if obj.len().is_ok_and(|len| len > enclave_seal::MAX_PLAINTEXT_LEN) {
+        return Err(seal_err(SealError::InvalidPlaintext));
+    }
     if let Ok(b) = obj.downcast::<PyBytes>() {
         return Ok(Zeroizing::new(b.as_bytes().to_vec()));
     }
@@ -47,14 +55,16 @@ impl PySealingKeyring {
     /// before this returns, whether or not the root is accepted.
     #[new]
     fn new(root: &Bound<'_, PyAny>) -> PyResult<Self> {
+        // Not a subclass: the wipe below is the only thing that touches the buffer.
         let buffer = root
-            .downcast::<PyByteArray>()
+            .downcast_exact::<PyByteArray>()
             .map_err(|_| PyTypeError::new_err("root must be a bytearray (it is wiped after import)"))?;
-        let copy = Zeroizing::new(buffer.to_vec());
-        // Same-length slice assignment overwrites the bytearray in place.
-        root.set_item(PySlice::full(root.py()), PyBytes::new(root.py(), &vec![0u8; copy.len()]))?;
-        let inner = enclave_seal::SealingKeyring::from_root(&copy).map_err(seal_err)?;
-        Ok(Self { inner })
+        // SAFETY: the GIL is held and no Python code runs while `bytes` is in use,
+        // so nothing else can read, resize or free the buffer.
+        let bytes = unsafe { buffer.as_bytes_mut() };
+        let inner = enclave_seal::SealingKeyring::from_root(bytes);
+        bytes.zeroize();
+        Ok(Self { inner: inner.map_err(seal_err)? })
     }
 
     /// Public 16-hex fingerprint of the root.
@@ -65,17 +75,26 @@ impl PySealingKeyring {
     fn seal_vault<'py>(
         &self,
         py: Python<'py>,
-        vault_id: &str,
+        vault_id: &Bound<'py, PyString>,
         plaintext: &Bound<'py, PyAny>,
         aad: &[u8],
     ) -> PyResult<Bound<'py, PyBytes>> {
         let data = data_from_py(plaintext)?;
-        let sealed = self.inner.seal_vault(vault_id, &data, aad).map_err(seal_err)?;
+        let sealed = self.inner.seal_vault(vault_str(vault_id)?, &data, aad).map_err(seal_err)?;
         Ok(PyBytes::new(py, &sealed))
     }
 
-    fn open_vault<'py>(&self, py: Python<'py>, vault_id: &str, sealed: &[u8], aad: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
-        let plaintext = self.inner.open_vault(vault_id, sealed, aad).map_err(seal_err)?;
+    fn open_vault<'py>(
+        &self,
+        py: Python<'py>,
+        vault_id: &Bound<'py, PyString>,
+        sealed: &[u8],
+        aad: &[u8],
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let plaintext = self
+            .inner
+            .open_vault(vault_str(vault_id)?, sealed, aad)
+            .map_err(seal_err)?;
         Ok(PyBytes::new(py, &plaintext))
     }
 
@@ -102,8 +121,8 @@ impl PySealingKeyring {
     }
 
     /// ``audit_log.vault_hash`` for a lowercase ``vault_id`` (16 hex).
-    fn vault_hash(&self, vault_id: &str) -> PyResult<String> {
-        self.inner.vault_hash(vault_id).map_err(seal_err)
+    fn vault_hash(&self, vault_id: &Bound<'_, PyString>) -> PyResult<String> {
+        self.inner.vault_hash(vault_str(vault_id)?).map_err(seal_err)
     }
 
     /// Authentication code (32 bytes) of a database row. Compare it with

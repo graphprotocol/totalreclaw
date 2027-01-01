@@ -164,6 +164,9 @@ fn test_plaintext_cap() {
     // A 1 MiB snapshot chunk (the enclave's default) seals and opens.
     let sealed = k.seal_snapshot(&big[..1024 * 1024], b"aad").unwrap();
     assert_eq!(k.open_snapshot(&sealed, b"aad").unwrap().len(), 1024 * 1024);
+    let mut long = vec![0u8; MAX_PLAINTEXT_LEN + SEAL_OVERHEAD + 1];
+    long[0] = SEAL_VERSION;
+    assert_eq!(k.open_instance(&long, b"a").unwrap_err(), SealError::SealMalformed);
 }
 
 #[test]

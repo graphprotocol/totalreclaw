@@ -4,7 +4,9 @@
 //! with XChaCha20-Poly1305. Every key is derived from one 32-byte root: the
 //! NEAR MPC CKD root in staging and production (ENC-11), a public
 //! deterministic test root in `ENCLAVE_ENV=dev`. The root and every derived
-//! key stay inside this module in zeroizing buffers. Python holds an opaque
+//! key stay inside this module, in buffers that are wiped. This does not cover
+//! the working state of the HKDF, HMAC and SHA-256 crates: they do not wipe it,
+//! so traces can stay on the stack until other calls overwrite them. Python holds an opaque
 //! [`SealingKeyring`] (bound as `totalreclaw_core.SealingKeyring`) and gets
 //! back only sealed blobs, opened plaintext, message authentication codes, a
 //! 16-hex audit hash and a 16-hex root id.
@@ -45,8 +47,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::{rngs::OsRng, RngCore};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -109,7 +110,7 @@ impl SealError {
             SealError::InvalidVaultId => "vault_id must be 0x followed by 40 lowercase hex characters",
             SealError::InvalidAad => "aad must be 1 to 1024 bytes",
             SealError::InvalidPlaintext => "plaintext exceeds 16 MiB",
-            SealError::SealMalformed => "sealed value is too short or has an unknown version",
+            SealError::SealMalformed => "sealed value has a wrong length or an unknown version",
             SealError::SealOpenFailed => {
                 "sealed value failed authentication (wrong root, scope or aad, or tampered)"
             }
@@ -243,7 +244,9 @@ impl SealingKeyring {
     fn open_scoped(&self, scope: Scope<'_>, sealed: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, SealError> {
         let key = self.scope_key(scope)?;
         check_aad(aad)?;
-        if sealed.len() < SEAL_OVERHEAD || sealed[0] != SEAL_VERSION {
+        if !(SEAL_OVERHEAD..=MAX_PLAINTEXT_LEN + SEAL_OVERHEAD).contains(&sealed.len())
+            || sealed[0] != SEAL_VERSION
+        {
             return Err(SealError::SealMalformed);
         }
         let (nonce, ciphertext) = sealed[1..].split_at(SEAL_NONCE_LEN);

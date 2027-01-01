@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
+import pickle
 from collections.abc import Callable
 from pathlib import Path
 
@@ -115,10 +117,73 @@ async def test_sealer_fetches_the_root_lazily_once_and_wipes_the_buffer() -> Non
 async def test_provider_must_return_a_valid_bytearray() -> None:
     with pytest.raises(RootProviderError, match="bytearray"):
         await loaded(BytesRootProvider())  # type: ignore[arg-type]
-    short = FixedRootProvider(root=bytes(31))
+    short = FixedRootProvider(root=bytes([0x42]) * 31)
     with pytest.raises(RootProviderError, match="invalid root"):
         await loaded(short)
     assert short.handed_out[0] == bytearray(31)
+
+
+class SlowRootProvider:
+    """Fails once if asked to, then hands out the root when ``release`` is set."""
+
+    kind = "ckd"
+
+    def __init__(self, *, fail_first: bool = False) -> None:
+        self.release, self.asked = asyncio.Event(), asyncio.Event()
+        self.handed_out: list[bytearray] = []
+        self.fail = fail_first
+
+    async def get_root(self) -> bytearray:
+        self.asked.set()
+        if self.fail:
+            self.fail = False
+            raise ConnectionError("no answer")
+        await self.release.wait()
+        self.handed_out.append(bytearray(OTHER_ROOT))
+        return self.handed_out[-1]
+
+
+async def test_a_failed_fetch_can_be_tried_again() -> None:
+    provider = SlowRootProvider(fail_first=True)
+    provider.release.set()
+    sealer = EnclaveSealer(provider)
+    with pytest.raises(ConnectionError):
+        await sealer.load()
+    assert not sealer.ready
+    await sealer.load()
+    assert sealer.ready
+
+
+async def test_close_while_the_root_is_loading_keeps_nothing() -> None:
+    provider = SlowRootProvider()
+    sealer = EnclaveSealer(provider)
+    loads = [asyncio.create_task(sealer.load()) for _ in range(2)]
+    await provider.asked.wait()
+    sealer.close()
+    provider.release.set()
+    results = await asyncio.gather(*loads, return_exceptions=True)
+    assert [type(result) for result in results] == [SealingNotReady, SealingNotReady]
+    assert not sealer.ready and provider.handed_out == [bytearray(32)]
+
+
+async def test_the_sealer_cannot_be_copied_or_pickled() -> None:
+    sealer = await loaded(FixedRootProvider())
+    for attempt in (copy.copy, copy.deepcopy, pickle.dumps):
+        with pytest.raises(TypeError, match="cannot be pickled or copied"):
+            attempt(sealer)
+
+
+async def test_snapshot_scope_and_the_size_limit() -> None:
+    sealer = await loaded(FixedRootProvider())
+    limit = 16 * 1024 * 1024
+    sealed = sealer.seal_for_snapshot(b"page", aad=b"snapshot:1")
+    assert sealer.open_for_snapshot(sealed, aad=b"snapshot:1") == b"page"
+    with pytest.raises(SealOpenError):
+        sealer.open_for_instance(sealed, aad=b"snapshot:1")
+    with pytest.raises(SealingError, match="16 MiB"):
+        sealer.seal_for_snapshot(bytes(limit + 1), aad=b"snapshot:1")
+    with pytest.raises(SealFormatError):
+        sealer.open_for_snapshot(b"\x01" + bytes(limit + 41), aad=b"snapshot:1")
 
 
 async def test_restart_with_the_same_root_opens_and_a_wrong_root_fails(dev_settings: Settings) -> None:
