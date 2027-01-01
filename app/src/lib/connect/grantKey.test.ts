@@ -21,7 +21,11 @@ const core = vi.hoisted(() => ({
 }));
 vi.mock("../userop", () => ({ submitCall: h.submitCall }));
 vi.mock("../api", () => ({ getAccount: h.getAccount, getServerUrl: () => "https://relay.example" }));
-vi.mock("./accountKeys", () => ({ readAccountState: h.readAccountState, readKeyValid: h.readKeyValid }));
+vi.mock("./accountKeys", async (original) => ({
+  ...(await original<typeof import("./accountKeys")>()),
+  readAccountState: h.readAccountState,
+  readKeyValid: h.readKeyValid,
+}));
 vi.mock("../wasm", () => ({ loadCore: async () => core }));
 vi.mock("../auth/signIn", async (original) => ({
   ...(await original<typeof import("../auth/signIn")>()),
@@ -186,6 +190,34 @@ describe("addServerKey", () => {
     h.readKeyValid.mockReset().mockResolvedValue(false);
     h.submitCall.mockRejectedValue(new ServiceError("E5", `bundler pm_sponsorUserOperation: refused [${reason}]`));
     expect(await run(grant())).toBe(result);
+  });
+
+  const REFUSALS = [
+    new ServiceError("E5", "bundler pm_sponsorUserOperation: no [sponsorship_owner_sign_in_required]"),
+    new ServiceError("E5", 'bundler eth_sendUserOperation → 401: {"error_code":"token_expired"}'),
+    new ServiceError("E1", 'API /v1/billing/status → 401: {"error_code":"token_revoked"}'),
+  ];
+
+  it.each(REFUSALS.map((e) => [e.detail, e]))("signs in once more and goes on after %s", async (_name, refusal) => {
+    h.submitCall.mockRejectedValueOnce(refusal);
+    h.readKeyValid.mockReset().mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockResolvedValue(true);
+    expect(await run(grant())).toBe("on-chain");
+    expect(h.signIn).toHaveBeenCalledTimes(2);
+    expect(h.submitCall).toHaveBeenCalledTimes(2);
+    expect(h.endSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("signs in once more only", async () => {
+    h.submitCall.mockRejectedValue(REFUSALS[0]);
+    h.readKeyValid.mockReset().mockResolvedValue(false);
+    expect(await run(grant())).toBe("not-added");
+    expect(h.signIn).toHaveBeenCalledTimes(2);
+    expect(h.submitCall).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a refused token from locking a vault that is open: the request carries no sign-in mark", async () => {
+    await run(grant());
+    expect(h.submitCall.mock.calls[0][1].keys.signIn).toBeUndefined();
   });
 
   it("finds the key on the chain when only the answer to the send was lost", async () => {

@@ -9,7 +9,7 @@ import { PageError, ServiceError, shownText } from "../pageError";
 import type { SessionKeys } from "../types";
 import { submitCall } from "../userop";
 import { loadCore } from "../wasm";
-import { readAccountState, type SessionKeyCore } from "./accountKeys";
+import { readAccountState, signInRefused, type SessionKeyCore } from "./accountKeys";
 import { toHex } from "./bytes";
 import type { SessionKeyEntry, WithOwnerKey } from "./connections";
 import { KEYS_DAILY_LIMIT, NOT_CONFIRMED, notTurnedOff } from "./texts";
@@ -30,10 +30,17 @@ export async function readServerKeys(keys: SessionKeys): Promise<SessionKeyEntry
 
 /**
  * Keys that carry the owner's sign-in: the relay pays for a change of the key
- * list with that, never with the auth key. `done` ends a sign-in made here.
+ * list with that, never with the auth key. The one of the unlock serves, unless
+ * `fresh`. `done` ends a sign-in made here. The keys carry no `signIn` mark: a
+ * refused token then comes back as an error to act on, and does not lock the
+ * vault in the middle of the change.
  */
-async function signedIn(keys: SessionKeys, withOwnerKey: WithOwnerKey): Promise<{ keys: SessionKeys; done: () => void }> {
-  if (keys.signIn) return { keys, done: () => {} };
+async function signedIn(
+  keys: SessionKeys,
+  withOwnerKey: WithOwnerKey,
+  fresh = false,
+): Promise<{ keys: SessionKeys; done: () => void }> {
+  if (keys.signIn && !fresh) return { keys: { ...keys, signIn: undefined }, done: () => {} };
   const serverUrl = getServerUrl();
   const result = await signIn({
     serverUrl,
@@ -41,11 +48,8 @@ async function signedIn(keys: SessionKeys, withOwnerKey: WithOwnerKey): Promise<
     sign: (challenge) => withOwnerKey(async (ownerKey) => signLogin(challenge, ownerKey, serverUrl)),
   });
   if (result.kind !== "session") throw new Error("the relay has no sign-in");
-  const { token, receivedAt, expiresIn } = result;
-  return {
-    keys: { ...keys, bearer: token, signIn: { receivedAt, expiresIn } },
-    done: () => endSession(serverUrl, token),
-  };
+  const { token } = result;
+  return { keys: { ...keys, bearer: token, signIn: undefined }, done: () => endSession(serverUrl, token) };
 }
 
 /**
@@ -60,22 +64,34 @@ export async function revokeServerKey(
 ): Promise<void> {
   const core = await keyCore();
   let session: Awaited<ReturnType<typeof signedIn>> | null = null;
-  try {
-    session = await signedIn(keys, withOwnerKey);
-    const chainId = (await getAccount(session.keys)).chain_id ?? keys.chainId;
+  const turnOff = async (signed: SessionKeys) => {
+    const chainId = (await getAccount(signed)).chain_id ?? keys.chainId;
     if (chainId !== profileChainId) throw new Error(`the relay names chain ${chainId}`);
     const callData = `0x${toHex(core.encodeRevokeSessionKey(keys.walletAddress, key))}`;
     const sign = (hash: string) => withOwnerKey(async (ownerKey) => core.signUserOp(hash, toHex(ownerKey)));
-    await submitCall({ callData }, { keys: session.keys, chainId, sign });
-  } catch (error) {
-    shownText(error); // for the console
-    const limit = error instanceof ServiceError && error.detail.includes("session_key_daily_limit");
-    throw new PageError(notTurnedOff(limit ? KEYS_DAILY_LIMIT : error instanceof SignInError ? error.message : undefined));
+    await submitCall({ callData }, { keys: signed, chainId, sign });
+  };
+  try {
+    try {
+      session = await signedIn(keys, withOwnerKey);
+      try {
+        await turnOff(session.keys);
+      } catch (error) {
+        if (!signInRefused(error)) throw error;
+        session.done();
+        session = await signedIn(keys, withOwnerKey, true);
+        await turnOff(session.keys);
+      }
+    } catch (error) {
+      shownText(error); // for the console
+      const limit = error instanceof ServiceError && error.detail.includes("session_key_daily_limit");
+      throw new PageError(notTurnedOff(limit ? KEYS_DAILY_LIMIT : error instanceof SignInError ? error.message : undefined));
+    }
+    // The chain decides, not the receipt.
+    const state = await readAccountState(core, session.keys);
+    const gone = state.kind === "upgraded" && !state.keys.some((e) => e.key.toLowerCase() === key.toLowerCase());
+    if (!gone) throw new PageError(NOT_CONFIRMED);
   } finally {
     session?.done();
   }
-  // The chain decides, not the receipt.
-  const state = await readAccountState(core, keys);
-  const gone = state.kind === "upgraded" && !state.keys.some((e) => e.key.toLowerCase() === key.toLowerCase());
-  if (!gone) throw new PageError(NOT_CONFIRMED);
 }

@@ -10,7 +10,13 @@ import { ServiceError, shownText } from "../pageError";
 import type { SessionKeys } from "../types";
 import { submitCall, type AccountCall } from "../userop";
 import { loadCore } from "../wasm";
-import { readAccountState, readKeyValid, type KeyValidCore, type SessionKeyCore } from "./accountKeys";
+import {
+  readAccountState,
+  readKeyValid,
+  signInRefused,
+  type KeyValidCore,
+  type SessionKeyCore,
+} from "./accountKeys";
 import { toHex } from "./bytes";
 import { ownerAddress } from "./connections";
 
@@ -64,6 +70,20 @@ const pause = () => new Promise((resolve) => setTimeout(resolve, READ_EVERY_MS))
 
 export async function addServerKey(grant: Grant): Promise<GrantResult> {
   const core = (await loadCore()) as unknown as GrantCore;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await signedInAdd(core, grant);
+    } catch (e) {
+      // A sign-in that the relay did not take: one more, which starts with a read.
+      if (attempt === 1 && signInRefused(e)) continue;
+      shownText(e); // for the console
+      return "not-added";
+    }
+  }
+}
+
+/** One sign-in and what it is for. Throws when the sign-in or a read fails. */
+async function signedInAdd(core: GrantCore, grant: Grant): Promise<GrantResult> {
   const serverUrl = getServerUrl();
   const { ownerKey, sessionKey, smartAccount, chainId, dataContract } = grant;
   let token: string | null = null;
@@ -75,9 +95,10 @@ export async function addServerKey(grant: Grant): Promise<GrantResult> {
     });
     if (signedIn.kind !== "session") throw new Error("the relay has no sign-in");
     token = signedIn.token;
+    // No `signIn` mark: a refused token then comes back as an error to act on,
+    // and does not lock a vault that is open in this app.
     const keys: SessionKeys = {
       bearer: token,
-      signIn: { receivedAt: signedIn.receivedAt, expiresIn: signedIn.expiresIn },
       // Nothing is read or written here that a vault key opens.
       encryptionKey: new Uint8Array(0),
       eoaAddress: ownerAddress(ownerKey),
@@ -114,6 +135,8 @@ export async function addServerKey(grant: Grant): Promise<GrantResult> {
       await submitCall(call, { keys, chainId, sign });
     } catch (e) {
       if (e instanceof ServiceError && e.detail.includes("session_key_daily_limit")) return "daily-limit";
+      // Refused before anything was sent.
+      if (signInRefused(e)) throw e;
       // The answer may be all that was lost: the chain decides below.
       failed = e;
     }
@@ -125,9 +148,6 @@ export async function addServerKey(grant: Grant): Promise<GrantResult> {
       if (grant.left?.()) break;
       await pause();
     }
-    return "not-added";
-  } catch (e) {
-    shownText(e); // for the console
     return "not-added";
   } finally {
     if (token) endSession(serverUrl, token);

@@ -25,6 +25,11 @@ export type AccountState = { kind: "new" } | { kind: "stock" } | { kind: "upgrad
  */
 const REVERTED = /^bundler eth_call: .*execution reverted/i;
 
+/** The relay did not take the sign-in: one more sign-in can help. */
+export const signInRefused = (error: unknown): boolean =>
+  error instanceof ServiceError &&
+  (error.detail.includes("[sponsorship_owner_sign_in_required]") || / → 401: /.test(error.detail));
+
 /** Throws when the chain cannot be read: no state is guessed. */
 export async function readAccountState(core: SessionKeyCore, keys: SessionKeys): Promise<AccountState> {
   const account = keys.walletAddress;
