@@ -26,7 +26,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from totalreclaw_enclave import __version__
 from totalreclaw_enclave.deps import Deps, NotConfiguredError, build_deps
 from totalreclaw_enclave.settings import Settings
-from totalreclaw_enclave.subsystems import Subsystem, default_subsystems
+from totalreclaw_enclave.subsystems import Subsystem
 
 # Named ``logger`` (not ``_log``): ruff's G/LOG rules only check logging calls
 # on loggers they recognise by name, so any other name silently escapes lint.
@@ -107,6 +107,13 @@ class RequestLogMiddleware:
             )
 
 
+def _only_disconnects(exc: BaseException) -> bool:
+    """A task group wraps what its tasks raise."""
+    if isinstance(exc, BaseExceptionGroup):
+        return all(_only_disconnects(inner) for inner in exc.exceptions)
+    return isinstance(exc, ClientDisconnect)
+
+
 class BodyDeadline:
     """Answers ``408`` when a request body is not complete in time.
 
@@ -126,7 +133,9 @@ class BodyDeadline:
 
         async def timed_receive() -> Message:
             nonlocal left, complete, late
-            if complete:
+            if late:
+                return {"type": "http.disconnect"}
+            if complete or started:
                 return await receive()
             began = time.monotonic()
             try:
@@ -148,8 +157,8 @@ class BodyDeadline:
 
         try:
             await self.app(scope, timed_receive, late_send)
-        except ClientDisconnect:
-            if not late:
+        except Exception as exc:
+            if not late or not _only_disconnects(exc):
                 raise
         if late and not started:
             logger.warning("http.request.body_late", extra={"route": route_template(scope)})
@@ -174,12 +183,13 @@ def _methods_overlap(a: frozenset[str] | None, b: frozenset[str] | None) -> bool
 def create_app(
     settings: Settings,
     deps: Deps | None = None,
-    subsystems: Sequence[Subsystem] | None = None,
+    *,
+    subsystems: Sequence[Subsystem],
 ) -> Starlette:
     deps = deps if deps is not None else build_deps(settings)
     if settings.env != "dev" and deps.sealer is None:
         raise NotConfiguredError("outside ENCLAVE_ENV=dev the app needs a sealer")
-    chosen = tuple(subsystems) if subsystems is not None else default_subsystems()
+    chosen = tuple(subsystems)
 
     names = [s.name for s in chosen]
     if len(set(names)) != len(names):

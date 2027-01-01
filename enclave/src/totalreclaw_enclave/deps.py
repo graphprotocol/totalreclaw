@@ -105,16 +105,29 @@ def build_deps(
 ) -> Deps:
     """Construct (not open) the process dependencies. ``create_app`` opens the DB.
 
-    ENC-3 / ENC-11 pass their root provider, sealer and root-keyed vault
-    hasher here; ENC-2 wires none of them.
+    ``service.service_app`` passes the root provider, the sealer and its vault
+    hasher. With a sealer, ``POST /mcp`` accepts the tokens of the sign-in server.
     """
     clock = clock if clock is not None else SystemClock()
     db = Database(settings.db_path)
+    audit = AuditLogger(db, clock, vault_hasher)
+    if token_resolver is None and sealer is not None:
+        from totalreclaw_enclave.mcp.auth import mcp_resource_url
+        from totalreclaw_enclave.oauth.resolver import StoreTokenResolver
+        from totalreclaw_enclave.rows import SignedRows
+
+        token_resolver = StoreTokenResolver(
+            db,
+            clock,
+            SignedRows(sealer, audit),
+            resource=mcp_resource_url(settings),
+            grant_max_age_s=settings.grant_max_age_days * 86400,
+        )
     return Deps(
         settings=settings,
         db=db,
         clock=clock,
-        audit=AuditLogger(db, clock, vault_hasher),
+        audit=audit,
         root_provider=root_provider,
         sealer=sealer,
         token_resolver=token_resolver,

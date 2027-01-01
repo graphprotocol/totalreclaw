@@ -89,10 +89,24 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 `POST /mcp` speaks MCP over Streamable HTTP, without sessions, in both protocol versions (2025-11-25 and 2026-07-28; `docs/specs/totalreclaw/mcp-dual-era.md` §6).
 
 - Every request needs `Authorization: Bearer <token>`, `initialize` and `server/discover` too. Without a valid token the answer is `401` with the address of the sign-in metadata. When the token cannot be checked now, the answer is `503`.
-- A `TokenResolver` (`mcp/auth.py`) turns a token into a `VaultGrant`. Until the sign-in server is merged, every token is refused.
+- A `TokenResolver` (`mcp/auth.py`) turns a token into a `VaultGrant`. `StoreTokenResolver` reads the tokens of the sign-in server.
 - Tools are `ToolSpec` values, passed to `mcp_subsystem(tools=...)`. The registry checks the scope and the arguments before a tool runs, and never repeats an argument in an error.
 - `GET` and `DELETE` get `405`; a body over 1 MiB gets `413`; another `Host` or `Origin` is refused.
 - A body that is not complete after 15 seconds of waiting gets `408`, on every route. More than 8 open requests of one connection, or 128 in total, get `503`. The server itself has no time limit for request headers: the proxy in front of it must have one.
+
+## Sign-in
+
+`oauth/` is the OAuth 2.1 server for hosts that connect to `/mcp`: authorization code with PKCE (S256), public clients only.
+
+- **Clients.** `POST /oauth/register`, or the known client `grok`. Every callback is on an exact list (`oauth/policy.py`). A `client_id` is looked up as a string; the server fetches nothing.
+- **Flow.** `GET /oauth/authorize` opens a session of 10 minutes and sends the browser to the connect page (`ENCLAVE_SPA_ORIGIN`). Code issue needs the cookie of the browser that started and the one-time token of the connect page, both. Every answer to the host names this server (`iss`, RFC 9207).
+- **Tokens.** An access token lives 1 hour. A refresh token lives 90 days and is replaced at each use. A host that did not get the answer can repeat a refresh once within 60 seconds and gets the same tokens. Any other use of an old refresh token ends the connection.
+- **End.** A connection ends at the latest after `ENCLAVE_GRANT_MAX_AGE_DAYS`. `POST /oauth/revoke` with a refresh token ends it at once.
+- **Limits.** 30 refreshes per connection and hour (then `429`), 20 connections per vault (then the one unused longest ends).
+- **Storage.** Tokens and codes are stored as SHA-256, in signed rows.
+- **503.** Without the root or the database, `/mcp` and the sign-in endpoints that need it answer `503`, never `401`.
+
+The connect page and the endpoints that it calls are not built yet.
 
 ## Invariants every change must keep
 

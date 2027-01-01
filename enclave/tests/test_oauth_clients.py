@@ -9,7 +9,9 @@ import pytest
 from tests.oauth_support import (
     GROK_CB,
     GROK_EXCHANGE,
+    connect_sessions,
     insert_vault,
+    oauth_client,
     registration,
     registry,
     signed_rows,
@@ -214,22 +216,41 @@ async def test_a_full_store_drops_the_oldest_unused_client_and_never_a_connected
 
     connected = await register()
     await insert_vault(db, VAULT_A, clock.now())
-    token = {
-        "token_hash": "0" * 64,
-        "kind": "refresh",
+    now = clock.now()
+    grant = {
         "grant_id": "g",
-        "grant_started_at": clock.now(),
         "vault_id": VAULT_A,
         "client_id": connected,
         "scopes": "memory.read",
         "resource": "r",
-        "created_at": clock.now(),
-        "expires_at": clock.now() + 3600,
+        "started_at": now,
+        "refresh_hash": "0" * 64,
+        "refreshed_at": now,
+        "hour_started_at": now,
+        "hour_count": 0,
+        "expires_at": now + 3600,
     }
-    await db.run(lambda conn: signed_rows(db, clock).insert(conn, "tokens", token))
+    await db.run(lambda conn: signed_rows(db, clock).insert(conn, "grants", grant))
     others = [await register() for _ in range(5)]
     kept = {client_id for client_id in (connected, *others) if await clients.get(client_id) is not None}
     assert kept == {connected, *others[-3:]}
+
+
+async def test_a_full_store_keeps_a_client_with_an_open_sign_in(db: Database, clock: FixedClock) -> None:
+    clients = registry(db, clock, max_unconnected=2)
+    signing_in = (await clients.register(validate_registration(registration())))["client_id"]
+    await connect_sessions(db, clock).create(
+        client=oauth_client(signing_in),
+        redirect_uri=GROK_CB,
+        state=None,
+        code_challenge="A" * 43,
+        resource="r",
+        scopes=ALL_SCOPES,
+    )
+    for _ in range(4):
+        clock.advance(1)
+        await clients.register(validate_registration(registration()))
+    assert await clients.get(signing_in) is not None
 
 
 @pytest.mark.parametrize("change", ["redirect_uris = '7'", "metadata = '[]'", "metadata = 'x'"])

@@ -343,6 +343,6 @@ def test_sealing_lifespan_refuses_a_sealer_that_deps_does_not_carry(
     dev_settings: Settings, deps: Deps
 ) -> None:
     stray = EnclaveSealer(DevRootProvider(dev_settings))
-    app = create_app(dev_settings, deps, subsystems=(sealing_subsystem(stray), *default_subsystems()))
+    app = create_app(dev_settings, deps, subsystems=(sealing_subsystem(stray),))
     with pytest.raises(NotConfiguredError, match="deps.sealer"), TestClient(app):
         pass

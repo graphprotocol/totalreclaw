@@ -1,7 +1,7 @@
 """Signed database rows.
 
-``vaults``, ``connect_sessions``, ``auth_codes`` and ``tokens`` decide who may
-open a vault. Each row carries ``row_mac``, an authentication code over every other column
+``vaults``, ``connect_sessions``, ``auth_codes``, ``grants`` and ``tokens`` decide
+who may open a vault. Each row carries ``row_mac``, an authentication code over every other column
 with a key that is derived from the enclave root. ``SignedRows`` is the only
 writer of these tables, and every read goes through ``read``: a row that this
 server did not write does not exist for it.
@@ -73,27 +73,29 @@ SIGNED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
         "used",
         "grant_id",
     ),
-    "tokens": (
-        "token_hash",
-        "kind",
+    "grants": (
         "grant_id",
-        "grant_started_at",
         "vault_id",
         "client_id",
         "scopes",
         "resource",
-        "created_at",
-        "expires_at",
-        "rotated_from",
-        "rotated_at",
+        "started_at",
+        "refresh_hash",
+        "previous_hash",
+        "refreshed_at",
         "repeated_at",
-        "revoked_at",
+        "hour_started_at",
+        "hour_count",
+        "expires_at",
+        "ended_at",
     ),
+    "tokens": ("token_hash", "grant_id", "scopes", "created_at", "expires_at", "revoked_at"),
 }
 _KEY_COLUMN: Final = {
     "vaults": "vault_id",
     "connect_sessions": "id",
     "auth_codes": "code_hash",
+    "grants": "grant_id",
     "tokens": "token_hash",
 }
 # An altered row is reported once per process, not once per request.

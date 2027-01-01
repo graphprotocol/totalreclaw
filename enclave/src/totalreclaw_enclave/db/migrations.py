@@ -100,6 +100,7 @@ _V1_STATEMENTS: tuple[str, ...] = (
     ) STRICT
     """,
     "CREATE INDEX IF NOT EXISTS connect_sessions_expires_idx ON connect_sessions (expires_at)",
+    "CREATE INDEX IF NOT EXISTS connect_sessions_client_idx ON connect_sessions (client_id)",
     # auth_codes: single use, 60 s; stored hashed, with everything the exchange checks.
     """
     CREATE TABLE IF NOT EXISTS auth_codes (
@@ -118,30 +119,43 @@ _V1_STATEMENTS: tuple[str, ...] = (
     ) STRICT
     """,
     "CREATE INDEX IF NOT EXISTS auth_codes_expires_idx ON auth_codes (expires_at)",
-    # tokens: access 1 h / refresh rotating; stored hashed. One grant_id per connection.
+    # grants: one row per connection. It names the current and the previous refresh
+    # token, so a connection ends with one write and no older refresh token is stored.
     """
-    CREATE TABLE IF NOT EXISTS tokens (
-        token_hash       TEXT    NOT NULL PRIMARY KEY CHECK (length(token_hash) = 64),
-        kind             TEXT    NOT NULL CHECK (kind IN ('access', 'refresh')),
-        grant_id         TEXT    NOT NULL,
-        grant_started_at INTEGER NOT NULL,
-        vault_id         TEXT    NOT NULL REFERENCES vaults (vault_id) ON DELETE CASCADE,
-        client_id        TEXT    NOT NULL,
-        scopes           TEXT    NOT NULL,
-        resource         TEXT    NOT NULL,
-        created_at       INTEGER NOT NULL,
-        expires_at       INTEGER NOT NULL,
-        rotated_from     TEXT,
-        rotated_at       INTEGER,
-        repeated_at      INTEGER,
-        revoked_at       INTEGER,
-        row_mac          BLOB    NOT NULL CHECK (length(row_mac) = 32)
+    CREATE TABLE IF NOT EXISTS grants (
+        grant_id        TEXT    NOT NULL PRIMARY KEY,
+        vault_id        TEXT    NOT NULL REFERENCES vaults (vault_id) ON DELETE CASCADE,
+        client_id       TEXT    NOT NULL,
+        scopes          TEXT    NOT NULL,
+        resource        TEXT    NOT NULL,
+        started_at      INTEGER NOT NULL,
+        refresh_hash    TEXT    NOT NULL CHECK (length(refresh_hash) = 64),
+        previous_hash   TEXT,
+        refreshed_at    INTEGER NOT NULL,
+        repeated_at     INTEGER,
+        hour_started_at INTEGER NOT NULL,
+        hour_count      INTEGER NOT NULL,
+        expires_at      INTEGER NOT NULL,
+        ended_at        INTEGER,
+        row_mac         BLOB    NOT NULL CHECK (length(row_mac) = 32)
     ) STRICT
     """,
-    "CREATE INDEX IF NOT EXISTS tokens_vault_idx ON tokens (vault_id)",
+    "CREATE INDEX IF NOT EXISTS grants_vault_idx ON grants (vault_id)",
+    "CREATE INDEX IF NOT EXISTS grants_client_idx ON grants (client_id)",
+    "CREATE INDEX IF NOT EXISTS grants_expires_idx ON grants (expires_at)",
+    # tokens: access tokens, 1 h; stored hashed.
+    """
+    CREATE TABLE IF NOT EXISTS tokens (
+        token_hash TEXT    NOT NULL PRIMARY KEY CHECK (length(token_hash) = 64),
+        grant_id   TEXT    NOT NULL REFERENCES grants (grant_id) ON DELETE CASCADE,
+        scopes     TEXT    NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        row_mac    BLOB    NOT NULL CHECK (length(row_mac) = 32)
+    ) STRICT
+    """,
     "CREATE INDEX IF NOT EXISTS tokens_grant_idx ON tokens (grant_id)",
-    "CREATE INDEX IF NOT EXISTS tokens_client_idx ON tokens (client_id)",
-    "CREATE INDEX IF NOT EXISTS tokens_rotated_from_idx ON tokens (rotated_from)",
     "CREATE INDEX IF NOT EXISTS tokens_expires_idx ON tokens (expires_at)",
     # conversations — per-vault sealed conversation slot.
     """

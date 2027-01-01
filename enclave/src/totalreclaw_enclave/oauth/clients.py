@@ -197,10 +197,12 @@ def _client_from_row(client_id: str, row: sqlite3.Row) -> OAuthClient | None:
     )
 
 
-# No live token: a client that nobody is connected with.
+# No live connection and no open sign-in: a client that nobody uses.
 _UNCONNECTED: Final = (
-    "kind = 'dcr' AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.client_id = oauth_clients.client_id"
-    " AND t.revoked_at IS NULL AND t.expires_at > ?)"
+    "kind = 'dcr' AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.client_id = oauth_clients.client_id"
+    " AND g.ended_at IS NULL AND g.expires_at > :now)"
+    " AND NOT EXISTS (SELECT 1 FROM connect_sessions s WHERE s.client_id = oauth_clients.client_id"
+    " AND s.expires_at > :now)"
 )
 
 
@@ -257,18 +259,20 @@ class ClientRegistry:
         return body
 
     def _make_room(self, conn: sqlite3.Connection, now: int) -> None:
-        # The cheap count first: the exact one looks at the tokens of every client.
+        # The cheap count first: the exact one looks at the connections of every client.
         total = conn.execute("SELECT count(*) FROM oauth_clients WHERE kind = 'dcr'").fetchone()[0]
         if total < self._max_unconnected:
             return
-        count = conn.execute(f"SELECT count(*) FROM oauth_clients WHERE {_UNCONNECTED}", (now,)).fetchone()[0]
+        count = conn.execute(
+            f"SELECT count(*) FROM oauth_clients WHERE {_UNCONNECTED}", {"now": now}
+        ).fetchone()[0]
         if count < self._max_unconnected:
             return
         surplus = count - self._max_unconnected + max(1, self._max_unconnected // 100)
         conn.execute(
             "DELETE FROM oauth_clients WHERE client_id IN (SELECT client_id FROM oauth_clients"
-            f" WHERE {_UNCONNECTED} ORDER BY last_used_at, rowid LIMIT ?)",
-            (now, surplus),
+            f" WHERE {_UNCONNECTED} ORDER BY last_used_at, rowid LIMIT :surplus)",
+            {"now": now, "surplus": surplus},
         )
         logger.warning("oauth.clients.cap_reached", extra={"removed": surplus})
 
@@ -295,7 +299,9 @@ class ClientRegistry:
                 "DELETE FROM oauth_clients WHERE kind = 'dcr' AND last_used_at <= ?",
                 (now - DCR_CLIENT_IDLE_TTL_S,),
             ).rowcount
-            left = conn.execute(f"SELECT count(*) FROM oauth_clients WHERE {_UNCONNECTED}", (now,)).fetchone()
+            left = conn.execute(
+                f"SELECT count(*) FROM oauth_clients WHERE {_UNCONNECTED}", {"now": now}
+            ).fetchone()
             return gone, left[0]
 
         gone, left = await self._db.run(tx)
