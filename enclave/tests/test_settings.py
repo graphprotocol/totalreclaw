@@ -109,6 +109,10 @@ def _settings(tmp_path: Path, env: str) -> Settings:
         ("dev", {"data_edge": PROD_DATA_EDGE}),
         ("dev", {"relay_url": PROD_RELAY_URL}),
         ("dev", {"derivation_root": PROD_DERIVATION_ROOT}),
+        ("prod", {"near_contract": "enclave-staging.totalreclaw.testnet"}),
+        ("prod", {"near_contract": None}),
+        ("staging", {"near_contract": "enclave.totalreclaw.near"}),
+        ("dev", {"near_contract": "enclave.totalreclaw.near"}),
     ],
 )
 def test_no_settings_mix_two_environments(tmp_path: Path, env: str, change: dict[str, object]) -> None:
@@ -126,11 +130,41 @@ def test_settings_of_one_environment_cannot_be_relabelled(tmp_path: Path, start:
         dataclasses.replace(_settings(tmp_path, start), env=env)
 
 
-def test_the_staging_data_edge_is_refused_in_prod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A wrong constant must stop the start too.
-    monkeypatch.setattr("totalreclaw_enclave.settings.PROD_DATA_EDGE", STAGING_DATA_EDGE)
-    with pytest.raises(SettingsError, match="DataEdge"):
+@pytest.mark.parametrize(
+    ("constant", "value", "message"),
+    [
+        ("PROD_DATA_EDGE", STAGING_DATA_EDGE, "staging DataEdge"),
+        ("PROD_DATA_EDGE", "0x" + STAGING_DATA_EDGE[2:].upper(), "staging DataEdge"),
+        ("PROD_RELAY_URL", STAGING_RELAY_URL, "staging relay"),
+    ],
+)
+def test_a_wrong_constant_stops_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, constant: str, value: str, message: str
+) -> None:
+    monkeypatch.setattr(f"totalreclaw_enclave.settings.{constant}", value)
+    with pytest.raises(SettingsError, match=message):
         load_settings(prod_env(tmp_path))
+
+
+@pytest.mark.parametrize("name", ["ENCLAVE_RELAY_URL", "ENCLAVE_PUBLIC_URL", "ENCLAVE_TRANSPARENCY_URL"])
+@pytest.mark.parametrize("value", ["https://u:SENTINEL@x\uff0f.example", "https://[SENTINEL"])
+def test_an_address_that_cannot_be_parsed_is_not_repeated(name: str, value: str) -> None:
+    with pytest.raises(SettingsError, match=name) as info:
+        load_settings({"ENCLAVE_ENV": "dev", name: value})
+    assert "SENTINEL" not in str(info.value) and info.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    "value", ["https://API-Staging.TotalReclaw.xyz", "https://api-staging.totalreclaw.xyz:443/"]
+)
+def test_other_spellings_of_the_staging_relay_are_accepted(value: str) -> None:
+    assert load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_RELAY_URL": value}).relay_url == STAGING_RELAY_URL
+
+
+def test_a_value_inside_a_variable_name_is_not_repeated() -> None:
+    with pytest.raises(SettingsError, match=r"^a TOTALRECLAW_\* variable must be unset") as info:
+        load_settings({"ENCLAVE_ENV": "dev", "TOTALRECLAW_RECOVERY_PHRASE sentinel words": ""})
+    assert "sentinel" not in str(info.value)
 
 
 @pytest.mark.parametrize(
@@ -295,7 +329,7 @@ def test_relay_override_only_in_dev(tmp_path: Path) -> None:
     ],
 )
 def test_dev_refuses_the_production_relay(url: str) -> None:
-    with pytest.raises(SettingsError, match="production relay is refused"):
+    with pytest.raises(SettingsError, match="production relay is refused|ENCLAVE_RELAY_URL must"):
         load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_RELAY_URL": url})
 
 
