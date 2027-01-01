@@ -92,6 +92,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 - A `TokenResolver` (`mcp/auth.py`) turns a token into a `VaultGrant`. `StoreTokenResolver` reads the tokens of the sign-in server.
 - Tools are `ToolSpec` values, passed to `mcp_subsystem(tools=...)`. The registry checks the scope and the arguments before a tool runs, and never repeats an argument in an error.
 - `GET` and `DELETE` get `405`; a body over 1 MiB gets `413`; another `Host` or `Origin` is refused.
+- A body that is not complete after 15 seconds of waiting gets `408`, on every route. More than 8 open requests of one connection, or 128 in total, get `503`. The server itself has no time limit for request headers: the proxy in front of it must have one.
 
 ## Sign-in
 

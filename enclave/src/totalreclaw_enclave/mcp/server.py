@@ -61,6 +61,7 @@ def request_grant(ctx: ServerRequestContext[Any, Any]) -> VaultGrant:
 async def acknowledge_empty_listen(
     ctx: ServerRequestContext[Any, Any], params: types.SubscriptionsListenRequestParams
 ) -> types.SubscriptionsListenResult:
+    request_grant(ctx)
     if ctx.request_id is None:
         raise MCPError(INVALID_REQUEST, "subscriptions/listen requires a request id")
     meta = {SUBSCRIPTION_ID_META_KEY: ctx.request_id}
@@ -79,6 +80,7 @@ def build_mcp_server(registry: ToolRegistry) -> EnclaveServer:
     async def list_tools(
         ctx: ServerRequestContext[Any, Any], params: types.PaginatedRequestParams | None
     ) -> types.ListToolsResult:
+        request_grant(ctx)
         return types.ListToolsResult(tools=registry.tools())
 
     async def call_tool(
