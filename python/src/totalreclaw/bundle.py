@@ -140,7 +140,7 @@ def parse_bundle_v1(json_str: str) -> DerivedBundle:
 
     Raises ``ValueError`` on any violation of derived-bundle-v1.md §4.7 —
     unknown ``version``/``schema``, malformed hex, an unknown
-    ``signing.kind``, a ``grant``/no-``grant`` mismatch with ``kind``, or an
+    ``signing.kind``, a member that ``signing`` does not have, or an
     address/private-key mismatch. Delegates entirely to
     ``totalreclaw_core.parse_bundle_v1``.
     """

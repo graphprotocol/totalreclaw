@@ -156,8 +156,10 @@ tool gives a fixed message, and only a confirmed replace pairing changes the fil
    address there; the text for that case is its own, and says that memories saved under
    that address may not be shown (DataEdge V1 takes a record's owner from the record).
    Under `session-key` (not shipped) the owner key is absent, so
-   the address is `account.smart_account`, and the host checks on the chain that the
-   account lists its key (`getSessionKey`).
+   the address is `account.smart_account`, and before it relies on its key the host
+   checks on the chain that the key is valid now: listed for its data contract, end
+   date later than now, not revoked (core `session_key_is_valid` on the answer of
+   `getSessionKey`).
 3. `POST /v1/register` is called once at set-up (pairing, phrase-to-bundle migration),
    best effort, with the auth key hash and no salt, also with sign-in; 404 or 410 is
    fine. A bundle cannot register later, and a relay without sign-in needs the account.
@@ -169,13 +171,16 @@ tool gives a fixed message, and only a confirmed replace pairing changes the fil
 **A host with its own session key** (not shipped) receives no signing key. It gets
 `vault-keys-v1`: `{"version": 1, "schema": "vault-keys-v1"}` with the `vault`,
 `account`, `provisioned_at` and `provisioned_by` members of the bundle, checked the
-same way; any other member, `signing` included, is an error. The host makes its
+same way; any other member, `signing` included, is an error. Here `provisioned_at`
+is a UTC time written `YYYY-MM-DDTHH:MM:SSZ`, and nothing else. The host makes its
 `session-key` bundle with core `session_key_bundle`.
 
 **A session key's writes** (core `session_keys`): the nonce comes from
 `EntryPoint.getNonce(account, uint192(uint160(key)))`, never from counter 0; the
 operation names a paymaster; the signature is over the UserOp hash without an
-EIP-191 prefix. A host checks that a write landed against the same counter.
+EIP-191 prefix. The signature function accepts only saves to the data contract the
+host gives it: `execute` / `executeBatch`, every target that contract, value 0, at
+least one call, every field `0x` hex. A host checks that a write landed against the same counter.
 
 **Storage.** Keychain-capable hosts store the `{vault, signing}` subtree as one
 keychain item under service `totalreclaw`, account `__keychain__:v2:<smart_account>`,

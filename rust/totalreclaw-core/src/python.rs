@@ -274,6 +274,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_encode_session_nonce_call, m)?)?;
         m.add_function(wrap_pyfunction!(py_encode_get_session_key, m)?)?;
         m.add_function(wrap_pyfunction!(py_decode_session_key, m)?)?;
+        m.add_function(wrap_pyfunction!(py_session_key_is_valid, m)?)?;
         m.add_function(wrap_pyfunction!(py_sign_session_userop, m)?)?;
         m.add_function(wrap_pyfunction!(py_build_single_calldata_from_prepared, m)?)?;
         m.add_function(wrap_pyfunction!(py_build_batch_calldata_from_prepared, m)?)?;

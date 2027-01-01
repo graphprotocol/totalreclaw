@@ -28,8 +28,8 @@
 //! same form, EIP-191 over 32 bytes, so the form keeps nothing apart. The bytes
 //! do: the sign-in digest is the keccak256 of a text that starts with the tag
 //! above, a UserOp hash is the keccak256 of ABI words, and one value for both
-//! would need a keccak256 collision. A session-key signature and a session-key
-//! grant carry no EIP-191 prefix. So a client computes these digests itself and
+//! would need a keccak256 collision. A session-key signature carries no EIP-191
+//! prefix. So a client computes these digests itself and
 //! never signs 32 bytes that a server names. The relay check in [`sign_login`]
 //! guards its caller, not the key: `sign_userop` over the same digest gives the
 //! same signature.

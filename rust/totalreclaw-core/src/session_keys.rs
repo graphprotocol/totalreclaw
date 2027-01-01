@@ -8,13 +8,13 @@
 //!
 //! **A session key's signature is not the owner's.** It is over the UserOp hash
 //! itself, with no EIP-191 prefix, and the operation must use the key's own
-//! nonce counter and name a paymaster. [`sign_session_userop`] refuses anything
-//! else, which the account would refuse on the chain.
+//! nonce counter and name a paymaster. [`sign_session_userop`] signs only saves
+//! to the data contract that meet these rules.
 
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::{sol, SolCall};
 
-use crate::userop::{executeCall, hash_userop, UserOperationV7};
+use crate::userop::{executeBatchCall, executeCall, hash_userop, UserOperationV7};
 use crate::{Error, Result};
 
 sol! {
@@ -163,6 +163,19 @@ pub fn decode_session_key(answer: &[u8]) -> Result<SessionKeyState> {
     })
 }
 
+/// Whether the answer to [`encode_get_session_key`] describes a key that can
+/// save to `data_contract` at `now` (Unix seconds): listed for that contract,
+/// its end date later than `now`, and not revoked. An answer that is not an
+/// entry is an error.
+pub fn session_key_is_valid(answer: &[u8], data_contract: &str, now: u64) -> Result<bool> {
+    let data_contract = address(data_contract, "data contract")?;
+    let entry = decode_session_key(answer)?;
+    Ok(!entry.revoked
+        && data_contract != Address::ZERO
+        && address(&entry.target, "target")? == data_contract
+        && entry.valid_until > now)
+}
+
 /// `eth_call` data for `EntryPoint.getNonce` on the key's own counter, whose
 /// number is the key's address. The answer is the nonce of the next UserOp.
 pub fn encode_session_nonce_call(account: &str, key: &str) -> Result<Vec<u8>> {
@@ -174,14 +187,116 @@ pub fn encode_session_nonce_call(account: &str, key: &str) -> Result<Vec<u8>> {
     .abi_encode())
 }
 
+fn not_hex(field: &str) -> Error {
+    Error::InvalidInput(format!("{field} is not plain 0x hex"))
+}
+
+fn hex_digits<'a>(value: &'a str, field: &str) -> Result<&'a str> {
+    value
+        .strip_prefix("0x")
+        .filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| not_hex(field))
+}
+
+fn bytes_field(value: &str, field: &str) -> Result<Vec<u8>> {
+    hex::decode(hex_digits(value, field)?).map_err(|_| not_hex(field))
+}
+
+fn address_field(value: &str, field: &str) -> Result<Address> {
+    hex_digits(value, field)?;
+    address(value, field)
+}
+
+/// A gas or fee value: at most 128 bits, as the packed operation holds it.
+fn amount(value: &str, field: &str) -> Result<String> {
+    let digits = hex_digits(value, field)?;
+    let amount = u128::from_str_radix(digits, 16).map_err(|_| not_hex(field))?;
+    Ok(format!("0x{amount:x}"))
+}
+
+/// The operation rebuilt from its parsed fields, so that what is checked is
+/// what is hashed. Any field that is not plain hex is an error.
+fn parsed(userop: &UserOperationV7) -> Result<UserOperationV7> {
+    let address_of = |value: &str, field: &str| address_field(value, field).map(|a| a.to_string());
+    let data_of = |value: &str, field: &str| {
+        bytes_field(value, field).map(|b| format!("0x{}", hex::encode(b)))
+    };
+    let nonce = U256::from_str_radix(hex_digits(&userop.nonce, "nonce")?, 16)
+        .ok()
+        .filter(|_| userop.nonce.len() > 2)
+        .ok_or_else(|| not_hex("nonce"))?;
+    if userop.factory.is_none() && userop.factory_data.is_some() {
+        return Err(Error::InvalidInput("factoryData without a factory".into()));
+    }
+    let optional = |value: &Option<String>, field: &str, f: &dyn Fn(&str, &str) -> Result<String>| {
+        value.as_deref().map(|v| f(v, field)).transpose()
+    };
+    Ok(UserOperationV7 {
+        sender: address_of(&userop.sender, "sender")?,
+        nonce: format!("0x{nonce:x}"),
+        factory: optional(&userop.factory, "factory", &address_of)?,
+        factory_data: optional(&userop.factory_data, "factoryData", &data_of)?,
+        call_data: data_of(&userop.call_data, "callData")?,
+        call_gas_limit: amount(&userop.call_gas_limit, "callGasLimit")?,
+        verification_gas_limit: amount(&userop.verification_gas_limit, "verificationGasLimit")?,
+        pre_verification_gas: amount(&userop.pre_verification_gas, "preVerificationGas")?,
+        max_fee_per_gas: amount(&userop.max_fee_per_gas, "maxFeePerGas")?,
+        max_priority_fee_per_gas: amount(&userop.max_priority_fee_per_gas, "maxPriorityFeePerGas")?,
+        paymaster: optional(&userop.paymaster, "paymaster", &address_of)?,
+        paymaster_verification_gas_limit: optional(
+            &userop.paymaster_verification_gas_limit,
+            "paymasterVerificationGasLimit",
+            &amount,
+        )?,
+        paymaster_post_op_gas_limit: optional(
+            &userop.paymaster_post_op_gas_limit,
+            "paymasterPostOpGasLimit",
+            &amount,
+        )?,
+        paymaster_data: optional(&userop.paymaster_data, "paymasterData", &data_of)?,
+        signature: "0x".into(),
+    })
+}
+
+/// Accept only `execute` / `executeBatch` in canonical form, with at least one
+/// call, every target `data_contract` and every value 0.
+fn require_saves_only(call_data: &[u8], data_contract: Address) -> Result<()> {
+    let single = executeCall::abi_decode_validate(call_data)
+        .ok()
+        .filter(|call| call.abi_encode() == call_data)
+        .map(|call| call.dest == data_contract && call.value == U256::ZERO);
+    let batch = || {
+        executeBatchCall::abi_decode_validate(call_data)
+            .ok()
+            .filter(|call| call.abi_encode() == call_data)
+            .map(|call| {
+                !call.dest.is_empty()
+                    && call.values.len() == call.dest.len()
+                    && call.data.len() == call.dest.len()
+                    && call.dest.iter().all(|dest| *dest == data_contract)
+                    && call.values.iter().all(|value| *value == U256::ZERO)
+            })
+    };
+    if single.or_else(batch) == Some(true) {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput(
+            "a session key signs only saves to the data contract".into(),
+        ))
+    }
+}
+
 /// Sign a UserOp with a session key: 65 bytes `r, s, v` over the UserOp hash.
 ///
-/// Refuses an operation whose nonce is not on the key's own counter or that
-/// names no paymaster.
+/// `data_contract` is the contract the caller saves to. Refuses an operation
+/// that is not `execute` / `executeBatch` to it with value 0, whose nonce is not
+/// on the key's own counter, that names no paymaster, or that has a field which
+/// is not plain 0x hex.
 pub fn sign_session_userop(
     userop: &UserOperationV7,
     entrypoint: &str,
     chain_id: u64,
+    data_contract: &str,
     private_key: &[u8; 32],
 ) -> Result<Vec<u8>> {
     use k256::ecdsa::SigningKey;
@@ -191,11 +306,18 @@ pub fn sign_session_userop(
     let point = signing_key.verifying_key().to_encoded_point(false);
     let signer = Address::from_raw_public_key(&point.as_bytes()[1..]);
 
-    let nonce = userop.nonce.strip_prefix("0x").unwrap_or(&userop.nonce);
-    let nonce = U256::from_str_radix(nonce, 16)
-        .ok()
-        .filter(|_| !nonce.is_empty())
-        .ok_or_else(|| Error::InvalidInput("the nonce is not a hex number".into()))?;
+    let userop = parsed(userop)?;
+    let entrypoint = address_field(entrypoint, "entry point")?.to_string();
+    let data_contract = address_field(data_contract, "data contract")?;
+
+    let sender = address(&userop.sender, "sender")?;
+    if data_contract == Address::ZERO || data_contract == sender {
+        return Err(Error::InvalidInput("not a data contract".into()));
+    }
+    require_saves_only(&bytes_field(&userop.call_data, "callData")?, data_contract)?;
+
+    let nonce = U256::from_str_radix(hex_digits(&userop.nonce, "nonce")?, 16)
+        .map_err(|_| not_hex("nonce"))?;
     if nonce >> 64 != U256::from_be_slice(signer.as_slice()) {
         return Err(Error::InvalidInput(
             "the nonce is not on the session key's own counter".into(),
@@ -209,7 +331,7 @@ pub fn sign_session_userop(
         ));
     }
 
-    let hash = hash_userop(userop, entrypoint, chain_id)?;
+    let hash = hash_userop(&userop, &entrypoint, chain_id)?;
     let (signature, recovery_id) = signing_key
         .sign_prehash_recoverable(&hash)
         .map_err(|_| Error::Crypto("signing failed".into()))?;
