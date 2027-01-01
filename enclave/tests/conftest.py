@@ -1,7 +1,7 @@
 """Shared fixtures for the enclave tests.
 
 Test-safety invariants (mirrors python/tests/conftest.py):
-* every test runs as ENCLAVE_ENV=dev, and no ENCLAVE_* value is inherited
+* every test runs as ENCLAVE_ENV=dev, and no ENCLAVE_* or TOTALRECLAW_* value is inherited
   from the developer's shell;
 * the Python client's relay default is forced to staging, never production.
 
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from totalreclaw_enclave.deps import Deps
     from totalreclaw_enclave.settings import Settings
 
-for _name in [n for n in os.environ if n.startswith("ENCLAVE_")]:
+for _name in [n for n in os.environ if n.startswith(("ENCLAVE_", "TOTALRECLAW_"))]:
     del os.environ[_name]
 os.environ["ENCLAVE_ENV"] = "dev"
 os.environ["TOTALRECLAW_SERVER_URL"] = "https://api-staging.totalreclaw.xyz"
