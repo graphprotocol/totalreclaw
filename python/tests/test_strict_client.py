@@ -101,10 +101,11 @@ def _bundle(phrase: str = PHRASE_A):
 
 
 def _client(
-    relay: Relay, state_dir: Path, phrase: str = PHRASE_A, data_edge: str | None = None
+    relay: Relay, state_dir: Path, phrase: str = PHRASE_A, data_edge: str | None = None,
+    strict: bool = True,
 ) -> TotalReclaw:
     client = TotalReclaw.from_bundle(
-        _bundle(phrase), server_url=RELAY, strict=True, state_dir=state_dir, data_edge=data_edge)
+        _bundle(phrase), server_url=RELAY, strict=strict, state_dir=state_dir, data_edge=data_edge)
     transport = httpx.MockTransport(relay.handle)
 
     async def get_http() -> httpx.AsyncClient:
@@ -377,6 +378,8 @@ FACT_ID = "22222222-2222-4222-8222-222222222222"
     {"chain_id": 84532, "data_edge_address": EDGE},
     {"chain_id": 100},
     {"data_edge_address": EDGE},
+    {"chain_id": 100.0, "data_edge_address": EDGE},
+    {"chain_id": "100", "data_edge_address": EDGE},
 ])
 async def test_with_a_fixed_contract_another_one_gets_no_write(relay, tmp_path, billing):
     relay.billing = billing
@@ -385,14 +388,40 @@ async def test_with_a_fixed_contract_another_one_gets_no_write(relay, tmp_path, 
         lambda: client.remember("I like tea", embedding=[0.1] * 640),
         lambda: client.forget(FACT_ID),
         lambda: client.pin_fact(FACT_ID),
+        lambda: client.unpin_fact(FACT_ID),
         lambda: client.retype(FACT_ID, "preference"),
+        lambda: client.set_scope(FACT_ID, "work"),
+        lambda: client.remember_batch([{"text": "I like tea"}, {"text": "I like rye"}]),
+        lambda: client.complete_forget(FACT_ID),
     ]
     for write in writes:
         with pytest.raises(WrongDataEdgeError) as info:
             await write()
         assert info.value.nothing_sent
     assert relay.paths("/v1/bundler") == []
+    relay.billing = {"chain_id": 100, "data_edge_address": EDGE}
+    assert await client.resolve_chain_id() == 100  # a later good answer works
     await client.close()
+
+
+@pytest.mark.parametrize("strict", [True, False])
+async def test_a_fixed_contract_is_not_replaced_by_the_variable(relay, monkeypatch, tmp_path, strict):
+    monkeypatch.setenv("TOTALRECLAW_DATA_EDGE_ADDRESS", "0x" + "c3" * 20)
+    relay.billing_status = 500
+    client = _client(relay, tmp_path, data_edge=EDGE, strict=strict)
+    with pytest.raises(BundleDataEdgeUnresolvedError):
+        await client.resolve_chain_id()
+    assert client._data_edge_address is None
+    relay.billing_status = 200
+    await client.resolve_chain_id()
+    assert client._data_edge_address == EDGE
+    await client.close()
+
+
+@pytest.mark.parametrize("address", ["", " ", "0x12", "0x" + "g" * 40, EDGE[2:]])
+def test_a_fixed_contract_must_be_an_address(relay, tmp_path, address):
+    with pytest.raises(ValueError, match="data_edge"):
+        _client(relay, tmp_path, data_edge=address)
 
 
 async def test_a_fixed_contract_stays_after_a_refused_write(relay, tmp_path):
@@ -402,5 +431,6 @@ async def test_a_fixed_contract_stays_after_a_refused_write(relay, tmp_path):
     asked = len(relay.paths("/v1/billing/status"))
     assert await client._refresh_data_edge_address(client._data_edge_address) is None
     assert len(relay.paths("/v1/billing/status")) == asked
+    assert await client._refresh_data_edge_address("0x" + "c3" * 20) is None
     assert client._data_edge_address.lower() == EDGE
     await client.close()

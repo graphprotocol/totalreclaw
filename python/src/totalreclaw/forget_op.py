@@ -628,6 +628,8 @@ async def _forget(
     await client._ensure_address()
     fact_id = _fact_ids.own_payload_id(client._wallet_address, fact_id)
     await client._ensure_registered()
+    if getattr(client, "_fixed_data_edge", None):
+        await client._ensure_chain_id()  # raises for another contract, before anything is changed
     writes = ledger_for(client)
     order = writes.blob_order()
 

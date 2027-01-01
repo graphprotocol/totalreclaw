@@ -633,6 +633,11 @@ class TotalReclaw:
         signing-delegation phase. Raises ``ValueError`` rather than
         guessing or silently downgrading to ``owner-eoa`` semantics.
         """
+        fixed_data_edge: Optional[str] = None
+        if data_edge is not None:
+            fixed_data_edge = (_data_edge_from_billing({"data_edge_address": data_edge}) or "").lower()
+            if not fixed_data_edge:
+                raise ValueError("TotalReclaw.from_bundle: data_edge is not a contract address")
         if strict:
             if not server_url:
                 raise ValueError("TotalReclaw.from_bundle(strict=True) needs server_url")
@@ -713,7 +718,7 @@ class TotalReclaw:
         self._data_edge_address: Optional[str] = None
         # internal#871: provenance (env override) and the in-flight re-read.
         self._data_edge_from_env: bool = False
-        self._fixed_data_edge = data_edge.lower() if data_edge else None
+        self._fixed_data_edge = fixed_data_edge
         self._data_edge_refetch: Optional[asyncio.Task] = None
         # #619 — see the matching field in __init__ for the full contract.
         self._billing_fetch_failed: bool = False
@@ -752,13 +757,13 @@ class TotalReclaw:
           return it. ``None`` (original error stands): address unchanged, fetch
           failed, or the 60 s window is still open.
         """
+        if self._fixed_data_edge:
+            return None
         cur = self._data_edge_address
         if cur and used and cur.lower() != used.lower():
             return cur
         if self._data_edge_from_env:
             raise DataEdgeOverrideInUse()
-        if self._fixed_data_edge:
-            return None
         loop = asyncio.get_running_loop()
         task = self._data_edge_refetch
         if task is None or task.done() or task.get_loop() is not loop:
@@ -953,7 +958,8 @@ class TotalReclaw:
             if self._mnemonic is None:
                 # Bundle mode (#619): fail closed unless the operator has
                 # set an explicit escape-hatch override.
-                env_override = None if self._strict else _data_edge_address_env_override()
+                no_override = self._strict or self._fixed_data_edge is not None
+                env_override = None if no_override else _data_edge_address_env_override()
                 if env_override is not None:
                     self._data_edge_address = env_override
                     self._data_edge_from_env = True
@@ -973,7 +979,7 @@ class TotalReclaw:
                         f"make the relay at {self._relay_url} "
                         "reachable so billing can resolve the correct "
                         "DataEdge"
-                        + ("." if self._strict else (
+                        + ("." if no_override else (
                             ", or set the TOTALRECLAW_DATA_EDGE_ADDRESS "
                             "environment variable to the correct contract "
                             "address for this environment."
@@ -997,11 +1003,12 @@ class TotalReclaw:
         self._chain_id_resolved = True
         return self._chain_id
 
-    def _stop_if_not_fixed(self, billing: dict) -> None:
+    def _stop_if_not_fixed(self, billing: object) -> None:
         if self._fixed_data_edge is None:
             return
         named = (_data_edge_from_billing(billing) or "").lower()
-        if named != self._fixed_data_edge or billing.get("chain_id") != self._chain_id:
+        chain = billing.get("chain_id") if isinstance(billing, dict) else None
+        if named != self._fixed_data_edge or type(chain) is not int or chain != self._chain_id:
             raise WrongDataEdgeError("the relay names another contract or chain than this client was given")
 
     def _chain_id_fallback(self) -> int:
@@ -1504,7 +1511,7 @@ class TotalReclaw:
             for f in facts:  # nothing was sent: take the notes back
                 if isinstance(f, dict):
                     ledger_for(self).record_blob(f.get("_write_id"), None)
-            if isinstance(e, (RelayWriteQuotaExceeded, RelayReadBlocked)):
+            if isinstance(e, (RelayWriteQuotaExceeded, RelayReadBlocked, WrongDataEdgeError)):
                 raise  # callers act on these types
             if not isinstance(e, Exception) or _is_shutdown_error(e):
                 raise
