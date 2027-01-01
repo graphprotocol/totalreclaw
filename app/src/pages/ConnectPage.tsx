@@ -42,6 +42,8 @@ interface Props {
   goTo?: (url: string) => void;
 }
 
+const WAIT_LIMIT_MS = 30 * 60_000;
+
 const leave = (url: string) => window.location.assign(url);
 
 function refusalSentence({ code, detail }: VerifyError): string {
@@ -82,18 +84,41 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
     chainId: number;
     ownerKeyAccounts: readonly string[] | null;
   } | null>(null);
-  /** What waits for the answer to the question. */
+  /** What waits for the answer to the question, or for the invitation code. */
   const waiting = useRef<Handover | null>(null);
+  const closed = useRef(false);
   /** A send got no answer: the server may have taken the keys all the same. */
   const lostAnswer = useRef(false);
   const started = useRef(false);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
       if (waiting.current) drop(waiting.current);
-    },
-    [],
-  );
+    };
+  }, []);
+
+  /** Nothing waits on a page that is gone: a late answer drops the keys. */
+  const keep = useCallback((handover: Handover) => {
+    if (closed.current) drop(handover);
+    else waiting.current = handover;
+  }, []);
+
+  // The sign-in at the server does not last longer than this, so neither do the keys.
+  useEffect(() => {
+    if (view.step !== "invitation" && view.step !== "question") return;
+    const newVault = view.step === "invitation" && view.back.step === "new-ready";
+    const timer = setTimeout(() => {
+      if (!waiting.current) return; // being sent
+      drop(waiting.current);
+      waiting.current = null;
+      const late = T.tookTooLong(checked.current!.enclave.assistant);
+      setError(null);
+      setView({ step: "stopped", sentence: newVault ? `${late} ${T.KEEP_NEW_PHRASE}` : late });
+    }, WAIT_LIMIT_MS);
+    return () => clearTimeout(timer);
+  }, [view]);
 
   useEffect(() => {
     // The link is read once, and then taken out of the address bar.
@@ -128,10 +153,11 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       if (outcome.failure === "unreachable") lostAnswer.current = true;
       if (outcome.waits) {
         // The keys wait for the code; the phrase is not needed any more.
-        waiting.current = handover;
+        keep(handover);
         setPhrase("");
         setView({ step: "invitation", back });
         if (outcome.failure === "invitation-refused") setError(T.INVITATION_NOT_VALID);
+        if (outcome.failure === "not-a-code") setError(T.INVITATION_FORM);
         if (outcome.failure === "unreachable") setError(T.UNREACHABLE);
         return;
       }
@@ -155,7 +181,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       if (back.step === "new-ready" && !sentence.includes(T.KEEP_NEW_PHRASE)) sentence += ` ${T.KEEP_NEW_PHRASE}`;
       setView({ step: "stopped", sentence });
     },
-    [goTo],
+    [goTo, keep],
   );
 
   const guarded = useCallback(async (fn: () => Promise<void>) => {
@@ -200,7 +226,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       }
       if (!opened.hasMemories) sentences.push(T.NO_MEMORIES);
       if (sentences.length) {
-        waiting.current = opened;
+        keep(opened);
         setView({ step: "question", sentences });
         return;
       }
@@ -249,7 +275,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
     guarded(async () => {
       const handover = waiting.current;
       waiting.current = null;
-      if (handover) await send(handover, back, code.trim());
+      if (handover) await send(handover, back, code);
     });
 
   const changePhrase = () => {

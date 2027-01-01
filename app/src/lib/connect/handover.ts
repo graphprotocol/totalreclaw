@@ -179,6 +179,7 @@ const waitsForCode = (outcome: SendOutcome, invitation: string | undefined): boo
   !outcome.ok &&
   (outcome.failure === "invitation-needed" ||
     outcome.failure === "invitation-refused" ||
+    outcome.failure === "not-a-code" ||
     (outcome.failure === "unreachable" && invitation !== undefined));
 
 /**

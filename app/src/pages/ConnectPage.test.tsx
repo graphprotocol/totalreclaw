@@ -628,6 +628,7 @@ describe("an invitation code", () => {
   const refusal = (status: number, error: string) => new Response(JSON.stringify({ error }), { status });
   const NEEDED = () => refusal(403, "invitation_needed");
   const NOT_VALID = () => refusal(403, "invitation_not_valid");
+  const CODE = "ABCD-EFGH-JKMN-PQRS";
   const codeBox = () => host.querySelector<HTMLInputElement>("#connect-invitation");
   const sent = () => requests("/complete").map((c) => JSON.parse(c.body) as Record<string, unknown>);
 
@@ -653,17 +654,17 @@ describe("an invitation code", () => {
     for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
     expect(goTo).toHaveBeenCalledWith(CONTINUE);
     expect(sent()[0]).not.toHaveProperty("invitation");
-    expect(sent()[1].invitation).toBe("abcd-efgh-jkmn-pqrs");
+    expect(sent()[1].invitation).toBe("ABCDEFGHJKMNPQRS");
     expect(server.received[1]).toBe(server.received[0]);
     expect(requests("/v1/register")).toHaveLength(1);
   });
 
   it("a code that is not accepted can be corrected", async () => {
     await toTheCode([NEEDED(), NOT_VALID()]);
-    await typeCode("wrong");
+    await typeCode("0000-0000-0000-0000");
     await press(T.CONNECT);
     await until(T.INVITATION_NOT_VALID);
-    await typeCode("right");
+    await typeCode(CODE);
     await press(T.CONNECT);
     for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
     expect(goTo).toHaveBeenCalledWith(CONTINUE);
@@ -676,7 +677,7 @@ describe("an invitation code", () => {
     [500, "broken", T.connectFailed("Grok")],
   ])("a %i %s after a code ends with its sentence", async (status, error, sentence) => {
     await toTheCode([NEEDED(), refusal(status, error)]);
-    await typeCode("abcd");
+    await typeCode(CODE);
     await press(T.CONNECT);
     await until(sentence);
     expect(codeBox()).toBeNull();
@@ -690,15 +691,63 @@ describe("an invitation code", () => {
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
       drop && String(input).endsWith("/complete") ? Promise.reject(new TypeError("Failed to fetch")) : answer(input, init),
     );
-    await typeCode("abcd");
+    await typeCode(CODE);
     await press(T.CONNECT);
     await until(T.UNREACHABLE);
-    expect(codeBox()!.value).toBe("abcd");
+    expect(codeBox()!.value).toBe(CODE);
     drop = false;
     await press(T.CONNECT);
     for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
     expect(goTo).toHaveBeenCalledWith(CONTINUE);
     expect(server.received[1]).toBe(server.received[0]);
+  });
+
+  it("sends nothing when a recovery phrase is put into the code field", async () => {
+    await toTheCode([NEEDED()]);
+    await typeCode(PHRASE);
+    await press(T.CONNECT);
+    await until(T.INVITATION_FORM);
+    expect(completes()).toBe(1);
+    expect(server.calls.some((c) => c.body.includes("abandon"))).toBe(false);
+    await typeCode(CODE);
+    await press(T.CONNECT);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    expect(server.received[1]).toBe(server.received[0]);
+  });
+
+  it("drops the keys when the page is closed while they are being sent", async () => {
+    const handover = await import("../lib/connect/handover");
+    const dropped = vi.spyOn(handover, "drop");
+    await open();
+    await until(T.PHRASE_LABEL);
+    const answer = globalThis.fetch;
+    let reply!: (r: Response) => void;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith("/complete") ? new Promise<Response>((r) => (reply = r)) : answer(input, init),
+    );
+    await type(PHRASE);
+    await press(T.CONNECT);
+    for (let i = 0; i < 100 && !reply; i++) await settle();
+    await act(async () => root.render(<></>));
+    await act(async () => reply(NEEDED()));
+    for (let i = 0; i < 100 && !dropped.mock.calls.length; i++) await settle();
+    expect(dropped).toHaveBeenCalledTimes(1);
+    expect(dropped.mock.calls[0][0].bundle.every((b) => b === 0)).toBe(true);
+    dropped.mockRestore();
+  });
+
+  it("does not keep the keys for ever", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const handover = await import("../lib/connect/handover");
+    const dropped = vi.spyOn(handover, "drop");
+    await toTheCode([NEEDED()]);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(30 * 60_000)));
+    await until(T.tookTooLong("Grok"));
+    expect(codeBox()).toBeNull();
+    expect(dropped.mock.calls[0][0].bundle.every((b) => b === 0)).toBe(true);
+    dropped.mockRestore();
+    vi.useRealTimers();
   });
 
   it("drops the waiting keys when the page is closed", async () => {

@@ -70,6 +70,28 @@ describe("sendBundle", () => {
     expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure, status });
   });
 
+  it("sends a code as the server reads it", async () => {
+    const { enclave, server } = await checked();
+    await sendBundle(enclave, bytes("x"), " abcd\u2013efgh\u2014jkmn pqrs\n");
+    expect(JSON.parse(server.calls.at(-1)!.body).invitation).toBe("ABCDEFGHJKMNPQRS");
+  });
+
+  it.each([
+    ["a recovery phrase", "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"],
+    ["a short phrase", "able acid also area"],
+    ["too few characters", "ABCD-EFGH-JKMN"],
+    ["too many", "ABCD-EFGH-JKMN-PQRS-T"],
+    ["a letter that codes do not have", "ABCD-EFGH-JKMN-PQRL"],
+    ["nothing", ""],
+  ])("sends nothing when the code is %s", async (_name, typed) => {
+    const { enclave, server } = await checked();
+    const before = server.calls.length;
+    const bundle = bytes("x");
+    expect(await sendBundle(enclave, bundle, typed)).toEqual({ ok: false, failure: "not-a-code" });
+    expect(server.calls.length).toBe(before);
+    expect(bundle[0]).toBe(0);
+  });
+
   const refusal = (status: number, error: unknown) => new Response(JSON.stringify({ error }), { status });
 
   it("sends an invitation code beside the sealed keys, only when one is given", async () => {
@@ -77,7 +99,7 @@ describe("sendBundle", () => {
     await sendBundle(enclave, bytes("x"), "ABCD-EFGH-JKMN-PQRS");
     await sendBundle(enclave, bytes("x"));
     const [first, second] = server.calls.filter((c) => c.url.endsWith("/complete")).map((c) => JSON.parse(c.body));
-    expect(first.invitation).toBe("ABCD-EFGH-JKMN-PQRS");
+    expect(first.invitation).toBe("ABCDEFGHJKMNPQRS");
     expect(second).not.toHaveProperty("invitation");
   });
 

@@ -39,6 +39,8 @@ export const connectFailed = (name: string) => `Connecting did not work. Start a
 
 export const INVITATION_NEEDED = "This test is by invitation. Enter your invitation code.";
 export const INVITATION_LABEL = "Invitation code";
+export const INVITATION_FORM =
+  "This is not an invitation code. A code has 16 letters and digits, like ABCD-EFGH-JKMN-PQRS.";
 export const INVITATION_NOT_VALID = "This code was not accepted. Check it and try again. A code works once.";
 export const tooManyTries = (name: string) => `Too many codes did not work. Start again in ${name}.`;
 export const FULL = "This test has no free places at the moment.";
