@@ -156,7 +156,7 @@ try {
 
   // 4. Turned off with the passkey, through the EntryPoint.
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
-  check("Settings says it can no longer save", await seen("can no longer save memories", 90_000));
+  check("Settings says the key is off and when the assistant stops", await seen("stops within a few minutes", 90_000));
   check("one operation, and it succeeded", relay.seen.operations.length === 1 && relay.seen.operations[0].success);
   check("the chain lists no key", (await keysNow()).length === 0);
   check("the page signed in with the owner key, and the operation carried that sign-in", relay.seen.logins > 0);

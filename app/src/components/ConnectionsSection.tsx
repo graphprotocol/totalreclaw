@@ -139,7 +139,7 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
       const listed = row.key ? now.rows.find((r) => r.key === row.key) : undefined;
       const current = now.rows.find((r) => sameRow(r, row)) ?? listed;
       if (!current) {
-        setNote(now.server === null ? T.keyOff(nameOf(row)) : T.disconnected(nameOf(row)));
+        setNote(now.server === null ? T.savingStopped(nameOf(row)) : T.disconnected(nameOf(row)));
         return;
       }
       const name = nameOf(current);
