@@ -236,9 +236,22 @@ _V2_STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE grants ADD COLUMN repeat_streak INTEGER NOT NULL DEFAULT 0",
 )
 
+# invitations: single-use codes for a new vault, stored only as a hash.
+_V3_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS invitations (
+        code_hash  TEXT    NOT NULL PRIMARY KEY CHECK (length(code_hash) = 64),
+        expires_at INTEGER NOT NULL,
+        session_id TEXT,
+        row_mac    BLOB    NOT NULL CHECK (length(row_mac) = 32)
+    ) STRICT
+    """,
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial_schema", _V1_STATEMENTS),
     Migration(2, "refresh_repeats", _V2_STATEMENTS),
+    Migration(3, "invitations", _V3_STATEMENTS),
 )
 
 

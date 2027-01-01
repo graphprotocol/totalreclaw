@@ -64,7 +64,8 @@ All configuration comes from environment variables, parsed once at boot into a f
 | `ENCLAVE_SPA_ORIGIN` | default `http://127.0.0.1:5173`; loopback only | staging: required, a preview of the vault app; prod: `https://app.totalreclaw.xyz` |
 | `ENCLAVE_GRANT_MAX_AGE_DAYS` | default `90`; 1 to 90 | same default |
 | `ENCLAVE_MAX_VAULTS` | default `25`; 0 to 1000. A new vault above it is refused | staging: same default; prod: default `0`, no new vault |
-| `ENCLAVE_OPERATOR_ADDRESS` | optional: the address whose key can stop a vault. Unset: nobody can | same |
+| `ENCLAVE_OPERATOR_ADDRESS` | optional: the address whose key can stop a vault and make invitation codes. Unset: nobody can | same |
+| `ENCLAVE_REQUIRE_INVITATION` | `0` (default) or `1`: a new vault needs an invitation code | default `1` |
 | `ENCLAVE_TRANSPARENCY_URL` | default `https://totalreclaw.xyz/enclave` | same default |
 
 Relay and DataEdge are fixed per environment: dev and staging use the staging relay (`https://api-staging.totalreclaw.xyz`) and the staging DataEdge (`0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6`); only prod uses the production ones. The process does not start, and no `Settings` object can be made, with a relay, DataEdge, chain or derivation root of another environment.
@@ -84,7 +85,7 @@ The process also refuses to start while any `TOTALRECLAW_*` variable is set. Tho
 
 ## Signed rows
 
-Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants` and `tokens` carry `row_mac`, a code over every other column, with a key of the root (`rows.py`). Write these tables through `SignedRows` only. A row with a wrong code is treated as unknown, and noted once in the audit log. The code does not tell a row from an older copy of the same row: whoever can write the file can put one back.
+Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants`, `tokens` and `invitations` carry `row_mac`, a code over every other column, with a key of the root (`rows.py`). Write these tables through `SignedRows` only. A row with a wrong code is treated as unknown, and noted once in the audit log. The code does not tell a row from an older copy of the same row: whoever can write the file can put one back.
 
 ## MCP endpoint
 
@@ -127,6 +128,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants` and `tokens` carry 
 - The vault is calculated from the signing key. The chain must be the one of the environment. A bundle with the owner key needs `ENCLAVE_ALLOW_OWNER_EOA=1`.
 - The keys are stored sealed, and deleted within about 40 minutes when no connection and no open sign-in uses them.
 - A new vault is refused with `503` when `ENCLAVE_MAX_VAULTS` vaults have keys here.
+- With `ENCLAVE_REQUIRE_INVITATION`, a new vault needs a code, which the page sends before the keys (`/connect/{cs}/invitation`). The operator makes one with `python -m totalreclaw_enclave.operator_cli https://<service> invite`. It counts once, for 14 days; only its hash is stored.
 - `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Another environment does not start yet, because the quote of the machine is not built.
 
 ## Connections

@@ -62,11 +62,38 @@ Collateral comes from `https://pccs.phala.network`, else from
 `GET https://<host>/connect/<cs>/collateral` (the nine dcap-qvl fields as
 strings, binary ones hex). Intel's signatures are checked either way.
 
+## The invitation code
+
+A new vault needs a single-use code where the server asks for one (staging and
+production, unless the server says otherwise). It is the first thing the page
+sends, once the proof holds, so that a person without a code is refused before
+anything is done for them. The keys come last.
+
+`POST https://<host>/connect/<cs>/invitation`
+
+    {"invitation":"ABCD-EFGH-JKMN-PQRS"}
+
+Case, spaces and hyphens do not matter; at most 64 characters.
+
+| Answer | Meaning |
+|---|---|
+| 204 | held for this sign-in (also where the server asks for no codes) |
+| 403 `{"error":"invitation_not_valid"}` | the code is wrong, used, run out or held by another sign-in |
+| 429 `{"error":"too_many_tries"}` | 5 wrong codes in this session: start again in the assistant |
+| 503 `{"error":"full"}` | the server takes no more new vaults now; `/complete` without a code still takes a vault that the server has |
+| 404, 409 | as for `/complete` |
+
+A sign-in holds one code; a second valid one replaces it. A code is used up when a
+new vault's keys are taken, and is free again if the sign-in ends without that. It
+runs out after 14 days. A vault that the server still has needs none and uses
+none up. One whose last connection ended was deleted there and counts as new.
+
 ## 2. The keys
 
 `POST https://<host>/connect/<cs>/complete`
 
     {"v":2,"client_pubkey":"…","nonce":"…","ciphertext":"…","payload_type":"derived-bundle-v1"}
+
 
 Encryption is `totalreclaw-pair-v2`: X25519, HKDF-SHA256 with salt `cs` and info
 `totalreclaw-pair-v2`, AES-256-GCM with `cs` as associated data. Vector:
@@ -85,6 +112,7 @@ account is never on it.
 | Answer | Meaning |
 |---|---|
 | 200 `{"v":1,"continue_token":"<base64url, 32 bytes>"}` | taken |
+| 403 `{"error":"invitation_needed"}` | a new vault, and this sign-in holds no invitation code |
 | 409 | this session is already connected |
 | 404, 410 | no such session |
 | 503 `{"error":"full"}` | the server takes no more vaults now |
@@ -100,7 +128,7 @@ The browser goes to
 
 ## What the server needs
 
-- CORS for the app's origin on the three `/connect/` routes.
+- CORS for the app's origin on the `/connect/` routes.
 - The `report_data` value above in each session's quote.
 - A compose file with a `key_provider_id`, and no setting from outside the
   compose file that decides where memories go.
@@ -164,7 +192,7 @@ The server must:
 
 ## The operator
 
-The operator of the service can stop one vault: its connections end, its keys
+The operator of the service makes invitation codes and can stop one vault: its connections end, its keys
 are deleted and it cannot connect until the stop is lifted. The operator gets no
 keys and no memories by it. The app does not use these routes, and no page may
 read their answers.
@@ -187,3 +215,16 @@ read their answers.
 
 A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
 `not_signed_by_the_operator`. 503 `busy`: try again in a moment.
+
+An invitation code is ordered with a nonce from the same challenge:
+`POST /operator/invitation` with `{"v":1,"nonce","signature"}` answers
+`{"code":"ABCD-EFGH-JKMN-PQRS","expires_at":<unix seconds>}`. The signed lines are:
+
+   ```
+   totalreclaw-operator-v1
+   server: <host>
+   action: invite
+   nonce: <nonce>
+   ```
+
+The server stores only a hash of the code.
