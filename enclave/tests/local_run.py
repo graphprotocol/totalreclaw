@@ -1,12 +1,17 @@
 """The whole service on this machine, from a host's first request to a restart. Made-up vaults only.
 
-    PYTHONPATH=src:../python/src python -m tests.local_run
+    PYTHONPATH=src:../python/src python -m tests.local_run             # about 1 minute
+    PYTHONPATH=src:../python/src python -m tests.local_run --browser   # with the real connect page, 1 to 2 minutes
 
 The server is a real process with the real embedding model. The host is the MCP
 SDK with its own sign-in client (discovery, registration, PKCE, refresh). The
 memory service and the chain are ``tests/fake_relay.py``, with a block every few
 seconds; the connect page is ``tests/connect_page.py``. Nothing leaves the
 machine, except that the model is downloaded when it is not in the cache.
+
+``--browser`` then runs ``app/e2e/connect-local.mjs`` against the same server: the
+vault app in a headless Chromium. It needs ``npm ci`` in ``app/`` and a Chromium
+(``npx playwright install chromium``, or ``CHROMIUM_PATH``).
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ import tempfile
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -47,6 +52,10 @@ raise SystemExit(main())
 """
 
 
+APP: Final = Path(__file__).resolve().parents[2] / "app"
+APP_PORT: Final = "5173"
+
+
 class Server:
     def __init__(self, folder: Path, relay: FakeRelay) -> None:
         with socket.socket() as probe:
@@ -64,6 +73,7 @@ class Server:
             "ENCLAVE_DB_PATH": str(folder / "enclave.sqlite3"),
             "ENCLAVE_RELAY_URL": relay.url,
             "ENCLAVE_ALLOW_OWNER_EOA": "1",
+            "ENCLAVE_SPA_ORIGIN": f"http://localhost:{APP_PORT}",  # a passkey needs a name
         }
 
     @contextlib.contextmanager
@@ -243,7 +253,19 @@ def memory_of(process: subprocess.Popen[bytes]) -> int:
     return int(status.split("VmRSS:")[1].split()[0]) // 1024
 
 
-async def run(folder: Path) -> None:
+async def browser(server: Server, relay: FakeRelay) -> None:
+    """The vault app itself connects, ends a connection and refuses wrong links."""
+    script = await asyncio.create_subprocess_exec(
+        "node",
+        "e2e/connect-local.mjs",
+        cwd=APP,
+        env=os.environ | {"ENCLAVE_URL": server.url, "RELAY_URL": relay.url, "APP_PORT": APP_PORT},
+    )
+    if await script.wait():
+        raise SystemExit("the run in the browser failed")
+
+
+async def run(folder: Path, *, with_browser: bool) -> None:
     relay = FakeRelay(mine_delay=3.0)
     server = Server(folder, relay)
     hosts = [
@@ -258,9 +280,12 @@ async def run(folder: Path) -> None:
             if day is next_day:
                 end_connection(server.url, PHRASE_A, hosts[0][0])
                 say("the connection of the first user is ended")
+                if with_browser:
+                    say("the connect page in a browser")
+                    await browser(server, relay)
     accounts = {account_of(PHRASE_A), account_of(PHRASE_B)}
     assert relay.mixed == [], relay.mixed
-    assert set(relay.signed_out) == accounts, "every session is signed out at the end"
+    assert accounts <= set(relay.signed_out), "every session is signed out at the end"
     log = server.log.read_text().lower()
     for secret in ("lisbon", "oslo", "espresso", "peanuts", "4111", *(account[2:] for account in accounts)):
         assert secret not in log, secret
@@ -276,7 +301,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         folder = Path(name)
         try:
-            asyncio.run(run(folder))
+            asyncio.run(run(folder, with_browser="--browser" in sys.argv[1:]))
         except BaseException:
             if (folder / "server.log").exists():
                 say((folder / "server.log").read_text()[-4000:])
