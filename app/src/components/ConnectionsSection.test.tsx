@@ -247,6 +247,26 @@ describe("assistants with their own server key", () => {
     expect(text()).toContain(T.savingStopped(T.serverKey(KEY)));
   });
 
+  it("claims nothing for a connection without a named key when the server goes away", async () => {
+    chain = [OTHER];
+    await openKeyed([GROK]);
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+    await press(T.DISCONNECT, 0);
+    expect(h.revokeServerKey).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(
+      "Our server cannot be reached, so nothing was changed for Grok. Try again later.",
+    );
+  });
+
+  it("asks about a key that the server does not name with no word of a delay", async () => {
+    chain = [KEY, OTHER];
+    await openKeyed();
+    await press(T.DISCONNECT, 1);
+    const question = confirmed.mock.calls[0][0] as string;
+    expect(question).toContain("It can no longer save memories.");
+    expect(question).not.toContain(STOPS_SOON);
+  });
+
   it("lists and revokes the keys of the chain when the server cannot be reached", async () => {
     mockConnections([KEYED]);
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));

@@ -109,7 +109,13 @@ export const notTurnedOff = (why = "Try again.") => `Could not turn it off. ${wh
 export const ACCOUNT_NOT_READ =
   "Your account could not be read just now, so nothing is known about your server keys. Try again in a moment.";
 export const UNNAMED_KEY = "A key that our server does not name can still save. Disconnect it too if you do not know it.";
-export const revokeQuestion = (name: string) =>
-  `Disconnect ${name}?\n\n${STOPS_SOON} Our server may still hold a copy of your vault keys, which open your memories for reading.`;
+const keyOnly = (name: string, when: string) =>
+  `Disconnect ${name}?\n\n${when} Our server may still hold a copy of your vault keys, which open your memories for reading.`;
+/** Asked when our server cannot be reached. */
+export const revokeQuestion = (name: string) => keyOnly(name, STOPS_SOON);
+/** Asked about a key for which our server names no assistant. */
+export const unnamedKeyQuestion = (name: string) => keyOnly(name, "It can no longer save memories.");
+export const nothingChanged = (name: string) =>
+  `Our server cannot be reached, so nothing was changed for ${name}. Try again later.`;
 export const CONNECTIONS_FAILED = "That did not work. Try again.";
 export const SHOW_AGAIN = "This took too long. Press the button to show your connections again.";
