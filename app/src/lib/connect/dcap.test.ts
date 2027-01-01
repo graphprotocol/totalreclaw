@@ -62,6 +62,19 @@ describe("verifyQuote — Intel sample quote", () => {
     expect(r).toEqual({ ok: false, error: { code: "tcb-rejected", detail: "UpToDate" } });
   });
 
+  it.each(["tcb_info_issuer_chain", "qe_identity_issuer_chain"] as const)(
+    "refuses another certificate as the signer in %s",
+    async (field) => {
+      const inQuote = Buffer.from(QUOTE)
+        .toString("latin1")
+        .match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----\n?/g)!;
+      expect(inQuote).toHaveLength(3);
+      const r = await verifyQuote(QUOTE, { ...COLLATERAL, [field]: inQuote.join("") }, NOW, POLICY);
+      expect(r).toMatchObject({ ok: false, error: { code: "quote-invalid" } });
+      if (!r.ok) expect(r.error.detail).toContain("issued directly by the root CA");
+    },
+  );
+
   it("rejects a quote with one flipped byte", async () => {
     const bad = new Uint8Array(QUOTE);
     bad[600] ^= 1;
@@ -91,7 +104,7 @@ describe("verifyQuote — Intel sample quote", () => {
 });
 
 describe("checkTcbPolicy", () => {
-  it.each(["OutOfDate", "ConfigurationNeeded", "ConfigurationAndSWHardeningNeeded", "OutOfDateConfigurationNeeded", "Revoked", "Unknown"] as const)(
+  it.each(["OutOfDate", "ConfigurationNeeded", "ConfigurationAndSWHardeningNeeded", "OutOfDateConfigurationNeeded", "TDRelaunchAdvised", "TDRelaunchAdvisedConfigurationNeeded", "Revoked", "Unknown"] as const)(
     "rejects %s",
     (status) => {
       expect(checkTcbPolicy(status, 20, { ...POLICY, minTcbEvalNum: 20 })).toEqual({

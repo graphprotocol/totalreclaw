@@ -42,9 +42,11 @@ The quote's 64-byte `report_data` is
 The page sends nothing unless all of this holds:
 
 1. Intel's signature on the quote verifies, the TCB status is `UpToDate` or
-   `SWHardeningNeeded`, the collateral is recent, and it is no debug machine.
+   `SWHardeningNeeded`, the TCB info and QE identity are recent, and the TD is
+   not debuggable, migratable or performance-monitored.
 2. `report_data` is the value above.
-3. The event log replays to RTMR3; `compose_hash` is the measured one.
+3. The event log replays to RTMR3; every RTMR3 event is a dstack runtime
+   event and `system-ready` is among them; `compose_hash` is the measured one.
 4. The measured `storage-encrypted` event is `1`.
 5. MRTD, RTMR0 to 2, compose hash, OS image hash and key provider equal one
    entry of the approved list in the app. **The list is empty until a staging
@@ -68,6 +70,10 @@ The plaintext is a `derived-bundle-v1` (see `client-consistency.md`): the four v
 keys, the account and, on staging with test vaults only, the owner key
 (`signing.kind = "owner-eoa"`). Never the phrase or its seed.
 
+The owner key goes out only for an account on the list in the staging build
+(`ownerKeyAccounts` in `config.ts`, empty today). For any other account the page
+says it is a test page and sends nothing.
+
 | Answer | Meaning |
 |---|---|
 | 200 `{"v":1,"continue_token":"<base64url, 32 bytes>"}` | taken |
@@ -87,6 +93,9 @@ The browser goes to
 
 - CORS for the app's origin on the three `/connect/` routes.
 - The `report_data` value above in each session's quote.
+- The last step (`/oauth/authorize/continue`) works only in the browser that
+  started the sign-in.
+- A session that never reaches the last step has its keys deleted.
 
 ## Where the keys come from
 

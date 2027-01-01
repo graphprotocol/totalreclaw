@@ -28,9 +28,17 @@ export const STAGING_PROFILE: ConnectProfile = {
     pccs: "phala-then-proxy",
   },
   // Empty until a staging server exists: with no entry the page sends nothing.
+  // The first entry must carry the app id.
   approved: [],
+  // Test vaults only, by smart account address. Empty until they exist.
+  ownerKeyAccounts: [],
   chainId: 100,
 };
+
+export function mayReceiveOwnerKey(allowed: readonly string[], smartAccount: string): boolean {
+  const account = smartAccount.toLowerCase();
+  return allowed.some((entry) => entry.toLowerCase() === account);
+}
 
 const trimmed = (url: string | undefined): string => (url ?? "").replace(/\/+$/, "");
 

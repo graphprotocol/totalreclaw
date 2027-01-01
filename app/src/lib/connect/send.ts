@@ -18,7 +18,7 @@ import { sealPairV2 } from "./pair";
 import type { ConnectTarget, VerifiedEnclave } from "./types";
 
 /** `gone`: 404 or 410, no such session. `already`: 409, this session is connected. */
-export type SendFailure = "gone" | "already" | "rejected" | "unreachable";
+export type SendFailure = "gone" | "already" | "rejected" | "unreachable" | "not-a-test-account";
 export type SendOutcome =
   | { ok: true; continueToken: string }
   | { ok: false; failure: SendFailure; status?: number };

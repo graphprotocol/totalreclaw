@@ -46,8 +46,15 @@ export const MOCK_APPROVED: ApprovedMeasurement = {
   key_provider: "kms",
 };
 
-/** The staging profile with the stand-in's version approved. */
-export const MOCK_PROFILE: ConnectProfile = { ...STAGING_PROFILE, approved: [MOCK_APPROVED] };
+/** The account the page tests' relay answers with. */
+export const MOCK_ACCOUNT = "0x2c0cf74b2b76110708ca431796367779e3738250";
+
+/** The staging profile with the stand-in's version approved and the test account listed. */
+export const MOCK_PROFILE: ConnectProfile = {
+  ...STAGING_PROFILE,
+  approved: [MOCK_APPROVED],
+  ownerKeyAccounts: [MOCK_ACCOUNT],
+};
 
 export function v1Event(name: string, payloadHex: string): TdxEvent {
   const payload = new Uint8Array(Buffer.from(payloadHex, "hex"));

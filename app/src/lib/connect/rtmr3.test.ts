@@ -88,7 +88,9 @@ describe("replayRtmr3 — capture rules", () => {
   it("captures storage-encrypted from before system-ready only", () => {
     const r = replayRtmr3([v1Event("storage-encrypted", "31"), v1Event("system-ready", ""), v1Event("storage-encrypted", "30")]);
     expect(r.ok && toHex(r.value.events.get("storage-encrypted")!)).toBe("31");
-    expect(replayRtmr3([v1Event("storage-encrypted", "31"), v1Event("storage-encrypted", "31")]).ok).toBe(false);
+    expect(
+      replayRtmr3([v1Event("storage-encrypted", "31"), v1Event("storage-encrypted", "31"), v1Event("system-ready", "")]).ok,
+    ).toBe(false);
   });
 
   it("ignores capture-named events after system-ready (application-controlled)", () => {
@@ -109,8 +111,9 @@ describe("replayRtmr3 — capture rules", () => {
 
   it("skips events of other IMRs", () => {
     const withImr0: TdxEvent = { ...v1Event("app-id", "01"), imr: 0 };
-    const a = replayRtmr3([v1Event("compose-hash", "aa".repeat(32))]);
-    const b = replayRtmr3([withImr0, v1Event("compose-hash", "aa".repeat(32))]);
+    const boot = [v1Event("compose-hash", "aa".repeat(32)), v1Event("system-ready", "")];
+    const a = replayRtmr3(boot);
+    const b = replayRtmr3([withImr0, ...boot]);
     expect(a.ok && b.ok && toHex(a.value.rtmr3) === toHex(b.value.rtmr3)).toBe(true);
   });
 
@@ -132,8 +135,29 @@ describe("replayRtmr3 — capture rules", () => {
       version: 2,
       preimage: toHex(new TextEncoder().encode(canonical)),
     };
-    expect(replayRtmr3([e]).ok).toBe(true);
-    expect(replayRtmr3([{ ...e, preimage: "00" }]).ok).toBe(false);
+    expect(replayRtmr3([e, v1Event("system-ready", "")]).ok).toBe(true);
+    expect(replayRtmr3([{ ...e, preimage: "00" }, v1Event("system-ready", "")]).ok).toBe(false);
+  });
+});
+
+describe("replayRtmr3 — the shape of the log", () => {
+  const boot = [v1Event("compose-hash", "aa".repeat(32)), v1Event("system-ready", "")];
+  const forged = v1Event("compose-hash", "bb".repeat(32));
+
+  it("refuses an event of another type in the register", () => {
+    const hidden = boot.map((e) => ({ ...e, event_type: 0 }));
+    const r = replayRtmr3([...hidden, forged]);
+    expect(r).toMatchObject({ ok: false, error: { code: "event-log-invalid" } });
+  });
+
+  it("refuses a log without system-ready", () => {
+    expect(replayRtmr3([forged])).toMatchObject({ ok: false, error: { code: "event-log-invalid" } });
+    expect(replayRtmr3([])).toMatchObject({ ok: false });
+  });
+
+  it("refuses an event name with a colon, the separator", () => {
+    const r = replayRtmr3([v1Event("compose-hash:x", "aa"), v1Event("system-ready", "")]);
+    expect(r).toMatchObject({ ok: false, error: { code: "event-log-invalid" } });
   });
 });
 

@@ -19,6 +19,7 @@ const base = readFileSync(join(APP, "public", "_headers"), "utf8");
 /** What only the connect page brings. */
 const MARKS = [
   T.WHAT_IT_CAN_DO.slice(5),
+  T.TEST_PAGE,
   "enclave-staging.totalreclaw.xyz",
   "pccs.phala.network",
   "tr-connect-v1",

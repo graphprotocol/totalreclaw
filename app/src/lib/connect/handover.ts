@@ -16,6 +16,7 @@ import { PageError } from "../pageError";
 import { loadVaultRecord, refreshVaultRecordTtl, type VaultRecord } from "../vault/idb";
 import { bundleFromKeys, bundleFromPhrase } from "./bundle";
 import { toHex } from "./bytes";
+import { mayReceiveOwnerKey } from "./config";
 import { sendBundle, type SendOutcome } from "./send";
 import { CANNOT_UNLOCK } from "./texts";
 import type { VerifiedEnclave } from "./types";
@@ -25,6 +26,8 @@ const REGISTER_WAIT_MS = 5_000;
 export interface Handover {
   bundle: Uint8Array;
   authKey: Uint8Array;
+  /** The account the bundle is for. */
+  smartAccount: string;
 }
 
 export interface SavedVault {
@@ -77,7 +80,7 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
     // A used vault does not age out. Best effort.
     await refreshVaultRecordTtl(record).catch(() => {});
     done = true;
-    return { bundle, authKey: authKey! };
+    return { bundle, authKey: authKey!, smartAccount: record.smart_account };
   } finally {
     prfSecret.fill(0);
     for (const key of opened) key.fill(0);
@@ -86,7 +89,6 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
 }
 
 export interface FromPhrase extends Handover {
-  smartAccount: string;
   hasMemories: boolean;
 }
 
@@ -138,9 +140,18 @@ export function drop(handover: Handover): void {
 
 /**
  * Register the account with the relay (once, best effort: the server's first
- * request needs it) and send the bundle. CONSUMES the handover.
+ * request needs it) and send the bundle. CONSUMES the handover. An account that
+ * is not in `ownerKeyAccounts` is refused before any request.
  */
-export async function hand(enclave: VerifiedEnclave, handover: Handover): Promise<SendOutcome> {
+export async function hand(
+  enclave: VerifiedEnclave,
+  handover: Handover,
+  ownerKeyAccounts: readonly string[],
+): Promise<SendOutcome> {
+  if (!mayReceiveOwnerKey(ownerKeyAccounts, handover.smartAccount)) {
+    drop(handover);
+    return { ok: false, failure: "not-a-test-account" };
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([

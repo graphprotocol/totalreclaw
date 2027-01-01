@@ -7,16 +7,17 @@
  * Algorithm (dstack `cc-eventlog/src/runtime_events.rs`):
  *   mr = 48 zero bytes
  *   for each IMR-3 event:  mr = SHA-384(mr ‖ digest)
- * where, for dstack runtime events (type 0x08000001), the digest is
- * RECOMPUTED from the event's name + payload, never read from the log:
+ * Every IMR-3 event must be a dstack runtime event (type 0x08000001), and its
+ * digest is RECOMPUTED from the event's name + payload, never read from the
+ * log. The digest:
  *   V1: SHA-384(u32le(0x08000001) ‖ ":" ‖ name ‖ ":" ‖ payload)
  *   V2: SHA-384(JCS({"name","payload": hex,"type": 134217729}))
  * and must also equal the advertised `digest` (a mismatch is a tampered log).
  *
  * `app-id`, `compose-hash`, `key-provider`, `os-image-hash` and
  * `storage-encrypted` are captured only from events BEFORE `system-ready`
- * (later events are application-controlled); a duplicate of any of them is
- * rejected.
+ * (later events are application-controlled), so a log without `system-ready`
+ * is rejected; so is a duplicate of any of them.
  */
 import { sha384 } from "@noble/hashes/sha512";
 import { bytesEqual, concatBytes, hexToBytesStrict, toHex } from "./bytes";
@@ -92,35 +93,33 @@ export function replayRtmr3(
     const advertised = hexToBytesStrict(e.digest, RTMR_BYTES);
     if (!advertised) return invalid(`event ${i}: digest is not 48 bytes of hex`);
 
-    let digest: Uint8Array;
-    if (e.event_type === DSTACK_RUNTIME_EVENT_TYPE) {
-      const payload = hexToBytesStrict(e.event_payload);
-      if (!payload) return invalid(`event ${i}: payload is not hex`);
-      const version = e.version ?? 1;
-      let preimage: Uint8Array;
-      if (version === 1) {
-        preimage = runtimeEventPreimageV1(e.event, payload);
-      } else {
-        preimage = new TextEncoder().encode(runtimeEventCanonicalV2(e.event, payload));
-        if (e.preimage !== undefined && e.preimage.toLowerCase() !== toHex(preimage)) {
-          return invalid(`event ${i}: V2 preimage is not canonical`);
-        }
-      }
-      digest = sha384(preimage);
-      if (!bytesEqual(digest, advertised)) return invalid(`event ${i} (${e.event}): digest does not match its content`);
-
-      if (beforeSystemReady) {
-        if (e.event === "system-ready") {
-          beforeSystemReady = false;
-        } else if ((CAPTURED_EVENTS as readonly string[]).includes(e.event)) {
-          if (captured.has(e.event)) return invalid(`duplicate ${e.event} event`);
-          captured.set(e.event, payload);
-        }
-      }
+    if (e.event_type !== DSTACK_RUNTIME_EVENT_TYPE) return invalid(`event ${i}: not a dstack runtime event`);
+    const payload = hexToBytesStrict(e.event_payload);
+    if (!payload) return invalid(`event ${i}: payload is not hex`);
+    let preimage: Uint8Array;
+    if ((e.version ?? 1) === 1) {
+      // ":" separates the parts of the pre-image.
+      if (e.event.includes(":")) return invalid(`event ${i}: ":" in an event name`);
+      preimage = runtimeEventPreimageV1(e.event, payload);
     } else {
-      digest = advertised;
+      preimage = new TextEncoder().encode(runtimeEventCanonicalV2(e.event, payload));
+      if (e.preimage !== undefined && e.preimage.toLowerCase() !== toHex(preimage)) {
+        return invalid(`event ${i}: V2 preimage is not canonical`);
+      }
+    }
+    const digest = sha384(preimage);
+    if (!bytesEqual(digest, advertised)) return invalid(`event ${i} (${e.event}): digest does not match its content`);
+
+    if (beforeSystemReady) {
+      if (e.event === "system-ready") {
+        beforeSystemReady = false;
+      } else if ((CAPTURED_EVENTS as readonly string[]).includes(e.event)) {
+        if (captured.has(e.event)) return invalid(`duplicate ${e.event} event`);
+        captured.set(e.event, payload);
+      }
     }
     mr = sha384(concatBytes(mr, digest));
   }
+  if (beforeSystemReady) return invalid("no system-ready event");
   return ok({ rtmr3: mr, events: captured });
 }

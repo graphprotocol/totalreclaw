@@ -27,6 +27,8 @@ export type TcbStatus =
   | "ConfigurationAndSWHardeningNeeded"
   | "OutOfDate"
   | "OutOfDateConfigurationNeeded"
+  | "TDRelaunchAdvised"
+  | "TDRelaunchAdvisedConfigurationNeeded"
   | "Revoked"
   | "Unknown";
 
@@ -132,6 +134,11 @@ export interface ConnectProfile {
   enclaveHosts: readonly string[];
   policy: Policy;
   approved: readonly ApprovedMeasurement[];
+  /**
+   * The accounts whose owner key may be sent, since the key opens the whole
+   * vault. Nobody else gets past the test-page sentence.
+   */
+  ownerKeyAccounts: readonly string[];
   chainId: number;
 }
 

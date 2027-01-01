@@ -21,11 +21,12 @@ export const CHANGE_PHRASE = "Change the phrase";
 export const DEAD_LINK = `This link no longer works. Start connecting again in ${NAME}.`;
 export const CHECK_FAILED =
   "We could not check the server, so nothing was sent. Try again later. If it keeps happening, please tell us and give this code: C1.";
-export const CLOCK_WRONG = "Check your device’s date and time, then try again.";
+export const CLOCK_WRONG = "Check your device’s date and time, then start connecting again from your assistant.";
 export const TOOK_TOO_LONG = `This took too long. Start again in ${NAME}.`;
 export const ALREADY_CONNECTED = `${NAME} is already connected. Go back to ${NAME}.`;
 export const CONNECT_FAILED = `Connecting did not work. Start again in ${NAME}. Code: C2.`;
 
+export const TEST_PAGE = "This is a test page. Nothing was sent.";
 export const UNREACHABLE = "We can’t reach TotalReclaw right now.";
 export const NOT_A_PHRASE = "That isn’t a valid recovery phrase. Check each word and try again.";
 export const CANNOT_UNLOCK = "Couldn’t unlock on this device. Try your recovery phrase.";

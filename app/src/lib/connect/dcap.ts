@@ -5,8 +5,10 @@
  * `import()` so that its size stays out of the chunks of the other pages.
  * The JS port accepts every TCB status except
  * Revoked/Unknown, so the policy here is ours: accept only
- * `policy.allowedTcb`, require `tcbEvaluationDataNumber >= policy.minTcbEvalNum`,
- * reject debug TDs, a non-zero `mr_signer_seam` and a non-zero `mr_service_td`.
+ * `policy.allowedTcb`, require `tcbEvaluationDataNumber >= policy.minTcbEvalNum`
+ * of both the TCB info and the QE identity, and reject debug, migratable and
+ * performance-monitored TDs, a non-zero `mr_signer_seam` and a non-zero
+ * `mr_service_td`.
  * Parsed fields only — never byte offsets (v4 and v5 quotes differ).
  */
 import type { Collateral as DcapCollateral } from "@phala/dcap-qvl";
@@ -40,10 +42,17 @@ export interface QuoteCheck {
   reportData: Uint8Array;
 }
 
-/** `tcbEvaluationDataNumber` of the (signature-verified) TCB info. -1 if unreadable. */
+/**
+ * The older `tcbEvaluationDataNumber` of the (signature-verified) TCB info and
+ * QE identity. -1 if one is unreadable.
+ */
 export function tcbEvalNumOf(collateral: Collateral): number {
+  return Math.min(evalNum(collateral.tcb_info), evalNum(collateral.qe_identity));
+}
+
+function evalNum(json: string): number {
   try {
-    const n = (JSON.parse(collateral.tcb_info) as { tcbEvaluationDataNumber?: unknown }).tcbEvaluationDataNumber;
+    const n = (JSON.parse(json) as { tcbEvaluationDataNumber?: unknown }).tcbEvaluationDataNumber;
     return typeof n === "number" && Number.isInteger(n) ? n : -1;
   } catch {
     return -1;
@@ -57,6 +66,30 @@ export function checkTcbPolicy(tcb: TcbStatus, tcbEvalNum: number, policy: Polic
     return err({ code: "stale-collateral", detail: `tcbEvaluationDataNumber ${tcbEvalNum} < ${policy.minTcbEvalNum}` });
   }
   return ok(undefined);
+}
+
+/**
+ * Intel signs its TCB data with one certificate, issued by its root. The
+ * library checks the chain; this holds the signer to that certificate.
+ */
+function isIntelTcbSigner(lib: DcapLib, chain: string): boolean {
+  const utils = lib.utils as unknown as {
+    extractCerts(chain: string): Uint8Array[];
+    getCertIssuer(der: Uint8Array): string;
+    Certificate: {
+      decode(der: Uint8Array, encoding: "der"): { tbsCertificate: { subject: { value?: { value?: unknown } }[][] } };
+    };
+  };
+  try {
+    const [signer] = utils.extractCerts(chain);
+    const subject = utils.Certificate.decode(signer, "der").tbsCertificate.subject.flat();
+    return (
+      subject.some((part) => part.value?.value === "Intel SGX TCB Signing") &&
+      utils.getCertIssuer(signer).startsWith("Intel SGX Root CA,")
+    );
+  } catch {
+    return false;
+  }
 }
 
 const CLOCK_ERROR_RE = /expired|in the future|not yet valid/i;
@@ -81,12 +114,19 @@ export async function verifyQuote(
     return err({ code: "quote-invalid", detail: message });
   }
 
+  if (![collateral.tcb_info_issuer_chain, collateral.qe_identity_issuer_chain].every((c) => isIntelTcbSigner(lib, c))) {
+    return err({ code: "quote-invalid", detail: "collateral signer is not Intel's TCB signing certificate" });
+  }
+
   const td15 = verified.report.asTd15();
   const td = td15 ? td15.base : verified.report.asTd10();
   if (!td) return err({ code: "quote-invalid", detail: "not a TDX quote" });
   if (td15 && !isAllZero(td15.mrServiceTd)) return err({ code: "debug-or-seam", detail: "mr_service_td is not zero" });
   if (!isAllZero(td.mrSignerSeam)) return err({ code: "debug-or-seam", detail: "mr_signer_seam is not zero" });
+  // TD attributes, little endian: bit 0 DEBUG, bit 29 MIGRATABLE, bit 63 PERFMON.
   if ((td.tdAttributes[0] & 0x01) !== 0) return err({ code: "debug-or-seam", detail: "debug TD" });
+  if ((td.tdAttributes[3] & 0x20) !== 0) return err({ code: "debug-or-seam", detail: "migratable TD" });
+  if ((td.tdAttributes[7] & 0x80) !== 0) return err({ code: "debug-or-seam", detail: "performance monitoring is on" });
 
   const tcbEvalNum = tcbEvalNumOf(collateral);
   const policyCheck = checkTcbPolicy(verified.status, tcbEvalNum, policy);

@@ -41,6 +41,7 @@ import {
   MOCK_CONTINUE_TOKEN,
   MOCK_CS,
   MOCK_HOST,
+  MOCK_ACCOUNT,
   MOCK_PROFILE,
   stubEnclaveFetch,
   type MockServer,
@@ -53,7 +54,7 @@ import { saveVaultRecord, clearLocalRecords, type VaultRecord } from "../lib/vau
 import { b64urlEncode } from "../lib/base64url";
 
 const PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-const ACCOUNT = "0x2c0cf74b2b76110708ca431796367779e3738250";
+const ACCOUNT = MOCK_ACCOUNT;
 const OTHER_ACCOUNT = "0x1111111111111111111111111111111111111111";
 const LINK = `#cs=${MOCK_CS}&host=${MOCK_HOST}`;
 const RELAY = "https://api-staging.totalreclaw.xyz";
@@ -385,6 +386,85 @@ describe("with a typed phrase", () => {
     await until(sentence);
     expect(goTo).not.toHaveBeenCalled();
     expect(host.querySelector("button")).toBeNull();
+  });
+});
+
+describe("an account that is not on the test list", () => {
+  const unlisted = { ...MOCK_PROFILE, ownerKeyAccounts: [OTHER_ACCOUNT] };
+
+  it("with a typed phrase: nothing is sent", async () => {
+    await open({ profile: unlisted, relay: { memories: 0 } });
+    await until(T.PHRASE_LABEL);
+    await type(PHRASE);
+    await press(T.CONNECT);
+    await until(T.TEST_PAGE);
+    expect(host.textContent).not.toContain(T.NO_MEMORIES);
+    expect(completes()).toBe(0);
+    expect(server.calls.some((c) => c.url.endsWith("/v1/register"))).toBe(false);
+  });
+
+  it("with a saved vault: no passkey step, nothing is sent", async () => {
+    await saveVault();
+    await open({ profile: unlisted });
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.CONNECT_WITH_PASSKEY);
+    await until(T.TEST_PAGE);
+    expect(h.getPrfSecret).not.toHaveBeenCalled();
+    expect(completes()).toBe(0);
+  });
+
+  it("the staging build lists nobody yet", () => {
+    expect(STAGING_PROFILE.ownerKeyAccounts).toEqual([]);
+  });
+});
+
+describe("when sending goes wrong", () => {
+  async function connect() {
+    await until(T.PHRASE_LABEL);
+    await type(PHRASE);
+    await press(T.CONNECT);
+  }
+
+  it("after a lost answer, 'already connected' is not claimed", async () => {
+    // The first answer is lost; the server says the session is done.
+    await open({ server: { completeStatus: 409 } });
+    const answer = globalThis.fetch;
+    let drop = true;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      drop && String(input).endsWith("/complete") ? Promise.reject(new TypeError("Failed to fetch")) : answer(input, init),
+    );
+    await connect();
+    await until(T.UNREACHABLE);
+    drop = false;
+    await press(T.CONNECT);
+    await until(T.CONNECT_FAILED);
+    expect(host.textContent).not.toContain(T.ALREADY_CONNECTED);
+  });
+
+  it("an error while encrypting ends in a sentence, not in 'Connecting…'", async () => {
+    const pair = await import("../lib/connect/pair");
+    const seal = vi.spyOn(pair, "sealPairV2").mockImplementation(() => {
+      throw new Error("bad point");
+    });
+    await open();
+    await connect();
+    await until(T.CONNECT_FAILED);
+    expect(host.textContent).not.toContain(T.CONNECTING);
+    seal.mockRestore();
+  });
+
+  it("drops what waits for an answer when the page is closed", async () => {
+    await open({ relay: { memories: 0 } });
+    await until(T.PHRASE_LABEL);
+    const handover = await import("../lib/connect/handover");
+    const dropped = vi.spyOn(handover, "drop");
+    await type(PHRASE);
+    await press(T.CONNECT);
+    await until(T.NO_MEMORIES);
+    await act(async () => root.render(<></>));
+    expect(dropped).toHaveBeenCalledTimes(1);
+    expect(dropped.mock.calls[0][0].bundle.every((b) => b === 0)).toBe(true);
+    dropped.mockRestore();
   });
 });
 

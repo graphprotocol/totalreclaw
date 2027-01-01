@@ -61,6 +61,7 @@ jobs:
             app:
               - 'app/**'
               - 'tests/parity/fixtures/login-session-v1.json'
+              - 'tests/parity/fixtures/pair-v2-seal-v1.json'
             plugin:
               - 'skill/**'
               - 'mcp/src/**'

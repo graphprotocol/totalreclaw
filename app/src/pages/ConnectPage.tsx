@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { getServerUrl } from "../lib/api";
 import { runAttestationCheck } from "../lib/connect/check";
-import { connectProfileFor, parseConnectFragment } from "../lib/connect/config";
+import { connectProfileFor, mayReceiveOwnerKey, parseConnectFragment } from "../lib/connect/config";
 import { normalizeMnemonic } from "../lib/connect/bundle";
 import { drop, fromPhrase, fromSavedVault, hand, savedVault, type Handover, type SavedVault } from "../lib/connect/handover";
 import { continueUrl } from "../lib/connect/send";
@@ -61,10 +61,24 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
   const [busy, setBusy] = useState(false);
   const [phrase, setPhrase] = useState("");
   const [saved, setSaved] = useState<SavedVault | null>(null);
-  const checked = useRef<{ enclave: VerifiedEnclave; target: ConnectTarget; chainId: number } | null>(null);
+  const checked = useRef<{
+    enclave: VerifiedEnclave;
+    target: ConnectTarget;
+    chainId: number;
+    ownerKeyAccounts: readonly string[];
+  } | null>(null);
   /** What waits for the answer to the question. */
   const waiting = useRef<Handover | null>(null);
+  /** A send got no answer: the server may have taken the keys all the same. */
+  const lostAnswer = useRef(false);
   const started = useRef(false);
+
+  useEffect(
+    () => () => {
+      if (waiting.current) drop(waiting.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     // The link is read once, and then taken out of the address bar.
@@ -79,7 +93,8 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       if (!target.ok) return stop(refusalSentence(target.error));
       const result = await runAttestationCheck(target.value, profile);
       if (!result.ok) return stop(refusalSentence(result.error));
-      checked.current = { enclave: result.value, target: target.value, chainId: profile.chainId };
+      const { chainId, ownerKeyAccounts } = profile;
+      checked.current = { enclave: result.value, target: target.value, chainId, ownerKeyAccounts };
       const vault = await savedVault().catch(() => null);
       setSaved(vault);
       setView({ step: vault?.usable ? "passkey" : "phrase" });
@@ -88,17 +103,24 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
 
   const send = useCallback(
     async (handover: Handover, back: View) => {
-      const { enclave, target } = checked.current!;
+      const { enclave, target, ownerKeyAccounts } = checked.current!;
       setView({ step: "connecting" });
-      const outcome = await hand(enclave, handover);
+      const outcome = await hand(enclave, handover, ownerKeyAccounts).catch((e) => {
+        console.error(`TotalReclaw: C2: ${String(e).slice(0, 200)}`);
+        return { ok: false as const, failure: "rejected" as const, status: undefined };
+      });
       if (outcome.ok) { setPhrase(""); return goTo(continueUrl(target, outcome.continueToken)); }
       if (outcome.failure === "unreachable") {
+        lostAnswer.current = true;
         setView(back);
         setError(T.UNREACHABLE);
         return;
       }
       let sentence = T.CONNECT_FAILED;
-      if (outcome.failure === "already") sentence = T.ALREADY_CONNECTED;
+      // After a lost answer the browser never went back to the server, so
+      // "already connected" would not be true: the user has to start again.
+      if (outcome.failure === "not-a-test-account") sentence = T.TEST_PAGE;
+      else if (outcome.failure === "already") sentence = lostAnswer.current ? T.CONNECT_FAILED : T.ALREADY_CONNECTED;
       else if (outcome.failure === "gone") sentence = T.TOOK_TOO_LONG;
       else console.error(`TotalReclaw: C2: the server answered ${outcome.status}`);
       setPhrase("");
@@ -119,8 +141,20 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
     }
   }, []);
 
+  /** For an account that is not on the test list the page ends here. */
+  const notATestAccount = (smartAccount: string): boolean => {
+    if (mayReceiveOwnerKey(checked.current!.ownerKeyAccounts, smartAccount)) return false;
+    setPhrase("");
+    setView({ step: "stopped", sentence: T.TEST_PAGE });
+    return true;
+  };
+
   const withPasskey = () =>
-    guarded(async () => send(await fromSavedVault(saved!.record), { step: "passkey" }));
+    guarded(async () => {
+      // Before the passkey step: nothing to unlock for a page that will send nothing.
+      if (notATestAccount(saved!.record.smart_account)) return;
+      await send(await fromSavedVault(saved!.record), { step: "passkey" });
+    });
 
   const withPhrase = () =>
     guarded(async () => {
@@ -130,6 +164,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
         return;
       }
       const opened = await fromPhrase(normalized, checked.current!.chainId);
+      if (notATestAccount(opened.smartAccount)) return drop(opened);
       const sentences: string[] = [];
       if (saved && saved.record.smart_account.toLowerCase() !== opened.smartAccount.toLowerCase()) {
         sentences.push(T.OTHER_VAULT);
