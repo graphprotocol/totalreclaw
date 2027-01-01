@@ -212,7 +212,7 @@ def _remember_env(pinned_match: bool):
     match = GateMatch("pin-1", "Migration shelved", "near_duplicate", 0.9, pinned_match)
 
     async def fake_check(client_, text, emb, mode="explicit", exclude_ids=(), **kw):
-        if mode == "exact_only" or (kw.get("pinned_only") and not pinned_match):
+        if mode == "exact_only":
             return GateDecision(action="store", match=None)
         return GateDecision(action="confirm", match=match)
 

@@ -499,7 +499,7 @@ async def remember(
                         client, text, embedding, mode="explicit", exclude_ids=gate_exclude_ids,
                         log_decision=False, pinned_only=True,
                     )
-                    if behind.action == "confirm":
+                    if behind.action == "confirm" and behind.match.pinned:
                         pin_hit = behind.match
         # ``_skip_confirm``: internal bookkeeping writes with no agent to ask
         # (the import-memory persist note passes it).
