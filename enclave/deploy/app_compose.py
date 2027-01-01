@@ -5,8 +5,8 @@
 
 Both print the SHA-256 of the bytes: the ``compose_hash`` of the connect page's
 list. Everything that runs in the machine is fixed by this file, so nothing may come
-from outside: no variable, no start script, every image by digest. ``check``
-accepts only the exact bytes that ``make`` makes. Staging only.
+from outside: no variable, no start script but ``init.sh``, every image by digest.
+``check`` accepts only the exact bytes that ``make`` makes. Staging only.
 
 Fields: ``docs/security/cvm-boundaries.md`` of dstack 0.6.9.
 """
@@ -25,6 +25,7 @@ from totalreclaw_enclave.settings import SettingsError, load_settings
 
 NAME: Final = "totalreclaw-enclave-staging"
 _IMAGE: Final = re.compile(r"[a-z0-9.-]+\.[a-z]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}")
+_INIT: Final = Path(__file__).with_name("init.sh").read_text("utf-8")
 _KEY_PROVIDER_ID: Final = re.compile(r"(?:[0-9a-f]{2}){16,1024}")
 _FIXED: Final = {
     "ENCLAVE_BIND_HOST": "0.0.0.0",  # reachable from the other container only, no port is published
@@ -79,6 +80,8 @@ class Inputs:
             raise ComposeError("environment values are text without $")
         if environment.get("ENCLAVE_ENV") != "staging":
             raise ComposeError("ENCLAVE_ENV must be staging")
+        if environment.get("ENCLAVE_LOG_LEVEL") == "DEBUG":
+            raise ComposeError("ENCLAVE_LOG_LEVEL must not be DEBUG")
         measured = {
             "ENCLAVE_COMPOSE_HASH": "1" * 64,
             "ENCLAVE_OS_IMAGE_HASH": "1" * 64,
@@ -88,6 +91,16 @@ class Inputs:
         except SettingsError as exc:
             raise ComposeError(f"the service would not start: {exc}") from None
         return cls(**given)
+
+
+def _kept(folder: str, target: str) -> dict[str, Any]:
+    """A folder of the encrypted disk. ``init.sh`` makes it; Docker's own folders do not outlive a start."""
+    return {
+        "type": "bind",
+        "source": f"/dstack/persistent/{folder}",
+        "target": target,
+        "bind": {"create_host_path": False},
+    }
 
 
 def render(inputs: Inputs) -> bytes:
@@ -103,7 +116,8 @@ def render(inputs: Inputs) -> bytes:
             "security_opt": ["no-new-privileges:true"],
             "pids_limit": 512,
             "logging": {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}},
-            "volumes": ["data:/data", "/var/run/dstack.sock:/var/run/dstack.sock"],
+            "ulimits": {"core": 0},  # a crash writes no memory to the disk
+            "volumes": [_kept("enclave", "/data"), "/var/run/dstack.sock:/var/run/dstack.sock"],
         }
     }
     document = {
@@ -112,9 +126,8 @@ def render(inputs: Inputs) -> bytes:
         "name": NAME,
         "runner": "docker-compose",
         # JSON is YAML too, and has one way to write each value.
-        "docker_compose_file": json.dumps(
-            {"services": services, "volumes": {"data": {}}}, sort_keys=True, indent=1
-        ),
+        "docker_compose_file": json.dumps({"services": services}, sort_keys=True, indent=1),
+        "init_script": _INIT,
         "allowed_envs": [],
         "event_log_version": 1,
         "gateway_enabled": True,

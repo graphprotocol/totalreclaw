@@ -84,8 +84,12 @@ python -m deploy.app_compose check app-compose.json
 
 The inputs are the image with its digest, the id of the key service and the settings above that may differ. Image
 registry and host name are only in the inputs. `check` accepts only the exact bytes that `make` makes, so it refuses
-a variable from outside, a start script, public logs, a second container and an image without a digest.
-`deploy/staging.example.json` holds made-up values.
+a variable from outside, another start script, public logs, a second container and an image without a digest.
+It does not say that the inputs are ours: compare them too. `deploy/staging.example.json` holds made-up values.
+
+- **Start.** `deploy/init.sh` is part of the file and runs before Docker. It empties Docker's folders at each start, so only what this file names runs. The images are loaded again each time: without the registry the machine does not start.
+- **Data.** The database is in `/dstack/persistent/enclave`, outside Docker's folders, on the encrypted disk.
+- **Limit.** Nothing proves that the disk is the newest one. If an older copy of it comes back, connections that were ended since then are in it again.
 
 ## Sealing
 
