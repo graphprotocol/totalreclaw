@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 import uvicorn
 
 from totalreclaw_enclave.attestation import AttestorError, attestor_for
 from totalreclaw_enclave.logs import configure_logging
+from totalreclaw_enclave.machine import MachineError, with_identity
 from totalreclaw_enclave.sealing import RootProviderError, root_provider_for
 from totalreclaw_enclave.service import service_app
 from totalreclaw_enclave.settings import SettingsError, load_settings
@@ -15,10 +17,10 @@ from totalreclaw_enclave.settings import SettingsError, load_settings
 
 def main() -> int:
     try:
-        settings = load_settings()
+        settings = load_settings(with_identity(os.environ))
         root_provider = root_provider_for(settings)
         attestor = attestor_for(settings)
-    except (SettingsError, RootProviderError, AttestorError) as exc:
+    except (SettingsError, MachineError, RootProviderError, AttestorError) as exc:
         # Before logging is configured; the message never contains a value.
         print(f"totalreclaw-enclave: configuration error: {exc}", file=sys.stderr)
         return 2

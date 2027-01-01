@@ -2,7 +2,7 @@
 
 An ``Attestor`` returns a quote over 64 bytes that the caller chooses. ``kind``
 is ``"dev"`` (a stand-in that no connect page accepts, ``ENCLAVE_ENV=dev`` only)
-or ``"tdx"`` (the quote of the machine; ENC-13 adds it).
+or ``"tdx"`` (the quote of the machine, staging and prod).
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
 from totalreclaw_enclave.errors import SafeMessageError
+from totalreclaw_enclave.machine import Machine, MachineError, hex_bytes
 
 if TYPE_CHECKING:
     from totalreclaw_enclave.settings import Settings
@@ -59,7 +60,29 @@ class DevAttestor:
         return None
 
 
+class TdxAttestor:
+    """The quote of this machine. Anybody can check it against Intel's certificates."""
+
+    kind = "tdx"
+
+    def __init__(self, settings: Settings) -> None:
+        if settings.env == "dev":
+            raise AttestorError("the quote of the machine is not for ENCLAVE_ENV=dev")
+        self._machine = Machine()
+
+    async def quote(self, report_data: bytes) -> Quote:
+        if len(report_data) != REPORT_DATA_BYTES:
+            raise AttestorError("report data must be 64 bytes")
+        answer = await self._machine.call("GetQuote", {"report_data": report_data.hex()})
+        quote, event_log = hex_bytes(answer.get("quote")), answer.get("event_log")
+        if report_data not in quote or not isinstance(event_log, str):
+            raise MachineError("the machine gave a quote over something else")
+        return Quote(bytes(quote), event_log)
+
+    async def collateral(self) -> Mapping[str, str] | None:
+        """The page gets it from a public service."""
+        return None
+
+
 def attestor_for(settings: Settings) -> Attestor:
-    if settings.env == "dev":
-        return DevAttestor(settings)
-    raise AttestorError("no attestor outside ENCLAVE_ENV=dev yet (ENC-13)")
+    return DevAttestor(settings) if settings.env == "dev" else TdxAttestor(settings)

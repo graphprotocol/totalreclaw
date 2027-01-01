@@ -206,13 +206,12 @@ class Connections:
             raise Refused(403, "ask_again")
         if action == "resume":
             return await self._deps.db.run(lambda conn: self._resume(conn, account))
-        if action == "erase":
-            return await self._deps.db.run(lambda conn: self._erase(conn, account))
         if action == "uninvite":
             return await self._deps.db.run(lambda conn: self._uninvite(conn, account))
-        stopped = await self._deps.db.run(lambda conn: self._stop(conn, account))
+        ending = self._erase if action == "erase" else self._stop
+        done = await self._deps.db.run(lambda conn: ending(conn, account))
         self._deps.vault_removed(account)
-        return stopped
+        return done
 
     async def invite(self, nonce: str, signature: str) -> dict[str, Any]:
         """One new invitation code. Raises ``Refused``."""

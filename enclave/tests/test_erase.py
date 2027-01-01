@@ -30,7 +30,10 @@ def count(client: TestClient, table: str) -> int:  # noqa: F811
 
 def test_erase_leaves_nothing_of_the_account(client: TestClient) -> None:  # noqa: F811
     assert connect(client, make_code(client)["code"]).status_code == 200
+    removed: list[str] = []
+    client.app.state.deps.on_vault_removed.append(removed.append)  # type: ignore[attr-defined]
     assert operate(client, "erase", PHRASE_A) == {"erased": True}
+    assert removed == [account_of(PHRASE_A)]
     assert count(client, "vaults") == 0 and count(client, "invited_accounts") == 0
     db = client.app.state.deps.db  # type: ignore[attr-defined]
     left = client.portal.call(db.fetchall, "SELECT * FROM connect_sessions WHERE vault_id IS NOT NULL")  # type: ignore[union-attr]
