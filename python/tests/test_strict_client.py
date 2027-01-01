@@ -16,7 +16,7 @@ import pytest
 
 from tests.fakes.fake_erc4337 import VirtualClock, World
 from totalreclaw import client as client_mod
-from totalreclaw import relay_login, tuning_loop
+from totalreclaw import relay_login, tuning_loop, userop
 from totalreclaw.bundle import derive_bundle_from_mnemonic
 from totalreclaw.client import BundleDataEdgeUnresolvedError, TotalReclaw
 from totalreclaw.relay import reset_refusals
@@ -84,6 +84,10 @@ def relay(monkeypatch, tmp_path):
     relay_login._open.clear()
     yield relay
     relay_login._open.clear()
+    # A write accepted and not seen on chain would hold back the next test's.
+    userop._reset_write_state_for_tests()
+    userop._reset_sender_locks_for_tests()
+    userop._DATA_EDGE_REFRESHERS.clear()
 
 
 def _bundle(phrase: str = PHRASE_A):
