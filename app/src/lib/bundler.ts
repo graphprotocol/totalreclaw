@@ -87,9 +87,12 @@ export async function bundlerRpc<T>(
       new ServiceError("E5", `bundler ${method} → ${res.status}: ${body}`)
     );
   }
-  const json = (await res.json()) as { result?: T; error?: { message?: string } };
+  const json = (await res.json()) as { result?: T; error?: { message?: string; data?: { reason?: unknown } } };
   if (json.error) {
-    throw new ServiceError("E5", `bundler ${method}: ${json.error.message ?? JSON.stringify(json.error)}`);
+    // The relay names why it refused to pay, as a code.
+    const reason = json.error.data?.reason;
+    const why = typeof reason === "string" ? ` [${reason}]` : "";
+    throw new ServiceError("E5", `bundler ${method}: ${json.error.message ?? JSON.stringify(json.error)}${why}`);
   }
   return json.result as T;
 }

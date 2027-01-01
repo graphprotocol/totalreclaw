@@ -20,7 +20,7 @@ export function verifyStandIn(
   if (!quote || !ephPub) return err({ code: "attestation-malformed", detail: "quote/eph_pub" });
   const want = concatBytes(
     new TextEncoder().encode(PREFIX),
-    expectedReportData(expect.id, ephPub, att.assistant, expect.nonce),
+    expectedReportData(expect.id, ephPub, att.assistant, expect.nonce, att.session_key),
   );
   if (!bytesEqual(quote, want)) return err({ code: "report-data-mismatch" });
   const none = "00".repeat(48);

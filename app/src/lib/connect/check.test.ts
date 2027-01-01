@@ -88,3 +88,45 @@ describe("runAttestationCheck", () => {
     expect(r).toEqual({ ok: false, error: { code: "collateral-unavailable" } });
   });
 });
+
+describe("a server with a key of its own", () => {
+  const SESSION_KEY = `0x${"5a".repeat(20)}`;
+  const withAccountCode = { ...MOCK_PROFILE, accountImplementation: `0x${"12".repeat(20)}` };
+
+  async function check(mock: ReturnType<typeof buildMockEnclave>, profile = withAccountCode) {
+    stubEnclaveFetch(mock);
+    vi.mocked(verifyQuote).mockResolvedValue({ ok: true, value: mock.quoteCheck });
+    return runAttestationCheck({ cs: MOCK_CS, host: MOCK_HOST }, profile, 1790000000);
+  }
+
+  it("is taken with the key that its proof binds", async () => {
+    const r = await check(buildMockEnclave({ sessionKey: SESSION_KEY }));
+    expect(r.ok && r.value.sessionKey).toBe(SESSION_KEY);
+  });
+
+  it("has no key when it names none", async () => {
+    const r = await check(buildMockEnclave());
+    expect(r.ok && r.value.sessionKey).toBeNull();
+  });
+
+  it.each([
+    ["another key than the proof's", (a: { session_key?: string }) => (a.session_key = `0x${"6b".repeat(20)}`)],
+    ["the key left out", (a: { session_key?: string }) => delete a.session_key],
+  ])("is refused with %s", async (_name, change) => {
+    const mock = buildMockEnclave({ sessionKey: SESSION_KEY });
+    change(mock.att);
+    const r = await check(mock);
+    expect(r).toMatchObject({ ok: false, error: { code: "report-data-mismatch" } });
+  });
+
+  it.each(["0x12", `0x${"zz".repeat(20)}`, 5, null])("refuses the session key %j", async (value) => {
+    const mock = buildMockEnclave();
+    (mock.att as unknown as Record<string, unknown>).session_key = value;
+    expect(await check(mock)).toMatchObject({ ok: false, error: { code: "attestation-malformed" } });
+  });
+
+  it("is refused by a build that has no account code for its key", async () => {
+    const r = await check(buildMockEnclave({ sessionKey: SESSION_KEY }), MOCK_PROFILE);
+    expect(r).toMatchObject({ ok: false, error: { code: "attestation-malformed", detail: "session_key" } });
+  });
+});

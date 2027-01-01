@@ -24,6 +24,7 @@ const core = vi.hoisted(() => ({
 }));
 vi.mock("../wasm", () => ({ loadCore: async () => core }));
 
+import { ServiceError } from "../pageError";
 import { readServerKeys, revokeServerKey } from "./serverKeys";
 
 const ACCOUNT = "0x1111111111111111111111111111111111111111";
@@ -100,6 +101,11 @@ describe("revokeServerKey", () => {
     fail();
     await expect(revokeServerKey(AUTH_KEY_ONLY, withOwnerKey, KEY, 100)).rejects.toThrow("Could not turn it off");
     expect(h.submitCall).not.toHaveBeenCalled();
+  });
+
+  it("says when the account had too many changes today", async () => {
+    h.submitCall.mockRejectedValue(new ServiceError("E5", "bundler pm_sponsorUserOperation: no [session_key_daily_limit]"));
+    await expect(revokeServerKey(KEYS, withOwnerKey, KEY, 100)).rejects.toThrow("Too many changes");
   });
 
   it("says that it was not turned off when sending fails", async () => {

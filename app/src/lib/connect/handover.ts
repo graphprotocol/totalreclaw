@@ -3,6 +3,10 @@
  * device (one passkey step, no phrase) or a typed phrase. Nothing is written
  * to the device. Key buffers are zeroed here; the bundle and the auth key go
  * to the caller, which passes them to `hand`.
+ *
+ * For a server with a key of its own the bundle holds no key that signs, and
+ * the owner key stays in the handover, in the page, until the server's key is
+ * on the account.
  */
 import { getServerUrl, hasAnyMemory, registerSession } from "../api";
 import { getPrfSecret } from "../auth/passkey";
@@ -15,7 +19,7 @@ import { deriveEoaPrivateKey, deriveSessionKeys } from "../crypto";
 import { PageError } from "../pageError";
 import { loadVaultRecord, refreshVaultRecordTtl, type VaultRecord } from "../vault/idb";
 import { loadCore } from "../wasm";
-import { bundleFromKeys, bundleFromPhrase } from "./bundle";
+import { bundleFromKeys, bundleFromPhrase, vaultKeysFromKeys } from "./bundle";
 import { toHex } from "./bytes";
 import { mayReceiveOwnerKey } from "./config";
 import {
@@ -40,6 +44,12 @@ export interface Handover {
   admission: Admission;
   /** The relay knows the account, and the auth key is gone. */
   registered?: boolean;
+  /** The server let this account come: it is not asked again. */
+  admitted?: boolean;
+  /** Only for a server with a key of its own: signs what adds that key. */
+  ownerKey?: Uint8Array;
+  /** The user agreed to the upgrade of the account contract. */
+  consented?: boolean;
 }
 
 export interface SavedVault {
@@ -67,6 +77,7 @@ export async function fromSavedVault(record: VaultRecord, enclave: VerifiedEncla
   let authKey: Uint8Array | undefined;
   let smartAccount = "";
   let admission: Admission | undefined;
+  let signer: Uint8Array | undefined;
   let done = false;
   try {
     let bundle: Uint8Array;
@@ -80,15 +91,10 @@ export async function fromSavedVault(record: VaultRecord, enclave: VerifiedEncla
         // The record's own account field is not used: the key says which it is.
         admission = signAdmission(ownerKey, enclave);
         smartAccount = await accountOf(admission.owner);
-        return bundleFromKeys({
-          encryptionKey,
-          dedupKey,
-          authKey: auth,
-          lshSeed,
-          ownerKey,
-          smartAccount,
-          chainId: record.chain_id,
-        });
+        const vault = { encryptionKey, dedupKey, authKey: auth, lshSeed, smartAccount, chainId: record.chain_id };
+        if (!enclave.sessionKey) return bundleFromKeys({ ...vault, ownerKey });
+        signer = ownerKey.slice();
+        return vaultKeysFromKeys(vault);
       });
     } catch (e) {
       console.error("TotalReclaw: the saved vault did not open:", String(e).slice(0, 200));
@@ -97,11 +103,14 @@ export async function fromSavedVault(record: VaultRecord, enclave: VerifiedEncla
     // A used vault does not age out. Best effort.
     await refreshVaultRecordTtl(record).catch(() => {});
     done = true;
-    return { bundle, authKey: authKey!, smartAccount, admission: admission! };
+    return { bundle, authKey: authKey!, smartAccount, admission: admission!, ...(signer && { ownerKey: signer }) };
   } finally {
     prfSecret.fill(0);
     for (const key of opened) key.fill(0);
-    if (!done) authKey?.fill(0);
+    if (!done) {
+      authKey?.fill(0);
+      signer?.fill(0);
+    }
   }
 }
 
@@ -124,6 +133,30 @@ function wipe(keys: Awaited<ReturnType<typeof deriveSessionKeys>>): void {
   keys.tagKeys?.dedupKey.fill(0);
 }
 
+/**
+ * What goes to this server for a phrase, and the owner key where it stays in
+ * the page.
+ */
+async function sealedFor(
+  enclave: VerifiedEnclave,
+  phrase: string,
+  keys: Awaited<ReturnType<typeof keysOf>>,
+  ownerKey: Uint8Array,
+  chainId: number,
+): Promise<{ bundle: Uint8Array; ownerKey?: Uint8Array }> {
+  if (!enclave.sessionKey) return { bundle: await bundleFromPhrase(phrase, keys.walletAddress, chainId) };
+  if (!keys.tagKeys) throw new Error("a phrase gave no search keys");
+  const bundle = await vaultKeysFromKeys({
+    encryptionKey: keys.encryptionKey,
+    dedupKey: keys.tagKeys.dedupKey,
+    authKey: keys.authKey,
+    lshSeed: keys.tagKeys.lshSeed,
+    smartAccount: keys.walletAddress,
+    chainId,
+  });
+  return { bundle, ownerKey: ownerKey.slice() };
+}
+
 /** For a phrase this page has just made: its vault is empty, so nothing is counted. */
 export async function fromNewPhrase(phrase: string, chainId: number, enclave: VerifiedEnclave): Promise<Handover> {
   const keys = await keysOf(phrase, chainId);
@@ -131,8 +164,8 @@ export async function fromNewPhrase(phrase: string, chainId: number, enclave: Ve
   try {
     ownerKey = await deriveEoaPrivateKey(phrase);
     const admission = signAdmission(ownerKey, enclave);
-    const bundle = await bundleFromPhrase(phrase, keys.walletAddress, chainId);
-    return { bundle, authKey: keys.authKey.slice(), smartAccount: keys.walletAddress, admission };
+    const sealed = await sealedFor(enclave, phrase, keys, ownerKey, chainId);
+    return { ...sealed, authKey: keys.authKey.slice(), smartAccount: keys.walletAddress, admission };
   } finally {
     ownerKey?.fill(0);
     wipe(keys);
@@ -172,8 +205,8 @@ export async function fromPhrase(phrase: string, chainId: number, enclave: Verif
       walletAddress: keys.walletAddress,
       chainId,
     });
-    const bundle = await bundleFromPhrase(phrase, keys.walletAddress, chainId);
-    return { bundle, authKey: keys.authKey.slice(), smartAccount: keys.walletAddress, admission, hasMemories };
+    const sealed = await sealedFor(enclave, phrase, keys, owner, chainId);
+    return { ...sealed, authKey: keys.authKey.slice(), smartAccount: keys.walletAddress, admission, hasMemories };
   } finally {
     if (signedIn?.kind === "session") endSession(serverUrl, signedIn.token);
     ownerKey?.fill(0);
@@ -185,6 +218,7 @@ export async function fromPhrase(phrase: string, chainId: number, enclave: Verif
 export function drop(handover: Handover): void {
   handover.bundle.fill(0);
   handover.authKey.fill(0);
+  handover.ownerKey?.fill(0);
 }
 
 /** True when the session takes another try with the same handover. */
@@ -210,19 +244,37 @@ async function register(handover: Handover): Promise<void> {
   }
 }
 
-export type HandOutcome = SendOutcome & {
-  /** The server waits for an invitation code: the same handover goes again with it. */
+/** What the server's key needs on the chain, from the build's profile. */
+export interface ServerKeyAccount {
+  chainId: number;
+  dataContract: string;
+  /** The account code that takes server keys. */
+  implementation: string;
+}
+
+/** Why the server's key is not on the account, so no keys were sent. */
+type KeyFailure = "needs-consent" | "not-added" | "list-full" | "daily-limit";
+
+export type HandOutcome = (
+  | SendOutcome
+  | { ok: false; failure: KeyFailure; status?: undefined }
+) & {
+  /** The same handover goes again: with a code, an agreement or another try. */
   waits?: boolean;
   /** The keys were on their way, so a server without an answer may have them. */
   keysSent?: boolean;
 };
 
+/** How often, and how far apart, the keys go to a server that does not see its key yet. */
+const SENDS = 20;
+const SEND_EVERY_MS = 3_000;
+
 /**
- * Ask the server whether this account may come, register it with the relay and
- * send the bundle, in this order. CONSUMES the handover, except while the
- * server waits for an invitation code (`waits`). An account that is not in
- * `ownerKeyAccounts` is refused before any request. `left` says that the page
- * is gone: then no keys are sent.
+ * Ask the server whether this account may come, register it with the relay, add
+ * the server's key to the account where it has one, and send the keys, in this
+ * order. CONSUMES the handover, except while it waits (`waits`). An account
+ * that is not in `ownerKeyAccounts` is refused before any request. `left` says
+ * that the page is gone: then no keys are sent.
  */
 export async function hand(
   enclave: VerifiedEnclave,
@@ -230,6 +282,7 @@ export async function hand(
   ownerKeyAccounts: readonly string[] | null,
   invitation?: string,
   left: () => boolean = () => false,
+  account?: ServerKeyAccount,
 ): Promise<HandOutcome> {
   if (!mayReceiveOwnerKey(ownerKeyAccounts, handover.smartAccount)) {
     drop(handover);
@@ -237,16 +290,42 @@ export async function hand(
   }
   let waits = false;
   try {
-    const admitted = await sendAdmission(enclave, handover.admission, invitation);
-    if (!admitted.ok) {
-      waits = waitsForCode(admitted.failure, invitation);
-      return { ...admitted, waits };
+    if (!handover.admitted) {
+      const admitted = await sendAdmission(enclave, handover.admission, invitation);
+      if (!admitted.ok) {
+        waits = waitsForCode(admitted.failure, invitation);
+        return { ...admitted, waits };
+      }
+      handover.admitted = true;
     }
     await register(handover);
-    // The last moment before the keys leave.
-    if (left()) return { ok: false, failure: "left" };
-    const outcome = await sendBundle(enclave, handover.bundle.slice());
-    waits = !outcome.ok && waitsForCode(outcome.failure, invitation);
+    if (enclave.sessionKey) {
+      if (!account || !handover.ownerKey) throw new Error("nothing to add the server's key with");
+      const { addServerKey } = await import("./grantKey");
+      const added = await addServerKey({
+        ...account,
+        sessionKey: enclave.sessionKey,
+        ownerKey: handover.ownerKey,
+        smartAccount: handover.smartAccount,
+        consented: handover.consented ?? false,
+        left,
+      });
+      if (added !== "on-chain") {
+        waits = added === "needs-consent" || added === "not-added";
+        return { ok: false, failure: added, waits };
+      }
+    }
+    let outcome: SendOutcome;
+    for (let sent = 1; ; sent++) {
+      // The last moment before the keys leave.
+      if (left()) return { ok: false, failure: "left" };
+      outcome = await sendBundle(enclave, handover.bundle.slice());
+      if (outcome.ok || outcome.failure !== "not-on-chain" || sent >= SENDS) break;
+      await new Promise((resolve) => setTimeout(resolve, SEND_EVERY_MS));
+    }
+    waits = !outcome.ok && (outcome.failure === "not-on-chain" || waitsForCode(outcome.failure, invitation));
+    // A code that ran out between the two calls is asked for again.
+    if (!outcome.ok && outcome.failure === "invitation-needed") handover.admitted = false;
     return { ...outcome, waits, keysSent: true };
   } finally {
     if (!waits) drop(handover);

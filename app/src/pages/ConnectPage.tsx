@@ -15,7 +15,17 @@ import { PrfUnsupportedError } from "../lib/auth/passkey";
 import { runAttestationCheck } from "../lib/connect/check";
 import { connectProfileFor, mayReceiveOwnerKey, parseConnectFragment } from "../lib/connect/config";
 import { normalizeMnemonic } from "../lib/connect/bundle";
-import { drop, fromNewPhrase, fromPhrase, fromSavedVault, hand, savedVault, type Handover, type SavedVault } from "../lib/connect/handover";
+import {
+  drop,
+  fromNewPhrase,
+  fromPhrase,
+  fromSavedVault,
+  hand,
+  savedVault,
+  type Handover,
+  type SavedVault,
+  type ServerKeyAccount,
+} from "../lib/connect/handover";
 import { continueUrl } from "../lib/connect/send";
 import * as T from "../lib/connect/texts";
 import type { ConnectProfile, ConnectTarget, VerifiedEnclave, VerifyError } from "../lib/connect/types";
@@ -34,6 +44,10 @@ type View =
   | { step: "question"; sentences: string[] }
   /** The server takes a new vault with a code only; `back` is where the send came from. */
   | { step: "invitation"; back: View }
+  /** The account must be upgraded before it can take the server's key. */
+  | { step: "consent"; back: View }
+  /** Something has to happen on the chain first, and did not yet. */
+  | { step: "retry"; back: View; sentence: string }
   | { step: "connecting" };
 
 interface Props {
@@ -83,6 +97,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
     target: ConnectTarget;
     chainId: number;
     ownerKeyAccounts: readonly string[] | null;
+    account: ServerKeyAccount | undefined;
   } | null>(null);
   /** What waits for the answer to the question, or for the invitation code. */
   const waiting = useRef<Handover | null>(null);
@@ -107,8 +122,8 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
 
   // The sign-in at the server does not last longer than this, so neither do the keys.
   useEffect(() => {
-    if (view.step !== "invitation" && view.step !== "question") return;
-    const newVault = view.step === "invitation" && view.back.step === "new-ready";
+    if (view.step !== "invitation" && view.step !== "question" && view.step !== "consent" && view.step !== "retry") return;
+    const newVault = view.step !== "question" && view.back.step === "new-ready";
     const timer = setTimeout(() => {
       if (!waiting.current) return; // being sent
       drop(waiting.current);
@@ -133,8 +148,9 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       if (!target.ok) return stop(refusalSentence(target.error));
       const result = await runAttestationCheck(target.value, profile);
       if (!result.ok) return stop(refusalSentence(result.error));
-      const { chainId, ownerKeyAccounts } = profile;
-      checked.current = { enclave: result.value, target: target.value, chainId, ownerKeyAccounts };
+      const { chainId, ownerKeyAccounts, dataContract, accountImplementation } = profile;
+      const account = accountImplementation ? { chainId, dataContract, implementation: accountImplementation } : undefined;
+      checked.current = { enclave: result.value, target: target.value, chainId, ownerKeyAccounts, account };
       const vault = await savedVault().catch(() => null);
       setSaved(vault);
       setView({ step: vault?.usable ? "passkey" : "phrase" });
@@ -145,10 +161,10 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
     async (handover: Handover, back: View, invitation?: string) => {
       // The page may be gone while the keys were made: then nothing is sent.
       if (closed.current) return drop(handover);
-      const { enclave, target, ownerKeyAccounts } = checked.current!;
+      const { enclave, target, ownerKeyAccounts, account } = checked.current!;
       setView({ step: "connecting" });
       const left = () => closed.current;
-      const outcome = await hand(enclave, handover, ownerKeyAccounts, invitation, left).catch((e) => {
+      const outcome = await hand(enclave, handover, ownerKeyAccounts, invitation, left, account).catch((e) => {
         console.error(`TotalReclaw: C2: ${String(e).slice(0, 200)}`);
         return { ok: false as const, failure: "rejected" as const, status: undefined, waits: false, keysSent: true };
       });
@@ -160,9 +176,12 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       }
       if (outcome.failure === "unreachable" && outcome.keysSent) lostAnswer.current = true;
       if (outcome.waits) {
-        // The keys wait for the code; the phrase is not needed any more.
+        // The keys wait; the phrase is not needed any more.
         keep(handover);
         setPhrase("");
+        if (outcome.failure === "needs-consent") return setView({ step: "consent", back });
+        if (outcome.failure === "not-added") return setView({ step: "retry", back, sentence: T.KEY_NOT_ADDED });
+        if (outcome.failure === "not-on-chain") return setView({ step: "retry", back, sentence: T.KEY_NOT_SEEN });
         setView({ step: "invitation", back });
         if (outcome.failure === "invitation-refused") setError(T.INVITATION_NOT_VALID);
         if (outcome.failure === "not-a-code") setError(T.INVITATION_FORM);
@@ -184,6 +203,8 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       else if (outcome.failure === "too-many-tries") sentence = T.tooManyTries(name);
       else if (outcome.failure === "full") sentence = T.FULL;
       else if (outcome.failure === "stopped") sentence = T.VAULT_STOPPED;
+      else if (outcome.failure === "list-full") sentence = T.keyListFull(name);
+      else if (outcome.failure === "daily-limit") sentence = T.KEYS_DAILY_LIMIT;
       else console.error(`TotalReclaw: C2: the server answered ${outcome.status}`);
       setPhrase("");
       // After a new vault, whatever went wrong: the phrase is still the way back.
@@ -288,6 +309,16 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       if (handover) await send(handover, back, code);
     });
 
+  /** What waits goes again: after an agreement to the upgrade, or another try. */
+  const again = (back: View, consented = false) =>
+    guarded(async () => {
+      const handover = waiting.current;
+      waiting.current = null;
+      if (!handover) return;
+      if (consented) handover.consented = true;
+      await send(handover, back);
+    });
+
   const changePhrase = () => {
     if (waiting.current) drop(waiting.current);
     waiting.current = null;
@@ -325,7 +356,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
 
       {view.step === "connecting" && (
         <p role="status" className="mt-8 text-center text-ink-muted">
-          {T.CONNECTING}
+          {checked.current?.enclave.sessionKey ? T.ADDING_KEY : T.CONNECTING}
         </p>
       )}
 
@@ -402,6 +433,26 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
           {view.notSaved && <p className="mb-3 text-sm text-ink">{T.NOT_SAVED}</p>}
           <button disabled={busy} onClick={() => void guarded(() => sendNew(view.notSaved))} className={primary}>
             {T.CONNECT}
+          </button>
+        </div>
+      )}
+
+      {view.step === "consent" && (
+        <div className="mt-8">
+          <p className="text-ink">{T.UPGRADE_CONSENT}</p>
+          <button disabled={busy} onClick={() => void again(view.back, true)} className={`mt-4 ${primary}`}>
+            {T.CONNECT}
+          </button>
+        </div>
+      )}
+
+      {view.step === "retry" && (
+        <div className="mt-8">
+          <p role="alert" className="text-ink">
+            {view.sentence}
+          </p>
+          <button disabled={busy} onClick={() => void again(view.back)} className={`mt-4 ${primary}`}>
+            {T.TRY_AGAIN}
           </button>
         </div>
       )}

@@ -46,6 +46,8 @@ export const STAGING_PROFILE: ConnectProfile = {
   // Test vaults only, by smart account address. Empty until they exist.
   ownerKeyAccounts: [],
   accountImplementation: null,
+  // The staging DataEdge (CLAUDE.md); the local runs use its address too.
+  dataContract: "0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6",
   chainId: 100,
 };
 

@@ -5,14 +5,14 @@
  */
 import { getAccount, getServerUrl } from "../api";
 import { endSession, signIn, SignInError, signLogin } from "../auth/signIn";
-import { PageError, shownText } from "../pageError";
+import { PageError, ServiceError, shownText } from "../pageError";
 import type { SessionKeys } from "../types";
 import { submitCall } from "../userop";
 import { loadCore } from "../wasm";
 import { readAccountState, type SessionKeyCore } from "./accountKeys";
 import { toHex } from "./bytes";
 import type { SessionKeyEntry, WithOwnerKey } from "./connections";
-import { NOT_CONFIRMED, notTurnedOff } from "./texts";
+import { KEYS_DAILY_LIMIT, NOT_CONFIRMED, notTurnedOff } from "./texts";
 
 /** The calls of core for server keys; a build without them has no server keys. */
 interface KeyCore extends SessionKeyCore {
@@ -69,7 +69,8 @@ export async function revokeServerKey(
     await submitCall({ callData }, { keys: session.keys, chainId, sign });
   } catch (error) {
     shownText(error); // for the console
-    throw new PageError(notTurnedOff(error instanceof SignInError ? error.message : undefined));
+    const limit = error instanceof ServiceError && error.detail.includes("session_key_daily_limit");
+    throw new PageError(notTurnedOff(limit ? KEYS_DAILY_LIMIT : error instanceof SignInError ? error.message : undefined));
   } finally {
     session?.done();
   }

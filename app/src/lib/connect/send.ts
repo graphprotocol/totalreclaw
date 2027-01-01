@@ -5,6 +5,8 @@
  *        {v:1, owner, signature, invitation?} → 204: this account may come
  *   POST https://{host}/connect/{cs}/complete
  *        {v:2, client_pubkey, nonce, ciphertext, payload_type}
+ *        payload_type "vault-keys-v1" for a server with a key of its own, else
+ *        "derived-bundle-v1"
  *        → 200 {"v":1,"continue_token":"<base64url of 32 random bytes>"}
  *   then the browser goes to /oauth/authorize/continue?cs=…&ct=…
  *
@@ -40,6 +42,8 @@ export type SendFailure =
   | "stopped"
   /** The page was left, so the keys were not sent. */
   | "left"
+  /** The server does not see its key on the account yet. Nothing was stored. */
+  | "not-on-chain"
   /** What was typed does not have the form of a code. Nothing was sent. */
   | "not-a-code";
 export type SendOutcome =
@@ -53,6 +57,8 @@ const REFUSALS: Record<string, SendFailure> = {
   "429 too_many_tries": "too-many-tries",
   "503 full": "full",
   "403 vault_stopped": "stopped",
+  "409 key_not_on_chain": "not-on-chain",
+  "503 chain_unreachable": "not-on-chain",
 };
 
 /** The owner's signed word that this account is the one of this sign-in. */
@@ -120,10 +126,9 @@ async function post({ target }: VerifiedEnclave, path: string, body: unknown, ti
 }
 
 async function refusal(res: Response): Promise<SendFailure> {
-  if (res.status === 409) return "already";
   if (res.status === 404 || res.status === 410) return "gone";
   const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
-  return REFUSALS[`${res.status} ${String(body?.error)}`] ?? "rejected";
+  return REFUSALS[`${res.status} ${String(body?.error)}`] ?? (res.status === 409 ? "already" : "rejected");
 }
 
 export type AdmissionOutcome = { ok: true } | { ok: false; failure: SendFailure; status?: number };
@@ -163,7 +168,8 @@ export async function sendBundle(
     throw e;
   }
   const sealed = sealPairV2({ enclavePublicKey: enclave.ephPub, sid: enclave.target.cs, plaintext: bundle });
-  const res = await post(enclave, "complete", { v: 2, ...sealed, payload_type: "derived-bundle-v1" }, timeoutMs);
+  const payload_type = enclave.sessionKey ? "vault-keys-v1" : "derived-bundle-v1";
+  const res = await post(enclave, "complete", { v: 2, ...sealed, payload_type }, timeoutMs);
   if (!res) return { ok: false, failure: "unreachable" };
   if (res.status >= 200 && res.status < 300) {
     // No well-formed token, no way to go on.

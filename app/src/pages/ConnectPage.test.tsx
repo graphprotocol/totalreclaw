@@ -16,10 +16,11 @@ import { resolve } from "node:path";
 
 const h = vi.hoisted(() => {
   vi.stubEnv("VITE_SERVER_URL", "https://api-staging.totalreclaw.xyz");
-  return { support: "ok" as string, getPrfSecret: vi.fn(), enrolPasskey: vi.fn() };
+  return { support: "ok" as string, getPrfSecret: vi.fn(), enrolPasskey: vi.fn(), addServerKey: vi.fn() };
 });
 
 vi.mock("../lib/wasm", () => import("../lib/connect/core-wasm.test-util"));
+vi.mock("../lib/connect/grantKey", () => ({ addServerKey: h.addServerKey }));
 vi.mock("../lib/connect/dcap", () => ({
   verifyQuote: vi.fn(),
   fetchCollateral: vi.fn(async () => ({ ok: true, value: {} })),
@@ -941,5 +942,85 @@ describe("the assistant's name", () => {
     for (const file of ["src/lib/connect/texts.ts", "src/pages/ConnectPage.tsx"]) {
       expect(readFileSync(resolve(__dirname, "../..", file), "utf8")).not.toMatch(/grok|muse/i);
     }
+  });
+});
+
+describe("a server with a key of its own", () => {
+  const SESSION_KEY = `0x${"5a".repeat(20)}`;
+  const IMPLEMENTATION = `0x${"12".repeat(20)}`;
+  const keyed = buildMockEnclave({ sessionKey: SESSION_KEY });
+  const refusal = (status: number, error: string) => new Response(JSON.stringify({ error }), { status });
+
+  async function connect(server_: Parameters<typeof stubEnclaveFetch>[1] = {}) {
+    vi.mocked(verifyQuote).mockResolvedValue({ ok: true, value: keyed.quoteCheck });
+    server = stubEnclaveFetch(keyed, { rest: relay({}), ...server_ });
+    window.history.replaceState(null, "", `/connect${LINK}`);
+    await act(async () => root.render(app({ ...MOCK_PROFILE, accountImplementation: IMPLEMENTATION })));
+    await until(T.PHRASE_LABEL);
+    await type(PHRASE);
+    await press(T.CONNECT);
+  }
+
+  beforeEach(() => {
+    h.addServerKey.mockReset().mockResolvedValue("on-chain");
+  });
+
+  it("is sent the vault keys after its key is on the account", async () => {
+    await connect();
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    expect(h.addServerKey).toHaveBeenCalledTimes(1);
+    expect(h.addServerKey.mock.calls[0][0]).toMatchObject({
+      sessionKey: SESSION_KEY,
+      smartAccount: ACCOUNT,
+      chainId: 100,
+      dataContract: STAGING_PROFILE.dataContract,
+      implementation: IMPLEMENTATION,
+    });
+    const sent = JSON.parse(server.received[0]);
+    expect(sent.schema).toBe("vault-keys-v1");
+    expect(sent.signing).toBeUndefined();
+    // The page's copy of the owner key is wiped by then.
+    expect(h.addServerKey.mock.calls[0][0].ownerKey.every((b: number) => b === 0)).toBe(true);
+  });
+
+  it("asks before the account contract is upgraded, in the approved words", async () => {
+    h.addServerKey.mockResolvedValueOnce("needs-consent");
+    await connect();
+    await until(T.UPGRADE_CONSENT);
+    expect(completes()).toBe(0);
+    expect(goTo).not.toHaveBeenCalled();
+    await press(T.CONNECT);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+    expect(h.addServerKey.mock.calls[1][0].consented).toBe(true);
+    expect(requests("/invitation")).toHaveLength(1);
+  });
+
+  it("says that no keys were sent when the key could not be added, and tries again", async () => {
+    h.addServerKey.mockResolvedValueOnce("not-added");
+    await connect();
+    await until(T.KEY_NOT_ADDED);
+    expect(completes()).toBe(0);
+    await press(T.TRY_AGAIN);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+  });
+
+  it.each([
+    ["list-full", T.keyListFull("Grok")],
+    ["daily-limit", T.KEYS_DAILY_LIMIT],
+  ])("stops at %s with its own sentence", async (result, sentence) => {
+    h.addServerKey.mockResolvedValue(result);
+    await connect();
+    await until(sentence);
+    expect(completes()).toBe(0);
+    expect(button(T.TRY_AGAIN)).toBeUndefined();
+  });
+
+  it("adds no key when the server does not let the account come", async () => {
+    await connect({ admits: [refusal(403, "vault_stopped")] });
+    await until(T.VAULT_STOPPED);
+    expect(h.addServerKey).not.toHaveBeenCalled();
   });
 });

@@ -182,3 +182,33 @@ describe("the way back", () => {
     }
   });
 });
+
+describe("a server with a key of its own", () => {
+  const SESSION_KEY = `0x${"5a".repeat(20)}`;
+
+  async function keyed(completes: (Response | null)[] = []) {
+    const mock = buildMockEnclave({ sessionKey: SESSION_KEY });
+    const server = stubEnclaveFetch(mock, { completes });
+    vi.mocked(verifyQuote).mockResolvedValue({ ok: true, value: mock.quoteCheck });
+    const profile = { ...MOCK_PROFILE, accountImplementation: `0x${"12".repeat(20)}` };
+    const r = await runAttestationCheck(TARGET, profile, 1790000000);
+    if (!r.ok) throw new Error(r.error.code);
+    return { enclave: r.value, server };
+  }
+
+  it("is sent the vault keys under their own payload type", async () => {
+    const { enclave, server } = await keyed();
+    expect(await sendBundle(enclave, bytes("{}"))).toEqual({ ok: true, continueToken: MOCK_CONTINUE_TOKEN });
+    const sent = server.calls.find((c) => c.url.endsWith("/complete"))!;
+    expect(JSON.parse(sent.body).payload_type).toBe("vault-keys-v1");
+  });
+
+  it.each([
+    [409, "key_not_on_chain", "not-on-chain"],
+    [503, "chain_unreachable", "not-on-chain"],
+    [409, "already_connected", "already"],
+  ])("reads %i %s as %s", async (status, error, failure) => {
+    const { enclave } = await keyed([new Response(JSON.stringify({ error }), { status })]);
+    expect(await sendBundle(enclave, bytes("{}"))).toEqual({ ok: false, failure, status });
+  });
+});

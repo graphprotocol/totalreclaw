@@ -45,6 +45,11 @@ export async function runAttestationCheck(
   const nonce = b64urlToBytesStrict(att.value.nonce, 32);
   const ephPub = b64urlToBytesStrict(att.value.eph_pub, 32);
   if (!quote || !nonce || !ephPub) return err({ code: "attestation-malformed", detail: "quote/nonce/eph_pub" });
+  // A key that this build could not add to an account: nothing to do with it.
+  const sessionKey = att.value.session_key?.toLowerCase() ?? null;
+  if (sessionKey && !profile.accountImplementation) {
+    return err({ code: "attestation-malformed", detail: "session_key" });
+  }
 
   const give = (verified: Verified, measurementId: string): Result<VerifiedEnclave, VerifyError> => {
     const enclave = Object.freeze({
@@ -53,6 +58,7 @@ export async function runAttestationCheck(
       verified,
       measurementId,
       assistant: assistantName(att.value.assistant)!,
+      sessionKey,
     }) as unknown as VerifiedEnclave;
     VERIFIED_ENCLAVES.add(enclave);
     return ok(enclave);

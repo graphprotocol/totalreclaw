@@ -44,3 +44,33 @@ export async function readAccountState(core: SessionKeyCore, keys: SessionKeys):
   if (!bytes) throw new ServiceError("E2", "account keys: no answer");
   return { kind: "upgraded", keys: JSON.parse(core.decodeSessionKeys(bytes)) as SessionKeyEntry[] };
 }
+
+/** Core's judgement of one key, on the entry that the account holds. */
+export interface KeyValidCore {
+  encodeGetSessionKey(key: string): Uint8Array;
+  sessionKeyIsValid(answer: Uint8Array, dataContract: string, now: bigint): boolean;
+}
+
+/**
+ * Whether the account takes writes of this key to this contract, at `now` (Unix
+ * seconds). An account without a key list does not; a failed read throws.
+ */
+export async function readKeyValid(
+  core: KeyValidCore,
+  keys: SessionKeys,
+  key: string,
+  dataContract: string,
+  now: number,
+): Promise<boolean> {
+  const data = `0x${toHex(core.encodeGetSessionKey(key))}`;
+  let answer: string;
+  try {
+    answer = await bundlerRpc<string>(keys, "eth_call", [{ to: keys.walletAddress, data }, "latest"]);
+  } catch (e) {
+    if (e instanceof ServiceError && REVERTED.test(e.detail)) return false;
+    throw e;
+  }
+  const bytes = typeof answer === "string" ? hexToBytesStrict(answer.replace(/^0x/, "")) : null;
+  if (!bytes) throw new ServiceError("E2", "account key: no answer");
+  return core.sessionKeyIsValid(bytes, dataContract, BigInt(now));
+}
