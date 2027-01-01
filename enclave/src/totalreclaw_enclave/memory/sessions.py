@@ -65,6 +65,7 @@ class VaultSession:
         self.client = client
         self.sealed = sealed  # what it was made from
         self.users = 0
+        self.calls: set[asyncio.Task[Any]] = set()
         self.ending = False  # the keys are deleted
         self.last_used = clock.now()
         self._clock = clock
@@ -75,6 +76,12 @@ class VaultSession:
 
     def __repr__(self) -> str:
         return "VaultSession(...)"
+
+    def stop(self) -> None:
+        """The keys are deleted. What runs ends where it is; only what is already sent can still land."""
+        self.ending = True
+        for call in self.calls - {asyncio.current_task()}:
+            call.cancel()
 
     async def embed(self, text: str) -> list[float] | None:
         """One text at a time, so one vault cannot fill the line of the model."""
@@ -132,9 +139,17 @@ class Sessions:
         if session.users >= MAX_CALLS:
             raise ToolError(TOO_MANY)
         session.users += 1
+        call = asyncio.current_task()
+        assert call is not None
+        session.calls.add(call)
         try:
             yield session
+        except asyncio.CancelledError:
+            if not session.ending:
+                raise
+            raise ToolError(NOT_CONNECTED) from None
         finally:
+            session.calls.discard(call)
             session.users -= 1
             session.last_used = self._deps.clock.now()
             if session.ending:
@@ -144,7 +159,7 @@ class Sessions:
         """The keys of this vault are deleted: its session ends with the last call that runs."""
         session = self._open.get(vault_id)
         if session is not None:
-            session.ending = True
+            session.stop()
             self._end_soon(session)
 
     def _end_soon(self, session: VaultSession) -> None:
@@ -199,7 +214,7 @@ class Sessions:
             with self._one_vault():
                 sealed = await self._sealed(session.vault_id)
                 if sealed is None:
-                    session.ending = True
+                    session.stop()
                     gone.append(session)
                 elif sealed != session.sealed or self._deps.clock.now() - session.last_used >= IDLE_S:
                     unused.append(session)

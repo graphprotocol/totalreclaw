@@ -212,10 +212,10 @@ class Connections:
         if not self._take("operator", account, number):
             raise Refused(403, "ask_again")
         if action == "resume":
-            return await self._deps.db.run(lambda conn: self._resume(conn, account))
+            return await self._deps.db.run(lambda conn: self._resume(conn, account), first=True)
         if action == "uninvite":
-            return await self._deps.db.run(lambda conn: self._uninvite(conn, account))
-        stopped = await self._deps.db.run(lambda conn: self._stop(conn, account))
+            return await self._deps.db.run(lambda conn: self._uninvite(conn, account), first=True)
+        stopped = await self._deps.db.run(lambda conn: self._stop(conn, account), first=True)
         self._deps.vault_removed(account)
         return stopped
 
@@ -234,7 +234,7 @@ class Connections:
             self._deps.audit.write(conn, "vault.invitation.made")
             return {"code": code, "expires_at": expires_at}
 
-        return await self._deps.db.run(tx)
+        return await self._deps.db.run(tx, first=True)
 
     def _stop(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
         now = self._deps.clock.now()

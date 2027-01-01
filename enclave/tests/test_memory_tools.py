@@ -8,6 +8,7 @@ import io
 import json
 import re
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -689,6 +690,35 @@ def test_a_change_that_waits_is_not_made_after_the_stop(host: Host, server: Test
     assert server.portal is not None
     server.portal.call(both)
     eventually(lambda: sessions._open == {})
+
+
+@pytest.mark.parametrize("held", ["embed", "remember"])
+def test_a_save_that_runs_ends_at_the_stop(
+    host: Host, server: TestClient, relay: FakeRelay, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    host.call("status")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    session = sessions._open[A]
+    here = threading.Event()
+
+    async def hangs(*_args: Any, **_kw: Any) -> None:
+        here.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(session if held == "embed" else session.client, held, hangs)
+    facts = [
+        {"text": f"User has a friend in {city}"}
+        for city in (("Oslo",) if held == "remember" else ("Oslo", "Porto"))
+    ]
+    assert server.portal is not None
+    with ThreadPoolExecutor(1) as pool:
+        call = pool.submit(host.call, "remember", facts=facts)
+        assert here.wait(10)
+        sent = len(relay.seen)
+        server.portal.call(sessions.close_vault, A)
+        assert call.result(10) == {"error": NOT_CONNECTED}
+    eventually(lambda: sessions._open == {})
+    assert "/v1/bundler" not in [path for path, _account in relay.seen[sent:]]
 
 
 def test_a_call_that_ran_during_the_stop_gives_no_answer(

@@ -100,21 +100,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Stop one vault, lift the stop, or make a code.")
-    parser.add_argument("server")
-    parser.add_argument("action", choices=sorted({*OPERATOR_ACTIONS, "invite"}))
-    parser.add_argument("account", nargs="?", help="not with invite")
-    args = parser.parse_args()
-    if (args.account is None) != (args.action == "invite"):
-        parser.error("only invite takes no account")
-    if not args.server.startswith("https://"):
-        parser.error("the address of the service must start with https://")
-    server = args.server.rstrip("/")
+def poster(server: str) -> Post:
     opener = urllib.request.build_opener(_NoRedirect)
 
     def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
-        request = urllib.request.Request(  # noqa: S310 - https only, checked above
+        request = urllib.request.Request(  # noqa: S310 - main accepts https only
             server + path, json.dumps(body).encode(), {"content-type": "application/json"}
         )
         try:
@@ -126,6 +116,21 @@ def main() -> None:
         except OSError as exc:
             raise Busy(f"no answer: {exc}") from None
 
+    return post
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Stop one vault, lift the stop, or make a code.")
+    parser.add_argument("server")
+    parser.add_argument("action", choices=sorted({*OPERATOR_ACTIONS, "invite"}))
+    parser.add_argument("account", nargs="?", help="not with invite")
+    args = parser.parse_args()
+    if (args.account is None) != (args.action == "invite"):
+        parser.error("only invite takes no account")
+    if not args.server.startswith("https://"):
+        parser.error("the address of the service must start with https://")
+    server = args.server.rstrip("/")
+    post = poster(server)
     key = bytes.fromhex(getpass.getpass("Private key of the operator (hex): ").strip().removeprefix("0x"))
     if args.action == "invite":
         print(json.dumps(patiently(lambda: invite(server, key, post))))
