@@ -1,0 +1,448 @@
+"""POST /mcp over the wire, both protocol eras (spec §4.1 /mcp row, §6 "MCP:
+dual-era handshake"; contract: docs/specs/totalreclaw/mcp-dual-era.md §6).
+
+Spike Q1's three behaviours are pinned here: 2026-07-28 header enforcement
+(-32020), 401 + WWW-Authenticate on an unauthenticated initialize AND
+server/discover, and no Mcp-Session-Id ever issued or required.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from starlette.routing import Route
+from starlette.testclient import TestClient
+
+from tests.mcp_support import (
+    ACCEPT,
+    LEGACY,
+    MODERN,
+    MODERN_META,
+    READ_ONLY_TOKEN,
+    FakeTokenResolver,
+    auth,
+    build_mcp_app,
+    initialize_body,
+    legacy_body,
+    legacy_headers,
+    modern_body,
+    modern_headers,
+)
+from totalreclaw_enclave import __version__
+from totalreclaw_enclave.clock import FixedClock
+from totalreclaw_enclave.deps import build_deps
+from totalreclaw_enclave.logs import configure_logging
+from totalreclaw_enclave.mcp.endpoint import MCP_MAX_REQUEST_BYTES, McpEndpoint, mcp_subsystem
+from totalreclaw_enclave.mcp.instructions import INSTRUCTIONS
+from totalreclaw_enclave.mcp.registry import ToolRegistry
+from totalreclaw_enclave.mcp.server import build_mcp_server
+from totalreclaw_enclave.settings import Settings
+from totalreclaw_enclave.web import create_app
+from totalreclaw_enclave.wellknown import SUBSYSTEM as WELLKNOWN
+
+RESOURCE_METADATA = 'resource_metadata="http://127.0.0.1:8080/.well-known/oauth-protected-resource"'
+CAPABILITIES = {"tools": {"listChanged": False}}
+SERVER_INFO = {"name": "totalreclaw-enclave", "version": __version__}
+GOLDEN = Path(__file__).parent / "fixtures" / "tools-list.golden.json"
+
+
+@pytest.fixture
+def resolver() -> FakeTokenResolver:
+    return FakeTokenResolver()
+
+
+@pytest.fixture
+def client(dev_settings: Settings, clock: FixedClock, resolver: FakeTokenResolver) -> Iterator[TestClient]:
+    app = build_mcp_app(dev_settings, clock, resolver=resolver)
+    with TestClient(app, base_url=dev_settings.public_url) as test_client:
+        yield test_client
+
+
+def rpc(response: Any) -> dict[str, Any]:
+    assert response.headers["content-type"].startswith("application/json")
+    return response.json()
+
+
+# --- authentication (spike Q1 behaviour 2) --------------------------------------------
+
+
+def test_unauthenticated_initialize_gets_401_with_resource_metadata(client: TestClient) -> None:
+    response = client.post("/mcp", json=initialize_body(), headers={"Accept": ACCEPT})
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer " + RESOURCE_METADATA
+    assert response.headers["cache-control"] == "no-store"
+    assert "mcp-session-id" not in response.headers
+
+
+def test_unauthenticated_server_discover_gets_401_with_resource_metadata(client: TestClient) -> None:
+    headers = modern_headers("server/discover")
+    del headers["Authorization"]
+    response = client.post("/mcp", json=modern_body("server/discover"), headers=headers)
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer " + RESOURCE_METADATA
+
+
+@pytest.mark.parametrize(
+    ("body", "headers"),
+    [
+        (initialize_body(), {}),
+        (modern_body("server/discover"), {"MCP-Protocol-Version": MODERN, "Mcp-Method": "server/discover"}),
+        ({"jsonrpc": "2.0", "method": "notifications/initialized"}, {}),
+        ([initialize_body(), legacy_body("tools/list")], {}),
+        (b"not json at all", {}),
+        (
+            modern_body("tools/call", {"name": "echo_probe", "arguments": {"text": "hi"}}),
+            {"MCP-Protocol-Version": MODERN, "Mcp-Method": "tools/call", "Mcp-Name": "echo_probe"},
+        ),
+        (
+            modern_body("subscriptions/listen", {"notifications": {}}),
+            {"MCP-Protocol-Version": MODERN, "Mcp-Method": "subscriptions/listen"},
+        ),
+    ],
+    ids=[
+        "initialize",
+        "server-discover",
+        "notification",
+        "batch",
+        "garbage",
+        "tools-call",
+        "subscriptions-listen",
+    ],
+)
+def test_every_unauthenticated_request_gets_401_before_its_body_is_read(
+    client: TestClient, resolver: FakeTokenResolver, body: Any, headers: dict[str, str]
+) -> None:
+    content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    response = client.post(
+        "/mcp", content=content, headers={"Accept": ACCEPT, "Content-Type": "application/json", **headers}
+    )
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer " + RESOURCE_METADATA
+    assert "mcp-session-id" not in response.headers
+    assert resolver.seen == []
+
+
+def test_default_app_refuses_every_token_until_enc5_wires_a_resolver(
+    dev_settings: Settings, restore_logging: None
+) -> None:
+    stream = io.StringIO()
+    configure_logging("INFO", stream=stream)
+    with TestClient(create_app(dev_settings), base_url=dev_settings.public_url) as client:
+        response = client.post("/mcp", json=initialize_body(), headers=legacy_headers(version=None))
+    assert response.status_code == 401
+    assert "invalid_token" in response.headers["www-authenticate"]
+    assert "mcp.auth.no_token_resolver" in stream.getvalue()
+
+
+# --- legacy era (2025-11-25 initialize) ------------------------------------------------
+
+
+def test_legacy_initialize_is_stateless_and_carries_identity(client: TestClient) -> None:
+    response = client.post("/mcp", json=initialize_body(), headers=legacy_headers(version=None))
+    assert response.status_code == 200
+    assert "mcp-session-id" not in response.headers
+    result = rpc(response)["result"]
+    assert result["protocolVersion"] == LEGACY
+    assert result["serverInfo"] == SERVER_INFO
+    assert result["capabilities"] == CAPABILITIES
+    assert result["instructions"] == INSTRUCTIONS
+
+
+@pytest.mark.parametrize("version", ["2025-06-18", "2025-03-26"])
+def test_legacy_initialize_answers_the_older_revision_requested(client: TestClient, version: str) -> None:
+    response = client.post("/mcp", json=initialize_body(version), headers=legacy_headers(version=None))
+    assert rpc(response)["result"]["protocolVersion"] == version
+
+
+def test_a_client_session_id_is_ignored_and_none_is_issued(client: TestClient) -> None:
+    headers = {**legacy_headers(), "Mcp-Session-Id": "0123456789abcdef"}
+    response = client.post("/mcp", json=legacy_body("tools/list"), headers=headers)
+    assert response.status_code == 200
+    assert "mcp-session-id" not in response.headers
+    assert [tool["name"] for tool in rpc(response)["result"]["tools"]] == ["echo_probe", "boom_probe"]
+
+
+@pytest.mark.parametrize("authenticated", [True, False], ids=["with-token", "without-token"])
+def test_get_and_delete_are_405_before_authentication(client: TestClient, authenticated: bool) -> None:
+    """Contract §6 item 2: no standalone stream, no session to delete; 405 precedes 401."""
+    headers = legacy_headers() if authenticated else {"Accept": ACCEPT}
+    for method in ("GET", "DELETE"):
+        response = client.request(method, "/mcp", headers=headers)
+        assert response.status_code == 405
+        assert response.headers["allow"] == "POST"
+        assert "mcp-session-id" not in response.headers
+
+
+def test_legacy_server_discover_is_method_not_found(client: TestClient) -> None:
+    response = client.post("/mcp", json=legacy_body("server/discover"), headers=legacy_headers(version=None))
+    assert rpc(response)["error"]["code"] == -32601
+
+
+# --- modern era (2026-07-28 server/discover) -------------------------------------------
+
+
+def test_modern_server_discover(client: TestClient) -> None:
+    response = client.post(
+        "/mcp", json=modern_body("server/discover"), headers=modern_headers("server/discover")
+    )
+    assert response.status_code == 200
+    assert "mcp-session-id" not in response.headers
+    result = rpc(response)["result"]
+    assert result["supportedVersions"] == [MODERN]
+    assert result["capabilities"] == CAPABILITIES
+    assert result["instructions"] == INSTRUCTIONS
+    assert result["resultType"] == "complete"
+    assert (result["ttlMs"], result["cacheScope"]) == (0, "private")
+    assert result["_meta"]["io.modelcontextprotocol/serverInfo"] == SERVER_INFO
+
+
+def test_modern_request_with_a_session_id_is_served_and_none_is_issued(client: TestClient) -> None:
+    headers = {**modern_headers("tools/list"), "Mcp-Session-Id": "0123456789abcdef"}
+    response = client.post("/mcp", json=modern_body("tools/list"), headers=headers)
+    assert response.status_code == 200
+    assert "mcp-session-id" not in response.headers
+    assert [tool["name"] for tool in rpc(response)["result"]["tools"]] == ["echo_probe", "boom_probe"]
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "header_overrides"),
+    [
+        ("server/discover", None, {"Mcp-Method": "tools/list"}),
+        ("server/discover", None, {"Mcp-Method": None}),
+        ("tools/list", None, {"MCP-Protocol-Version": "2026-07-29"}),
+        ("tools/call", {"name": "echo_probe", "arguments": {"text": "hi"}}, {"Mcp-Name": "boom_probe"}),
+        ("tools/call", {"name": "echo_probe", "arguments": {"text": "hi"}}, {"Mcp-Name": None}),
+    ],
+    ids=["method-mismatch", "method-missing", "version-mismatch", "name-mismatch", "name-missing"],
+)
+def test_modern_header_mismatch_is_32020(
+    client: TestClient, method: str, params: dict[str, Any] | None, header_overrides: dict[str, str | None]
+) -> None:
+    headers = modern_headers(method, name="echo_probe" if method == "tools/call" else None)
+    for name, value in header_overrides.items():
+        if value is None:
+            del headers[name]
+        else:
+            headers[name] = value
+    response = client.post("/mcp", json=modern_body(method, params), headers=headers)
+    assert response.status_code == 400
+    assert rpc(response)["error"]["code"] == -32020
+
+
+def test_modern_unsupported_version_is_32022(client: TestClient) -> None:
+    body = modern_body("server/discover")
+    body["params"]["_meta"] = {**MODERN_META, "io.modelcontextprotocol/protocolVersion": "2099-01-01"}
+    headers = {**modern_headers("server/discover"), "MCP-Protocol-Version": "2099-01-01"}
+    response = client.post("/mcp", json=body, headers=headers)
+    assert response.status_code == 400
+    error = rpc(response)["error"]
+    assert error["code"] == -32022
+    assert error["data"] == {"supported": [MODERN], "requested": "2099-01-01"}
+
+
+@pytest.mark.parametrize("method", ["foo/bar", "ping", "initialize"])
+def test_modern_unknown_or_removed_method_is_404(client: TestClient, method: str) -> None:
+    response = client.post("/mcp", json=modern_body(method), headers=modern_headers(method))
+    assert response.status_code == 404
+    assert rpc(response)["error"]["code"] == -32601
+
+
+def test_modern_malformed_envelope_is_32602(client: TestClient) -> None:
+    body = modern_body("tools/list")
+    del body["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]
+    response = client.post("/mcp", json=body, headers=modern_headers("tools/list"))
+    assert response.status_code == 400
+    assert rpc(response)["error"]["code"] == -32602
+
+
+def test_modern_mcp_name_accepts_the_base64_form(client: TestClient) -> None:
+    encoded = "=?base64?" + base64.b64encode(b"echo_probe").decode("ascii") + "?="
+    params = {"name": "echo_probe", "arguments": {"text": "hi"}}
+    response = client.post(
+        "/mcp", json=modern_body("tools/call", params), headers=modern_headers("tools/call", encoded)
+    )
+    assert rpc(response)["result"]["structuredContent"] == {"text": "hi", "client_id": "dcr_test"}
+
+
+# --- identical behaviour in both eras ---------------------------------------------------
+
+
+def test_tools_list_is_identical_in_both_eras(client: TestClient) -> None:
+    legacy = rpc(client.post("/mcp", json=legacy_body("tools/list"), headers=legacy_headers()))["result"]
+    modern = rpc(client.post("/mcp", json=modern_body("tools/list"), headers=modern_headers("tools/list")))[
+        "result"
+    ]
+    assert legacy["tools"] == modern["tools"]
+    assert [tool["name"] for tool in legacy["tools"]] == ["echo_probe", "boom_probe"]
+    assert legacy["tools"][0]["annotations"] == {"readOnlyHint": True}
+    assert (modern["ttlMs"], modern["cacheScope"], modern["resultType"]) == (0, "private", "complete")
+
+
+def test_default_app_serves_the_golden_tool_list_in_both_eras(
+    dev_settings: Settings, clock: FixedClock
+) -> None:
+    """The shipped tool set, pinned (ENC-4: none). After changing the tools, ENC-7
+    regenerates the fixture: UPDATE_GOLDEN=1 python -m pytest tests/test_mcp_endpoint.py -k golden"""
+    deps = build_deps(dev_settings, clock=clock, token_resolver=FakeTokenResolver())
+    with TestClient(create_app(dev_settings, deps), base_url=dev_settings.public_url) as client:
+        legacy = rpc(client.post("/mcp", json=legacy_body("tools/list"), headers=legacy_headers()))["result"]
+        modern = rpc(
+            client.post("/mcp", json=modern_body("tools/list"), headers=modern_headers("tools/list"))
+        )
+    assert modern["result"]["tools"] == legacy["tools"]
+    if os.environ.get("UPDATE_GOLDEN") == "1":
+        GOLDEN.write_text(json.dumps(legacy["tools"], indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    assert legacy["tools"] == json.loads(GOLDEN.read_text(encoding="utf-8"))
+
+
+def test_tools_call_reaches_the_handler_with_the_grant_in_both_eras(client: TestClient) -> None:
+    params = {"name": "echo_probe", "arguments": {"text": "hello"}}
+    legacy = rpc(client.post("/mcp", json=legacy_body("tools/call", params), headers=legacy_headers()))
+    modern = rpc(
+        client.post(
+            "/mcp", json=modern_body("tools/call", params), headers=modern_headers("tools/call", "echo_probe")
+        )
+    )
+    for result in (legacy["result"], modern["result"]):
+        assert result["isError"] is False
+        assert result["structuredContent"] == {"text": "hello", "client_id": "dcr_test"}
+    assert modern["result"]["resultType"] == "complete"
+    assert modern["result"]["_meta"]["io.modelcontextprotocol/serverInfo"] == SERVER_INFO
+
+
+def test_tool_scope_is_enforced_per_call(client: TestClient) -> None:
+    params = {"name": "echo_probe", "arguments": {"text": "hello"}}
+    response = client.post(
+        "/mcp", json=legacy_body("tools/call", params), headers=legacy_headers(READ_ONLY_TOKEN)
+    )
+    result = rpc(response)["result"]
+    assert result["isError"] is True
+    assert result["content"][0]["text"] == "insufficient_scope: echo_probe requires the memory.read scope"
+
+
+def test_listen_acknowledges_an_empty_filter_and_closes(client: TestClient) -> None:
+    params = {"notifications": {"toolsListChanged": True}}
+    response = client.post(
+        "/mcp",
+        json=modern_body("subscriptions/listen", params, request_id=11),
+        headers=modern_headers("subscriptions/listen"),
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    frames = [
+        json.loads(line[len("data: ") :]) for line in response.text.splitlines() if line.startswith("data: ")
+    ]
+    assert frames[0] == {
+        "jsonrpc": "2.0",
+        "method": "notifications/subscriptions/acknowledged",
+        "params": {"notifications": {}, "_meta": {"io.modelcontextprotocol/subscriptionId": 11}},
+    }
+    assert frames[-1]["id"] == 11
+    assert frames[-1]["result"]["_meta"]["io.modelcontextprotocol/subscriptionId"] == 11
+
+
+# --- Review Focus: inputs real hosts send --------------------------------------------
+
+
+@pytest.mark.parametrize("accept", ["*/*", "application/json"])
+def test_json_only_and_wildcard_accept_are_served_in_both_eras(client: TestClient, accept: str) -> None:
+    legacy = client.post("/mcp", json=initialize_body(), headers={**auth(), "Accept": accept})
+    modern = client.post(
+        "/mcp", json=modern_body("tools/list"), headers={**modern_headers("tools/list"), "Accept": accept}
+    )
+    assert (legacy.status_code, modern.status_code) == (200, 200)
+
+
+@pytest.mark.parametrize("authenticated", [True, False], ids=["with-token", "without-token"])
+def test_trailing_slash_redirects_to_the_endpoint(
+    dev_settings: Settings, clock: FixedClock, authenticated: bool
+) -> None:
+    """Starlette's slash redirect runs before any /mcp code: 307 to /mcp, never a 404 or a 401."""
+    app = build_mcp_app(dev_settings, clock)
+    headers = legacy_headers(version=None) if authenticated else {"Accept": ACCEPT}
+    with TestClient(app, base_url=dev_settings.public_url, follow_redirects=False) as client:
+        response = client.post("/mcp/", json=initialize_body(), headers=headers)
+    assert response.status_code == 307
+    assert response.headers["location"] == "http://127.0.0.1:8080/mcp"
+    assert "www-authenticate" not in response.headers
+
+
+def test_tools_call_argument_shapes(client: TestClient) -> None:
+    missing = rpc(
+        client.post("/mcp", json=legacy_body("tools/call", {"name": "echo_probe"}), headers=legacy_headers())
+    )
+    assert missing["result"]["isError"] is True
+    assert missing["result"]["content"][0]["text"] == "Invalid arguments: $: missing required property 'text'"
+    listed = client.post(
+        "/mcp",
+        json=legacy_body("tools/call", {"name": "echo_probe", "arguments": ["a"]}),
+        headers=legacy_headers(),
+    )
+    assert rpc(listed)["error"]["code"] == -32602
+    unknown = client.post(
+        "/mcp",
+        json=modern_body("tools/call", {"name": "nope", "arguments": {}}),
+        headers=modern_headers("tools/call", "nope"),
+    )
+    assert rpc(unknown)["error"] == {"code": -32602, "message": "Unknown tool"}
+
+
+def test_sdk_telemetry_middleware_is_removed() -> None:
+    assert build_mcp_server(ToolRegistry([])).middleware == []
+
+
+# --- transport limits and app wiring -----------------------------------------------------
+
+
+def test_oversized_body_is_413(client: TestClient) -> None:
+    body = legacy_body(
+        "tools/call", {"name": "echo_probe", "arguments": {"text": "x" * MCP_MAX_REQUEST_BYTES}}
+    )
+    response = client.post("/mcp", json=body, headers=legacy_headers())
+    assert response.status_code == 413
+
+
+def test_foreign_host_is_421_and_foreign_origin_is_403(client: TestClient) -> None:
+    response = client.post(
+        "/mcp", json=initialize_body(), headers={**legacy_headers(version=None), "Host": "evil.test"}
+    )
+    assert response.status_code == 421
+    response = client.post(
+        "/mcp",
+        json=initialize_body(),
+        headers={**legacy_headers(version=None), "Origin": "https://evil.test"},
+    )
+    assert response.status_code == 403
+    same_origin = {**legacy_headers(version=None), "Origin": "http://127.0.0.1:8080"}
+    assert client.post("/mcp", json=initialize_body(), headers=same_origin).status_code == 200
+
+
+def test_the_endpoint_is_the_only_route_under_mcp(dev_settings: Settings) -> None:
+    """Anything else mounted under /mcp would bypass BearerAuthMiddleware."""
+    app = create_app(dev_settings)
+    under_mcp = [route for route in app.routes if getattr(route, "path", "").startswith("/mcp")]
+    assert len(under_mcp) == 1
+    route = under_mcp[0]
+    assert isinstance(route, Route)
+    assert (route.path, route.methods) == ("/mcp", {"POST"})
+    assert isinstance(route.endpoint, McpEndpoint)
+
+
+def test_an_mcp_subsystem_value_serves_one_app(dev_settings: Settings, clock: FixedClock) -> None:
+    subsystem = mcp_subsystem()
+    create_app(dev_settings, subsystems=(WELLKNOWN, subsystem))
+    with pytest.raises(RuntimeError, match="serves one app"):
+        create_app(dev_settings, subsystems=(WELLKNOWN, subsystem))
+
+
+def test_default_subsystems_build_a_fresh_endpoint_per_app(dev_settings: Settings) -> None:
+    for _ in range(2):
+        with TestClient(create_app(dev_settings), base_url=dev_settings.public_url) as client:
+            assert client.post("/mcp", json=initialize_body(), headers=auth()).status_code == 401

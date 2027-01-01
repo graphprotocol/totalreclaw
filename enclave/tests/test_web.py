@@ -238,44 +238,6 @@ def test_route_template_comes_from_route_definitions(dev_settings: Settings, dep
     ]
 
 
-@pytest.mark.usefixtures("restore_logging")
-def test_mcp_sdk_streamable_http_mounts_as_a_subsystem(dev_settings: Settings, deps: Deps) -> None:
-    """Proves the ENC-4 extension point against the MCP SDK we depend on:
-    a Route whose endpoint is the SDK's ASGI app, plus a lifespan that runs
-    the session manager. ENC-2 ships no /mcp route; this probe is test-only."""
-    configure_logging("INFO", stream=io.StringIO())
-    from mcp.server import MCPServer
-    from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
-
-    server = MCPServer(name="probe")
-    server.streamable_http_app(stateless_http=True, json_response=True, host="0.0.0.0")
-    probe = Subsystem(
-        name="mcp-probe",
-        routes=lambda _s, _d: [Route("/mcp", StreamableHTTPASGIApp(server.session_manager))],
-        lifespan=lambda _s, _d: server.session_manager.run(),
-    )
-    app = create_app(dev_settings, deps, subsystems=(*default_subsystems(), probe))
-    initialize = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-11-25",
-            "capabilities": {},
-            "clientInfo": {"name": "enc2-test", "version": "0"},
-        },
-    }
-    with TestClient(app) as client:
-        response = client.post(
-            "/mcp",
-            json=initialize,
-            headers={"Accept": "application/json, text/event-stream"},
-        )
-    assert response.status_code == 200
-    assert response.json()["result"]["serverInfo"]["name"] == "probe"
-    assert "mcp-session-id" not in {k.lower() for k in response.headers}
-
-
 def test_build_deps_uses_settings_db_path(tmp_path: Path) -> None:
     settings = load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_DB_PATH": str(tmp_path / "x" / "e.sqlite3")})
     assert build_deps(settings).db.path == tmp_path / "x" / "e.sqlite3"
