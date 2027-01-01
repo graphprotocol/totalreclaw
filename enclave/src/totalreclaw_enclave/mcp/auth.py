@@ -27,7 +27,8 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 if TYPE_CHECKING:
     from totalreclaw_enclave.clock import Clock
@@ -113,7 +114,8 @@ def _bearer_token(values: list[bytes]) -> str | None:
         header = values[0].decode("ascii")
     except UnicodeDecodeError:
         return None
-    scheme, _, token = header.partition(" ")
+    scheme, _, rest = header.strip(" \t").partition(" ")
+    token = rest.lstrip(" ")  # RFC 6750 §2.1: one or more spaces
     if scheme.lower() != "bearer" or len(token) > MAX_TOKEN_LENGTH or not _B64TOKEN_RE.fullmatch(token):
         return None
     return token
@@ -142,9 +144,11 @@ class BearerAuthMiddleware:
             return
         try:
             grant = await self._resolver.resolve(token)
+            if grant is not None and not isinstance(grant, VaultGrant):
+                raise TypeError("TokenResolver.resolve must return a VaultGrant or None")
         except Exception:
             logger.exception("mcp.auth.unavailable")
-            await self._unavailable(send)
+            await send_unavailable(send)
             return
         if grant is None:
             await self._reject(send, self._invalid_token, "invalid_token", "unknown")
@@ -153,15 +157,13 @@ class BearerAuthMiddleware:
             await self._reject(send, self._invalid_token, "invalid_token", "expired")
             return
         scope[GRANT_SCOPE_KEY] = grant
-        await self.app(scope, receive, send)
 
-    async def _unavailable(self, send: Send) -> None:
-        await _send_json(
-            send,
-            503,
-            [(b"retry-after", b"5")],
-            {"error": "temporarily_unavailable", "error_description": "Try again in a few seconds."},
-        )
+        async def send_private(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["cache-control"] = "no-store"
+            await send(message)
+
+        await self.app(scope, receive, send_private)
 
     async def _reject(self, send: Send, challenge: str, error: str, reason: str) -> None:
         logger.info("mcp.auth.rejected", extra={"reason": reason})
@@ -171,6 +173,15 @@ class BearerAuthMiddleware:
             [(b"www-authenticate", challenge.encode("ascii"))],
             {"error": error, "error_description": "A valid bearer access token is required."},
         )
+
+
+async def send_unavailable(send: Send) -> None:
+    await _send_json(
+        send,
+        503,
+        [(b"retry-after", b"5")],
+        {"error": "temporarily_unavailable", "error_description": "Try again in a few seconds."},
+    )
 
 
 async def _send_json(

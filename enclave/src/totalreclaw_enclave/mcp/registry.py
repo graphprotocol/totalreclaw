@@ -15,6 +15,7 @@ messages) and answered with a constant.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -74,12 +75,26 @@ def error_result(text: str) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=True)
 
 
-def _describe(error: Any) -> str:
-    """A validation failure as ``<json path>: <rule>``, without the offending value."""
+def _declared_names(schema: Any) -> set[str]:
+    """Every property name that the schema itself spells out."""
+    if isinstance(schema, Mapping):
+        properties = schema.get("properties")
+        own = set(properties) if isinstance(properties, Mapping) else set()
+        return own.union(*(_declared_names(value) for value in schema.values()))
+    if isinstance(schema, Sequence) and not isinstance(schema, str):
+        return set().union(*(_declared_names(item) for item in schema))
+    return set()
+
+
+def _describe(error: Any, declared: set[str]) -> str:
+    """A validation failure as ``<json path>: <rule>``, without a value or key of the caller."""
+    path = "$"
+    for step in error.absolute_path:
+        path += f"[{step}]" if isinstance(step, int) else f".{step}" if step in declared else "[*]"
     if error.validator == "required" and isinstance(error.instance, dict):
         missing = [name for name in error.validator_value if name not in error.instance]
-        return f"{error.json_path}: missing required property {missing[0]!r}"
-    return f"{error.json_path}: violates {error.validator!r}"
+        return f"{path}: missing required property {missing[0]!r}"
+    return f"{path}: violates {error.validator!r}"
 
 
 class ToolRegistry:
@@ -87,6 +102,7 @@ class ToolRegistry:
         by_name: dict[str, ToolSpec] = {}
         validators: dict[str, Draft202012Validator] = {}
         tools: list[types.Tool] = []
+        self._declared = {spec.name: _declared_names(spec.input_schema) for spec in specs}
         for spec in specs:
             if not TOOL_NAME_RE.fullmatch(spec.name):
                 raise ValueError(f"tool name {spec.name!r} must match " + TOOL_NAME_RE.pattern)
@@ -100,13 +116,13 @@ class ToolRegistry:
             if spec.output_schema is not None:
                 Draft202012Validator.check_schema(dict(spec.output_schema))
             by_name[spec.name] = spec
-            validators[spec.name] = Draft202012Validator(dict(spec.input_schema))
+            validators[spec.name] = Draft202012Validator(copy.deepcopy(dict(spec.input_schema)))
             tools.append(
                 types.Tool(
                     name=spec.name,
                     description=spec.description,
-                    input_schema=dict(spec.input_schema),
-                    output_schema=dict(spec.output_schema) if spec.output_schema is not None else None,
+                    input_schema=copy.deepcopy(dict(spec.input_schema)),
+                    output_schema=copy.deepcopy(dict(spec.output_schema)) if spec.output_schema else None,
                     annotations=spec.annotations,
                 )
             )
@@ -138,7 +154,7 @@ class ToolRegistry:
             return error_result(f"insufficient_scope: {name} requires the {spec.required_scope} scope")
         error = best_match(self._validators[name].iter_errors(dict(arguments)))
         if error is not None:
-            return error_result("Invalid arguments: " + _describe(error))
+            return error_result("Invalid arguments: " + _describe(error, self._declared[name]))
         try:
             return await spec.handler(
                 ToolCall(name=name, arguments=MappingProxyType(dict(arguments)), grant=grant)
