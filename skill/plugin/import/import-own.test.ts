@@ -189,6 +189,9 @@ const manyFile = write('many.json', many);
   assert.equal(new Set(handed).size, handed.length, 'nothing is sent twice');
   assert.ok(!handed.includes(many.at(-1)!.text), 'what was saved meanwhile is not sent');
   assert.equal(slept, 1_800_000);
+  assert.ok(out.message!.startsWith(
+    `${69 - unsure} memories imported. ${unsure} were sent and are not confirmed: they may be stored.`,
+  ), out.message);
 }
 
 // Two in a row end the run.
