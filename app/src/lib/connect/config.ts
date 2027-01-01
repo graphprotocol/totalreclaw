@@ -5,9 +5,16 @@
  * the page at all (vite.config.ts). The server is never trusted for any of
  * this: hosts and approved versions are fixed here.
  *
+ * A third kind of build is for runs on one machine (`hasStandIn`): relay and
+ * server are on 127.0.0.1 and the server's proof is a stand-in (standin.ts).
+ * Neither a staging nor a production address can make one.
+ *
  * vite.config.ts imports this file too, so it imports types only.
  */
 import type { ConnectProfile, ConnectTarget, Result, VerifyError } from "./types";
+
+// Declared here too: vite.config.ts is type-checked without src/env.d.ts.
+declare const __CONNECT_STANDIN__: string;
 
 /** The assistants the page knows. The server says which one connects; no other name is shown. */
 export const ASSISTANTS = { grok: "Grok", muse: "Muse" } as const;
@@ -53,7 +60,19 @@ export function hasConnectPage(serverUrl: string | undefined): boolean {
   return trimmed(serverUrl) === STAGING_SERVER_URL;
 }
 
+const LOOPBACK_URL_RE = /^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/;
+const LOOPBACK_HOST_RE = /^127\.0\.0\.1:\d{1,5}$/;
+
+/** True for a local build: the relay and the server are both on this machine. */
+export function hasStandIn(serverUrl: string | undefined, standInHost: string | undefined): boolean {
+  return LOOPBACK_URL_RE.test(serverUrl ?? "") && LOOPBACK_HOST_RE.test(standInHost ?? "");
+}
+
 export function connectProfileFor(serverUrl: string | undefined): ConnectProfile | null {
+  // No list of accounts: a local run uses made-up vaults and new ones.
+  if (__CONNECT_STANDIN__) {
+    return { ...STAGING_PROFILE, env: "local", enclaveHosts: [__CONNECT_STANDIN__], ownerKeyAccounts: null };
+  }
   return hasConnectPage(serverUrl) ? STAGING_PROFILE : null;
 }
 
@@ -69,11 +88,14 @@ export function parseConnectFragment(hash: string, profile: ConnectProfile): Res
   if (csAll.length !== 1 || hostAll.length !== 1) return refused({ code: "bad-link" });
   const cs = csAll[0];
   const host = hostAll[0].toLowerCase();
-  if (!CS_RE.test(cs) || !HOST_RE.test(host)) return refused({ code: "bad-link" });
+  const namesAHost = HOST_RE.test(host) || (__CONNECT_STANDIN__ !== "" && host === __CONNECT_STANDIN__);
+  if (!CS_RE.test(cs) || !namesAHost) return refused({ code: "bad-link" });
   if (!profile.enclaveHosts.includes(host)) return refused({ code: "host-not-allowed", detail: host });
   return { ok: true, value: { cs, host } };
 }
 
 export function enclaveBaseUrl(target: ConnectTarget): string {
+  // The local server has no certificate.
+  if (__CONNECT_STANDIN__ !== "" && target.host === __CONNECT_STANDIN__) return `http://${target.host}`;
   return `https://${target.host}`;
 }

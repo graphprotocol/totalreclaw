@@ -17,10 +17,11 @@ GROK_REDIRECT_URIS: Final[tuple[str, ...]] = (
     "https://grok.com/connectors/oauth/callback",
     "https://grok.com/connectors-oauth-exchange-code/",
 )
-# The names are the ids of the connect page (docs/specs/totalreclaw/hosted-connect.md).
-ASSISTANTS: Final[Mapping[str, tuple[str, ...]]] = {"grok": GROK_REDIRECT_URIS}
+# Which assistant a callback belongs to. The proof names it to the connect page,
+# which shows names of its own for these ids.
+ASSISTANT_OF_CALLBACK: Final[Mapping[str, str]] = {uri: "grok" for uri in GROK_REDIRECT_URIS}
 # Every redirect URI of every client must be in this set.
-REDIRECT_URI_ALLOWLIST: Final[frozenset[str]] = frozenset(uri for uris in ASSISTANTS.values() for uri in uris)
+REDIRECT_URI_ALLOWLIST: Final[frozenset[str]] = frozenset(ASSISTANT_OF_CALLBACK)
 
 
 def assert_one_host(uris: Iterable[str]) -> None:
@@ -43,12 +44,16 @@ ACCESS_TOKEN_TTL_S: Final = 3600
 REFRESH_TOKEN_IDLE_TTL_S: Final = 90 * 86400
 # A host that did not get our answer may send the same refresh token again.
 REFRESH_REPEAT_S: Final = 60
+# This often within that time; after it, 429 until the time is over.
+MAX_REPEATS: Final = 10
+# Repeats in this many refreshes in a row are recorded in the audit log.
+REPEATED_OFTEN: Final = 5
 # A host refreshes about once an hour. More than this in an hour gets 429.
 MAX_REFRESHES_PER_HOUR: Final = 30
 # A new connection of a vault above this ends the one that was unused longest.
 MAX_CONNECTIONS_PER_VAULT: Final = 20
 AUTH_CODE_TTL_S: Final = 60
-CONNECT_SESSION_TTL_S: Final = 600
+CONNECT_SESSION_TTL_S: Final = 1800
 DCR_CLIENT_IDLE_TTL_S: Final = 90 * 86400
 
 # Stored rows that anybody can cause. When a cap is reached the oldest unused
@@ -63,9 +68,9 @@ def redirect_uri_allowed(uri: str) -> bool:
 
 
 def assistant_of(redirect_uris: Iterable[str]) -> str | None:
-    """Our name for the assistant that owns these addresses, never a name that a client gave."""
-    wanted = set(redirect_uris)
-    return next((name for name, uris in ASSISTANTS.items() if wanted and wanted <= set(uris)), None)
+    """Our name for the assistant that owns all these addresses, never a name that a client gave."""
+    names = {ASSISTANT_OF_CALLBACK.get(uri) for uri in redirect_uris}
+    return names.pop() if len(names) == 1 else None
 
 
 def parse_scope(raw: str | None, allowed: frozenset[str] = ALL_SCOPES) -> frozenset[str] | None:

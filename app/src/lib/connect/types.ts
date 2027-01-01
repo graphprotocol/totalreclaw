@@ -134,7 +134,8 @@ export interface ConnectTarget {
 }
 
 export interface ConnectProfile {
-  env: "staging";
+  /** "local": a build for runs on one machine, with the stand-in proof. */
+  env: "staging" | "local";
   enclaveHosts: readonly string[];
   policy: Policy;
   approved: readonly ApprovedMeasurement[];

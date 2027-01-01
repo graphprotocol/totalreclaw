@@ -56,7 +56,7 @@ async def test_success_creates_a_session_sets_the_cookie_and_redirects_to_the_sp
     assert host == "127.0.0.1:8080"
     set_cookie = response.headers["set-cookie"]
     cookie = binding_cookie_value(set_cookie)
-    assert set_cookie == f"__Host-tr-connect={cookie}; Max-Age=600; Path=/; Secure; HttpOnly; SameSite=Lax"
+    assert set_cookie == f"__Host-tr-connect={cookie}; Max-Age=1800; Path=/; Secure; HttpOnly; SameSite=Lax"
     assert response.headers["referrer-policy"] == "no-referrer"
     assert response.headers["cache-control"] == "no-store"
     [session] = await rows(app, "SELECT * FROM connect_sessions")

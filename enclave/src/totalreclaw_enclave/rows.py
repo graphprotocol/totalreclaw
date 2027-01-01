@@ -83,11 +83,12 @@ SIGNED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
         "refresh_hash",
         "previous_hash",
         "refreshed_at",
-        "repeated_at",
         "hour_started_at",
         "hour_count",
         "expires_at",
         "ended_at",
+        "repeat_count",
+        "repeat_streak",
     ),
     "tokens": ("token_hash", "grant_id", "scopes", "created_at", "expires_at", "revoked_at"),
 }
@@ -118,6 +119,10 @@ def row_message(table: str, row: Row, *, epoch: int = TOKEN_EPOCH) -> bytes:
     """The bytes that ``row_mac`` covers."""
     head = [_field(table), _field(ROW_FORMAT), _field(epoch)]
     return b"".join(head + [_field(row[name]) for name in SIGNED_COLUMNS[table]])
+
+
+class RowNotWritten(RuntimeError):
+    """An update did not change exactly one row. The transaction is rolled back."""
 
 
 class SignedRows:
@@ -152,10 +157,12 @@ class SignedRows:
             raise ValueError("unknown column")
         changed = {**row, **changes}
         sets = ", ".join(f"{name} = ?" for name in (*changes, "row_mac"))
-        conn.execute(
+        written = conn.execute(
             f"UPDATE {table} SET {sets} WHERE {key} = ?",
             (*changes.values(), self._mac(table, changed), row[key]),
-        )
+        ).rowcount
+        if written != 1:
+            raise RowNotWritten(f"an update of {table} changed {written} rows")
         return changed
 
     def read(

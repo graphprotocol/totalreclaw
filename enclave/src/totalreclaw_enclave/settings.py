@@ -55,7 +55,8 @@ PROD_SPA_ORIGIN: Final = "https://app.totalreclaw.xyz"
 DEV_SPA_ORIGIN: Final = "http://127.0.0.1:5173"
 # The preview pages of the vault app. Staging serves no other page.
 STAGING_SPA_SUFFIX: Final = ".totalreclaw-app.pages.dev"
-DEFAULT_GRANT_MAX_AGE_DAYS: Final = 365
+# The connect contract promises 90 days at most.
+DEFAULT_GRANT_MAX_AGE_DAYS: Final = 90
 # A vault in use holds a client and its memories in this process, so there is a limit.
 # Production takes no vault until somebody sets one.
 DEFAULT_MAX_VAULTS: Final[Mapping[str, int]] = {"dev": 25, "staging": 25, "prod": 0}

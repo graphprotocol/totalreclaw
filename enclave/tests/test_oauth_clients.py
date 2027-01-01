@@ -228,6 +228,8 @@ async def test_a_full_store_drops_the_oldest_unused_client_and_never_a_connected
         "refreshed_at": now,
         "hour_started_at": now,
         "hour_count": 0,
+        "repeat_count": 0,
+        "repeat_streak": 0,
         "expires_at": now + 3600,
     }
     await db.run(lambda conn: signed_rows(db, clock).insert(conn, "grants", grant))

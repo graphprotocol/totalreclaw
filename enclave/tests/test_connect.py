@@ -32,10 +32,12 @@ from tests.oauth_support import (
     signed_rows,
 )
 from tests.support import staging_env
+from totalreclaw_enclave import connect as connect_module
 from totalreclaw_enclave.attestation import AttestorError, DevAttestor, attestor_for
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.connect import (
     MAX_COMPLETE_BYTES,
+    MAX_QUOTES_AT_ONCE,
     MAX_QUOTES_WAITING,
     PROOF_TTL_S,
     Proofs,
@@ -45,7 +47,11 @@ from totalreclaw_enclave.connect import (
 )
 from totalreclaw_enclave.deps import NotConfiguredError, build_deps
 from totalreclaw_enclave.logs import configure_logging
-from totalreclaw_enclave.oauth.policy import CONNECT_SESSION_TTL_S
+from totalreclaw_enclave.oauth.policy import (
+    ASSISTANT_OF_CALLBACK,
+    CONNECT_SESSION_TTL_S,
+    REDIRECT_URI_ALLOWLIST,
+)
 from totalreclaw_enclave.oauth.routes import build_oauth_server
 from totalreclaw_enclave.settings import Settings, load_settings
 
@@ -407,6 +413,41 @@ def test_a_failed_proof_is_an_answer_that_the_page_can_read(
         assert (failed.status_code, failed.json()) == (503, {"error": "no_proof"})
         assert failed.headers["access-control-allow-origin"] == settings.spa_origin
     assert client.get(path).status_code == 200
+
+
+def test_the_proof_names_the_assistant_of_the_callback(client: TestClient) -> None:
+    session_id = session_of(start(client)[0])
+    offer = client.get(f"/connect/{session_id}/attestation").json()
+    assert offer["assistant"] == "grok"
+    check_offer(session_id, offer, prefix=b"test")
+    asked = client.get(f"/connect/{session_id}/attestation?assistant=muse").json()
+    assert asked == offer
+
+
+def test_every_allowed_callback_has_an_assistant() -> None:
+    assert set(ASSISTANT_OF_CALLBACK) == set(REDIRECT_URI_ALLOWLIST)
+    assert set(ASSISTANT_OF_CALLBACK.values()) <= {"grok", "muse"}
+
+
+async def test_a_proof_that_never_comes_frees_its_place(
+    clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(connect_module, "PROOF_TIMEOUT_S", 0.05)
+    proofs, never = Proofs(clock), asyncio.Event()
+
+    async def hangs() -> None:
+        await never.wait()
+
+    stuck = [asyncio.create_task(proofs.get(b"%d" % n, hangs)) for n in range(MAX_QUOTES_AT_ONCE)]
+    for task in stuck:
+        with pytest.raises(Refused) as info:
+            await asyncio.wait_for(task, 5)
+        assert info.value.reason == "no_proof"
+
+    async def make() -> int:
+        return 1
+
+    assert await asyncio.wait_for(proofs.get(b"later", make), 5) == 1
 
 
 async def test_a_proof_is_made_once_and_the_line_has_an_end(clock: FixedClock) -> None:
