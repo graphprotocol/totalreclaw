@@ -4,7 +4,7 @@ vi.mock("./dcap", () => ({ verifyQuote: vi.fn(), fetchCollateral: vi.fn(async ()
 
 import { verifyQuote } from "./dcap";
 import { runAttestationCheck } from "./check";
-import { continueUrl, parseContinueToken, sendBundle } from "./send";
+import { continueUrl, parseContinueToken, sendAdmission, sendBundle } from "./send";
 import {
   buildMockEnclave,
   MOCK_CONTINUE_TOKEN,
@@ -70,38 +70,7 @@ describe("sendBundle", () => {
     expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure, status });
   });
 
-  it("sends a code as the server reads it", async () => {
-    const { enclave, server } = await checked();
-    await sendBundle(enclave, bytes("x"), " abcd\u2013efgh\u2014jkmn pqrs\n");
-    expect(JSON.parse(server.calls.at(-1)!.body).invitation).toBe("ABCDEFGHJKMNPQRS");
-  });
-
-  it.each([
-    ["a recovery phrase", "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"],
-    ["a short phrase", "able acid also area"],
-    ["too few characters", "ABCD-EFGH-JKMN"],
-    ["too many", "ABCD-EFGH-JKMN-PQRS-T"],
-    ["a letter that codes do not have", "ABCD-EFGH-JKMN-PQRL"],
-    ["nothing", ""],
-  ])("sends nothing when the code is %s", async (_name, typed) => {
-    const { enclave, server } = await checked();
-    const before = server.calls.length;
-    const bundle = bytes("x");
-    expect(await sendBundle(enclave, bundle, typed)).toEqual({ ok: false, failure: "not-a-code" });
-    expect(server.calls.length).toBe(before);
-    expect(bundle[0]).toBe(0);
-  });
-
   const refusal = (status: number, error: unknown) => new Response(JSON.stringify({ error }), { status });
-
-  it("sends an invitation code beside the sealed keys, only when one is given", async () => {
-    const { enclave, server } = await checked();
-    await sendBundle(enclave, bytes("x"), "ABCD-EFGH-JKMN-PQRS");
-    await sendBundle(enclave, bytes("x"));
-    const [first, second] = server.calls.filter((c) => c.url.endsWith("/complete")).map((c) => JSON.parse(c.body));
-    expect(first.invitation).toBe("ABCDEFGHJKMNPQRS");
-    expect(second).not.toHaveProperty("invitation");
-  });
 
   it.each([
     [403, "invitation_needed", "invitation-needed"],
@@ -112,7 +81,7 @@ describe("sendBundle", () => {
     [403, "account_not_accepted", "rejected"],
     [403, undefined, "rejected"],
     [400, "invitation_needed", "rejected"],
-  ])("reads a %i %s as %s", async (status, error, failure) => {
+  ])("reads a %i %s to the keys as %s", async (status, error, failure) => {
     const { enclave } = await checked({ completes: [refusal(status, error)] });
     expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure, status });
   });
@@ -126,6 +95,65 @@ describe("sendBundle", () => {
     const { enclave } = await checked();
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
     expect(await sendBundle(enclave, bytes("x"))).toEqual({ ok: false, failure: "unreachable" });
+  });
+});
+
+describe("sendAdmission", () => {
+  const ADMISSION = { v: 1 as const, owner: `0x${"ab".repeat(20)}`, signature: `0x${"cd".repeat(65)}` };
+  const refusal = (status: number, error: unknown) => new Response(JSON.stringify({ error }), { status });
+  const posted = (server: { calls: { url: string; body: string }[] }) =>
+    server.calls.filter((c) => c.url.endsWith("/invitation")).map((c) => JSON.parse(c.body) as Record<string, unknown>);
+
+  it("sends the signed first call, without a code until there is one", async () => {
+    const { enclave, server } = await checked();
+    expect(await sendAdmission(enclave, ADMISSION)).toEqual({ ok: true });
+    expect(await sendAdmission(enclave, ADMISSION, " abcd\u2013efgh\u2014jkmn pqrs\n")).toEqual({ ok: true });
+    expect(posted(server)).toEqual([ADMISSION, { ...ADMISSION, invitation: "ABCDEFGHJKMNPQRS" }]);
+    expect(server.received).toEqual([]);
+  });
+
+  it("sends nothing to a look-alike of a checked server", async () => {
+    const { enclave, server } = await checked();
+    const before = server.calls.length;
+    await expect(sendAdmission({ ...enclave } as VerifiedEnclave, ADMISSION)).rejects.toThrow("nothing was sent");
+    expect(server.calls.length).toBe(before);
+  });
+
+  it.each([
+    ["a recovery phrase", "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"],
+    ["a short phrase", "able acid also area"],
+    ["too few characters", "ABCD-EFGH-JKMN"],
+    ["too many", "ABCD-EFGH-JKMN-PQRS-T"],
+    ["a letter that codes do not have", "ABCD-EFGH-JKMN-PQRL"],
+    ["nothing", ""],
+  ])("sends nothing when the code is %s", async (_name, typed) => {
+    const { enclave, server } = await checked();
+    const before = server.calls.length;
+    expect(await sendAdmission(enclave, ADMISSION, typed)).toEqual({ ok: false, failure: "not-a-code" });
+    expect(server.calls.length).toBe(before);
+  });
+
+  it.each([
+    [403, "invitation_needed", "invitation-needed"],
+    [403, "invitation_not_valid", "invitation-refused"],
+    [403, "not_signed_by_the_owner", "rejected"],
+    [429, "too_many_tries", "too-many-tries"],
+    [503, "full", "full"],
+    [503, "busy", "unreachable"],
+    [404, "no_such_session", "gone"],
+    [410, undefined, "gone"],
+    [409, "already_connected", "already"],
+    [400, "not_readable", "rejected"],
+    [200, undefined, "rejected"],
+  ])("reads a %i %s as %s", async (status, error, failure) => {
+    const { enclave } = await checked({ admits: [refusal(status, error)] });
+    expect(await sendAdmission(enclave, ADMISSION)).toEqual({ ok: false, failure, status });
+  });
+
+  it("says unreachable when the request gets no answer", async () => {
+    const { enclave } = await checked();
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    expect(await sendAdmission(enclave, ADMISSION)).toEqual({ ok: false, failure: "unreachable" });
   });
 });
 

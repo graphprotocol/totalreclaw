@@ -143,14 +143,16 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
 
   const send = useCallback(
     async (handover: Handover, back: View, invitation?: string) => {
+      // The page may be gone while the keys were made: then nothing is sent.
+      if (closed.current) return drop(handover);
       const { enclave, target, ownerKeyAccounts } = checked.current!;
       setView({ step: "connecting" });
       const outcome = await hand(enclave, handover, ownerKeyAccounts, invitation).catch((e) => {
         console.error(`TotalReclaw: C2: ${String(e).slice(0, 200)}`);
-        return { ok: false as const, failure: "rejected" as const, status: undefined, waits: false };
+        return { ok: false as const, failure: "rejected" as const, status: undefined, waits: false, keysSent: true };
       });
       if (outcome.ok) { setPhrase(""); return goTo(continueUrl(target, outcome.continueToken)); }
-      if (outcome.failure === "unreachable") lostAnswer.current = true;
+      if (outcome.failure === "unreachable" && outcome.keysSent) lostAnswer.current = true;
       if (outcome.waits) {
         // The keys wait for the code; the phrase is not needed any more.
         keep(handover);
@@ -208,7 +210,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
     guarded(async () => {
       // Before the passkey step: nothing to unlock for a page that will send nothing.
       if (notATestAccount(saved!.record.smart_account)) return;
-      await send(await fromSavedVault(saved!.record), { step: "passkey" });
+      await send(await fromSavedVault(saved!.record, checked.current!.target), { step: "passkey" });
     });
 
   const withPhrase = () =>
@@ -218,7 +220,8 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
         setError(T.NOT_A_PHRASE);
         return;
       }
-      const opened = await fromPhrase(normalized, checked.current!.chainId);
+      const { chainId, target } = checked.current!;
+      const opened = await fromPhrase(normalized, chainId, target);
       if (notATestAccount(opened.smartAccount)) return drop(opened);
       const sentences: string[] = [];
       if (saved && saved.record.smart_account.toLowerCase() !== opened.smartAccount.toLowerCase()) {
@@ -246,7 +249,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
   };
 
   const sendNew = async (notSaved = false) =>
-    send(await fromNewPhrase(phrase, checked.current!.chainId), { step: "new-ready", notSaved });
+    send(await fromNewPhrase(phrase, checked.current!.chainId, checked.current!.target), { step: "new-ready", notSaved });
 
   const createVault = () =>
     guarded(async () => {
