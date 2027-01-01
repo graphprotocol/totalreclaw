@@ -42,7 +42,6 @@ from totalreclaw_enclave.oauth.revoke import revoke_endpoint
 from totalreclaw_enclave.oauth.sessions import ConnectSessions
 from totalreclaw_enclave.oauth.token_endpoint import token_endpoint
 from totalreclaw_enclave.oauth.tokens import TokenService
-from totalreclaw_enclave.rows import SignedRows
 from totalreclaw_enclave.subsystems import Subsystem
 
 if TYPE_CHECKING:
@@ -67,7 +66,7 @@ class OAuthServer:
 
 def build_oauth_server(deps: Deps) -> OAuthServer:
     sealer = deps.require_sealer()
-    rows = SignedRows(sealer, deps.audit)
+    rows = deps.signed_rows()
     return OAuthServer(
         clients=ClientRegistry(deps.db, deps.clock),
         sessions=ConnectSessions(deps.db, deps.clock, rows, deps.audit, issuer=issuer(deps.settings)),

@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 import sqlite3
 from collections.abc import Callable, Mapping
 from typing import Final
@@ -113,13 +114,22 @@ class AuditLogger:
             "INSERT INTO audit_log (ts, vault_hash, event, details) VALUES (?, ?, ?, ?)",
             (self._clock.now(), vault_hash, event, encoded),
         )
+        conn.execute(
+            "INSERT INTO state_marks (mark, ts) VALUES (?, ?)", (secrets.token_hex(16), self._clock.now())
+        )
 
     async def prune(self) -> int:
         """Delete the rows that are older than ``KEEP_S``. Returns the count."""
         before = self._clock.now() - KEEP_S
-        return await self._db.run(
-            lambda conn: conn.execute("DELETE FROM audit_log WHERE ts < ?", (before,)).rowcount
-        )
+
+        def tx(conn: sqlite3.Connection) -> int:
+            conn.execute(  # the newest number stays
+                "DELETE FROM state_marks WHERE ts < ? AND number < (SELECT max(number) FROM state_marks)",
+                (before,),
+            )
+            return conn.execute("DELETE FROM audit_log WHERE ts < ?", (before,)).rowcount
+
+        return await self._db.run(tx)
 
     async def record(
         self,

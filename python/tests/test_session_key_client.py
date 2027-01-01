@@ -208,7 +208,7 @@ async def test_what_the_node_says_about_a_key(reply, says):
             assert await asked is says
 
 
-@pytest.mark.parametrize("age, fresh", [(5, True), (600, False)])
+@pytest.mark.parametrize("age, fresh", [(5, True), (600, False), (-5, True), (-600, False)])
 async def test_a_node_that_stands_still_gives_no_answer(age: int, fresh: bool) -> None:
     asked: list[tuple[str, list]] = []
 

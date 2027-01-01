@@ -29,6 +29,7 @@ from totalreclaw_enclave.settings import Settings
 
 if TYPE_CHECKING:
     from totalreclaw_enclave.mcp.auth import TokenResolver
+    from totalreclaw_enclave.rows import SignedRows
 
 
 class NotConfiguredError(SafeMessageError):
@@ -96,6 +97,12 @@ class Deps:
             raise NotConfiguredError("no RootProvider is wired (ENC-3 / ENC-11)")
         return self.root_provider
 
+    def signed_rows(self) -> SignedRows:
+        from totalreclaw_enclave.rows import SignedRows, row_epoch
+
+        epoch = row_epoch(session_keys=self.settings.session_keys)
+        return SignedRows(self.require_sealer(), self.audit, epoch=epoch)
+
     def require_sealer(self) -> Sealer:
         if self.sealer is None:
             raise NotConfiguredError("no Sealer is wired (ENC-3)")
@@ -122,12 +129,12 @@ def build_deps(
     if token_resolver is None and sealer is not None:
         from totalreclaw_enclave.mcp.auth import mcp_resource_url
         from totalreclaw_enclave.oauth.resolver import StoreTokenResolver
-        from totalreclaw_enclave.rows import SignedRows
+        from totalreclaw_enclave.rows import SignedRows, row_epoch
 
         token_resolver = StoreTokenResolver(
             db,
             clock,
-            SignedRows(sealer, audit),
+            SignedRows(sealer, audit, epoch=row_epoch(session_keys=settings.session_keys)),
             resource=mcp_resource_url(settings),
             grant_max_age_s=settings.grant_max_age_days * 86400,
         )

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import sqlite3
 from collections.abc import Sequence
 
 from starlette.requests import Request
@@ -12,9 +14,20 @@ from totalreclaw_enclave import __version__
 from totalreclaw_enclave.deps import Deps
 from totalreclaw_enclave.settings import Settings
 from totalreclaw_enclave.subsystems import Subsystem
+from totalreclaw_enclave.watch import STATE_PATH
 
 HEALTHZ_PATH = "/healthz"
 ENCLAVE_DOC_PATH = "/.well-known/totalreclaw-enclave.json"
+_NUMBER = re.compile(r"[1-9][0-9]{0,17}")
+
+
+def _mark(conn: sqlite3.Connection, number: int | None = None) -> dict[str, int | str | None]:
+    """The mark of ``number``, or the newest number and its mark."""
+    if number is None:
+        row = conn.execute("SELECT number, mark FROM state_marks ORDER BY number DESC LIMIT 1").fetchone()
+        return {"number": 0, "mark": ""} if row is None else {"number": row["number"], "mark": row["mark"]}
+    row = conn.execute("SELECT mark FROM state_marks WHERE number = ?", (number,)).fetchone()
+    return {"number": number, "mark": None if row is None else row["mark"]}
 
 
 def enclave_document(settings: Settings) -> dict[str, str | None]:
@@ -40,9 +53,22 @@ def routes(settings: Settings, deps: Deps) -> Sequence[BaseRoute]:
     async def enclave_json(_request: Request) -> JSONResponse:
         return JSONResponse(document, headers={"Cache-Control": "no-cache"})
 
+    async def state_json(request: Request) -> JSONResponse:
+        asked = request.query_params.get("at", "")
+        number = int(asked) if _NUMBER.fullmatch(asked) else None
+
+        def read(conn: sqlite3.Connection) -> dict[str, object]:
+            answer: dict[str, object] = dict(_mark(conn))
+            if number is not None:
+                answer["at"] = _mark(conn, number)
+            return answer
+
+        return JSONResponse(await deps.db.run(read), headers={"Cache-Control": "no-store"})
+
     return [
         Route(HEALTHZ_PATH, healthz, methods=["GET"]),
         Route(ENCLAVE_DOC_PATH, enclave_json, methods=["GET"]),
+        Route(STATE_PATH, state_json, methods=["GET"]),
     ]
 
 
