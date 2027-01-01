@@ -50,6 +50,8 @@ hkdf = "0.12"
 hmac = "0.12"
 sha2 = "0.10"
 rand = "0.8"
+# Wipes keys on drop (`enclave_seal`). Already in the lock file through k256.
+zeroize = "1"
 
 # BIP-39
 bip39 = "2"

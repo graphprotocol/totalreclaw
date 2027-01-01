@@ -9,10 +9,12 @@ Registration is an explicit, ordered tuple — ``default_subsystems()`` — not
 entry points or import side effects, so the route table is reviewable in one
 place. Later leaves append theirs:
 
-* ENC-5  ``totalreclaw_enclave.oauth.SUBSYSTEM``   (/.well-known/oauth-*, /oauth/*)
-* ENC-4  ``totalreclaw_enclave.mcp.SUBSYSTEM``     (/mcp; its lifespan enters the
-  MCP SDK's ``StreamableHTTPSessionManager.run()``)
-* ENC-12 ``totalreclaw_enclave.connect.SUBSYSTEM`` (/connect/*, /attestation)
+* ENC-5  ``totalreclaw_enclave.oauth.routes.oauth_subsystem()`` (/.well-known/oauth-*, /oauth/*)
+* ENC-4  ``totalreclaw_enclave.mcp.endpoint.mcp_subsystem()`` (/mcp)
+* ENC-12 ``totalreclaw_enclave.connect.connect_subsystem(attestor)`` (/connect/*; ``service.py`` adds it)
+
+A factory call gives a new value per app, because its lifespan uses what its
+routes built.
 """
 
 from __future__ import annotations
@@ -40,6 +42,8 @@ class Subsystem:
 
 
 def default_subsystems() -> tuple[Subsystem, ...]:
+    from totalreclaw_enclave.mcp.endpoint import mcp_subsystem
+    from totalreclaw_enclave.oauth.routes import oauth_subsystem
     from totalreclaw_enclave.wellknown import SUBSYSTEM as WELLKNOWN
 
-    return (WELLKNOWN,)
+    return (WELLKNOWN, oauth_subsystem(), mcp_subsystem())

@@ -6,9 +6,14 @@ Rules (spec §3.1, §3.3, §8, §9; enclave brief):
   There is no default: a service that silently fell back to ``dev`` (the
   deterministic test root) in production would be a key-custody failure.
 * Relay URL, DataEdge, chain and CKD derivation root are fixed per
-  environment. Only ``dev`` may point at a different relay (a local fake).
-  No environment except ``prod`` may name the production relay or DataEdge,
-  and ``prod`` may not name the staging ones.
+  environment. Only ``dev`` may point at a different relay: a fake one on this
+  machine. Every ``Settings`` construction checks the four together, so no
+  environment can hold a value of another one.
+* A ``TOTALRECLAW_*`` variable stops the start. Those settings belong to the
+  one account of a personal install of the client; this service serves many
+  accounts and passes each setting itself.
+* The address of the connect page, where a user types the recovery phrase, comes
+  from a fixed list per environment.
 * ``ENCLAVE_ALLOW_OWNER_EOA=1`` is refused when the environment is ``prod`` or
   the derivation root is the production root (spec §8 "Key handling"). The
   check runs on every ``Settings`` construction, so ``dataclasses.replace``
@@ -24,7 +29,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, cast
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from totalreclaw_enclave.errors import SafeMessageError
 
@@ -46,6 +51,11 @@ STAGING_DATA_EDGE: Final = "0xd3dce61edbcfc76c781a617bed722bbdc23a57c6"
 PROD_DATA_EDGE: Final = "0xc445af1d4eb9fce4e1e61fe96ea7b8febf03c5ca"
 GNOSIS_CHAIN_ID: Final = 100
 
+PROD_SPA_ORIGIN: Final = "https://app.totalreclaw.xyz"
+DEV_SPA_ORIGIN: Final = "http://127.0.0.1:5173"
+# The preview pages of the vault app. Staging serves no other page.
+STAGING_SPA_SUFFIX: Final = ".totalreclaw-app.pages.dev"
+DEFAULT_GRANT_MAX_AGE_DAYS: Final = 365
 DEFAULT_TRANSPARENCY_URL: Final = "https://totalreclaw.xyz/enclave"
 DEV_PLACEHOLDER_HASH: Final = "0" * 64
 
@@ -56,6 +66,9 @@ _MEASUREMENT_ID = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,63}")
 _LOG_LEVELS: Final = ("DEBUG", "INFO", "WARNING", "ERROR")
 # http:// public URLs are allowed on these hosts only, and only when
 # ENCLAVE_ENV=dev (see _https_origin).
+# A DNS name with a dot whose last label has a letter: no IP address, no "localhost".
+_PUBLIC_NAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
+_RELAY_HOSTS = frozenset({urlsplit(url).hostname for url in (STAGING_RELAY_URL, PROD_RELAY_URL)})
 _LOOPBACK_HOSTS: Final = ("localhost", "127.0.0.1", "::1")
 
 
@@ -110,6 +123,8 @@ class Settings:
     os_image_hash: str
     inference_policy_version: str
     transparency_url: str
+    spa_origin: str
+    grant_max_age_days: int
 
     def __post_init__(self) -> None:
         # Every construction re-checks the refusal, including a
@@ -120,6 +135,102 @@ class Settings:
         if self.env not in ENVS:
             raise SettingsError("Settings.env must be one of dev, staging, prod")
         assert_owner_eoa_permitted(self, self.derivation_root)
+        _assert_one_environment(self)
+
+
+def _split(name: str, value: str) -> SplitResult:
+    """``urlsplit`` without its ``ValueError``, whose message repeats the value."""
+    try:
+        return urlsplit(value)
+    except ValueError:
+        raise SettingsError(f"{name} must be a valid URL") from None
+
+
+def _relay_host(relay_url: str) -> str:
+    return (_split("ENCLAVE_RELAY_URL", relay_url).hostname or "").rstrip(".")
+
+
+def _assert_one_environment(s: Settings) -> None:
+    """Relay, DataEdge, chain and derivation root must all be those of ``s.env``."""
+    prod = s.env == "prod"
+    if not prod and _relay_host(s.relay_url) == _relay_host(PROD_RELAY_URL):
+        raise SettingsError("the production relay is refused unless ENCLAVE_ENV=prod")
+    # Also compared with the staging constant: a wrong constant stops the start.
+    if prod and _relay_host(s.relay_url) == _relay_host(STAGING_RELAY_URL):
+        raise SettingsError("the staging relay is refused when ENCLAVE_ENV=prod")
+    if prod and s.relay_url != PROD_RELAY_URL:
+        raise SettingsError("only the production relay is allowed when ENCLAVE_ENV=prod")
+    if s.env == "staging" and s.relay_url != STAGING_RELAY_URL:
+        raise SettingsError("only the staging relay is allowed when ENCLAVE_ENV=staging")
+    if s.env == "dev" and s.relay_url != STAGING_RELAY_URL:
+        _https_origin("ENCLAVE_RELAY_URL", s.relay_url, allow_loopback_http=True)
+        if _relay_host(s.relay_url) not in _LOOPBACK_HOSTS:
+            raise SettingsError("ENCLAVE_RELAY_URL must be the staging relay or a relay on this machine")
+    if not prod and s.data_edge.lower() == PROD_DATA_EDGE.lower():
+        raise SettingsError("the production DataEdge is for ENCLAVE_ENV=prod only")
+    if prod and s.data_edge.lower() == STAGING_DATA_EDGE.lower():
+        raise SettingsError("the staging DataEdge is refused when ENCLAVE_ENV=prod")
+    if s.data_edge != (PROD_DATA_EDGE if prod else STAGING_DATA_EDGE):
+        raise SettingsError("the DataEdge is not the one fixed for ENCLAVE_ENV")
+    if s.chain_id != GNOSIS_CHAIN_ID:
+        raise SettingsError("the chain is not the one fixed for ENCLAVE_ENV")
+    if s.derivation_root != DERIVATION_ROOTS[s.env]:
+        raise SettingsError("the derivation root is not the one fixed for ENCLAVE_ENV")
+    _assert_near_contract(s.env, s.near_contract)
+    _assert_connect_page(s)
+    if s.env != "dev":
+        _assert_deployed(s)
+
+
+def _assert_connect_page(s: Settings) -> None:
+    """The page that asks for the recovery phrase is fixed here, not by whoever starts the process."""
+    origin = _https_origin("ENCLAVE_SPA_ORIGIN", s.spa_origin, allow_loopback_http=s.env == "dev")
+    host = urlsplit(origin).hostname or ""
+    if s.env == "prod":
+        allowed = origin == PROD_SPA_ORIGIN
+    elif s.env == "staging":
+        allowed = host.endswith(STAGING_SPA_SUFFIX)
+    else:
+        allowed = host in _LOOPBACK_HOSTS
+    # The plain form only: a link and a CORS answer are made from this text.
+    allowed = allowed and origin == s.spa_origin
+    if not allowed:
+        raise SettingsError("ENCLAVE_SPA_ORIGIN is not a connect page allowed for ENCLAVE_ENV")
+    if not 1 <= s.grant_max_age_days <= DEFAULT_GRANT_MAX_AGE_DAYS:
+        raise SettingsError(f"ENCLAVE_GRANT_MAX_AGE_DAYS must be 1 to {DEFAULT_GRANT_MAX_AGE_DAYS}")
+
+
+def _assert_deployed(s: Settings) -> None:
+    """Outside dev: no development value, and a public address that hosts can reach."""
+    for name, value, placeholder in (
+        ("ENCLAVE_MEASUREMENT_ID", s.measurement_id, "dev"),
+        ("ENCLAVE_COMPOSE_HASH", s.compose_hash, DEV_PLACEHOLDER_HASH),
+        ("ENCLAVE_OS_IMAGE_HASH", s.os_image_hash, DEV_PLACEHOLDER_HASH),
+        ("ENCLAVE_INFERENCE_POLICY_VERSION", s.inference_policy_version, "dev"),
+    ):
+        if value == placeholder:
+            raise SettingsError(f"{name} holds the development value, which only ENCLAVE_ENV=dev may use")
+    if s.env == "prod" and s.log_level == "DEBUG":
+        raise SettingsError("ENCLAVE_LOG_LEVEL=DEBUG is refused when ENCLAVE_ENV=prod")
+    # TODO(ENC-13): one fixed address per environment, once the names are decided.
+    if _https_origin("ENCLAVE_PUBLIC_URL", s.public_url) != s.public_url:
+        raise SettingsError("ENCLAVE_PUBLIC_URL must be a plain https origin")
+    host = _host("ENCLAVE_PUBLIC_URL", s.public_url)
+    if not _PUBLIC_NAME.fullmatch(host) or host in _RELAY_HOSTS:
+        raise SettingsError("ENCLAVE_PUBLIC_URL must be the public name of this service")
+
+
+def _assert_near_contract(env: Env, account: str | None) -> None:
+    """Staging uses a contract on the NEAR testnet, prod one on the mainnet, dev none."""
+    if env == "dev":
+        if account is not None:
+            raise SettingsError("ENCLAVE_NEAR_CONTRACT must be unset when ENCLAVE_ENV=dev (no NEAR network)")
+        return
+    if account is None or not (2 <= len(account) <= 64 and _NEAR_ACCOUNT.fullmatch(account)):
+        raise SettingsError("ENCLAVE_NEAR_CONTRACT must be a NEAR account id")
+    suffix = ".testnet" if env == "staging" else ".near"
+    if not account.endswith(suffix):
+        raise SettingsError(f"ENCLAVE_NEAR_CONTRACT must be a {suffix} account when ENCLAVE_ENV={env}")
 
 
 def assert_owner_eoa_permitted(settings: Settings, derivation_root: str) -> None:
@@ -159,7 +270,7 @@ def _host(name: str, value: str) -> str:
     OAuth issuer in ENC-5) and a missing host. Shared by the origin check and
     the ``transparency_url`` check.
     """
-    parts = urlsplit(value)
+    parts = _split(name, value)
     if parts.username is not None or parts.password is not None:
         raise SettingsError(f"{name} must not contain a username or password")
     host = parts.hostname
@@ -186,7 +297,8 @@ def _https_origin(name: str, value: str, *, allow_loopback_http: bool = False) -
     except ValueError:
         raise SettingsError(f"{name} must include a valid port") from None
     host_part = f"[{host}]" if ":" in host else host
-    netloc = f"{host_part}:{port}" if port is not None else host_part
+    default = port is None or (scheme, port) in (("https", 443), ("http", 80))
+    netloc = host_part if default else f"{host_part}:{port}"
     return f"{scheme}://{netloc}"
 
 
@@ -213,35 +325,35 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         raise SettingsError("ENCLAVE_ENV must be one of dev, staging, prod")
     env = cast(Env, raw_env)
 
+    client_settings = sorted(name for name in environ if name.startswith("TOTALRECLAW_"))
+    if client_settings:
+        # A line without "=" can put a value into the name; name only a normal one.
+        named = [name for name in client_settings if re.fullmatch(r"[A-Z0-9_]{1,64}", name)]
+        raise SettingsError(
+            f"{named[0] if named else 'a TOTALRECLAW_* variable'} must be unset: TOTALRECLAW_* settings belong to a personal install of the client"
+        )
+
     derivation_root = DERIVATION_ROOTS[env]
     override_root = _get(environ, "ENCLAVE_DERIVATION_ROOT")
     if override_root is not None and override_root != derivation_root:
         raise SettingsError("ENCLAVE_DERIVATION_ROOT does not match the root fixed for ENCLAVE_ENV")
 
     # Relay + DataEdge: fixed per environment; dev may override the relay only.
+    # Settings.__post_init__ checks that they belong together.
     if env == "prod":
         relay_url, data_edge = PROD_RELAY_URL, PROD_DATA_EDGE
     else:
         relay_url, data_edge = STAGING_RELAY_URL, STAGING_DATA_EDGE
     relay_override = _get(environ, "ENCLAVE_RELAY_URL")
     if relay_override is not None:
-        relay_override = relay_override.rstrip("/")
+        relay_override = _https_origin("ENCLAVE_RELAY_URL", relay_override, allow_loopback_http=True)
         if env != "dev" and relay_override != relay_url:
             raise SettingsError("ENCLAVE_RELAY_URL may only be overridden when ENCLAVE_ENV=dev")
         relay_url = relay_override
-    if env != "prod" and urlsplit(relay_url).netloc == urlsplit(PROD_RELAY_URL).netloc:
-        raise SettingsError("the production relay is refused unless ENCLAVE_ENV=prod")
-    if env == "prod" and urlsplit(relay_url).netloc == urlsplit(STAGING_RELAY_URL).netloc:
-        raise SettingsError("the staging relay is refused when ENCLAVE_ENV=prod")
-    # Guards against a wrong constant above: no variable sets the DataEdge.
-    if (env == "prod") != (data_edge == PROD_DATA_EDGE):
-        raise SettingsError("the production DataEdge is for ENCLAVE_ENV=prod only")
 
     log_level = (_get(environ, "ENCLAVE_LOG_LEVEL") or "INFO").upper()
     if log_level not in _LOG_LEVELS:
         raise SettingsError("ENCLAVE_LOG_LEVEL must be DEBUG, INFO, WARNING or ERROR")
-    if env == "prod" and log_level == "DEBUG":
-        raise SettingsError("ENCLAVE_LOG_LEVEL=DEBUG is refused when ENCLAVE_ENV=prod")
 
     port_raw = _get(environ, "ENCLAVE_PORT") or "8080"
     if not port_raw.isdigit() or not 1 <= int(port_raw) <= 65535:
@@ -254,9 +366,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
             allow_loopback_http=True,
         )
         db_path = Path(_get(environ, "ENCLAVE_DB_PATH") or ".enclave-dev/enclave.sqlite3")
-        if _get(environ, "ENCLAVE_NEAR_CONTRACT") is not None:
-            raise SettingsError("ENCLAVE_NEAR_CONTRACT must be unset when ENCLAVE_ENV=dev (no NEAR network)")
-        near_contract: str | None = None
+        near_contract = _get(environ, "ENCLAVE_NEAR_CONTRACT")
         measurement_id = _get(environ, "ENCLAVE_MEASUREMENT_ID") or "dev"
         compose_hash = _get(environ, "ENCLAVE_COMPOSE_HASH") or DEV_PLACEHOLDER_HASH
         os_image_hash = _get(environ, "ENCLAVE_OS_IMAGE_HASH") or DEV_PLACEHOLDER_HASH
@@ -265,13 +375,6 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         public_url = _https_origin("ENCLAVE_PUBLIC_URL", _require(environ, "ENCLAVE_PUBLIC_URL", env))
         db_path = Path(_require(environ, "ENCLAVE_DB_PATH", env))
         near_contract = _require(environ, "ENCLAVE_NEAR_CONTRACT", env)
-        if not (2 <= len(near_contract) <= 64 and _NEAR_ACCOUNT.fullmatch(near_contract)):
-            raise SettingsError("ENCLAVE_NEAR_CONTRACT must be a NEAR account id")
-        # Spec §11 Q3: staging = testnet gate contract, prod = mainnet.
-        if env == "staging" and not near_contract.endswith(".testnet"):
-            raise SettingsError("ENCLAVE_NEAR_CONTRACT must be a .testnet account when ENCLAVE_ENV=staging")
-        if env == "prod" and not near_contract.endswith(".near"):
-            raise SettingsError("ENCLAVE_NEAR_CONTRACT must be a .near account when ENCLAVE_ENV=prod")
         measurement_id = _require(environ, "ENCLAVE_MEASUREMENT_ID", env)
         compose_hash = _require(environ, "ENCLAVE_COMPOSE_HASH", env).lower()
         os_image_hash = _require(environ, "ENCLAVE_OS_IMAGE_HASH", env).lower()
@@ -289,8 +392,19 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     # A full https URL (it carries a path), but the same host rules as the
     # origin check: no userinfo, a host must be present.
     _host("ENCLAVE_TRANSPARENCY_URL", transparency_url)
-    if urlsplit(transparency_url).scheme != "https":
+    if _split("ENCLAVE_TRANSPARENCY_URL", transparency_url).scheme != "https":
         raise SettingsError("ENCLAVE_TRANSPARENCY_URL must be an https URL")
+
+    spa_raw = _get(environ, "ENCLAVE_SPA_ORIGIN")
+    if spa_raw is None:
+        if env == "staging":
+            raise SettingsError("ENCLAVE_SPA_ORIGIN is required when ENCLAVE_ENV=staging")
+        spa_raw = PROD_SPA_ORIGIN if env == "prod" else DEV_SPA_ORIGIN
+    spa_origin = _https_origin("ENCLAVE_SPA_ORIGIN", spa_raw, allow_loopback_http=env == "dev")
+
+    max_age_raw = _get(environ, "ENCLAVE_GRANT_MAX_AGE_DAYS") or str(DEFAULT_GRANT_MAX_AGE_DAYS)
+    if not re.fullmatch(r"[0-9]{1,3}", max_age_raw):
+        raise SettingsError(f"ENCLAVE_GRANT_MAX_AGE_DAYS must be 1 to {DEFAULT_GRANT_MAX_AGE_DAYS}")
 
     return Settings(
         env=env,
@@ -310,4 +424,6 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         os_image_hash=os_image_hash,
         inference_policy_version=inference_policy_version,
         transparency_url=transparency_url,
+        spa_origin=spa_origin,
+        grant_max_age_days=int(max_age_raw),
     )

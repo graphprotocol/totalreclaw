@@ -56,14 +56,65 @@ All configuration comes from environment variables, parsed once at boot into a f
 | `ENCLAVE_LOG_LEVEL` | default `INFO` | `DEBUG` refused in prod |
 | `ENCLAVE_ALLOW_OWNER_EOA` | `0` or `1` | `1` allowed in staging only; refused in prod and on the production derivation root |
 | `ENCLAVE_DERIVATION_ROOT` | optional; must equal `totalreclaw-enclave-v1/dev` | optional; must equal the environment's root |
-| `ENCLAVE_RELAY_URL` | optional override (a local fake relay); the production relay is refused | not overridable |
+| `ENCLAVE_RELAY_URL` | optional override: a fake relay on this machine (loopback); any other address is refused | not overridable |
 | `ENCLAVE_NEAR_CONTRACT` | must be unset | required; `.testnet` account in staging, `.near` in prod |
 | `ENCLAVE_MEASUREMENT_ID` | default `dev` | required |
 | `ENCLAVE_COMPOSE_HASH` / `ENCLAVE_OS_IMAGE_HASH` | default 64 zeros | required; 64 hex chars |
 | `ENCLAVE_INFERENCE_POLICY_VERSION` | default `dev` | required |
+| `ENCLAVE_SPA_ORIGIN` | default `http://127.0.0.1:5173`; loopback only | staging: required, a preview of the vault app; prod: `https://app.totalreclaw.xyz` |
+| `ENCLAVE_GRANT_MAX_AGE_DAYS` | default `365`; 1 to 365 | same default |
 | `ENCLAVE_TRANSPARENCY_URL` | default `https://totalreclaw.xyz/enclave` | same default |
 
-Relay and DataEdge are fixed per environment: dev and staging use the staging relay (`https://api-staging.totalreclaw.xyz`) and the staging DataEdge (`0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6`); only prod uses the production ones.
+Relay and DataEdge are fixed per environment: dev and staging use the staging relay (`https://api-staging.totalreclaw.xyz`) and the staging DataEdge (`0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6`); only prod uses the production ones. The process does not start, and no `Settings` object can be made, with a relay, DataEdge, chain or derivation root of another environment.
+
+The process also refuses to start while any `TOTALRECLAW_*` variable is set. Those settings belong to a personal install of the client; this service passes each setting to the client itself.
+
+## Sealing
+
+- **What is sealed.** Key bundles and conversation buffers are sealed with XChaCha20-Poly1305 (`sealing.py`). Every key comes from one 32-byte root that stays in Rust (`totalreclaw_core.SealingKeyring`).
+- **Roots.** `dev` uses a public constant, so anything sealed in `dev` is readable by anyone: use made-up vaults only. `staging` and `prod` do not start until the NEAR root provider is merged.
+- **Lifecycle.** `__main__` registers the `sealing` subsystem first. It loads the root before any other subsystem starts, writes an audit row with the root's public 16-hex `root_id`, and wipes the root at shutdown.
+- **Place.** Seal every value with `aad=aad_for(table, column, row_key)`, so that it opens only in its own row and column.
+- **One root per database.** The first start writes the `root_id` into the database. A start with another root stops.
+- **Clear columns.** A column that is not sealed is not protected by the seal next to it. Take the chain and the contract from the settings and the opened bundle, never from such a column.
+
+`SealingKeyring` is newer than the `totalreclaw-core` on PyPI. Build core from `rust/totalreclaw-core`, as CI does.
+
+## Signed rows
+
+Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`, a code over every other column, with a key of the root (`rows.py`). Write these tables through `SignedRows` only. A row with a wrong code is treated as unknown, and noted once in the audit log.
+
+## MCP endpoint
+
+`POST /mcp` speaks MCP over Streamable HTTP, without sessions, in both protocol versions (2025-11-25 and 2026-07-28; `docs/specs/totalreclaw/mcp-dual-era.md` §6).
+
+- Every request needs `Authorization: Bearer <token>`, `initialize` and `server/discover` too. Without a valid token the answer is `401` with the address of the sign-in metadata. When the token cannot be checked now, the answer is `503`.
+- A `TokenResolver` (`mcp/auth.py`) turns a token into a `VaultGrant`. `StoreTokenResolver` reads the tokens of the sign-in server.
+- Tools are `ToolSpec` values, passed to `mcp_subsystem(tools=...)`. The registry checks the scope and the arguments before a tool runs, and never repeats an argument in an error.
+- `GET` and `DELETE` get `405`; a body over 1 MiB gets `413`; another `Host` or `Origin` is refused.
+- A body that is not complete after 15 seconds of waiting gets `408`, on every route. More than 8 open requests of one connection, or 128 in total, get `503`. The server itself has no time limit for request headers: the proxy in front of it must have one.
+
+## Sign-in
+
+`oauth/` is the OAuth 2.1 server for hosts that connect to `/mcp`: authorization code with PKCE (S256), public clients only.
+
+- **Clients.** `POST /oauth/register`, or the known client `grok`. Every callback is on an exact list (`oauth/policy.py`). A `client_id` is looked up as a string; the server fetches nothing.
+- **Flow.** `GET /oauth/authorize` opens a session of 10 minutes and sends the browser to the connect page (`ENCLAVE_SPA_ORIGIN`). Code issue needs the cookie of the browser that started and the one-time token of the connect page, both. Every answer to the host names this server (`iss`, RFC 9207).
+- **Tokens.** An access token lives 1 hour. A refresh token lives 90 days and is replaced at each use. A host that did not get the answer can repeat a refresh once within 60 seconds and gets the same tokens. Any other use of an old refresh token ends the connection.
+- **End.** A connection ends at the latest after `ENCLAVE_GRANT_MAX_AGE_DAYS`. `POST /oauth/revoke` with a refresh token ends it at once.
+- **Limits.** 30 refreshes per connection and hour (then `429`), 20 connections per vault (then the one unused longest ends).
+- **Storage.** Tokens and codes are stored as SHA-256, in signed rows.
+- **503.** Without the root or the database, `/mcp` and the sign-in endpoints that need it answer `503`, never `401`.
+
+## Connect page
+
+`connect.py` has the routes that the connect page of the vault app calls. The contract is `docs/specs/totalreclaw/hosted-connect.md`.
+
+- `GET /connect/{cs}/attestation` gives a quote over the one-time key of the session, `POST /connect/{cs}/complete` takes the vault's keys encrypted to that key. Only `ENCLAVE_SPA_ORIGIN` may read the answers.
+- The vault is calculated from the signing key. The chain must be the one of the environment. A bundle with the owner key needs `ENCLAVE_ALLOW_OWNER_EOA=1`.
+- The keys are stored sealed, and deleted within about 20 minutes when no connection and no open sign-in uses them.
+- `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Another environment does not start yet, because the quote of the machine is not built.
+- `tests/connect_page.py` does what the page does, for tests and local runs.
 
 ## Invariants every change must keep
 

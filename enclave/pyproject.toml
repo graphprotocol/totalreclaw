@@ -21,6 +21,8 @@ dependencies = [
     # request bodies on Streamable HTTP. <3 because a 3.x SDK is a breaking
     # change the ENC-4 endpoint must re-verify.
     "mcp>=2.4.1,<3",
+    # Checks tool arguments against their schema. Comes with mcp; named because we import it.
+    "jsonschema>=4.20,<5",
     # ASGI app + server. The SDK depends on both; these floors pin the versions
     # the scaffold was written against (Starlette 1.x: lifespan-only, no
     # on_startup/on_shutdown).

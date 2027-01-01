@@ -9,6 +9,7 @@ shutdown unwinds in reverse and closes the database.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -18,19 +19,21 @@ from typing import Any
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
+from starlette.requests import ClientDisconnect
 from starlette.routing import BaseRoute, Mount, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from totalreclaw_enclave import __version__
-from totalreclaw_enclave.deps import Deps, build_deps
+from totalreclaw_enclave.deps import Deps, NotConfiguredError, build_deps
 from totalreclaw_enclave.settings import Settings
-from totalreclaw_enclave.subsystems import Subsystem, default_subsystems
+from totalreclaw_enclave.subsystems import Subsystem
 
 # Named ``logger`` (not ``_log``): ruff's G/LOG rules only check logging calls
 # on loggers they recognise by name, so any other name silently escapes lint.
 logger = logging.getLogger("totalreclaw_enclave.web")
 
 UNMATCHED_ROUTE = "unmatched"
+BODY_DEADLINE_S = 15.0
 
 # Starlette path parameter, with optional convertor: {name} or {name:int}.
 _PATH_PARAM = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)(?::[a-zA-Z_][a-zA-Z0-9_]*)?\}")
@@ -104,6 +107,66 @@ class RequestLogMiddleware:
             )
 
 
+def _only_disconnects(exc: BaseException) -> bool:
+    """A task group wraps what its tasks raise."""
+    if isinstance(exc, BaseExceptionGroup):
+        return all(_only_disconnects(inner) for inner in exc.exceptions)
+    return isinstance(exc, ClientDisconnect)
+
+
+class BodyDeadline:
+    """Answers ``408`` when a request body is not complete in time.
+
+    The clock runs only while the app waits for the body, so a slow tool is not
+    affected. A request whose body nobody reads is not affected either.
+    """
+
+    def __init__(self, app: ASGIApp, *, seconds: float = BODY_DEADLINE_S) -> None:
+        self.app = app
+        self._seconds = seconds
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        left, complete, late, started = self._seconds, False, False, False
+
+        async def timed_receive() -> Message:
+            nonlocal left, complete, late
+            if late:
+                return {"type": "http.disconnect"}
+            if complete or started:
+                return await receive()
+            began = time.monotonic()
+            try:
+                async with asyncio.timeout(left):
+                    message = await receive()
+            except TimeoutError:
+                complete = late = True
+                # What the app sees when a client goes away; ``send`` below answers.
+                return {"type": "http.disconnect"}
+            left = max(0.0, left - (time.monotonic() - began))
+            complete = not message.get("more_body", False)
+            return message
+
+        async def late_send(message: Message) -> None:
+            nonlocal started
+            if not late:
+                started = started or message["type"] == "http.response.start"
+                await send(message)
+
+        try:
+            await self.app(scope, timed_receive, late_send)
+        except Exception as exc:
+            if not late or not _only_disconnects(exc):
+                raise
+        if late and not started:
+            logger.warning("http.request.body_late", extra={"route": route_template(scope)})
+            headers = [(b"content-type", b"text/plain"), (b"connection", b"close")]
+            await send({"type": "http.response.start", "status": 408, "headers": headers})
+            await send({"type": "http.response.body", "body": b"The request body took too long."})
+
+
 def _route_key(route: BaseRoute) -> tuple[str, frozenset[str] | None]:
     """``(path, methods)``; ``None`` methods = every method (a Mount, or a Route without ``methods``)."""
     if isinstance(route, Route):
@@ -120,10 +183,13 @@ def _methods_overlap(a: frozenset[str] | None, b: frozenset[str] | None) -> bool
 def create_app(
     settings: Settings,
     deps: Deps | None = None,
-    subsystems: Sequence[Subsystem] | None = None,
+    *,
+    subsystems: Sequence[Subsystem],
 ) -> Starlette:
     deps = deps if deps is not None else build_deps(settings)
-    chosen = tuple(subsystems) if subsystems is not None else default_subsystems()
+    if settings.env != "dev" and deps.sealer is None:
+        raise NotConfiguredError("outside ENCLAVE_ENV=dev the app needs a sealer")
+    chosen = tuple(subsystems)
 
     names = [s.name for s in chosen]
     if len(set(names)) != len(names):
@@ -162,9 +228,11 @@ def create_app(
     app = Starlette(
         debug=False,
         routes=routes,
-        middleware=[Middleware(RequestLogMiddleware)],
+        middleware=[Middleware(RequestLogMiddleware), Middleware(BodyDeadline)],
         lifespan=lifespan,
     )
+    # Starlette would redirect "/mcp/" to an address made from the Host header.
+    app.router.redirect_slashes = False
     app.state.settings = settings
     app.state.deps = deps
     return app

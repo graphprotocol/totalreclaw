@@ -13,19 +13,17 @@ from totalreclaw_enclave.db.migrations import (
     MigrationError,
     apply_migrations,
 )
-from totalreclaw_enclave.settings import STAGING_DATA_EDGE
 
-# Spec §3.1, column for column: (name, declared type, NOT NULL, PK position).
+# Every table, column for column: (name, declared type, NOT NULL, PK position).
 EXPECTED_SCHEMA: dict[str, list[tuple[str, str, int, int]]] = {
     "vaults": [
         ("vault_id", "TEXT", 1, 1),
         ("sealed_bundle", "BLOB", 1, 0),
         ("signing_kind", "TEXT", 1, 0),
-        ("chain_id", "INTEGER", 1, 0),
-        ("data_edge", "TEXT", 1, 0),
-        ("tier_cache", "TEXT", 0, 0),
         ("created_at", "INTEGER", 1, 0),
         ("last_seen_at", "INTEGER", 1, 0),
+        ("stopped_at", "INTEGER", 0, 0),
+        ("row_mac", "BLOB", 1, 0),
     ],
     "oauth_clients": [
         ("client_id", "TEXT", 1, 1),
@@ -33,6 +31,7 @@ EXPECTED_SCHEMA: dict[str, list[tuple[str, str, int, int]]] = {
         ("redirect_uris", "TEXT", 1, 0),
         ("metadata", "TEXT", 1, 0),
         ("created_at", "INTEGER", 1, 0),
+        ("last_used_at", "INTEGER", 1, 0),
     ],
     "connect_sessions": [
         ("id", "TEXT", 1, 1),
@@ -41,31 +40,57 @@ EXPECTED_SCHEMA: dict[str, list[tuple[str, str, int, int]]] = {
         ("state", "TEXT", 0, 0),
         ("code_challenge", "TEXT", 1, 0),
         ("resource", "TEXT", 1, 0),
+        ("scopes", "TEXT", 1, 0),
+        ("browser_binding_hash", "TEXT", 1, 0),
+        ("continue_token_hash", "TEXT", 0, 0),
         ("eph_pub", "BLOB", 0, 0),
         ("sealed_eph_priv", "BLOB", 0, 0),
         ("nonce", "BLOB", 0, 0),
         ("status", "TEXT", 1, 0),
         ("vault_id", "TEXT", 0, 0),
+        ("created_at", "INTEGER", 1, 0),
         ("expires_at", "INTEGER", 1, 0),
+        ("row_mac", "BLOB", 1, 0),
     ],
     "auth_codes": [
         ("code_hash", "TEXT", 1, 1),
         ("session_id", "TEXT", 1, 0),
         ("vault_id", "TEXT", 1, 0),
         ("client_id", "TEXT", 1, 0),
+        ("redirect_uri", "TEXT", 1, 0),
+        ("code_challenge", "TEXT", 1, 0),
+        ("resource", "TEXT", 1, 0),
         ("scopes", "TEXT", 1, 0),
         ("expires_at", "INTEGER", 1, 0),
         ("used", "INTEGER", 1, 0),
+        ("grant_id", "TEXT", 0, 0),
+        ("row_mac", "BLOB", 1, 0),
     ],
-    "tokens": [
-        ("token_hash", "TEXT", 1, 1),
-        ("kind", "TEXT", 1, 0),
+    "grants": [
+        ("grant_id", "TEXT", 1, 1),
         ("vault_id", "TEXT", 1, 0),
         ("client_id", "TEXT", 1, 0),
         ("scopes", "TEXT", 1, 0),
+        ("resource", "TEXT", 1, 0),
+        ("started_at", "INTEGER", 1, 0),
+        ("refresh_hash", "TEXT", 1, 0),
+        ("previous_hash", "TEXT", 0, 0),
+        ("refreshed_at", "INTEGER", 1, 0),
+        ("repeated_at", "INTEGER", 0, 0),
+        ("hour_started_at", "INTEGER", 1, 0),
+        ("hour_count", "INTEGER", 1, 0),
         ("expires_at", "INTEGER", 1, 0),
-        ("rotated_from", "TEXT", 0, 0),
+        ("ended_at", "INTEGER", 0, 0),
+        ("row_mac", "BLOB", 1, 0),
+    ],
+    "tokens": [
+        ("token_hash", "TEXT", 1, 1),
+        ("grant_id", "TEXT", 1, 0),
+        ("scopes", "TEXT", 1, 0),
+        ("created_at", "INTEGER", 1, 0),
+        ("expires_at", "INTEGER", 1, 0),
         ("revoked_at", "INTEGER", 0, 0),
+        ("row_mac", "BLOB", 1, 0),
     ],
     "conversations": [
         ("vault_id", "TEXT", 1, 1),
@@ -99,6 +124,10 @@ EXPECTED_SCHEMA: dict[str, list[tuple[str, str, int, int]]] = {
         ("ingests", "INTEGER", 1, 0),
         ("inference_tokens", "INTEGER", 1, 0),
     ],
+    "enclave_root": [
+        ("only", "INTEGER", 1, 1),
+        ("root_id", "TEXT", 1, 0),
+    ],
     "audit_log": [
         ("ts", "INTEGER", 1, 0),
         ("vault_hash", "TEXT", 0, 0),
@@ -120,13 +149,12 @@ def _schema_sql(conn: sqlite3.Connection) -> list[tuple[str, str]]:
 
 def _insert_vault(conn: sqlite3.Connection, vault_id: str) -> None:
     conn.execute(
-        "INSERT INTO vaults (vault_id, sealed_bundle, signing_kind, chain_id, data_edge, created_at, last_seen_at)"
-        " VALUES (?, ?, 'session-key', 100, ?, ?, ?)",
-        (vault_id, b"\x00opaque", STAGING_DATA_EDGE, T0, T0),
+        "INSERT INTO vaults VALUES (?, ?, 'session-key', ?, ?, NULL, zeroblob(32))",
+        (vault_id, b"\x00opaque", T0, T0),
     )
 
 
-def test_initial_schema_matches_spec_3_1_exactly(tmp_path: Path) -> None:
+def test_initial_schema_is_exactly_this(tmp_path: Path) -> None:
     conn = _connect(tmp_path / "s.sqlite3")
     assert apply_migrations(conn, now=T0) == [1]
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -199,29 +227,34 @@ def test_unpair_cascades_from_vaults(tmp_path: Path) -> None:
             (f"ing-{vault[-4:]}", vault, T0, T0),
         )
         conn.execute(
-            "INSERT INTO tokens VALUES (?, 'access', ?, 'grok', 'memory.read', ?, NULL, NULL)",
-            (vault[2:].ljust(64, "0")[:64], vault, T0 + 3600),
+            "INSERT INTO grants VALUES (?, ?, 'grok', 'memory.read', 'r', ?, ?, NULL, ?, NULL, ?, 0, ?, NULL,"
+            " zeroblob(32))",
+            (vault, vault, T0, "0" * 64, T0, T0, T0 + 3600),
         )
         conn.execute(
-            "INSERT INTO auth_codes VALUES (?, 's1', ?, 'grok', 'memory.read', ?, 0)",
+            "INSERT INTO tokens VALUES (?, ?, 'memory.read', ?, ?, NULL, zeroblob(32))",
+            (vault[2:].ljust(64, "0")[:64], vault, T0, T0 + 3600),
+        )
+        conn.execute(
+            "INSERT INTO auth_codes VALUES (?, 's1', ?, 'grok', 'u', 'cc', 'r', 'memory.read', ?, 0, NULL,"
+            " zeroblob(32))",
             (vault[2:].ljust(64, "1")[:64], vault, T0 + 60),
         )
         conn.execute("INSERT INTO usage_local VALUES (?, '2026-09', 1, 0)", (vault,))
         conn.execute(
-            "INSERT INTO connect_sessions (id, client_id, redirect_uri, code_challenge, resource, status,"
-            " vault_id, expires_at) VALUES (?, 'grok', 'https://grok.com/connectors/oauth/callback', 'cc',"
-            " 'https://enclave.totalreclaw.xyz/mcp', 'complete', ?, ?)",
-            (f"cs-{vault[-4:]}", vault, T0 + 600),
+            "INSERT INTO connect_sessions (id, client_id, redirect_uri, code_challenge, resource, scopes,"
+            " browser_binding_hash, status, vault_id, created_at, expires_at, row_mac)"
+            " VALUES (?, 'grok', 'u', 'cc', 'r', 'memory.read', ?, 'completed', ?, ?, ?, zeroblob(32))",
+            (f"cs-{vault[-4:]}", "0" * 64, vault, T0, T0 + 600),
         )
     conn.execute("INSERT INTO audit_log (ts, vault_hash, event) VALUES (?, 'abcdef0123456789', 'x.y')", (T0,))
 
     conn.execute("DELETE FROM vaults WHERE vault_id = ?", (VAULT_A,))
 
-    for table in ("conversations", "ingest_queue", "tokens", "auth_codes", "usage_local"):
+    for table in ("conversations", "ingest_queue", "grants", "auth_codes", "usage_local", "connect_sessions"):
         remaining = [r[0] for r in conn.execute(f"SELECT vault_id FROM {table}")]
         assert remaining == [VAULT_B], table
-    sessions = dict(conn.execute("SELECT id, vault_id FROM connect_sessions"))
-    assert sessions == {f"cs-{VAULT_A[-4:]}": None, f"cs-{VAULT_B[-4:]}": VAULT_B}
+    assert [r[0] for r in conn.execute("SELECT grant_id FROM tokens")] == [VAULT_B]
     assert conn.execute("SELECT count(*) FROM audit_log").fetchone()[0] == 1
 
 
@@ -230,18 +263,26 @@ def test_unpair_cascades_from_vaults(tmp_path: Path) -> None:
     [
         # vault_id must be a lowercase 0x address
         (
-            "INSERT INTO vaults VALUES (?, x'00', 'session-key', 100, 'x', NULL, 0, 0)",
+            "INSERT INTO vaults VALUES (?, x'00', 'session-key', 0, 0, NULL, zeroblob(32))",
             ("0x" + "A1" * 20,),
         ),
-        ("INSERT INTO vaults VALUES (?, x'00', 'session-key', 100, 'x', NULL, 0, 0)", ("0x1234",)),
+        ("INSERT INTO vaults VALUES (?, x'00', 'session-key', 0, 0, NULL, zeroblob(32))", ("0x1234",)),
         # signing_kind is closed
-        ("INSERT INTO vaults VALUES (?, x'00', 'mnemonic', 100, 'x', NULL, 0, 0)", (VAULT_A,)),
+        ("INSERT INTO vaults VALUES (?, x'00', 'mnemonic', 0, 0, NULL, zeroblob(32))", (VAULT_A,)),
         # STRICT: text in an INTEGER column
-        ("INSERT INTO vaults VALUES (?, x'00', 'session-key', 'gnosis', 'x', NULL, 0, 0)", (VAULT_A,)),
+        ("INSERT INTO vaults VALUES (?, x'00', 'session-key', 'now', 0, NULL, zeroblob(32))", (VAULT_A,)),
         # oauth client kind is closed
-        ("INSERT INTO oauth_clients VALUES ('c', 'static', '[]', '{}', 0)", ()),
+        ("INSERT INTO oauth_clients VALUES ('c', 'static', '[]', '{}', 0, 0)", ()),
         # token hashes are 64 hex chars
-        ("INSERT INTO tokens VALUES ('short', 'access', 'v', 'c', 's', 0, NULL, NULL)", ()),
+        (
+            "INSERT INTO tokens VALUES ('short', 'g', 's', 0, 0, NULL, zeroblob(32))",
+            (),
+        ),
+        # a signature has 32 bytes
+        (
+            "INSERT INTO tokens VALUES (?, 'g', 's', 0, 0, NULL, x'00')",
+            ("0" * 64,),
+        ),
         # usage month is YYYY-MM
         ("INSERT INTO usage_local VALUES ('v', '2026-9', 0, 0)", ()),
     ],
