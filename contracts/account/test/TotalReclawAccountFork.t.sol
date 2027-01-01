@@ -292,6 +292,7 @@ contract TotalReclawAccountForkTest is Test {
     /// @dev A report, not a check: `GAS_REPORT=true forge test --match-test gas_report -vv`.
     ///      For each operation, the smallest limits the real EntryPoint still accepts with a real
     ///      signature. What a dummy signature costs beside it is asserted by the test above.
+    /// forge-config: default.isolate = true
     function test_gas_report() public {
         vm.skip(!vm.envOr("GAS_REPORT", false));
         uint256 created = vm.snapshotState();
@@ -348,6 +349,11 @@ contract TotalReclawAccountForkTest is Test {
     {
         uint256 low = 1_000;
         high = 3_000_000;
+        // Otherwise an operation that fails for another reason would be reported as "3,000,000".
+        assertTrue(
+            _passes(op, priv, verification ? high : 2_000_000, verification ? 3_000_000 : high),
+            "the operation fails with a generous limit"
+        );
         while (high - low > 100) {
             uint256 mid = (low + high) / 2;
             if (_passes(op, priv, verification ? mid : 2_000_000, verification ? 3_000_000 : mid)) {
