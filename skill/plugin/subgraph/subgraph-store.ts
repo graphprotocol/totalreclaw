@@ -27,7 +27,7 @@ function getWasm() {
 }
 import { CONFIG, getDataEdgeAddressOverride } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
-import { rpcRequest, rpcWithRetry } from '../billing/relay.js';
+import { relayFetch, rpcRequest, rpcWithRetry } from '../billing/relay.js';
 import { SignInFailed } from '../billing/relay-login.js';
 import { refetchDataEdgeAddress } from '../billing/dataedge-refresh.js';
 import { isDataEdgeAddress } from '../billing/routing.js';
@@ -898,18 +898,22 @@ export interface BatchSubmitResult {
 }
 
 /**
- * Asks the write path whether it takes this client; sends nothing. The answer
- * is kept by `noteRelayResponse`, a failure is not the caller's business.
+ * Asks the write path whether it takes this client; sends nothing. A gas
+ * estimate with no operation: the relay looks at the client's version on it,
+ * which it does not on a price request. The answer is kept by
+ * `noteRelayResponse`; any other refusal of the empty request means nothing.
  */
 export async function probeWrites(config: SubgraphStoreConfig): Promise<void> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (config.authKeyHex) headers['Authorization'] = `Bearer ${config.authKeyHex}`;
   if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
-  await rpcWithRetry({
+  // Not `rpcWithRetry`: it would count the answer to an empty request as a refused write.
+  await relayFetch({
     url: `${config.relayUrl}/v1/bundler`,
+    method: 'POST',
     headers: buildRelayHeaders(headers),
-    method: 'pimlico_getUserOperationGasPrice',
-    params: [],
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_estimateUserOperationGas', params: [] }),
+    signal: AbortSignal.timeout(10_000),
   }).catch(() => {});
 }
 

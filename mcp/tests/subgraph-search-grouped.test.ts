@@ -7,7 +7,7 @@
 import { keyAuth } from './helpers/key-auth';
 import { searchGrouping, searchSubgraph, readActiveRowsPage, readKnownIds } from '../src/subgraph/search';
 import { resetTooOld } from '../src/subgraph/refused';
-import { SIGN_IN_UNREACHABLE, SignInFailed } from '../src/relay-login';
+import { SIGN_IN_HEADER, SIGN_IN_UNREACHABLE, SignInFailed } from '../src/relay-login';
 import { RelayRateLimited, getReadBlock, resetReadBlock, setReadBlock } from '../src/subgraph/read-block';
 import { clearReadBlock } from '../src/subgraph/read-block';
 
@@ -130,6 +130,13 @@ it('a sign-in that stands in the way: the groups are not asked again in parts', 
   const auth = { fetch: jest.fn(async () => { throw new SignInFailed(SIGN_IN_UNREACHABLE); }) };
   await expect(searchSubgraph(OWNER, TAGS, 150, RELAY, auth)).rejects.toThrow();
   // The 12 chunks are two groups, both on their way before the first failure.
+  expect(auth.fetch.mock.calls.length).toBeLessThanOrEqual(2);
+});
+
+it('the same when the sign-in answers in place of the request', async () => {
+  searchGrouping.perRequest = 6;
+  const auth = { fetch: jest.fn(async () => new Response('{}', { status: 502, headers: { [SIGN_IN_HEADER]: '1' } })) };
+  await expect(searchSubgraph(OWNER, TAGS, 150, RELAY, auth)).rejects.toThrow();
   expect(auth.fetch.mock.calls.length).toBeLessThanOrEqual(2);
 });
 

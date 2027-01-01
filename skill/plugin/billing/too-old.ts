@@ -48,19 +48,31 @@ const GUARDED = /\/v1\/(subgraph|bundler)(\?|$)/;
 
 type Path = 'subgraph' | 'bundler';
 const refusedAt: Partial<Record<Path, number>> = {};
+/** Per path, the order of its last refusal: an answer to an older request does not end it. */
+const refusalOf: Partial<Record<Path, number>> = {};
+let refusals = 0;
 
-/** Called with every answer of the relay. */
+/** Taken before a request is sent, for {@link noteRelayResponse}. */
+export const refusalsSoFar = (): number => refusals;
+
+/** Called with every answer of the relay: `sent` is the request's body. */
 export async function noteRelayResponse(
   response: { status: number; ok?: boolean; clone?: () => { json(): Promise<unknown> } },
   url: string,
+  sent?: string,
+  sentAt = refusals,
 ): Promise<void> {
   const path = GUARDED.exec(url)?.[1] as Path | undefined;
   if (!path) return;
   if (response.status === 426) {
     const body = (await response.clone?.().json().catch(() => null)) as { error_code?: unknown } | null | undefined;
-    if (body?.error_code === 'client_unsupported') refusedAt[path] = Date.now();
-  } else if (response.ok) {
-    delete refusedAt[path];
+    if (body?.error_code === 'client_unsupported') {
+      refusedAt[path] = Date.now();
+      refusalOf[path] = ++refusals;
+    }
+  } else if (response.ok && (refusalOf[path] ?? 0) <= sentAt) {
+    // A gas price answer says nothing about a write: only a UserOp body does.
+    if (path === 'subgraph' || sent?.includes('"callData"')) delete refusedAt[path];
   }
 }
 

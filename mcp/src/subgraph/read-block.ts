@@ -35,6 +35,8 @@ export class RelayReadError extends Error {
   readonly statusCode: number;
   readonly errorCode: string | null;
   readonly relayMessage: string | null;
+  /** The sign-in stood in the way: the request never left. */
+  signIn = false;
   constructor(
     statusCode: number,
     opts: { errorCode?: string | null; relayMessage?: string | null; message?: string } = {},
@@ -392,8 +394,6 @@ export class RelayReadFailed extends RelayReadError {
 
   /** Other queries of the same search got an answer: the relay is not silent. */
   answered = false;
-  /** The sign-in stood in the way: the request never left. */
-  signIn = false;
 }
 
 /** Why a read failed, in words for the user. No URL or setting names. */

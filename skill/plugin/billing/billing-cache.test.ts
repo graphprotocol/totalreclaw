@@ -503,6 +503,21 @@ function resetCache(): void {
   assertEq([readBillingCache(), billingAnswerThisMonth()?.free_writes_used], [null, 250], 'a refusal: the answer is stale, and says used up');
 }
 
+// The first hours of a month are no different: the refusal is of this month.
+{
+  const real = Date.now;
+  const now = new Date(real());
+  const justAfter = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) + 60_000;
+  Date.now = () => justAfter;
+  try {
+    writeBillingCache({ tier: 'free', free_writes_used: 10, free_writes_limit: 250, checked_at: justAfter });
+    markAllowanceUsedUp();
+    assertEq([readBillingCache(), billingAnswerThisMonth()?.free_writes_used], [null, 250], 'a refusal in the first hours of a month');
+  } finally {
+    Date.now = real;
+  }
+}
+
 // --- The answer of another account is not used ---
 {
   let account: string | null = '0xaaa';

@@ -615,6 +615,13 @@ await check('an import asks the write path first and stops at the first refusal'
   assert.match(String(blocked.error), /too old/, JSON.stringify(blocked));
   assert.equal(prompts.length, 0, 'nothing went to the model');
 
+  // The service does not look at the client's version on a price request.
+  ahead += 2 * 60 * 60_000;
+  gate = { status: 426, error_code: 'client_unsupported', method: 'eth_estimateUserOperationGas' };
+  const asked = await run();
+  assert.match(String(asked.error), /too old/, JSON.stringify(asked));
+  assert.equal(prompts.length, 0, 'found out before the model was asked');
+
   ahead += 2 * 60 * 60_000;
   gate = { status: 426, error_code: 'client_unsupported', method: 'pm_sponsorUserOperation' };
   promptsAtRefusal = undefined;

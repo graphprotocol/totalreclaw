@@ -6,7 +6,7 @@
 
 import { keyAuth } from './helpers/key-auth';
 import { searchSubgraph, sharingPayloads } from '../src/subgraph/search';
-import { relayAnswers, relayTooOld, resetTooOld } from '../src/subgraph/refused';
+import { relayAnswers, relayFetch, relayTooOld, resetTooOld } from '../src/subgraph/refused';
 import { resetReadBlock } from '../src/subgraph/read-block';
 
 const OWNER = '0xabc0000000000000000000000000000000000001';
@@ -101,6 +101,18 @@ it('a write accepted before a later 426 does not end it', async () => {
   }) as typeof fetch);
   const send = () => answers.fetch('https://relay.test/v1/bundler', { body: '{"callData":"0x"}' });
   await Promise.all([send(), send()]);
+  expect(relayTooOld()).toBe(true);
+});
+
+it('nor does an answer to a request sent before it, through relayFetch', async () => {
+  let n = 0;
+  globalThis.fetch = (async () => {
+    const first = ++n === 1;
+    await wait(first ? 30 : 5);
+    return first ? reply({}) : reply({ error_code: 'client_unsupported' }, 426);
+  }) as typeof fetch;
+  const send = () => relayFetch('https://relay.test/v1/bundler', { body: '{"callData":"0x"}' });
+  await Promise.allSettled([send(), send()]);
   expect(relayTooOld()).toBe(true);
 });
 
