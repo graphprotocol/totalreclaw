@@ -90,6 +90,9 @@ MAX_QUOTES_WAITING: Final = 32
 MAX_PROOFS_KEPT: Final = 256
 PROOF_TTL_S: Final = 600
 CHAIN_TIMEOUT_S: Final = 10.0
+# The public node also serves every write: few reads at once, and above the second number 503.
+MAX_CHAIN_READS_AT_ONCE: Final = 4
+MAX_CHAIN_READS_WAITING: Final = 16
 # A quote or collateral that takes longer counts as failed, and gives its place back.
 PROOF_TIMEOUT_S: float = 30
 _B64URL_32: Final = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -182,6 +185,37 @@ def check_vault_keys(plaintext: bytes, key: bytes, *, chain_id: int) -> VaultKey
     return VaultKeys(named.lower(), "session-key", made.encode("utf-8"))
 
 
+def keys_text(
+    server: str, session_id: str, key_address: str, account: str, chain_id: int, vault_keys: str
+) -> str:
+    """What the owner signs in the last step. Fixture ``connect-keys-signature-v1.json``."""
+    return (
+        f"totalreclaw-connect-keys-v1\nserver: {server}\nsession: {session_id}\n"
+        f"key: {key_address}\naccount: {account}\nchain: {chain_id}\n"
+        f"vault-keys-sha256: {hashlib.sha256(vault_keys.encode('utf-8')).hexdigest()}"
+    )
+
+
+def parse_signed_keys(plaintext: bytes) -> tuple[str, str]:
+    """The vault keys, as the text that was signed, and the owner's signature."""
+    try:
+        body: Any = loads_json_strict(plaintext)
+        if (
+            isinstance(body, dict)
+            and body.keys() == {"v", "vault_keys", "owner_signature"}
+            and type(body["v"]) is int
+            and body["v"] == 1
+            and isinstance(body["vault_keys"], str)
+            and isinstance(body["owner_signature"], str)
+            and _SIGNATURE.fullmatch(body["owner_signature"])
+        ):
+            body["vault_keys"].encode("utf-8")  # no lone surrogate
+            return body["vault_keys"], body["owner_signature"]
+    except (ValueError, RecursionError):
+        pass
+    raise Refused(422, "bundle_not_valid")
+
+
 def bundle_aad(vault_id: str) -> bytes:
     return aad_for("vaults", "sealed_bundle", vault_id)
 
@@ -247,6 +281,8 @@ class ConnectFlow:
         # With session keys: does this account take the key now? (account, address)
         self._key_active = key_active
         self._signatures = SignatureChecks()
+        self._chain_reads = asyncio.Semaphore(MAX_CHAIN_READS_AT_ONCE)
+        self._chain_asked = 0
         # session -> wrong codes it has sent; the oldest entry goes first
         self._tries: OrderedDict[str, int] = OrderedDict()
 
@@ -318,6 +354,7 @@ class ConnectFlow:
             except Refused as exc:
                 return exc
             self._store(conn, found, known)
+            conn.execute(f"DELETE FROM {_KEYS_TABLE} WHERE session_id = ?", (session_id,))  # in the bundle
             if invited is not None:
                 invitations.use_up(conn, invited)
                 invited_as = self._audit.vault_hash(found.vault_id)
@@ -334,21 +371,50 @@ class ConnectFlow:
     async def _checked_on_chain(
         self, session_id: str, envelope: dict[str, str], key_active: Callable[[str, str], Awaitable[bool]]
     ) -> VaultKeys:
-        def tx(conn: sqlite3.Connection) -> tuple[VaultKeys, str] | Refused:
+        """The keys, if the owner signed them for this sign-in and the account takes
+        its key. Everything that can refuse comes before the chain is asked."""
+
+        def opened(conn: sqlite3.Connection) -> tuple[VaultKeys, str, str, str] | Refused:
             try:
-                keys = self._open_envelope(conn, session_id, envelope)
+                plaintext = self._plaintext(conn, session_id, envelope)
+                key = self._stored_key(conn, session_id)
+                if key is None:
+                    raise Refused(400, "no_attestation_yet")
+                vault_keys, signature = parse_signed_keys(plaintext)
+                keys = check_vault_keys(vault_keys.encode("utf-8"), key, chain_id=self._chain_id)
             except Refused as exc:
                 return exc
-            key = self._stored_key(conn, session_id)
-            assert key is not None  # the envelope was opened with it
-            return keys, str(Account.from_key(key).address).lower()
+            address = str(Account.from_key(key).address).lower()
+            text = keys_text(self._host, session_id, address, keys.vault_id, self._chain_id, vault_keys)
+            return keys, address, text, signature
 
-        keys, address = _raised(await self._db.run(tx))
+        keys, address, text, signature = _raised(await self._db.run(opened))
+        # Before anything is said about the account: did its owner send this?
+        signer = await self._signatures.signer(text, signature, most=MAX_CHECKS_WAITING)
+        if signer is None or str(totalreclaw_core.smart_account_address(signer)).lower() != keys.vault_id:
+            raise Refused(403, "not_signed_by_the_owner")
+
+        def may(conn: sqlite3.Connection) -> Refused | None:
+            try:
+                self._may_store(conn, session_id, keys)
+            except Refused as exc:
+                return exc
+            return None
+
+        refused = await self._db.run(may)
+        if refused is not None:
+            raise refused
+        if self._chain_asked >= MAX_CHAIN_READS_WAITING:
+            raise Refused(503, "busy")
+        self._chain_asked += 1
         try:
-            active = await key_active(keys.vault_id, address)
+            async with self._chain_reads:
+                active = await key_active(keys.vault_id, address)
         except Exception as exc:
             logger.warning("connect.chain_unreachable", extra={"error": type(exc).__name__})
             raise Refused(503, "chain_unreachable") from None
+        finally:
+            self._chain_asked -= 1
         if not active:
             raise Refused(409, "key_not_on_chain")
         return keys
@@ -356,16 +422,20 @@ class ConnectFlow:
     def _open_envelope(
         self, conn: sqlite3.Connection, session_id: str, envelope: dict[str, str]
     ) -> VaultKeys:
-        """The keys in ``envelope``. Writes nothing."""
+        """The bundle with the owner's key in ``envelope``. Writes nothing."""
+        plaintext = self._plaintext(conn, session_id, envelope)
+        return check_bundle(plaintext, chain_id=self._chain_id, allow_owner_eoa=self._allow_owner_eoa)
+
+    def _plaintext(self, conn: sqlite3.Connection, session_id: str, envelope: dict[str, str]) -> bytes:
+        """What the page sealed to this sign-in. Writes nothing."""
         row = self._open_session(conn, session_id)
         if row["status"] != SESSION_PENDING:
             raise Refused(409, "already_connected")
-        session_key = self._stored_key(conn, session_id) if self._key_active is not None else None
-        if row["sealed_eph_priv"] is None or (self._key_active is not None and session_key is None):
+        if row["sealed_eph_priv"] is None:
             raise Refused(400, "no_attestation_yet")
         key = self._sealer.open_for_instance(bytes(row["sealed_eph_priv"]), aad=_key_aad(session_id))
         try:
-            plaintext = decrypt_pairing_payload(
+            return decrypt_pairing_payload(
                 key.decode("ascii"),
                 envelope["client_pubkey"],
                 session_id,
@@ -374,9 +444,6 @@ class ConnectFlow:
             )
         except Exception:
             raise Refused(400, "not_readable") from None
-        if session_key is not None:
-            return check_vault_keys(plaintext, session_key, chain_id=self._chain_id)
-        return check_bundle(plaintext, chain_id=self._chain_id, allow_owner_eoa=self._allow_owner_eoa)
 
     def _may_store(
         self, conn: sqlite3.Connection, session_id: str, keys: VaultKeys

@@ -7,16 +7,21 @@ import hashlib
 import json
 from base64 import urlsafe_b64decode
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
+import totalreclaw_core
+from eth_account import Account
+from eth_account.messages import encode_defunct
 from starlette.testclient import TestClient
 
 from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, envelope
-from tests.test_invitations import new_session, said
+from tests.test_invitations import HOST, key_of, new_session, said
 from tests.test_oauth_flow import build_oauth_app
 from totalreclaw_enclave import connect as connect_module
 from totalreclaw_enclave.clock import FixedClock
+from totalreclaw_enclave.connect import keys_text, parse_signed_keys, signer_of
 from totalreclaw_enclave.settings import Settings
 
 
@@ -26,8 +31,10 @@ class Chain:
     def __init__(self) -> None:
         self.added: set[tuple[str, str]] = set()
         self.broken = False
+        self.asked = 0
 
     async def active(self, http: Any, account: str, key: str, chain_id: int, data_edge: str) -> bool:
+        self.asked += 1
         if self.broken:
             raise RuntimeError("no answer")
         return (account, key) in self.added
@@ -42,7 +49,7 @@ def chain(monkeypatch: pytest.MonkeyPatch) -> Chain:
 
 @pytest.fixture
 def client(dev_settings: Settings, clock: FixedClock, chain: Chain) -> Iterator[TestClient]:
-    settings = dataclasses.replace(dev_settings, session_keys=True)
+    settings = dataclasses.replace(dev_settings, session_keys=True, max_vaults=1)
     with TestClient(
         build_oauth_app(settings, clock), base_url=settings.public_url, follow_redirects=False
     ) as http:
@@ -67,6 +74,24 @@ def vault_keys(phrase: str) -> dict[str, Any]:
 
 def offer_of(client: TestClient, session_id: str) -> dict[str, Any]:
     return dict(client.get(f"/connect/{session_id}/attestation").json())
+
+
+def signed(
+    client: TestClient, session: tuple[str, str], keys: dict[str, Any], owner: str = PHRASE_A, **other: Any
+) -> dict[str, Any]:
+    """What the page seals: the vault keys and the owner's signature over them."""
+    session_id = session[0]
+    vault_keys = json.dumps(keys)
+    text = keys_text(
+        other.get("server", HOST),
+        other.get("for_sign_in", session_id),
+        other.get("key", offer_of(client, session_id)["session_key"]),
+        keys["account"]["smart_account"].lower(),
+        100,
+        other.get("text_of", vault_keys),
+    )
+    signature = Account.sign_message(encode_defunct(text=text), key_of(owner)).signature
+    return {"v": 1, "vault_keys": vault_keys, "owner_signature": "0x" + bytes(signature).hex()}
 
 
 def send(client: TestClient, session: tuple[str, str], plaintext: dict[str, Any], kind: str) -> Any:
@@ -100,19 +125,32 @@ def test_keys_are_stored_only_when_the_account_has_the_key(client: TestClient, c
     session = new_session(client)
     keys, account = vault_keys(PHRASE_A), account_of(PHRASE_A)
     address = offer_of(client, session[0])["session_key"]
-    assert said(send(client, session, keys, "vault-keys-v1")) == (409, "key_not_on_chain")
+    sealed = signed(client, session, keys)
+    assert said(send(client, session, sealed, "vault-keys-v1")) == (
+        409,
+        "key_not_on_chain",
+    )
     chain.broken = True
-    assert said(send(client, session, keys, "vault-keys-v1")) == (503, "chain_unreachable")
+    assert said(send(client, session, sealed, "vault-keys-v1")) == (
+        503,
+        "chain_unreachable",
+    )
     chain.broken = False
     chain.added.add((account_of(PHRASE_B), address))  # added to another account
-    assert said(send(client, session, keys, "vault-keys-v1")) == (409, "key_not_on_chain")
+    assert said(send(client, session, sealed, "vault-keys-v1")) == (
+        409,
+        "key_not_on_chain",
+    )
     assert stored(client) == []
     chain.added.add((account, address))
-    done = send(client, session, keys, "vault-keys-v1")
+    done = send(client, session, sealed, "vault-keys-v1")
     assert done.status_code == 200 and done.json()["continue_token"]
     [row] = stored(client)
     assert row["vault_id"] == account and row["signing_kind"] == "session-key"
-    assert said(send(client, session, keys, "vault-keys-v1")) == (409, "already_connected")
+    assert said(send(client, session, sealed, "vault-keys-v1")) == (
+        409,
+        "already_connected",
+    )
 
 
 def test_a_key_that_can_sign_is_not_taken(client: TestClient, chain: Chain) -> None:
@@ -128,3 +166,52 @@ def test_without_the_setting_nothing_changes(dev_settings: Settings, clock: Fixe
     with TestClient(app, base_url=dev_settings.public_url, follow_redirects=False) as http:
         session_id, _ = new_session(http)
         assert "session_key" not in offer_of(http, session_id)
+
+
+def test_only_the_owner_can_send_the_keys_of_an_account(client: TestClient, chain: Chain) -> None:
+    session = new_session(client)
+    keys, account = vault_keys(PHRASE_A), account_of(PHRASE_A)
+    chain.added.add((account, offer_of(client, session[0])["session_key"]))
+    asked_before = chain.asked
+    not_the_owner = (403, "not_signed_by_the_owner")
+    wrong = [
+        signed(client, session, keys, owner=PHRASE_B),
+        signed(client, session, keys, server="other.example.test"),
+        signed(client, session, keys, for_sign_in=new_session(client)[0]),
+        signed(client, session, keys, key="0x" + "11" * 20),
+        signed(client, session, keys, text_of=json.dumps(vault_keys(PHRASE_B))),
+    ]
+    for plaintext in wrong:
+        assert said(send(client, session, plaintext, "vault-keys-v1")) == not_the_owner
+    assert said(send(client, session, keys, "vault-keys-v1")) == (422, "bundle_not_valid")
+    assert stored(client) == [] and chain.asked == asked_before
+
+
+def test_a_server_that_is_full_does_not_ask_the_chain(client: TestClient, chain: Chain) -> None:
+    for phrase in (PHRASE_A, PHRASE_B):
+        session = new_session(client)
+        keys = vault_keys(phrase)
+        chain.added.add((account_of(phrase), offer_of(client, session[0])["session_key"]))
+        answer = send(client, session, signed(client, session, keys, owner=phrase), "vault-keys-v1")
+        assert said(answer) == ((200, None) if phrase == PHRASE_A else (503, "full"))
+    assert chain.asked == 1
+    db = client.app.state.deps.db  # type: ignore[attr-defined]
+    left = client.portal.call(db.fetchall, "SELECT * FROM connect_session_keys")  # type: ignore[union-attr]
+    assert len(left) == 1  # the stored sign-in keeps no key of its own
+
+
+def test_the_shared_vector_of_the_signature() -> None:
+    path = Path(__file__).parents[2] / "tests/parity/fixtures/connect-keys-signature-v1.json"
+    v = json.loads(path.read_text())
+    text = keys_text(
+        v["server"],
+        v["session"],
+        v["session_key"],
+        v["smart_account"].lower(),
+        v["chain_id"],
+        v["vault_keys"],
+    )
+    assert text == v["text"]
+    assert signer_of(text, v["signature"]) == v["owner"]
+    assert parse_signed_keys(v["plaintext"].encode()) == (v["vault_keys"], v["signature"])
+    assert str(totalreclaw_core.smart_account_address(v["owner"])).lower() == v["smart_account"].lower()
