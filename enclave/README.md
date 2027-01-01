@@ -112,7 +112,9 @@ bytes on. A new address that the service needs must be added there, and that cha
 crates and the embedding model are fixed by hash, and the image starts without a download. The workflow
 `enclave-image.yml` builds it on two machines and compares the digests, runs the tests with the packages of the image,
 and starts it from the measured file against a fake machine, with a test certificate server and a
-stand-in for the gateway (`image/try.sh`, `image/try_front.py`). It uploads nothing.
+stand-in for the gateway (`image/try.sh`, `image/try_front.py`). It uploads nothing by itself.
+
+**Upload.** Only with the repository variable `ENCLAVE_IMAGE` set to a name such as `ghcr.io/<owner>/<image>`, and only when somebody runs the workflow by hand on `hosted`. A job of its own, which builds nothing, then uploads the file that both machines built alike, with the commit as its tag (`image/upload.sh`). It compares the digest before and after. `image/try_upload.sh` tries this with a registry on the same computer.
 An upload must keep the digest: copy the file as it is (`skopeo copy oci-archive:…`), because `docker push` may pack it again.
 
 To take newer packages, run the command at the top of `image/run.lock` or `image/build.lock`.

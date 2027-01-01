@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import importlib
+import re
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 import totalreclaw_enclave
 
@@ -41,3 +44,41 @@ def test_never_uploadable_to_pypi() -> None:
 @pytest.mark.parametrize("module", ["mcp.server", "starlette", "uvicorn", "totalreclaw", "totalreclaw_core"])
 def test_runtime_dependencies_import(module: str) -> None:
     importlib.import_module(module)
+
+
+def _image_workflow() -> dict[str, Any]:
+    text = (PYPROJECT.parents[1] / ".github/workflows/enclave-image.yml").read_text()
+    return yaml.load(text, Loader=yaml.BaseLoader)  # noqa: S506 - strings only; "on" stays "on"
+
+
+def test_the_image_workflow_runs_known_actions_only() -> None:
+    jobs = _image_workflow()["jobs"].values()
+    used = [step["uses"] for job in jobs for step in job["steps"] if "uses" in step]
+    assert used
+    for action in used:
+        assert re.fullmatch(r"actions/[a-z-]+@[0-9a-f]{40}", action), f"{action}: name its commit"
+
+
+def test_only_the_upload_by_hand_may_write() -> None:
+    workflow = _image_workflow()
+    assert workflow["permissions"] == {}
+    assert "pull_request_target" not in workflow["on"] and "workflow_run" not in workflow["on"]
+    jobs = workflow["jobs"]
+    assert {name: job["permissions"] for name, job in jobs.items()} == {
+        "build": {"contents": "read"},
+        "same-digest": {},
+        "upload": {"contents": "read", "packages": "write"},
+    }
+    upload = jobs["upload"]
+    assert sorted(upload["needs"]) == ["build", "same-digest"]
+    assert upload["if"].split(" && ") == [
+        "github.event_name == 'workflow_dispatch'",
+        "github.ref == 'refs/heads/hosted'",
+        "vars.ENCLAVE_IMAGE != ''",  # not set: nothing is uploaded
+    ]
+    # The image leaves the build job in the same case only.
+    (kept,) = [step for step in jobs["build"]["steps"] if "upload-artifact" in step.get("uses", "")]
+    assert kept["if"] == "matrix.copy == 'first' && " + upload["if"]
+    # The token is in one step, and that job builds nothing.
+    assert [step["name"] for step in upload["steps"] if "github.token" in str(step)] == ["Upload"]
+    assert "build.sh" not in str(upload)
