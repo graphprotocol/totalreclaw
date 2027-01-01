@@ -277,18 +277,25 @@ class AccountNotSettledError(RuntimeError):
     """A write of this account is not settled, so it cannot be dropped."""
 
 
-def drop_account(sender: str) -> None:
+def drop_account(sender: str, *, give_up: bool = False) -> Optional[str]:
     """Remove the account *sender* from the module maps. For a process that
     serves several vaults.
 
-    Call it after the account's client is closed and when no call of the
-    account is running. Before the close, settle sent writes with
+    Call it after the account's client is closed, when no call of that client
+    is running (the caller counts its open calls), and from the event loop that
+    ran them. Before the close, settle sent writes with
     :func:`settle_pending_writes` until :func:`pending_records` is empty.
 
     Raises :class:`AccountNotSettledError`, and removes nothing, while a write
     or a forget of the account is under way, a sent write has not been seen on
     chain (unless it is older than :data:`STALE_MAX_AGE_S` and stale), or a
-    forget or a queued fact is not saved to disk."""
+    forget or a queued fact is not saved to disk.
+
+    ``give_up=True`` is for an account that is going away (unpaired, revoked):
+    it removes the account also with sent writes not seen on chain and with
+    unsaved forgets or queued facts, and so lets go of the client and its keys.
+    It still raises while a write or forget is under way. Returns what was
+    given up, in words, or ``None``."""
     from . import forget_guard, forget_op, local_files  # they import this module
 
     pending_store = sys.modules.get(__package__ + ".agent.pending_store")
@@ -305,12 +312,16 @@ def drop_account(sender: str) -> None:
             if _now() - rec.accepted_at > STALE_MAX_AGE_S:
                 logger.error("a stale write is no longer tracked (facts %s)", rec.fact_ids)
                 _drop_record(_stale, key, rec)
-        if pending_records(key):
-            raise AccountNotSettledError("a write of this account is not settled")
-        if forget_guard.account_unwritten(key):
-            raise AccountNotSettledError("a forget of this account is not saved")
-        if pending_store is not None and pending_store.account_unsaved(key):
-            raise AccountNotSettledError("a queued fact of this account is not saved")
+        sent = bool(pending_records(key))
+        forget = forget_guard.account_unwritten(key)
+        queued = pending_store is not None and pending_store.account_unsaved(key)
+        if not give_up:
+            if sent:
+                raise AccountNotSettledError("a write of this account is not settled")
+            if forget:
+                raise AccountNotSettledError("a forget of this account is not saved")
+            if queued:
+                raise AccountNotSettledError("a queued fact of this account is not saved")
         _sender_submission_locks.pop(key, None)
         for table in (_pending, _stale, _landed_floor, _DATA_EDGE_REFRESHERS):
             table.pop(key, None)
@@ -320,6 +331,12 @@ def drop_account(sender: str) -> None:
         forget_guard.drop_account(key)
         forget_op.drop_account(key)
         local_files.drop_account(key)  # last: the others ask it for the paths
+    given_up = []
+    if sent:
+        given_up.append("a last write may still land")
+    if forget or queued:
+        given_up.append("a forget or a queued fact that was not saved is lost")
+    return "; ".join(given_up) or None
 
 
 def _reset_sender_locks_for_tests() -> None:
