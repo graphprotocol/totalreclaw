@@ -87,6 +87,7 @@ account is never on it.
 | 200 `{"v":1,"continue_token":"<base64url, 32 bytes>"}` | taken |
 | 409 | this session is already connected |
 | 404, 410 | no such session |
+| 503 `{"error":"full"}` | the server takes no more vaults now |
 | other | refused |
 
 The page registers the account with the relay (`POST /v1/register`, best effort)
@@ -121,9 +122,8 @@ The browser goes to
 ## Connected assistants
 
 Settings lists the connections of a vault and ends them. The server knows a
-vault's connections by its owner address: `signing.address` in the bundle,
-while the bundle carries the owner key. With a session key that field is the
-session key's address, and the server needs the owner's address another way.
+vault by its account and computes the account from `owner`, so this does not
+depend on which key the bundle carries.
 
 Known limit: Settings does not check the server's proof before it talks to it,
 so what it shows is the server's word. The owner key stays in the browser. To
@@ -134,15 +134,17 @@ the `Authorization` header and `DELETE`.
 | Request | Answer |
 |---|---|
 | `POST /connections/challenge` `{}` | 200 `{"v":1,"nonce":"<base64url, 22 to 64 characters, one use, 5 minutes>"}` |
-| `POST /connections/session` `{"v":1,"owner":"0x…","nonce":"…","signature":"0x…"}` | 200 `{"v":1,"token":"<base64url>","expires_in":300}`, else 401 |
-| `GET /connections` with `Authorization: Bearer <token>` | 200 `{"connections":[{"id":"…","assistant":"grok","connected_at":<unix seconds>}]}`, else 401 |
+| `POST /connections/session` `{"v":1,"owner":"0x…","nonce":"…","signature":"0x…"}` | 200 `{"v":1,"token":"<base64url>","expires_in":300}`, else 401; 503 `{"error":"busy"}`: try again in a moment |
+| `GET /connections` with `Authorization: Bearer <token>` | 200 `{"connections":[{"id":"…","assistant":"grok","connected_at":<unix seconds>,"last_used_at":<unix seconds>}]}`, newest first, else 401 |
 | `DELETE /connections/<id>` with the same header | 204; 404 if it is gone; else 401 |
 
+When a nonce was used for a vault, every older one is void for it.
+
 `id` is 1 to 64 characters of base64url, `token` 22 to 64. Each `id` is listed
-once; `connected_at` is in seconds. A delete that worked answers 204, no other
+once; the times are in seconds. A delete that worked answers 204, no other
 2xx. The signature is `0x` + r, s, v of the
 EIP-191 `personal_sign` of exactly these four lines, with `owner` in lowercase
-and `server` the server's host name:
+and `server` the `host` of the link, with its port if it has one:
 
     totalreclaw-connections-v1
     server: <host>
@@ -159,3 +161,29 @@ The server must:
 - end every token of a connection that is ended, and delete the vault's stored
   keys when its last connection ends, also when that happens by age (90 days at
   most).
+
+## The operator
+
+The operator of the service can stop one vault: its connections end, its keys
+are deleted and it cannot connect until the stop is lifted. The operator gets no
+keys and no memories by it. The app does not use these routes, and no page may
+read their answers.
+
+1. `POST /operator/challenge` `{}` answers `{"v":1,"nonce"}`.
+2. `POST /operator` with `{"v":1,"action","account","nonce","signature"}`;
+   `action` is `stop` or `resume`. The signature (EIP-191, hex, 65 bytes, the
+   operator's key) is over these lines, joined by a newline, with the host as in
+   the link and the account in lower case:
+
+   ```
+   totalreclaw-operator-v1
+   server: <host>
+   action: <stop or resume>
+   account: <0x…>
+   nonce: <nonce>
+   ```
+
+   Answers: `{"stopped":true,"ended":<number>}` and `{"stopped":false}`.
+
+A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
+`not_signed_by_the_operator`. 503 `busy`: try again in a moment.

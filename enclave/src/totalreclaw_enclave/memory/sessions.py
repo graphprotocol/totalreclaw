@@ -6,8 +6,8 @@ was written a moment ago must be known to all of them. A session ends when it wa
 not used for ``IDLE_S``, or when the vault has no keys any more, is stopped or was
 connected again. Then the client is closed and what the client library holds for
 the account is dropped. That waits while a write is not settled: its outcome is
-known only here. A vault whose keys are deleted does not wait: a call that runs
-ends, and then nothing of the vault stays.
+known only here. A vault whose keys are deleted does not wait: no new call gets the
+session, a call that runs ends, and then nothing of the vault stays.
 """
 
 from __future__ import annotations
@@ -43,13 +43,16 @@ IDLE_S: Final = 30 * 60
 PLAN_TTL_S: Final = 2 * 3600
 WRITE_WAIT_S: Final = 20.0
 CLOSE_WAIT_S: Final = 15.0
-# How long one round waits for the open writes of a vault; the next round goes on.
-END_WAIT_S: Final = 30.0
+# How long one round waits for the open writes of a vault; the next round goes on. Longer than the
+# client library takes to prepare a lost write again: one that is cut off there is not tried again.
+END_WAIT_S: Final = 75.0
 # A call goes on when its host hangs up, so the limit of the endpoint does not count it any more.
 MAX_CALLS: Final = 24
+# Sessions whose keys are deleted and that wait for their last call. Above it no new one starts.
+MAX_ENDING: Final = 4
 
 NOT_CONNECTED: Final = "This vault is not connected any more. The user can connect TotalReclaw again in the settings of this app."
-TOO_MANY: Final = "Too many requests for this vault are running. Try again in a minute."
+TOO_MANY: Final = "Too many requests are running. Try again in a minute."
 BUSY: Final = "Nothing was changed: another change to this vault is still running. Try again in a minute."
 
 
@@ -61,6 +64,7 @@ class VaultSession:
         self.client = client
         self.sealed = sealed  # what it was made from
         self.users = 0
+        self.ending = False  # the keys are deleted
         self.last_used = clock.now()
         self._clock = clock
         self._embedder = embedder
@@ -111,6 +115,7 @@ class Sessions:
         self._open: dict[str, VaultSession] = {}
         self._starting = asyncio.Lock()
         self._folders = settings.db_path.parent / "vaults"
+        self._ends: set[asyncio.Task[None]] = set()
 
     @contextlib.asynccontextmanager
     async def use(self, vault_id: str) -> AsyncIterator[VaultSession]:
@@ -119,6 +124,8 @@ class Sessions:
             async with self._starting:
                 session = self._open.get(vault_id) or await self._start(vault_id)
         # Nothing waits between the lookup and this, so the session cannot end in between.
+        if session.ending:
+            raise ToolError(BUSY)
         if session.users >= MAX_CALLS:
             raise ToolError(TOO_MANY)
         session.users += 1
@@ -127,6 +134,25 @@ class Sessions:
         finally:
             session.users -= 1
             session.last_used = self._deps.clock.now()
+            if session.ending:
+                self._end_soon(session)
+
+    def close_vault(self, vault_id: str) -> None:
+        """The keys of this vault are deleted: its session ends with the last call that runs."""
+        session = self._open.get(vault_id)
+        if session is not None:
+            session.ending = True
+            self._end_soon(session)
+
+    def _end_soon(self, session: VaultSession) -> None:
+        task = asyncio.create_task(self._end_removed(session))
+        self._ends.add(task)
+        task.add_done_callback(self._ends.discard)
+
+    async def _end_removed(self, session: VaultSession) -> None:
+        await self._end_in_time(session)
+        with self._one_vault():
+            await self._delete_folders()
 
     async def _sealed(self, vault_id: str) -> bytes | None:
         """The sealed keys of a vault that may be used."""
@@ -138,6 +164,8 @@ class Sessions:
         return await self._deps.db.run(read) or None
 
     async def _start(self, vault_id: str) -> VaultSession:
+        if sum(session.ending for session in self._open.values()) >= MAX_ENDING:
+            raise ToolError(TOO_MANY)
         sealed = await self._sealed(vault_id)
         if sealed is None:
             raise ToolError(NOT_CONNECTED)
@@ -167,12 +195,13 @@ class Sessions:
             with self._one_vault():
                 sealed = await self._sealed(session.vault_id)
                 if sealed is None:
+                    session.ending = True
                     gone.append(session)
                 elif sealed != session.sealed or self._deps.clock.now() - session.last_used >= IDLE_S:
                     unused.append(session)
         # First the ones that wait for no write.
-        await asyncio.gather(*(self._end_in_time(session, give_up=True) for session in gone))
-        await asyncio.gather(*(self._end_in_time(session, give_up=False) for session in unused))
+        await asyncio.gather(*(self._end_in_time(session) for session in gone))
+        await asyncio.gather(*(self._end_in_time(session) for session in unused))
         await self._delete_folders()
 
     @contextlib.contextmanager
@@ -182,16 +211,16 @@ class Sessions:
         except Exception:
             logger.warning("memory.session.sweep_failed", exc_info=True)
 
-    async def _end_in_time(self, session: VaultSession, *, give_up: bool) -> None:
+    async def _end_in_time(self, session: VaultSession) -> None:
         with self._one_vault():
             async with asyncio.timeout(END_WAIT_S):
-                await self._end(session, give_up=give_up)
+                await self._end(session)
 
-    async def _end(self, session: VaultSession, *, give_up: bool = False) -> None:
+    async def _end(self, session: VaultSession) -> None:
         if session.users or session._writing.locked():
             return
         async with session._writing:  # a write of a call that comes now waits for what is sent again here
-            if not give_up:
+            if not session.ending:
                 try:
                     await asyncio.to_thread(
                         session.client.forget_ledger.entries
@@ -204,7 +233,7 @@ class Sessions:
         if session.users or self._open.get(session.vault_id) is not session:
             return
         try:
-            given_up = drop_account(session.vault_id, give_up=give_up)
+            given_up = drop_account(session.vault_id, give_up=session.ending)
         except AccountNotSettledError:
             return  # the next round tries again
         del self._open[session.vault_id]
@@ -235,7 +264,9 @@ class Sessions:
     async def close(self) -> None:
         """At the end of the service: settle what can be settled in ``CLOSE_WAIT_S``, then close all."""
         sessions: list[VaultSession] = list(self._open.values())
-        ending: Any = asyncio.gather(*(self._end(session) for session in sessions), return_exceptions=True)
+        ending: Any = asyncio.gather(
+            *self._ends, *(self._end(session) for session in sessions), return_exceptions=True
+        )
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(ending, CLOSE_WAIT_S)
         for session in list(self._open.values()):

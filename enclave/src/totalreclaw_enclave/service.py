@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from starlette.applications import Starlette
 
 from totalreclaw_enclave.connect import connect_subsystem
+from totalreclaw_enclave.connections import connections_subsystem
 from totalreclaw_enclave.deps import build_deps
 from totalreclaw_enclave.sealing import EnclaveSealer, sealing_subsystem
 from totalreclaw_enclave.subsystems import default_subsystems
@@ -28,5 +29,10 @@ def service_app(
         settings, clock=clock, root_provider=root_provider, sealer=sealer, vault_hasher=sealer.vault_hash
     )
     # Sealing first: every later lifespan finds the root loaded.
-    parts = (sealing_subsystem(sealer), *default_subsystems(), connect_subsystem(attestor))
+    parts = (
+        sealing_subsystem(sealer),
+        *default_subsystems(),
+        connect_subsystem(attestor),
+        connections_subsystem(),
+    )
     return create_app(settings, deps, subsystems=parts)

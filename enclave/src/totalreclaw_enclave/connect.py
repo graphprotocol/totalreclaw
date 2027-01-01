@@ -156,6 +156,7 @@ class ConnectFlow:
         *,
         chain_id: int,
         allow_owner_eoa: bool,
+        max_vaults: int,
     ) -> None:
         self._db = db
         self._clock = clock
@@ -165,6 +166,7 @@ class ConnectFlow:
         self._audit = audit
         self._chain_id = chain_id
         self._allow_owner_eoa = allow_owner_eoa
+        self._max_vaults = max_vaults
 
     def _open_session(self, conn: sqlite3.Connection, session_id: str) -> Row:
         row = self._rows.read_one(conn, SESSIONS, session_id) if SESSION_ID_RE.fullmatch(session_id) else None
@@ -244,6 +246,10 @@ class ConnectFlow:
         # A row that this server did not write: nobody can tell whether it was a stop.
         if known["stopped_at"] is not None if known is not None else stored is not None:
             raise Refused(403, "vault_stopped")
+        if known is None:
+            [count] = conn.execute("SELECT count(*) FROM vaults WHERE sealed_bundle <> x''").fetchone()
+            if count >= self._max_vaults:
+                raise Refused(503, "full")
         return keys, known
 
     def _store(self, conn: sqlite3.Connection, keys: VaultKeys, known: Row | None) -> None:
@@ -328,7 +334,7 @@ def parse_envelope(raw: bytes) -> dict[str, str]:
     return {name: body[name] for name in shapes}
 
 
-def _answers(endpoint: Callable[[Request], Any]) -> Endpoint:
+def answers(endpoint: Callable[[Request], Any]) -> Endpoint:
     async def answered(request: Request) -> Response:
         try:
             result: Response = await endpoint(request)
@@ -345,14 +351,14 @@ def _answers(endpoint: Callable[[Request], Any]) -> Endpoint:
     return answered
 
 
-def _page_route(path: str, endpoint: Callable[[Request], Any], methods: Iterable[str], origin: str) -> Route:
+def page_route(path: str, endpoint: Callable[[Request], Any], methods: Iterable[str], origin: str) -> Route:
     """A route that scripts of the connect page, and of no other origin, may read."""
-    inner = oauth_route(path, _answers(endpoint), methods=methods)
+    inner = oauth_route(path, answers(endpoint), methods=methods)
     app = CORSMiddleware(
         inner.handle,
         allow_origins=[origin],
         allow_methods=list(methods),
-        allow_headers=["content-type"],
+        allow_headers=["authorization", "content-type"],
         max_age=600,
     )
     return Route(path, app, methods=[*methods, "OPTIONS"])
@@ -413,9 +419,9 @@ def _routes(
 
     page = settings.spa_origin
     return [
-        _page_route("/connect/{cs}/attestation", attestation, ["GET"], page),
-        _page_route("/connect/{cs}/collateral", collateral, ["GET"], page),
-        _page_route("/connect/{cs}/complete", complete, ["POST"], page),
+        page_route("/connect/{cs}/attestation", attestation, ["GET"], page),
+        page_route("/connect/{cs}/collateral", collateral, ["GET"], page),
+        page_route("/connect/{cs}/complete", complete, ["POST"], page),
         oauth_route(AUTHORIZE_CONTINUE_PATH, go_back, methods=["GET"]),
     ]
 
@@ -433,6 +439,7 @@ def connect_flow(deps: Deps) -> tuple[ConnectFlow, ConnectSessions]:
         deps.audit,
         chain_id=deps.settings.chain_id,
         allow_owner_eoa=deps.settings.allow_owner_eoa,
+        max_vaults=deps.settings.max_vaults,
     )
     return flow, sessions
 

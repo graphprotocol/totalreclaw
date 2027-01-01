@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -23,11 +24,13 @@ from totalreclaw.relay import RelayClientTooOld
 from tests.connect_page import PHRASE_A, PHRASE_B
 from tests.fake_relay import FakeRelay, account_of, word_vector
 from tests.memory_support import Host
+from tests.support import T0
 from tests.test_connect import rows
+from tests.test_connections import listed, signed_in
 from totalreclaw_enclave import memory
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.logs import configure_logging
-from totalreclaw_enclave.mcp.registry import ToolCall
+from totalreclaw_enclave.mcp.registry import ToolCall, ToolError
 from totalreclaw_enclave.memory.answers import FAILED, NOT_SENT, OUT_OF_SERVICE
 from totalreclaw_enclave.memory.sessions import IDLE_S, MAX_CALLS, TOO_MANY
 from totalreclaw_enclave.memory.tools import MemoryTools
@@ -199,6 +202,8 @@ def test_status_and_upgrade(host: Host, relay: FakeRelay) -> None:
         250,
     )
     assert status["account"].lower() == A
+    today = time.strftime("%Y-%m-%d", time.gmtime(T0))
+    assert status["connections"] == [{"since": today, "last_used": today}]
     assert host.call("upgrade")["checkout_url"].startswith("https://checkout.stripe.example/")
     relay.plan[A] = "pro"
     assert host.call("upgrade")["already_pro"] is True
@@ -620,3 +625,66 @@ def test_a_connection_that_may_only_write_sees_no_stored_text(host: Host, server
     assert near["possible_duplicate"] is True and "replaces=" in near["reason"]
     assert "Lisbon" not in json.dumps([answer, near])
     assert "Lisbon" in json.dumps(host.save("User lives in Lisbon now"))
+
+
+def eventually(check: Callable[[], bool]) -> None:
+    until = time.monotonic() + 5
+    while not check():
+        assert time.monotonic() < until
+        time.sleep(0.01)
+
+
+def end_all(server: TestClient, phrase: str) -> None:
+    header = signed_in(server, phrase)
+    for entry in listed(server, header):
+        assert server.delete(f"/connections/{entry['id']}", headers=header).status_code == 204
+
+
+def test_the_end_of_the_last_connection_closes_the_session_at_once(
+    host: Host, server: TestClient, relay: FakeRelay
+) -> None:
+    Host(server, PHRASE_B).call("status")
+    host.save("User lives in Lisbon")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    end_all(server, PHRASE_A)
+    eventually(lambda: set(sessions._open) == {B} and len(folders(server)) == 1)
+    assert relay.signed_out == [A]
+
+
+def test_a_call_that_runs_ends_first_and_no_other_gets_the_session(host: Host, server: TestClient) -> None:
+    host.call("status")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+
+    async def both() -> None:
+        async with sessions.use(A):
+            sessions.close_vault(A)
+            await asyncio.sleep(0.05)
+            assert set(sessions._open) == {A}
+            with pytest.raises(ToolError):
+                async with sessions.use(A):
+                    pass
+
+    assert server.portal is not None
+    server.portal.call(both)
+    eventually(lambda: sessions._open == {})
+
+
+def test_only_a_few_sessions_may_wait_for_their_last_call(
+    host: Host, server: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.call("status")
+    monkeypatch.setattr("totalreclaw_enclave.memory.sessions.MAX_ENDING", 1)
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    other = Host(server, PHRASE_B)
+
+    async def both() -> None:
+        async with sessions.use(A):
+            sessions.close_vault(A)
+            with pytest.raises(ToolError):
+                async with sessions.use(B):
+                    pass
+
+    assert server.portal is not None
+    server.portal.call(both)
+    eventually(lambda: sessions._open == {})
+    assert "error" not in other.call("status")

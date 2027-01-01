@@ -518,6 +518,30 @@ def test_the_age_of_a_connection_is_1_to_90_days(value: str) -> None:
         load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_GRANT_MAX_AGE_DAYS": value})
 
 
+@pytest.mark.parametrize("value", ["1001", "-1", "1.5", "many"])
+def test_the_number_of_vaults_has_a_limit(value: str) -> None:
+    assert load_settings({"ENCLAVE_ENV": "dev"}).max_vaults == 25
+    assert load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_MAX_VAULTS": "3"}).max_vaults == 3
+    assert load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_MAX_VAULTS": "0"}).max_vaults == 0
+    with pytest.raises(SettingsError, match="ENCLAVE_MAX_VAULTS"):
+        load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_MAX_VAULTS": value})
+
+
+def test_production_takes_no_vault_until_somebody_says_so(tmp_path: Path) -> None:
+    assert load_settings(prod_env(tmp_path)).max_vaults == 0
+    assert load_settings(staging_env(tmp_path)).max_vaults == 25
+
+
+def test_the_operator_address() -> None:
+    assert load_settings({"ENCLAVE_ENV": "dev"}).operator_address is None
+    given = load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_OPERATOR_ADDRESS": "0x" + "Ab" * 20})
+    assert given.operator_address == "0x" + "ab" * 20
+    for wrong in ("0x12", "ab" * 20, "0x" + "zz" * 20):
+        with pytest.raises(SettingsError, match="ENCLAVE_OPERATOR_ADDRESS") as refused:
+            load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_OPERATOR_ADDRESS": wrong})
+        assert wrong not in str(refused.value)
+
+
 @pytest.mark.parametrize("env", ["staging", "prod"])
 @pytest.mark.parametrize(
     ("name", "field", "value"),
