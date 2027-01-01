@@ -28,6 +28,7 @@ export interface ServerConnection {
   assistant: string;
   connected_at: number;
   last_used_at?: unknown;
+  key?: string;
 }
 
 export function mockConnections(

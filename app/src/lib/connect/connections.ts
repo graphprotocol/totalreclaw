@@ -19,6 +19,8 @@ export interface Connection {
   connectedAt: number;
   /** Unix seconds; null when the server does not say. */
   lastUsedAt: number | null;
+  /** Address of the server's key for this connection; absent while it holds the owner key. */
+  key?: string;
 }
 
 /** `expired`: the token is not accepted any more. */
@@ -35,6 +37,7 @@ export class ConnectionsError extends Error {
 // line to what the key signs.
 const OPAQUE = /^[A-Za-z0-9_-]{22,64}$/;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 
@@ -120,10 +123,13 @@ export async function listConnections(base: string, token: string): Promise<Conn
   if (!Array.isArray(body.connections)) throw new ConnectionsError("failed");
   const ids = new Set<string>();
   return body.connections.map((entry) => {
-    const { id, assistant, connected_at: at, last_used_at: used } = (entry ?? {}) as Record<string, unknown>;
+    const { id, assistant, connected_at: at, last_used_at: used, key } = (entry ?? {}) as Record<string, unknown>;
     if (typeof id !== "string" || !ID.test(id) || ids.has(id) || !isSeconds(at)) throw new ConnectionsError("failed");
+    // The key decides what Disconnect revokes, so a wrong one is not skipped.
+    if (key !== undefined && (typeof key !== "string" || !ADDRESS.test(key))) throw new ConnectionsError("failed");
     ids.add(id);
-    return { id, assistant: assistantName(assistant), connectedAt: at, lastUsedAt: isSeconds(used) ? used : null };
+    const lastUsedAt = isSeconds(used) ? used : null;
+    return { id, assistant: assistantName(assistant), connectedAt: at, lastUsedAt, ...(key === undefined ? {} : { key }) };
   });
 }
 
@@ -132,4 +138,49 @@ export async function endConnection(base: string, token: string, id: string): Pr
   const res = await request(`${base}/connections/${encodeURIComponent(id)}`, { method: "DELETE", headers: bearer(token) });
   if (res.status === 401) throw new ConnectionsError("expired");
   if (res.status !== 204 && res.status !== 404) throw new ConnectionsError("failed");
+}
+
+/** One entry of the account's key list, as core decodes it. */
+export interface SessionKeyEntry {
+  key: string;
+  target: string;
+  /** The last second (Unix time) at which the key works. */
+  validUntil: number;
+}
+
+export interface AssistantRow {
+  /** The connection at the server; null when the server names none. */
+  id: string | null;
+  /** A key that works on the chain, so one to revoke; else null. */
+  key: string | null;
+  assistant: string | null;
+  connectedAt: number | null;
+  lastUsedAt: number | null;
+  validUntil: number | null;
+}
+
+/**
+ * One list from the chain and the server: the server's connections as it lists
+ * them, then the keys on the chain that it does not name. The chain says what a
+ * key may do; the server only gives it a name. `server` is null when it cannot
+ * be asked.
+ */
+export function assistantRows(chain: SessionKeyEntry[], server: Connection[] | null, now: number): AssistantRow[] {
+  const live = new Map(chain.filter((e) => e.validUntil >= now).map((e) => [e.key.toLowerCase(), e]));
+  const rows: AssistantRow[] = (server ?? []).map((c) => {
+    const entry = c.key ? live.get(c.key.toLowerCase()) : undefined;
+    if (entry) live.delete(entry.key.toLowerCase());
+    return {
+      id: c.id,
+      key: entry?.key ?? null,
+      assistant: c.assistant,
+      connectedAt: c.connectedAt,
+      lastUsedAt: c.lastUsedAt,
+      validUntil: entry?.validUntil ?? null,
+    };
+  });
+  for (const entry of live.values()) {
+    rows.push({ id: null, key: entry.key, assistant: null, connectedAt: null, lastUsedAt: null, validUntil: entry.validUntil });
+  }
+  return rows;
 }

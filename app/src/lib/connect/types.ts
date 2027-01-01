@@ -145,6 +145,11 @@ export interface ConnectProfile {
    * offered: it could not be on the list. null: no list is in force.
    */
   ownerKeyAccounts: readonly string[] | null;
+  /**
+   * The account code that takes server keys. null: this build has no server
+   * keys. Only a local build has one until that code has been reviewed.
+   */
+  accountImplementation: string | null;
   chainId: number;
 }
 

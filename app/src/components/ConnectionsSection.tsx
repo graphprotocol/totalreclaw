@@ -6,16 +6,21 @@
  * The list is read again before a question and after an end, so that it says
  * what is there now.
  * The token it gets lives in this component's memory only.
+ *
+ * In a build with server keys the account on the chain says which keys work,
+ * and Disconnect turns the key off there first. That needs no server.
  */
 import { useRef, useState } from "react";
 import { useCrypto } from "../contexts/CryptoContext";
 import { getServerUrl } from "../lib/api";
 import { connectProfileFor, enclaveBaseUrl } from "../lib/connect/config";
 import {
+  assistantRows,
   ConnectionsError,
   endConnection,
   listConnections,
   openConnections,
+  type AssistantRow,
   type Connection,
 } from "../lib/connect/connections";
 import * as T from "../lib/connect/texts";
@@ -32,9 +37,20 @@ interface Props {
 
 const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString();
 
+const nameOf = (row: AssistantRow) =>
+  row.assistant ?? (row.id === null && row.key ? T.serverKey(row.key) : T.UNKNOWN_ASSISTANT);
+
+const sameRow = (a: AssistantRow, b: AssistantRow) => (a.id !== null ? a.id === b.id : a.key === b.key);
+
+/** The list as it is now. `server` is null while it cannot be asked. */
+interface Listing {
+  rows: AssistantRow[];
+  server: Connection[] | null;
+}
+
 export default function ConnectionsSection({ profile = connectProfileFor(getServerUrl()) }: Props) {
-  const { withMasterKey } = useCrypto();
-  const [list, setList] = useState<Connection[] | null>(null);
+  const { keys, withMasterKey } = useCrypto();
+  const [list, setList] = useState<Listing | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -43,6 +59,7 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
   const host = profile?.enclaveHosts[0];
   if (!host) return null;
   const base = enclaveBaseUrl({ cs: "", host });
+  const withServerKeys = profile.accountImplementation !== null;
 
   const forget = () => {
     token.current = null;
@@ -68,25 +85,72 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
     }
   };
 
+  /**
+   * Server first: its passkey step comes right after the click. `askServer` is
+   * false after it could not be reached: only the button asks it again.
+   */
+  const read = async (askServer = true): Promise<Listing> => {
+    let server: Connection[] | null = null;
+    let down: ConnectionsError | null = null;
+    if (askServer) {
+      try {
+        token.current ??= await openConnections(base, host, withMasterKey);
+        server = await listConnections(base, token.current);
+      } catch (e) {
+        // An expired token is asked for again by the button; other failures of
+        // the server leave the chain, where there is one.
+        if (!withServerKeys || !(e instanceof ConnectionsError) || e.failure === "expired") throw e;
+        down = e;
+      }
+    }
+    const chain = withServerKeys ? await (await import("../lib/connect/serverKeys")).readServerKeys(keys!) : [];
+    const rows = assistantRows(chain, server, Math.floor(Date.now() / 1000));
+    // Nothing on the chain does not mean that nothing is connected.
+    if (down && rows.length === 0) throw down;
+    return { rows, server };
+  };
+
   const show = () =>
     run(async () => {
-      token.current = await openConnections(base, host, withMasterKey);
-      setList(await listConnections(base, token.current));
+      token.current = null;
+      setList(await read());
     });
 
-  const disconnect = (connection: Connection) =>
+  const disconnect = (row: AssistantRow) =>
     run(async () => {
-      const name = connection.assistant ?? T.UNKNOWN_ASSISTANT;
-      const now = await listConnections(base, token.current!);
+      const askServer = list!.server !== null;
+      const now = await read(askServer);
       setList(now);
-      if (now.some((c) => c.id === connection.id)) {
-        if (!confirm(T.disconnectQuestion(name, now.length === 1))) return;
-        await endConnection(base, token.current!, connection.id);
+      const current = now.rows.find((r) => sameRow(r, row));
+      if (!current) {
+        setNote(now.server === null ? T.keyOff(nameOf(row)) : T.disconnected(nameOf(row)));
+        return;
       }
-      setNote(T.disconnected(name));
-      setList(now.filter((c) => c.id !== connection.id));
+      const name = nameOf(current);
+      const id = now.server === null ? null : current.id;
+      const question = id === null ? T.revokeQuestion(name) : T.disconnectQuestion(name, now.server!.length === 1);
+      if (!confirm(question)) return;
+      if (current.key) {
+        const { revokeServerKey } = await import("../lib/connect/serverKeys");
+        await revokeServerKey(keys!, withMasterKey, current.key);
+      }
+      // Without the server, only the key is off.
+      let ended = now.server !== null;
+      if (id !== null) {
+        try {
+          await endConnection(base, token.current!, id);
+        } catch (e) {
+          // The key is off; say that, and what is not known.
+          if (!current.key) throw e;
+          ended = false;
+        }
+      }
+      setNote(!ended ? T.savingStopped(name) : id === null ? T.keyOff(name) : T.disconnected(name));
+      // A row without a connection at the server ends with its key.
+      const left = ended || current.id === null ? [] : [{ ...current, key: null, validUntil: null }];
+      setList({ rows: now.rows.flatMap((r) => (sameRow(r, current) ? left : [r])), server: now.server });
       // Best effort: the end has happened, whatever this read says.
-      await listConnections(base, token.current!).then(setList, forget);
+      await read(now.server !== null).then(setList, forget);
     });
 
   return (
@@ -106,24 +170,32 @@ export default function ConnectionsSection({ profile = connectProfileFor(getServ
             {note}
           </p>
         )}
-        {list === null ? (
+        {list !== null && list.server === null && <p className="mt-3 text-clay-deep">{T.SERVER_NOT_REACHED}</p>}
+        {(list === null || list.server === null) && (
           <button disabled={busy} onClick={() => void show()} className={`mt-3 ${button}`}>
             {T.SHOW_CONNECTIONS}
           </button>
-        ) : list.length === 0 ? (
-          <p className="mt-3 text-ink">{T.NO_CONNECTIONS}</p>
+        )}
+        {list === null ? null : list.rows.length === 0 ? (
+          // Nothing on the chain does not mean that nothing is connected.
+          list.server !== null && <p className="mt-3 text-ink">{T.NO_CONNECTIONS}</p>
         ) : (
           <ul className="mt-3 space-y-2">
-            {list.map((c) => (
-              <li key={c.id} className="flex items-center justify-between gap-3">
+            {list.rows.map((row) => (
+              <li key={row.id ?? row.key} className="flex items-center justify-between gap-3">
                 <span className="text-ink">
-                  {T.connectedTo(c.assistant ?? T.UNKNOWN_ASSISTANT)}{" "}
+                  {row.id === null ? nameOf(row) : T.connectedTo(nameOf(row))}{" "}
                   <span className="text-ink-muted">
-                    since {day(c.connectedAt)}
-                    {c.lastUsedAt !== null && `, last used ${day(c.lastUsedAt)}`}
+                    {[
+                      row.connectedAt === null ? null : `since ${day(row.connectedAt)}`,
+                      row.lastUsedAt === null ? null : `last used ${day(row.lastUsedAt)}`,
+                      row.validUntil === null ? null : T.savesUntil(day(row.validUntil)),
+                    ]
+                      .filter(Boolean)
+                      .join(", ")}
                   </span>
                 </span>
-                <button disabled={busy} onClick={() => void disconnect(c)} className={button}>
+                <button disabled={busy} onClick={() => void disconnect(row)} className={button}>
                   {T.DISCONNECT}
                 </button>
               </li>
