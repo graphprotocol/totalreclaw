@@ -83,6 +83,8 @@ export interface BillingCache {
    */
   data_edge_address?: string;
   checked_at: number;
+  /** Ask again, whatever the age: the answer was changed here. */
+  stale?: boolean;
   /** The account the answer is for. Set on write. */
   account?: string;
 }
@@ -174,7 +176,7 @@ function readCacheFile(anyAccount = false): BillingCache | null {
 
 function readFreshCache(): BillingCache | null {
   const raw = readCacheFile();
-  if (!raw?.checked_at || Date.now() - raw.checked_at > BILLING_CACHE_TTL) return null;
+  if (!raw?.checked_at || raw.stale || Date.now() - raw.checked_at > BILLING_CACHE_TTL) return null;
   return raw;
 }
 
@@ -197,7 +199,7 @@ export function readBillingCache(): BillingCache | null {
  */
 export function billingAnswerThisMonth(): BillingCache | null {
   const raw = readCacheFile();
-  return raw?.checked_at && new Date(raw.checked_at).toISOString().slice(0, 7) === new Date().toISOString().slice(0, 7) ? raw : null;
+  return raw?.checked_at && new Date(raw.checked_at).toISOString().slice(0, 7) === new Date(Date.now()).toISOString().slice(0, 7) ? raw : null;
 }
 
 /**
@@ -207,8 +209,8 @@ export function billingAnswerThisMonth(): BillingCache | null {
 export function markAllowanceUsedUp(): void {
   const raw = readOnly ? null : readCacheFile();
   if (!raw?.checked_at) return;
-  const checked_at = Math.min(raw.checked_at, Date.now() - BILLING_CACHE_TTL - 1);
-  writeBillingCache({ ...raw, free_writes_used: raw.free_writes_limit, checked_at });
+  // Dated now: the refusal is of this month, also in its first hours.
+  writeBillingCache({ ...raw, free_writes_used: raw.free_writes_limit, checked_at: Date.now(), stale: true });
 }
 
 /**

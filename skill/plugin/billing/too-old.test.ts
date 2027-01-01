@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 import { submitFactOnChain } from '../subgraph/subgraph-store.js';
 import { rpcWithRetry } from './relay.js';
-import { isDroppedWrite, noteRelayResponse, noteWriteRefused, noteWriteSent, writesDown, readsRefused, relayTooOld, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
+import { isDroppedWrite, noteRelayResponse, noteWriteRefused, noteWriteSent, writesDown, readsRefused, relayTooOld, TOO_LARGE, UNREADABLE_WRITE, refusalsSoFar } from './too-old.js';
 
 const answer = (status: number, error_code?: string) => new Response(JSON.stringify({ error_code }), { status });
 const bundler = 'https://relay.test/v1/bundler';
@@ -23,7 +23,14 @@ assert.equal(relayTooOld(), true);
 await noteRelayResponse(answer(200), 'https://relay.test/v1/subgraph');
 assert.equal(relayTooOld(), true);
 assert.equal(readsRefused(), false);
-await noteRelayResponse(answer(200), bundler);
+// A gas price answer is no write: the refusal stands.
+await noteRelayResponse(answer(200), bundler, JSON.stringify({ method: 'pimlico_getUserOperationGasPrice', params: [] }));
+assert.equal(relayTooOld(), true);
+// Nor does the answer to a write that was sent before the refusal end it.
+const write = JSON.stringify({ method: 'pm_sponsorUserOperation', params: [{ callData: '0x' }] });
+await noteRelayResponse(answer(200), bundler, write, refusalsSoFar() - 1);
+assert.equal(relayTooOld(), true);
+await noteRelayResponse(answer(200), bundler, write, refusalsSoFar());
 assert.equal(relayTooOld(), false);
 // So does an hour.
 await noteRelayResponse(answer(426, 'client_unsupported'), bundler);

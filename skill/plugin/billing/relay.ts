@@ -42,7 +42,7 @@
 import { markNotSent } from '../forget/submit-outcome.js';
 import { type LoginRequest, SIGN_IN_HEADER, SIGN_IN_UNREACHABLE, SignInFailed } from './relay-login.js';
 import { loginFor } from './sign-in.js';
-import { noteRelayResponse, noteWriteRefused, noteWriteSent, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
+import { noteRelayResponse, refusalsSoFar, noteWriteRefused, noteWriteSent, TOO_LARGE, UNREADABLE_WRITE } from './too-old.js';
 
 // ---------------------------------------------------------------------------
 // Low level: the single fetch site
@@ -84,6 +84,7 @@ export async function relayFetch(opts: {
   if (opts.beforeRepeat !== undefined) init.beforeRepeat = opts.beforeRepeat;
   // A request with an account's auth key is sent with that account's sign-in.
   const login = loginFor(opts.headers?.Authorization);
+  const sentAt = refusalsSoFar();
   const response = await (login ? login.fetch(opts.url, init) : fetch(opts.url, init));
   // Nothing left this machine: the caller gets the reason, and a write is not stored.
   if (response.headers?.has(SIGN_IN_HEADER)) {
@@ -91,7 +92,7 @@ export async function relayFetch(opts: {
     const wait = Number(response.headers.get('Retry-After'));
     throw new SignInFailed(message ?? SIGN_IN_UNREACHABLE, wait > 0 ? wait : undefined);
   }
-  await noteRelayResponse(response, opts.url);
+  await noteRelayResponse(response, opts.url, opts.body, sentAt);
   return response;
 }
 

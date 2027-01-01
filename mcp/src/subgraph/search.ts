@@ -29,7 +29,7 @@
  *   candidate list as before.
  */
 
-import type { RelayAuth } from '../relay-login.js';
+import { SIGN_IN_HEADER, type RelayAuth } from '../relay-login.js';
 import { relayFetch, signInFailureIn } from './refused.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getSubgraphConfig } from './store.js';
@@ -112,6 +112,7 @@ async function gqlQuery<T>(
     if (!response.ok) {
       const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
       const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);
+      err.signIn = !!response.headers?.has?.(SIGN_IN_HEADER);
       if (err instanceof RelayReadBlocked) setReadBlock(err, walletAddress);
       else console.error(`[search] gqlQuery HTTP ${response.status}: ${bodyText.slice(0, 200) || 'no body'}`);
       throw err;
@@ -303,8 +304,8 @@ function groupedSearchQuery(count: number): string {
 
 /** Asking again in smaller parts could not do better: nothing came in time, or the read was refused. */
 function isFinal(failure: RelayReadError): boolean {
-  if (failure instanceof RelayReadBlocked) return true;
-  if (failure instanceof RelayReadFailed) return failure.timedOut || failure.signIn;
+  if (failure instanceof RelayReadBlocked || failure.signIn) return true;
+  if (failure instanceof RelayReadFailed) return failure.timedOut;
   return [401, 403, 426, 429].includes(failure.statusCode);
 }
 
