@@ -22,8 +22,6 @@ Needs a relay that accepts keyed search tags and a subgraph that has `indexSchem
 
 - Memories saved before the service moves are not visible after it, also not in an export. Export them before the move and import the file afterwards (docs/guides/update-to-launch-release.md).
 
-## [2.7.1] - unreleased
-
 ### Fixed
 
 - **Export files are kept until you delete them.** 2.7.0 and older deleted export files after 24 hours. New files are named `totalreclaw-memories-<time>.json` in `~/.totalreclaw/exports`, so an older Hermes on the same machine does not delete them. The file is readable text, not encrypted: move it to a safe place and delete it when you no longer need it. Copy any `totalreclaw-export-*.json` file that you want to keep before an older Hermes runs.
