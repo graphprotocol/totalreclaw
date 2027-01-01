@@ -4,7 +4,7 @@ import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import { connectCsp } from "./connect-csp";
-import { hasConnectPage, hasStandIn } from "./src/lib/connect/config";
+import { hasConnectPage, hasStandIn, standInAccount } from "./src/lib/connect/config";
 
 export default defineConfig(({ mode }) => {
   // Only a staging build has the connect page, and a local build that takes a
@@ -28,6 +28,8 @@ export default defineConfig(({ mode }) => {
       global: "globalThis",
       __CONNECT_PAGE__: JSON.stringify(connectPage || standIn !== ""),
       __CONNECT_STANDIN__: JSON.stringify(standIn),
+      // Server keys need the new account code, which only a local chain has.
+      __CONNECT_ACCOUNT__: JSON.stringify(standInAccount(standIn, env.VITE_CONNECT_STANDIN_ACCOUNT)),
     },
     test: {
       environment: "node",

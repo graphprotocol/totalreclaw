@@ -69,6 +69,18 @@ contract TotalReclawAccountTest is Test {
         account = TotalReclawAccount(payable(address(proxy)));
     }
 
+    /// @dev The key list is where the ERC-7201 formula of its namespace puts it.
+    function test_session_key_storage_is_at_the_erc7201_slot() public {
+        bytes32 namespace = keccak256("totalreclaw.account.sessionkeys");
+        bytes32 slot = keccak256(abi.encode(uint256(namespace) - 1)) & ~bytes32(uint256(0xff));
+        bytes32 listLength = bytes32(uint256(slot) + 2); // after `entries` and `revoked`
+
+        assertEq(uint256(vm.load(address(account), listLength)), 0);
+        vm.prank(owner);
+        account.addSessionKey(signer, DATA_EDGE, uint48(block.timestamp + 1 days));
+        assertEq(uint256(vm.load(address(account), listLength)), 1);
+    }
+
     // ============================================================
     // Constructor-less / CREATE2 determinism.
     // ============================================================

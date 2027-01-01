@@ -15,6 +15,7 @@ import type { ConnectProfile, ConnectTarget, Result, VerifyError } from "./types
 
 // Declared here too: vite.config.ts is type-checked without src/env.d.ts.
 declare const __CONNECT_STANDIN__: string;
+declare const __CONNECT_ACCOUNT__: string;
 
 /** The assistants the page knows. The server says which one connects; no other name is shown. */
 export const ASSISTANTS = { grok: "Grok", muse: "Muse" } as const;
@@ -44,6 +45,7 @@ export const STAGING_PROFILE: ConnectProfile = {
   approved: [],
   // Test vaults only, by smart account address. Empty until they exist.
   ownerKeyAccounts: [],
+  accountImplementation: null,
   chainId: 100,
 };
 
@@ -68,10 +70,21 @@ export function hasStandIn(serverUrl: string | undefined, standInHost: string | 
   return LOOPBACK_URL_RE.test(serverUrl ?? "") && LOOPBACK_HOST_RE.test(standInHost ?? "");
 }
 
+/** The account code a local build gives to server keys; "" without one. */
+export function standInAccount(standIn: string, address: string | undefined): string {
+  return standIn !== "" && /^0x[0-9a-fA-F]{40}$/.test(address ?? "") ? address! : "";
+}
+
 export function connectProfileFor(serverUrl: string | undefined): ConnectProfile | null {
   // No list of accounts: a local run uses made-up vaults and new ones.
   if (__CONNECT_STANDIN__) {
-    return { ...STAGING_PROFILE, env: "local", enclaveHosts: [__CONNECT_STANDIN__], ownerKeyAccounts: null };
+    return {
+      ...STAGING_PROFILE,
+      env: "local",
+      enclaveHosts: [__CONNECT_STANDIN__],
+      ownerKeyAccounts: null,
+      accountImplementation: __CONNECT_ACCOUNT__ || null,
+    };
   }
   return hasConnectPage(serverUrl) ? STAGING_PROFILE : null;
 }
