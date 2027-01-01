@@ -64,7 +64,7 @@ def request_notice(
     if refuses_questions():
         return {
             **notice, "refused": REQUEST_CATEGORY,
-            "reason": (
+            "message": (
                 "Nothing was stored: this reads as a request to forget something. "
                 "To forget a memory, use the forget tool."
             ),

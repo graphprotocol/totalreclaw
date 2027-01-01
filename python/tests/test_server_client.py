@@ -132,7 +132,7 @@ async def test_restating_a_forgotten_fact_is_refused(refusing, tmp_path):
         assert notice["refused"] == "restates_forgotten" and "restates" not in notice
         notice = forgotten_confirm.request_notice("forget that I like tea", token)
         assert "confirm_token" not in notice and notice["stored"] is False
-        assert notice["reason"].startswith("Nothing was stored")
+        assert notice["message"].startswith("Nothing was stored")
     assert _untouched()
 
 
@@ -331,6 +331,43 @@ async def test_a_write_given_up_as_stale_does_not_keep_an_account(relay, monkeyp
     monkeypatch.setattr(userop, "_now", lambda: 1001.0 + userop.STALE_MAX_AGE_S)
     userop.drop_account(account)
     assert not userop.pending_records(account)
+
+
+async def test_giving_up_removes_open_writes_and_lets_the_client_go(relay, monkeypatch, tmp_path):
+    client = _client(relay, tmp_path)
+    account = client.wallet_address
+    monkeypatch.setattr(userop, "_now", lambda: 1000.0)
+    old = userop._park(account, [userop._Attempt("0x1", 1, 1, False)], ["f"], client._relay.close)
+    userop._pending.clear()
+    userop._stale[account] = [old]
+    userop._park(account, [userop._Attempt("0x2", 2, 1, False)], ["g"], client._relay.close)
+    with pytest.raises(userop.AccountNotSettledError):
+        userop.drop_account(account)
+    held = weakref.ref(client._relay)
+    await client.close()
+    assert userop.drop_account(account, give_up=True) == "a last write may still land"
+    assert not userop.pending_records(account)
+    del client, old
+    gc.collect()
+    assert held() is None
+
+
+async def test_giving_up_also_drops_what_is_not_saved(relay, monkeypatch, tmp_path):
+    client = _client(relay, tmp_path)
+    queue = client.pending_store
+    monkeypatch.setattr(pending_store, "_UNWRITTEN", {str(queue.path): [{"fact": {}}]})
+    said = userop.drop_account(client.wallet_address, give_up=True)
+    assert "not saved" in said and "may still land" not in said
+    assert not pending_store._UNWRITTEN
+    assert userop.drop_account(client.wallet_address, give_up=True) is None
+
+
+async def test_giving_up_does_not_cut_off_a_running_call(relay, tmp_path):
+    client = _client(relay, tmp_path)
+    lock = await userop._get_sender_lock(client.wallet_address)
+    async with lock:
+        with pytest.raises(userop.AccountNotSettledError):
+            userop.drop_account(client.wallet_address, give_up=True)
 
 
 async def test_a_forget_embeds_with_the_function_of_its_caller(env):  # noqa: F811
