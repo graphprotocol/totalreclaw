@@ -24,7 +24,7 @@ Last updated: 2026-02-24
 - Lightweight entity-relation graph layer for multi-hop reasoning.
 - Built-in importance decay + eviction (from day one).
 - Seamless integration with OpenClaw's existing triggers (especially pre-compaction flush).
-- All processing on OpenClaw runtime (client), only encrypted blobs + blind indices go to server. Unkeyed indices expose keywords to the server.
+- All processing on OpenClaw runtime (client), only encrypted blobs + blind indices go to server. Released plugins write unkeyed indices, which expose keywords to the server. Plugin 3.6.0 (not released yet) writes keyed ones.
 - Maintain <50 ms added latency on hot path; <200 ms on flush path.
 - Full portability: user enters recovery phrase → restores entire memory on any OpenClaw instance or other agent.
 

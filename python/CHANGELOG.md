@@ -20,7 +20,7 @@ Needs a relay that accepts keyed search tags and a subgraph that has `indexSchem
 
 ### After the update
 
-- Search does not look up memories from older versions. Export them with 2.7.1 before you update, then import the file.
+- Memories saved before the service moves are not visible after it, also not in an export. Export them before the move and import the file afterwards (docs/guides/update-to-launch-release.md).
 
 ## [2.7.1] - unreleased
 
