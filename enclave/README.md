@@ -86,7 +86,7 @@ The inputs are the image with its digest, the private network of the machine's g
 the settings above that may differ. Image
 registry and host name are only in the inputs. `check` accepts only the exact bytes that `make` makes, so it refuses
 a variable from outside, another start script, public logs, another container and an image without a digest.
-It does not say that the inputs are ours: compare them too. `deploy/staging.example.json` holds made-up values.
+It does not say that the inputs are ours: compare them too. `deploy/staging.example.json` holds made-up values. Never copy the settings of `image/try.sh` to a real machine: the key of its operator is public, so everybody could stop vaults and make invitation codes.
 
 - **Start.** `deploy/init.sh` is part of the file and runs before Docker. It empties Docker's folders at each start, so only what this file names runs. The images are loaded again each time: without the registry the machine does not start.
 - **Data.** The database is in `/dstack/persistent/enclave`, outside Docker's folders, on the encrypted disk.
