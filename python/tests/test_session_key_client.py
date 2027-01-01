@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 
+import httpx
 import pytest
 import totalreclaw_core
 from eth_account import Account
@@ -140,4 +141,44 @@ async def test_a_refusal_of_a_key_that_is_active_is_an_ordinary_error(relay, tmp
         await built.remember("I like tea", importance=7)
     assert not isinstance(caught.value, SessionKeyInactiveError)
     assert chain.entry_reads >= 1
+    await built.close()
+
+
+OTHER_KEY_ADDRESS = "0x" + "0" * 39 + "1"  # a smaller counter than KEY's
+
+
+async def test_the_fate_of_an_earlier_write_is_read_on_its_own_counter(relay, tmp_path, chain):  # noqa: F811
+    """A new key (connect again) while a write of the earlier key is open."""
+    built = client(relay, tmp_path)
+    await built.remember("I like tea", importance=7)
+    old = int(chain.sent[0]["nonce"], 16)
+    userop.use_session_key(ACCOUNT, OTHER_KEY_ADDRESS)
+    asked: list[str] = []
+    real = chain.public_rpc
+
+    def public_rpc(method, params):
+        if method == "eth_call" and params[0]["to"].lower() == userop.ENTRYPOINT_V07.lower():
+            asked.append(params[0]["data"])
+        return real(method, params)
+
+    chain.public_rpc = public_rpc
+    async with httpx.AsyncClient() as http:
+        await userop.get_nonce(http, ACCOUNT, 100, key_of=old)
+    assert asked[-1].endswith(format(old >> 64, "064x"))
+    userop._apply_executed(ACCOUNT, old, False, True)
+    assert userop._floor_of(ACCOUNT) == 0  # a number of the earlier counter
+    await built.close()
+
+
+async def test_a_refused_key_with_an_unreadable_chain_is_an_ordinary_error(relay, tmp_path, chain, monkeypatch):  # noqa: F811
+    async def unreadable(*args, **kwargs):
+        raise RuntimeError("no answer")
+
+    monkeypatch.setattr(userop, "session_key_active", unreadable)
+    chain.send_faults.extend(["AA24 signature error"] * 20)
+    built = client(relay, tmp_path)
+    with pytest.raises(Exception) as caught:
+        await built.remember("I like tea", importance=7)
+    assert not isinstance(caught.value, SessionKeyInactiveError)
+    assert "no answer" not in str(caught.value) and "AA24" in str(caught.value)
     await built.close()
