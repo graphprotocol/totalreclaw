@@ -38,6 +38,16 @@ json.dump(inner, open(sys.argv[1] + "/docker-compose.yaml", "w"))
 PY
 
 echo "== start, and start again with the same data"
+# The start script, in a container: its /var/lib is not the one of this computer.
+start_script() {
+  sudo mkdir -p /dstack/persistent
+  docker run --rm --network none --user 0:0 --volume "$PWD/deploy/init.sh:/init.sh:ro" \
+    --volume /dstack/persistent:/dstack/persistent enclave:built bash -euc '
+mkdir -p /var/lib/{docker,containerd,containerd-stargz-grpc,nerdctl,sysbox}/old
+source /init.sh
+test ! -e /var/lib/docker/old'
+}
+start_script
 sudo PYTHONPATH="$PWD" "$(command -v python3)" -m tests.fake_machine /var/run/dstack.sock &
 compose=(docker compose --project-name enclave-try --file "$work/docker-compose.yaml")
 trap '"${compose[@]}" logs; "${compose[@]}" down --volumes; sudo pkill -f tests.fake_machine' EXIT
@@ -56,6 +66,9 @@ print(json.load(urllib.request.urlopen(base + "/.well-known/totalreclaw-enclave.
 "${compose[@]}" up --detach
 healthy
 "${compose[@]}" exec -T enclave sh -c 'test "$(id -u)" = 10001 && test -s /data/enclave.sqlite3 && ! touch /app/x 2>/dev/null'
-"${compose[@]}" down
+sudo touch /dstack/persistent/enclave/from-before
+"${compose[@]}" down --volumes
+start_script
 "${compose[@]}" up --detach
 healthy
+"${compose[@]}" exec -T enclave test -e /data/from-before
