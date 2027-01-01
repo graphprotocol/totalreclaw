@@ -148,7 +148,8 @@ class DstackRootProvider:
     """A key from the key service of the machine, the same for each approved version of this program.
 
     Always from the first key epoch: a newer one would be another root, and nothing
-    that is stored could be read with it.
+    that is stored could be read with it. Only the path decides which key it is, so
+    nothing else may ask for this path.
     """
 
     kind = "dstack-kms"
@@ -163,7 +164,7 @@ class DstackRootProvider:
         # "ed25519" takes any 32 bytes as they are; the key signs nothing here.
         asked = {"path": self._path, "purpose": "sealing-root", "algorithm": "ed25519"}
         answer = await self._machine.call("GetKey", {**asked, "root_epoch": 0, "app_epoch": 0})
-        root = bytearray(hex_bytes(answer.get("key")))
+        root = hex_bytes(answer.get("key"))
         # A machine that leaves out the epochs did not read ours.
         if (answer.get("root_epoch"), answer.get("app_epoch")) != (0, 0) or len(root) != 32 or not any(root):
             raise MachineError("the key service gave another key than the one asked for")
