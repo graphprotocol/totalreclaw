@@ -350,6 +350,21 @@ async def test_a_repeat_within_a_minute_gets_the_same_tokens_up_to_ten_times(
     assert old.value.grant_ended
 
 
+async def test_after_ten_repeats_and_the_minute_the_old_token_ends_the_connection(
+    db: Database, clock: FixedClock
+) -> None:
+    service = token_service(db, clock)
+    first = await issued_pair(db, clock, service)
+    for _ in range(MAX_REPEATS + 1):
+        second = await refresh(service, first.refresh_token)
+    clock.advance(REFRESH_REPEAT_S + 1)
+    with pytest.raises(TokenGrantError) as info:
+        await refresh(service, first.refresh_token)
+    assert info.value.error == "invalid_grant" and info.value.grant_ended
+    with pytest.raises(TokenGrantError):
+        await refresh(service, second.refresh_token)
+
+
 async def test_the_minute_counts_from_the_first_refresh(db: Database, clock: FixedClock) -> None:
     service = token_service(db, clock)
     first = await issued_pair(db, clock, service)

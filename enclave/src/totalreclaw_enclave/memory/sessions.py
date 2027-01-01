@@ -43,8 +43,9 @@ IDLE_S: Final = 30 * 60
 PLAN_TTL_S: Final = 2 * 3600
 WRITE_WAIT_S: Final = 20.0
 CLOSE_WAIT_S: Final = 15.0
-# How long one round waits for the open writes of a vault; the next round goes on.
-END_WAIT_S: Final = 30.0
+# How long one round waits for the open writes of a vault; the next round goes on. Longer than the
+# client library takes to prepare a lost write again: one that is cut off there is not tried again.
+END_WAIT_S: Final = 75.0
 # A call goes on when its host hangs up, so the limit of the endpoint does not count it any more.
 MAX_CALLS: Final = 24
 # Sessions whose keys are deleted and that wait for their last call. Above it no new one starts.

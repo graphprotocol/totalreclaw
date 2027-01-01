@@ -17,11 +17,10 @@ GROK_REDIRECT_URIS: Final[tuple[str, ...]] = (
     "https://grok.com/connectors/oauth/callback",
     "https://grok.com/connectors-oauth-exchange-code/",
 )
-# Which assistant a callback belongs to. The proof names it to the connect page,
-# which shows names of its own for these ids.
-ASSISTANT_OF_CALLBACK: Final[Mapping[str, str]] = {uri: "grok" for uri in GROK_REDIRECT_URIS}
+# The names are the ids of the connect page (docs/specs/totalreclaw/hosted-connect.md).
+ASSISTANTS: Final[Mapping[str, tuple[str, ...]]] = {"grok": GROK_REDIRECT_URIS}
 # Every redirect URI of every client must be in this set.
-REDIRECT_URI_ALLOWLIST: Final[frozenset[str]] = frozenset(ASSISTANT_OF_CALLBACK)
+REDIRECT_URI_ALLOWLIST: Final[frozenset[str]] = frozenset(uri for uris in ASSISTANTS.values() for uri in uris)
 
 
 def assert_one_host(uris: Iterable[str]) -> None:
@@ -68,9 +67,9 @@ def redirect_uri_allowed(uri: str) -> bool:
 
 
 def assistant_of(redirect_uris: Iterable[str]) -> str | None:
-    """Our name for the assistant that owns all these addresses, never a name that a client gave."""
-    names = {ASSISTANT_OF_CALLBACK.get(uri) for uri in redirect_uris}
-    return names.pop() if len(names) == 1 else None
+    """Our name for the assistant that owns these addresses, never a name that a client gave."""
+    wanted = set(redirect_uris)
+    return next((name for name, uris in ASSISTANTS.items() if wanted and wanted <= set(uris)), None)
 
 
 def parse_scope(raw: str | None, allowed: frozenset[str] = ALL_SCOPES) -> frozenset[str] | None:

@@ -53,7 +53,7 @@ from totalreclaw_enclave.oauth.http import (
     read_body,
 )
 from totalreclaw_enclave.oauth.metadata import AUTHORIZE_CONTINUE_PATH, issuer
-from totalreclaw_enclave.oauth.policy import ASSISTANT_OF_CALLBACK
+from totalreclaw_enclave.oauth.policy import assistant_of
 from totalreclaw_enclave.oauth.sessions import SESSION_PENDING, SESSIONS, ConnectSessions
 from totalreclaw_enclave.rows import Row, SignedRows
 from totalreclaw_enclave.sealing import aad_for
@@ -184,7 +184,7 @@ class ConnectFlow:
                 return exc  # not raised here: the report of an altered row is kept
             if row["status"] != SESSION_PENDING:
                 return Refused(410, "session_used")
-            assistant = ASSISTANT_OF_CALLBACK.get(row["redirect_uri"])
+            assistant = assistant_of((row["redirect_uri"],))
             if assistant is None:  # a callback that is not allowed any more
                 return Refused(404, "no_such_session")
             if row["eph_pub"] is not None:
