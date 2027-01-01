@@ -250,14 +250,14 @@ read their answers.
 
 1. `POST /operator/challenge` `{}` answers `{"v":1,"nonce"}`.
 2. `POST /operator` with `{"v":1,"action","account","nonce","signature"}`;
-   `action` is `stop`, `resume` or `uninvite`. The signature (EIP-191, hex, 65 bytes, the
+   `action` is `stop`, `resume`, `uninvite` or `erase`. The signature (EIP-191, hex, 65 bytes, the
    operator's key) is over these lines, joined by a newline, with the host as in
    the link and the account in lower case:
 
    ```
    totalreclaw-operator-v1
    server: <host>
-   action: <stop, resume or uninvite>
+   action: <stop, resume, uninvite or erase>
    account: <0x…>
    nonce: <nonce>
    ```
@@ -265,6 +265,18 @@ read their answers.
    Answers: `{"stopped":true,"ended":<number>}`, `{"stopped":false}` and
    `{"invited":false}`. `uninvite` means the account needs a new code the next
    time it is new here; it ends no connection.
+
+   `erase` is for a user's request. It takes the account address, not the
+   owner's, and answers what it deleted:
+   `{"erased":true,"found":{"keys":…,"connections":…,"invited":…,"stopped":…}}`.
+   `connections` also counts ended ones that are still stored.
+   `"journal_emptied": false` says that the deletion is done, but the database's
+   journal could not be cleared yet.
+   An account that it does not know is `404 {"error":"unknown_account"}`.
+   Connections, keys, open sign-ins, the invited account and a stop are deleted
+   (so it also lifts a stop), and the local files at the next clean-up. Nothing
+   on the chain is deleted, and the account at the relay (plan, usage) stays.
+   The audit log keeps its rows, with a keyed hash of the account, for 180 days.
 
 A nonce counts once and lasts 5 minutes. 403: `ask_again` (get a new one) or
 `not_signed_by_the_operator`. The checks of these orders have their own line, so

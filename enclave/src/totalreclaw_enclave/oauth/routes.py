@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Final
 
 from starlette.routing import BaseRoute
 
+from totalreclaw_enclave.audit import AuditLogger
 from totalreclaw_enclave.oauth.authorize import authorize_endpoint
 from totalreclaw_enclave.oauth.clients import ClientRegistry
 from totalreclaw_enclave.oauth.http import oauth_route
@@ -61,6 +62,7 @@ class OAuthServer:
     clients: ClientRegistry
     sessions: ConnectSessions
     tokens: TokenService
+    audit: AuditLogger
 
 
 def build_oauth_server(deps: Deps) -> OAuthServer:
@@ -77,6 +79,7 @@ def build_oauth_server(deps: Deps) -> OAuthServer:
             deps.audit,
             grant_max_age_s=deps.settings.grant_max_age_days * 86400,
         ),
+        audit=deps.audit,
     )
 
 
@@ -87,6 +90,7 @@ async def sweep_once(server: OAuthServer) -> dict[str, int]:
         "sessions": await server.sessions.sweep(),
         "grants": await server.tokens.sweep(),
         "vaults": await server.tokens.sweep_vaults(),
+        "audit": await server.audit.prune(),
     }
 
 
