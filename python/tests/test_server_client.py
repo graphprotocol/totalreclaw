@@ -243,3 +243,47 @@ async def test_drop_account_refuses_while_a_forget_is_not_saved(relay, monkeypat
             userop.drop_account(client.wallet_address)
     assert ledger.entries() and not ledger.unsaved
     userop.drop_account(client.wallet_address)
+
+
+async def test_drop_account_can_give_up_what_is_not_settled(relay, tmp_path):
+    """The user took the keys away: nothing of the account stays for an open outcome."""
+    client = _client(relay, tmp_path)
+    account = client.wallet_address
+    userop._park(account, [userop._Attempt("0x1", 1, 1, False)], ["f"], None)
+    lock = await userop._get_sender_lock(account)
+    async with lock:
+        with pytest.raises(userop.AccountNotSettledError):
+            userop.drop_account(account, give_up=True)
+    userop.drop_account(account, give_up=True)
+    assert userop.pending_records(account) == []
+
+
+async def test_a_batch_over_the_quota_names_what_was_sent_before(relay, monkeypatch, tmp_path):
+    from totalreclaw import client as client_module
+    from totalreclaw.client import batch_outcome_flags
+    from tests.test_write_quota_747 import _quota_error
+
+    client = _client(relay, tmp_path)
+    groups = []
+
+    async def store(*, facts, **_kw):
+        groups.append(facts)
+        if len(groups) == 1:
+            raise userop.UserOpAmbiguousError("sent", fact_ids=["f0"], hashes=["0x1"])
+        raise _quota_error()
+
+    async def one_by_one(operation, facts, *_a, **_kw):
+        errors = []
+        for fact in facts:
+            try:
+                await operation([fact])
+            except Exception as e:  # noqa: BLE001
+                errors.append(str(e))
+        return [], errors
+
+    monkeypatch.setattr(client_module, "store_fact_batch", store)
+    monkeypatch.setattr(client_module, "group_and_store_adaptive", one_by_one)
+    with pytest.raises(client_module.RelayWriteQuotaExceeded) as caught:
+        await client.remember_batch([{"text": "one"}, {"text": "two"}])
+    _unsent, maybe = batch_outcome_flags(caught.value)
+    assert [(op["indices"], op["fact_ids"]) for op in maybe] == [([0], ["f0"])]

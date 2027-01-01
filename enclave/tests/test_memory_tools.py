@@ -5,15 +5,19 @@ from __future__ import annotations
 import io
 import json
 import re
+import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import anyio
+import httpx
 import pytest
 from starlette.testclient import TestClient
 from totalreclaw import pii, userop
+from totalreclaw.client import BatchStoreError
+from totalreclaw.relay import RelayClientTooOld
 
 from tests.connect_page import PHRASE_A, PHRASE_B
 from tests.fake_relay import FakeRelay, account_of
@@ -23,7 +27,8 @@ from totalreclaw_enclave import memory
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.logs import configure_logging
 from totalreclaw_enclave.mcp.registry import ToolCall
-from totalreclaw_enclave.memory.sessions import IDLE_S, MAX_CALLS, TOO_MANY
+from totalreclaw_enclave.memory.answers import FAILED, NOT_SENT, OUT_OF_SERVICE
+from totalreclaw_enclave.memory.sessions import GONE_WAIT_S, IDLE_S, MAX_CALLS, TOO_MANY
 from totalreclaw_enclave.memory.tools import MemoryTools
 
 A, B = account_of(PHRASE_A), account_of(PHRASE_B)
@@ -263,6 +268,58 @@ def test_two_users_at_the_same_time(server: TestClient, relay: FakeRelay) -> Non
     assert relay.active(B) == 3 and len(relay.world.ops) == sent
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        {
+            "text": "User bought a new kettle",
+            "reasoning": "Green tea, the user drinks it every single morning",
+        },
+        {
+            "text": "User bought a new kettle. Every single morning user drinks the green tea. The kettle is red"
+        },
+    ],
+)
+def test_a_forgotten_fact_in_other_words_inside_a_longer_one(host: Host, call: dict[str, Any]) -> None:
+    saved = host.save("User drinks green tea every morning")
+    host.call("forget", memory_id=saved["memory_id"])
+    assert host.save(**call)["refused"] == "restates_forgotten"
+
+
+def test_a_write_without_a_receipt_is_not_called_stored(
+    host: Host, relay: FakeRelay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(userop.PROFILES["interactive"], "total", 2.0)
+    relay.world.mine_delay = 6.0
+    answer = host.save("User lives in Lisbon")
+    assert answer["stored"] is False and answer["unconfirmed"] is True, answer
+    until = time.monotonic() + 15
+    while relay.active(A) == 0 and time.monotonic() < until:
+        time.sleep(0.2)
+    assert host.save("User lives in Lisbon")["already_stored"] is True
+    assert relay.active(A) == 1
+
+
+def test_each_fact_of_a_failed_batch_says_what_happened(
+    host: Host, server: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.call("status")
+    [session] = server.memory.sessions._open.values()  # type: ignore[attr-defined]
+    old = RelayClientTooOld(httpx.Response(426, request=httpx.Request("POST", "https://relay.invalid")))
+    for failed, errors in (
+        (BatchStoreError("x", [None, None], unsent=[1]), [FAILED, NOT_SENT]),
+        (BatchStoreError("x", [None, None], unsent=[0, 1], too_old=old), [OUT_OF_SERVICE, OUT_OF_SERVICE]),
+    ):
+
+        async def refuse(*_a: Any, _failed: Exception = failed, **_kw: Any) -> None:
+            raise _failed
+
+        monkeypatch.setattr(session.client, "remember_batch", refuse)
+        facts = [{"text": "User lives in Lisbon"}, {"text": "User works as a nurse"}]
+        answer = host.call("remember", facts=facts)
+        assert [one["error"] for one in answer["results"]] == errors
+
+
 # -- the end of a session ---------------------------------------------------------
 
 
@@ -326,6 +383,91 @@ def test_a_stopped_or_empty_vault_has_no_session(
         assert folders(server) == []
 
 
+def set_keys(server: TestClient, sealed: bytes) -> bytes:
+    """Change the stored keys of the vault the way the service does it. Returns the old ones."""
+    from totalreclaw_enclave.audit import AuditLogger
+    from totalreclaw_enclave.rows import SignedRows
+
+    deps = server.app.state.deps  # type: ignore[attr-defined]
+    signed = SignedRows(deps.require_sealer(), AuditLogger(deps.db, deps.clock))
+
+    def change(conn: Any) -> bytes:
+        row = signed.read_one(conn, "vaults", A)
+        assert row is not None
+        signed.update(conn, "vaults", row, sealed_bundle=sealed)
+        return bytes(row["sealed_bundle"])
+
+    assert server.portal is not None
+    return bytes(server.portal.call(deps.db.run, change))
+
+
+def test_keys_that_were_taken_away_do_not_wait_for_an_open_write(
+    host: Host, server: TestClient, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.call("status")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    userop._park(A, [userop._Attempt("0x" + "1" * 64, 1, 1, False)], ["f"], None)
+
+    async def not_settled(**_kw: Any) -> None:
+        raise RuntimeError("still open")
+
+    monkeypatch.setattr(sessions._open[A].client, "settle_pending_writes", not_settled)
+    set_keys(server, b"")
+    sweep(server)
+    assert set(sessions._open) == {A}, "first it waits for the outcome"
+    clock.advance(GONE_WAIT_S)
+    sweep(server)
+    assert sessions._open == {} and userop.pending_records(A) == []
+
+
+def test_a_session_does_not_end_while_a_change_runs(
+    host: Host, server: TestClient, clock: FixedClock
+) -> None:
+    host.call("status")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    clock.advance(IDLE_S)
+
+    async def both() -> None:
+        async with sessions._open[A].writing():
+            await sessions.sweep()
+
+    assert server.portal is not None
+    server.portal.call(both)
+    assert set(sessions._open) == {A}
+
+
+def test_the_folder_of_a_vault_that_comes_back_stays(
+    host: Host, server: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its folder is being deleted when the vault is used again."""
+    host.call("status")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    sealed = set_keys(server, b"")
+    real = shutil.rmtree
+    with monkeypatch.context() as patched:
+        patched.setattr(shutil, "rmtree", lambda *_a, **_kw: None)
+        sweep(server)
+    assert sessions._open == {} and len(folders(server)) == 1
+
+    def slowly(path: Any, **kw: Any) -> None:
+        time.sleep(0.4)
+        real(path, **kw)
+
+    monkeypatch.setattr(shutil, "rmtree", slowly)
+    assert server.portal is not None
+    deleting = server.portal.start_task_soon(sessions._delete_folders)
+    time.sleep(0.1)
+    set_keys(server, sealed)
+
+    async def in_use() -> int:
+        async with sessions.use(A):
+            await anyio.sleep(0.6)
+            return len(folders(server))
+
+    assert server.portal.call(in_use) == 1
+    deleting.result()
+
+
 def test_the_folder_of_a_vault_has_no_address(host: Host, server: TestClient) -> None:
     host.save("User lives in Lisbon")
     [folder] = folders(server)
@@ -346,7 +488,7 @@ def test_no_text_and_no_address_in_the_log(host: Host, relay: FakeRelay, restore
     host.call("recall", query="penicillin")
     output = stream.getvalue().lower()
     assert "memory.tool.failed" in output and "session-" not in output
-    for secret in ("penicillin", "4111", A, A[2:], host.token.lower()):
+    for secret in ("penicillin", "4111", A, A[2:], host.token.lower(), saved["memory_id"]):
         assert secret not in output
 
 

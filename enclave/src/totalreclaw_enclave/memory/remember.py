@@ -20,16 +20,17 @@ from totalreclaw import explicit_save, forget_write
 from totalreclaw.agent.write_quota import lookup_write_quota_details
 from totalreclaw.client import batch_outcome_flags, per_fact_results
 from totalreclaw.entity_extract import derive_entities_for_write
+from totalreclaw.forget_guard import check_units
 from totalreclaw.forgotten_confirm import forgotten_notice, request_notice
 from totalreclaw.memory_types import normalize_to_v1_type
 from totalreclaw.pii import screen_explicit
 from totalreclaw.pin_confirm import confirm_or_notice
 from totalreclaw.relay import RelayWriteQuotaExceeded
-from totalreclaw.userop import UserOpAmbiguousError
+from totalreclaw.userop import UserOpAmbiguousError, pending_records
 from totalreclaw.write_gate import check_store, decide_write, ledger_for, record_write
 
 from totalreclaw_enclave.mcp.registry import ToolError
-from totalreclaw_enclave.memory.answers import NOT_FOUND, failure, own_id
+from totalreclaw_enclave.memory.answers import FAILED, NOT_FOUND, NOT_SENT, failure, own_id
 from totalreclaw_enclave.memory.refusals import Refusals
 from totalreclaw_enclave.memory.sessions import VaultSession
 
@@ -155,7 +156,11 @@ async def _check(
             vector,
             note_of=hit["id"] if hit and decision == "note" else None,
             restates_id=hit.get("id") if hit and decision == "restates" else None,
+            embed_fn=(await _vectors(session, check_units(checked)) if forgets else {}).get,
         )
+        if notice is None and reasoning and forgets:
+            parts = await _vectors(session, [reasoning, *check_units(reasoning)])
+            notice = await forgotten_notice(client, reasoning, parts[reasoning], embed_fn=parts.get)
     if notice is not None:
         return refusals.answer(notice)
 
@@ -174,7 +179,13 @@ async def _check(
     near = decided
     if force and decided.action == "store":  # force is for a separate fact, not for a change of a pinned one
         near = await check_store(
-            client, text, vector, mode="explicit", exclude_ids=leave_out, log_decision=False
+            client,
+            text,
+            vector,
+            mode="explicit",
+            exclude_ids=leave_out,
+            log_decision=False,
+            pinned_only=True,  # a closer unpinned one must not hide it
         )
     if near.action == "confirm" and near.match is not None and near.match.pinned:
         notice = confirm_or_notice("remember", near.match.fact_id, near.match.fact_id)
@@ -208,6 +219,10 @@ async def _check(
         replaces=replaces,
         unread=bool(unread),
     )
+
+
+async def _vectors(session: VaultSession, texts: Sequence[str]) -> dict[str, list[float] | None]:
+    return {text: await session.embed(text) for text in texts}
 
 
 def _with_memory_id(answer: Answer) -> Answer:
@@ -308,7 +323,10 @@ async def _send(session: VaultSession, writes: list[_Write]) -> list[Answer]:
     if len(sending) == 1:
         [write] = sending
         try:
+            # Without a receipt in time the client library goes on with it, and sends it again if it was lost.
             fact_id = await client.remember(**write.memory(), confirm="receipt", profile="interactive")
+            if any(fact_id in record.fact_ids for record in pending_records(session.vault_id)):
+                raise UserOpAmbiguousError("no receipt yet", fact_ids=[fact_id])
             answers[write.place] = _stored(session, write, fact_id)
         except UserOpAmbiguousError as exc:
             answers[write.place] = _maybe_stored(session, write, next(iter(exc.fact_ids), None), exc)
@@ -328,7 +346,7 @@ async def _send_batch(session: VaultSession, writes: list[_Write]) -> dict[int, 
         )
     except Exception as exc:
         outcome = failed = exc
-    _unsent, open_writes = batch_outcome_flags(outcome)
+    unsent, open_writes = batch_outcome_flags(outcome)
     maybe = {
         position: fact_id
         for entry in open_writes
@@ -345,6 +363,8 @@ async def _send_batch(session: VaultSession, writes: list[_Write]) -> dict[int, 
             answers[write.place] = _maybe_stored(
                 session, write, maybe[position], UserOpAmbiguousError("not confirmed")
             )
+        elif position in unsent and why.get("error") == FAILED:
+            answers[write.place] = {"stored": False, "error": NOT_SENT}
         else:
             answers[write.place] = {
                 "stored": False,

@@ -42,6 +42,8 @@ def test_arguments_are_redacted() -> None:
     log.info("recall query %s for %d results", MEMORY_TEXT, 8)
     log.warning("mapping %(q)s", {"q": MEMORY_TEXT})
     log.info("status %s", "session-key")
+    log.info("memory %s not found", "3F2504E0-4f89-41d3-9a0c-0305e82c3301")
+    log.info("memory 3f2504e0-4f89-41d3-9a0c-0305e82c3301 not found")
     _assert_clean(stream)
     messages = [line["msg"] for line in _lines(stream)]
     assert messages == [
@@ -50,6 +52,8 @@ def test_arguments_are_redacted() -> None:
         "recall query [redacted] for 8 results",
         "mapping [redacted]",
         "status session-key",
+        "memory [redacted] not found",
+        "memory [redacted] not found",
     ]
 
 

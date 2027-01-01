@@ -47,6 +47,7 @@ Design notes
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json as _json
 import logging
@@ -81,7 +82,7 @@ from .embedding import get_embedding
 from .lsh import LSHHasher
 from .protobuf import FactPayload, encode_fact_protobuf_keyed, encode_tombstone_protobuf_keyed
 from .fact_ids import own_payload_id
-from .relay import RelayClient
+from .relay import RelayClient, RelayWriteQuotaExceeded
 from .userop import UserOpAmbiguousError, build_and_send_userop_batch
 from .operations import (
     FACT_REMOVED_MSG,
@@ -496,7 +497,8 @@ async def _rewrite_with_mutation(
     new_encrypted_emb: Optional[str] = None
     if new_text:
         try:
-            new_embedding, new_encrypted_emb = vector_for_rewrite(
+            new_embedding, new_encrypted_emb = await asyncio.to_thread(  # it may run the model
+                vector_for_rewrite,
                 fact.get("encryptedEmbedding"),
                 keys.encryption_key,
                 lambda: get_embedding(new_text),
@@ -557,9 +559,13 @@ async def _rewrite_with_mutation(
             deadline_s=deadline_s,
             fact_ids=[new_fact_id],
         )
+    except UserOpAmbiguousError:
+        raise  # may be stored
     except Exception as exc:
-        if recent is not None and not isinstance(exc, UserOpAmbiguousError):
+        if recent is not None:
             recent.record_blob(new_fact_id, None)
+        if isinstance(exc, RelayWriteQuotaExceeded):
+            raise
         return {
             "success": False,
             "fact_id": fact_id,

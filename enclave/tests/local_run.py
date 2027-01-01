@@ -1,6 +1,6 @@
 """The whole service on this machine, from a host's first request to a restart. Made-up vaults only.
 
-    PYTHONPATH=src python -m tests.local_run
+    PYTHONPATH=src:../python/src python -m tests.local_run
 
 The server is a real process with the real embedding model. The host is the MCP
 SDK with its own sign-in client (discovery, registration, PKCE, refresh). The
@@ -137,7 +137,9 @@ class Host:
             opened = http.get(address)
             assert opened.status_code == 302, opened.text
             cookie = opened.headers["set-cookie"].split(";", 1)[0]
-            path = send_keys(http, opened.headers["location"], bundle_of(self._phrase), prefix=DEV_QUOTE_PREFIX)
+            path = send_keys(
+                http, opened.headers["location"], bundle_of(self._phrase), prefix=DEV_QUOTE_PREFIX
+            )
             back = http.get(path, headers={"cookie": cookie})
         assert back.status_code == 302, back.text
         self._callback = parse_qs(urlsplit(back.headers["location"]).query)
@@ -237,7 +239,9 @@ async def run(folder: Path) -> None:
     for secret in ("lisbon", "oslo", "espresso", "peanuts", "4111", *(account[2:] for account in accounts)):
         assert secret not in log, secret
     levels = [json.loads(line).get("level") for line in log.splitlines() if line.startswith("{")]
-    say(f"log: {len(levels)} lines, {sum(level in ('warning', 'error') for level in levels)} warnings or errors")
+    say(
+        f"log: {len(levels)} lines, {sum(level in ('warning', 'error') for level in levels)} warnings or errors"
+    )
     relay.close()
     say("all good")
 

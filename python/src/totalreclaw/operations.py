@@ -1496,7 +1496,7 @@ async def search_facts(
 
             if emb and len(emb) != get_embedding_dims():
                 try:
-                    emb = get_embedding(text)
+                    emb = await asyncio.to_thread(get_embedding, text)
                 except Exception as e:
                     logger.debug("re-embed failed for a recall candidate: %s", type(e).__name__)
                     emb = None  # degrade: candidate ranks on BM25 only
@@ -2498,7 +2498,8 @@ async def _change_claim_status(
     new_encrypted_emb: Optional[str] = None
     if new_claim_text:
         try:
-            new_embedding, new_encrypted_emb = vector_for_rewrite(
+            new_embedding, new_encrypted_emb = await asyncio.to_thread(  # it may run the model
+                vector_for_rewrite,
                 fact.get("encryptedEmbedding"),
                 keys.encryption_key,
                 lambda: get_embedding(new_claim_text),

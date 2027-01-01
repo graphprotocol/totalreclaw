@@ -276,13 +276,15 @@ class AccountNotSettledError(RuntimeError):
     """A write of this account is not settled, so it cannot be dropped."""
 
 
-def drop_account(sender: str) -> None:
+def drop_account(sender: str, *, give_up: bool = False) -> None:
     """Remove the account *sender* from the module maps, after its client is
     closed. For a process that serves several vaults.
 
     Raises :class:`AccountNotSettledError`, and removes nothing, while a write or a
     forget of the account is under way, a sent write has not been seen on chain
-    (:func:`settle_pending_writes`), or a forget is not saved to disk."""
+    (:func:`settle_pending_writes`), or a forget is not saved to disk. With
+    ``give_up`` only work that is under way counts: for an account whose keys are
+    deleted, so that nobody can settle it later."""
     from . import forget_guard, forget_op, local_files  # they import this module
 
     key = sender.lower()
@@ -290,9 +292,9 @@ def drop_account(sender: str) -> None:
         lock = _sender_submission_locks.get(key)
         if (lock is not None and (lock.locked() or lock._waiting)) or forget_op.account_busy(key):
             raise AccountNotSettledError("a write of this account is under way")
-        if pending_records(key):
+        if pending_records(key) and not give_up:
             raise AccountNotSettledError("a write of this account is not settled")
-        if forget_guard.account_unwritten(key):
+        if forget_guard.account_unwritten(key) and not give_up:
             raise AccountNotSettledError("a forget of this account is not saved")
         _sender_submission_locks.pop(key, None)
     for table in (_pending, _stale, _landed_floor, _DATA_EDGE_REFRESHERS):

@@ -494,6 +494,13 @@ async def remember(
                         "totalreclaw_remember force=true: near-duplicate check skipped by the caller "
                         "(kind=%s sim=%.3f)", probe.match.kind, probe.match.similarity,
                     )
+                    # It is the closest one; a pinned one can be behind it.
+                    behind = await check_store(
+                        client, text, embedding, mode="explicit", exclude_ids=gate_exclude_ids,
+                        log_decision=False, pinned_only=True,
+                    )
+                    if behind.action == "confirm":
+                        pin_hit = behind.match
         # ``_skip_confirm``: internal bookkeeping writes with no agent to ask
         # (the import-memory persist note passes it).
         if pin_hit is not None and not kwargs.get("_skip_confirm"):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Final
 
-from totalreclaw.client import BundleDataEdgeUnresolvedError, TotalReclaw
+from totalreclaw.client import BatchStoreError, BundleDataEdgeUnresolvedError, TotalReclaw
 from totalreclaw.fact_ids import FactNotFoundError, FactUnreadableError
 from totalreclaw.operations import IndexSchemeUnconfirmedError
 from totalreclaw.relay import (
@@ -65,6 +65,9 @@ def quota(exc: RelayWriteQuotaExceeded) -> dict[str, Any]:
 
 
 def failure(exc: Exception) -> dict[str, Any]:
+    if isinstance(exc, BatchStoreError):
+        refused = [error for _places, error in exc.payload_refused]
+        exc = next((cause for cause in (exc.too_old, *refused, exc.sign_in) if cause is not None), exc)
     if isinstance(exc, RelayWriteQuotaExceeded):
         return quota(exc)
     if isinstance(exc, UserOpAmbiguousError):

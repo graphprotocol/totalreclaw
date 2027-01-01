@@ -6,7 +6,7 @@ was written a moment ago must be known to all of them. A session ends when it wa
 not used for ``IDLE_S``, or when the vault has no keys any more, is stopped or was
 connected again. Then the client is closed and what the client library holds for
 the account is dropped. That waits while a write is not settled: its outcome is
-known only here.
+known only here. A vault whose keys are deleted waits ``GONE_WAIT_S`` at most.
 """
 
 from __future__ import annotations
@@ -42,6 +42,8 @@ IDLE_S: Final = 30 * 60
 PLAN_TTL_S: Final = 2 * 3600
 WRITE_WAIT_S: Final = 20.0
 CLOSE_WAIT_S: Final = 15.0
+# How long a vault whose keys are deleted waits for the outcome of a write.
+GONE_WAIT_S: Final = 600
 # A call goes on when its host hangs up, so the limit of the endpoint does not count it any more.
 MAX_CALLS: Final = 24
 
@@ -59,6 +61,7 @@ class VaultSession:
         self.sealed = sealed  # what it was made from
         self.users = 0
         self.last_used = clock.now()
+        self.gone_since: int | None = None  # its keys are deleted
         self._clock = clock
         self._embedder = embedder
         self._embedding = asyncio.Lock()
@@ -157,24 +160,31 @@ class Sessions:
 
     async def sweep(self) -> None:
         for session in list(self._open.values()):
-            idle = self._deps.clock.now() - session.last_used >= IDLE_S
-            if idle or await self._sealed(session.vault_id) != session.sealed:
-                await self._end(session)
+            now, sealed = self._deps.clock.now(), await self._sealed(session.vault_id)
+            session.gone_since = None if sealed is not None else session.gone_since or now
+            if sealed != session.sealed or now - session.last_used >= IDLE_S:
+                gone = session.gone_since is not None and now - session.gone_since >= GONE_WAIT_S
+                await self._end(session, give_up=gone)
         await self._delete_folders()
 
-    async def _end(self, session: VaultSession) -> None:
-        if session.users:
+    async def _end(self, session: VaultSession, *, give_up: bool = False) -> None:
+        if session.users or session._writing.locked():
             return
-        if pending_records(session.vault_id):
-            try:
-                await session.client.settle_pending_writes(profile="interactive")
-            except Exception:
-                logger.info("memory.session.not_settled")
+        async with session._writing:  # a write of a call that comes now waits for what is sent again here
+            if not give_up:
+                try:
+                    await asyncio.to_thread(
+                        session.client.forget_ledger.entries
+                    )  # saves what could not be saved
+                    if pending_records(session.vault_id):
+                        await session.client.settle_pending_writes(profile="interactive")
+                except Exception:
+                    logger.info("memory.session.not_settled")
         # From here to the removal nothing waits, so nobody can take the session.
         if session.users or self._open.get(session.vault_id) is not session:
             return
         try:
-            drop_account(session.vault_id)
+            drop_account(session.vault_id, give_up=give_up)
         except AccountNotSettledError:
             return  # the next round tries again
         del self._open[session.vault_id]
@@ -193,11 +203,12 @@ class Sessions:
         def listed() -> set[str]:
             return {path.name for path in self._folders.iterdir()} if self._folders.is_dir() else set()
 
-        found = await asyncio.to_thread(listed)  # first: a folder made after this is not in it
-        rows = await self._deps.db.fetchall("SELECT vault_id FROM vaults WHERE sealed_bundle <> x''")
-        used = {row["vault_id"] for row in rows} | set(self._open)
-        for name in found - {self._deps.audit.vault_hash(vault_id) for vault_id in used}:
-            await asyncio.to_thread(shutil.rmtree, Path(self._folders, name), ignore_errors=True)
+        async with self._starting:  # no vault comes back while its folder goes
+            found = await asyncio.to_thread(listed)
+            rows = await self._deps.db.fetchall("SELECT vault_id FROM vaults WHERE sealed_bundle <> x''")
+            used = {row["vault_id"] for row in rows} | set(self._open)
+            for name in found - {self._deps.audit.vault_hash(vault_id) for vault_id in used}:
+                await asyncio.to_thread(shutil.rmtree, Path(self._folders, name), ignore_errors=True)
 
     async def close(self) -> None:
         """At the end of the service: settle what can be settled in ``CLOSE_WAIT_S``, then close all."""

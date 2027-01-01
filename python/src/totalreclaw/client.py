@@ -406,9 +406,11 @@ class BatchStoreError(RuntimeError):
 
 def batch_outcome_flags(outcome: object) -> tuple[list[int], list[dict]]:
     """``(unsent_positions, maybe_ops)`` of a ``remember_batch`` outcome (a
-    :class:`BatchStoreError`, or an error raised ``from`` one). Empty for any
-    other outcome."""
+    :class:`BatchStoreError` or a ``RelayWriteQuotaExceeded``, or an error raised
+    ``from`` one). Empty for any other outcome."""
     for obj in (outcome, getattr(outcome, "__cause__", None)):
+        if isinstance(obj, RelayWriteQuotaExceeded):
+            return [], [dict(m) for m in obj.maybe_ops]
         if isinstance(obj, BatchStoreError):
             return list(obj.unsent), [dict(m) for m in obj.maybe_ops]
     return [], []
@@ -1647,6 +1649,7 @@ class TotalReclaw:
         if errors and quota_refusals:
             err = quota_refusals[0]
             err.batch_results = results
+            err.maybe_ops = maybe_ops
             raise err
         if errors:
             failed = BatchStoreError(

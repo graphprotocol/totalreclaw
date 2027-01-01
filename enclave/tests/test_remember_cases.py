@@ -49,7 +49,7 @@ def outcome(answer: dict[str, Any]) -> str:
 def test_the_hosted_tool(case: dict[str, Any], server: TestClient, relay: FakeRelay) -> None:
     host, ids = Host(server, PHRASE_A), []
     for memory in case["before"]:
-        memory_id = host.save(memory["text"])["memory_id"]
+        memory_id = host.save(memory["text"], force=memory.get("force", False))["memory_id"]
         if "then" in memory:
             done = host.call(memory["then"], memory_id=memory_id)
             memory_id = done.get("memory_id", memory_id)
@@ -93,7 +93,8 @@ async def test_the_hermes_tool(
 
     ids: list[str] = []
     for memory in case["before"]:
-        memory_id = (await call(hermes.remember, text=memory["text"]))["fact_id"]
+        saved = await call(hermes.remember, text=memory["text"], force=memory.get("force", False))
+        memory_id = saved["fact_id"]
         if "then" in memory:
             done = await call(getattr(hermes, memory["then"]), fact_id=memory_id)
             memory_id = done.get("new_fact_id") or memory_id

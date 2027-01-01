@@ -638,6 +638,8 @@ class RelayWriteQuotaExceeded(httpx.HTTPStatusError):
     ``batch_results`` is set by :meth:`TotalReclaw.remember_batch` when the
     refusal interrupted a batch: one entry per input fact, in input order —
     the fact id if that fact was stored before the refusal, else ``None``.
+    ``maybe_ops`` then names what was sent before it and is not confirmed, as in
+    ``BatchStoreError``.
     """
 
     kind: ClassVar[str] = "write_quota"
@@ -665,6 +667,7 @@ class RelayWriteQuotaExceeded(httpx.HTTPStatusError):
         self.upgrade_limit = upgrade_limit
         self.resets_at = resets_at
         self.batch_results: Optional[list[Optional[str]]] = None
+        self.maybe_ops: list[dict] = []
         detail = self.relay_message or "monthly write limit reached"
         # Keep "quota" + the status in the text: string-matching callers
         # (``crystals.recrystallize._is_quota_exhausted_error``, lifecycle's

@@ -95,10 +95,15 @@ class MemoryTools:
             # A host that hangs up must not stop a change half way.
             task = asyncio.create_task(work(call))
             self._calls.add(task)
-            task.add_done_callback(self._calls.discard)
+            task.add_done_callback(self._finished)
             return await asyncio.shield(task)
 
         return handler
+
+    def _finished(self, task: asyncio.Task[types.CallToolResult]) -> None:
+        self._calls.discard(task)
+        if not task.cancelled():
+            task.exception()  # nobody waits for it any more when the host hung up
 
     @contextlib.asynccontextmanager
     async def running(self) -> AsyncIterator[None]:
@@ -111,7 +116,10 @@ class MemoryTools:
                 task.cancel()
             await asyncio.gather(sweeper, warm_up, return_exceptions=True)
             if self._calls:
-                await asyncio.wait(self._calls, timeout=CLOSE_WAIT_S)
+                _done, late = await asyncio.wait(self._calls, timeout=CLOSE_WAIT_S)
+                for task in late:
+                    task.cancel()
+                await asyncio.gather(*late, return_exceptions=True)
             await self.sessions.close()
             self.refusals.log()
             self._embedder.close()
