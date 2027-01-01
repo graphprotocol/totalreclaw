@@ -165,6 +165,18 @@ const PAGE_SIZE = 1000; // Graph Studio caps `first` at 1000
  * Fetch all active facts owned by the Smart Account via the relay's
  * subgraph proxy. Pagination via skip (deterministic ordering on createdAt).
  */
+/** Whether the vault holds at least one active memory. Reads one row. */
+export async function hasAnyMemory(keys: SessionKeys): Promise<boolean> {
+  const answer = await apiFetch<SubgraphResponse<{ facts: SubgraphFact[] }>>("/v1/subgraph", keys, {
+    method: "POST",
+    body: JSON.stringify({ query: PAGE_QUERY, variables: { owner: subgraphOwner(keys), first: 1, skip: 0 } }),
+  });
+  if (answer.errors?.length) {
+    throw new ServiceError("E2", `subgraph: ${answer.errors.map((e) => e.message).join("; ")}`);
+  }
+  return (answer.data?.facts.length ?? 0) > 0;
+}
+
 export async function exportAllFacts(
   keys: SessionKeys,
   onProgress?: (loaded: number, total: number | undefined) => void,

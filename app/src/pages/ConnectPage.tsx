@@ -1,0 +1,279 @@
+/**
+ * `/connect`: connect an assistant to a vault through our server. Only a
+ * staging build contains this page (vite.config.ts).
+ *
+ * L3 — phrase-safety. The server is checked before anything is asked. The
+ * phrase stays in this component's state and goes nowhere; the server gets
+ * keys, encrypted to the key in its checked proof. Errors show the page's own
+ * sentences only.
+ */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { getServerUrl } from "../lib/api";
+import { runAttestationCheck } from "../lib/connect/check";
+import { connectProfileFor, mayReceiveOwnerKey, parseConnectFragment } from "../lib/connect/config";
+import { normalizeMnemonic } from "../lib/connect/bundle";
+import { drop, fromPhrase, fromSavedVault, hand, savedVault, type Handover, type SavedVault } from "../lib/connect/handover";
+import { continueUrl } from "../lib/connect/send";
+import * as T from "../lib/connect/texts";
+import type { ConnectProfile, ConnectTarget, VerifiedEnclave, VerifyError } from "../lib/connect/types";
+import { shownText } from "../lib/pageError";
+
+type View =
+  | { step: "checking" }
+  | { step: "stopped"; sentence: string }
+  | { step: "passkey" }
+  | { step: "phrase" }
+  | { step: "question"; sentences: string[] }
+  | { step: "connecting" };
+
+interface Props {
+  /** For tests. The page in the app takes the profile of its build. */
+  profile?: ConnectProfile | null;
+  goTo?: (url: string) => void;
+}
+
+const leave = (url: string) => window.location.assign(url);
+
+function refusalSentence({ code, detail }: VerifyError): string {
+  if (code === "bad-link" || code === "link-dead") return T.DEAD_LINK;
+  console.error(`TotalReclaw: C1: ${code} ${(detail ?? "").slice(0, 300)}`);
+  return code === "clock-skew" ? T.CLOCK_WRONG : T.CHECK_FAILED;
+}
+
+const primary =
+  "w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep disabled:cursor-not-allowed disabled:opacity-40";
+const quiet = "w-full rounded-control px-5 py-2 text-sm font-semibold text-ink-muted hover:text-ink";
+
+function Shell({ children }: { children: ReactNode }) {
+  return (
+    <div className="min-h-screen bg-warm-white px-5 py-12">
+      <div className="mx-auto w-full max-w-md animate-page-in">
+        <h1 className="font-display text-3xl font-semibold text-ink">{T.TITLE}</h1>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo = leave }: Props) {
+  const [view, setView] = useState<View>({ step: "checking" });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [phrase, setPhrase] = useState("");
+  const [saved, setSaved] = useState<SavedVault | null>(null);
+  const checked = useRef<{
+    enclave: VerifiedEnclave;
+    target: ConnectTarget;
+    chainId: number;
+    ownerKeyAccounts: readonly string[];
+  } | null>(null);
+  /** What waits for the answer to the question. */
+  const waiting = useRef<Handover | null>(null);
+  /** A send got no answer: the server may have taken the keys all the same. */
+  const lostAnswer = useRef(false);
+  const started = useRef(false);
+
+  useEffect(
+    () => () => {
+      if (waiting.current) drop(waiting.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    // The link is read once, and then taken out of the address bar.
+    if (started.current) return;
+    started.current = true;
+    const hash = window.location.hash;
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+    const stop = (sentence: string) => setView({ step: "stopped", sentence });
+    void (async () => {
+      if (!profile) return stop(T.DEAD_LINK);
+      const target = parseConnectFragment(hash, profile);
+      if (!target.ok) return stop(refusalSentence(target.error));
+      const result = await runAttestationCheck(target.value, profile);
+      if (!result.ok) return stop(refusalSentence(result.error));
+      const { chainId, ownerKeyAccounts } = profile;
+      checked.current = { enclave: result.value, target: target.value, chainId, ownerKeyAccounts };
+      const vault = await savedVault().catch(() => null);
+      setSaved(vault);
+      setView({ step: vault?.usable ? "passkey" : "phrase" });
+    })().catch((e) => stop(refusalSentence({ code: "attestation-unreachable", detail: String(e) })));
+  }, [profile]);
+
+  const send = useCallback(
+    async (handover: Handover, back: View) => {
+      const { enclave, target, ownerKeyAccounts } = checked.current!;
+      setView({ step: "connecting" });
+      const outcome = await hand(enclave, handover, ownerKeyAccounts).catch((e) => {
+        console.error(`TotalReclaw: C2: ${String(e).slice(0, 200)}`);
+        return { ok: false as const, failure: "rejected" as const, status: undefined };
+      });
+      if (outcome.ok) { setPhrase(""); return goTo(continueUrl(target, outcome.continueToken)); }
+      if (outcome.failure === "unreachable") {
+        lostAnswer.current = true;
+        setView(back);
+        setError(T.UNREACHABLE);
+        return;
+      }
+      let sentence = T.CONNECT_FAILED;
+      // After a lost answer the browser never went back to the server, so
+      // "already connected" would not be true: the user has to start again.
+      if (outcome.failure === "not-a-test-account") sentence = T.TEST_PAGE;
+      else if (outcome.failure === "already") sentence = lostAnswer.current ? T.CONNECT_FAILED : T.ALREADY_CONNECTED;
+      else if (outcome.failure === "gone") sentence = T.TOOK_TOO_LONG;
+      else console.error(`TotalReclaw: C2: the server answered ${outcome.status}`);
+      setPhrase("");
+      setView({ step: "stopped", sentence });
+    },
+    [goTo],
+  );
+
+  const guarded = useCallback(async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(shownText(e));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  /** For an account that is not on the test list the page ends here. */
+  const notATestAccount = (smartAccount: string): boolean => {
+    if (mayReceiveOwnerKey(checked.current!.ownerKeyAccounts, smartAccount)) return false;
+    setPhrase("");
+    setView({ step: "stopped", sentence: T.TEST_PAGE });
+    return true;
+  };
+
+  const withPasskey = () =>
+    guarded(async () => {
+      // Before the passkey step: nothing to unlock for a page that will send nothing.
+      if (notATestAccount(saved!.record.smart_account)) return;
+      await send(await fromSavedVault(saved!.record), { step: "passkey" });
+    });
+
+  const withPhrase = () =>
+    guarded(async () => {
+      const normalized = normalizeMnemonic(phrase);
+      if (!normalized) {
+        setError(T.NOT_A_PHRASE);
+        return;
+      }
+      const opened = await fromPhrase(normalized, checked.current!.chainId);
+      if (notATestAccount(opened.smartAccount)) return drop(opened);
+      const sentences: string[] = [];
+      if (saved && saved.record.smart_account.toLowerCase() !== opened.smartAccount.toLowerCase()) {
+        sentences.push(T.OTHER_VAULT);
+      }
+      if (!opened.hasMemories) sentences.push(T.NO_MEMORIES);
+      if (sentences.length) {
+        waiting.current = opened;
+        setView({ step: "question", sentences });
+        return;
+      }
+      await send(opened, { step: "phrase" });
+    });
+
+  const connectAnyway = () =>
+    guarded(async () => {
+      const handover = waiting.current;
+      waiting.current = null;
+      if (handover) await send(handover, { step: "phrase" });
+    });
+
+  const changePhrase = () => {
+    if (waiting.current) drop(waiting.current);
+    waiting.current = null;
+    setView({ step: "phrase" });
+  };
+
+  const go = (step: "passkey" | "phrase") => {
+    setError(null);
+    setPhrase("");
+    setView({ step });
+  };
+
+  if (view.step === "checking" || view.step === "stopped") {
+    return (
+      <Shell>
+        <p role="status" className="mt-4 text-ink">
+          {view.step === "checking" ? T.CHECKING : view.sentence}
+        </p>
+      </Shell>
+    );
+  }
+
+  return (
+    <Shell>
+      <p className="mt-4 text-ink">{T.WHAT_IT_CAN_DO}</p>
+      <p className="mt-3 text-ink">{T.NOT_END_TO_END}</p>
+      <p className="mt-3 font-semibold text-ink">{T.ONLY_IF_YOU_STARTED}</p>
+
+      {error && <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">{error}</p>}
+
+      {view.step === "connecting" && (
+        <p role="status" className="mt-8 text-center text-ink-muted">
+          {T.CONNECTING}
+        </p>
+      )}
+
+      {view.step === "passkey" && (
+        <div className="mt-8 space-y-3">
+          <button disabled={busy} onClick={() => void withPasskey()} className={primary}>
+            {T.CONNECT_WITH_PASSKEY}
+          </button>
+          <button disabled={busy} onClick={() => go("phrase")} className={quiet}>
+            {T.USE_PHRASE}
+          </button>
+        </div>
+      )}
+
+      {view.step === "phrase" && (
+        <div className="mt-8">
+          <label className="block text-sm font-semibold text-ink" htmlFor="connect-phrase">
+            {T.PHRASE_LABEL}
+          </label>
+          <textarea
+            id="connect-phrase"
+            value={phrase}
+            onChange={(e) => setPhrase(e.target.value)}
+            rows={3}
+            autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            className="mt-2 w-full rounded-card bg-surface px-4 py-3 font-mono text-sm text-ink ring-1 ring-hairline focus:outline-none focus:ring-2 focus:ring-clay"
+          />
+          <button disabled={busy || phrase.trim() === ""} onClick={() => void withPhrase()} className={`mt-4 ${primary}`}>
+            {T.CONNECT}
+          </button>
+          {saved?.usable && (
+            <button disabled={busy} onClick={() => go("passkey")} className={`mt-2 ${quiet}`}>
+              {T.CONNECT_WITH_PASSKEY}
+            </button>
+          )}
+        </div>
+      )}
+
+      {view.step === "question" && (
+        <div className="mt-8">
+          {view.sentences.map((s) => (
+            <p key={s} className="mb-3 rounded-control bg-surface px-3 py-2 text-sm text-ink ring-1 ring-hairline">
+              {s}
+            </p>
+          ))}
+          <button disabled={busy} onClick={() => void connectAnyway()} className={primary}>
+            {T.CONNECT_ANYWAY}
+          </button>
+          <button disabled={busy} onClick={changePhrase} className={`mt-2 ${quiet}`}>
+            {T.CHANGE_PHRASE}
+          </button>
+        </div>
+      )}
+    </Shell>
+  );
+}

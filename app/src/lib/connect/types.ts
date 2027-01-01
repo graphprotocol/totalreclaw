@@ -1,0 +1,157 @@
+/**
+ * Connect page of the hosted version: shared types.
+ * Wire contract: docs/specs/totalreclaw/hosted-connect.md.
+ *
+ * L3 — phrase-safety. Nothing in this file holds key material.
+ */
+
+/** A value or a typed error. Checking code does not throw for an expected failure. */
+export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
+
+export function ok<T>(value: T): { ok: true; value: T } {
+  return { ok: true, value };
+}
+
+export function err<E>(error: E): { ok: false; error: E } {
+  return { ok: false, error };
+}
+
+/** Lowercase hex, no `0x` prefix. */
+export type Hex = string;
+
+/** Intel TCB status strings, as `@phala/dcap-qvl` reports them. */
+export type TcbStatus =
+  | "UpToDate"
+  | "SWHardeningNeeded"
+  | "ConfigurationNeeded"
+  | "ConfigurationAndSWHardeningNeeded"
+  | "OutOfDate"
+  | "OutOfDateConfigurationNeeded"
+  | "TDRelaunchAdvised"
+  | "TDRelaunchAdvisedConfigurationNeeded"
+  | "Revoked"
+  | "Unknown";
+
+/** Why the page refuses to send anything. Each stops the flow. */
+export type VerifyErrorCode =
+  | "bad-link"
+  | "host-not-allowed"
+  | "link-dead"
+  | "attestation-unreachable"
+  | "attestation-malformed"
+  | "collateral-unavailable"
+  | "quote-invalid"
+  | "clock-skew"
+  | "tcb-rejected"
+  | "stale-collateral"
+  | "debug-or-seam"
+  | "report-data-mismatch"
+  | "event-log-invalid"
+  | "rtmr3-mismatch"
+  | "compose-hash-mismatch"
+  | "storage-not-encrypted"
+  | "measurement-not-approved";
+
+/** `detail` is public diagnostics for the console: never a phrase, key or ciphertext. */
+export interface VerifyError {
+  code: VerifyErrorCode;
+  detail?: string;
+}
+
+/** `GET https://{host}/connect/{cs}/attestation`. */
+export interface AttestationResp {
+  /** TDX quote, hex (dstack GetQuote form). */
+  quote: Hex;
+  /** JSON string: array of TDX events (dstack GetQuote `event_log`). */
+  event_log: string;
+  /** 32-byte compose hash. Must equal the `compose-hash` RTMR3 event. */
+  compose_hash: Hex;
+  /** 32-byte OS image hash. */
+  os_image_hash: Hex;
+  /** Per-session X25519 public key, base64url without padding, 32 bytes. */
+  eph_pub: string;
+  /** Per-session report_data nonce, base64url without padding, 32 bytes. */
+  nonce: string;
+}
+
+/** One entry of a dstack TDX event log. */
+export interface TdxEvent {
+  imr: number;
+  event_type: number;
+  digest: Hex;
+  event: string;
+  event_payload: Hex;
+  /** dstack runtime-event digest version: absent or 1 = V1, 2 = V2 (JCS). */
+  version?: number;
+  /** V2 only: hex of the exact bytes hashed into `digest`. */
+  preimage?: Hex;
+}
+
+export interface Policy {
+  allowedTcb: readonly TcbStatus[];
+  minTcbEvalNum: number;
+  pccs: "phala" | "proxy" | "phala-then-proxy";
+}
+
+/** What a passed quote and event-log check proves. All hex lowercase. */
+export interface Verified {
+  tcb: TcbStatus;
+  advisories: string[];
+  tcbEvalNum: number;
+  mrtd: Hex;
+  rtmr: [Hex, Hex, Hex, Hex];
+  appId: Hex;
+  composeHash: Hex;
+  osImageHash?: Hex;
+  keyProvider?: string;
+}
+
+/** One version of the server that the page may send keys to. */
+export interface ApprovedMeasurement {
+  id: string;
+  compose_hash: Hex;
+  os_image_hash: Hex;
+  mrtd: Hex;
+  rtmr0: Hex;
+  rtmr1: Hex;
+  rtmr2: Hex;
+  /** The `name` of the dstack `key-provider` event, for example "kms". */
+  key_provider: string;
+  /** The dstack app id; compared when given. */
+  app_id?: Hex;
+}
+
+/** The `#cs=…&host=…` part of the link the server sends the browser to. */
+export interface ConnectTarget {
+  /** Connect-session id, base64url. */
+  cs: string;
+  /** Server host, lowercase, from the profile's list. */
+  host: string;
+}
+
+export interface ConnectProfile {
+  env: "staging";
+  enclaveHosts: readonly string[];
+  policy: Policy;
+  approved: readonly ApprovedMeasurement[];
+  /**
+   * The accounts whose owner key may be sent, since the key opens the whole
+   * vault. Nobody else gets past the test-page sentence.
+   */
+  ownerKeyAccounts: readonly string[];
+  chainId: number;
+}
+
+declare const verifiedEnclaveBrand: unique symbol;
+
+/**
+ * A server that passed every check. Only `runAttestationCheck` (check.ts)
+ * makes one, and the send functions take only this type.
+ */
+export type VerifiedEnclave = {
+  readonly target: ConnectTarget;
+  /** The X25519 key bound into the checked quote's report_data. */
+  readonly ephPub: Uint8Array;
+  readonly verified: Verified;
+  readonly measurementId: string;
+} & { readonly [verifiedEnclaveBrand]: true };
