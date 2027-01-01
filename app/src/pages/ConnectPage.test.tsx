@@ -14,6 +14,9 @@ import { resolve } from "node:path";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+/** The words of usePasskeyPress, which is in every build and so keeps its own. */
+const ONE_MORE = "The passkey step did not open, or it was closed. Press the button to go on.";
+
 const h = vi.hoisted(() => {
   vi.stubEnv("VITE_SERVER_URL", "https://api-staging.totalreclaw.xyz");
   return { support: "ok" as string, getPrfSecret: vi.fn(), enrolPasskey: vi.fn(), addServerKey: vi.fn() };
@@ -539,8 +542,8 @@ describe("without a vault", () => {
     await open({ profile: NO_LIST });
     const phrase = await backUp();
     await press("Continue");
-    await until(T.PASSKEY_ONE_MORE);
-    await press(T.CANCEL);
+    await until(ONE_MORE);
+    await press("Cancel");
     await until("The passkey step was cancelled.");
     expect(completes()).toBe(0);
     await press("Continue");
@@ -558,9 +561,9 @@ describe("without a vault", () => {
     await open({ profile: NO_LIST });
     const phrase = await backUp();
     await press("Continue");
-    await until(T.PASSKEY_ONE_MORE);
+    await until(ONE_MORE);
     expect(completes()).toBe(0);
-    await press(T.CONTINUE_WITH_PASSKEY);
+    await press("Continue with passkey");
     await arrived();
     await expectBundleOf(phrase);
     expect(step()).toHaveBeenCalledTimes(2);
@@ -573,8 +576,8 @@ describe("without a vault", () => {
     const phrase = await backUp();
     expect(button(T.CONNECT_WITHOUT_SAVING)).toBeUndefined();
     await press("Continue");
-    await until(T.PASSKEY_ONE_MORE);
-    await press(T.CANCEL);
+    await until(ONE_MORE);
+    await press("Cancel");
     await until("The passkey step was cancelled.");
     await press(T.CONNECT_WITHOUT_SAVING);
     await arrived();

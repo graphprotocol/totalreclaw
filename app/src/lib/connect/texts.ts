@@ -120,8 +120,3 @@ export const nothingChanged = (name: string) =>
   `Our server cannot be reached, so nothing was changed for ${name}. Try again later.`;
 export const CONNECTIONS_FAILED = "That did not work. Try again.";
 export const SHOW_AGAIN = "This took too long. Press the button to show your connections again.";
-
-// A passkey question that the browser did not take, or that the user closed.
-export const PASSKEY_ONE_MORE = "The passkey step did not open, or it was closed. Press the button to go on.";
-export const CONTINUE_WITH_PASSKEY = "Continue with passkey";
-export const CANCEL = "Cancel";

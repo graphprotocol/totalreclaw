@@ -8,12 +8,13 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AskPasskey } from "../lib/auth/passkey";
-import * as T from "../lib/connect/texts";
 
 interface Waiting {
   go: () => void;
   stop: () => void;
 }
+
+const ONE_MORE = "The passkey step did not open, or it was closed. Press the button to go on.";
 
 const refused = (e: unknown) => e instanceof DOMException && e.name === "NotAllowedError";
 
@@ -59,16 +60,16 @@ export function usePasskeyPress() {
   const prompt = waiting && (
     <div className="mt-3">
       <p role="status" className="text-ink">
-        {T.PASSKEY_ONE_MORE}
+        {ONE_MORE}
       </p>
       <button
         onClick={waiting.go}
         className="mt-2 rounded-control bg-clay px-4 py-2 text-sm font-semibold text-white hover:bg-clay-deep"
       >
-        {T.CONTINUE_WITH_PASSKEY}
+        Continue with passkey
       </button>
       <button onClick={waiting.stop} className="ml-3 text-sm text-ink-muted underline">
-        {T.CANCEL}
+        Cancel
       </button>
     </div>
   );

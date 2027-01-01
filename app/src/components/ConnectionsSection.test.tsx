@@ -11,6 +11,9 @@ import { mockConnections, quoteCheckOf } from "../lib/connect/mock-connections.t
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+/** The words of usePasskeyPress, which is in every build and so keeps its own. */
+const ONE_MORE = "The passkey step did not open, or it was closed. Press the button to go on.";
+
 const h = vi.hoisted(() => ({
   withMasterKey: vi.fn(),
   vaultKeys: { walletAddress: "0x1111111111111111111111111111111111111111" },
@@ -157,17 +160,17 @@ describe("connected assistants in Settings", () => {
     h.withMasterKey.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
     const server = await open();
     await press(T.SHOW_CONNECTIONS);
-    expect(text()).toContain(T.PASSKEY_ONE_MORE);
+    expect(text()).toContain(ONE_MORE);
     expect(server.asked).toHaveLength(0);
     // The question is asked while the press is handled, not after it.
     await act(async () => {
-      buttons(T.CONTINUE_WITH_PASSKEY)[0].click();
+      buttons("Continue with passkey")[0].click();
       expect(h.withMasterKey).toHaveBeenCalledTimes(2);
     });
     await settle();
     expect(text()).toContain("Connected to Grok");
-    expect(text()).not.toContain(T.PASSKEY_ONE_MORE);
-    expect(buttons(T.CONTINUE_WITH_PASSKEY)).toHaveLength(0);
+    expect(text()).not.toContain(ONE_MORE);
+    expect(buttons("Continue with passkey")).toHaveLength(0);
     expect(server.calls.filter((c) => c.url.includes("/connections/proof?"))).toHaveLength(1);
   });
 
@@ -175,9 +178,9 @@ describe("connected assistants in Settings", () => {
     h.withMasterKey.mockRejectedValue(new DOMException("no", "NotAllowedError"));
     const server = await open();
     await press(T.SHOW_CONNECTIONS);
-    await press(T.CANCEL);
+    await press("Cancel");
     expect(text()).toContain("The passkey step was cancelled.");
-    expect(text()).not.toContain(T.PASSKEY_ONE_MORE);
+    expect(text()).not.toContain(ONE_MORE);
     // The proof was read; nothing was signed or asked for.
     expect(server.calls.map((c) => c.url.split("?")[0].split("/").pop())).toEqual(["proof"]);
     expect(server.asked).toHaveLength(0);
@@ -458,7 +461,7 @@ describe("assistants with their own server key", () => {
   it("lists and turns off the keys of the chain without the passkey step for the server", async () => {
     h.withMasterKey.mockRejectedValue(new DOMException("no", "NotAllowedError"));
     const server = await openKeyed();
-    await press(T.CANCEL);
+    await press("Cancel");
     expect(text()).toContain("The passkey step was cancelled.");
     expect(text()).toContain(T.serverKey(KEY));
     await press(T.DISCONNECT);
@@ -488,7 +491,7 @@ describe("assistants with their own server key", () => {
     await press(T.DISCONNECT);
     expect(signed).toBe(0);
     expect(server.left()).toEqual([KEYED]);
-    await press(T.CONTINUE_WITH_PASSKEY);
+    await press("Continue with passkey");
     expect(signed).toBe(1);
     expect(h.revokeServerKey).toHaveBeenCalledTimes(1);
     expect(server.left()).toEqual([]);
