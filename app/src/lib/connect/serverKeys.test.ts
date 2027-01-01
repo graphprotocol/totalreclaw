@@ -17,13 +17,17 @@ vi.mock("../auth/signIn", async (original) => ({
 }));
 vi.mock("../userop", () => ({ submitCall: h.submitCall }));
 vi.mock("../api", () => ({ getAccount: h.getAccount, getServerUrl: () => "https://relay.example" }));
-vi.mock("./accountKeys", () => ({ readAccountState: h.readAccountState }));
+vi.mock("./accountKeys", async (original) => ({
+  ...(await original<typeof import("./accountKeys")>()),
+  readAccountState: h.readAccountState,
+}));
 const core = vi.hoisted(() => ({
   encodeRevokeSessionKey: vi.fn(() => new Uint8Array([0xb6, 0x1d])),
   signUserOp: vi.fn((hash: string, key: string) => `${hash}:${key}`),
 }));
 vi.mock("../wasm", () => ({ loadCore: async () => core }));
 
+import { ServiceError } from "../pageError";
 import { readServerKeys, revokeServerKey } from "./serverKeys";
 
 const ACCOUNT = "0x1111111111111111111111111111111111111111";
@@ -53,7 +57,7 @@ describe("revokeServerKey", () => {
     expect(core.encodeRevokeSessionKey).toHaveBeenCalledWith(ACCOUNT, KEY);
     const [call, ctx] = h.submitCall.mock.calls[0];
     expect(call).toEqual({ callData: "0xb61d" });
-    expect(ctx).toMatchObject({ keys: KEYS, chainId: 100 });
+    expect(ctx).toMatchObject({ keys: { walletAddress: ACCOUNT, bearer: "token" }, chainId: 100 });
     // The signer signs the hash with the owner key, and only when asked.
     expect(core.signUserOp).not.toHaveBeenCalled();
     expect(await ctx.sign("ab")).toBe("ab:0707");
@@ -87,7 +91,7 @@ describe("revokeServerKey", () => {
     expect(h.signIn).not.toHaveBeenCalled();
     await revokeServerKey(AUTH_KEY_ONLY, withOwnerKey, KEY, 100);
     expect(h.signLogin).toHaveBeenCalledWith({ nonce: "0x1" }, new Uint8Array([7, 7]), expect.any(String));
-    expect(h.submitCall.mock.calls[1][1].keys).toMatchObject({ bearer: "fresh", signIn: { receivedAt: 5, expiresIn: 60 } });
+    expect(h.submitCall.mock.calls[1][1].keys).toMatchObject({ bearer: "fresh" });
     // The sign-in made for this is ended; the one of the unlock is not.
     expect(h.endSession.mock.calls.map((c) => c[1])).toEqual(["fresh"]);
   });
@@ -100,6 +104,37 @@ describe("revokeServerKey", () => {
     fail();
     await expect(revokeServerKey(AUTH_KEY_ONLY, withOwnerKey, KEY, 100)).rejects.toThrow("Could not turn it off");
     expect(h.submitCall).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the relay asks for the owner's sign-in", "bundler pm_sponsorUserOperation: no [sponsorship_owner_sign_in_required]"],
+    ["the token ran out", 'bundler eth_getUserOperationReceipt → 401: {"error_code":"token_expired"}'],
+  ])("signs in once more and turns it off when %s", async (_name, detail) => {
+    h.submitCall.mockRejectedValueOnce(new ServiceError("E5", detail));
+    await revokeServerKey(KEYS, withOwnerKey, KEY, 100);
+    expect(h.signIn).toHaveBeenCalledTimes(1);
+    expect(h.submitCall.mock.calls.map((c) => c[1].keys.bearer)).toEqual(["token", "fresh"]);
+    // Neither try carries the mark that locks the vault on a refused token.
+    expect(h.submitCall.mock.calls.map((c) => c[1].keys.signIn)).toEqual([undefined, undefined]);
+    expect(h.endSession.mock.calls.map((c) => c[1])).toEqual(["fresh"]);
+  });
+
+  it("signs in once more only, and says that it was not turned off", async () => {
+    h.submitCall.mockRejectedValue(new ServiceError("E5", "bundler x: no [sponsorship_owner_sign_in_required]"));
+    await expect(revokeServerKey(KEYS, withOwnerKey, KEY, 100)).rejects.toThrow("Could not turn it off");
+    expect(h.submitCall).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not sign in again for another failure", async () => {
+    h.submitCall.mockRejectedValue(new ServiceError("E5", "bundler x: no [sponsorship_call_not_allowed]"));
+    await expect(revokeServerKey(KEYS, withOwnerKey, KEY, 100)).rejects.toThrow("Could not turn it off");
+    expect(h.signIn).not.toHaveBeenCalled();
+    expect(h.submitCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("says when the account had too many changes today", async () => {
+    h.submitCall.mockRejectedValue(new ServiceError("E5", "bundler pm_sponsorUserOperation: no [session_key_daily_limit]"));
+    await expect(revokeServerKey(KEYS, withOwnerKey, KEY, 100)).rejects.toThrow("Too many changes");
   });
 
   it("says that it was not turned off when sending fails", async () => {

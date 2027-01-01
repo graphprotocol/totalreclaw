@@ -12,7 +12,7 @@ vi.mock("../wasm", () => import("./core-wasm.test-util"));
 
 import { loadCore } from "../wasm";
 import { deriveEoaPrivateKey, deriveSessionKeys } from "../crypto";
-import { bundleFromKeys, bundleFromPhrase, normalizeMnemonic } from "./bundle";
+import { bundleFromKeys, bundleFromPhrase, normalizeMnemonic, vaultKeysFromKeys } from "./bundle";
 
 const PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const ACCOUNT = "0x2c0cf74b2b76110708ca431796367779e3738250";
@@ -34,6 +34,52 @@ describe("normalizeMnemonic", () => {
       expect(normalizeMnemonic(input)).toBeNull();
     },
   );
+});
+
+describe("the vault keys for a server with a key of its own", () => {
+  it("are the bundle's four keys and account, with no key that signs", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ smart_account: ACCOUNT }))));
+    const vault = await deriveSessionKeys(PHRASE, "https://relay.test", 100);
+    const full = JSON.parse(text(await bundleFromPhrase(PHRASE, ACCOUNT, 100)));
+    const json = text(
+      await vaultKeysFromKeys(
+        {
+          encryptionKey: vault.encryptionKey,
+          dedupKey: vault.tagKeys!.dedupKey,
+          authKey: vault.authKey,
+          lshSeed: vault.tagKeys!.lshSeed,
+          smartAccount: ACCOUNT,
+          chainId: 100,
+        },
+        AT,
+      ),
+    );
+    expect(JSON.parse(json)).toStrictEqual({
+      version: 1,
+      schema: "vault-keys-v1",
+      vault: full.vault,
+      account: full.account,
+      provisioned_at: AT,
+      provisioned_by: "spa",
+    });
+    expect(json).not.toContain(full.signing.private_key);
+    expect(json).not.toContain("abandon");
+  });
+
+  it("carry a time in the form that core takes", async () => {
+    const key = new Uint8Array(32).fill(1);
+    const json = text(
+      await vaultKeysFromKeys({
+        encryptionKey: key,
+        dedupKey: key,
+        authKey: key,
+        lshSeed: key,
+        smartAccount: ACCOUNT,
+        chainId: 100,
+      }),
+    );
+    expect(JSON.parse(json).provisioned_at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  });
 });
 
 describe("the two ways to a bundle", () => {

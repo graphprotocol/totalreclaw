@@ -74,6 +74,8 @@ export interface AttestationResp {
   nonce: string;
   /** Which assistant connects: an id from the page's own list (config.ts). */
   assistant: string;
+  /** The address of the server's key for this session, from a server that has one. */
+  session_key?: string;
 }
 
 /** One entry of a dstack TDX event log. */
@@ -150,6 +152,8 @@ export interface ConnectProfile {
    * keys. Only a local build has one until that code has been reviewed.
    */
   accountImplementation: string | null;
+  /** The one contract that a server key may write to. */
+  dataContract: string;
   chainId: number;
 }
 
@@ -167,4 +171,9 @@ export type VerifiedEnclave = {
   readonly measurementId: string;
   /** The name the page shows, from its own list. */
   readonly assistant: string;
+  /**
+   * The address of the server's key for this session, bound into the proof and
+   * lower case. Null: the server works with the owner's key.
+   */
+  readonly sessionKey: string | null;
 } & { readonly [verifiedEnclaveBrand]: true };

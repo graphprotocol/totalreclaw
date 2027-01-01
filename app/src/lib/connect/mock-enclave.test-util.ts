@@ -77,7 +77,14 @@ export interface MockEnclave {
 const hexOf = (text: string) => Buffer.from(text).toString("hex");
 
 export function buildMockEnclave(
-  opts: { composeHashInEvents?: string; bindCs?: string; storageEncrypted?: string | null; assistant?: string } = {},
+  opts: {
+    composeHashInEvents?: string;
+    bindCs?: string;
+    storageEncrypted?: string | null;
+    assistant?: string;
+    /** The server's key for this session, as a server with server keys names it. */
+    sessionKey?: string;
+  } = {},
 ): MockEnclave {
   const ephPub = x25519.getPublicKey(MOCK_ENCLAVE_SECRET);
   const storage = opts.storageEncrypted === undefined ? "1" : opts.storageEncrypted;
@@ -99,6 +106,7 @@ export function buildMockEnclave(
     eph_pub: Buffer.from(ephPub).toString("base64url"),
     nonce: Buffer.from(MOCK_NONCE).toString("base64url"),
     assistant: opts.assistant ?? "grok",
+    ...(opts.sessionKey ? { session_key: opts.sessionKey } : {}),
   };
   const quoteCheck: QuoteCheck = {
     tcb: "UpToDate",
@@ -106,7 +114,7 @@ export function buildMockEnclave(
     tcbEvalNum: 20,
     mrtd: MOCK_MRTD,
     rtmr: [MOCK_RTMR[0], MOCK_RTMR[1], MOCK_RTMR[2], toHex(replay.value.rtmr3)],
-    reportData: expectedReportData(opts.bindCs ?? MOCK_CS, ephPub, att.assistant, MOCK_NONCE),
+    reportData: expectedReportData(opts.bindCs ?? MOCK_CS, ephPub, att.assistant, MOCK_NONCE, opts.sessionKey),
   };
   return { att, quoteCheck };
 }

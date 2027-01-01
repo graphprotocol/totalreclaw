@@ -103,7 +103,7 @@ export async function registerSession(keys: Pick<DerivedKeys, "authKey">): Promi
 
 export async function getAccount(keys: SessionKeys): Promise<BillingStatus> {
   const path = `/v1/billing/status?wallet_address=${keys.walletAddress}`;
-  return apiFetch<BillingStatus>(path, keys);
+  return apiFetch<BillingStatus>(path, keys, { signal: AbortSignal.timeout(30_000) });
 }
 
 interface SubgraphResponse<T> {

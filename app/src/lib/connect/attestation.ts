@@ -3,6 +3,9 @@
  *   1. the TDX quote is Intel-signed and meets our TCB policy (dcap.ts),
  *   2. its report_data binds THIS session, one-time key and assistant:
  *        report_data = SHA-256("tr-connect-v2" ‖ cs ‖ eph_pub ‖ assistant) ‖ nonce
+ *      A server with a key of its own per session names it (`session_key`) and
+ *      binds its 20 bytes too:
+ *        report_data = SHA-256("tr-connect-v3" ‖ cs ‖ eph_pub ‖ key ‖ assistant) ‖ nonce
  *   3. the event log replays to the quote's RTMR3 (rtmr3.ts),
  *   4. the compose hash in the response is the one measured into RTMR3, and
  *   5. the machine's disk is encrypted.
@@ -26,12 +29,23 @@ import {
 
 export const CONNECT_REPORT_DATA_DOMAIN = "tr-connect-v2";
 
-/** The 64-byte report_data the enclave's per-session quote must carry. */
-export function expectedReportData(cs: string, ephPub: Uint8Array, assistant: string, nonce: Uint8Array): Uint8Array {
+export const SESSION_KEY_REPORT_DATA_DOMAIN = "tr-connect-v3";
+
+/**
+ * The 64-byte report_data the enclave's per-session quote must carry.
+ * `sessionKey` is the server's key address (`0x` and 40 hex), when it has one.
+ */
+export function expectedReportData(
+  cs: string,
+  ephPub: Uint8Array,
+  assistant: string,
+  nonce: Uint8Array,
+  sessionKey?: string,
+): Uint8Array {
   const enc = new TextEncoder();
-  const binding = sha256(
-    concatBytes(enc.encode(CONNECT_REPORT_DATA_DOMAIN), enc.encode(cs), ephPub, enc.encode(assistant)),
-  );
+  const key = sessionKey === undefined ? new Uint8Array(0) : hexToBytesStrict(sessionKey.slice(2).toLowerCase())!;
+  const domain = sessionKey === undefined ? CONNECT_REPORT_DATA_DOMAIN : SESSION_KEY_REPORT_DATA_DOMAIN;
+  const binding = sha256(concatBytes(enc.encode(domain), enc.encode(cs), ephPub, key, enc.encode(assistant)));
   return concatBytes(binding, nonce);
 }
 
@@ -65,7 +79,21 @@ export function parseAttestationResp(json: unknown): Result<AttestationResp, Ver
   const assistant = str("assistant") ?? "";
   if (!assistantName(assistant)) return bad("assistant");
 
-  return ok({ quote, event_log, compose_hash, os_image_hash, eph_pub, nonce, assistant });
+  const sessionKey = r.session_key;
+  if (sessionKey !== undefined && !(typeof sessionKey === "string" && /^0x[0-9a-fA-F]{40}$/.test(sessionKey))) {
+    return bad("session_key");
+  }
+
+  return ok({
+    quote,
+    event_log,
+    compose_hash,
+    os_image_hash,
+    eph_pub,
+    nonce,
+    assistant,
+    ...(sessionKey === undefined ? {} : { session_key: sessionKey }),
+  });
 }
 
 /** `GET https://{host}/connect/{cs}/attestation`. */
@@ -120,7 +148,7 @@ export async function verifyEnclaveAttestation(
   const quote = await verifyQuote(quoteBytes, collateral, nowSecs, policy);
   if (!quote.ok) return quote;
 
-  const wantReportData = expectedReportData(expect.id, ephPub, att.assistant, expect.nonce);
+  const wantReportData = expectedReportData(expect.id, ephPub, att.assistant, expect.nonce, att.session_key);
   if (!bytesEqual(quote.value.reportData, wantReportData)) {
     return err({ code: "report-data-mismatch" });
   }

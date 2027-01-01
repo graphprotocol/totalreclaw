@@ -68,6 +68,9 @@ function bundlerHeaders(keys: SessionKeys): HeadersInit {
   };
 }
 
+/** A relay that takes a request and never answers ends it here. */
+const TIMEOUT_MS = 30_000;
+
 /** Raw JSON-RPC call to the relay bundler proxy. Throws on HTTP or RPC error. */
 export async function bundlerRpc<T>(
   keys: SessionKeys,
@@ -78,6 +81,7 @@ export async function bundlerRpc<T>(
     method: "POST",
     headers: bundlerHeaders(keys),
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
@@ -87,9 +91,12 @@ export async function bundlerRpc<T>(
       new ServiceError("E5", `bundler ${method} → ${res.status}: ${body}`)
     );
   }
-  const json = (await res.json()) as { result?: T; error?: { message?: string } };
+  const json = (await res.json()) as { result?: T; error?: { message?: string; data?: { reason?: unknown } } };
   if (json.error) {
-    throw new ServiceError("E5", `bundler ${method}: ${json.error.message ?? JSON.stringify(json.error)}`);
+    // The relay names why it refused to pay, as a code.
+    const reason = json.error.data?.reason;
+    const why = typeof reason === "string" ? ` [${reason}]` : "";
+    throw new ServiceError("E5", `bundler ${method}: ${json.error.message ?? JSON.stringify(json.error)}${why}`);
   }
   return json.result as T;
 }
