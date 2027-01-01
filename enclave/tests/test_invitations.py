@@ -10,14 +10,17 @@ from typing import Any
 
 import pytest
 import totalreclaw_core
+from eth_account import Account
+from eth_account.messages import encode_defunct
 from starlette.testclient import TestClient
 
 from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, envelope, session_of
 from tests.oauth_support import authorize_params, build_oauth_app, pkce_pair
 from tests.support import staging_env
-from tests.test_connections import HOST, PHRASE_OPERATOR, key_of
+from tests.test_connections import HOST, PHRASE_OPERATOR, account_of, key_of
 from totalreclaw_enclave import operator_cli
 from totalreclaw_enclave.clock import FixedClock
+from totalreclaw_enclave.connect import invitation_text
 from totalreclaw_enclave.invitations import INVITATION_TTL_S, MAX_INVITATION_TRIES
 from totalreclaw_enclave.oauth.policy import CONNECT_SESSION_TTL_S
 from totalreclaw_enclave.settings import Settings, load_settings
@@ -55,8 +58,20 @@ def new_session(client: TestClient) -> tuple[str, str]:
     return session_id, offer["eph_pub"]
 
 
-def invite(client: TestClient, session: tuple[str, str], code: Any) -> Any:
-    return client.post(f"/connect/{session[0]}/invitation", json={"invitation": code})
+def invite(
+    client: TestClient,
+    session: tuple[str, str],
+    code: Any = None,
+    phrase: str = PHRASE_A,
+    signer: str | None = None,
+) -> Any:
+    owner = totalreclaw_core.derive_eoa_address(phrase).lower()
+    text = invitation_text(HOST, session[0], owner)
+    signed = Account.sign_message(encode_defunct(text=text), key_of(signer or phrase)).signature
+    body = {"v": 1, "owner": owner, "signature": "0x" + bytes(signed).hex()}
+    if code is not None:
+        body["invitation"] = code
+    return client.post(f"/connect/{session[0]}/invitation", json=body)
 
 
 def complete(client: TestClient, session: tuple[str, str], phrase: str = PHRASE_A) -> Any:
@@ -68,7 +83,7 @@ def complete(client: TestClient, session: tuple[str, str], phrase: str = PHRASE_
 def connect(client: TestClient, code: str | None = None, phrase: str = PHRASE_A) -> Any:
     session = new_session(client)
     if code is not None:
-        assert invite(client, session, code).status_code == 204
+        assert invite(client, session, code, phrase).status_code == 204
     return complete(client, session, phrase)
 
 
@@ -87,7 +102,7 @@ def test_a_new_vault_needs_a_code_and_a_code_counts_once(client: TestClient) -> 
     typed = " " + made["code"].lower().replace("-", " ")
     assert invite(client, session, typed).status_code == 204
     assert complete(client, session).status_code == 200
-    assert said(invite(client, new_session(client), made["code"])) == NOT_VALID
+    assert said(invite(client, new_session(client), made["code"], PHRASE_B)) == NOT_VALID
 
 
 def test_a_held_code_counts_for_its_sign_in_only(client: TestClient, clock: FixedClock) -> None:
@@ -170,7 +185,7 @@ def test_the_code_is_stored_only_as_a_hash(client: TestClient) -> None:
     assert code not in " ".join(row["details"] for row in events)
 
 
-@pytest.mark.parametrize("value", [1, None, "", "x" * 65, "ABCD_EFGH", ["a"]])
+@pytest.mark.parametrize("value", [1, "", "x" * 65, "ABCD_EFGH", ["a"]])
 def test_an_odd_code_is_refused(client: TestClient, value: Any) -> None:
     assert invite(client, new_session(client), value).status_code == 400
 
@@ -195,6 +210,76 @@ def test_only_the_operator_makes_codes_and_each_order_counts_once(client: TestCl
 
     operator_cli.invite(f"https://{HOST}", key_of(PHRASE_OPERATOR), post)
     assert client.post(sent[-1][0], json=sent[-1][1]).status_code == 403
+
+
+def operate(client: TestClient, action: str, phrase: str) -> Any:
+    def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        return dict(client.post(path, json=body).json())
+
+    return operator_cli.send(f"https://{HOST}", action, account_of(phrase), key_of(PHRASE_OPERATOR), post)
+
+
+def sql(client: TestClient, statement: str) -> Any:
+    db = client.app.state.deps.db  # type: ignore[attr-defined]
+    return client.portal.call(db.execute, statement)  # type: ignore[union-attr]
+
+
+def test_an_invited_account_comes_back_without_a_code(client: TestClient) -> None:
+    assert connect(client, make_code(client)["code"]).status_code == 200
+    sql(client, "DELETE FROM vaults")  # as after Disconnect, or 90 days
+    session = new_session(client)
+    assert invite(client, session).status_code == 204
+    assert complete(client, session).status_code == 200
+    sql(client, "DELETE FROM vaults")
+    assert connect(client).status_code == 200  # also without the first call
+    assert said(invite(client, new_session(client), phrase=PHRASE_B)) == (403, "invitation_needed")
+
+
+def test_an_invited_account_takes_no_code_and_keeps_no_place_open(client: TestClient) -> None:
+    assert connect(client, make_code(client)["code"]).status_code == 200
+    sql(client, "DELETE FROM vaults")
+    spare = make_code(client)["code"]
+    assert invite(client, new_session(client), spare).status_code == 204
+    assert connect(client, spare, PHRASE_B).status_code == 200
+    # two places: one taken by B; A is invited but not live, so one is left
+    third = make_code(client)["code"]
+    session = new_session(client)
+    assert invite(client, session, third, PHRASE_OPERATOR).status_code == 204
+    assert said(invite(client, new_session(client))) == (503, "full")
+
+
+def test_the_operator_takes_an_invitation_back(client: TestClient) -> None:
+    assert connect(client, make_code(client)["code"]).status_code == 200
+    assert operate(client, "uninvite", PHRASE_A) == {"invited": False}
+    assert connect(client).status_code == 200  # still connected: stop ends that
+    sql(client, "DELETE FROM vaults")
+    assert said(invite(client, new_session(client))) == (403, "invitation_needed")
+    assert said(connect(client)) == (403, "invitation_needed")
+
+
+def test_a_stranger_learns_nothing_about_an_account(client: TestClient) -> None:
+    assert connect(client, make_code(client)["code"]).status_code == 200
+    for victim in (PHRASE_A, PHRASE_B):
+        answer = invite(client, new_session(client), phrase=victim, signer=PHRASE_OPERATOR)
+        assert said(answer) == (403, "not_signed_by_the_owner")
+
+
+def test_a_signature_counts_for_its_sign_in_only(client: TestClient) -> None:
+    first, second = new_session(client), new_session(client)
+    owner = totalreclaw_core.derive_eoa_address(PHRASE_A).lower()
+    text = invitation_text(HOST, first[0], owner)
+    signed = Account.sign_message(encode_defunct(text=text), key_of(PHRASE_A)).signature
+    body = {"v": 1, "owner": owner, "signature": "0x" + bytes(signed).hex()}
+    answer = client.post(f"/connect/{second[0]}/invitation", json=body)
+    assert said(answer) == (403, "not_signed_by_the_owner")
+
+
+def test_an_account_row_that_the_server_did_not_write_invites_nobody(client: TestClient) -> None:
+    assert connect(client, make_code(client)["code"]).status_code == 200
+    sql(client, "DELETE FROM vaults")
+    sql(client, "UPDATE invited_accounts SET invited_at = invited_at + 1")
+    assert said(connect(client)) == (403, "invitation_needed")
+    assert connect(client, make_code(client)["code"]).status_code == 200  # written over
 
 
 @pytest.mark.parametrize(("env", "default"), [("dev", False), ("staging", True)])

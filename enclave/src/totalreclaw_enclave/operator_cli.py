@@ -1,8 +1,10 @@
-"""Stop one vault, lift the stop, or make an invitation code, with the key of the operator.
+"""Stop one vault, lift the stop, make an invitation code or take an invitation back,
+with the key of the operator.
 
     python -m totalreclaw_enclave.operator_cli https://<this service> stop 0x<account>
     python -m totalreclaw_enclave.operator_cli https://<this service> resume 0x<account>
     python -m totalreclaw_enclave.operator_cli https://<this service> invite
+    python -m totalreclaw_enclave.operator_cli https://<this service> uninvite 0x<account>
 
 It asks for the private key and keeps it nowhere. ``ENCLAVE_OPERATOR_ADDRESS`` of
 the service must be the address of that key.
@@ -83,7 +85,7 @@ def main() -> None:
     parser.add_argument("account", nargs="?", help="not with invite")
     args = parser.parse_args()
     if (args.account is None) != (args.action == "invite"):
-        parser.error("stop and resume take an account, invite takes none")
+        parser.error("only invite takes no account")
     if not args.server.startswith("https://"):
         parser.error("the address of the service must start with https://")
     server = args.server.rstrip("/")

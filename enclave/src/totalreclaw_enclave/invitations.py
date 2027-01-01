@@ -2,9 +2,10 @@
 
 The operator makes a code (``connections.py``). The connect page sends it first,
 and this server holds it for that sign-in; the keys come last (``connect.py``). A
-code counts once and runs out. A sign-in that ends without a connection frees it.
-Only its hash is stored, in a signed row, so a row that this server did not write
-is no code.
+code admits one account, once, and runs out; a sign-in that ends before that frees
+it. The account stays invited, by a keyed hash, until the operator removes it. Only
+hashes are stored, in signed rows, so a row that this server did not write is
+neither a code nor an invited account.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from totalreclaw_enclave.oauth.policy import CONNECT_SESSION_TTL_S
 from totalreclaw_enclave.rows import SignedRows
 
 INVITATIONS: Final = "invitations"
+INVITED: Final = "invited_accounts"
 INVITATION_TTL_S: Final = 14 * 86400
 # Wrong codes that one sign-in may try.
 MAX_INVITATION_TRIES: Final = 5
@@ -83,6 +85,20 @@ def reserve(
         rows.update(conn, INVITATIONS, other, session_id=None)
     rows.update(conn, INVITATIONS, found, session_id=session_id)
     return True
+
+
+def is_invited(conn: sqlite3.Connection, rows: SignedRows, account_hash: str) -> bool:
+    return rows.read_one(conn, INVITED, account_hash) is not None
+
+
+def remember(conn: sqlite3.Connection, rows: SignedRows, account_hash: str, now: int) -> None:
+    """Keep the account as invited. A row that this server did not write is written over."""
+    conn.execute("DELETE FROM invited_accounts WHERE account_hash = ?", (account_hash,))
+    rows.insert(conn, INVITED, {"account_hash": account_hash, "invited_at": now})
+
+
+def forget(conn: sqlite3.Connection, account_hash: str) -> None:
+    conn.execute("DELETE FROM invited_accounts WHERE account_hash = ?", (account_hash,))
 
 
 def use_up(conn: sqlite3.Connection, used: str) -> None:
