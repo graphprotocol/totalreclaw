@@ -82,7 +82,7 @@ The process also refuses to start while any `TOTALRECLAW_*` variable is set. Tho
 
 ## Signed rows
 
-Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`, a code over every other column, with a key of the root (`rows.py`). Write these tables through `SignedRows` only. A row with a wrong code is treated as unknown, and noted once in the audit log.
+Rows of `vaults`, `connect_sessions`, `auth_codes`, `grants` and `tokens` carry `row_mac`, a code over every other column, with a key of the root (`rows.py`). Write these tables through `SignedRows` only. A row with a wrong code is treated as unknown, and noted once in the audit log. The code does not tell a row from an older copy of the same row: whoever can write the file can put one back.
 
 ## MCP endpoint
 
@@ -123,7 +123,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 
 - `GET /connect/{cs}/attestation` gives a quote over the one-time key of the session, `POST /connect/{cs}/complete` takes the vault's keys encrypted to that key. Only `ENCLAVE_SPA_ORIGIN` may read the answers.
 - The vault is calculated from the signing key. The chain must be the one of the environment. A bundle with the owner key needs `ENCLAVE_ALLOW_OWNER_EOA=1`.
-- The keys are stored sealed, and deleted within about 20 minutes when no connection and no open sign-in uses them.
+- The keys are stored sealed, and deleted within about 40 minutes when no connection and no open sign-in uses them.
 - `attestation.py`: in `dev` the quote is a stand-in, which the real page refuses. Another environment does not start yet, because the quote of the machine is not built.
 - `tests/connect_page.py` does what the page does, for tests and local runs.
 
