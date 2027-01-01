@@ -261,6 +261,16 @@ describe("with a saved vault", () => {
     expect(urls.indexOf(`${RELAY}/v1/register`)).toBeLessThan(urls.findIndex((u) => u.endsWith("/complete")));
   });
 
+  it("the bundle names the account of the key, also when the record names another", async () => {
+    await saveVault({ smart_account: OTHER_ACCOUNT });
+    // Without a list of accounts, which would stop at the record already.
+    await open({ profile: { ...MOCK_PROFILE, ownerKeyAccounts: null } });
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.CONNECT_WITH_PASSKEY);
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    await expectReceivedBundle();
+  });
+
   it("a failed register does not stop the connect", async () => {
     await saveVault();
     const answers = relay({});

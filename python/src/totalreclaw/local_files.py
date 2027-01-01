@@ -251,6 +251,41 @@ def remove_stale_temps(path: Path) -> None:
 _WARNED_UNREADABLE: set[str] = set()
 
 
+#: Account (lowercase) -> its state files, for :func:`drop_account`.
+_ACCOUNT_FILES: dict[str, set[str]] = {}
+
+
+def note_account_file(account: str, entry_file: "EntryFile") -> None:
+    with _LOCKS_GUARD:
+        _ACCOUNT_FILES.setdefault(account.lower(), set()).update(entry_file.paths())
+
+
+def account_files(account: str) -> set[str]:
+    with _LOCKS_GUARD:
+        return set(_ACCOUNT_FILES.get(account.lower(), ()))
+
+
+def account_locked(account: str) -> bool:
+    """True while another thread holds a file lock of *account*."""
+    with _LOCKS_GUARD:
+        locks = [_LOCKS.get(path) for path in _ACCOUNT_FILES.get(account.lower(), ())]
+    for lock in locks:
+        if lock is not None:
+            if not lock.acquire(blocking=False):
+                return True
+            lock.release()
+    return False
+
+
+def drop_account(account: str) -> None:
+    """Forget what this module keeps about the files of *account*."""
+    with _LOCKS_GUARD:
+        for path in _ACCOUNT_FILES.pop(account.lower(), ()):
+            _LOCKS.pop(path, None)
+            _busy_until.pop(path, None)
+            _WARNED_UNREADABLE.discard(path)
+
+
 def warn_unreadable(path: Path) -> None:
     """Say once that the installed core cannot read *path*."""
     if str(path) not in _WARNED_UNREADABLE:
@@ -435,6 +470,10 @@ class EntryFile:
     def path(self) -> Path:
         """The file written by this install."""
         return self._sealed.path if self._sealed.sealable else self._legacy
+
+    def paths(self) -> set[str]:
+        """Every path this module's maps can hold for this file."""
+        return {str(self._sealed.path), str(self._legacy), str(self._lock_path)}
 
     def lock(self):
         return file_lock(self._lock_path)

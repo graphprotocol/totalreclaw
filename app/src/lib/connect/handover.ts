@@ -56,7 +56,7 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
     return key;
   };
   let authKey: Uint8Array | undefined;
-  let owner = "";
+  let smartAccount = "";
   let done = false;
   try {
     let bundle: Uint8Array;
@@ -66,15 +66,16 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
       const lshSeed = open(record.wrapped_lsh_seed!);
       const auth = unwrapKey(record.wrapped_auth_key, prfSecret);
       authKey = auth;
-      bundle = await runWithMasterKey(record.wrapped_master_key, prfSecret, (ownerKey) => {
-        owner = ownerOf(ownerKey);
+      bundle = await runWithMasterKey(record.wrapped_master_key, prfSecret, async (ownerKey) => {
+        // The record's own account field is not used: the key says which it is.
+        smartAccount = await accountOf(ownerOf(ownerKey));
         return bundleFromKeys({
           encryptionKey,
           dedupKey,
           authKey: auth,
           lshSeed,
           ownerKey,
-          smartAccount: record.smart_account,
+          smartAccount,
           chainId: record.chain_id,
         });
       });
@@ -82,7 +83,6 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
       console.error("TotalReclaw: the saved vault did not open:", String(e).slice(0, 200));
       throw new PageError(CANNOT_UNLOCK);
     }
-    const smartAccount = await accountOf(owner);
     // A used vault does not age out. Best effort.
     await refreshVaultRecordTtl(record).catch(() => {});
     done = true;

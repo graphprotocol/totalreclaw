@@ -50,7 +50,7 @@ from typing import Any, Iterable, Iterator, Optional
 
 from ..chat_groups import GROUPS_IN_WORK
 from ..forget_guard import _state_dir
-from ..local_files import EntryFile, LockBusy, heartbeat
+from ..local_files import account_files, EntryFile, LockBusy, heartbeat
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +128,19 @@ _UNWRITTEN_LOCK = threading.Lock()
 
 
 #: In the ``fact`` of an entry that is only a note to the user (see ``give_up``).
+def account_unsaved(account: str) -> bool:
+    """True while a queued fact of *account* is held in memory only."""
+    with _UNWRITTEN_LOCK:
+        return any(_UNWRITTEN.get(path) for path in account_files(account))
+
+
+def drop_account(account: str) -> None:
+    with _UNWRITTEN_LOCK:
+        for path in account_files(account):
+            for table in (_UNWRITTEN, _UNTOLD, _OVERFLOWED, _TOLD):
+                table.pop(path, None)
+
+
 _GIVEN_UP_KEY = "given_up"
 
 #: Notes this process has told, by queue path: removed at its next take.
@@ -177,11 +190,14 @@ class PendingStoreQueue:
         self._unreleased: set[tuple[str, str]] = set()
 
     @classmethod
-    def for_owner(cls, owner: str, encryption_key: bytes) -> "PendingStoreQueue":
+    def for_owner(
+        cls, owner: str, encryption_key: bytes, state_dir: Optional[Path] = None
+    ) -> "PendingStoreQueue":
         name = re.sub(r"[^0-9a-z]", "", (owner or "default").lower()) or "default"
+        directory = state_dir or _state_dir()
         return cls(
-            _state_dir() / f"pending-store-{name}.sealed", encryption_key, owner,
-            legacy_path=_state_dir() / f"pending-store-{name}.enc",
+            directory / f"pending-store-{name}.sealed", encryption_key, owner,
+            legacy_path=directory / f"pending-store-{name}.enc",
         )
 
     @property

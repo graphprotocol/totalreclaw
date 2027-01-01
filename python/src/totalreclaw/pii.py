@@ -336,6 +336,25 @@ def asked_subject(subject: str) -> Optional[str]:
     return f"{subject}\x00{who}" if who else None
 
 
+#: See :func:`refuse_all_questions`.
+_refuse_questions = False
+
+
+def refuse_all_questions() -> None:
+    """For a server that has no way to know that a user answered: from now on
+    the sensitive-data, pinned-memory and forgotten-fact checks refuse instead
+    of asking. No confirmation token is issued or taken. Hermes never calls
+    this."""
+    global _refuse_questions
+    _refuse_questions = True
+    for store in [confirmations, *_extra_stores]:
+        store.clear()
+
+
+def refuses_questions() -> bool:
+    return _refuse_questions
+
+
 class ConfirmationStore:
     """Process-wide store of single-use confirmation tokens for sensitive writes.
 
@@ -382,6 +401,8 @@ class ConfirmationStore:
             return self._turns
 
     def note_turn_completed(self, conversation_id: Optional[str] = None) -> None:
+        if _refuse_questions:
+            return
         with self._lock:
             if conversation_id in self._unwritten:
                 self._unwritten.discard(conversation_id)
@@ -396,6 +417,8 @@ class ConfirmationStore:
         wrote, so neither this turn nor its end counts. ``None``: the host does
         not say; the end of the turn counts then. Otherwise the end does not
         count: it can come late, when the next turn already asks."""
+        if _refuse_questions:
+            return
         if conversation_id and message is not None:
             with self._lock:
                 new = message != "" and self._said.get(conversation_id) != message
@@ -416,12 +439,20 @@ class ConfirmationStore:
             self._said.pop(old, None)
             self._unwritten.discard(old)
 
+    def clear(self) -> None:
+        """Drop every open question and carried answer."""
+        with self._lock:
+            self._tokens.clear()
+            self._carried.clear()
+
     def issue(
         self,
         category: Optional[str],
         text: Optional[str] = None,
         conversation_id: Optional[str] = None,
     ) -> str:
+        if _refuse_questions:
+            raise RuntimeError("no confirmation can be asked here")
         with self._lock:
             token = secrets.token_hex(8)
             conv = conversation_id or None
@@ -448,6 +479,8 @@ class ConfirmationStore:
         """Note the answers already given (:func:`approval` keys) on *token*, the
         next question about the same write. A call has one token field. They
         count for the token lifetime from *since*, when the first was given."""
+        if _refuse_questions:
+            return
         with self._lock:
             self._carried = {t: v for t, v in self._carried.items() if t in self._tokens}
             if token in self._tokens and given:
@@ -456,6 +489,8 @@ class ConfirmationStore:
 
     def spend(self, given: Iterable[bytes]) -> None:
         """A write used these answers: no token brings one of them back."""
+        if _refuse_questions:
+            return
         used = frozenset(given)
         with self._lock:
             for token, value in list(self._carried.items()):
@@ -471,6 +506,8 @@ class ConfirmationStore:
         """The answers a live *token* carries in this conversation, and since
         when. It consumes nothing: the token's own question still has to redeem
         it."""
+        if _refuse_questions:
+            return frozenset(), None
         with self._lock:
             entry = self._tokens.get(token) if isinstance(token, str) else None
             value = self._carried.get(token) if entry is not None else None
@@ -491,6 +528,8 @@ class ConfirmationStore:
         turn_seq: Optional[int] = None,
     ) -> Optional[str]:
         """Return ``None`` and consume the token if valid, else the reject reason."""
+        if _refuse_questions:
+            return "no_confirmations"
         if not isinstance(token, str) or not token:
             return "no_token"
         with self._lock:
@@ -568,6 +607,8 @@ class Answers:
         self.given: set = set()
         #: When the first of these answers was given.
         self.since: Optional[float] = None
+        if _refuse_questions:
+            return
         for store in [confirmations, *_extra_stores]:
             given, since = store.carried(self.token, conversation_id)
             self.given |= given
@@ -576,6 +617,8 @@ class Answers:
 
     def redeem(self, store: ConfirmationStore, category: Optional[str], value: str) -> Optional[str]:
         """``None`` when this question is answered, else the reject reason."""
+        if _refuse_questions:
+            return "no_confirmations"
         key = approval(category, value)
         if key in self.given:
             return None
@@ -589,30 +632,38 @@ class Answers:
     def keep(self, result: dict) -> bool:
         """For a result that stored nothing and asks no question: add a token
         that carries the answers given, so the next call is not asked again."""
-        if not self.given:
+        if not self.given or _refuse_questions:
             return False
         result["confirm_token"] = confirmations.issue(_KEPT_CATEGORY, None, self.conversation_id)
         self.carry_to(result["confirm_token"])
         return True
 
     def carry_to(self, token: str) -> None:
+        if _refuse_questions:
+            return
         for store in [confirmations, *_extra_stores]:
             store.carry(token, self.given, self.conversation_id, self.since)
 
     def spend(self) -> None:
         """Call once something was stored, or may have been."""
+        if _refuse_questions:
+            return
         for store in [confirmations, *_extra_stores]:
             store.spend(self.given)
 
 
 def note_turn_started(conversation_id: Optional[str], message: Any) -> None:
     """Record a message of the user (called before the model runs)."""
+    if _refuse_questions:
+        return
     for store in [confirmations, *_extra_stores]:
         store.note_turn_started(conversation_id, message)
 
 
 def note_turn_completed(conversation_id: Optional[str] = None) -> None:
     """Record a completed conversation turn (called from the per-turn sync)."""
+    if _refuse_questions:
+        return
     confirmations.note_turn_completed(conversation_id)
     for store in _extra_stores:
         store.note_turn_completed(conversation_id)
@@ -677,6 +728,19 @@ def screen_explicit(
             if token is not None and any(name != "text" for name in names):
                 out["next_step"] = f"{out['next_step']} {fields_next_step(names)}"
             return out
+
+        if _refuse_questions:
+            logger.info("remember refused: sensitive text (category=%s)", result.category)
+            return result, {
+                "stored": False,
+                "blocked": "sensitive",
+                "refused": "sensitive",
+                "category": result.category,
+                "message": (
+                    f"Nothing was stored: this looks like sensitive data ({result.category}), "
+                    "and this service cannot ask you to confirm it."
+                ),
+            }
 
         rejected: Optional[str] = None
         try:

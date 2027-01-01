@@ -86,8 +86,6 @@ def _warn_removed_env_vars_once() -> None:
         )
 
 
-_warn_removed_env_vars_once()
-
 
 # ---------------------------------------------------------------------------
 # Bug #7 (Wave 2a, 2026-04-20) — credentials.json key parity.
@@ -390,6 +388,7 @@ class AgentState:
         recovery_phrase: Optional[str] = None,
         server_url: Optional[str] = None,
     ):
+        _warn_removed_env_vars_once()
         self._client = None
         # (#618) Fingerprint of credentials.json as last loaded/written by
         # THIS process; a change made by someone else (a replace-mode pair
