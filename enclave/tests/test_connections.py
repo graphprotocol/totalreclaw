@@ -406,3 +406,10 @@ def test_only_a_few_signature_checks_may_wait(client: TestClient, monkeypatch: p
     response = prove(client, PHRASE_A, new_nonce(client))
     assert (response.status_code, response.json()) == (503, {"error": "busy"})
     assert operate(client, "stop").status_code == 503
+
+
+def test_the_newest_is_first_also_within_one_second(client: TestClient) -> None:
+    older, newer = connect(client, PHRASE_A), connect(client, PHRASE_A)
+    header = signed_in(client, PHRASE_A)
+    assert client.delete(f"/connections/{listed(client, header)[0]['id']}", headers=header).status_code == 204
+    assert (refreshed(client, older), refreshed(client, newer)) == (200, 400)

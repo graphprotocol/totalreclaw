@@ -166,6 +166,8 @@ class Connections:
     async def list(self, account: str) -> dict[str, Any]:
         def tx(conn: sqlite3.Connection) -> dict[str, Any]:
             live = live_grants(conn, self._rows, account, self._deps.clock.now(), self._max_age_s)
+            # The oldest row comes first from the table; that decides between two of one second.
+            newest_first = sorted(reversed(live), key=lambda row: row["started_at"], reverse=True)
             return {
                 "connections": [
                     {
@@ -174,7 +176,7 @@ class Connections:
                         "connected_at": grant["started_at"],
                         "last_used_at": grant["refreshed_at"],
                     }
-                    for grant in sorted(live, key=lambda row: row["started_at"], reverse=True)
+                    for grant in newest_first
                 ]
             }
 
