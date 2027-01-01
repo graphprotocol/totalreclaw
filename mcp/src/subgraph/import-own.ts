@@ -560,6 +560,7 @@ const STOPPED: Record<string, string> = {
   other_sending: 'Stopped: another program goes on sending an import. Wait for it, then import the same file again later.',
   quota_exceeded: "Stopped: this month's limit is reached.",
   failed: 'Stopped after 3 failed tries.',
+  unconfirmed: 'Stopped: the service did not confirm the last writes. Try again later.',
   refused: 'The memory service refused the memories. Try again later.',
   lock_lost: 'Stopped: another program took over the import.',
 };

@@ -649,6 +649,9 @@ function record(deps: OwnImportDeps, m: FileMemory, embedding: number[]): NewRec
 }
 
 interface Written {
+  /** Found in the account after a wait. */
+  alreadyThere: number;
+  otherDetails: number;
   stored: number;
   notStored: number;
   /** Sent with no answer: may or may not be in the account. */
@@ -697,6 +700,7 @@ async function write(
 ): Promise<Written> {
   const out: Written = {
     stored: 0, notStored: 0, unconfirmed: 0, cannotStore: 0, forgotten: 0, left: 0, firsts: [...items], done: new Set(),
+    alreadyThere: 0, otherDetails: 0,
   };
   const queue = [...items];
   const lastSend = lastSendFile(deps.stateDir, deps.eoa);
@@ -728,6 +732,36 @@ async function write(
       await sleep(Math.min(BUSY_STEP_MS, left));
     }
   };
+  /** What was saved during a wait is not stored a second time. */
+  const readAgain = async (): Promise<void> => {
+    const now = await inAccount(deps);
+    if (now.refused) return;
+    const needed = (item: Item): boolean => {
+      const stored = now.have.get(item.shape.text)?.filter((s) => sameKey(s, item.shape)) ?? [];
+      if (stored.length === 0) return true;
+      if (stored.some((s) => covers(s, item.shape))) out.alreadyThere++;
+      else out.otherDetails++;
+      return false;
+    };
+    for (const item of queue.splice(0)) {
+      if (needed(item)) {
+        queue.push(item);
+        continue;
+      }
+      out.firsts.splice(out.firsts.indexOf(item), 1);
+      const copies = item.copies;
+      item.copies = [];
+      for (let next = copies.shift(); next; next = copies.shift()) {
+        if (drop(next) || !needed(next)) continue;
+        next.copies = copies;
+        queue.push(next);
+        out.firsts.push(next);
+        break;
+      }
+    }
+  };
+  /** Sends in a row that got no confirmation from a busy service: two end the run. */
+  let unsureInARow = 0;
   let again = 0;
   while (queue.length > 0 && !out.stopped) {
     out.stopped = deps.cannotSave() ?? (listUnreadable(deps) ? LIST_GONE : undefined);
@@ -840,6 +874,7 @@ async function write(
       if (busy !== undefined && !why && !(sent && submitOutcome(error) === 'unknown')) {
         queue.unshift(...sending);
         await sitOutBusy(busy);
+        await readAgain();
         continue;
       }
       // One error for several memories does not say which one was refused.
@@ -856,6 +891,7 @@ async function write(
       }
     } else if (result) {
       if (result.success) {
+        unsureInARow = 0;
         out.stored += payloads.length;
         landed(new Set(payloads));
       } else {
@@ -873,16 +909,25 @@ async function write(
         // Refused for what they hold: the rest of the file goes on.
         out.cannotStore += refused.size;
         sending.forEach((item, i) => { if (refused.has(payloads[i])) giveUp(item); });
-        const busy = busyFor((result as { cause?: unknown }).cause);
-        if (rest > 0 && busy !== undefined && !why) {
+        const busy = busyFor((result as { cause?: unknown }).cause) ?? (result as { busyForS?: number }).busyForS;
+        if (unsure > 0 && busy !== undefined) unsureInARow++;
+        if (busy !== undefined && !why && (rest > 0 || unsure > 0) && unsureInARow < 2) {
           // What is not stored, not under way and not refused is tried again later.
-          queue.unshift(...sending.filter((_item, i) => !went.has(payloads[i]) && !refused.has(payloads[i])));
-          await sitOutBusy(busy);
+          // What may have left is never sent again.
+          if (!(unsure > 0 && went.size === 0)) {
+            queue.unshift(...sending.filter((_item, i) => !went.has(payloads[i]) && !refused.has(payloads[i])));
+          }
+          if (queue.length > 0) {
+            await sitOutBusy(busy);
+            await readAgain();
+          }
           continue;
         }
         if (rest > 0 || unsure > 0) {
           out.notStored += rest;
-          out.stopped = why ?? whyFailed((result as { cause?: unknown }).cause);
+          out.stopped = why ?? (unsureInARow >= 2
+            ? 'The service did not confirm the last writes.'
+            : whyFailed((result as { cause?: unknown }).cause));
         }
       }
     }
@@ -1082,6 +1127,8 @@ export async function importOwnExport(deps: OwnImportDeps, args: OwnImportArgs):
 
   const over = sorted.toStore.length - fits;
   sorted.forgotten += written.forgotten;
+  sorted.alreadyThere += written.alreadyThere;
+  sorted.otherDetails += written.otherDetails;
   // A copy counts as repeated only when its first entry is stored.
   const firsts = [...written.firsts, ...sorted.toStore.slice(fits)];
   const after = copyCounts(firsts.filter((f) => written.done.has(f)));

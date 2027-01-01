@@ -417,6 +417,27 @@ describe('a long import goes on in the background', () => {
     expect((await yes(timed(), at)).out).toMatchObject({ complete: true, imported: 3 });
   });
 
+  test('what was saved during a long wait is not stored again', async () => {
+    sendFails = (call) => (call === 1 ? asks(1_800) : null);
+    const given: ImportDeps = {
+      ...deps(),
+      sleep: async (ms) => {
+        if (waits.push(ms) === 1) vault.push(fact(2).text);
+        clock += ms;
+      },
+    };
+    expect((await yes(given, many(3))).out).toMatchObject({ complete: true, imported: 2, already_in_your_account: 1 });
+    expect(sent.map((p) => blobOf(p).text)).not.toContain(fact(2).text);
+  });
+
+  test('two sends in a row with no confirmation from a busy service end the run', async () => {
+    sendFails = () => Object.assign(asks(1_800), { userOpSent: true });
+    const out = (await yes(timed(), file(Array.from({ length: 200 }, (_v, i) => fact(i + 1))))).out;
+    expect(out).toMatchObject({ stopped: 'unconfirmed', imported: 0, finished: false });
+    expect(sends).toBe(2);
+    expect(waited()).toBe(1_800_000);
+  });
+
   test.each([
     ['the allowance is used up', () => new Error('quota_exceeded'), 'quota_exceeded'],
     ['this version is too old', () => new ClientTooOld(), 'client_unsupported'],

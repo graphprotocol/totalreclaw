@@ -143,7 +143,7 @@ export async function rpcRequest(opts: {
 }
 
 /** About how long all the retries of {@link rpcWithRetry} take together. */
-const RETRY_WINDOW_S = 135;
+export const RETRY_WINDOW_S = 135;
 
 /**
  * Wrap a JSON-RPC call with exponential backoff for HTTP 429 (rate limit)

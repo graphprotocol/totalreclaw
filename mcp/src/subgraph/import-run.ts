@@ -41,7 +41,7 @@ const LONGEST_BUSY_WAIT_MS = 65 * 60 * 1000;
 /** A long wait goes in steps, so that a closed app ends it. */
 const WAIT_STEP_MS = 5 * 1000;
 
-export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'failed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user' | 'refused' | 'other_sending';
+export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'failed' | 'unconfirmed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user' | 'refused' | 'other_sending';
 
 export interface Written {
   stored: number;
@@ -282,6 +282,40 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     for (; left > 0 && !stopAsked(); left -= WAIT_STEP_MS) await pause(Math.min(WAIT_STEP_MS, left));
     job.goesOnAt = undefined;
   };
+  /** What was saved during a wait is not stored a second time. */
+  const readAgain = async (): Promise<void> => {
+    let account: Awaited<ReturnType<ImportDeps['existing']>>;
+    try {
+      account = await deps.existing();
+    } catch (err) {
+      deps.log(`[import] could not read the account after the wait (${shortErrorMessage(err)})`);
+      return;
+    }
+    const known = (list: StoredMemory[]): Known<{ form: Form }> => {
+      const found = new Known<{ form: Form }>();
+      for (const m of list) found.add({ form: formOf((t) => deps.core.normalizeText(t), m, (deps.now ?? Date.now)()) });
+      return found;
+    };
+    const written = known(account.texts);
+    const unsure = known(account.pending);
+    const kept: Item[] = [];
+    // `drop` puts the next copy of a left out memory back, to be looked at here too.
+    for (let item = queue.shift(); item; item = queue.shift()) {
+      const form = item.form as Form;
+      const there = written.find(form);
+      if (there.length > 0) {
+        if (there.some((t) => !addsTo(form, t.form))) out.alreadyThere++;
+        else out.otherDetails++;
+        drop(item);
+      } else if (unsure.find(form).length > 0) {
+        out.notConfirmed++;
+        drop(item);
+      } else kept.push(item);
+    }
+    queue.push(...kept);
+  };
+  /** Sends in a row that a busy service did not confirm: two end the run. */
+  let unsureInARow = 0;
   const out: Written = {
     stored: 0, forgottenMeanwhile: 0, notStored: 0, cannotStore: 0, unconfirmed: 0, left: 0,
     forgotten: [], alreadyThere: 0, otherDetails: 0, notConfirmed: 0, promoted: [], leftOut: [],
@@ -407,6 +441,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     let again: Item[] = [];
     let error: unknown;
     let reverted = false;
+    const unconfirmedBefore = out.unconfirmed;
     try {
       const sent = await sendFactGroups({
         core: deps.guard,
@@ -488,6 +523,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     }
     if (error === undefined) {
       failures = 0;
+      unsureInARow = 0;
       continue;
     }
     deps.log(`[import] a batch failed (${shortErrorMessage(error)})`);
@@ -515,7 +551,11 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     } else if (isQuotaExceededError(error)) {
       out.stopped = 'quota_exceeded';
     } else if (busyIn(error)) {
-      if (queue.length > 0) await sitOutBusy(busyIn(error)!.retryAfterS);
+      if (out.unconfirmed > unconfirmedBefore && ++unsureInARow >= 2) out.stopped = 'unconfirmed';
+      else if (queue.length > 0) {
+        await sitOutBusy(busyIn(error)!.retryAfterS);
+        if (!stopAsked()) await readAgain();
+      }
     } else if (++failures >= MAX_FAILURES) {
       out.stopped = 'failed';
     } else if (queue.length > 0) {

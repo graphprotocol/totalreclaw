@@ -52,4 +52,15 @@ for (const method of ['pimlico_getUserOperationGasPrice', 'eth_sendUserOperation
     assert.equal(asked, 1, `${method}, ${batch.length}: a long wait is not retried here`);
   }
 }
+// The same answer while the receipt is awaited: asked once, and the write stays unconfirmed.
+for (const batch of [[record('one')], [record('one'), record('two'), record('three')]]) {
+  busyOn = 'eth_getUserOperationReceipt';
+  asked = 0;
+  const out = await submitFactBatchOnChain(batch, config, { beforeSend: () => {} }).then(
+    (r) => ({ success: r.success, busy: (r as { busyForS?: number }).busyForS, unsure: r.unsure?.length }),
+    (e: unknown) => ({ success: false, busy: busyFor(e), unsure: (e as { unsure?: unknown[] }).unsure?.length }),
+  );
+  assert.deepEqual([out.success, out.busy, asked], [false, 1800, 1], `${batch.length}`);
+  if (batch.length > 1) assert.equal(out.unsure, batch.length);
+}
 console.log('busy write: ok');
