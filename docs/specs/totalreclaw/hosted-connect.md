@@ -68,6 +68,9 @@ A new vault needs a single-use code where the server asks for one (staging and
 production, unless the server says otherwise). The code admits one account. The
 server then knows the account as invited: it may connect again without a code
 (closed browser, Disconnect, after 90 days) until the operator takes that back.
+**What stays:** a keyed hash of the account, also after Disconnect and after its
+keys are deleted, until the operator removes it. A privacy text for users must say
+this.
 
 Before anything else the page tells the server which account comes, signed with
 its owner key, so that a person who may not come is refused before anything is
@@ -92,6 +95,7 @@ spaces and hyphens in a code do not matter; at most 64 characters.
 |---|---|
 | 204 | go on: connected or invited already, or the code is now held for this sign-in (also where the server asks for no codes) |
 | 403 `{"error":"not_signed_by_the_owner"}` | says nothing about the account |
+| 403 `{"error":"vault_stopped"}` | the operator stopped this vault; send nothing more |
 | 403 `{"error":"invitation_needed"}` | this account needs a code |
 | 403 `{"error":"invitation_not_valid"}` | the code is wrong, used, run out or held by another sign-in |
 | 429 `{"error":"too_many_tries"}` | 5 wrong codes in this session: start again in the assistant |

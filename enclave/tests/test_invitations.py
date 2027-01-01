@@ -299,6 +299,41 @@ def test_no_code_is_made_where_there_is_no_operator(settings: Settings, clock: F
         assert said(answer) == (403, "not_signed_by_the_operator")
 
 
+def signed_body(session_id: str, text: str, owner: str, phrase: str = PHRASE_A) -> dict[str, Any]:
+    signed = Account.sign_message(encode_defunct(text=text), key_of(phrase)).signature
+    return {"v": 1, "owner": owner, "signature": "0x" + bytes(signed).hex()}
+
+
+def test_the_signed_lines_are_those_of_the_contract(client: TestClient) -> None:
+    session_id = new_session(client)[0]
+    owner = totalreclaw_core.derive_eoa_address(PHRASE_A).lower()
+    text = f"totalreclaw-invitation-v1\nserver: {HOST}\nsession: {session_id}\nowner: {owner}"
+    body = signed_body(session_id, text, "0x" + owner[2:].upper())  # the page may send any case
+    body["invitation"] = make_code(client)["code"]
+    assert client.post(f"/connect/{session_id}/invitation", json=body).status_code == 204
+    for version in (2, True, "1"):
+        answer = client.post(f"/connect/{session_id}/invitation", json=body | {"v": version})
+        assert said(answer) == (400, "not_readable")
+
+
+def test_a_connected_account_goes_on_when_the_server_is_full(client: TestClient) -> None:
+    for phrase in (PHRASE_A, PHRASE_B):
+        assert connect(client, make_code(client)["code"], phrase).status_code == 200
+    assert invite(client, new_session(client)).status_code == 204
+
+
+def test_a_stopped_account_is_told_before_it_sends_keys(client: TestClient) -> None:
+    assert connect(client, make_code(client)["code"]).status_code == 200
+    assert operate(client, "stop", PHRASE_A)["stopped"] is True
+    assert said(invite(client, new_session(client))) == (403, "vault_stopped")
+
+
+def test_uninvite_says_so_when_the_account_stays(client: TestClient) -> None:
+    assert connect(client, make_code(client)["code"]).status_code == 200
+    sql(client, "CREATE TRIGGER keep BEFORE DELETE ON invited_accounts BEGIN SELECT RAISE(IGNORE); END")
+    assert operate(client, "uninvite", PHRASE_A) != {"invited": False}
+
+
 @pytest.mark.parametrize(("env", "default"), [("dev", False), ("staging", True)])
 def test_a_deployed_service_asks_for_codes_unless_told_not_to(tmp_path: Any, env: str, default: bool) -> None:
     values = staging_env(tmp_path) if env == "staging" else {"ENCLAVE_ENV": "dev"}

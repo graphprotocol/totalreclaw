@@ -98,7 +98,11 @@ def remember(conn: sqlite3.Connection, rows: SignedRows, account_hash: str, now:
 
 
 def forget(conn: sqlite3.Connection, account_hash: str) -> None:
+    """Raises if the account is still there: the caller's transaction then says nothing."""
     conn.execute("DELETE FROM invited_accounts WHERE account_hash = ?", (account_hash,))
+    left = conn.execute("SELECT 1 FROM invited_accounts WHERE account_hash = ?", (account_hash,))
+    if left.fetchone() is not None:
+        raise RuntimeError("the invitation was not removed")
 
 
 def use_up(conn: sqlite3.Connection, used: str) -> None:

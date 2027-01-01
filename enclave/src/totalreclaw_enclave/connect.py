@@ -318,6 +318,16 @@ class ConnectFlow:
     async def invite(self, session_id: str, owner: str, signature: str, typed: str | None) -> None:
         """Before anything else is done: may the account of ``owner`` come? Holds the
         code for this sign-in if the account needs one. Raises ``Refused``."""
+
+        # First the sign-in: a made-up one costs no signature check.
+        def there(conn: sqlite3.Connection) -> Refused | None:
+            try:
+                self._open_session(conn, session_id)
+            except Refused as exc:
+                return exc  # not raised here: the report of an altered row is kept
+            return None
+
+        _raised(await self._db.run(there))
         text = invitation_text(self._host, session_id, owner)
         if await self._signatures.signer(text, signature, most=MAX_CHECKS_WAITING) != owner:
             raise Refused(403, "not_signed_by_the_owner")  # says nothing about the account
@@ -337,9 +347,11 @@ class ConnectFlow:
     def _admit(self, conn: sqlite3.Connection, session_id: str, account: str, typed: str | None) -> None:
         if self._open_session(conn, session_id)["status"] != SESSION_PENDING:
             raise Refused(409, "already_connected")
+        known = self._rows.read_one(conn, "vaults", account)
+        if known is not None and known["stopped_at"] is not None:
+            raise Refused(403, "vault_stopped")  # before it sends its keys
         if not self._require_invitation:
             return
-        known = self._rows.read_one(conn, "vaults", account)
         if known is not None and known["sealed_bundle"]:
             return  # connected: no code and no new place
         invited = self._is_invited(conn, account)
