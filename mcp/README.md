@@ -22,7 +22,7 @@
 
 ---
 
-End-to-end encrypted memory vault as an MCP server. Your memories are encrypted on your device before leaving -- we cannot decrypt them. Search tags are not keyed yet, so keywords can be recovered from them ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
+End-to-end encrypted memory vault as an MCP server. Your memories are encrypted on your device before leaving -- we cannot decrypt them. Search tags are not keyed yet, so keywords can be recovered from them ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)). The embedding library's usage reports are switched off.
 
 **Requirements:** Node.js 20+. Intel Macs (darwin-x64) are not supported: the embedding runtime (`onnxruntime-node`) ships no binary for them, so the server exits at startup with a message saying so. Use Apple silicon, Linux or Windows. On Apple silicon, use an arm64 build of Node.js (an x64 Node under Rosetta also fails).
 
