@@ -19,7 +19,7 @@ from totalreclaw_enclave.deps import Deps, NotConfiguredError, RootProvider, Sea
 from totalreclaw_enclave.logs import configure_logging
 from totalreclaw_enclave.sealing import DevRootProvider, EnclaveSealer
 from totalreclaw_enclave.settings import Settings, load_settings
-from totalreclaw_enclave.subsystems import Subsystem, default_subsystems
+from totalreclaw_enclave.subsystems import Subsystem
 from totalreclaw_enclave.web import create_app
 from totalreclaw_enclave.wellknown import SUBSYSTEM as WELLKNOWN
 
@@ -35,7 +35,7 @@ SPEC_4_1_KEYS = {
 
 
 def test_healthz(dev_settings: Settings, deps: Deps) -> None:
-    with TestClient(create_app(dev_settings, deps)) as client:
+    with TestClient(create_app(dev_settings, deps, subsystems=(WELLKNOWN,))) as client:
         response = client.get("/healthz")
         assert response.status_code == 200
         assert response.json() == {"status": "ok"}
@@ -44,7 +44,7 @@ def test_healthz(dev_settings: Settings, deps: Deps) -> None:
 
 
 def test_enclave_document_dev(dev_settings: Settings, deps: Deps) -> None:
-    with TestClient(create_app(dev_settings, deps)) as client:
+    with TestClient(create_app(dev_settings, deps, subsystems=(WELLKNOWN,))) as client:
         response = client.get("/.well-known/totalreclaw-enclave.json")
     assert response.status_code == 200
     body = response.json()
@@ -63,9 +63,9 @@ def test_enclave_document_dev(dev_settings: Settings, deps: Deps) -> None:
 def test_enclave_document_reflects_settings(tmp_path: Path, dev_settings: Settings) -> None:
     settings = load_settings(staging_env(tmp_path))
     with pytest.raises(NotConfiguredError, match="needs a sealer"):
-        create_app(settings)
+        create_app(settings, subsystems=(WELLKNOWN,))
     deps = build_deps(settings, sealer=EnclaveSealer(DevRootProvider(dev_settings)))
-    with TestClient(create_app(settings, deps)) as client:
+    with TestClient(create_app(settings, deps, subsystems=(WELLKNOWN,))) as client:
         body = client.get("/.well-known/totalreclaw-enclave.json").json()
     assert body["near_contract"] == "enclave-staging.totalreclaw.testnet"
     assert body["measurement_id"] == "m-2026-09-27"
@@ -75,7 +75,7 @@ def test_enclave_document_reflects_settings(tmp_path: Path, dev_settings: Settin
 
 
 async def test_lifespan_opens_db_writes_boot_audit_and_closes(dev_settings: Settings, deps: Deps) -> None:
-    with TestClient(create_app(dev_settings, deps)):
+    with TestClient(create_app(dev_settings, deps, subsystems=(WELLKNOWN,))):
         pass
     await deps.db.open(now=deps.clock.now())  # reopen to inspect; already migrated
     try:
@@ -105,7 +105,7 @@ def test_subsystem_lifespans_nest_in_order(dev_settings: Settings, deps: Deps) -
 
         return Subsystem(name=name, routes=routes, lifespan=lifespan)
 
-    app = create_app(dev_settings, deps, subsystems=(*default_subsystems(), make("a", "/a"), make("b", "/b")))
+    app = create_app(dev_settings, deps, subsystems=(WELLKNOWN, make("a", "/a"), make("b", "/b")))
     with TestClient(app) as client:
         assert client.get("/a").json() == {"name": "a"}
         assert client.get("/b").json() == {"name": "b"}
@@ -199,7 +199,7 @@ def test_request_log_uses_route_templates_and_drops_plaintext(dev_settings: Sett
     probe = Subsystem(
         name="probe", routes=lambda _s, _d: [Route("/connect/{id}/boom", boom, methods=["GET"])]
     )
-    app = create_app(dev_settings, deps, subsystems=(*default_subsystems(), probe))
+    app = create_app(dev_settings, deps, subsystems=(WELLKNOWN, probe))
     with TestClient(app, raise_server_exceptions=False) as client:
         assert client.get("/connect/CapabilitySecret123/boom").status_code == 500
         assert client.get("/connect/CapabilitySecret456/unknown?code=abc").status_code == 404

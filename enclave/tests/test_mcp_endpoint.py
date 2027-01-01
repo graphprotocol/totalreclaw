@@ -43,6 +43,8 @@ from totalreclaw_enclave.mcp.endpoint import MCP_MAX_REQUEST_BYTES, McpEndpoint,
 from totalreclaw_enclave.mcp.instructions import INSTRUCTIONS
 from totalreclaw_enclave.mcp.registry import ToolRegistry
 from totalreclaw_enclave.mcp.server import build_mcp_server
+from totalreclaw_enclave.sealing import DevRootProvider
+from totalreclaw_enclave.service import service_app
 from totalreclaw_enclave.settings import Settings
 from totalreclaw_enclave.web import create_app
 from totalreclaw_enclave.wellknown import SUBSYSTEM as WELLKNOWN
@@ -129,12 +131,11 @@ def test_every_unauthenticated_request_gets_401_before_its_body_is_read(
     assert resolver.seen == []
 
 
-def test_default_app_refuses_every_token_until_enc5_wires_a_resolver(
-    dev_settings: Settings, restore_logging: None
-) -> None:
+def test_without_a_resolver_every_token_is_refused(dev_settings: Settings, restore_logging: None) -> None:
     stream = io.StringIO()
     configure_logging("INFO", stream=stream)
-    with TestClient(create_app(dev_settings), base_url=dev_settings.public_url) as client:
+    app = create_app(dev_settings, subsystems=(WELLKNOWN, mcp_subsystem()))
+    with TestClient(app, base_url=dev_settings.public_url) as client:
         response = client.post("/mcp", json=initialize_body(), headers=legacy_headers(version=None))
     assert response.status_code == 401
     assert "invalid_token" in response.headers["www-authenticate"]
@@ -291,7 +292,8 @@ def test_default_app_serves_the_golden_tool_list_in_both_eras(
     """The shipped tool set, pinned (ENC-4: none). After changing the tools, ENC-7
     regenerates the fixture: UPDATE_GOLDEN=1 python -m pytest tests/test_mcp_endpoint.py -k golden"""
     deps = build_deps(dev_settings, clock=clock, token_resolver=FakeTokenResolver())
-    with TestClient(create_app(dev_settings, deps), base_url=dev_settings.public_url) as client:
+    app = create_app(dev_settings, deps, subsystems=(WELLKNOWN, mcp_subsystem()))
+    with TestClient(app, base_url=dev_settings.public_url) as client:
         legacy = rpc(client.post("/mcp", json=legacy_body("tools/list"), headers=legacy_headers()))["result"]
         modern = rpc(
             client.post("/mcp", json=modern_body("tools/list"), headers=modern_headers("tools/list"))
@@ -426,7 +428,7 @@ def test_foreign_host_is_421_and_foreign_origin_is_403(client: TestClient) -> No
 
 def test_the_endpoint_is_the_only_route_under_mcp(dev_settings: Settings) -> None:
     """Anything else mounted under /mcp would bypass BearerAuthMiddleware."""
-    app = create_app(dev_settings)
+    app = service_app(dev_settings, DevRootProvider(dev_settings))
     under_mcp = [route for route in app.routes if getattr(route, "path", "").startswith("/mcp")]
     assert len(under_mcp) == 1
     route = under_mcp[0]
@@ -444,5 +446,6 @@ def test_an_mcp_subsystem_value_serves_one_app(dev_settings: Settings, clock: Fi
 
 def test_default_subsystems_build_a_fresh_endpoint_per_app(dev_settings: Settings) -> None:
     for _ in range(2):
-        with TestClient(create_app(dev_settings), base_url=dev_settings.public_url) as client:
+        app = service_app(dev_settings, DevRootProvider(dev_settings))
+        with TestClient(app, base_url=dev_settings.public_url) as client:
             assert client.post("/mcp", json=initialize_body(), headers=auth()).status_code == 401
