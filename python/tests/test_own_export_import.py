@@ -9,6 +9,7 @@ import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -20,7 +21,7 @@ from totalreclaw import operations, pii
 from totalreclaw.client import TotalReclaw
 from totalreclaw.userop import UserOpAmbiguousError
 from totalreclaw.crypto import encrypt
-from totalreclaw.imports import own_export
+from totalreclaw.imports import own_export, relay_wait
 from totalreclaw.imports.paths import own_export_refusal
 from totalreclaw.imports.state import (
     ImportState, lock_running_import, read_import_state, read_most_recent_active_import,
@@ -561,8 +562,8 @@ def test_status_and_abort_answer_only_the_chat_that_said_yes(background, monkeyp
     assert status(CONV)["status"] == "done"
 
 
-def _busy_refusal():
-    response = httpx.Response(429, headers={"retry-after": "1"}, request=httpx.Request("POST", "https://relay.example"))
+def _busy_refusal(after="1"):
+    response = httpx.Response(429, headers={"retry-after": after}, request=httpx.Request("POST", "https://relay.example"))
     cause = httpx.HTTPStatusError("busy", request=response.request, response=response)
     error = NothingSentError("sponsorship refused")
     error.__cause__ = cause
@@ -590,6 +591,35 @@ def test_a_busy_relay_is_waited_for_and_a_forget_in_the_pause_counts(background,
     assert run.answer["imported"] == 29 and run.answer["forgotten_left_out"] == 1
     assert run.answer["finished"] and not run.answer["complete"]
     assert len(calls) == 3 and not any("number 22 " in m["text"] for m in _stored(env))
+
+
+def test_a_long_busy_wait_is_sat_out_and_the_import_goes_on(background, monkeypatch):
+    """The relay names most of an hour: the background run waits that long,
+    then stores the rest. No real waiting."""
+    env, gate = background
+    gate.set()
+    now = [0.0]
+
+    async def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(relay_wait, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(relay_wait, "asyncio", SimpleNamespace(sleep=sleep))
+    send = operations.build_and_send_userop_batch
+    calls = []
+
+    async def busy_once(**kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise _busy_refusal("1800")
+        return await send(**kw)
+
+    monkeypatch.setattr(operations, "build_and_send_userop_batch", busy_once)
+    _import(env, _many())
+    run = next(iter(own_export._runs.values()))
+    _wait(run)
+    assert 1800 <= now[0] < 1810
+    assert run.answer["imported"] == 30 and run.answer["complete"] and len(_stored(env)) == 30
 
 
 @pytest.mark.parametrize("count", [5, 30])

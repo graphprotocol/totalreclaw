@@ -27,7 +27,7 @@ function getWasm() {
 }
 import { CONFIG, getDataEdgeAddressOverride } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
-import { relayFetch, rpcRequest, rpcWithRetry } from '../billing/relay.js';
+import { relayFetch, RETRY_WINDOW_S, rpcRequest, rpcWithRetry } from '../billing/relay.js';
 import { SignInFailed } from '../billing/relay-login.js';
 import { refetchDataEdgeAddress } from '../billing/dataedge-refresh.js';
 import { isDataEdgeAddress } from '../billing/routing.js';
@@ -666,7 +666,12 @@ async function waitForReceipt(
       try {
         const receipt = await rpc('eth_getUserOperationReceipt', [userOpHash]);
         if (receipt) return receipt;
-      } catch { /* not mined yet */ }
+      } catch (err) {
+        // Told to wait past all the retries: no more is asked. The write stays unconfirmed.
+        const busyForS = (err as { busyForS?: number } | undefined)?.busyForS ?? 0;
+        if (busyForS > RETRY_WINDOW_S) return { busyForS };
+        /* else: not mined yet */
+      }
     }
     return null;
   })();
@@ -859,6 +864,7 @@ async function submitFactOnChainLocked(
     txHash: receipt?.receipt?.transactionHash || '',
     userOpHash,
     success,
+    ...(receipt?.busyForS ? { busyForS: receipt.busyForS as number } : {}),
   };
 }
 
@@ -1019,6 +1025,11 @@ export async function submitFactBatchOnChain(
       if (!r.success) {
         // No receipt is no revert.
         if (!r.txHash) unsure.push(...group);
+        const busyForS = (r as { busyForS?: number }).busyForS;
+        if (busyForS) {
+          lastError = Object.assign(new Error('The service is busy: the write is not confirmed.'), { busyForS });
+          throw lastError;
+        }
         // Mined-but-reverted receipt — NOT a sim-time size revert (isSimRevertError
         // returns false on this message), so it surfaces as an error, not a halve.
         throw new Error(
@@ -1250,6 +1261,7 @@ async function submitFactBatchOnChainLocked(
     txHash: receipt?.receipt?.transactionHash || '',
     userOpHash,
     success: batchSuccess,
+    ...(receipt?.busyForS ? { busyForS: receipt.busyForS as number } : {}),
     batchSize: protobufPayloads.length,
   };
 }

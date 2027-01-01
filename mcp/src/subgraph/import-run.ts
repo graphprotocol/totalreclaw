@@ -21,7 +21,7 @@ import { ClientTooOld, WriteRejected, refusalIn } from './refused.js';
 import { watchSends } from './import-last-send.js';
 import { addsTo, formOf, Known, type Form, type StoredMemory } from './import-same.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
-import { busyIn } from './relay-busy.js';
+import { busyIn, busyMayHaveArrived } from './relay-busy.js';
 
 /**
  * Bytes of one operation here, more than elsewhere: an import is long. Measured
@@ -35,11 +35,13 @@ const ANSWER_AFTER_MS = 40 * 1000;
 /** Failed batches in a row before it gives up, and the wait after the first. */
 const MAX_FAILURES = 3;
 const FAILURE_WAIT_MS = 10 * 1000;
-/** A busy service (429) only makes it wait, this often and this long. */
-const BUSY_WAIT_MS = 60 * 1000;
-const MAX_BUSY_WAITS = 30;
+/** A busy service only makes it wait, as long as it asks, within these bounds. */
+const SHORTEST_BUSY_WAIT_MS = 60 * 1000;
+const LONGEST_BUSY_WAIT_MS = 65 * 60 * 1000;
+/** A long wait goes in steps, so that a closed app ends it. */
+const WAIT_STEP_MS = 5 * 1000;
 
-export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'busy' | 'failed' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user' | 'refused' | 'other_sending';
+export type StopReason = 'quota_exceeded' | 'client_unsupported' | 'failed' | 'unconfirmed' | 'unavailable' | 'account_changed' | 'closed' | 'model_not_loaded' | 'list_unreadable' | 'lock_lost' | 'user' | 'refused' | 'other_sending';
 
 export interface Written {
   stored: number;
@@ -77,6 +79,8 @@ export interface ImportJob {
   settling?: boolean;
   /** Who else sends, from the moment the wait ended. */
   sends?: ReturnType<typeof watchSends>;
+  /** When it goes on after a busy service, while it waits for that. */
+  goesOnAt?: number;
   /** Ends a pause at once. */
   wake?: () => void;
   /** The last answer, once it has ended. */
@@ -272,6 +276,48 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     if (deps.closed?.()) job.stop ??= 'closed';
     return job.stop !== undefined;
   };
+  const sitOutBusy = async (seconds: number): Promise<void> => {
+    let left = Math.min(Math.max(seconds * 1000, SHORTEST_BUSY_WAIT_MS), LONGEST_BUSY_WAIT_MS);
+    job.goesOnAt = (deps.now ?? Date.now)() + left;
+    for (; left > 0 && !stopAsked(); left -= WAIT_STEP_MS) await pause(Math.min(WAIT_STEP_MS, left));
+    job.goesOnAt = undefined;
+  };
+  /** What was saved during a wait is not stored a second time. */
+  const readAgain = async (): Promise<void> => {
+    let account: Awaited<ReturnType<ImportDeps['existing']>>;
+    try {
+      account = await deps.existing();
+    } catch (err) {
+      deps.log(`[import] could not read the account after the wait (${shortErrorMessage(err)})`);
+      return;
+    }
+    const known = (list: StoredMemory[]): Known<{ form: Form }> => {
+      const found = new Known<{ form: Form }>();
+      for (const m of list) found.add({ form: formOf((t) => deps.core.normalizeText(t), m, (deps.now ?? Date.now)()) });
+      return found;
+    };
+    const written = known(account.texts);
+    const unsure = known(account.pending);
+    const kept: Item[] = [];
+    // `drop` puts the next copy of a left out memory back, to be looked at here too.
+    for (let item = queue.shift(); item; item = queue.shift()) {
+      const form = item.form as Form;
+      const there = written.find(form);
+      if (there.length > 0) {
+        if (there.some((t) => !addsTo(form, t.form))) out.alreadyThere++;
+        else out.otherDetails++;
+        drop(item);
+      } else if (unsure.find(form).length > 0) {
+        out.notConfirmed++;
+        drop(item);
+      } else kept.push(item);
+    }
+    queue.push(...kept);
+  };
+  /** Sends in a row that a busy service did not confirm: two end the run. */
+  let unsureInARow = 0;
+  /** Answers in a row that the service is down: five end the run. A plain "busy" is not counted. */
+  let downInARow = 0;
   const out: Written = {
     stored: 0, forgottenMeanwhile: 0, notStored: 0, cannotStore: 0, unconfirmed: 0, left: 0,
     forgotten: [], alreadyThere: 0, otherDetails: 0, notConfirmed: 0, promoted: [], leftOut: [],
@@ -293,7 +339,6 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
   };
   let maxBytes = IMPORT_BATCH_BYTES;
   let failures = 0;
-  let busyWaits = 0;
   /** Single memories refused in a row: two mean it is not the memory. */
   let refusals = 0;
   while (queue.length > 0 && !stopAsked()) {
@@ -398,6 +443,7 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     let again: Item[] = [];
     let error: unknown;
     let reverted = false;
+    const unconfirmedBefore = out.unconfirmed;
     try {
       const sent = await sendFactGroups({
         core: deps.guard,
@@ -479,7 +525,8 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     }
     if (error === undefined) {
       failures = 0;
-      busyWaits = 0;
+      unsureInARow = 0;
+      downInARow = 0;
       continue;
     }
     deps.log(`[import] a batch failed (${shortErrorMessage(error)})`);
@@ -507,8 +554,12 @@ async function write(deps: ImportDeps, job: ImportJob, items: Item[], holdsLock:
     } else if (isQuotaExceededError(error)) {
       out.stopped = 'quota_exceeded';
     } else if (busyIn(error)) {
-      if (++busyWaits > MAX_BUSY_WAITS) out.stopped = 'busy';
-      else await pause(BUSY_WAIT_MS);
+      if (out.unconfirmed > unconfirmedBefore && ++unsureInARow >= 2) out.stopped = 'unconfirmed';
+      else if (busyMayHaveArrived(error) && ++downInARow >= 5) out.stopped = 'unavailable';
+      else if (queue.length > 0) {
+        await sitOutBusy(busyIn(error)!.retryAfterS);
+        if (!stopAsked()) await readAgain();
+      }
     } else if (++failures >= MAX_FAILURES) {
       out.stopped = 'failed';
     } else if (queue.length > 0) {

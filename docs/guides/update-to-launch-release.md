@@ -42,7 +42,7 @@ The versions you need are MCP server 3.11.0, OpenClaw plugin 3.6.0 and Hermes 2.
 
 ## 3. Import the file in one app
 
-Use **one** app for the import. The web vault cannot import.
+Use **one** app for the import. The web vault cannot import. A large file can take some hours: keep the app open until it is done.
 
 - **MCP apps:** ask `Import my TotalReclaw export from /full/path/to/the-file.json`. The first answer is a preview and nothing is stored. Say yes to import. Keep the app open until it is done.
 - **Hermes:** ask `Import my TotalReclaw export from /full/path/to/the-file.json`. It shows what it would do and writes nothing until you say yes.

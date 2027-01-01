@@ -167,6 +167,76 @@ const manyFile = write('many.json', many);
   assert.deepEqual([out.success, out.message, w.sends, reads], [false, 'No route.', 0, 2]);
 }
 
+// A busy answer while the receipt is awaited: that part is not sent again, and the rest goes on.
+{
+  let slept = 0;
+  const w = world({ sleep: async (ms) => { slept += ms; } });
+  const send = w.deps.send;
+  let calls = 0;
+  const handed: string[] = [];
+  let unsure = 0;
+  w.deps.send = async (payloads, beforeSend) => {
+    handed.push(...payloads.map((p) => p.toString()));
+    if (++calls !== 1) return send(payloads, beforeSend);
+    beforeSend();
+    unsure = payloads.length;
+    // A memory of a later part is saved while the run waits.
+    w.stored.push(many.at(-1)!.text);
+    return { success: false, txHash: '', unsure: payloads, stored: [], busyForS: 1800 } as never;
+  };
+  const out = await run(w, manyFile);
+  assert.deepEqual([out.imported, out.unconfirmed, out.already_in_your_account], [69 - unsure, unsure, 1]);
+  assert.equal(new Set(handed).size, handed.length, 'nothing is sent twice');
+  assert.ok(!handed.includes(many.at(-1)!.text), 'what was saved meanwhile is not sent');
+  assert.equal(slept, 1_800_000);
+}
+
+// Two in a row end the run.
+{
+  const w = world({ sleep: async () => {} });
+  w.deps.send = async (payloads, beforeSend) => {
+    beforeSend();
+    w.sends++;
+    return { success: false, txHash: '', unsure: payloads, stored: [], busyForS: 1800 } as never;
+  };
+  const out = await run(w, manyFile);
+  assert.deepEqual([w.sends, out.imported, out.finished], [2, 0, false]);
+  assert.match(out.message!, /did not confirm the last writes/);
+}
+
+// A busy service: the run says when it goes on, waits that long and goes on. No real waiting.
+{
+  let now = Date.parse('2026-10-01T00:00:00Z');
+  let slept = 0;
+  const said: string[] = [];
+  let beats = 0;
+  const w = world({
+    now: () => now,
+    sleep: async (ms) => { slept += ms; now += ms; },
+    say: (l) => said.push(l),
+    lock: () => ({ progress: () => { beats++; }, stillMine: () => true, release: () => {} }),
+  });
+  const send = w.deps.send;
+  let calls = 0;
+  w.deps.send = async (payloads, beforeSend) => {
+    // The second part meets a busy service twice.
+    if (++calls === 2 || calls === 3) {
+      beforeSend();
+      throw new Error('Group failed', { cause: Object.assign(new Error('Relay returned HTTP 429'), { busyForS: 1800, userOpNotSent: true }) });
+    }
+    return send(payloads, beforeSend);
+  };
+  beats = 0;
+  const out = await run(w, manyFile);
+  assert.deepEqual([out.imported, out.not_stored, out.unconfirmed, out.complete], [70, 0, 0, true]);
+  assert.equal(new Set(w.stored).size, w.stored.length, 'nothing twice');
+  assert.equal(slept, 2 * 1_800_000);
+  assert.ok(beats > 2 * 300, 'the claim stays alive through the wait');
+  const line = said.find((l) => l.startsWith('The service is busy.'))!;
+  assert.match(line, /\d+ of 70 memories are stored; the import goes on by itself in about 30 minutes\./);
+  assert.match(line, /Ctrl-C stops it: run the same import again to go on\./);
+}
+
 // Nothing is written without a yes.
 {
   const w = world();
