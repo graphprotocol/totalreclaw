@@ -37,7 +37,7 @@ export const tookTooLong = (name: string) => `This took too long. Start again in
 export const alreadyConnected = (name: string) => `${name} is already connected. Go back to ${name}.`;
 export const connectFailed = (name: string) => `Connecting did not work. Start again in ${name}. Code: C2.`;
 
-export const TEST_PAGE = "This is a test page. Nothing was sent.";
+export const TEST_PAGE = "This is a test page. Use a test vault.";
 export const UNREACHABLE = "We can’t reach TotalReclaw right now.";
 export const NOT_A_PHRASE = "That isn’t a valid recovery phrase. Check each word and try again.";
 export const CANNOT_UNLOCK = "Couldn’t unlock on this device. Try your recovery phrase.";

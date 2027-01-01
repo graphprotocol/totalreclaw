@@ -39,18 +39,17 @@ afterEach(() => {
 describe("findApproved", () => {
   it("finds the entry that equals every measured value", () => {
     expect(findApproved(verified, mock.att, [MOCK_APPROVED])).toBe(MOCK_APPROVED);
-    expect(findApproved(verified, mock.att, [{ ...MOCK_APPROVED, app_id: MOCK_APP_ID }])).not.toBeNull();
   });
 
-  it.each(["mrtd", "rtmr0", "rtmr1", "rtmr2", "compose_hash", "os_image_hash", "key_provider"] as const)(
+  it.each(["mrtd", "rtmr0", "rtmr1", "rtmr2", "compose_hash", "os_image_hash", "key_provider", "key_provider_id", "app_id"] as const)(
     "refuses another %s",
     (field) => {
       expect(findApproved(verified, mock.att, [{ ...MOCK_APPROVED, [field]: "ff" }])).toBeNull();
     },
   );
 
-  it("refuses another app id, a server without a key provider event and an empty list", () => {
-    expect(findApproved(verified, mock.att, [{ ...MOCK_APPROVED, app_id: "b2".repeat(20) }])).toBeNull();
+  it("refuses a server without a key provider event or its id, and an empty list", () => {
+    expect(findApproved({ ...verified, keyProvider: '{"name":"kms"}' }, mock.att, [MOCK_APPROVED])).toBeNull();
     expect(findApproved({ ...verified, keyProvider: undefined }, mock.att, [MOCK_APPROVED])).toBeNull();
     expect(findApproved({ ...verified, keyProvider: "kms" }, mock.att, [MOCK_APPROVED])).toBeNull();
     expect(findApproved(verified, mock.att, [])).toBeNull();

@@ -44,6 +44,8 @@ export const MOCK_APPROVED: ApprovedMeasurement = {
   rtmr1: MOCK_RTMR[1],
   rtmr2: MOCK_RTMR[2],
   key_provider: "kms",
+  key_provider_id: "6d6f636b",
+  app_id: MOCK_APP_ID,
 };
 
 /** The account the page tests' relay answers with. */
@@ -104,7 +106,7 @@ export function buildMockEnclave(
     tcbEvalNum: 20,
     mrtd: MOCK_MRTD,
     rtmr: [MOCK_RTMR[0], MOCK_RTMR[1], MOCK_RTMR[2], toHex(replay.value.rtmr3)],
-    reportData: expectedReportData(opts.bindCs ?? MOCK_CS, ephPub, MOCK_NONCE),
+    reportData: expectedReportData(opts.bindCs ?? MOCK_CS, ephPub, att.assistant, MOCK_NONCE),
   };
   return { att, quoteCheck };
 }

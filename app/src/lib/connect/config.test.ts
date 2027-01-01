@@ -5,6 +5,7 @@ import {
   connectProfileFor,
   enclaveBaseUrl,
   hasConnectPage,
+  mayReceiveOwnerKey,
   parseConnectFragment,
   STAGING_PROFILE,
 } from "./config";
@@ -39,6 +40,15 @@ describe("the staging profile", () => {
     for (const other of ["Grok", "claude", "toString", "__proto__", "", 5, undefined]) {
       expect(assistantName(other)).toBeNull();
     }
+  });
+});
+
+describe("the accounts that may send their owner key", () => {
+  it("are the listed ones, in any casing; without a list, all", () => {
+    expect(mayReceiveOwnerKey(["0xAbCd"], "0xabcd")).toBe(true);
+    expect(mayReceiveOwnerKey(["0xabcd"], "0x1234")).toBe(false);
+    expect(mayReceiveOwnerKey([], "0x1234")).toBe(false);
+    expect(mayReceiveOwnerKey(null, "0x1234")).toBe(true);
   });
 });
 

@@ -73,13 +73,15 @@ let goTo: ReturnType<typeof vi.fn>;
 interface Relay {
   memories?: number;
   down?: boolean;
+  /** What the relay says the account is. */
+  account?: string;
 }
 
 function relay(opts: Relay) {
   return (url: string) => {
     if (opts.down) return Promise.reject(new TypeError("Failed to fetch"));
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-    if (url.startsWith(`${RELAY}/v1/smart-account`)) return json({ smart_account: ACCOUNT });
+    if (url.startsWith(`${RELAY}/v1/smart-account`)) return json({ smart_account: opts.account ?? ACCOUNT });
     if (url === `${RELAY}/v1/auth/challenge`) {
       return json({ domain: "api-staging.totalreclaw.xyz", chain_id: 100, nonce: "0xab", expiry: 4102444800 });
     }
@@ -427,12 +429,38 @@ describe("an account that is not on the test list", () => {
     expect(completes()).toBe(0);
   });
 
+  it("with a typed phrase the account comes from the key, whatever the relay says", async () => {
+    await open({ profile: unlisted, relay: { account: OTHER_ACCOUNT } });
+    await until(T.PHRASE_LABEL);
+    await type(PHRASE);
+    await press(T.CONNECT);
+    await until(T.TEST_PAGE);
+    expect(completes()).toBe(0);
+  });
+
+  it("with a saved vault the account comes from the key, whatever the record says", async () => {
+    await saveVault({ smart_account: OTHER_ACCOUNT });
+    await open({ profile: unlisted });
+    await until(T.CONNECT_WITH_PASSKEY);
+    await press(T.CONNECT_WITH_PASSKEY);
+    await until(T.TEST_PAGE);
+    expect(completes()).toBe(0);
+  });
+
+  it("no new vault is offered: it could not be connected", async () => {
+    await open();
+    await until(T.PHRASE_LABEL);
+    expect(button(T.NO_VAULT_YET)).toBeUndefined();
+  });
+
   it("the staging build lists nobody yet", () => {
     expect(STAGING_PROFILE.ownerKeyAccounts).toEqual([]);
   });
 });
 
 describe("without a vault", () => {
+  /** No list of accounts is in force, so a new vault can be connected. */
+  const NO_LIST = { ...MOCK_PROFILE, ownerKeyAccounts: null };
   const words = () => [...host.querySelectorAll("ol li")].map((li) => li.querySelector("span:last-child")!.textContent!);
   /** Write the shown words down, type the asked ones, and return the phrase. */
   async function backUp(): Promise<string> {
@@ -465,7 +493,7 @@ describe("without a vault", () => {
   const wire = () => server.calls.map((c) => c.url + c.body).join("");
 
   it("shows a new phrase, checks the copy, saves a passkey and connects", async () => {
-    await open();
+    await open({ profile: NO_LIST });
     const phrase = await backUp();
     expect(completes()).toBe(0);
     await press("Continue");
@@ -482,7 +510,7 @@ describe("without a vault", () => {
     ["with a passkey that cannot open a vault", () => h.enrolPasskey.mockRejectedValue(new PrfUnsupportedError())],
   ])("%s says the vault is not saved, then connects", async (_name, arrange) => {
     arrange();
-    await open();
+    await open({ profile: NO_LIST });
     const phrase = await backUp();
     await press("Continue");
     await until(T.NOT_SAVED);
@@ -495,7 +523,7 @@ describe("without a vault", () => {
 
   it("a cancelled passkey step keeps the phrase and can be tried again", async () => {
     h.enrolPasskey.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
-    await open();
+    await open({ profile: NO_LIST });
     const phrase = await backUp();
     await press("Continue");
     await until("The passkey step was cancelled.");
@@ -507,7 +535,7 @@ describe("without a vault", () => {
 
   it("without the passkey step the user can still connect, saving nothing", async () => {
     h.enrolPasskey.mockRejectedValue(new DOMException("no", "NotAllowedError"));
-    await open();
+    await open({ profile: NO_LIST });
     const phrase = await backUp();
     expect(button(T.CONNECT_WITHOUT_SAVING)).toBeUndefined();
     await press("Continue");
@@ -519,7 +547,7 @@ describe("without a vault", () => {
   });
 
   it("another vault saved meanwhile does not end the way", async () => {
-    await open();
+    await open({ profile: NO_LIST });
     const phrase = await backUp();
     const answer = globalThis.fetch; // saveVault stubs fetch for its own use
     await saveVault({ smart_account: OTHER_ACCOUNT });
@@ -532,7 +560,7 @@ describe("without a vault", () => {
   });
 
   it.each([410, 500])("after a %i for a new vault the sentence says to keep the phrase", async (status) => {
-    await open({ server: { completeStatus: status } });
+    await open({ profile: NO_LIST, server: { completeStatus: status } });
     await backUp();
     await press("Continue");
     await until(T.KEEP_NEW_PHRASE);
@@ -540,7 +568,7 @@ describe("without a vault", () => {
   });
 
   it("the words must match, and the new phrase is stored nowhere", async () => {
-    await open();
+    await open({ profile: NO_LIST });
     const phrase = await backUp();
     const boxes = host.querySelectorAll("input");
     await act(async () => {
@@ -553,7 +581,7 @@ describe("without a vault", () => {
   });
 
   it("an unreachable server keeps the phrase for another try", async () => {
-    await open();
+    await open({ profile: NO_LIST });
     const phrase = await backUp();
     const answer = globalThis.fetch;
     let drop = true;
@@ -570,7 +598,7 @@ describe("without a vault", () => {
   });
 
   it("can go back to typing a phrase", async () => {
-    await open();
+    await open({ profile: NO_LIST });
     await until(T.NO_VAULT_YET);
     await press(T.NO_VAULT_YET);
     await until("Write this down");
@@ -580,7 +608,7 @@ describe("without a vault", () => {
 
   it("is not offered when a vault is saved here", async () => {
     await saveVault({ wrapped_lsh_seed: undefined });
-    await open();
+    await open({ profile: NO_LIST });
     await until(T.PHRASE_LABEL);
     expect(button(T.NO_VAULT_YET)).toBeUndefined();
   });
@@ -639,6 +667,7 @@ describe("when sending goes wrong", () => {
 describe("the assistant's name", () => {
   it("is the one the server says, from the page's list", async () => {
     const muse = buildMockEnclave({ assistant: "muse" });
+    vi.mocked(verifyQuote).mockResolvedValue({ ok: true, value: muse.quoteCheck });
     await open({ server: { attestation: () => new Response(JSON.stringify(muse.att)) } });
     await until(T.title("Muse"));
     expect(host.textContent).toContain(T.notEndToEnd("Muse"));

@@ -119,8 +119,10 @@ export interface ApprovedMeasurement {
   rtmr2: Hex;
   /** The `name` of the dstack `key-provider` event, for example "kms". */
   key_provider: string;
-  /** The dstack app id; compared when given. */
-  app_id?: Hex;
+  /** The `id` of that event: which key service gives the server its disk key. */
+  key_provider_id: string;
+  /** The dstack app id. */
+  app_id: Hex;
 }
 
 /** The `#cs=…&host=…` part of the link the server sends the browser to. */
@@ -138,9 +140,10 @@ export interface ConnectProfile {
   approved: readonly ApprovedMeasurement[];
   /**
    * The accounts whose owner key may be sent, since the key opens the whole
-   * vault. Nobody else gets past the test-page sentence.
+   * vault. Nobody else gets past the test-page sentence, and no new vault is
+   * offered: it could not be on the list. null: no list is in force.
    */
-  ownerKeyAccounts: readonly string[];
+  ownerKeyAccounts: readonly string[] | null;
   chainId: number;
 }
 

@@ -22,7 +22,7 @@ const MARKS = [
   T.TEST_PAGE,
   "enclave-staging.totalreclaw.xyz",
   "pccs.phala.network",
-  "tr-connect-v1",
+  "tr-connect-v2",
   "totalreclaw-pair-v2",
   "/oauth/authorize/continue",
   "mr_service_td is not zero",

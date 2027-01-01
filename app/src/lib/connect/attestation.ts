@@ -1,8 +1,8 @@
 /**
  * The server's proof for one connect session:
  *   1. the TDX quote is Intel-signed and meets our TCB policy (dcap.ts),
- *   2. its report_data binds THIS session and one-time key:
- *        report_data = SHA-256("tr-connect-v1" ‖ cs ‖ eph_pub) ‖ nonce
+ *   2. its report_data binds THIS session, one-time key and assistant:
+ *        report_data = SHA-256("tr-connect-v2" ‖ cs ‖ eph_pub ‖ assistant) ‖ nonce
  *   3. the event log replays to the quote's RTMR3 (rtmr3.ts),
  *   4. the compose hash in the response is the one measured into RTMR3, and
  *   5. the machine's disk is encrypted.
@@ -24,12 +24,14 @@ import {
   type VerifyError,
 } from "./types";
 
-export const CONNECT_REPORT_DATA_DOMAIN = "tr-connect-v1";
+export const CONNECT_REPORT_DATA_DOMAIN = "tr-connect-v2";
 
 /** The 64-byte report_data the enclave's per-session quote must carry. */
-export function expectedReportData(cs: string, ephPub: Uint8Array, nonce: Uint8Array): Uint8Array {
+export function expectedReportData(cs: string, ephPub: Uint8Array, assistant: string, nonce: Uint8Array): Uint8Array {
   const enc = new TextEncoder();
-  const binding = sha256(concatBytes(enc.encode(CONNECT_REPORT_DATA_DOMAIN), enc.encode(cs), ephPub));
+  const binding = sha256(
+    concatBytes(enc.encode(CONNECT_REPORT_DATA_DOMAIN), enc.encode(cs), ephPub, enc.encode(assistant)),
+  );
   return concatBytes(binding, nonce);
 }
 
@@ -118,7 +120,7 @@ export async function verifyEnclaveAttestation(
   const quote = await verifyQuote(quoteBytes, collateral, nowSecs, policy);
   if (!quote.ok) return quote;
 
-  const wantReportData = expectedReportData(expect.id, ephPub, expect.nonce);
+  const wantReportData = expectedReportData(expect.id, ephPub, att.assistant, expect.nonce);
   if (!bytesEqual(quote.value.reportData, wantReportData)) {
     return err({ code: "report-data-mismatch" });
   }

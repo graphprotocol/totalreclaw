@@ -38,12 +38,12 @@ afterEach(() => {
 });
 
 describe("expectedReportData", () => {
-  it("is SHA-256(\"tr-connect-v1\" ‖ cs ‖ eph_pub) ‖ nonce (64 bytes)", () => {
-    expect(CONNECT_REPORT_DATA_DOMAIN).toBe("tr-connect-v1");
+  it("is SHA-256(\"tr-connect-v2\" ‖ cs ‖ eph_pub ‖ assistant) ‖ nonce (64 bytes)", () => {
+    expect(CONNECT_REPORT_DATA_DOMAIN).toBe("tr-connect-v2");
     const ephPub = new Uint8Array(Buffer.from("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", "hex"));
-    const rd = expectedReportData(MOCK_CS, ephPub, new Uint8Array(32).fill(7));
+    const rd = expectedReportData(MOCK_CS, ephPub, "grok", new Uint8Array(32).fill(7));
     expect(rd.length).toBe(64);
-    expect(toHex(rd.slice(0, 32))).toBe("287dfe77ee5efb3bf31e2455bf9a8ed6108da7538a58d2fe9d889cc8b6cbc1d0");
+    expect(toHex(rd.slice(0, 32))).toBe("138775b9d8f3ecd19caf3836541e8a2efc817b32f36af54f33d97d3916a6ecdb");
     expect(toHex(rd.slice(32))).toBe("07".repeat(32));
   });
 });
@@ -139,6 +139,14 @@ describe("verifyEnclaveAttestation", () => {
     const mock = buildMockEnclave();
     vi.mocked(verifyQuote).mockResolvedValue({ ok: true, value: mock.quoteCheck });
     const swapped = { ...mock.att, eph_pub: Buffer.alloc(32, 9).toString("base64url") };
+    const r = await verifyEnclaveAttestation(swapped, { id: MOCK_CS, nonce: MOCK_NONCE }, POLICY, COLLATERAL, 1790000000);
+    expect(r).toEqual({ ok: false, error: { code: "report-data-mismatch" } });
+  });
+
+  it("rejects a response that names another assistant than the quote", async () => {
+    const mock = buildMockEnclave();
+    vi.mocked(verifyQuote).mockResolvedValue({ ok: true, value: mock.quoteCheck });
+    const swapped = { ...mock.att, assistant: "muse" };
     const r = await verifyEnclaveAttestation(swapped, { id: MOCK_CS, nonce: MOCK_NONCE }, POLICY, COLLATERAL, 1790000000);
     expect(r).toEqual({ ok: false, error: { code: "report-data-mismatch" } });
   });

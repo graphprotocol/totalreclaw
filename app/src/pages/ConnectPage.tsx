@@ -77,7 +77,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
     enclave: VerifiedEnclave;
     target: ConnectTarget;
     chainId: number;
-    ownerKeyAccounts: readonly string[];
+    ownerKeyAccounts: readonly string[] | null;
   } | null>(null);
   /** What waits for the answer to the question. */
   const waiting = useRef<Handover | null>(null);
@@ -302,7 +302,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
           <button disabled={busy || phrase.trim() === ""} onClick={() => void withPhrase()} className={`mt-4 ${primary}`}>
             {T.CONNECT}
           </button>
-          {!saved && (
+          {!saved && checked.current!.ownerKeyAccounts === null && (
             <button disabled={busy} onClick={startNew} className={`mt-2 ${quiet}`}>
               {T.NO_VAULT_YET}
             </button>

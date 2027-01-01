@@ -40,7 +40,8 @@ export const STAGING_PROFILE: ConnectProfile = {
   chainId: 100,
 };
 
-export function mayReceiveOwnerKey(allowed: readonly string[], smartAccount: string): boolean {
+export function mayReceiveOwnerKey(allowed: readonly string[] | null, smartAccount: string): boolean {
+  if (allowed === null) return true;
   const account = smartAccount.toLowerCase();
   return allowed.some((entry) => entry.toLowerCase() === account);
 }
