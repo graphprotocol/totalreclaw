@@ -1,0 +1,1 @@
+- A server process can write with a key that the owner added to the account on the chain (a `session-key` bundle, `strict=True` only). When the account no longer takes the key, the write raises `SessionKeyInactiveError`.

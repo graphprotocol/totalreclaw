@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import io
 import json
 import re
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -32,7 +34,7 @@ from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.logs import configure_logging
 from totalreclaw_enclave.mcp.registry import ToolCall, ToolError
 from totalreclaw_enclave.memory.answers import FAILED, NOT_SENT, OUT_OF_SERVICE
-from totalreclaw_enclave.memory.sessions import IDLE_S, MAX_CALLS, TOO_MANY
+from totalreclaw_enclave.memory.sessions import IDLE_S, MAX_CALLS, NOT_CONNECTED, TOO_MANY
 from totalreclaw_enclave.memory.tools import MemoryTools
 
 A, B = account_of(PHRASE_A), account_of(PHRASE_B)
@@ -669,12 +671,80 @@ def test_a_call_that_runs_ends_first_and_no_other_gets_the_session(host: Host, s
     eventually(lambda: sessions._open == {})
 
 
+def test_a_change_that_waits_is_not_made_after_the_stop(host: Host, server: TestClient) -> None:
+    host.call("status")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+
+    async def change() -> None:
+        async with sessions.use(A) as session, session.writing():
+            pytest.fail("a change after the stop")
+
+    async def both() -> None:
+        async with sessions.use(A) as session, session.writing():
+            waiting = [asyncio.create_task(change()) for _ in range(3)]
+            await asyncio.sleep(0.05)
+            sessions.close_vault(A)
+        for answer in await asyncio.gather(*waiting, return_exceptions=True):
+            assert isinstance(answer, ToolError) and str(answer) == NOT_CONNECTED
+
+    assert server.portal is not None
+    server.portal.call(both)
+    eventually(lambda: sessions._open == {})
+
+
+@pytest.mark.parametrize("held", ["embed", "remember"])
+def test_a_save_that_runs_ends_at_the_stop(
+    host: Host, server: TestClient, relay: FakeRelay, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    host.call("status")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    session = sessions._open[A]
+    here = threading.Event()
+
+    async def hangs(*_args: Any, **_kw: Any) -> None:
+        here.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(session if held == "embed" else session.client, held, hangs)
+    facts = [
+        {"text": f"User has a friend in {city}"}
+        for city in (("Oslo",) if held == "remember" else ("Oslo", "Porto"))
+    ]
+    assert server.portal is not None
+    with ThreadPoolExecutor(1) as pool:
+        call = pool.submit(host.call, "remember", facts=facts)
+        assert here.wait(10)
+        sent = len(relay.seen)
+        server.portal.call(sessions.close_vault, A)
+        assert call.result(10) == {"error": NOT_CONNECTED}
+    eventually(lambda: sessions._open == {})
+    assert "/v1/bundler" not in [path for path, _account in relay.seen[sent:]]
+
+
+def test_a_call_that_ran_during_the_stop_gives_no_answer(
+    host: Host, server: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.save("User lives in Lisbon")
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    recall = sessions._open[A].client.recall
+
+    async def stopped(*args: Any, **kw: Any) -> Any:
+        found = await recall(*args, **kw)
+        assert found
+        sessions.close_vault(A)
+        return found
+
+    monkeypatch.setattr(sessions._open[A].client, "recall", stopped)
+    assert host.call("recall", query="Lisbon") == {"error": NOT_CONNECTED}
+
+
 def test_only_a_few_sessions_may_wait_for_their_last_call(
     host: Host, server: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     host.call("status")
     monkeypatch.setattr("totalreclaw_enclave.memory.sessions.MAX_ENDING", 1)
     sessions = server.memory.sessions  # type: ignore[attr-defined]
+    monkeypatch.setattr(sessions, "_settings", dataclasses.replace(sessions._settings, max_vaults=0))
     other = Host(server, PHRASE_B)
 
     async def both() -> None:
@@ -688,3 +758,21 @@ def test_only_a_few_sessions_may_wait_for_their_last_call(
     server.portal.call(both)
     eventually(lambda: sessions._open == {})
     assert "error" not in other.call("status")
+
+
+def test_sessions_that_wait_for_their_last_call_keep_nobody_out(
+    host: Host, server: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.call("status")
+    monkeypatch.setattr("totalreclaw_enclave.memory.sessions.MAX_ENDING", 1)
+    sessions = server.memory.sessions  # type: ignore[attr-defined]
+    Host(server, PHRASE_B)
+
+    async def both() -> None:
+        async with sessions.use(A):
+            sessions.close_vault(A)
+            async with sessions.use(B):
+                pass
+
+    assert server.portal is not None
+    server.portal.call(both)

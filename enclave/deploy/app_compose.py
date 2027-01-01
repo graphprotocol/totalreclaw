@@ -14,19 +14,35 @@ Fields: ``docs/security/cvm-boundaries.md`` of dstack 0.6.9.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Final, Self
+from urllib.parse import urlsplit
 
 from totalreclaw_enclave.settings import SettingsError, load_settings
 
 NAME: Final = "totalreclaw-enclave-staging"
+FRONT_IMAGE: Final = (
+    "docker.io/library/nginx:1.30.9-trixie"
+    "@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652"
+)
+FRONT_CONF: Final = Path(__file__).with_name("front.conf")
+# The relay, and the public node of the chain that the client library asks.
+WAYS_OUT: Final = ("api-staging.totalreclaw.xyz", "rpc.gnosischain.com")
+# The network between the two containers. It leads nowhere else.
+_INNER: Final = {"internal": True, "ipam": {"config": [{"subnet": "172.31.250.0/29"}]}}
+_ENCLAVE_ADDRESS: Final = "172.31.250.3"
+_FRONT_ADDRESS: Final = "172.31.250.2"
+_TRUSTED: Final = re.compile(r"set_real_ip_from ([0-9./]+);")
 _IMAGE: Final = re.compile(r"[a-z0-9.-]+\.[a-z]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}")
 _INIT: Final = Path(__file__).with_name("init.sh").read_text("utf-8")
+_PUBLIC_URL: Final = re.compile(r"https://[a-z0-9-]+(\.[a-z0-9-]+)+")
 _KEY_PROVIDER_ID: Final = re.compile(r"(?:[0-9a-f]{2}){16,1024}")
+_LOGGING: Final = {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}}
 _FIXED: Final = {
     "ENCLAVE_BIND_HOST": "0.0.0.0",  # reachable from the other container only, no port is published
     "ENCLAVE_DB_PATH": "/data/enclave.sqlite3",
@@ -60,13 +76,16 @@ class Inputs:
     """What may differ between two versions. All of it is public."""
 
     image: str
+    gateway_network: (
+        str  # from where the gateway of the machine connects; only it may name a client's address
+    )
     key_provider_id: str  # of the key service; empty would accept any
     environment: dict[str, str]
 
     @classmethod
     def of(cls, given: Any) -> Self:
-        if not isinstance(given, dict) or given.keys() != {"image", "key_provider_id", "environment"}:
-            raise ComposeError("the inputs are image, key_provider_id and environment")
+        if not isinstance(given, dict) or given.keys() != {field.name for field in fields(cls)}:
+            raise ComposeError("the inputs are image, gateway_network, key_provider_id and environment")
         environment = given["environment"]
         if not isinstance(given["image"], str) or not _IMAGE.fullmatch(given["image"]):
             raise ComposeError("image must be a full name with its digest")
@@ -74,12 +93,20 @@ class Inputs:
             given["key_provider_id"]
         ):
             raise ComposeError("key_provider_id must be hex and not empty")
+        try:
+            private = ipaddress.IPv4Network(given["gateway_network"]).is_private
+        except ValueError:
+            private = False
+        if not private:
+            raise ComposeError("gateway_network must be a private IPv4 network")
         if not isinstance(environment, dict) or not environment.keys() <= _CHOSEN:
             raise ComposeError("environment has a name that is not for this file")
         if not all(isinstance(value, str) and "$" not in value for value in environment.values()):
             raise ComposeError("environment values are text without $")
         if environment.get("ENCLAVE_ENV") != "staging":
             raise ComposeError("ENCLAVE_ENV must be staging")
+        if not _PUBLIC_URL.fullmatch(environment.get("ENCLAVE_PUBLIC_URL", "")):
+            raise ComposeError("ENCLAVE_PUBLIC_URL must be https:// and a host name, nothing more")
         if environment.get("ENCLAVE_LOG_LEVEL", "").strip().upper() == "DEBUG":
             raise ComposeError("ENCLAVE_LOG_LEVEL must not be DEBUG")
         measured = {
@@ -103,11 +130,50 @@ def _kept(folder: str, target: str) -> dict[str, Any]:
     }
 
 
+def _front(inputs: Inputs) -> dict[str, Any]:
+    """TLS, the limits and the ways out. It has no socket of the machine and none of its keys."""
+    host = urlsplit(inputs.environment["ENCLAVE_PUBLIC_URL"]).hostname
+    conf = FRONT_CONF.read_text("utf-8")
+    for name, value in {
+        "@HOST@": str(host),
+        "@GATEWAY_NETWORK@": inputs.gateway_network,
+        "@FRONT_ADDRESS@": _FRONT_ADDRESS,
+        "@WAYS_OUT@": " ".join(f"{name} {name}:443;" for name in WAYS_OUT),
+    }.items():
+        conf = conf.replace(name, value)
+    return {
+        "image": FRONT_IMAGE,
+        "depends_on": ["enclave"],
+        "entrypoint": [
+            "sh",
+            "-c",
+            "printf '%s' \"$$FRONT_CONF\" > /tmp/nginx.conf && exec nginx -c /tmp/nginx.conf -g 'daemon off;'",
+        ],
+        "environment": {"FRONT_CONF": conf.replace("$", "$$")},  # compose reads $$ as $
+        "networks": {"default": {}, "inner": {"ipv4_address": _FRONT_ADDRESS}},
+        "ports": ["443:8443"],
+        "restart": "unless-stopped",
+        "read_only": True,
+        "tmpfs": ["/tmp:size=16m"],  # its configuration and two sockets; no body waits here
+        "cap_drop": ["ALL"],
+        # For the main process, which reads no traffic; the worker is user nginx and has none.
+        "cap_add": ["CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID"],
+        "security_opt": ["no-new-privileges:true"],
+        "pids_limit": 64,
+        "logging": _LOGGING,
+        "ulimits": {"core": 0},
+        # The certificate. The authority would soon refuse a new one at each start.
+        "volumes": [_kept("front", "/state")],
+    }
+
+
 def render(inputs: Inputs) -> bytes:
     services = {
         "enclave": {
             "image": inputs.image,
             "environment": {**inputs.environment, **_FIXED},
+            "networks": {"inner": {"ipv4_address": _ENCLAVE_ADDRESS}},
+            "extra_hosts": [f"{name}:{_FRONT_ADDRESS}" for name in WAYS_OUT],
             "restart": "unless-stopped",
             "user": "10001:10001",
             "read_only": True,
@@ -115,10 +181,11 @@ def render(inputs: Inputs) -> bytes:
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"],
             "pids_limit": 512,
-            "logging": {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}},
+            "logging": _LOGGING,
             "ulimits": {"core": 0},  # a crash writes no memory to the disk
             "volumes": [_kept("enclave", "/data"), "/var/run/dstack.sock:/var/run/dstack.sock"],
-        }
+        },
+        "front": _front(inputs),
     }
     document = {
         "manifest_version": "3",  # an older machine would ignore "requirements"; with "3" it does not start
@@ -126,11 +193,15 @@ def render(inputs: Inputs) -> bytes:
         "name": NAME,
         "runner": "docker-compose",
         # JSON is YAML too, and has one way to write each value.
-        "docker_compose_file": json.dumps({"services": services}, sort_keys=True, indent=1),
+        "docker_compose_file": json.dumps(
+            {"services": services, "networks": {"default": {}, "inner": _INNER}}, sort_keys=True, indent=1
+        ),
         "init_script": _INIT,
         "allowed_envs": [],
         "event_log_version": 1,
         "gateway_enabled": True,
+        # Only the front door is reachable, and it is told the address of each client.
+        "port_policy": {"restrict_mode": True, "ports": [{"port": 443, "pp": True}]},
         "key_provider": "kms",
         "key_provider_id": inputs.key_provider_id,
         "kms_enabled": True,
@@ -138,7 +209,7 @@ def render(inputs: Inputs) -> bytes:
         "no_instance_id": False,
         "public_logs": False,
         "public_sysinfo": False,
-        "public_tcbinfo": True,  # so that anybody can read this file from the machine
+        "public_tcbinfo": True,  # nothing in this file is a secret
         "secure_time": True,
         "storage_discard": False,  # the host does not learn which parts of the disk are free
         "storage_fs": "zfs",
@@ -150,10 +221,13 @@ def check(raw: bytes) -> str:
     """The hash of a file that ``render`` made. Raises ``ComposeError`` for any other."""
     try:
         document = json.loads(raw)
-        service = json.loads(document["docker_compose_file"])["services"]["enclave"]
+        services = json.loads(document["docker_compose_file"])["services"]
+        service = services["enclave"]
+        trusted = _TRUSTED.search(services["front"]["environment"]["FRONT_CONF"])
         environment = {name: value for name, value in service["environment"].items() if name not in _FIXED}
         given = {
             "image": service["image"],
+            "gateway_network": trusted and trusted[1],
             "key_provider_id": document["key_provider_id"],
             "environment": environment,
         }

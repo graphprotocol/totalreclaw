@@ -5,17 +5,21 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
+from totalreclaw import userop
 
-from deploy.app_compose import ComposeError, Inputs, check, main, render
+from deploy.app_compose import WAYS_OUT, ComposeError, Inputs, check, main, render
+from totalreclaw_enclave.settings import GNOSIS_CHAIN_ID, STAGING_RELAY_URL
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "deploy" / "staging.example.json"
 INIT = EXAMPLE.with_name("init.sh")
-EXAMPLE_HASH = "b5bf6585bb2bb4a4674ba285fc5bd92829a5370a79fde28ad91a9c2386eaaf7b"
+EXAMPLE_HASH = "1ec98d34b11c56aae7e9284f73ef2cf450151e9af3df9302e8e7a3e58ed5706f"
 
 
 def inputs(**change: Any) -> dict[str, Any]:
@@ -44,7 +48,20 @@ def test_the_bytes_are_the_ones_dstack_hashes() -> None:
     services = json.loads(document["docker_compose_file"])["services"]
     assert [name for name, one in services.items() if "dstack.sock" in json.dumps(one)] == ["enclave"]
     assert all("@sha256:" in one["image"] for one in services.values())
-    assert all("ports" not in one for one in services.values())
+    assert [(name, one["ports"]) for name, one in services.items() if "ports" in one] == [
+        ("front", ["443:8443"])
+    ]
+    assert document["port_policy"] == {"restrict_mode": True, "ports": [{"port": 443, "pp": True}]}
+    conf = services["front"]["environment"]["FRONT_CONF"]
+    assert "server_name enclave-staging.example.org;" in conf and "@" not in conf.replace("@sha256", "")
+    assert services["enclave"]["networks"].keys() == {"inner"}
+    assert json.loads(document["docker_compose_file"])["networks"]["inner"]["internal"] is True
+    assert re.search(r"(?<!\$)\$(?!\$)", conf.replace("$$", "")) is None  # nothing for compose to fill in
+
+
+def test_the_ways_out_are_the_addresses_that_the_service_uses() -> None:
+    used = (STAGING_RELAY_URL, userop._rpc_url_for_chain(GNOSIS_CHAIN_ID))
+    assert tuple(urlsplit(url).netloc for url in used) == WAYS_OUT
 
 
 def test_a_file_that_the_script_made_is_good() -> None:
@@ -94,9 +111,17 @@ def test_the_helper_of_these_tests_changes_nothing_else() -> None:
         ("docker_compose_file", "services: {}"),
         ("compose.services.enclave.image", "ghcr.io/example/enclave:latest"),
         ("compose.services.enclave.user", "0:0"),
+        ("compose.services.enclave.ports", ["8080:8080"]),
+        ("compose.services.front.image", "docker.io/library/nginx:latest"),
+        ("compose.services.front.environment.FRONT_CONF", "set_real_ip_from 172.16.0.0/12;"),
+        ("compose.services.front.volumes", ["/var/run/dstack.sock:/var/run/dstack.sock"]),
+        ("port_policy", None),
         ("compose.services.enclave.read_only", False),
         ("compose.services.enclave.privileged", True),
         ("compose.services.enclave.ulimits", None),
+        ("compose.services.enclave.networks.default", {}),
+        ("compose.services.enclave.extra_hosts", []),
+        ("compose.networks.inner.internal", False),
         ("compose.services.enclave.volumes", ["data:/data", "/var/run/dstack.sock:/var/run/dstack.sock"]),
         ("compose.services.enclave.env_file", ".env"),
         ("compose.services.enclave.environment.ENCLAVE_ENV", "dev"),
@@ -131,6 +156,10 @@ def test_the_same_content_in_other_bytes_is_refused() -> None:
         {"key_provider_id": ""},
         {"key_provider_id": "xyz"},
         {"more": 1},
+        {"gateway_network": "0.0.0.0/0"},
+        {"gateway_network": "8.8.8.0/24"},
+        {"gateway_network": "10.0.0.1/8"},
+        {"gateway_network": None},
         {"environment": {"ENCLAVE_ENV": "prod"}},
         {"environment": {"ENCLAVE_COMPOSE_HASH": "0" * 64}},
         {"environment": {"ENCLAVE_DB_PATH": "/tmp/x"}},
@@ -139,6 +168,8 @@ def test_the_same_content_in_other_bytes_is_refused() -> None:
         {"environment": {"ENCLAVE_MAX_VAULTS": "5000"}},
         {"environment": {"ENCLAVE_MAX_VAULTS": 5}},
         {"environment": {"ENCLAVE_PUBLIC_URL": "http://enclave-staging.example.org"}},
+        {"environment": {"ENCLAVE_PUBLIC_URL": "https://enclave-staging.example.org:8443"}},
+        {"environment": {"ENCLAVE_PUBLIC_URL": "https://enclave-staging.exam\nple.org"}},
         {"environment": {"ENCLAVE_MEASUREMENT_ID": "$X"}},
         {"environment": {"ENCLAVE_TRANSPARENCY_URL": "https://example.org/$X"}},
         {"environment": {"PATH": "/"}},
@@ -193,7 +224,8 @@ def test_nothing_of_docker_outlives_a_start_and_our_data_does(tmp_path: Path) ->
     data = tmp_path / "persistent" / "enclave"
     (data / "enclave.sqlite3").write_text("rows")
     done = start(tmp_path)
-    assert done.stdout.splitlines() == [f"chown 10001:10001 {data}", "next"], done.stderr
+    owners = [f"chown 10001:10001 {data}", f"chown 0:0 {data.with_name('front')}"]
+    assert done.stdout.splitlines() == [*owners, "next"], done.stderr
     assert [list((tmp_path / "lib" / folder).iterdir()) for folder in FOLDERS] == [[]] * 5
     assert (data / "enclave.sqlite3").read_text() == "rows" and data.stat().st_mode & 0o777 == 0o700
 
@@ -209,7 +241,8 @@ def test_a_start_that_cannot_empty_the_folders_goes_no_further(tmp_path: Path) -
     assert done.stdout.splitlines() == ["systemctl reboot --force --force", "sleep infinity"]
 
 
-def test_a_link_in_the_place_of_our_folder_stops_the_start(tmp_path: Path) -> None:
+@pytest.mark.parametrize("folder", ["enclave", "front"])
+def test_a_link_in_the_place_of_our_folder_stops_the_start(tmp_path: Path, folder: str) -> None:
     (tmp_path / "persistent").mkdir()
-    (tmp_path / "persistent" / "enclave").symlink_to(tmp_path)
+    (tmp_path / "persistent" / folder).symlink_to(tmp_path)
     assert start(tmp_path).returncode == 97

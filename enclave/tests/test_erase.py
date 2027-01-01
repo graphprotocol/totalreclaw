@@ -32,7 +32,11 @@ def test_erase_leaves_nothing_of_the_account(client: TestClient) -> None:  # noq
     assert connect(client, make_code(client)["code"]).status_code == 200
     removed: list[str] = []
     client.app.state.deps.on_vault_removed.append(removed.append)  # type: ignore[attr-defined]
-    assert operate(client, "erase", PHRASE_A) == {"erased": True}
+    found = {"keys": True, "connections": 0, "invited": True, "stopped": False}
+    assert operate(client, "erase", PHRASE_A) == {"erased": True, "found": found}
+    db_path = client.app.state.deps.settings.db_path  # type: ignore[attr-defined]
+    wal = db_path.with_name(db_path.name + "-wal")
+    assert account_of(PHRASE_A).encode() not in wal.read_bytes()
     assert removed == [account_of(PHRASE_A)]
     assert count(client, "vaults") == 0 and count(client, "invited_accounts") == 0
     db = client.app.state.deps.db  # type: ignore[attr-defined]
@@ -45,7 +49,7 @@ def test_erase_takes_one_account_only_and_also_a_stop(client: TestClient) -> Non
     for phrase in (PHRASE_A, PHRASE_B):
         assert connect(client, make_code(client)["code"], phrase).status_code == 200
     operate(client, "stop", PHRASE_A)
-    assert operate(client, "erase", PHRASE_A) == {"erased": True}
+    assert operate(client, "erase", PHRASE_A)["found"]["stopped"] is True
     assert count(client, "vaults") == 1 and count(client, "invited_accounts") == 1
     assert invite(client, new_session(client), make_code(client)["code"]).status_code == 204
     events = client.portal.call(  # type: ignore[union-attr]
@@ -65,3 +69,9 @@ def test_audit_rows_run_out_after_180_days(client: TestClient, clock: FixedClock
     clock.advance(1)
     assert client.portal.call(deps.audit.prune) >= 1  # type: ignore[union-attr]
     assert count(client, "audit_log") == 1
+
+
+def test_an_account_that_is_not_known_is_not_called_erased(client: TestClient) -> None:  # noqa: F811
+    assert connect(client, make_code(client)["code"]).status_code == 200
+    assert operate(client, "erase", PHRASE_B) == {"error": "unknown_account"}
+    assert count(client, "vaults") == 1

@@ -7,6 +7,7 @@ with the key of the operator.
     python -m totalreclaw_enclave.operator_cli https://<this service> uninvite 0x<account>
     python -m totalreclaw_enclave.operator_cli https://<this service> erase 0x<account>
 
+When the service is busy or does not answer, it tries again for two minutes.
 It asks for the private key and keeps it nowhere. ``ENCLAVE_OPERATOR_ADDRESS`` of
 the service must be the address of that key.
 """
@@ -16,10 +17,11 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Final
 from urllib.parse import urlsplit
 
 from eth_account import Account
@@ -36,6 +38,13 @@ from totalreclaw_enclave.connections import (
 )
 
 Post = Callable[[str, dict[str, Any]], dict[str, Any]]
+TRY_AGAIN: Final = frozenset({429, 502, 503, 504})
+WAIT_S: Final = 3.0
+TRIES: Final = 40
+
+
+class Busy(Exception):
+    """No answer now. The same order with a new nonce does no harm."""
 
 
 def send(server: str, action: str, account: str, key: bytes, post: Post) -> dict[str, Any]:
@@ -72,6 +81,19 @@ def invite(server: str, key: bytes, post: Post) -> dict[str, Any]:
     return post(INVITATION_PATH, {"v": 1, "nonce": nonce, "signature": signature})
 
 
+def patiently(
+    order: Callable[[], dict[str, Any]], sleep: Callable[[float], None] = time.sleep
+) -> dict[str, Any]:
+    for left in reversed(range(TRIES)):
+        try:
+            return order()
+        except Busy as exc:
+            if not left:
+                raise SystemExit(str(exc)) from None
+        sleep(WAIT_S)
+    raise AssertionError
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """An order goes to the address that was typed, or nowhere."""
 
@@ -79,34 +101,46 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Stop one vault, lift the stop, or make a code.")
-    parser.add_argument("server")
-    parser.add_argument("action", choices=sorted({*OPERATOR_ACTIONS, "invite"}))
-    parser.add_argument("account", nargs="?", help="not with invite")
-    args = parser.parse_args()
-    if (args.account is None) != (args.action == "invite"):
-        parser.error("only invite takes no account")
-    if not args.server.startswith("https://"):
-        parser.error("the address of the service must start with https://")
-    server = args.server.rstrip("/")
+def poster(server: str) -> Post:
     opener = urllib.request.build_opener(_NoRedirect)
 
     def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
-        request = urllib.request.Request(  # noqa: S310 - https only, checked above
+        request = urllib.request.Request(  # noqa: S310 - main accepts https only
             server + path, json.dumps(body).encode(), {"content-type": "application/json"}
         )
         try:
             with opener.open(request, timeout=30) as response:
                 return dict(json.load(response))
         except urllib.error.HTTPError as exc:
-            raise SystemExit(f"refused ({exc.code}): {exc.read(200).decode('utf-8', 'replace')}") from None
+            text = f"refused ({exc.code}): {exc.read(200).decode('utf-8', 'replace')}"
+            raise (Busy if exc.code in TRY_AGAIN else SystemExit)(text) from None
+        except OSError as exc:
+            raise Busy(f"no answer: {exc}") from None
 
+    return post
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Stop one vault, lift the stop, or make a code.")
+    parser.add_argument("server")
+    parser.add_argument("action", choices=sorted({*OPERATOR_ACTIONS, "invite"}))
+    parser.add_argument(
+        "account",
+        nargs="?",
+        help="the account address, not the owner's; not with invite. erase also lifts a stop",
+    )
+    args = parser.parse_args()
+    if (args.account is None) != (args.action == "invite"):
+        parser.error("only invite takes no account")
+    if not args.server.startswith("https://"):
+        parser.error("the address of the service must start with https://")
+    server = args.server.rstrip("/")
+    post = poster(server)
     key = bytes.fromhex(getpass.getpass("Private key of the operator (hex): ").strip().removeprefix("0x"))
     if args.action == "invite":
-        print(json.dumps(invite(server, key, post)))
+        print(json.dumps(patiently(lambda: invite(server, key, post))))
     else:
-        print(json.dumps(send(server, args.action, args.account, key, post)))
+        print(json.dumps(patiently(lambda: send(server, args.action, args.account, key, post))))
 
 
 if __name__ == "__main__":

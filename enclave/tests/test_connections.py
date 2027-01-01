@@ -5,7 +5,10 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +16,7 @@ import pytest
 import totalreclaw_core
 from eth_account import Account
 from eth_account.messages import encode_defunct
+from eth_keys import KeyAPI
 from starlette.testclient import TestClient
 
 from tests.connect_page import PHRASE_A, PHRASE_B, bundle_of, send_keys
@@ -21,7 +25,7 @@ from tests.test_connect import ACCOUNT_A, browser, connect, post_bundle, rows, s
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.connect import signer_of
 from totalreclaw_enclave.connections import CHALLENGE_TTL_S, SESSION_TTL_S, owner_text
-from totalreclaw_enclave.operator_cli import send
+from totalreclaw_enclave.operator_cli import Busy, patiently, poster, send
 from totalreclaw_enclave.settings import Settings
 
 FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "parity" / "fixtures"
@@ -406,7 +410,128 @@ def test_only_a_few_signature_checks_may_wait(client: TestClient, monkeypatch: p
     monkeypatch.setattr("totalreclaw_enclave.connections.MAX_CHECKS_WAITING", 0)
     response = prove(client, PHRASE_A, new_nonce(client))
     assert (response.status_code, response.json()) == (503, {"error": "busy"})
-    assert operate(client, "stop").status_code == 503
+    assert operate(client, "stop").json() == {"stopped": True, "ended": 0}
+
+
+def test_the_place_of_a_check_is_free_again(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("totalreclaw_enclave.connections.MAX_CHECKS_WAITING", 1)
+    for _ in range(3):
+        assert prove(client, PHRASE_A, new_nonce(client)).status_code == 200
+
+
+def test_a_check_that_hangs_does_not_hold_the_operator(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hangs, go_on = threading.Event(), threading.Event()
+
+    def check(text: str, signature: str) -> str | None:
+        if text.startswith("totalreclaw-connections"):
+            hangs.set()
+            assert go_on.wait(10)
+        return signer_of(text, signature)
+
+    monkeypatch.setattr("totalreclaw_enclave.connect.signer_of", check)
+    nonce = new_nonce(client)
+    with ThreadPoolExecutor(1) as pool:
+        owner = pool.submit(prove, client, PHRASE_A, nonce)
+        try:
+            assert hangs.wait(10)
+            assert operate(client, "stop").status_code == 200 and not owner.done()
+        finally:
+            go_on.set()
+        assert owner.result().status_code == 200
+
+
+def test_the_fast_check_of_signatures_is_in_use() -> None:
+    assert type(KeyAPI().backend).__name__ == "CoinCurveECCBackend"
+
+
+def test_without_an_operator_a_broken_signature_is_nobody(settings: Settings, clock: FixedClock) -> None:
+    with browser(dataclasses.replace(settings, operator_address=None), clock) as client:
+        for signature in ("0x" + "00" * 65, "0x" + "ff" * 65):
+            response = order(client, "stop", order_nonce(client), signature)
+            assert (response.status_code, response.json()) == (403, {"error": "not_signed_by_the_operator"})
+
+
+def test_a_nonce_stays_used_until_it_runs_out(client: TestClient, clock: FixedClock) -> None:
+    nonce = new_nonce(client)
+    assert prove(client, PHRASE_A, nonce).status_code == 200
+    clock.advance(CHALLENGE_TTL_S - 1)
+    assert prove(client, PHRASE_B, new_nonce(client)).status_code == 200
+    assert prove(client, PHRASE_A, nonce).json() == {"error": "nonce_used"}
+
+
+def test_the_nonces_of_owner_and_operator_are_apart(client: TestClient) -> None:
+    nonce = order_nonce(client)
+    assert prove(client, PHRASE_A, new_nonce(client)).status_code == 200
+    signature = sign_order(HOST, "stop", ACCOUNT_A, PHRASE_OPERATOR, nonce)
+    assert order(client, "stop", nonce, signature).status_code == 200
+
+
+def test_keys_that_the_file_does_not_delete_are_not_reported_as_deleted(client: TestClient) -> None:
+    connect(client, PHRASE_A)
+    header = signed_in(client, PHRASE_A)
+    [entry] = listed(client, header)
+    db = client.app.state.deps.db  # type: ignore[attr-defined]
+    trigger = "CREATE TRIGGER keep BEFORE DELETE ON vaults BEGIN SELECT RAISE(IGNORE); END"
+    assert client.portal is not None
+    client.portal.call(db.run, lambda conn: conn.execute(trigger) and None)
+    assert client.delete(f"/connections/{entry['id']}", headers=header).status_code == 500
+    assert listed(client, header) == [entry]
+    assert rows(client, "SELECT 1 FROM audit_log WHERE event = 'vault.keys.deleted'") == []
+
+
+def test_which_answers_mean_try_again() -> None:
+    answers = iter([200, 503, 429, 502, 403, 302, 0])
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["content-length"]))
+            if (status := next(answers)) == 0:
+                self.connection.close()
+                return
+            self.send_response(status)
+            self.send_header("location", "/elsewhere")
+            self.send_header("content-length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as service:
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        post = poster(f"http://127.0.0.1:{service.server_address[1]}")
+        assert post("/operator", {}) == {}
+        for expected in (Busy, Busy, Busy, SystemExit, SystemExit, Busy):
+            with pytest.raises(expected):
+                post("/operator", {})
+        service.shutdown()
+
+
+def test_the_command_tries_again_when_the_service_is_busy(client: TestClient) -> None:
+    waits: list[float] = []
+    answers = iter([503, 429, None])
+
+    def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if path == "/operator" and (status := next(answers)) is not None:
+            raise Busy(f"refused ({status})")
+        response = client.post(path, json=body)
+        assert response.status_code == 200, response.text
+        return dict(response.json())
+
+    def stop() -> dict[str, Any]:
+        return send(f"https://{HOST}", "stop", ACCOUNT_A, key_of(PHRASE_OPERATOR), post)
+
+    assert patiently(stop, waits.append) == {"stopped": True, "ended": 0}
+    assert len(waits) == 2
+
+    def busy() -> dict[str, Any]:
+        raise Busy("refused (503)")
+
+    with pytest.raises(SystemExit, match="503"):
+        patiently(busy, waits.append)
+    assert 60 <= sum(waits) <= 180
 
 
 def test_the_newest_is_first_also_within_one_second(client: TestClient) -> None:

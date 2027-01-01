@@ -142,3 +142,23 @@ describe("the requests", () => {
     await expect(openConnections(BASE, HOST, withKey)).rejects.toMatchObject({ failure: "failed" });
   });
 });
+
+describe("the key of a connection", () => {
+  const list = async (key: unknown) => {
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response(JSON.stringify({ connections: [{ id: "a", assistant: "grok", connected_at: 1_700_000_000, key }] })),
+    );
+    return listConnections("https://server.test", "t".repeat(32));
+  };
+
+  it("is read when the server names it, and left out when not", async () => {
+    const key = `0x${"Ab".repeat(20)}`;
+    expect((await list(key))[0].key).toBe(key);
+    expect((await list(undefined))[0]).not.toHaveProperty("key");
+  });
+
+  it.each(["0x12", "ab".repeat(20), 5, null])("refuses the list for %j", async (key) => {
+    await expect(list(key)).rejects.toThrow("connections: failed");
+  });
+});

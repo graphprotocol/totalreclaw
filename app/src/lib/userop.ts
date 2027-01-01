@@ -110,8 +110,6 @@ export async function submitUserOp(
 ): Promise<SubmitResult> {
   if (payloads.length === 0) throw new Error("submitUserOp: no payloads");
   const core = await loadCore();
-  const entryPoint = core.getEntryPointAddress();
-  const sender = ctx.keys.walletAddress;
 
   // 1. Calldata (execute / executeBatch → DataEdge fallback()).
   const calldataBytes =
@@ -121,18 +119,42 @@ export async function submitUserOp(
           JSON.stringify(payloads.map((p) => bytesToHex(p))),
           ctx.dataEdgeAddress,
         );
-  const callData = `0x${bytesToHex(calldataBytes)}`;
+  // Batches: estimate gas before sponsorship.
+  return submitCall({ callData: `0x${bytesToHex(calldataBytes)}` }, ctx, payloads.length > 1);
+}
+
+/** What one UserOp does: the call of the account, and its factory while it does not exist. */
+export interface AccountCall {
+  callData: string;
+  factory?: string;
+  factoryData?: string;
+}
+
+/**
+ * Sponsor, sign with the owner key, submit and confirm one v0.7 UserOp whose
+ * call this client built.
+ */
+export async function submitCall(
+  call: AccountCall,
+  ctx: Pick<WriteContext, "keys" | "chainId" | "sign">,
+  estimateFirst = false,
+): Promise<SubmitResult> {
+  const core = await loadCore();
+  const entryPoint = core.getEntryPointAddress();
+  const sender = ctx.keys.walletAddress;
 
   // 2. Gas price.
   const gas = await getUserOperationGasPrice(ctx.keys);
   const fast = gas.fast;
 
-  // 3. Require a deployed Smart Account (see doc comment). Node read via relay.
-  const code = await getCode(ctx.keys, sender);
-  if (!code || code === "0x" || code === "0x0") {
-    throw new PageError(
-      "This vault has no on-chain memories yet, so there is nothing to modify.",
-    );
+  // 3. Without a factory the account must exist (see doc comment). Node read via relay.
+  if (!call.factory) {
+    const code = await getCode(ctx.keys, sender);
+    if (!code || code === "0x" || code === "0x0") {
+      throw new PageError(
+        "This vault has no on-chain memories yet, so there is nothing to modify.",
+      );
+    }
   }
 
   // 4. Nonce (node read via relay).
@@ -142,7 +164,10 @@ export async function submitUserOp(
   const unsignedOp: Record<string, unknown> = {
     sender,
     nonce,
-    callData,
+    // The factory fields are left out by JSON when there are none.
+    factory: call.factory,
+    factoryData: call.factoryData,
+    callData: call.callData,
     callGasLimit: "0x0",
     verificationGasLimit: "0x0",
     preVerificationGas: "0x0",
@@ -151,9 +176,9 @@ export async function submitUserOp(
     signature: DUMMY_SIGNATURE,
   };
 
-  // 6. Batches: estimate gas before sponsorship (can't bump after — invalidates
-  //    the paymaster signature → AA34). Single-call ops let the paymaster fill it.
-  if (payloads.length > 1) {
+  // 6. Estimate gas before sponsorship where asked (can't bump after — invalidates
+  //    the paymaster signature → AA34). Else the paymaster fills it.
+  if (estimateFirst) {
     try {
       const est = await estimateUserOperationGas(ctx.keys, unsignedOp, entryPoint);
       if (est.callGasLimit) unsignedOp.callGasLimit = est.callGasLimit;

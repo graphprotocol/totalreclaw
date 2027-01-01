@@ -63,7 +63,8 @@ _SIGNATURE: Final = re.compile(r"0x[0-9a-fA-F]{130}")
 NONCE: Final = re.compile(r"[A-Za-z0-9_-]{62}")  # 46 bytes
 _TOKEN: Final = re.compile(r"Bearer ([A-Za-z0-9_-]{62})", re.IGNORECASE)
 _TOKEN_CODE_BYTES: Final = 20
-# A check takes some milliseconds of the processor: one at a time, and above this number 503.
+# Owners' checks that may wait, above it 503. The operator's checks have their own thread
+# and no such number, so what strangers send never turns an order away.
 MAX_CHECKS_WAITING: Final = 16
 MAX_USED_KEPT: Final = 10_000
 
@@ -91,7 +92,8 @@ class Connections:
         self._numbers = itertools.count(1)
         # For what -> vault -> (number of the newest nonce used, when this can be forgotten), oldest first.
         self._used: dict[str, dict[str, tuple[int, int]]] = {"owner": {}, "operator": {}}
-        self._signatures = SignatureChecks()
+        self._owner_checks = SignatureChecks()
+        self._operator_checks = SignatureChecks()
 
     def _code(self, *parts: str | int) -> bytes:
         return hmac.new(self._key, "|".join(map(str, parts)).encode("ascii"), hashlib.sha256).digest()
@@ -121,16 +123,21 @@ class Connections:
             del used[next(iter(used))]
         return True
 
-    async def _signer_of(self, text: str, signature: str) -> str | None:
+    async def _owner_of(self, text: str, signature: str) -> str | None:
         """Raises ``Refused`` (503) when too many wait."""
-        return await self._signatures.signer(text, signature, most=MAX_CHECKS_WAITING)
+        return await self._owner_checks.signer(text, signature, most=MAX_CHECKS_WAITING)
+
+    async def _by_operator(self, text: str, signature: str) -> bool:
+        if self._operator is None:
+            return False
+        return await self._operator_checks.signer(text, signature) == self._operator
 
     # -- the owner ---------------------------------------------------------------------------
 
     async def session(self, owner: str, nonce: str, signature: str) -> dict[str, Any]:
         """Raises ``Refused`` (401) unless the key of ``owner`` signed a fresh nonce for this server."""
         number = self._number_of("owner", nonce)
-        if number is None or await self._signer_of(owner_text(self._host, owner, nonce), signature) != owner:
+        if number is None or await self._owner_of(owner_text(self._host, owner, nonce), signature) != owner:
             raise Refused(401, "not_signed_by_the_owner")
         account = str(totalreclaw_core.smart_account_address(owner)).lower()
         # Anybody can sign for a vault that is not here; the token then shows nothing.
@@ -200,16 +207,18 @@ class Connections:
         if number is None:
             raise Refused(403, "ask_again")
         text = order_text(self._host, action, account, nonce)
-        if self._operator is None or await self._signer_of(text, signature) != self._operator:
+        if not await self._by_operator(text, signature):
             raise Refused(403, "not_signed_by_the_operator")
         if not self._take("operator", account, number):
             raise Refused(403, "ask_again")
         if action == "resume":
-            return await self._deps.db.run(lambda conn: self._resume(conn, account))
+            return await self._deps.db.run(lambda conn: self._resume(conn, account), first=True)
         if action == "uninvite":
-            return await self._deps.db.run(lambda conn: self._uninvite(conn, account))
+            return await self._deps.db.run(lambda conn: self._uninvite(conn, account), first=True)
         ending = self._erase if action == "erase" else self._stop
-        done = await self._deps.db.run(lambda conn: ending(conn, account))
+        done = await self._deps.db.run(lambda conn: ending(conn, account), first=True)
+        if action == "erase":
+            await self._deps.db.empty_journal()  # the deleted rows are still in it
         self._deps.vault_removed(account)
         return done
 
@@ -218,8 +227,7 @@ class Connections:
         number = self._number_of("operator", nonce)
         if number is None:
             raise Refused(403, "ask_again")
-        signer = await self._signer_of(invitation_order(self._host, nonce), signature)
-        if signer is None or signer != self._operator:
+        if not await self._by_operator(invitation_order(self._host, nonce), signature):
             raise Refused(403, "not_signed_by_the_operator")
         if not self._take("operator", "invite", number):
             raise Refused(403, "ask_again")
@@ -229,7 +237,7 @@ class Connections:
             self._deps.audit.write(conn, "vault.invitation.made")
             return {"code": code, "expires_at": expires_at}
 
-        return await self._deps.db.run(tx)
+        return await self._deps.db.run(tx, first=True)
 
     def _stop(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
         now = self._deps.clock.now()
@@ -245,13 +253,31 @@ class Connections:
 
     def _erase(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
         """Everything kept for one account, on its user's request; also a stop. The
-        files go at the next clean-up. The audit rows run out by themselves."""
+        files go at the next clean-up. The audit rows run out by themselves.
+        Says what was there; ``404`` if nothing was, so that a wrong address is
+        never told that all is gone."""
+        invited_as = self._deps.audit.vault_hash(account)
+        vault = conn.execute(
+            "SELECT sealed_bundle, stopped_at FROM vaults WHERE vault_id = ?", (account,)
+        ).fetchone()
+        invited = conn.execute(
+            "SELECT 1 FROM invited_accounts WHERE account_hash = ?", (invited_as,)
+        ).fetchone()
+        if vault is None and invited is None:
+            raise Refused(404, "unknown_account")
+        [connections] = conn.execute("SELECT count(*) FROM grants WHERE vault_id = ?", (account,)).fetchone()
+        found = {
+            "keys": vault is not None and bool(vault[0]),
+            "connections": int(connections),
+            "invited": invited is not None,
+            "stopped": vault is not None and vault[1] is not None,
+        }
         conn.execute("DELETE FROM vaults WHERE vault_id = ?", (account,))  # the other tables follow
         if conn.execute("SELECT 1 FROM vaults WHERE vault_id = ?", (account,)).fetchone() is not None:
             raise RuntimeError("the account is still there")
-        invitations.forget(conn, self._deps.audit.vault_hash(account))
+        invitations.forget(conn, invited_as)
         self._deps.audit.write(conn, "vault.erased", vault_id=account)
-        return {"erased": True}
+        return {"erased": True, "found": found}
 
     def _uninvite(self, conn: sqlite3.Connection, account: str) -> dict[str, Any]:
         """The account needs a new code next time. Connections stay; ``stop`` ends them."""

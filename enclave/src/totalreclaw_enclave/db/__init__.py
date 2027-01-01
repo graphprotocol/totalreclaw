@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from collections import deque
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import TypeVar
 
@@ -47,6 +48,7 @@ class Database:
         self._migrations = tuple(migrations)
         self._executor: ThreadPoolExecutor | None = None
         self._conn: sqlite3.Connection | None = None
+        self._first: deque[Callable[[], None]] = deque()
 
     @property
     def path(self) -> Path:
@@ -94,15 +96,18 @@ class Database:
         if self._executor is None:
             raise DatabaseClosedError("database is not open")
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, fn, *args)
+        return await loop.run_in_executor(self._executor, self._turn, fn, *args)
 
     def _connection(self) -> sqlite3.Connection:
         if self._conn is None:
             raise DatabaseClosedError("database is not open")
         return self._conn
 
-    async def run(self, fn: Callable[[sqlite3.Connection], T]) -> T:
-        """Run ``fn(conn)`` on the DB thread inside one write transaction."""
+    async def run(self, fn: Callable[[sqlite3.Connection], T], *, first: bool = False) -> T:
+        """Run ``fn(conn)`` on the DB thread inside one write transaction.
+
+        ``first``: before everything that waits. For the operator's orders only.
+        """
 
         def _tx() -> T:
             conn = self._connection()
@@ -119,7 +124,33 @@ class Database:
                 raise
             return result
 
-        return await self._submit(_tx)
+        if not first:
+            return await self._submit(_tx)
+        if self._executor is None:
+            raise DatabaseClosedError("database is not open")
+        done: Future[T] = Future()
+
+        def fulfil() -> None:
+            if not done.set_running_or_notify_cancel():
+                return
+            try:
+                done.set_result(_tx())
+            except BaseException as exc:
+                done.set_exception(exc)
+
+        self._first.append(fulfil)
+        self._executor.submit(self._turn, lambda: None)  # for when nothing else waits
+        return await asyncio.wrap_future(done)
+
+    def _turn(self, fn: Callable[..., T], *args: object) -> T:
+        while self._first:
+            self._first.popleft()()
+        return fn(*args)
+
+    async def empty_journal(self) -> None:
+        """Move the WAL into the database file and cut it to nothing, so that
+        deleted rows are not left in it."""
+        await self._submit(lambda: self._connection().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall())
 
     async def execute(self, sql: str, params: Sequence[object] = ()) -> int:
         """Run one write statement in its own transaction. Returns ``rowcount``."""
