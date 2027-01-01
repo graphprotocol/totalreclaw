@@ -996,11 +996,8 @@ class RelayClient:
     # ------------------------------------------------------------------
     # Public seam for the high-level client.
     #
-    # ``TotalReclaw`` used to reach into these private attributes directly
-    # (reading ``_relay_url`` / ``_client_id`` / ``_session_id`` and
-    # *mutating* ``_wallet_address`` after lazy SA resolution). Exposing a
-    # small read API + an explicit ``set_wallet_address`` keeps that state
-    # transition inside ``RelayClient`` rather than smeared across the seam.
+    # ``TotalReclaw`` reads these through properties instead of reaching into
+    # the private attributes.
     # ------------------------------------------------------------------
     @property
     def _session_id(self) -> Optional[str]:
@@ -1183,16 +1180,6 @@ class RelayClient:
         with self._read_block_lock:
             if sent_at is None or getattr(self, "_read_block_seq", 0) <= sent_at:
                 self._read_block = None
-
-    def set_wallet_address(self, wallet_address: Optional[str]) -> None:
-        """Update the Smart Account address forwarded on writes.
-
-        Called by :class:`~totalreclaw.client.TotalReclaw` once the CREATE2
-        Smart Account address is resolved lazily (it is unknown at relay
-        construction time). Kept as an explicit method so the client does
-        not mutate ``self._relay._wallet_address`` across the seam.
-        """
-        self._wallet_address = wallet_address
 
     def _base_headers(self) -> dict[str, str]:
         headers = {

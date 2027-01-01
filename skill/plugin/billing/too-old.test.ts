@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 
-import { submitFactOnChain } from '../subgraph/subgraph-store.js';
+import { probeWrites, submitFactOnChain } from '../subgraph/subgraph-store.js';
 import { rpcWithRetry } from './relay.js';
 import { isDroppedWrite, noteRelayResponse, noteWriteRefused, noteWriteSent, writesDown, readsRefused, relayTooOld, TOO_LARGE, UNREADABLE_WRITE, refusalsSoFar } from './too-old.js';
 
@@ -44,6 +44,12 @@ for (const [code, message] of [['payload_too_large', TOO_LARGE], ['payload_undec
   await assert.rejects(rpcWithRetry({ url: bundler, headers: {}, method: 'pm_sponsorUserOperation', params: [] }), { message });
 }
 assert.equal(relayTooOld(), false);
+// The question before an import holds no write: a relay that cannot read it
+// says nothing about writes.
+globalThis.fetch = (async () => answer(400, 'payload_undecodable')) as typeof fetch;
+noteWriteSent();
+for (let i = 0; i < 2; i++) await probeWrites({ relayUrl: 'https://relay.test' } as never);
+assert.equal(writesDown(), false);
 // A record no bundler takes is refused before any request.
 globalThis.fetch = (async () => { throw new Error('asked the network'); }) as typeof fetch;
 await assert.rejects(submitFactOnChain(Buffer.alloc(120_000), { relayUrl: 'https://relay.test' } as never), { message: TOO_LARGE });
