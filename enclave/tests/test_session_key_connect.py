@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import hashlib
 import json
@@ -42,9 +43,12 @@ class Chain:
         self.added: set[tuple[str, str]] = set()
         self.broken = False
         self.asked = 0
+        self.answer: Any = None
 
     async def active(self, http: Any, account: str, key: str, chain_id: int, data_edge: str) -> bool:
         self.asked += 1
+        if self.answer is not None:
+            return await self.answer(http, account, key, chain_id, data_edge)
         if self.broken:
             raise RuntimeError("no answer")
         return (account, key) in self.added
@@ -302,3 +306,19 @@ async def test_a_write_says_that_its_key_ended(
         {"error": "x"},
     )
     assert told == {"error": "x", "notice": notice}
+
+
+def test_one_chain_question_for_each_account(client: TestClient, chain: Chain) -> None:
+    session = new_session(client)
+    sealed = signed(client, session, vault_keys(PHRASE_A))
+    held: list[Any] = []
+
+    async def while_one_is_open(http: Any, account: str, *rest: Any) -> bool:
+        held.append(await asyncio.to_thread(send, client, session, sealed, "vault-keys-v1"))
+        return False
+
+    chain.answer = while_one_is_open
+    assert said(send(client, session, sealed, "vault-keys-v1")) == (409, "key_not_on_chain")
+    assert [said(one) for one in held] == [(503, "busy")]
+    chain.answer = None
+    assert said(send(client, session, sealed, "vault-keys-v1")) == (409, "key_not_on_chain")

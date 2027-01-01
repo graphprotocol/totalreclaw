@@ -284,7 +284,7 @@ class ConnectFlow:
         self._key_active = key_active
         self._signatures = SignatureChecks()
         self._chain_reads = asyncio.Semaphore(MAX_CHAIN_READS_AT_ONCE)
-        self._chain_asked = 0
+        self._chain_asking: set[str] = set()  # accounts with a question open
         # session -> wrong codes it has sent; the oldest entry goes first
         self._tries: OrderedDict[str, int] = OrderedDict()
 
@@ -415,9 +415,10 @@ class ConnectFlow:
         refused = await self._db.run(may)
         if refused is not None:
             raise refused
-        if self._chain_asked >= MAX_CHAIN_READS_WAITING:
+        # One question for each account, so one account cannot take every place.
+        if keys.vault_id in self._chain_asking or len(self._chain_asking) >= MAX_CHAIN_READS_WAITING:
             raise Refused(503, "busy")
-        self._chain_asked += 1
+        self._chain_asking.add(keys.vault_id)
         try:
             async with self._chain_reads:
                 active = await key_active(keys.vault_id, address)
@@ -425,7 +426,7 @@ class ConnectFlow:
             logger.warning("connect.chain_unreachable", extra={"error": type(exc).__name__})
             raise Refused(503, "chain_unreachable") from None
         finally:
-            self._chain_asked -= 1
+            self._chain_asking.discard(keys.vault_id)
         if not active:
             raise Refused(409, "key_not_on_chain")
         return keys
