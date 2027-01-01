@@ -76,6 +76,7 @@ class MemoryTools:
         pii.refuse_all_questions()
         self._embedder = embedder or Embedder()
         self.sessions = Sessions(settings, deps, self._embedder)
+        deps.on_vault_removed.append(self.sessions.close_vault)
         self.refusals = Refusals(settings.spa_origin)
         self._app_url = settings.spa_origin
         self._deps = deps

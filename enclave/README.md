@@ -133,7 +133,7 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 
 `connections.py`, contract in `docs/specs/totalreclaw/hosted-connect.md` ("Connected assistants" and "The operator").
 
-- **The owner** signs a nonce of this server with the owner key and gets a token of 5 minutes that lists the connections of that vault and ends them one by one. It opens nothing else. With the last connection the keys, open sign-ins and everything else of the vault are deleted. An open session of the memory tools closes within a minute, or when its running call is done.
+- **The owner** signs a nonce of this server with the owner key and gets a token of 5 minutes that lists the connections of that vault and ends them one by one. It opens nothing else. With the last connection the keys, open sign-ins and everything else of the vault are deleted. An open session of the memory tools takes no new call and closes at once, or when its running calls are done.
 - **The operator** can stop one vault and lift the stop, with the key of `ENCLAVE_OPERATOR_ADDRESS`: `python -m totalreclaw_enclave.operator_cli https://<service> stop 0x<account>`. A stop ends the connections, deletes the keys and refuses new ones. It gives no access to keys or memories, and each use is in the audit log.
 - Nonces and tokens are not stored. A restart voids them.
 - `totalreclaw_status` shows when each connection began and was last used. No tool can end one.
