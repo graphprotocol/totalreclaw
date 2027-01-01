@@ -88,6 +88,24 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
   }
 }
 
+function wipe(keys: Awaited<ReturnType<typeof deriveSessionKeys>>): void {
+  keys.authKey.fill(0);
+  keys.encryptionKey.fill(0);
+  keys.tagKeys?.lshSeed.fill(0);
+  keys.tagKeys?.dedupKey.fill(0);
+}
+
+/** For a phrase this page has just made: its vault is empty, so nothing is counted. */
+export async function fromNewPhrase(phrase: string, chainId: number): Promise<Handover> {
+  const keys = await deriveSessionKeys(phrase, getServerUrl(), chainId);
+  try {
+    const bundle = await bundleFromPhrase(phrase, keys.walletAddress, chainId);
+    return { bundle, authKey: keys.authKey.slice(), smartAccount: keys.walletAddress };
+  } finally {
+    wipe(keys);
+  }
+}
+
 export interface FromPhrase extends Handover {
   hasMemories: boolean;
 }
@@ -125,10 +143,7 @@ export async function fromPhrase(phrase: string, chainId: number): Promise<FromP
   } finally {
     if (signedIn?.kind === "session") endSession(serverUrl, signedIn.token);
     ownerKey?.fill(0);
-    keys.authKey.fill(0);
-    keys.encryptionKey.fill(0);
-    keys.tagKeys?.lshSeed.fill(0);
-    keys.tagKeys?.dedupKey.fill(0);
+    wipe(keys);
   }
 }
 

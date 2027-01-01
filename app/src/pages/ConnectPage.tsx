@@ -8,21 +8,29 @@
  * sentences only.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { CHECKED_WORDS, ConfirmPhrase, PHRASE_WORDS, ShowPhrase } from "../components/PhraseBackup";
+import { useCrypto } from "../contexts/CryptoContext";
 import { getServerUrl } from "../lib/api";
+import { PrfUnsupportedError } from "../lib/auth/passkey";
 import { runAttestationCheck } from "../lib/connect/check";
 import { connectProfileFor, mayReceiveOwnerKey, parseConnectFragment } from "../lib/connect/config";
 import { normalizeMnemonic } from "../lib/connect/bundle";
-import { drop, fromPhrase, fromSavedVault, hand, savedVault, type Handover, type SavedVault } from "../lib/connect/handover";
+import { drop, fromNewPhrase, fromPhrase, fromSavedVault, hand, savedVault, type Handover, type SavedVault } from "../lib/connect/handover";
 import { continueUrl } from "../lib/connect/send";
 import * as T from "../lib/connect/texts";
 import type { ConnectProfile, ConnectTarget, VerifiedEnclave, VerifyError } from "../lib/connect/types";
 import { shownText } from "../lib/pageError";
+import { pickPositions } from "../lib/pickPositions";
 
 type View =
   | { step: "checking" }
   | { step: "stopped"; sentence: string }
   | { step: "passkey" }
   | { step: "phrase" }
+  | { step: "new-show" }
+  | { step: "new-check" }
+  /** The new vault is saved or needs no saving; only sending is left. */
+  | { step: "new-ready" }
   | { step: "question"; sentences: string[] }
   | { step: "connecting" };
 
@@ -61,6 +69,8 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
   const [busy, setBusy] = useState(false);
   const [phrase, setPhrase] = useState("");
   const [saved, setSaved] = useState<SavedVault | null>(null);
+  const [positions, setPositions] = useState<number[]>([]);
+  const { generatePhrase, bootstrap } = useCrypto();
   const checked = useRef<{
     enclave: VerifiedEnclave;
     target: ConnectTarget;
@@ -179,6 +189,31 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
       await send(opened, { step: "phrase" });
     });
 
+  const startNew = () => {
+    setError(null);
+    setPhrase(generatePhrase());
+    setView({ step: "new-show" });
+  };
+
+  const checkNew = () => {
+    setPositions((previous) => pickPositions(PHRASE_WORDS, CHECKED_WORDS, previous));
+    setView({ step: "new-check" });
+  };
+
+  const sendNew = async () => send(await fromNewPhrase(phrase, checked.current!.chainId), { step: "new-ready" });
+
+  const createVault = () =>
+    guarded(async () => {
+      // Saved here with a passkey where the browser can; connected either way.
+      try {
+        await bootstrap({ mnemonic: phrase, chainId: checked.current!.chainId });
+      } catch (e) {
+        if (!(e instanceof PrfUnsupportedError)) throw e;
+      }
+      setView({ step: "new-ready" });
+      await sendNew();
+    });
+
   const connectAnyway = () =>
     guarded(async () => {
       const handover = waiting.current;
@@ -256,11 +291,44 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
           <button disabled={busy || phrase.trim() === ""} onClick={() => void withPhrase()} className={`mt-4 ${primary}`}>
             {T.CONNECT}
           </button>
+          {!saved && (
+            <button disabled={busy} onClick={startNew} className={`mt-2 ${quiet}`}>
+              {T.NO_VAULT_YET}
+            </button>
+          )}
           {saved?.usable && (
             <button disabled={busy} onClick={() => go("passkey")} className={`mt-2 ${quiet}`}>
               {T.CONNECT_WITH_PASSKEY}
             </button>
           )}
+        </div>
+      )}
+
+      {(view.step === "new-show" || view.step === "new-check") && (
+        <div className="mt-8">
+          {view.step === "new-show" ? (
+            <ShowPhrase heading="h2" words={phrase.split(" ")} onDone={checkNew} />
+          ) : (
+            <ConfirmPhrase
+              heading="h2"
+              words={phrase.split(" ")}
+              positions={positions}
+              busy={busy}
+              onContinue={() => void createVault()}
+              onBack={() => setView({ step: "new-show" })}
+            />
+          )}
+          <button disabled={busy} onClick={() => go("phrase")} className={`mt-2 ${quiet}`}>
+            {T.HAVE_PHRASE}
+          </button>
+        </div>
+      )}
+
+      {view.step === "new-ready" && (
+        <div className="mt-8">
+          <button disabled={busy} onClick={() => void guarded(sendNew)} className={primary}>
+            {T.CONNECT}
+          </button>
         </div>
       )}
 

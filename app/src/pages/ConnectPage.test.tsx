@@ -8,6 +8,7 @@ import "fake-indexeddb/auto";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -15,7 +16,7 @@ import { resolve } from "node:path";
 
 const h = vi.hoisted(() => {
   vi.stubEnv("VITE_SERVER_URL", "https://api-staging.totalreclaw.xyz");
-  return { support: "ok" as string, getPrfSecret: vi.fn() };
+  return { support: "ok" as string, getPrfSecret: vi.fn(), enrolPasskey: vi.fn() };
 });
 
 vi.mock("../lib/wasm", () => import("../lib/connect/core-wasm.test-util"));
@@ -26,6 +27,7 @@ vi.mock("../lib/connect/dcap", () => ({
 vi.mock("../lib/auth/passkey", async (orig) => ({
   ...(await orig<typeof import("../lib/auth/passkey")>()),
   getPrfSecret: h.getPrfSecret,
+  enrolPasskey: h.enrolPasskey,
 }));
 vi.mock("../lib/auth/prf-support", async (orig) => ({
   ...(await orig<typeof import("../lib/auth/prf-support")>()),
@@ -33,6 +35,8 @@ vi.mock("../lib/auth/prf-support", async (orig) => ({
 }));
 
 import { ConnectPage } from "./ConnectPage";
+import { CryptoProvider } from "../contexts/CryptoContext";
+import { PrfUnsupportedError } from "../lib/auth/passkey";
 import * as T from "../lib/connect/texts";
 import { verifyQuote } from "../lib/connect/dcap";
 import { STAGING_PROFILE } from "../lib/connect/config";
@@ -50,7 +54,7 @@ import { loadCore } from "../lib/wasm";
 import { deriveEoaPrivateKey, deriveSessionKeys } from "../lib/crypto";
 import { resetSignInMemory } from "../lib/auth/signIn";
 import { wrapKey, deriveMasterWrapSecret } from "../lib/auth/wrap";
-import { saveVaultRecord, clearLocalRecords, type VaultRecord } from "../lib/vault/idb";
+import { saveVaultRecord, clearLocalRecords, hasAnyVault, type VaultRecord } from "../lib/vault/idb";
 import { b64urlEncode } from "../lib/base64url";
 
 const PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -118,8 +122,16 @@ async function open(opts: {
 } = {}) {
   server = stubEnclaveFetch(mock, { rest: relay(opts.relay ?? {}), ...opts.server });
   window.history.replaceState(null, "", `/connect${opts.link ?? LINK}`);
-  await act(async () => root.render(<ConnectPage profile={opts.profile ?? MOCK_PROFILE} goTo={goTo} />));
+  await act(async () => root.render(app(opts.profile)));
 }
+
+const app = (profile: typeof MOCK_PROFILE = MOCK_PROFILE) => (
+  <QueryClientProvider client={new QueryClient()}>
+    <CryptoProvider>
+      <ConnectPage profile={profile} goTo={goTo} />
+    </CryptoProvider>
+  </QueryClientProvider>
+);
 
 /** A vault as this app saves one, for the public phrase. */
 async function saveVault(over: Partial<VaultRecord> = {}) {
@@ -157,6 +169,8 @@ beforeEach(async () => {
   resetSignInMemory();
   h.support = "ok";
   h.getPrfSecret.mockReset().mockImplementation(async () => ({ prfSecret: PRF() }));
+  h.enrolPasskey.mockReset().mockResolvedValue({ credentialId: new Uint8Array([1, 2, 3]) });
+  sessionStorage.clear();
   vi.mocked(verifyQuote).mockReset().mockResolvedValue({ ok: true, value: mock.quoteCheck });
   vi.spyOn(console, "error").mockImplementation(() => {});
   goTo = vi.fn();
@@ -178,7 +192,7 @@ describe("before anything is asked", () => {
     server = stubEnclaveFetch(mock);
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((r) => (answer = r))));
     window.history.replaceState(null, "", `/connect${LINK}`);
-    await act(async () => root.render(<ConnectPage profile={MOCK_PROFILE} goTo={goTo} />));
+    await act(async () => root.render(app()));
     expect(window.location.hash).toBe("");
     expect(host.textContent).toContain(T.CHECKING);
     expect(host.textContent).toContain(T.TITLE_BEFORE_CHECK);
@@ -318,7 +332,6 @@ describe("with a typed phrase", () => {
     // The sign-in that counted the memories is ended again.
     expect(urls).toContain(`${RELAY}/v1/auth/logout`);
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain("abandon");
-    const { hasAnyVault } = await import("../lib/vault/idb");
     expect(await hasAnyVault()).toBe(false);
     // The phrase and the keys go to no URL and no request body.
     expect(server.calls.map((c) => c.url + c.body).join("")).not.toContain("abandon");
@@ -379,7 +392,7 @@ describe("with a typed phrase", () => {
 
   it.each([
     [409, T.alreadyConnected("Grok")],
-    [410, T.tookTooLong("Grok")],
+    [410, `${T.tookTooLong("Grok")}`],
     [400, T.connectFailed("Grok")],
   ])("the server's %s ends with its sentence", async (completeStatus, sentence) => {
     await open({ server: { completeStatus } });
@@ -416,6 +429,110 @@ describe("an account that is not on the test list", () => {
 
   it("the staging build lists nobody yet", () => {
     expect(STAGING_PROFILE.ownerKeyAccounts).toEqual([]);
+  });
+});
+
+describe("without a vault", () => {
+  const words = () => [...host.querySelectorAll("ol li")].map((li) => li.querySelector("span:last-child")!.textContent!);
+  /** Write the shown words down, type the asked ones, and return the phrase. */
+  async function backUp(): Promise<string> {
+    await until(T.NO_VAULT_YET);
+    await press(T.NO_VAULT_YET);
+    await until("Write this down");
+    const shown = words();
+    expect(shown).toHaveLength(12);
+    await press("I’ve written it down");
+    for (const label of host.querySelectorAll("label")) {
+      const input = label.querySelector("input")!;
+      const n = Number(label.textContent!.match(/#(\d+)/)![1]);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, shown[n - 1]);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    return shown.join(" ");
+  }
+  async function arrived() {
+    for (let i = 0; i < 100 && !goTo.mock.calls.length; i++) await settle();
+    expect(goTo).toHaveBeenCalledWith(CONTINUE);
+  }
+  async function expectBundleOf(phrase: string) {
+    const core = await loadCore();
+    const want = JSON.parse(core.deriveBundleFromMnemonic(phrase, 100n, "spa", ACCOUNT)) as { vault: unknown };
+    expect(server.received).toHaveLength(1);
+    expect(JSON.parse(server.received[0]).vault).toEqual(want.vault);
+  }
+  const wire = () => server.calls.map((c) => c.url + c.body).join("");
+
+  it("shows a new phrase, checks the copy, saves a passkey and connects", async () => {
+    await open();
+    const phrase = await backUp();
+    expect(completes()).toBe(0);
+    await press("Continue");
+    await arrived();
+    await expectBundleOf(phrase);
+    expect(await hasAnyVault()).toBe(true);
+    expect(wire()).not.toContain(phrase);
+    const urls = server.calls.map((c) => c.url);
+    expect(urls.indexOf(`${RELAY}/v1/register`)).toBeLessThan(urls.findIndex((u) => u.endsWith("/complete")));
+  });
+
+  it.each([
+    ["in a browser without passkeys", () => (h.support = "blocked")],
+    ["with a passkey that cannot open a vault", () => h.enrolPasskey.mockRejectedValue(new PrfUnsupportedError())],
+  ])("%s connects and saves nothing", async (_name, arrange) => {
+    arrange();
+    await open();
+    const phrase = await backUp();
+    await press("Continue");
+    await arrived();
+    await expectBundleOf(phrase);
+    expect(await hasAnyVault()).toBe(false);
+  });
+
+  it("a cancelled passkey step keeps the phrase and can be tried again", async () => {
+    h.enrolPasskey.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
+    await open();
+    const phrase = await backUp();
+    await press("Continue");
+    await until("The passkey step was cancelled.");
+    expect(completes()).toBe(0);
+    await press("Continue");
+    await arrived();
+    await expectBundleOf(phrase);
+  });
+
+  it("an unreachable server keeps the phrase for another try", async () => {
+    await open();
+    const phrase = await backUp();
+    const answer = globalThis.fetch;
+    let drop = true;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      drop && String(input).endsWith("/complete") ? Promise.reject(new TypeError("Failed to fetch")) : answer(input, init),
+    );
+    await press("Continue");
+    await until(T.UNREACHABLE);
+    drop = false;
+    await press(T.CONNECT);
+    await arrived();
+    await expectBundleOf(phrase);
+    expect(h.enrolPasskey).toHaveBeenCalledTimes(1);
+  });
+
+  it("can go back to typing a phrase", async () => {
+    await open();
+    await until(T.NO_VAULT_YET);
+    await press(T.NO_VAULT_YET);
+    await until("Write this down");
+    await press(T.HAVE_PHRASE);
+    expect(host.querySelector("textarea")).not.toBeNull();
+  });
+
+  it("is not offered when a vault is saved here", async () => {
+    await saveVault({ wrapped_lsh_seed: undefined });
+    await open();
+    await until(T.PHRASE_LABEL);
+    expect(button(T.NO_VAULT_YET)).toBeUndefined();
   });
 });
 
