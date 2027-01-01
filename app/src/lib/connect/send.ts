@@ -46,6 +46,8 @@ export type SendFailure =
   | "left"
   /** The server does not see its key on the account yet. Nothing was stored. */
   | "not-on-chain"
+  /** The server was too busy for the keys. Nothing was stored. */
+  | "busy"
   /** What was typed does not have the form of a code. Nothing was sent. */
   | "not-a-code";
 export type SendOutcome =
@@ -61,6 +63,7 @@ const REFUSALS: Record<string, SendFailure> = {
   "403 vault_stopped": "stopped",
   "409 key_not_on_chain": "not-on-chain",
   "503 chain_unreachable": "not-on-chain",
+  "503 busy": "busy",
 };
 
 /** The owner's signed word that this account is the one of this sign-in. */

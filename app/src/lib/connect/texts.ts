@@ -55,6 +55,7 @@ export const ADDING_KEY = "Connecting… Your account is being updated first. Th
 export const KEY_NOT_ADDED =
   "Your account could not be updated, so your keys were not sent. Try again in a moment.";
 export const KEY_NOT_SEEN = "Our server does not see the change to your account yet. Try again in a moment.";
+export const SERVER_BUSY = "Our server is busy. Try again in a moment.";
 export const TRY_AGAIN = "Try again";
 export const keyListFull = (name: string) =>
   `Your account has 8 server keys, the most it can hold. Disconnect one in Settings, then start again in ${name}.`;

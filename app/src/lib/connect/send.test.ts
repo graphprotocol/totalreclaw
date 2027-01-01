@@ -89,7 +89,7 @@ describe("sendBundle", () => {
     [403, "invitation_not_valid", "invitation-refused"],
     [429, "too_many_tries", "too-many-tries"],
     [503, "full", "full"],
-    [503, "busy", "rejected"],
+    [503, "busy", "busy"],
     [403, "account_not_accepted", "rejected"],
     [403, "vault_stopped", "stopped"],
     [403, undefined, "rejected"],

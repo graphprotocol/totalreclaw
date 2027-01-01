@@ -266,7 +266,10 @@ export type HandOutcome = (
   keysSent?: boolean;
 };
 
-/** How often, and how far apart, the keys go to a server that does not see its key yet. */
+/** Answers to the keys that store nothing and end by themselves. */
+const notYet = (failure: SendFailure) => failure === "not-on-chain" || failure === "busy";
+
+/** How often, and how far apart, the keys go again after such an answer. */
 const SENDS = 20;
 const SEND_EVERY_MS = 3_000;
 
@@ -321,10 +324,10 @@ export async function hand(
       // The last moment before the keys leave.
       if (left()) return { ok: false, failure: "left" };
       outcome = await sendBundle(enclave, handover.bundle.slice());
-      if (outcome.ok || outcome.failure !== "not-on-chain" || sent >= SENDS) break;
+      if (outcome.ok || !notYet(outcome.failure) || sent >= SENDS) break;
       await new Promise((resolve) => setTimeout(resolve, SEND_EVERY_MS));
     }
-    waits = !outcome.ok && (outcome.failure === "not-on-chain" || waitsForCode(outcome.failure, invitation));
+    waits = !outcome.ok && (notYet(outcome.failure) || waitsForCode(outcome.failure, invitation));
     // A code that ran out between the two calls is asked for again.
     if (!outcome.ok && outcome.failure === "invitation-needed") handover.admitted = false;
     return { ...outcome, waits, keysSent: true };

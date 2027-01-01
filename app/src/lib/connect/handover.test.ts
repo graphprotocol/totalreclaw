@@ -205,6 +205,21 @@ describe("a server with a key of its own", () => {
     expect(server.received).toEqual(["{}", "{}", "{}"]);
   });
 
+  it("sends the keys again while the server is busy, and says so when it stays busy", async () => {
+    const BUSY = () => refused(503, "busy");
+    const { enclave, server } = await keyed({ completes: [BUSY()] });
+    vi.useFakeTimers();
+    const once = send(enclave, held());
+    await vi.runAllTimersAsync();
+    expect(await once).toMatchObject({ ok: true });
+    expect(server.received).toHaveLength(2);
+
+    const always = await keyed({ completes: Array.from({ length: 50 }, BUSY) });
+    const outcome = send(always.enclave, held());
+    await vi.runAllTimersAsync();
+    expect(await outcome).toMatchObject({ ok: false, failure: "busy", waits: true });
+  });
+
   it("gives up after a while and keeps what it holds for another try", async () => {
     const { enclave, server } = await keyed({ completes: Array.from({ length: 50 }, NOT_YET) });
     vi.useFakeTimers();

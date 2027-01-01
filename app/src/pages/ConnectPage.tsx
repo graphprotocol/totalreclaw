@@ -182,6 +182,7 @@ export function ConnectPage({ profile = connectProfileFor(getServerUrl()), goTo 
         if (outcome.failure === "needs-consent") return setView({ step: "consent", back });
         if (outcome.failure === "not-added") return setView({ step: "retry", back, sentence: T.KEY_NOT_ADDED });
         if (outcome.failure === "not-on-chain") return setView({ step: "retry", back, sentence: T.KEY_NOT_SEEN });
+        if (outcome.failure === "busy") return setView({ step: "retry", back, sentence: T.SERVER_BUSY });
         setView({ step: "invitation", back });
         if (outcome.failure === "invitation-refused") setError(T.INVITATION_NOT_VALID);
         if (outcome.failure === "not-a-code") setError(T.INVITATION_FORM);
