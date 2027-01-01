@@ -73,6 +73,9 @@ process.on("exit", () => {
   preview.kill();
   rmSync(dist, { recursive: true, force: true });
 });
+// A signal skips "exit" unless it is turned into one.
+process.on("SIGINT", () => process.exit(130));
+process.on("SIGTERM", () => process.exit(143));
 for (let i = 0; ; i++) {
   if (await fetch(PREVIEW).then((r) => r.ok, () => false)) break;
   if (i > 100 || preview.exitCode !== null) throw new Error("the app does not answer");
