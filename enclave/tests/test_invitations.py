@@ -282,6 +282,23 @@ def test_an_account_row_that_the_server_did_not_write_invites_nobody(client: Tes
     assert connect(client, make_code(client)["code"]).status_code == 200  # written over
 
 
+def test_a_holder_that_the_server_did_not_write_holds_nothing(client: TestClient) -> None:
+    code = make_code(client)["code"]
+    first, second = new_session(client), new_session(client)
+    assert invite(client, first, code).status_code == 204
+    sql(client, f"UPDATE invitations SET session_id = '{second[0]}'")
+    assert said(complete(client, second)) == (403, "invitation_needed")
+
+
+def test_no_code_is_made_where_there_is_no_operator(settings: Settings, clock: FixedClock) -> None:
+    app = build_oauth_app(dataclasses.replace(settings, operator_address=None), clock)
+    with TestClient(app, base_url=settings.public_url) as client:
+        nonce = client.post("/operator/challenge", json={}).json()["nonce"]
+        order = {"v": 1, "nonce": nonce, "signature": "0x" + "00" * 65}
+        answer = client.post("/operator/invitation", json=order)
+        assert said(answer) == (403, "not_signed_by_the_operator")
+
+
 @pytest.mark.parametrize(("env", "default"), [("dev", False), ("staging", True)])
 def test_a_deployed_service_asks_for_codes_unless_told_not_to(tmp_path: Any, env: str, default: bool) -> None:
     values = staging_env(tmp_path) if env == "staging" else {"ENCLAVE_ENV": "dev"}
