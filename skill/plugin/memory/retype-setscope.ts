@@ -102,6 +102,8 @@ function encodeFactProtobufLocal(fact: FactPayload, version: number): Buffer {
 /** Injected dependencies — shared shape with pin.ts (owner, crypto, batch submitter, indices). */
 export interface RetypeSetScopeDeps {
   owner: string;
+  /** For the check after the write that it is indexed: the relay refuses a read without it. */
+  authKeyHex?: string;
   sourceAgent: string;
   fetchFactById: (factId: string) => Promise<SubgraphSearchFact | null>;
   decryptBlob: (hexEncryptedBlob: string) => string;
@@ -401,7 +403,7 @@ async function rewriteWithMutation(
     // never fail the whole operation just because confirm step couldn't run.
     let indexed = false;
     try {
-      const confirm = await confirmIndexed(newFactId, { ...confirmOpts, owner: deps.owner });
+      const confirm = await confirmIndexed(newFactId, { ...confirmOpts, owner: deps.owner, authKeyHex: deps.authKeyHex });
       indexed = confirm.indexed;
     } catch {
       indexed = false;

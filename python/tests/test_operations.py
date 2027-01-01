@@ -421,8 +421,10 @@ class TestExportCompleteness:
             keys, OWNER, _paged_relay([_export_row(keys.encryption_key, "a", doc)], 10)
         )
         assert entry["metadata"] == meta and entry["session_id"] == "s-1"
-        for name in ("confidence", "expires_at", "superseded_by"):
+        for name in ("confidence", "expires_at"):
             assert entry[name] == doc[name]
+        # The stored field names the OLDER copy: the export says ``replaces``.
+        assert entry["replaces"] == "old" and "superseded_by" not in entry
 
     @pytest.mark.asyncio
     async def test_old_short_key_memory(self, keys):

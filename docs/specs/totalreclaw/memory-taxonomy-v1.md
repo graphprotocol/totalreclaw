@@ -61,7 +61,7 @@ interface MemoryClaimV1 {
   // ── ADVISORY (receivers MAY recompute) ───────────────────────
   importance?: number;           // 1-10, auto-ranked in comparative pass
   confidence?: number;           // 0-1, extractor self-assessment
-  superseded_by?: string;        // claim id that overrides this (tombstone chain)
+  superseded_by?: string;        // id of the OLDER claim this one replaced (an export calls it `replaces`)
 
   // ── PIN STATE (v1.1, additive) ───────────────────────────────
   pin_status?: PinStatus;        // default "unpinned" when absent. Pinned claims
