@@ -128,7 +128,7 @@ def test_parse_bundle_v1_signing_fields(fixture, derived_json):
     assert parsed["signing"]["kind"] == expected_signing["kind"]
     assert parsed["signing"]["address"] == expected_signing["address"]
     assert parsed["signing"]["private_key"].hex() == expected_signing["private_key"]
-    assert parsed["signing"]["grant"] is None  # owner-eoa carries no grant
+    assert set(parsed["signing"]) == {"kind", "private_key", "address"}
 
 
 def test_parse_bundle_v1_account_fields(fixture, derived_json):

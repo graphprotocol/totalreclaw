@@ -580,8 +580,8 @@ async def await_phrase_upload(
         except ValueError as err:
             # Never persist a bundle that did not validate — reject loudly,
             # nothing written anywhere. parse_bundle_v1 runs every §4.7
-            # invariant (malformed hex, unknown signing.kind, an owner-eoa
-            # bundle carrying a grant, address/private-key mismatch, ...).
+            # invariant (malformed hex, unknown signing.kind, a member that
+            # signing does not have, address/private-key mismatch, ...).
             logger.warning(
                 "pair.remote_client: bundle validation failed for token=%s…: %s",
                 session.token[:8],
