@@ -610,6 +610,22 @@ async function runTests(): Promise<void> {
     assert(typeof result.error === 'string' && result.error.length > 0, 'pin submit-fail: error message set');
   }
 
+  // A rewrite hands the stored search vector to generateIndices.
+  {
+    const state: MockState = { facts: new Map(), submittedBatches: [] };
+    const canonical = JSON.stringify({ t: 'hello', c: 'fact', cf: 0.9, i: 5, sa: 'a', ea: 'b' });
+    seedFact(state, 'with-vector', canonical).encryptedEmbedding = 'stored-vector';
+    let handed: string | null | undefined;
+    const deps = makeDeps(state, {
+      generateIndices: async (_text, _names, stored) => {
+        handed = stored;
+        return { blindIndices: ['ab'.repeat(32)] };
+      },
+    });
+    assertEq((await pin('with-vector', 'pinned', deps)).success, true, 'pin vector: success');
+    assertEq(handed, 'stored-vector', 'pin vector: the stored vector is handed over');
+  }
+
   // Submit throws → caught and surfaced
   {
     const state: MockState = { facts: new Map(), submittedBatches: [], submitThrow: true };

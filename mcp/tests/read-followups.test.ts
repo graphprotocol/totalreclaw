@@ -41,11 +41,16 @@ test('a search that got some answers says so on its failure', async () => {
   delete process.env.TOTALRECLAW_SUBGRAPH_URL;
   let silentFrom = 0;
   let seen = 0;
-  jest.spyOn(global, 'fetch').mockImplementation(async () => {
+  jest.spyOn(global, 'fetch').mockImplementation(async (_url, init) => {
     if (++seen > silentFrom) throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
-    return new Response(JSON.stringify({ data: { blindIndexes: [] } }), { headers: { 'content-type': 'application/json' } });
+    // A grouped request is answered alias for alias.
+    const { variables } = JSON.parse(String(init?.body));
+    const aliases = Object.keys(variables).filter((k) => /^t\d+$/.test(k));
+    const data = aliases.length ? Object.fromEntries(aliases.map((_, i) => [`c${i}`, []])) : { blindIndexes: [] };
+    return new Response(JSON.stringify({ data }), { headers: { 'content-type': 'application/json' } });
   });
-  const trapdoors = Array.from({ length: 12 }, (_, i) => `t${i}`);
+  // 8 chunks: two requests.
+  const trapdoors = Array.from({ length: 40 }, (_, i) => `t${i}`);
   const failure = () => searchSubgraph('0xAbC0000000000000000000000000000000000001', trapdoors, 100, 'https://relay.invalid', keyAuth('ab'.repeat(32)))
     .then(() => null, (e: { timedOut: boolean; answered: boolean }) => [e.timedOut, e.answered]);
   expect(await failure()).toEqual([true, false]);

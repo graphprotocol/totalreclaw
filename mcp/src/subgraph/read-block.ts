@@ -253,12 +253,18 @@ export interface ReadBlockState {
   pausedUntilMs: number;
   sinceMs: number;
   episode: number;
+  /** Order of this refusal among all of them. */
+  seq: number;
   /** Lowercased owner the denial was for. */
   wallet: string;
 }
 
 let current: ReadBlockState | null = null;
 let episodeCounter = 0;
+let refusals = 0;
+
+/** Taken before a request is sent, for {@link clearReadBlock}. */
+export const refusalsSoFar = (): number => refusals;
 
 const defaultLog = (line: string) => console.error(line);
 let logLine: (line: string) => void = defaultLog;
@@ -300,6 +306,7 @@ export function setReadBlock(err: RelayReadBlocked, wallet: string): void {
     sinceMs: prev ? prev.sinceMs : now,
     episode: prev ? prev.episode : ++episodeCounter,
     wallet: w,
+    seq: ++refusals,
   };
   current = state;
   // One line per episode: a recall's parallel queries are all denied at once.
@@ -311,9 +318,12 @@ export function setReadBlock(err: RelayReadBlocked, wallet: string): void {
   }
 }
 
-/** Any 2xx `/v1/subgraph` answer ends the episode. */
-export function clearReadBlock(wallet?: string): void {
-  if (!current) return;
+/**
+ * A 2xx `/v1/subgraph` answer ends the episode, unless its request was sent
+ * before the refusal (`sentAt`, from {@link refusalsSoFar}).
+ */
+export function clearReadBlock(wallet?: string, sentAt?: number): void {
+  if (!current || (sentAt !== undefined && current.seq > sentAt)) return;
   if (wallet && current.wallet !== wallet.toLowerCase()) return;
   current = null;
 }
@@ -382,6 +392,8 @@ export class RelayReadFailed extends RelayReadError {
 
   /** Other queries of the same search got an answer: the relay is not silent. */
   answered = false;
+  /** The sign-in stood in the way: the request never left. */
+  signIn = false;
 }
 
 /** Why a read failed, in words for the user. No URL or setting names. */

@@ -12,9 +12,11 @@ import json
 import logging
 import re
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 
 logger = logging.getLogger(__name__)
@@ -28,6 +30,7 @@ APPLY_SOURCE_WEIGHTS_DEFAULT = False
 import json as _json
 import os
 
+import httpx
 import totalreclaw_core as _core
 
 from . import fact_ids as _fact_ids
@@ -47,7 +50,8 @@ from .lsh import LSHHasher
 from .protobuf import FactPayload, encode_fact_protobuf_keyed, encode_tombstone_protobuf_keyed
 from .subgraph_time import parse_subgraph_timestamp
 from .unreachable import follow_up, note_lost
-from .relay import RelayClient, RelayReadBlocked, SubgraphQueryError, log_rate_limited, parse_subgraph_data
+from .relay_login import SignInFailed
+from .relay import RelayClient, RelayReadBlocked, RelayReadError, SubgraphQueryError, log_rate_limited, parse_subgraph_data
 from .reranker import RerankerCandidate, RerankerResult, default_pin_boost, rerank
 from .tuning_loop import maybe_write_feedback_for_pin
 from .userop import (
@@ -260,6 +264,27 @@ def _grouped_search_query(count: int) -> str:
 SEARCH_QUERY_CONCURRENCY = 6
 # Fact payloads fetched per FACTS_BY_IDS_QUERY (~3.5 KB each).
 FACT_FETCH_BATCH_SIZE = 100
+#: Rows one store cycle keeps at most: a few tens of MB of encrypted text.
+MAX_SHARED_ROWS = 5000
+_SHARED_ROWS: ContextVar[Optional[dict]] = ContextVar("totalreclaw_shared_rows", default=None)
+
+
+@contextmanager
+def sharing_payloads() -> Iterator[None]:
+    """Run one store cycle: its searches load each row's payload once. The
+    index reads are unchanged and still say which rows count. The map holds
+    encrypted rows only, by account, and goes when the cycle ends: work it
+    left running shares nothing."""
+    if (_SHARED_ROWS.get() or {}).get("rows") is not None:
+        yield
+        return
+    held: dict = {"rows": {}}
+    token = _SHARED_ROWS.set(held)
+    try:
+        yield
+    finally:
+        _SHARED_ROWS.reset(token)
+        held["rows"] = None
 
 
 @dataclass(frozen=True)
@@ -1111,9 +1136,34 @@ async def search_facts(
     # batch order, so the candidate set matches the sequential version.
     sem = asyncio.Semaphore(SEARCH_QUERY_CONCURRENCY)
 
-    async def _bounded(query_text: str, variables: dict) -> dict:
-        async with sem:
+    # After a refusal nothing more is sent; after no answer in time, no more
+    # index reads (the rows already found are still loaded).
+    refused: list[Exception] = []
+    silent: list[Exception] = []
+
+    def _is_refusal(e: Exception) -> bool:
+        # SignInFailed: the sign-in stands in the way, the request never left.
+        return isinstance(e, (RelayReadBlocked, SignInFailed)) or (
+            isinstance(e, RelayReadError) and e.status_code in (401, 403, 426, 429)
+        )
+
+    def _is_final(e: Exception) -> bool:
+        return _is_refusal(e) or isinstance(e, httpx.TimeoutException)
+
+    async def _send(query_text: str, variables: dict, index: bool) -> dict:
+        stopped = refused or (silent if index else [])
+        if stopped:
+            raise stopped[0].with_traceback(None)
+        try:
             return await relay.query_subgraph(query_text, variables)
+        except Exception as e:
+            if _is_final(e):
+                (refused if _is_refusal(e) else silent).append(e)
+            raise
+
+    async def _bounded(query_text: str, variables: dict, index: bool = True) -> dict:
+        async with sem:
+            return await _send(query_text, variables, index)
 
     def _raise_if_fatal(results: list) -> None:
         # Reads are paused (quota / rate limit): surface the denial rather
@@ -1165,8 +1215,8 @@ async def search_facts(
                 # Another group may have failed while this one waited.
                 skip = group_failed
                 if not skip:
-                    answer = await relay.query_subgraph(
-                        _grouped_search_query(len(group)), variables
+                    answer = await _send(
+                        _grouped_search_query(len(group)), variables, True
                     )
             if not skip:
                 data = parse_subgraph_data(answer)
@@ -1177,6 +1227,8 @@ async def search_facts(
         except RelayReadBlocked:
             raise
         except Exception as e:  # noqa: BLE001 - anything but a read refusal
+            if _is_final(e):
+                return [e] * len(group)  # smaller requests could not do better
             group_failed = True
             logger.info(
                 "Grouped search failed (%s); asking its %d chunks one by one",
@@ -1188,7 +1240,7 @@ async def search_facts(
                 # answer when the index queries don't. Outside ``sem``, so it
                 # does not wait behind the chunks.
                 broadened_task = asyncio.ensure_future(
-                    relay.query_subgraph(broadened_query, broadened_vars)
+                    _send(broadened_query, broadened_vars, False)
                 )
             return await _single_pages(group)
         return await _single_pages(group)
@@ -1207,13 +1259,13 @@ async def search_facts(
         errors = [_page_error(p) for p in first_pages]
         # Neither the group nor any of its chunks answered: ask no other chunk.
         # The broadened query alone may still give recent memories.
-        dead = fell_back and all(errors)
+        dead = bool(fell_back or refused or silent) and all(errors)
         other_groups = [] if dead else groups[1:]
         *group_results, broadened = await asyncio.gather(
             *map(_group_pages, other_groups),
             broadened_task
             if broadened_task is not None
-            else _bounded(broadened_query, broadened_vars),
+            else _bounded(broadened_query, broadened_vars, False),
             return_exceptions=True,
         )
     finally:
@@ -1239,6 +1291,7 @@ async def search_facts(
             if fact.get("encryptedBlob") and fact.get("isActive", True):
                 payloads.setdefault(fact["id"], fact)
 
+    cut_short: list[list[str]] = []
     for chunk, data in zip(chunks, first_pages):
         try:
             if isinstance(data, Exception):
@@ -1253,8 +1306,9 @@ async def search_facts(
             # Pagination for saturated batches
             if len(entries) >= DEFAULT_PAGE_SIZE:
                 last_id = ""
+                finished = False
                 while len(hit_ids) < max_candidates:
-                    page_data = await relay.query_subgraph(
+                    page_data = await _bounded(
                         PAGINATE_QUERY,
                         {
                             "trapdoors": chunk,
@@ -1266,14 +1320,16 @@ async def search_facts(
                     page_entries, row_err = _recall_rows(page_data, "blindIndexes")
                     if row_err is not None:
                         last_error = row_err
-                        break
-                    if not page_entries:
+                        finished = True  # ask nothing more about this chunk
                         break
                     for entry in page_entries:
                         _note_hit(entry.get("fact"))
                     if len(page_entries) < DEFAULT_PAGE_SIZE:
+                        finished = True
                         break
                     last_id = page_entries[-1]["id"]
+                if not finished and len(chunk) > 1:
+                    cut_short.append(chunk)
             ok_queries += 1
         except RelayReadBlocked:
             raise
@@ -1281,6 +1337,30 @@ async def search_facts(
             logger.warning("Trapdoor batch query failed (owner=%s): %s", owner, e)
             last_error = e
             continue
+
+    # A chunk that the pool stopped may hide the rows of its rarer tags behind a
+    # common one. Ask each tag alone (grouped, like the chunks). A tag whose own
+    # page is full adds nothing to what the chunk gave.
+    parts = [[tag] for chunk in cut_short for tag in chunk]
+    part_pages = await asyncio.gather(
+        *(
+            _group_pages(parts[i : i + SEARCH_SUBQUERIES_PER_REQUEST])
+            for i in range(0, len(parts), SEARCH_SUBQUERIES_PER_REQUEST)
+        ),
+        return_exceptions=True,
+    )
+    _raise_if_fatal(list(part_pages))
+    for pages in part_pages:
+        for page in [pages] if isinstance(pages, Exception) else pages:
+            _raise_if_fatal([page])
+            entries, row_err = (
+                ([], page) if isinstance(page, Exception) else _recall_rows(page, "blindIndexes")
+            )
+            if row_err is not None:
+                last_error = row_err
+            elif len(entries) < DEFAULT_PAGE_SIZE:
+                for entry in entries:
+                    _note_hit(entry.get("fact"))
 
     # Always run broadened search and merge — ensures vocabulary mismatches
     # (e.g., "preferences" vs "prefer") don't cause recall failures.
@@ -1304,6 +1384,12 @@ async def search_facts(
         logger.warning("Broadened search failed (owner=%s): %s", owner, e)
         last_error = e
 
+    # Rows with vectors, loaded earlier in this store cycle.
+    shared = (_SHARED_ROWS.get() or {}).get("rows") if include_embeddings else None
+    if shared is not None:
+        for fid in hit_ids:
+            if (owner, fid) in shared:
+                payloads.setdefault(fid, shared[owner, fid])
     missing = [fid for fid in hit_ids if fid not in payloads]
     id_batches = [
         missing[i : i + FACT_FETCH_BATCH_SIZE]
@@ -1315,12 +1401,16 @@ async def search_facts(
                 _bounded(
                     FACTS_BY_IDS_QUERY if include_embeddings else FACTS_BY_IDS_QUERY_NO_EMBEDDING,
                     {"ids": ids, "owner": owner, "first": len(ids)},
+                    False,
                 )
                 for ids in id_batches
             ),
             return_exceptions=True,
         )
     _raise_if_fatal(list(fetched))
+    if refused:
+        # A refused search is an error, also when rows were found before or are shared.
+        raise refused[0].with_traceback(None)
     for data in fetched:
         if isinstance(data, Exception):
             # Those candidates drop out; the rest still rank.
@@ -1334,6 +1424,8 @@ async def search_facts(
         for fact in rows:
             if fact and fact.get("isActive", True):
                 payloads.setdefault(fact["id"], fact)
+                if shared is not None and len(shared) < MAX_SHARED_ROWS:
+                    shared[owner, fact["id"]] = fact
 
     if last_error is not None:
         note_lost()

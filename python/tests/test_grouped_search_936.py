@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 import totalreclaw.operations as operations
-from totalreclaw import confirm_indexed as ci
+from totalreclaw import confirm_indexed as ci, unreachable
 from totalreclaw.client import TotalReclaw
 from totalreclaw.relay import RelayRateLimited, RelayReadError
 from tests.fakes.fake_dataedge import FakeDataEdge
@@ -148,7 +148,15 @@ def test_one_failing_chunk_costs_only_that_chunk(vault, how, position, monkeypat
     _, before = _search(vault, query, 1, monkeypatch)
     bad = [c for call in before for c in _chunks_of(*call)][position][0]
     one_each, _ = _search(vault, query, 1, monkeypatch, fail=_failing_chunk(bad, how))
-    grouped, calls = _search(vault, query, 6, monkeypatch, fail=_failing_chunk(bad, how))
+    with unreachable.watch_search() as lost:
+        grouped, calls = _search(vault, query, 6, monkeypatch, fail=_failing_chunk(bad, how))
+    if how == "timeout":
+        # The whole group is lost with its one request, and said so.
+        assert grouped
+        holding = [c for c in calls if any(bad in chunk for chunk in _chunks_of(*c))]
+        assert len(holding) == 1, "no answer in time: not asked again"
+        assert lost, "the loss is noted"
+        return
     assert grouped == one_each and grouped
     singles = [c for c in calls if "SearchByBlindIndexGroup" not in c[0] and "trapdoors" in c[1]]
     bad_singles = [c for c in singles if bad in c[1]["trapdoors"]]
@@ -186,7 +194,7 @@ def _broken_group(how):
     return fail
 
 
-@pytest.mark.parametrize("how", ["401", "403", "503", "520", "not_json", "group_missing"])
+@pytest.mark.parametrize("how", ["503", "520", "not_json", "group_missing"])
 def test_after_any_other_failure_the_chunks_are_asked_one_by_one(vault, how, monkeypatch):
     healthy, _ = _search(vault, QUERIES[0], 6, monkeypatch)
     ids, calls = _search(vault, QUERIES[0], 6, monkeypatch, fail=_broken_group(how))
@@ -194,6 +202,12 @@ def test_after_any_other_failure_the_chunks_are_asked_one_by_one(vault, how, mon
     first_group = _chunks_of(*calls[0])
     singles = [v["trapdoors"] for _, v in calls if "trapdoors" in v]
     assert singles[: len(first_group)] == first_group
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_group_is_not_asked_again(vault, status, monkeypatch):
+    with pytest.raises(RelayReadError):
+        _search(vault, QUERIES[0], 6, monkeypatch, fail=_broken_group(str(status)))
 
 
 def test_a_cancelled_search_cancels_the_broadened_query(vault, monkeypatch):
