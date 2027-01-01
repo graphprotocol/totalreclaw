@@ -73,6 +73,12 @@ export async function enrolPasskey(opts: {
 }
 
 /**
+ * Runs a passkey question, and may run it once more: a page waits for another
+ * press when the browser refuses the question.
+ */
+export type AskPasskey = <T>(question: () => Promise<T>) => Promise<T>;
+
+/**
  * Assert an existing passkey and read the 32-byte prf secret. UV is required
  * (biometric/PIN). `credentialId` scopes the assertion to one passkey; omit to
  * let the platform pick a resident credential.

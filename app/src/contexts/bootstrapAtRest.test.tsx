@@ -106,6 +106,14 @@ it("no /v1/escrow request and no phrase in any request", () => {
   expect(bodies.join("\n")).not.toContain(MNEMONIC);
 });
 
+it.runIf(_name === "bootstrap")("runs both passkey questions through the page's `ask`", async () => {
+  await act(async () => ctx.forgetDevice());
+  const asked = vi.fn();
+  const ask = <T,>(question: () => Promise<T>) => (asked(), question());
+  await act(async () => ctx.bootstrap({ mnemonic: MNEMONIC, ask }));
+  expect(asked).toHaveBeenCalledTimes(2);
+});
+
 it("a passkey unlock brings the search-tag keys back", async () => {
   const before = ctx.keys!.tagKeys!;
   const copy = { lshSeed: [...before.lshSeed], dedupKey: [...before.dedupKey] };
