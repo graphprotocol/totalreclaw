@@ -74,5 +74,21 @@ export function disconnectQuestion(name: string, last: boolean): string {
   const deletes = last ? " Our server deletes your keys." : "";
   return `Disconnect ${name}?\n\nIt can no longer save or read your memories.${deletes} This does not undo what was already read.`;
 }
+// An assistant with its own server key. Turning the key off stops saving;
+// reading ends only when our server deletes its copy of the vault keys.
+export const savesUntil = (day: string) => `can save until ${day}`;
+export const serverKey = (key: string) => `Server key ${key.slice(0, 6)}…${key.slice(-4)}`;
+export const keyOff = (name: string) => `${name} can no longer save memories.`;
+export const SERVER_NOT_REACHED =
+  "Our server cannot be reached. You can still stop a server key from saving here.";
+export const savingStopped = (name: string) =>
+  `${name} can no longer save memories. Our server has not confirmed that it deleted your keys. Look here again later.`;
+export const NOT_CONFIRMED = "Disconnecting is not confirmed yet. Look again in a few minutes.";
+export const notTurnedOff = (why = "Try again.") => `Could not turn it off. ${why}`;
+export const ACCOUNT_NOT_READ =
+  "Your account could not be read just now, so nothing is known about your server keys. Try again in a moment.";
+export const UNNAMED_KEY = "A key that our server does not name can still save. Disconnect it too if you do not know it.";
+export const revokeQuestion = (name: string) =>
+  `Disconnect ${name}?\n\nIt can no longer save memories. Our server may still hold a copy of your vault keys, which open your memories for reading.`;
 export const CONNECTIONS_FAILED = "That did not work. Try again.";
 export const SHOW_AGAIN = "This took too long. Press the button to show your connections again.";
