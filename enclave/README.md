@@ -99,11 +99,11 @@ Rows of `vaults`, `connect_sessions`, `auth_codes` and `tokens` carry `row_mac`,
 `oauth/` is the OAuth 2.1 server for hosts that connect to `/mcp`: authorization code with PKCE (S256), public clients only.
 
 - **Clients.** `POST /oauth/register`, or the known client `grok`. Every callback is on an exact list (`oauth/policy.py`). A `client_id` is looked up as a string; the server fetches nothing.
-- **Flow.** `GET /oauth/authorize` opens a session of 10 minutes and sends the browser to the connect page (`ENCLAVE_SPA_ORIGIN`). Code issue needs the cookie of the browser that started and the one-time token of the connect page, both.
+- **Flow.** `GET /oauth/authorize` opens a session of 10 minutes and sends the browser to the connect page (`ENCLAVE_SPA_ORIGIN`). Code issue needs the cookie of the browser that started and the one-time token of the connect page, both. Every answer to the host names this server (`iss`, RFC 9207).
 - **Tokens.** An access token lives 1 hour. A refresh token lives 90 days and is replaced at each use. A host that did not get the answer can repeat a refresh once within 60 seconds and gets the same tokens. Any other use of an old refresh token ends the connection.
 - **End.** A connection ends at the latest after `ENCLAVE_GRANT_MAX_AGE_DAYS`. `POST /oauth/revoke` with a refresh token ends it at once.
 - **Storage.** Tokens and codes are stored as SHA-256, in signed rows.
-- **503.** While the root is not loaded, `/mcp` and the sign-in endpoints that need it answer `503`, never `401`.
+- **503.** Without the root or the database, `/mcp` and the sign-in endpoints that need it answer `503`, never `401`.
 
 The connect page and the endpoints that it calls are not built yet.
 

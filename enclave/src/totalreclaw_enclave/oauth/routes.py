@@ -33,6 +33,7 @@ from totalreclaw_enclave.oauth.metadata import (
     REGISTER_PATH,
     REVOKE_PATH,
     TOKEN_PATH,
+    issuer,
     metadata_routes,
 )
 from totalreclaw_enclave.oauth.register import register_endpoint
@@ -67,7 +68,7 @@ def build_oauth_server(deps: Deps) -> OAuthServer:
     rows = SignedRows(sealer, deps.audit)
     return OAuthServer(
         clients=ClientRegistry(deps.db, deps.clock),
-        sessions=ConnectSessions(deps.db, deps.clock, rows, deps.audit),
+        sessions=ConnectSessions(deps.db, deps.clock, rows, deps.audit, issuer=issuer(deps.settings)),
         tokens=TokenService(
             deps.db,
             deps.clock,

@@ -59,6 +59,7 @@ def test_authorization_server_document_matches_spec_4_1(tmp_path: Path, clock: F
         "token_endpoint_auth_methods_supported": ["none"],
         "revocation_endpoint_auth_methods_supported": ["none"],
         "code_challenge_methods_supported": ["S256"],
+        "authorization_response_iss_parameter_supported": True,
     }
 
 

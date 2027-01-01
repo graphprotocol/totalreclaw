@@ -35,6 +35,7 @@ from totalreclaw_enclave.oauth.binding import browser_binding_cookie
 from totalreclaw_enclave.oauth.clients import ClientRegistry
 from totalreclaw_enclave.oauth.credentials import CODE_CHALLENGE_RE
 from totalreclaw_enclave.oauth.http import Endpoint, append_query, oauth_error, parse_params
+from totalreclaw_enclave.oauth.metadata import issuer
 from totalreclaw_enclave.oauth.policy import CONNECT_SESSION_TTL_S, parse_scope, redirect_uri_allowed
 from totalreclaw_enclave.oauth.sessions import ConnectSessions
 from totalreclaw_enclave.settings import Settings
@@ -51,8 +52,10 @@ def connect_link(settings: Settings, session_id: str) -> str:
     return f"{settings.spa_origin}{CONNECT_PATH}#cs={session_id}&host={host}"
 
 
-def _redirect_error(redirect_uri: str, error: str, description: str, state: str | None) -> Response:
-    params = {"error": error, "error_description": description}
+def _redirect_error(
+    settings: Settings, redirect_uri: str, error: str, description: str, state: str | None
+) -> Response:
+    params = {"error": error, "error_description": description, "iss": issuer(settings)}
     if state is not None:
         params["state"] = state
     return RedirectResponse(append_query(redirect_uri, params), status_code=302)
@@ -88,12 +91,12 @@ def authorize_endpoint(
         state = params.get("state")
         if state is not None and (len(state) > STATE_MAX_LENGTH or not state.isprintable()):
             return _redirect_error(
-                redirect_uri, "invalid_request", "state is too long or not printable.", None
+                settings, redirect_uri, "invalid_request", "state is too long or not printable.", None
             )
 
         def refuse(error: str, description: str) -> Response:
             logger.info("oauth.authorize.rejected", extra={"reason": error})
-            return _redirect_error(redirect_uri, error, description, state)
+            return _redirect_error(settings, redirect_uri, error, description, state)
 
         if params.get("response_type") != "code":
             return refuse("unsupported_response_type", "response_type must be code.")

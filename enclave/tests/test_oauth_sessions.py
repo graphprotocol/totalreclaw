@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -7,10 +8,12 @@ import pytest
 from tests.oauth_support import (
     GROK_CB,
     GROK_EXCHANGE,
+    ISSUER,
     complete_session,
     connect_sessions,
     oauth_client,
     pkce_pair,
+    signed_rows,
 )
 from tests.support import VAULT_A
 from totalreclaw_enclave.clock import FixedClock
@@ -108,7 +111,8 @@ async def test_no_state_means_no_state_parameter(db: Database, clock: FixedClock
         session_id=created.session_id, browser_binding=created.browser_binding, continue_token=token
     )
     assert result.redirect_url is not None
-    assert set(parse_qs(urlsplit(result.redirect_url).query)) == {"code"}
+    query = parse_qs(urlsplit(result.redirect_url).query)
+    assert set(query) == {"code", "iss"} and query["iss"] == [ISSUER]
 
 
 @pytest.mark.parametrize(
@@ -214,3 +218,30 @@ async def test_full_sign_ins_drop_the_oldest_open_one(db: Database, clock: Fixed
         made.append(created.session_id)
     left = {row["id"] for row in await db.fetchall("SELECT id FROM connect_sessions")}
     assert left == set(made[-3:])
+
+
+async def test_an_open_connect_page_outlives_sessions_nobody_opened(db: Database, clock: FixedClock) -> None:
+    sessions = connect_sessions(db, clock, max_open=3)
+    opened, _ = await new_session(sessions)
+
+    def open_page(conn: sqlite3.Connection) -> None:
+        rows = signed_rows(db, clock)
+        row = rows.read_one(conn, "connect_sessions", opened.session_id)
+        assert row is not None
+        rows.update(conn, "connect_sessions", row, eph_pub=b"k" * 32)
+
+    await db.run(open_page)
+    for _ in range(9):
+        clock.advance(1)
+        await new_session(sessions)
+    assert await session_row(db, opened.session_id) is not None
+
+
+async def test_expired_sign_ins_do_not_push_out_open_ones(db: Database, clock: FixedClock) -> None:
+    sessions = connect_sessions(db, clock, max_open=3)
+    for _ in range(2):
+        await new_session(sessions)
+    clock.advance(CONNECT_SESSION_TTL_S)
+    live = [(await new_session(sessions))[0] for _ in range(3)]
+    for session in live:
+        assert await session_row(db, session.session_id) is not None

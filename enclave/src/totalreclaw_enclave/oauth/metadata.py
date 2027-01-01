@@ -62,6 +62,8 @@ def authorization_server_metadata(settings: Settings) -> dict[str, Any]:
         "token_endpoint_auth_methods_supported": ["none"],
         "revocation_endpoint_auth_methods_supported": ["none"],
         "code_challenge_methods_supported": ["S256"],
+        # RFC 9207: a host that knows several servers sees which one answered.
+        "authorization_response_iss_parameter_supported": True,
     }
 
 

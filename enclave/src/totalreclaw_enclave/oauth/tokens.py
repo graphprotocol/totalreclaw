@@ -144,10 +144,10 @@ class TokenService:
         """Revoke every token of the connection. ``False`` if there is no such connection."""
         now = self._clock.now()
         rows = self._rows.read(conn, TOKENS, "grant_id = ?", (grant_id,))
-        for row in rows:
-            if row["revoked_at"] is None:
-                self._rows.update(conn, TOKENS, row, revoked_at=now)
-        if rows:
+        live = [row for row in rows if row["revoked_at"] is None]
+        for row in live:
+            self._rows.update(conn, TOKENS, row, revoked_at=now)
+        if live:
             self._audit.write(
                 conn, "oauth.grant.ended", vault_id=rows[0]["vault_id"], details={"reason": reason}
             )
@@ -257,7 +257,8 @@ class TokenService:
                 return end("refresh_reuse")
             if row["client_id"] != client_id:
                 return end("client_mismatch")
-            if row["expires_at"] <= now:
+            # The second: the maximum age can have been lowered since.
+            if min(row["expires_at"], row["grant_started_at"] + self._max_age_s) <= now:
                 return TokenGrantError("invalid_grant", "refresh_expired")
             if resource is not None and resource != row["resource"]:
                 return TokenGrantError("invalid_target", "resource_mismatch")

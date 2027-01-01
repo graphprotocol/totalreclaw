@@ -100,6 +100,7 @@ _V1_STATEMENTS: tuple[str, ...] = (
     ) STRICT
     """,
     "CREATE INDEX IF NOT EXISTS connect_sessions_expires_idx ON connect_sessions (expires_at)",
+    "CREATE INDEX IF NOT EXISTS connect_sessions_client_idx ON connect_sessions (client_id)",
     # auth_codes: single use, 60 s; stored hashed, with everything the exchange checks.
     """
     CREATE TABLE IF NOT EXISTS auth_codes (

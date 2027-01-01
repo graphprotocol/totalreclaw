@@ -37,7 +37,7 @@ def test_revoking_a_refresh_token_ends_the_grant(dev_settings: Settings, clock: 
         assert client.post("/oauth/token", data=refresh_form(tokens["refresh_token"])).json()["error"] == (
             "invalid_grant"
         )
-        assert ended_audit(client) == [{"reason": "revoked_by_host"}, {"reason": "refresh_reuse"}]
+        assert ended_audit(client) == [{"reason": "revoked_by_host"}]
 
 
 def test_revoking_an_access_token_keeps_the_refresh_token(dev_settings: Settings, clock: FixedClock) -> None:
